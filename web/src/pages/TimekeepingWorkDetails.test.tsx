@@ -108,6 +108,43 @@ describe('TimekeepingWorkDetails', () => {
     expect(getWorkspace).toHaveBeenCalledTimes(2);
   });
 
+  it('asks for the export confirmation when the server says the time is in a saved export, then saves with it and the same action key', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingWorkDetailsApi, 'getWorkspace').mockResolvedValue(workspace());
+    const correctShift = vi.spyOn(timekeepingWorkDetailsApi, 'correctShift')
+      .mockRejectedValueOnce(new ApiError('This time is in a saved export.', 422, undefined, {
+        code: 'export_acknowledgement_required', error: 'This time is in a saved export. Confirm that you are correcting exported time, with your reason.',
+        covered_export_count: 1,
+      }))
+      .mockResolvedValue({ work_log: { id: '950', version: 1, review_status: 'not_required', total_minutes: 180 } });
+    render(<TimekeepingWorkDetails />);
+    const row = await screen.findByTestId('work-detail-shift:501');
+    await user.click(within(row).getByRole('button', { name: 'Correct' }));
+    const form = within(row).getByRole('form', { name: 'Correct Ana Cruz on 2026-12-07' });
+    expect(within(form).queryByRole('checkbox')).toBeNull();
+    const line = within(form).getByTestId('correction-line');
+    await user.selectOptions(within(line).getByLabelText('Client'), '2');
+    await user.selectOptions(within(line).getByLabelText('Category'), '10');
+    await user.selectOptions(within(line).getByLabelText('Task'), '20');
+    await user.type(within(form).getByLabelText('Reason for the correction'), 'Worker confirmed Alpha');
+    await user.click(within(form).getByRole('button', { name: 'Save correction' }));
+
+    await waitFor(() => expect(correctShift).toHaveBeenCalledTimes(1));
+    expect(correctShift.mock.calls[0][1]).not.toHaveProperty('export_acknowledged');
+    expect(await within(form).findByText(/Tick the box below, then save again/)).toBeTruthy();
+    const confirm = within(form).getByLabelText(/I understand this time is in a saved export/);
+    await user.click(within(form).getByRole('button', { name: 'Save correction' }));
+    expect(within(form).getByText('Confirm that you are correcting time in a saved export.')).toBeTruthy();
+    expect(correctShift).toHaveBeenCalledTimes(1);
+
+    await user.click(confirm);
+    await user.click(within(form).getByRole('button', { name: 'Save correction' }));
+    await waitFor(() => expect(correctShift).toHaveBeenCalledTimes(2));
+    expect(correctShift.mock.calls[1][1]).toMatchObject({ export_acknowledged: true, reason: 'Worker confirmed Alpha' });
+    expect(correctShift.mock.calls[1][1].action_key).toBe(correctShift.mock.calls[0][1].action_key);
+    expect(await screen.findByText("Corrected Ana Cruz's time for Mon, Dec 7, 2026.")).toBeTruthy();
+  });
+
   it('approves a complete day log and saves the required-details rule with its version', async () => {
     const user = userEvent.setup();
     vi.spyOn(timekeepingWorkDetailsApi, 'getWorkspace').mockResolvedValue(workspace());

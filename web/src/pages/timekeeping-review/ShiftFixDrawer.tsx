@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
+import { EXPORT_CONFIRM_LABEL } from '@/lib/work-line-corrections';
 import {
   formatDurationWords,
   type LongBreakPreview,
@@ -110,6 +111,9 @@ interface ShiftFixDrawerProps {
   onUpdateRealBreak: (sourceBreakId: string, change: Partial<RealBreakDrafts[string]>) => void;
   correctionPreview: LongBreakPreview | null;
   correctionStatus: { tone: 'success' | 'error'; message: string } | null;
+  corrExportRequired?: boolean;
+  corrExportConfirmed?: boolean;
+  onCorrExportConfirmedChange?: (checked: boolean) => void;
   onSaveTimeEditsOnly: () => void;
 
   // Stale conflict drafts
@@ -176,6 +180,9 @@ export function ShiftFixDrawer({
   onUpdateRealBreak,
   correctionPreview,
   correctionStatus,
+  corrExportRequired = false,
+  corrExportConfirmed = false,
+  onCorrExportConfirmedChange,
   onSaveTimeEditsOnly,
   staleDecisionDraft,
   onReapplyStaleDecision,
@@ -827,6 +834,19 @@ export function ShiftFixDrawer({
                       {decisionReasonHelperText(decisionStatus, otStatus, effectiveTimeEdits)}
                     </p>
                   </div>
+
+                  {corrExportRequired && (
+                    <label className="flex items-start gap-2 text-sm font-medium text-neutral-800">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 size-4"
+                        checked={corrExportConfirmed}
+                        disabled={isMutationBlocked}
+                        onChange={(e) => onCorrExportConfirmedChange?.(e.target.checked)}
+                      />
+                      {EXPORT_CONFIRM_LABEL}
+                    </label>
+                  )}
                 </section>
               </form>
 

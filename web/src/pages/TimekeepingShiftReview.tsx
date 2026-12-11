@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { controlClassName } from '@/components/ui/field-styles';
 import { Input } from '@/components/ui/input';
+import { EXPORT_CONFIRM_MISSING, isExportAcknowledgementRequired } from '@/lib/work-line-corrections';
 import { ApiError } from '@/services/api';
 import {
   initialRealBreakDrafts,
@@ -188,6 +189,9 @@ function TimekeepingShiftReviewContent({
   const [corrClockOutEdited, setCorrClockOutEdited] = useState(false);
   const [corrPaidBreakEdited, setCorrPaidBreakEdited] = useState(false);
   const [corrUnpaidBreakEdited, setCorrUnpaidBreakEdited] = useState(false);
+  // Time in a saved hours export is corrected only on the reviewer's confirmation; the server says when it applies.
+  const [corrExportRequired, setCorrExportRequired] = useState(false);
+  const [corrExportConfirmed, setCorrExportConfirmed] = useState(false);
   const [realBreakDrafts, setRealBreakDrafts] = useState<RealBreakDrafts>({});
   // Shown under the save-times button in reserved space, so feedback never moves the button (UI-07).
   const [correctionStatus, setCorrectionStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
@@ -281,6 +285,8 @@ function TimekeepingShiftReviewContent({
     setCorrClockOutEdited(false);
     setCorrPaidBreakEdited(false);
     setCorrUnpaidBreakEdited(false);
+    setCorrExportRequired(false);
+    setCorrExportConfirmed(false);
     setRealBreakDrafts(initialRealBreakDrafts(shift));
     setAttestWorkDate(shift.effective.clock_in_work_date);
     setAttestRelatedShiftId(findPendingSplitPairedShiftId(shift));
@@ -652,6 +658,10 @@ function TimekeepingShiftReviewContent({
     reasonText: string,
     onConflict?: () => void,
   ): Promise<TimekeepingShiftReviewItem | null> => {
+    if (corrExportRequired && !corrExportConfirmed) {
+      setError(EXPORT_CONFIRM_MISSING);
+      return null;
+    }
     const preview = buildCorrectionPreview(targetShift);
     if (!preview.valid) return null;
     if (
@@ -711,6 +721,7 @@ function TimekeepingShiftReviewContent({
         expected_correction_revision: targetShift.source_revision.correction_revision,
         expected_decision_number: targetShift.source_revision.decision_number,
         expected_revision_token: targetShift.source_revision.revision_token,
+        ...(corrExportRequired && corrExportConfirmed ? { export_acknowledged: true } : {}),
       });
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return null;
       setStaleCorrectionDraft(null);
@@ -730,6 +741,10 @@ function TimekeepingShiftReviewContent({
           setStaleCorrectionDraft(draftSnapshot);
           onConflict?.();
         });
+      } else if (isExportAcknowledgementRequired(err)) {
+        // Nothing was saved: keep the form as it is and ask for the confirmation.
+        setCorrExportRequired(true);
+        setError(`${err instanceof Error ? err.message : 'This time is in a saved export.'} Tick the box below the note, then save again.`);
       } else {
         setCorrectionStatus({
           tone: 'error',
@@ -871,6 +886,10 @@ function TimekeepingShiftReviewContent({
             ? "Times saved; approval didn't go through — try Approve again"
             : "Times saved; review decision didn't go through — try saving again",
         );
+      } else if (isExportAcknowledgementRequired(err)) {
+        // Nothing was saved: keep the form as it is and ask for the confirmation.
+        setCorrExportRequired(true);
+        setError(`${err instanceof Error ? err.message : 'This time is in a saved export.'} Tick the box below the reason, then record the correction again.`);
       } else {
         setError(err instanceof Error ? err.message : 'Failed to save review decision.');
       }
@@ -1688,6 +1707,9 @@ function TimekeepingShiftReviewContent({
         onUpdateRealBreak={updateRealBreak}
         correctionPreview={correctionPreview}
         correctionStatus={correctionStatus}
+        corrExportRequired={corrExportRequired}
+        corrExportConfirmed={corrExportConfirmed}
+        onCorrExportConfirmedChange={(checked) => { setCorrExportConfirmed(checked); setError(''); }}
         onSaveTimeEditsOnly={() => void handleSaveTimeEditsOnly()}
         staleDecisionDraft={staleDecisionDraft}
         onReapplyStaleDecision={reapplyStaleDecisionDraft}

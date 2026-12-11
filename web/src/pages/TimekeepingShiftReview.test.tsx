@@ -2847,4 +2847,45 @@ describe('TimekeepingShiftReview', () => {
       expect(timekeepingReviewsApi.getWorkspace).toHaveBeenCalledTimes(2);
     });
   });
+
+  it('asks for the saved-export confirmation when a clock correction touches exported time, keeping the form, then records it with the confirmation', async () => {
+    const shift = buildShift();
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+    vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift });
+    vi.mocked(timekeepingReviewsApi.createCorrection)
+      .mockRejectedValueOnce(new ApiError('This time is in a saved export. Confirm that you are correcting exported time.', 422, undefined, {
+        code: 'export_acknowledgement_required', covered_export_count: 1,
+      }))
+      .mockResolvedValueOnce({
+        action: 'correct_shift',
+        correction: {
+          id: '701', shift_id: '101', revision_number: 1, supersedes_correction_id: null, review_group_id: 3, actor_user_id: 7, actor_name: 'Marco Manager',
+          corrected_clocked_in_at: '2026-12-05T08:00:00+10:00', corrected_clocked_out_at: '2026-12-05T18:30:00+10:00',
+          corrected_clock_in_work_date: '2026-12-05', corrected_clock_out_work_date: '2026-12-05', corrected_workweek_started_on: '2026-11-29',
+          timezone: 'Pacific/Guam', corrected_paid_break_seconds: 600, corrected_unpaid_break_seconds: 1800, corrected_worked_seconds: 36000,
+          reason: 'Forgot to clock out', recorded_at: '2026-12-05T19:00:00+10:00', metadata: {},
+        },
+        shift,
+      });
+
+    render(<TimekeepingShiftReview />);
+    const dialog = await openDrawerFor('Ana Cruz', 'Review');
+    expect(within(dialog).queryByLabelText(/I understand this time is in a saved export/)).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText(/Note for employee/), { target: { value: 'Forgot to clock out' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save time edits only' }));
+
+    const confirm = await within(dialog).findByLabelText(/I understand this time is in a saved export/);
+    expect(await within(dialog).findByText(/Tick the box below the note/)).toBeTruthy();
+    expect((within(dialog).getByLabelText(/Note for employee/) as HTMLTextAreaElement).value).toBe('Forgot to clock out');
+    expect(vi.mocked(timekeepingReviewsApi.createCorrection).mock.calls[0][1]).not.toHaveProperty('export_acknowledged');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save time edits only' }));
+    expect(await within(dialog).findByText('Confirm that you are correcting time in a saved export.')).toBeTruthy();
+    expect(timekeepingReviewsApi.createCorrection).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(confirm);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save time edits only' }));
+    await waitFor(() => expect(timekeepingReviewsApi.createCorrection).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(timekeepingReviewsApi.createCorrection).mock.calls[1][1]).toMatchObject({ reason: 'Forgot to clock out', export_acknowledged: true });
+  });
 });

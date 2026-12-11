@@ -26,6 +26,7 @@ import {
   ClipboardList,
   ClipboardPen,
   Clock,
+  Clock3,
   Eye,
   FileBarChart2,
   FileClock,
@@ -716,6 +717,22 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
     icon: ClipboardPen,
     keywords: ['timekeeping', 'work details', 'unassigned', 'day logs', 'split work', 'log my day'],
+  },
+  {
+    id: 'timekeeping-hours-report',
+    label: 'Staff hours',
+    hint: 'Period hours, flags and saved exports',
+    formerLabel: 'Staff hours & exports',
+    description: 'Review staff hours, data-quality flags, and saved hours report exports.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId
+        ? `/companies/${ctx.activeCompanyId}/timekeeping-hours-report`
+        : '/timekeeping-hours-report',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    icon: Clock3,
+    keywords: ['timekeeping', 'hours report', 'staff hours', 'exports', 'data quality'],
   },
   {
     id: 'timekeeping-assignments',

@@ -8170,6 +8170,38 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_010000) do
     t.check_constraint "subject_kind::text = 'employee'::text AND employee_id IS NOT NULL", name: "timekeeping_clock_subjects_kind_check"
   end
 
+  create_table "timekeeping_hours_report_exports", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "reference", null: false
+    t.string "export_kind", null: false
+    t.date "period_start", null: false
+    t.date "period_end", null: false
+    t.string "period_source", null: false
+    t.string "person_key"
+    t.jsonb "scope", default: {}, null: false
+    t.jsonb "summary", default: {}, null: false
+    t.string "readiness", null: false
+    t.string "content_sha256", null: false
+    t.string "source_fingerprint", null: false
+    t.string "file_name", null: false
+    t.string "content_type", null: false
+    t.integer "byte_size", null: false
+    t.binary "content", null: false
+    t.bigint "created_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "created_at"], name: "idx_tk_hours_exports_created"
+    t.index ["company_id", "period_start", "period_end"], name: "idx_tk_hours_exports_period"
+    t.index ["reference"], name: "idx_tk_hours_exports_reference", unique: true
+    t.check_constraint "(export_kind::text = 'timesheet_pdf'::text) = (person_key IS NOT NULL)", name: "tk_hours_exports_person_check"
+    t.check_constraint "byte_size = octet_length(content) AND byte_size >= 1 AND byte_size <= 10485760", name: "tk_hours_exports_size_check"
+    t.check_constraint "char_length(btrim(file_name::text)) >= 1 AND char_length(btrim(file_name::text)) <= 200", name: "tk_hours_exports_file_name_check"
+    t.check_constraint "content_sha256::text = encode(sha256(content), 'hex'::text)", name: "tk_hours_exports_checksum_check"
+    t.check_constraint "export_kind::text = ANY (ARRAY['payroll_hours_pdf'::character varying::text, 'timesheet_pdf'::character varying::text, 'detail_csv'::character varying::text, 'summary_csv'::character varying::text])", name: "tk_hours_exports_kind_check"
+    t.check_constraint "period_end >= period_start AND (period_end - period_start) <= 92", name: "tk_hours_exports_period_check"
+    t.check_constraint "readiness::text = ANY (ARRAY['complete'::character varying::text, 'draft'::character varying::text])", name: "tk_hours_exports_readiness_check"
+    t.check_constraint "source_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_hours_exports_fingerprint_check"
+  end
+
   create_table "timekeeping_kiosk_action_intent_reviews", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "intent_id", null: false
@@ -10778,6 +10810,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_010000) do
   add_foreign_key "timekeeping_clock_actions", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_clock_subjects", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_clock_subjects", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_clock_subjects_employee", on_delete: :restrict
+  add_foreign_key "timekeeping_hours_report_exports", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_hours_report_exports", "users", column: "created_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_action_intents", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_action_intents", "timekeeping_clock_actions", column: ["clock_action_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_kiosk_intents_clock_action", on_delete: :restrict
   add_foreign_key "timekeeping_kiosk_action_intents", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_kiosk_intents_subject", on_delete: :restrict
