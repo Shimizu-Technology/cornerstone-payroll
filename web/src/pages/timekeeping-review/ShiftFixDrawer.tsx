@@ -1,4 +1,4 @@
-import { useId, type FormEvent } from 'react';
+import { useId, type FormEvent, type RefObject } from 'react';
 import { ChevronDown, Clock, ShieldAlert, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -48,6 +48,7 @@ export interface StaleDecisionDraft {
   staleRevisionToken: string;
   reviewStatus: ShiftDecisionStatus;
   otStatus: OvertimeAuthorizationStatus;
+  otStatusEdited: boolean;
   reason: string;
 }
 
@@ -69,6 +70,7 @@ export interface StaleCorrectionDraft {
 interface ShiftFixDrawerProps {
   open: boolean;
   onClose: () => void;
+  returnFocusRef?: RefObject<HTMLElement | null>;
   audience: 'staff' | 'supervisor';
   canAttest: boolean;
   shift: TimekeepingShiftReviewItem | null;
@@ -97,6 +99,8 @@ interface ShiftFixDrawerProps {
   corrUnpaidBreakMins: string;
   corrPaidBreakEdited: boolean;
   corrUnpaidBreakEdited: boolean;
+  paidBreakError?: string;
+  unpaidBreakError?: string;
   hasTimeEdits: boolean;
   onCorrClockInChange: (value: string) => void;
   onCorrClockOutChange: (value: string) => void;
@@ -136,6 +140,7 @@ interface ShiftFixDrawerProps {
 export function ShiftFixDrawer({
   open,
   onClose,
+  returnFocusRef,
   audience,
   canAttest,
   shift,
@@ -160,6 +165,8 @@ export function ShiftFixDrawer({
   corrUnpaidBreakMins,
   corrPaidBreakEdited,
   corrUnpaidBreakEdited,
+  paidBreakError,
+  unpaidBreakError,
   hasTimeEdits,
   onCorrClockInChange,
   onCorrClockOutChange,
@@ -234,6 +241,8 @@ export function ShiftFixDrawer({
         ? 'Needs a fix'
         : 'Deny shift';
 
+  const hasInvalidBreakMinutes = Boolean(paidBreakError || unpaidBreakError);
+
   const canSaveTimeEditsOnly = Boolean(
     shift
       && shift.status === 'completed'
@@ -241,6 +250,7 @@ export function ShiftFixDrawer({
       && !(staleCorrectionDraft && staleCorrectionDraft.shiftId === shift.id)
       && corrClockIn
       && corrClockOut
+      && !hasInvalidBreakMinutes
       && decisionReason.trim().length > 0
       && correctionPreview?.valid !== false,
   );
@@ -249,6 +259,7 @@ export function ShiftFixDrawer({
     <Dialog
       open={open}
       dismissOnEscape={!saving}
+      returnFocusRef={returnFocusRef}
       onOpenChange={(nextOpen) => {
         if (!nextOpen && !saving) onClose();
       }}
@@ -303,7 +314,24 @@ export function ShiftFixDrawer({
             </p>
           ) : !shift ? (
             <div className="space-y-3 py-6">
-              {error ? <Alert tone="error">{error}</Alert> : (
+              {error ? (
+                <Alert tone="error">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>{error}</span>
+                    {refreshBlocked && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={onRetryRefresh}
+                        disabled={detailLoading}
+                      >
+                        Retry
+                      </Button>
+                    )}
+                  </div>
+                </Alert>
+              ) : (
                 <p className="text-center text-sm text-neutral-500">
                   Select a shift to review its times, breaks, and history.
                 </p>
@@ -532,6 +560,7 @@ export function ShiftFixDrawer({
                           step="any"
                           label="Unpaid meal (minutes)"
                           aria-label="Unpaid meal (minutes)"
+                          error={unpaidBreakError}
                           className="min-w-0 w-full max-w-full box-border"
                           value={
                             breakTotalsFromPreview && correctionPreview && (correctionPreview.usingRealBreaks || !corrUnpaidBreakEdited)
@@ -551,6 +580,7 @@ export function ShiftFixDrawer({
                           step="any"
                           label="Paid break (minutes)"
                           aria-label="Paid break (minutes)"
+                          error={paidBreakError}
                           className="min-w-0 w-full max-w-full box-border"
                           value={
                             breakTotalsFromPreview && correctionPreview && (correctionPreview.usingRealBreaks || !corrPaidBreakEdited)
@@ -845,6 +875,7 @@ export function ShiftFixDrawer({
                     <Input
                       label="Confirmation note"
                       aria-label="Attestation reason"
+                      required
                       placeholder="Explain why the employer confirms this exception"
                       value={attestReason}
                       disabled={isMutationBlocked}
@@ -853,6 +884,7 @@ export function ShiftFixDrawer({
                     <Input
                       label="Supporting evidence"
                       aria-label="Attestation evidence summary"
+                      required
                       placeholder="Supporting form or log reference"
                       value={attestEvidence}
                       disabled={isMutationBlocked}
@@ -1040,6 +1072,8 @@ export function ShiftFixDrawer({
                             </span>
                             {' · '}
                             {formatSecondsAsHours(dec.compensable_worked_seconds)}
+                            {' · '}
+                            <span>rev {dec.target_source_revision}</span>
                             {dec.overtime_authorization_status !== 'not_applicable' && (
                               <> · {OT_STATUS_LABEL[dec.overtime_authorization_status]}</>
                             )}

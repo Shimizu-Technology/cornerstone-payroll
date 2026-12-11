@@ -43,6 +43,7 @@ import {
   humanizeStatus,
   isShiftStillClockedIn,
   OT_STATUS_LABEL,
+  parseValidBreakMinutes,
   REVIEW_STATUS_BADGE,
   reviewStatusLabel,
   shiftNeedsAttention,
@@ -73,6 +74,7 @@ export default function TimekeepingShiftReview({
   const canAttest = audience === 'staff';
   const [workspace, setWorkspace] = useState<TimekeepingReviewWorkspace | null>(null);
   const [selectedShift, setSelectedShift] = useState<TimekeepingShiftReviewItem | null>(null);
+  const [requestedShiftId, setRequestedShiftId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -128,6 +130,8 @@ export default function TimekeepingShiftReview({
   const workspaceSeqRef = useRef(0);
   const approvingIdsRef = useRef<Set<string>>(new Set());
   const savingRef = useRef(false);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const drawerReturnFocusRef = useRef<HTMLElement | null>(null);
   const drawerDraftRef = useRef<{
     open: boolean;
     dirty: boolean;
@@ -137,6 +141,7 @@ export default function TimekeepingShiftReview({
     selectedShift: TimekeepingShiftReviewItem | null;
     decisionStatus: ShiftDecisionStatus;
     otStatus: OvertimeAuthorizationStatus;
+    otStatusEdited: boolean;
     decisionReason: string;
     corrClockIn: string;
     corrClockOut: string;
@@ -161,6 +166,7 @@ export default function TimekeepingShiftReview({
     selectedShift: null,
     decisionStatus: 'approved',
     otStatus: 'not_applicable',
+    otStatusEdited: false,
     decisionReason: '',
     corrClockIn: '',
     corrClockOut: '',
@@ -264,6 +270,7 @@ export default function TimekeepingShiftReview({
                   staleRevisionToken: priorShift.source_revision.revision_token,
                   reviewStatus: draft.decisionStatus,
                   otStatus: draft.otStatus,
+                  otStatusEdited: draft.otStatusEdited,
                   reason: draft.decisionReason.trim(),
                 });
               }
@@ -302,6 +309,9 @@ export default function TimekeepingShiftReview({
     }
   }, [exceptionsOnly, groupFilter, hydrateFormsFromShift, pageCursor, reviewsApi, statusFilter]);
 
+  const loadWorkspaceRef = useRef(loadWorkspace);
+  loadWorkspaceRef.current = loadWorkspace;
+
   useEffect(() => {
     void loadWorkspace({ preserveSelection: true });
   }, [loadWorkspace]);
@@ -310,6 +320,7 @@ export default function TimekeepingShiftReview({
     if (!force && savingRef.current) return;
     ++selectionSeqRef.current;
     selectedShiftIdRef.current = null;
+    setRequestedShiftId(null);
     setDrawerOpen(false);
     setSelectedShift(null);
     setDetailLoading(false);
@@ -330,6 +341,8 @@ export default function TimekeepingShiftReview({
     const reqSeq = ++selectionSeqRef.current;
     if (selectedShiftIdRef.current !== shiftId) setSelectedShift(null);
     selectedShiftIdRef.current = shiftId;
+    drawerReturnFocusRef.current = null;
+    setRequestedShiftId(shiftId);
     setDrawerOpen(true);
     setDetailLoading(true);
     setError('');
@@ -436,13 +449,13 @@ export default function TimekeepingShiftReview({
       updateShiftInWorkspace(res.shift);
       const name = workerDisplayName(res.shift);
       setFeedback(`Approved ${name}'s shift (${formatSecondsAsHours(res.shift.compensable_time.known_compensable_worked_seconds)}).`);
-      await loadWorkspace({ preserveSelection: true });
+      await loadWorkspaceRef.current({ preserveSelection: true });
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setConflictMessage(
           `${workerDisplayName(shift)}'s shift was updated by another reviewer. Open Fix to review the latest times before approving.`,
         );
-        await loadWorkspace({ preserveSelection: true });
+        await loadWorkspaceRef.current({ preserveSelection: true });
       } else {
         setError(err instanceof Error ? err.message : `Could not approve ${workerDisplayName(shift)}'s shift.`);
       }
@@ -485,6 +498,7 @@ export default function TimekeepingShiftReview({
     selectedShift,
     decisionStatus,
     otStatus,
+    otStatusEdited,
     decisionReason,
     corrClockIn,
     corrClockOut,
@@ -506,9 +520,20 @@ export default function TimekeepingShiftReview({
     targetShift: TimekeepingShiftReviewItem,
     targetSeq: number,
     reasonText: string,
+    onConflict?: () => void,
   ): Promise<TimekeepingShiftReviewItem | null> => {
     const preview = buildCorrectionPreview(targetShift);
     if (!preview.valid) return null;
+    if (
+      !preview.usingRealBreaks
+      && (parseValidBreakMinutes(corrPaidBreakMins) === null || parseValidBreakMinutes(corrUnpaidBreakMins) === null)
+    ) {
+      setCorrectionStatus({
+        tone: 'error',
+        message: 'Break minutes must be 0 or greater.',
+      });
+      return null;
+    }
 
     const draftSnapshot: StaleCorrectionDraft = {
       shiftId: targetShift.id,
@@ -573,6 +598,7 @@ export default function TimekeepingShiftReview({
       if (err instanceof ApiError && err.status === 409) {
         await refreshAfterConflict(targetShift.id, targetSeq, err.message, () => {
           setStaleCorrectionDraft(draftSnapshot);
+          onConflict?.();
         });
       } else {
         setCorrectionStatus({
@@ -588,6 +614,7 @@ export default function TimekeepingShiftReview({
     if (!selectedShift || !decisionReason.trim() || !corrClockIn || !corrClockOut) return;
     if (refreshBlockedShiftId === selectedShift.id) return;
     if (staleCorrectionDraft && staleCorrectionDraft.shiftId === selectedShift.id) return;
+    if (hasInvalidBreakMinutes) return;
 
     const targetShift = selectedShift;
     const targetSeq = selectionSeqRef.current;
@@ -600,7 +627,7 @@ export default function TimekeepingShiftReview({
     try {
       const updated = await submitCorrection(targetShift, targetSeq, decisionReason.trim());
       if (updated) {
-        await loadWorkspace({ preserveSelection: true });
+        await loadWorkspaceRef.current({ preserveSelection: true });
       }
     } finally {
       savingRef.current = false;
@@ -620,7 +647,7 @@ export default function TimekeepingShiftReview({
     if (decisionReasonRequired(decisionStatus, otStatus, shouldApplyTimeEdits) && !trimmedReason) return;
 
     if (shouldApplyTimeEdits) {
-      if (!corrClockIn || !corrClockOut) return;
+      if (!corrClockIn || !corrClockOut || hasInvalidBreakMinutes) return;
       const preview = buildCorrectionPreview(selectedShift);
       if (!preview.valid) return;
     }
@@ -642,7 +669,16 @@ export default function TimekeepingShiftReview({
     let resolvedOtStatus: OvertimeAuthorizationStatus = submittedOtStatus;
     try {
       if (shouldApplyTimeEdits) {
-        const correctedShift = await submitCorrection(targetShift, targetSeq, trimmedReason);
+        const correctedShift = await submitCorrection(targetShift, targetSeq, trimmedReason, () => {
+          setStaleDecisionDraft({
+            shiftId: targetShift.id,
+            staleRevisionToken: targetShift.source_revision.revision_token,
+            reviewStatus: submittedStatus,
+            otStatus: submittedOtStatus,
+            otStatusEdited: otWasEdited,
+            reason: trimmedReason,
+          });
+        });
         if (!correctedShift) return;
         correctionCommitted = true;
         shiftForDecision = correctedShift;
@@ -678,8 +714,9 @@ export default function TimekeepingShiftReview({
             ? `Marked ${name}'s shift as Needs a fix.`
             : `Denied ${name}'s shift.`;
       setFeedback(msg);
+      drawerReturnFocusRef.current = headingRef.current;
       closeDrawer(true);
-      await loadWorkspace({ preserveSelection: false });
+      await loadWorkspaceRef.current({ preserveSelection: false });
     } catch (err) {
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       if (err instanceof ApiError && err.status === 409) {
@@ -689,6 +726,7 @@ export default function TimekeepingShiftReview({
             staleRevisionToken: shiftForDecision.source_revision.revision_token,
             reviewStatus: submittedStatus,
             otStatus: resolvedOtStatus,
+            otStatusEdited: otWasEdited,
             reason: trimmedReason,
           });
         });
@@ -743,7 +781,7 @@ export default function TimekeepingShiftReview({
       setSelectedShift(fresh.shift);
       hydrateFormsFromShift(fresh.shift);
       setFeedback('Saved employer confirmation.');
-      await loadWorkspace({ preserveSelection: true });
+      await loadWorkspaceRef.current({ preserveSelection: true });
     } catch (err) {
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       if (
@@ -773,7 +811,7 @@ export default function TimekeepingShiftReview({
     setDecisionStatus(staleDecisionDraft.reviewStatus);
     setOtStatus(staleDecisionDraft.otStatus);
     setDecisionStatusEdited(true);
-    setOtStatusEdited(true);
+    setOtStatusEdited(staleDecisionDraft.otStatusEdited);
     setDecisionReason(staleDecisionDraft.reason);
     setStaleDecisionDraft(null);
     setConflictMessage('');
@@ -840,6 +878,17 @@ export default function TimekeepingShiftReview({
     selectedShift && staleCorrectionDraft && staleCorrectionDraft.shiftId === selectedShift.id,
   );
   const correctionPreview = selectedShift ? buildCorrectionPreview(selectedShift) : null;
+  const paidBreakError =
+    selectedShift && selectedShift.status === 'completed' && !correctionPreview?.usingRealBreaks
+    && parseValidBreakMinutes(corrPaidBreakMins) === null
+      ? 'Enter 0 or more minutes.'
+      : undefined;
+  const unpaidBreakError =
+    selectedShift && selectedShift.status === 'completed' && !correctionPreview?.usingRealBreaks
+    && parseValidBreakMinutes(corrUnpaidBreakMins) === null
+      ? 'Enter 0 or more minutes.'
+      : undefined;
+  const hasInvalidBreakMinutes = Boolean(paidBreakError || unpaidBreakError);
   const effectiveTimeEdits = Boolean(selectedShift && selectedShift.status === 'completed' && hasTimeEdits);
   const isDecisionReasonRequired = decisionReasonRequired(decisionStatus, otStatus, effectiveTimeEdits);
   const isDecisionSubmitDisabled =
@@ -847,7 +896,7 @@ export default function TimekeepingShiftReview({
     || isDecisionBlockedByStaleDraft
     || isBlockedByStaleCorrection
     || (isDecisionReasonRequired && !decisionReason.trim())
-    || (effectiveTimeEdits && (!corrClockIn || !corrClockOut || correctionPreview?.valid === false));
+    || (effectiveTimeEdits && (!corrClockIn || !corrClockOut || hasInvalidBreakMinutes || correctionPreview?.valid === false));
 
   const realBreaksStaleEdited = Boolean(
     staleCorrectionDraft && Object.values(staleCorrectionDraft.realBreaks).some((draft) => draft.touched),
@@ -914,7 +963,13 @@ export default function TimekeepingShiftReview({
       {/* Page Header */}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold tracking-tight text-neutral-900">Review shifts</h1>
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className="text-2xl font-semibold tracking-tight text-neutral-900 focus:outline-none"
+          >
+            Review shifts
+          </h1>
           <p className="mt-1 text-sm text-neutral-600">
             Check worked hours, approve clean shifts in one click, or open any shift to fix times and breaks.
           </p>
@@ -1124,7 +1179,7 @@ export default function TimekeepingShiftReview({
                       : 'border-neutral-200 bg-white text-neutral-700 hover:border-neutral-300 hover:bg-neutral-50'
                   }`}
                 >
-                  <span>Needs attention</span>
+                  <span>Has alerts</span>
                   <span
                     className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
                       exceptionsOnly
@@ -1152,7 +1207,9 @@ export default function TimekeepingShiftReview({
                 <CardContent className="space-y-3 py-10 text-center">
                   <p className="text-sm font-medium text-neutral-700">
                     {searchQuery.trim()
-                      ? `No shifts match “${searchQuery.trim()}”.`
+                      ? workspace.pagination?.next_cursor
+                        ? `No shifts on this page match “${searchQuery.trim()}”. Check older shifts or clear the search.`
+                        : `No shifts on this page match “${searchQuery.trim()}”.`
                       : workspace.pagination?.next_cursor
                         ? 'No matching shifts on this page. Check older shifts to continue.'
                         : 'No shifts match the current filters on this page.'}
@@ -1233,7 +1290,7 @@ export default function TimekeepingShiftReview({
                                   </p>
                                   {shift.compensable_time.weekly_overtime_seconds > 0 && (
                                     <p className="text-[11px] font-semibold tabular-nums text-warning-800">
-                                      +{formatSecondsAsHours(shift.compensable_time.weekly_overtime_seconds)} OT
+                                      Week OT +{formatSecondsAsHours(shift.compensable_time.weekly_overtime_seconds)}
                                     </p>
                                   )}
                                 </div>
@@ -1285,7 +1342,7 @@ export default function TimekeepingShiftReview({
                               </p>
                               {shift.compensable_time.weekly_overtime_seconds > 0 && (
                                 <p className="text-[11px] font-semibold tabular-nums text-warning-800">
-                                  +{formatSecondsAsHours(shift.compensable_time.weekly_overtime_seconds)} OT
+                                  Week OT +{formatSecondsAsHours(shift.compensable_time.weekly_overtime_seconds)}
                                 </p>
                               )}
                             </div>
@@ -1368,6 +1425,7 @@ export default function TimekeepingShiftReview({
       <ShiftFixDrawer
         open={drawerOpen}
         onClose={closeDrawer}
+        returnFocusRef={drawerReturnFocusRef}
         audience={audience}
         canAttest={canAttest}
         shift={selectedShift}
@@ -1375,9 +1433,9 @@ export default function TimekeepingShiftReview({
         saving={saving}
         error={error}
         conflictMessage={conflictMessage}
-        refreshBlocked={Boolean(selectedShift && refreshBlockedShiftId === selectedShift.id)}
+        refreshBlocked={Boolean(requestedShiftId && refreshBlockedShiftId === requestedShiftId)}
         onRetryRefresh={() => {
-          if (selectedShift) void openShiftDrawer(selectedShift.id);
+          if (requestedShiftId) void openShiftDrawer(requestedShiftId);
         }}
         decisionStatus={decisionStatus}
         onDecisionStatusChange={(status) => {
@@ -1400,6 +1458,8 @@ export default function TimekeepingShiftReview({
         corrUnpaidBreakMins={corrUnpaidBreakMins}
         corrPaidBreakEdited={corrPaidBreakEdited}
         corrUnpaidBreakEdited={corrUnpaidBreakEdited}
+        paidBreakError={paidBreakError}
+        unpaidBreakError={unpaidBreakError}
         hasTimeEdits={hasTimeEdits}
         onCorrClockInChange={(value) => {
           resetPriorOtApprovalOnTimeEdit();

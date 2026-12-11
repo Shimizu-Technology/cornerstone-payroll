@@ -164,17 +164,24 @@ export function formatBreakLabel(
   return `${humanizeStatus(type)} · ${shiftBreak.paid ? 'Paid' : 'Unpaid'}`;
 }
 
+function formatShortMealDuration(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const remSecs = seconds % 60;
+  return remSecs === 0 ? `${mins}m` : `${mins}m ${remSecs}s`;
+}
+
 export function formatShiftBreakSummary(shift: TimekeepingShiftReviewItem): string {
   if (!shift.effective.corrected && shift.breaks.length > 0) {
     const labels = shift.breaks.map((shiftBreak) => {
       if (!shiftBreak.ended_at || shiftBreak.status !== 'completed') {
         return 'Break in progress';
       }
-      const mins = Math.round((shiftBreak.duration_seconds ?? 0) / 60);
+      const seconds = shiftBreak.duration_seconds ?? 0;
       const isMeal = shiftBreak.break_type === 'unpaid_meal' || shiftBreak.break_type === 'meal';
-      if (isMeal && shiftBreak.paid && shiftBreak.duration_seconds !== null && shiftBreak.duration_seconds < QUALIFYING_UNPAID_MEAL_SECONDS) {
-        return `Meal break · Paid (under 30 min, ${mins}m)`;
+      if (isMeal && shiftBreak.paid && shiftBreak.duration_seconds !== null && seconds < QUALIFYING_UNPAID_MEAL_SECONDS) {
+        return `Meal break · Paid (under 30 min, ${formatShortMealDuration(seconds)})`;
       }
+      const mins = Math.round(seconds / 60);
       return mins > 0 ? `${formatBreakLabel(shiftBreak)} (${mins}m)` : formatBreakLabel(shiftBreak);
     });
     return labels.join(' · ');
@@ -182,10 +189,10 @@ export function formatShiftBreakSummary(shift: TimekeepingShiftReviewItem): stri
 
   const parts: string[] = [];
   if (shift.effective.unpaid_break_seconds > 0) {
-    parts.push(`${Math.round(shift.effective.unpaid_break_seconds / 60)}m meal · unpaid`);
+    parts.push(`${Math.round(shift.effective.unpaid_break_seconds / 60)}m unpaid meal`);
   }
   if (shift.effective.paid_break_seconds > 0) {
-    parts.push(`${Math.round(shift.effective.paid_break_seconds / 60)}m rest · paid`);
+    parts.push(`${Math.round(shift.effective.paid_break_seconds / 60)}m paid breaks`);
   }
   return parts.length > 0 ? parts.join(' · ') : 'No breaks recorded';
 }
@@ -213,8 +220,17 @@ export function formatBreakMinutesInput(seconds: number): string {
   return String(Number((seconds / 60).toFixed(4)));
 }
 
+export function parseValidBreakMinutes(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return 0;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value < 0) return null;
+  return value;
+}
+
 export function breakMinutesToSeconds(minutes: string): number {
-  return Math.max(0, Math.round(Number(minutes || '0') * 60));
+  const parsed = parseValidBreakMinutes(minutes);
+  return parsed === null ? 0 : Math.round(parsed * 60);
 }
 
 export function formatGuamWorkDate(workDate: string): string {
