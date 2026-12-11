@@ -7,8 +7,8 @@ RSpec.describe "AddTaxClientRoleAndOrganizationPortalHostLabel database constrai
   let(:org_a) { create(:organization, name: "Org Alpha") }
   let(:org_b) { create(:organization, name: "Org Beta") }
 
-  it "keeps Payroll RLS counts intact alongside registered Tax isolated tables and functions (EXPECT_RLS=256, Tax=24, Website=0, ISO_FUNCS=8)" do
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(256)
+  it "keeps Payroll RLS counts intact alongside registered Tax isolated tables and functions (EXPECT_RLS=260, Tax=24, Website=0, ISO_FUNCS=8)" do
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(260)
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(24)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(0)
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(8)

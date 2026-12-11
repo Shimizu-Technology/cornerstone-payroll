@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import {
   ArrowLeft,
   CheckCircle2,
+  ClipboardList,
   Clock,
   Coffee,
   FileCheck2,
@@ -40,6 +41,7 @@ import { useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { shortDate } from './format';
 import { Card, Chip, EmpButton, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
+import { WORK_LINES_PATH } from './work-lines';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
 
 interface PendingClockAttempt {
@@ -2202,6 +2204,16 @@ export function ClockScreen(): ReactElement {
             </>
           ) : null}
           {clock.recordRetryError && <FormMessage tone="bad">{clock.recordRetryError}</FormMessage>}
+        </Card>
+      )}
+
+      {clock.state.status === 'ready' && clock.state.data.practiceChoices && (
+        <Card title="Work details">
+          <p className="text-sm text-neutral-700">Log your day by client and task, or split a finished session across clients.</p>
+          <Link to={WORK_LINES_PATH} className="emp-btn emp-btn-secondary emp-btn-small mt-3" onClick={focusHeadingOnNextScreen}>
+            <ClipboardList aria-hidden="true" className="size-4" />
+            Log my day or split a session
+          </Link>
         </Card>
       )}
 

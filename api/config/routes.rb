@@ -251,6 +251,9 @@ Rails.application.routes.draw do
         get :workspaces, to: "workspaces#show", format: false
         get :time_only, to: "time_only#show", format: false
         post "time_only/entries", to: "time_only#create_entry", format: false
+        get :work_lines, to: "work_lines#show", format: false
+        post "work_lines/day_logs", to: "work_lines#create_day_log", format: false
+        post "work_lines/splits", to: "work_lines#split_shift", format: false
         get :schedule, to: "schedule#show", format: false
         get :kiosk_pin, to: "kiosk_pin#show", format: false
         patch :kiosk_pin, to: "kiosk_pin#update", format: false
@@ -1014,6 +1017,11 @@ Rails.application.routes.draw do
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
         post "timekeeping_reviews/shifts/:shift_id/exceptions/attest", to: "timekeeping_reviews#attest_exception", format: false
+        get  "timekeeping_work_details", to: "timekeeping_work_details#index"
+        put  "timekeeping_work_details/settings", to: "timekeeping_work_details#update_settings"
+        post "timekeeping_work_details/shifts/:shift_id/lines", to: "timekeeping_work_details#correct_shift"
+        post "timekeeping_work_details/day_logs/:id/lines", to: "timekeeping_work_details#correct_day_log"
+        post "timekeeping_work_details/day_logs/:id/approve", to: "timekeeping_work_details#approve_day_log"
         get  "timekeeping_activity_history", to: "timekeeping_activity_history#index", format: false
         get  "timekeeping_activity_history/export", to: "timekeeping_activity_history#export", format: false
         get  "timekeeping_workforce_exports", to: "timekeeping_workforce_exports#show", format: false

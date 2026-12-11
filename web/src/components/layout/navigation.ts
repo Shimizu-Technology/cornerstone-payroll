@@ -24,6 +24,7 @@ import {
   ChartLine,
   ClipboardCheck,
   ClipboardList,
+  ClipboardPen,
   Clock,
   Eye,
   FileBarChart2,
@@ -699,6 +700,22 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     icon: Clock,
     keywords: ['timekeeping', 'shift review', 'corrections', 'punches', 'missed punch', 'clock in', 'timecard'],
     matchesTab: (tab) => tab !== 'report',
+  },
+  {
+    id: 'timekeeping-work-details',
+    label: 'Work details',
+    hint: 'Required client, category and task',
+    formerLabel: 'Work details & Unassigned',
+    description: 'Review staff work lines, day logs, and unassigned client work details.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId
+        ? `/companies/${ctx.activeCompanyId}/timekeeping-work-details`
+        : '/timekeeping-work-details',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    icon: ClipboardPen,
+    keywords: ['timekeeping', 'work details', 'unassigned', 'day logs', 'split work', 'log my day'],
   },
   {
     id: 'timekeeping-assignments',

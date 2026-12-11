@@ -1197,6 +1197,13 @@ module Timekeeping
       end
     end
 
+    # Practice work lines (Timekeeping::WorkLines::Worker) write under the
+    # same worker locks and fresh authorization as a punch, then lock the
+    # shift and work log rows after the clock subject.
+    def with_worker_write_locks(create_subject:, &)
+      with_fenced_write_locks(create_subject: create_subject, &)
+    end
+
     private
 
     attr_reader :context, :company, :employee, :actor, :link, :azp, :origin, :impersonated, :verified_session,

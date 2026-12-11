@@ -15,6 +15,7 @@ require_relative "../db/migrate/support/timekeeping_kiosk_guards"
 require_relative "../db/migrate/support/timekeeping_policy_settings_guards"
 require_relative "../db/migrate/support/timekeeping_shift_review_guards"
 require_relative "../db/migrate/support/timekeeping_time_only_guards"
+require_relative "../db/migrate/support/timekeeping_work_line_guards"
 require_relative "../db/migrate/support/audit_log_append_only_guards"
 require_relative "../db/migrate/support/company_organization_move_guard"
 require_relative "../db/migrate/support/loan_schedule_guards"
@@ -140,6 +141,7 @@ module DatabaseIntegrity
       TimekeepingShiftReviewGuards.schema_sql +
       TimekeepingTimeOnlyGuards.schema_sql +
       TimekeepingPracticeChoiceGuards.schema_sql +
+      TimekeepingWorkLineGuards.schema_sql +
       AuditLogAppendOnlyGuards.schema_sql(schema) +
       CompanyOrganizationMoveGuard.schema_sql(schema) +
       LoanScheduleGuards.schema_sql +

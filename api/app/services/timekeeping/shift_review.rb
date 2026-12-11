@@ -1178,6 +1178,13 @@ module Timekeeping
       snapshot.merge(decision_current: decision_current, policy_summary: policy_summary)
     end
 
+    # Practice work-line corrections (Timekeeping::WorkLines::Review) take the
+    # same reviewer locks and checks as a shift correction.
+    def with_shift_review_locks(company:, actor:, shift_id:, request_method:, action_name:, &)
+      with_locked_review_context(company: company, actor: actor, shift_id: shift_id, request_method: request_method,
+        action_name: action_name, &)
+    end
+
     # Public batch seam for workforce hours exports (#883): each shift's
     # current review status by the same #914 material snapshot and decision
     # freshness check as the review queue, with policy context loaded once
