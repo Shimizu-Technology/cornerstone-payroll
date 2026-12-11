@@ -265,6 +265,16 @@ export function staffReportOnlyCsp({ apiOrigin: api, apiWsOrigin, clerkOrigin, p
   ].join('; ')
 }
 
+// Vite names every file in /assets/ after a hash of its contents, so a given
+// URL never changes. Without this Netlify serves them with max-age=0, and each
+// visit spends a round trip per file asking whether it changed. The staff "/*"
+// block sets no Cache-Control, so Netlify's rule merging leaves this one alone.
+export const STAFF_ASSET_CACHE_RULE = [
+  '',
+  '/assets/*',
+  '  Cache-Control: public, max-age=31536000, immutable',
+]
+
 export function renderStaffHeaders(origins) {
   const cspReportOnly = staffReportOnlyCsp(origins)
   return [
@@ -277,6 +287,7 @@ export function renderStaffHeaders(origins) {
     '  Referrer-Policy: no-referrer',
     '  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()',
     '  Cross-Origin-Opener-Policy: same-origin-allow-popups',
+    ...STAFF_ASSET_CACHE_RULE,
     '',
   ].join('\n')
 }

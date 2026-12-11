@@ -304,7 +304,22 @@ describe('employee site deploy files', () => {
     expect(redirects).not.toContain('{{API_ORIGIN}}');
   });
 
-  it('keeps the staff template when no external API origin is configured', () => {
+  it('caches hashed staff assets for a year and leaves the page shell revalidating', () => {
+    const dist = tempDir();
+    writeFileSync(path.join(dist, 'index.html'), 'app shell');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    main({ VITE_APP_SURFACE: 'staff', VITE_API_URL: 'https://api-staging.example.test/api/v1' }, { distDir: dist });
+    log.mockRestore();
+    for (const headers of [readFileSync(path.join(dist, '_headers'), 'utf8'), read('public', '_headers')]) {
+      const blocks = headers.split(/\n(?=\/)/).map((block) => block.trim());
+      const assets = blocks.find((block) => block.startsWith('/assets/*'));
+      expect(assets).toContain('Cache-Control: public, max-age=31536000, immutable');
+      // Netlify merges overlapping rules, so the catch-all must not set its own Cache-Control.
+      expect(blocks.find((block) => block.startsWith('/*'))).not.toContain('Cache-Control');
+    }
+  });
+
+    it('keeps the staff template when no external API origin is configured', () => {
     const dist = tempDir();
     writeFileSync(path.join(dist, 'index.html'), 'app shell');
     main({ VITE_APP_SURFACE: 'staff', VITE_API_URL: '/api/v1' }, { distDir: dist });
