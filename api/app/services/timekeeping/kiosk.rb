@@ -401,6 +401,20 @@ module Timekeeping
           raise ValidationError.new("site_archived", "Archived sites can't receive time clocks. Restore the site or choose an active site.")
         end
 
+        lockout = KioskLockout.new(
+          company: locked_company,
+          device: device,
+          identification_mode: identification_mode_for(locked_company),
+          now: now
+        )
+        lockout.acquire!
+        if lockout.public_state["state"] == "paused" || device.pin_locked?(now) || device.pause_requires_manager?
+          raise ValidationError.new(
+            "device_paused",
+            "Unlock this paused time clock before moving it to another site."
+          )
+        end
+
         if device.site_id == target_site.id
           active_session = TimekeepingKioskSession.where(company_id: locked_company.id, kiosk_device_id: device.id)
             .active
@@ -410,8 +424,7 @@ module Timekeeping
             device,
             active_session: active_session,
             current_activation_id: activation.id,
-            lockout: KioskLockout.new(company: locked_company, device: device,
-              identification_mode: identification_mode_for(locked_company))
+            lockout: lockout
           )
         end
 
@@ -437,23 +450,30 @@ module Timekeeping
           now: now
         )
 
-        transfer_attrs = if device.paired?
-          {
-            status: "paired",
-            device_token_digest: device.device_token_digest,
-            paired_at: device.paired_at,
-            expires_at: device.expires_at,
-            last_seen_at: device.last_seen_at,
-            renewal_7d_reminded_at: device.renewal_7d_reminded_at,
-            renewal_1d_reminded_at: device.renewal_1d_reminded_at
-          }
-        else
-          {
-            status: "pending_pairing",
-            pairing_code_digest: device.pairing_code_digest,
-            pairing_expires_at: device.pairing_expires_at
-          }
-        end
+        transfer_attrs = {
+          failed_pin_attempts: device.failed_pin_attempts,
+          failed_pin_window_started_at: device.failed_pin_window_started_at,
+          consecutive_pin_failures: device.consecutive_pin_failures,
+          pin_retry_not_before: device.pin_retry_not_before
+        }.merge(
+          if device.paired?
+            {
+              status: "paired",
+              device_token_digest: device.device_token_digest,
+              paired_at: device.paired_at,
+              expires_at: device.expires_at,
+              last_seen_at: device.last_seen_at,
+              renewal_7d_reminded_at: device.renewal_7d_reminded_at,
+              renewal_1d_reminded_at: device.renewal_1d_reminded_at
+            }
+          else
+            {
+              status: "pending_pairing",
+              pairing_code_digest: device.pairing_code_digest,
+              pairing_expires_at: device.pairing_expires_at
+            }
+          end
+        )
 
         device.update!(
           status: "revoked",
@@ -3738,7 +3758,7 @@ module Timekeeping
         intent.update!(
           outcome: "refused",
           outcome_reason: reason,
-          outcome_attended: true,
+          outcome_attended: false,
           outcome_at: now
         )
       end
