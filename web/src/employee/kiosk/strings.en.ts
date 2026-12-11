@@ -328,7 +328,7 @@ export const STRINGS = {
   // Setup and ready (4.17, 4.18): W1b builds these screens
   'setup.title': 'Set up this time clock',
   'setup.workers': "Workers: this time clock isn't set up yet. Tell your manager.",
-  'setup.step1': 'On your phone or computer, open the company in Payroll, then Time-clock kiosks in the left menu.',
+  'setup.step1': 'Open the company in Payroll, then Time-clock kiosks in the left menu.',
   'setup.step2': 'Tap Create pairing code and choose this site.',
   'setup.step3': 'Type the code here. It lasts 15 minutes.',
   'setup.codeLabel': 'Pairing code',
