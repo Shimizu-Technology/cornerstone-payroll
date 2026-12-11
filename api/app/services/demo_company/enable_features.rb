@@ -30,7 +30,8 @@ module DemoCompany
       ModuleSwitch::LOAN_DEDUCTION_SCHEDULES_KEY => "Scheduled loan deductions are turned on per demo company for the " \
         "docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §10 test payroll script, not by demo setup.",
       ModuleSwitch::REGISTER_IMPORT_KEY => "Register import stays off on Harbor Finch; DemoCompany::MultiYearHistory enables it on its own demo company.",
-      ModuleSwitch::WEBSITE_PUBLISHING_KEY => "Company website publishing stays off by default until explicitly enabled for a website demo."
+      ModuleSwitch::WEBSITE_PUBLISHING_KEY => "Company website publishing stays off by default until explicitly enabled for a website demo.",
+      ModuleSwitch::CERTIFIED_PAYROLL_KEY => "Certified payroll is turned on per demo company for its demo script, not by demo setup."
     }.freeze
 
     HARBOR_FINCH_FIXTURE_KEYS = [ Roster::KITCHEN, Roster::CATERING, Roster::MARKET ].freeze

@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_010000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_12_100050) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1042,7 +1042,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_010000) do
     t.index ["turned_off_by_id"], name: "index_company_module_switches_on_turned_off_by_id"
     t.index ["turned_on_by_id"], name: "index_company_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "company_module_switches_checks_array"
-    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying, 'hr.w9_digital'::character varying, 'hr.w4_assisted_signing'::character varying, 'payroll.filing_corrections_and_notices'::character varying, 'timekeeping.phone_clock'::character varying, 'payroll.firm_ops'::character varying, 'payroll.loan_deduction_schedules'::character varying, 'payroll.register_import'::character varying, 'company.website.publishing'::character varying]::text[])", name: "company_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying, 'hr.w9_digital'::character varying, 'hr.w4_assisted_signing'::character varying, 'payroll.filing_corrections_and_notices'::character varying, 'timekeeping.phone_clock'::character varying, 'payroll.firm_ops'::character varying, 'payroll.loan_deduction_schedules'::character varying, 'payroll.register_import'::character varying, 'company.website.publishing'::character varying, 'payroll.certified_payroll'::character varying]::text[])", name: "company_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND turned_off_by_id IS NOT NULL AND off_reason IS NOT NULL AND btrim(off_reason) <> ''::text", name: "company_module_switches_close_fields"
   end
 
