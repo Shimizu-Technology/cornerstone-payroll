@@ -33,7 +33,7 @@ Confirm the deploy is **Live** on the intended revision and check the Render log
 Run without credentials. The POST intentionally omits required data. On a service with multiple instances, repeat the POST across fresh connections and check the returned request IDs against each instance's logs. Use the deploy and per-instance logs to verify instances the probes did not reach.
 
 ```sh
-base=https://cornerstone-payroll-api.onrender.com
+base=https://cornerstone-payroll.onrender.com   # staff web; https://cornerstone-payroll-usw.onrender.com after the Oregon move
 curl -i "$base/up"
 curl -i "$base/health/dependencies"
 for probe in 1 2 3 4 5; do
