@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useEffect } from 'react';
+import { useEffect, type ReactElement } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest';
 import { hasDraft, writeDraft } from '@/components/client-portal/messageDrafts';
 import { readStoredAuthReturnPath, rememberAuthReturnPath } from '@/lib/auth-return-url';
 import { authApi } from '@/services/api';
@@ -35,7 +35,7 @@ vi.mock('@clerk/react', async () => {
 });
 
 /** clerk-js: ends the session, then runs the callback in place of its own page change. */
-const confirmSignOut = async (callback: SignOutCallback) => {
+const confirmSignOut = async (callback: SignOutCallback): Promise<void> => {
   clerk.set({ isLoaded: false, isSignedIn: undefined });
   await callback();
 };
@@ -60,20 +60,26 @@ afterEach(() => {
 });
 
 /** Stands in for Login: it remembers return_to, as the real page does. */
-function LoginPage() {
+function LoginPage(): ReactElement {
   const { search } = useLocation();
   useEffect(() => { rememberAuthReturnPath(new URLSearchParams(search).get('return_to')); }, [search]);
   return <p>Login page</p>;
 }
 
 // Imported after the env stubs: AuthContext picks Clerk or dev mode on load.
-async function renderWorkspace() {
+interface WorkspaceSpies {
+  assign: MockInstance<(url: string) => void>;
+  reload: MockInstance<() => void>;
+  logout: MockInstance<typeof authApi.logout>;
+}
+
+async function renderWorkspace(): Promise<WorkspaceSpies> {
   const auth = await import('./AuthContext');
   const { ProtectedRoute } = await import('@/components/routing/ProtectedRoute');
   const { useSignOutToLogin } = await import('@/hooks/useSignOutToLogin');
   const assign = vi.spyOn(auth.signOutNavigation, 'assign').mockImplementation(() => {});
   const reload = vi.spyOn(auth.signOutNavigation, 'reload').mockImplementation(() => {});
-  function Workspace() {
+  function Workspace(): ReactElement {
     const signOutToLogin = useSignOutToLogin();
     return (
       <>
@@ -82,7 +88,7 @@ async function renderWorkspace() {
       </>
     );
   }
-  function Account() {
+  function Account(): ReactElement {
     const { user } = auth.useAuth();
     return <output data-testid="account">{user?.name ?? 'signed out'}</output>;
   }

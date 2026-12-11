@@ -434,7 +434,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
     const attempt = signOutAttempt.current + 1;
     signOutAttempt.current = attempt;
     const generation = signOutGeneration.current;
-    const clearAccount = () => {
+    const clearAccount = (): void => {
       updateUser(null);
       setAuthProblem(null);
     };
@@ -448,7 +448,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
     // is cleared before this page leaves, so nothing reaches the next login.
     // A timed-out attempt that Clerk completes after a retry started still
     // counts, once, for every attempt.
-    const finish = () => {
+    const finish = (): void => {
       if (signOutFinished.current || signOutGeneration.current !== generation) return;
       signOutFinished.current = true;
       if (options?.showSigningOut) setSignOutStatus('signing_out');
@@ -460,7 +460,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
       if (options?.onSignedOut) options.onSignedOut();
       else signOutNavigation.assign(options?.redirectUrl ?? '/');
     };
-    const fail = () => {
+    const fail = (): void => {
       if (signOutFinished.current || signOutAttempt.current !== attempt || signOutGeneration.current !== generation) return;
       settled = true;
       signOutInFlight.current = null;
@@ -499,7 +499,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
   // stays covered until the reload replaces it, so the workspace never
   // remounts and ProtectedRoute never routes to /login with a return_to.
   useEffect(() => {
-    const restore = (event: PageTransitionEvent) => {
+    const restore = (event: PageTransitionEvent): void => {
       if (!event.persisted || (!signOutInFlight.current && signOutStatusRef.current === 'idle')) return;
       signOutInFlight.current = null;
       signOutFinished.current = false;
