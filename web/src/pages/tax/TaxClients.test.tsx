@@ -9,7 +9,7 @@ import { clientListReturnKey, clientListReturnPath, newClientDraftKey } from '@/
 import type { TaxClientSummary } from '@/services/tax-practice';
 import { TaxClients } from './TaxClients';
 
-const mocks = vi.hoisted(() => ({ listClients: vi.fn(), createClient: vi.fn() }));
+const mocks = vi.hoisted(() => ({ listClients: vi.fn(), createClient: vi.fn(), listReturns: vi.fn() }));
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks }));
 
 const context = { organization_id: 1, organization_name: 'Example Firm', demo: true, user_id: 3, grant_id: 4, tax_role: 'admin' as const };
@@ -42,6 +42,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   sessionStorage.clear();
   mocks.listClients.mockResolvedValue({ items: [client(), client({ id: 12, client_type: 'business', display_name: 'Example Trading LLC', business_name: 'Example Trading LLC', first_name: null, last_name: null, filing_status: null })], page: 1, perPage: 50, total: 2 });
+  mocks.listReturns.mockResolvedValue({ items: [], page: 1, perPage: 100, total: 0 });
 });
 afterEach(cleanup);
 
@@ -82,10 +83,20 @@ describe('Tax client list', () => {
     }
   });
 
-  it('links each client to its own page and shows plain status labels', async () => {
+  it('links each client to its own page, uses the updated search placeholder, and shows the Latest return stage badge', async () => {
     mocks.listClients.mockResolvedValue({ items: [client({ archived: true }), client({ id: 13, display_name: 'Internal firm work', internal: true, client_type: 'business' })], page: 1, perPage: 50, total: 2 });
+    mocks.listReturns.mockResolvedValue({
+      items: [{
+        id: 71, tax_client_id: 11, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'guam',
+        due_on: '2027-04-15', stage: { id: 2, name: 'In Review', color: null, is_terminal: false }, filed_at: null,
+      }],
+      page: 1, perPage: 100, total: 1,
+    });
     renderList();
+    expect(screen.getByPlaceholderText('Search by name, business, email or phone')).toBeTruthy();
     const table = await screen.findByRole('table', { name: 'Tax clients' });
+    expect(within(table).getByRole('columnheader', { name: 'Latest return' })).toBeTruthy();
+    expect(await within(table).findByText('In Review')).toBeTruthy();
     expect(within(table).getByRole('link', { name: /Sample Taxpayer/ }).getAttribute('href')).toBe('/tax/clients/11');
     expect(within(table).getByText('Archived')).toBeTruthy();
     expect(within(table).getByText('Firm’s own work')).toBeTruthy();

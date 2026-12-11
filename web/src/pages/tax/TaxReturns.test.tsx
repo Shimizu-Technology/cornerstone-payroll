@@ -10,7 +10,10 @@ import type { TaxReturnSummary } from '@/services/tax-practice';
 import { TaxReturns } from './TaxReturns';
 
 const mocks = vi.hoisted(() => ({
-  api: { listReturns: vi.fn(), listWorkflowStages: vi.fn(), getClient: vi.fn(), listClients: vi.fn(), createReturn: vi.fn() },
+  api: {
+    listReturns: vi.fn(), listWorkflowStages: vi.fn(), getClient: vi.fn(), listClients: vi.fn(), createReturn: vi.fn(),
+    updateReturn: vi.fn(), transitionReturn: vi.fn(),
+  },
 }));
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks.api }));
 
@@ -47,6 +50,9 @@ beforeEach(() => {
   mocks.api.listReturns.mockResolvedValue({ items: [summary()], page: 1, perPage: 50, total: 1 });
   mocks.api.listWorkflowStages.mockResolvedValue([
     { id: 1, name: 'In Preparation', slug: 'in_preparation', description: null, color: null, position: 0, notify_client: false, is_active: true, requires_signature_before_entry: false, requests_signature_on_entry: false, is_terminal: false, portal_action_kind: 'none', platform_default_key: null },
+    { id: 2, name: 'In Review', slug: 'in_review', description: null, color: null, position: 10, notify_client: false, is_active: true, requires_signature_before_entry: false, requests_signature_on_entry: false, is_terminal: false, portal_action_kind: 'none', platform_default_key: 'in_review' },
+    { id: 3, name: 'Filing', slug: 'filing', description: null, color: null, position: 20, notify_client: false, is_active: true, requires_signature_before_entry: true, requests_signature_on_entry: false, is_terminal: false, portal_action_kind: 'none', platform_default_key: 'filing' },
+    { id: 4, name: 'Complete', slug: 'complete', description: null, color: null, position: 30, notify_client: false, is_active: true, requires_signature_before_entry: false, requests_signature_on_entry: false, is_terminal: true, portal_action_kind: 'none', platform_default_key: 'complete' },
   ]);
   mocks.api.listClients.mockResolvedValue({ items: [], page: 1, perPage: 8, total: 0 });
   mocks.api.getClient.mockResolvedValue({ id: 5, display_name: 'Sample Taxpayer' });
@@ -64,11 +70,13 @@ describe('Returns pipeline', () => {
     expect(sessionStorage.getItem('tax-practice:3:1:return-list-search')).toBe('?year=2026&stage=1&type=notice&agency=guam&payment=unpaid&assigned=me&client=5&page=2');
   });
 
-  it('labels due dates as Guam time and keeps the table header and first column sticky', async () => {
+  it('mentions Guam time once in the subtitle, keeps the table header clean and sticky', async () => {
     renderList();
     const table = await screen.findByRole('table', { name: 'Returns' });
-    expect(within(table).getByText('Due (Guam, ChST)')).toBeTruthy();
+    expect(screen.getByText(/All dates and times are Guam time\./)).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: 'Due' })).toBeTruthy();
     expect(within(table).getByText('Apr 15, 2027')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('ChST');
     expect(table.className).toContain('[&_thead_th]:sticky');
     expect(within(table).getAllByRole('columnheader')[0].className).toContain('sticky');
     expect(within(table).getAllByRole('cell')[0].className).toContain('sticky');
@@ -155,5 +163,72 @@ describe('Returns pipeline', () => {
     renderList();
     expect(await screen.findByText(/Returns couldn’t be loaded/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
+  it('supports 1-click inline Stage and Preparer edits and reverts cleanly if signature gate refuses', async () => {
+    mocks.api.transitionReturn
+      .mockResolvedValueOnce({ ...summary(), stage: { id: 2, name: 'In Review', slug: 'in_review', color: null, is_terminal: false } })
+      .mockRejectedValueOnce(new ApiError('Signature required', 422, undefined, { code: 'signature_required_before_filing' }));
+    mocks.api.updateReturn.mockResolvedValue({ ...summary(), assigned_to: null });
+
+    renderList();
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    const stageSelect = within(table).getByLabelText('Stage for Sample Taxpayer 2026') as HTMLSelectElement;
+    expect(stageSelect.value).toBe('1');
+
+    await userEvent.selectOptions(stageSelect, '2');
+    await waitFor(() => expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 2));
+    expect(stageSelect.value).toBe('2');
+
+    // Moving to Filing without signature is refused and select reverts cleanly to stage 2
+    await userEvent.selectOptions(stageSelect, '3');
+    expect(await screen.findByText(/needs the taxpayer’s signature marked Signed or Waived before moving to Filing/)).toBeTruthy();
+    expect(stageSelect.value).toBe('2');
+
+    const preparerSelect = within(table).getByLabelText('Preparer for Sample Taxpayer 2026') as HTMLSelectElement;
+    await userEvent.selectOptions(preparerSelect, '');
+    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { assigned_to_id: null }));
+    expect(preparerSelect.value).toBe('');
+  });
+
+  it('filters to Waiting for my review, Late returns with red Late badge, and hides finished returns by default', async () => {
+    mocks.api.listReturns.mockResolvedValue({
+      items: [
+        summary({ id: 71, client_display_name: 'Late Review Client', due_on: '2025-04-15', stage: { id: 2, name: 'In Review', slug: 'in_review', color: null, is_terminal: false }, reviewed_by: { id: 3, name: 'Sample Checker' } }),
+        summary({ id: 72, client_display_name: 'On Track Client', due_on: '2029-04-15', stage: { id: 1, name: 'In Preparation', slug: 'in_preparation', color: null, is_terminal: false }, reviewed_by: { id: 9, name: 'Other Checker' } }),
+        summary({ id: 73, client_display_name: 'Complete Client', due_on: '2025-04-15', stage: { id: 4, name: 'Complete', slug: 'complete', color: null, is_terminal: true } }),
+      ],
+      page: 1, perPage: 50, total: 3,
+    });
+    renderList();
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    // Complete return is hidden by default
+    expect(within(table).queryByText('Complete Client')).toBeNull();
+    expect(within(table).getByText('Late Review Client')).toBeTruthy();
+    expect(within(table).getByText('Late')).toBeTruthy();
+
+    // Waiting for my review chip filters to reviewed_by === 3 & In Review
+    await userEvent.click(screen.getByRole('button', { name: /Waiting for my review/ }));
+    await waitFor(() => expect(within(table).queryByText('On Track Client')).toBeNull());
+    expect(within(table).getByText('Late Review Client')).toBeTruthy();
+
+    // Clear and show Finished
+    await userEvent.click(screen.getByRole('button', { name: /Clear filters/ }));
+    await userEvent.click(screen.getByRole('radio', { name: 'Finished' }));
+    await waitFor(() => expect(within(screen.getByRole('table', { name: 'Returns' })).getByText('Complete Client')).toBeTruthy());
+    expect(within(screen.getByRole('table', { name: 'Returns' })).queryByText('On Track Client')).toBeNull();
+  });
+
+  it('allows setting Reviewer right when creating a new return', async () => {
+    mocks.api.listClients.mockResolvedValue({ items: [{ id: 5, display_name: 'Sample Taxpayer' }], page: 1, perPage: 8, total: 1 });
+    mocks.api.createReturn.mockResolvedValue(summary({ id: 99 }));
+    renderList('/tax/returns?new=return');
+    const dialog = await screen.findByRole('dialog', { name: 'New tax return' });
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Sample Taxpayer' }));
+    await userEvent.selectOptions(within(dialog).getByLabelText('Reviewer'), '3');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create return' }));
+    await waitFor(() => expect(mocks.api.createReturn).toHaveBeenCalledWith(expect.objectContaining({
+      tax_client_id: 5, reviewed_by_id: 3,
+    })));
   });
 });

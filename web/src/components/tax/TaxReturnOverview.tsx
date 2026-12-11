@@ -1,5 +1,5 @@
 import { useState, type FormEvent, type ReactElement } from 'react';
-import { ArrowRightLeft, PenLine } from 'lucide-react';
+import { ArrowRightLeft, ClipboardCheck, PenLine } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -8,8 +8,8 @@ import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import {
-  centsToDollarsInput, errorCode, FILED_STATUSES, formatCents, guamDueLabel, JURISDICTION_LABELS, OUTCOME_LABELS, parseDollarsToCents,
-  RETURN_FILING_STATUS_LABELS, SIGNATURE_STATUS_LABELS, signatureComplete, validationMessage,
+  centsToDollarsInput, errorCode, FILED_STATUSES, formatCents, guamDueLabel, isInReviewStage, JURISDICTION_LABELS, OUTCOME_LABELS,
+  parseDollarsToCents, RETURN_FILING_STATUS_LABELS, SIGNATURE_STATUS_LABELS, signatureComplete, validationMessage,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import {
@@ -17,6 +17,8 @@ import {
   type TaxWorkflowStage,
 } from '@/services/tax-practice';
 import { DetailItem } from './TaxFormParts';
+import { PersonSelect } from './TaxPickers';
+import { useTaxPractice } from './TaxPracticeContext';
 import { useReturnDraft } from './useReturnDraft';
 import { useSingleFlight } from './useSingleFlight';
 
@@ -53,14 +55,19 @@ interface StagePanelProps extends PanelProps {
 }
 
 export function TaxReturnStagePanel({ taxReturn, stages, stagesFailed = false, onRetryStages, onSaved }: StagePanelProps): ReactElement {
+  const context = useTaxPractice();
   const [target, setTarget] = useState('');
   const [busy, run] = useSingleFlight();
   const [failure, setFailure] = useState<string>();
   const [signatureRefused, setSignatureRefused] = useState(false);
   const [notice, setNotice] = useState<string>();
+  const [pickingReviewer, setPickingReviewer] = useState(false);
+  const [pendingReviewerId, setPendingReviewerId] = useState('');
   const choices = stages.filter((stage) => stage.is_active && stage.id !== taxReturn.stage?.id);
   const targetStage = stages.find((stage) => String(stage.id) === target);
   const needsSignature = Boolean(targetStage?.requires_signature_before_entry && !signatureComplete(taxReturn.signature_status));
+  const inReviewStage = stages.find((stage) => stage.is_active && isInReviewStage(stage));
+  const canSendForReview = Boolean(inReviewStage && taxReturn.stage?.id !== inReviewStage.id && !taxReturn.stage?.is_terminal);
 
   async function move(): Promise<void> {
     if (!targetStage) return;
@@ -72,12 +79,51 @@ export function TaxReturnStagePanel({ taxReturn, stages, stagesFailed = false, o
         const saved = await taxPracticeApi.transitionReturn(taxReturn.id, targetStage.id);
         onSaved(saved);
         setTarget('');
+        setPickingReviewer(false);
         setNotice(`Moved to ${targetStage.name}.${saved.signature_status === 'requested' && taxReturn.signature_status !== 'requested' ? ' A signature request was recorded.' : ''}`);
       } catch (error) {
         if (errorCode(error) === SIGNATURE_REFUSAL) setSignatureRefused(true);
         else setFailure(`${validationMessage(error, 'The return couldn’t be moved.')} It stayed where it was.`);
       }
     });
+  }
+
+  async function sendForReview(reviewerId?: number | null): Promise<void> {
+    if (!inReviewStage) return;
+    await run(async () => {
+      setFailure(undefined);
+      setSignatureRefused(false);
+      setNotice(undefined);
+      try {
+        let current = taxReturn;
+        if (reviewerId !== undefined && reviewerId !== (taxReturn.reviewed_by?.id ?? null)) {
+          current = await taxPracticeApi.updateReturn(taxReturn.id, { reviewed_by_id: reviewerId });
+          onSaved(current);
+        }
+        const saved = await taxPracticeApi.transitionReturn(taxReturn.id, inReviewStage.id);
+        onSaved(saved);
+        setTarget('');
+        setPickingReviewer(false);
+        setPendingReviewerId('');
+        const reviewerName = saved.reviewed_by?.name ?? current.reviewed_by?.name;
+        setNotice(reviewerName ? `Sent to ${inReviewStage.name} for ${reviewerName}.` : `Moved to ${inReviewStage.name}.`);
+      } catch (error) {
+        if (errorCode(error) === SIGNATURE_REFUSAL) setSignatureRefused(true);
+        else setFailure(`${validationMessage(error, 'The return couldn’t be sent for review.')} Check the return and try again.`);
+      }
+    });
+  }
+
+  function startSendForReview(): void {
+    setFailure(undefined);
+    setSignatureRefused(false);
+    setNotice(undefined);
+    if (taxReturn.reviewed_by?.id) {
+      void sendForReview();
+    } else {
+      setPendingReviewerId('');
+      setPickingReviewer(true);
+    }
   }
 
   async function markSignature(status: 'signed' | 'waived'): Promise<void> {
@@ -117,7 +163,7 @@ export function TaxReturnStagePanel({ taxReturn, stages, stagesFailed = false, o
           {onRetryStages && <Button type="button" variant="outline" onClick={onRetryStages}>Try again</Button>}
         </Alert>
       )}
-      <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-end">
+      <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
         <div className="sm:w-80">
           <Select label="Move to" value={target} disabled={busy || choices.length === 0} onChange={(event) => { setTarget(event.target.value); setSignatureRefused(false); setFailure(undefined); }}>
             <option value="">{stagesFailed ? 'Stages couldn’t load' : choices.length === 0 ? 'No other active stage' : 'Choose a stage'}</option>
@@ -129,7 +175,41 @@ export function TaxReturnStagePanel({ taxReturn, stages, stagesFailed = false, o
         <Button type="button" disabled={!targetStage} loading={busy} onClick={() => { void move(); }}>
           <ArrowRightLeft aria-hidden="true" className="mr-2 h-4 w-4" />Move return
         </Button>
+        {canSendForReview && (
+          <Button type="button" variant="outline" disabled={busy} onClick={startSendForReview}>
+            <ClipboardCheck aria-hidden="true" className="mr-2 h-4 w-4" />Send for review
+          </Button>
+        )}
       </div>
+      {pickingReviewer && inReviewStage && (
+        <div className="mt-4 space-y-3 rounded-xl border border-primary-200 bg-primary-50/40 p-3.5">
+          <p className="text-sm font-semibold text-neutral-950">Choose who should review this return (optional)</p>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+            <div className="sm:w-64">
+              <PersonSelect
+                label="Reviewer for this hand-off"
+                value={pendingReviewerId}
+                current={taxReturn.reviewed_by}
+                userId={context.user_id}
+                disabled={busy}
+                onChange={setPendingReviewerId}
+              />
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Button
+                type="button"
+                loading={busy}
+                onClick={() => { void sendForReview(pendingReviewerId ? Number(pendingReviewerId) : null); }}
+              >
+                Confirm &amp; send for review
+              </Button>
+              <Button type="button" variant="ghost" disabled={busy} onClick={() => setPickingReviewer(false)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
       {needsSignature && !signatureRefused && (
         <p className="mt-2 text-sm text-warning-900">
           {targetStage?.name} needs the taxpayer’s signature marked Signed or Waived first. It’s {SIGNATURE_STATUS_LABELS[taxReturn.signature_status ?? 'not_needed'].toLowerCase()} now.
@@ -289,29 +369,107 @@ export function TaxReturnOutcomePanel({ taxReturn, onSaved }: PanelProps): React
   );
 }
 
-/** The return's other details, read-only; "Edit details" changes them. */
-export function TaxReturnFacts({ taxReturn }: { taxReturn: TaxReturnDetail }): ReactElement {
+interface NotesDraft { notes: string }
+
+const notesDraft = (taxReturn: TaxReturnDetail): NotesDraft => ({ notes: taxReturn.notes ?? '' });
+
+/** The return's details, with Preparer, Reviewer and team notes editable right in place. */
+export function TaxReturnFacts({ taxReturn, onSaved }: { taxReturn: TaxReturnDetail; onSaved?: (saved: TaxReturnDetail) => void }): ReactElement {
+  const context = useTaxPractice();
+  const { draft, edit, settle } = useReturnDraft(taxReturn, notesDraft);
+  const [teamBusy, runTeam] = useSingleFlight();
+  const [teamSaved, setTeamSaved] = useState<string>();
+  const [teamFailure, setTeamFailure] = useState<string>();
+  const [notesBusy, runNotes] = useSingleFlight();
+  const [notesSaved, setNotesSaved] = useState(false);
+  const [notesFailure, setNotesFailure] = useState<string>();
+
+  async function savePerson(field: 'assigned_to_id' | 'reviewed_by_id', rawValue: string): Promise<void> {
+    await runTeam(async () => {
+      setTeamFailure(undefined);
+      setTeamSaved(undefined);
+      try {
+        const next = await taxPracticeApi.updateReturn(taxReturn.id, { [field]: rawValue ? Number(rawValue) : null });
+        onSaved?.(next);
+        setTeamSaved(field === 'assigned_to_id' ? 'Preparer updated.' : 'Reviewer updated.');
+      } catch (error) {
+        setTeamFailure(`${validationMessage(error, 'That assignment couldn’t be saved.')} Nothing was changed.`);
+      }
+    });
+  }
+
+  async function saveNotes(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    await runNotes(async () => {
+      setNotesFailure(undefined);
+      setNotesSaved(false);
+      try {
+        const next = await taxPracticeApi.updateReturn(taxReturn.id, { notes: draft.notes.trim() || null });
+        settle();
+        onSaved?.(next);
+        setNotesSaved(true);
+      } catch (error) {
+        setNotesFailure(`${validationMessage(error, 'Notes couldn’t be saved.')} Nothing was saved.`);
+      }
+    });
+  }
+
   return (
     <section aria-labelledby="tax-return-facts-title" className={card}>
-      <h2 id="tax-return-facts-title" className="text-base font-bold text-neutral-950">Details</h2>
+      <h2 id="tax-return-facts-title" className="text-base font-bold text-neutral-950">Details &amp; team</h2>
       <dl className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <DetailItem label="Agency" value={JURISDICTION_LABELS[taxReturn.jurisdiction] ?? 'Agency'} />
         <DetailItem label="Form" value={taxReturn.form_type && taxReturn.form_type !== 'general' ? taxReturn.form_type : 'Not set'} />
         <DetailItem label="Due" value={guamDueLabel(taxReturn.due_on)} />
-        <DetailItem label="Preparer" value={taxReturn.assigned_to?.name ?? 'Nobody yet'} />
-        <DetailItem label="Reviewer" value={taxReturn.reviewed_by?.name ?? 'Nobody yet'} />
         <DetailItem label="Received" value={taxReturn.received_at ? formatGuamDate(taxReturn.received_at) : 'Not recorded'} />
         <DetailItem label="Outcome" value={taxReturn.tax_outcome_status && taxReturn.tax_outcome_status !== 'unknown'
           ? `${OUTCOME_LABELS[taxReturn.tax_outcome_status]}${taxReturn.tax_outcome_amount_cents ? ` · ${formatCents(taxReturn.tax_outcome_amount_cents)}` : ''}`
           : 'Not known yet'} />
         <DetailItem label="Balance due" value={formatCents(taxReturn.balance_due_cents)} />
       </dl>
-      {taxReturn.notes && (
-        <div className="mt-4 rounded-xl bg-neutral-50 p-3">
-          <p className="text-xs font-semibold text-neutral-600">Notes for your team</p>
-          <p className="mt-1 whitespace-pre-line text-sm text-neutral-900">{taxReturn.notes}</p>
+
+      <div className="mt-5 border-t border-neutral-200 pt-4">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <PersonSelect
+            label="Preparer"
+            value={taxReturn.assigned_to?.id ? String(taxReturn.assigned_to.id) : ''}
+            current={taxReturn.assigned_to}
+            userId={context.user_id}
+            disabled={teamBusy}
+            onChange={(value) => { void savePerson('assigned_to_id', value); }}
+          />
+          <PersonSelect
+            label="Reviewer"
+            value={taxReturn.reviewed_by?.id ? String(taxReturn.reviewed_by.id) : ''}
+            current={taxReturn.reviewed_by}
+            userId={context.user_id}
+            disabled={teamBusy}
+            onChange={(value) => { void savePerson('reviewed_by_id', value); }}
+          />
         </div>
-      )}
+        <div className="mt-2 space-y-2" aria-live="polite">
+          {teamFailure && <Alert tone="error">{teamFailure}</Alert>}
+          {teamSaved && <p role="status" className="text-sm text-success-800">{teamSaved}</p>}
+        </div>
+      </div>
+
+      <form noValidate onSubmit={(event) => { void saveNotes(event); }} className="mt-5 space-y-3 border-t border-neutral-200 pt-4">
+        <div className="space-y-1.5">
+          <label htmlFor={`tax-team-notes-${taxReturn.id}`} className={FIELD_LABEL}>Notes for your team</label>
+          <Textarea
+            id={`tax-team-notes-${taxReturn.id}`}
+            rows={3}
+            placeholder="Add hand-off notes or reminders for your team"
+            value={draft.notes}
+            onChange={(event) => { edit({ notes: event.target.value }); setNotesSaved(false); }}
+          />
+        </div>
+        {notesFailure && <Alert tone="error">{notesFailure}</Alert>}
+        <div className="flex items-center gap-3">
+          <Button type="submit" variant="outline" loading={notesBusy}>Save notes</Button>
+          <span role="status" className="min-h-5 text-sm text-success-800">{notesSaved ? 'Saved.' : ''}</span>
+        </div>
+      </form>
     </section>
   );
 }

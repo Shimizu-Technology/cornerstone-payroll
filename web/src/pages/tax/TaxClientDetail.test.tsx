@@ -263,7 +263,8 @@ describe('Client sections', () => {
     renderDetail('/tax/clients/5/returns');
     expect(await screen.findByText('2026 Individual · Form 1040')).toBeTruthy();
     expect(screen.getByText('In preparation')).toBeTruthy();
-    expect(screen.getByText(/due Apr 15, 2027 \(Guam, ChST\)/)).toBeTruthy();
+    expect(screen.getByText(/due Apr 15, 2027/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain('ChST');
     expect(mocks.api.listClientReturns).toHaveBeenCalledWith(5, expect.any(AbortSignal));
     // Two-way links (UX-04): each return opens its page, and new returns start for this client.
     expect(screen.getByRole('link', { name: /2026 Individual · Form 1040/ }).getAttribute('href')).toBe('/tax/returns/71');
@@ -272,10 +273,27 @@ describe('Client sections', () => {
     expect(screen.getByRole('link', { name: 'Open these in the returns list' }).getAttribute('href')).toBe('/tax/returns?client=5');
   });
 
-  it('manages §7216 consents on their own tab', async () => {
+  it('shows the latest return card on the Overview tab', async () => {
+    mocks.api.listClientReturns.mockResolvedValue({
+      returns: [{
+        id: 71, tax_client_id: 5, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'guam',
+        due_on: '2027-04-15', stage: { id: 1, name: 'In Review', color: null, is_terminal: false }, filed_at: null,
+        assigned_to: { id: 3, name: 'Example Preparer' }, reviewed_by: { id: 4, name: 'Example Checker' },
+      }],
+      meta: { total: 1 },
+    });
+    renderDetail('/tax/clients/5');
+    const card = (await screen.findByRole('heading', { name: 'Latest return' })).closest('section') as HTMLElement;
+    expect(within(card).getByText('2026 Individual · Form 1040')).toBeTruthy();
+    expect(within(card).getByText('In Review')).toBeTruthy();
+    expect(within(card).getByRole('link', { name: 'Open return' }).getAttribute('href')).toBe('/tax/returns/71');
+  });
+
+  it('manages client consents on their own tab with §7216 explained inside', async () => {
     mocks.api.listConsents.mockResolvedValue([]);
     renderDetail('/tax/clients/5/consents');
-    expect(await screen.findByRole('heading', { name: '§7216 consents' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Client consents' })).toBeTruthy();
+    expect(screen.getByText(/IRS §7216/)).toBeTruthy();
     expect(screen.getByRole('button', { name: /Record a signed consent/ })).toBeTruthy();
     expect(await screen.findByRole('heading', { name: 'Use consents' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Disclosure consents' })).toBeTruthy();

@@ -248,7 +248,7 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
               {JURISDICTIONS.map((value) => <option key={value} value={value}>{JURISDICTION_LABELS[value]}</option>)}
             </Select>
             <Input label="Form (optional)" placeholder="For example 1040" autoComplete="off" value={draft.form_type} onChange={(event) => update({ form_type: event.target.value })} />
-            <Input label="Due date (Guam, ChST)" type="date" value={draft.due_on} helperText="The day it’s due in Guam." onChange={(event) => update({ due_on: event.target.value })} />
+            <Input label="Due date" type="date" value={draft.due_on} helperText="The day it’s due in Guam time." onChange={(event) => update({ due_on: event.target.value })} />
             {creating && (
               <Select label="Starting stage" value={draft.stage_id} onChange={(event) => update({ stage_id: event.target.value })}>
                 <option value="">No stage yet</option>
@@ -279,7 +279,7 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
         <FieldGroup title="Who’s working on it">
           <div className="grid gap-3 sm:grid-cols-2">
             <PersonSelect label="Preparer" value={draft.assigned_to_id} current={taxReturn?.assigned_to} userId={context.user_id} onChange={(value) => update({ assigned_to_id: value })} />
-            {!creating && <PersonSelect label="Reviewer" value={draft.reviewed_by_id} current={taxReturn?.reviewed_by} userId={context.user_id} onChange={(value) => update({ reviewed_by_id: value })} />}
+            <PersonSelect label="Reviewer" value={draft.reviewed_by_id} current={taxReturn?.reviewed_by} userId={context.user_id} onChange={(value) => update({ reviewed_by_id: value })} />
           </div>
         </FieldGroup>
         <div className="space-y-1.5">

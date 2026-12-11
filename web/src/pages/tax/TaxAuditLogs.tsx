@@ -196,7 +196,7 @@ export function TaxAuditLogs(): ReactElement {
         <div>
           <h1 className="font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950 sm:text-3xl">Tax audit log</h1>
           <p className="mt-1.5 max-w-2xl text-sm leading-6 text-neutral-600">
-            Every view, download, change and refused attempt in Tax Practice, kept apart from Payroll’s log. Times are Guam (ChST). Only Tax admins see this page.
+            Every view, download, change and refused attempt in Tax Practice, kept apart from Payroll’s log. All dates and times are Guam time. Only Tax admins see this page.
           </p>
         </div>
         <div className="flex flex-col gap-2 sm:flex-row">
@@ -225,8 +225,8 @@ export function TaxAuditLogs(): ReactElement {
             <Input label="Action starts with" placeholder="api/v1/tax_practice/clients" value={actionText} onChange={(event) => setActionText(event.target.value)} />
             <Search aria-hidden="true" className="pointer-events-none absolute bottom-3.5 right-3.5 h-4 w-4 text-neutral-400" />
           </div>
-          <Input label="From (Guam, ChST)" type="date" value={from ?? ''} onChange={(event) => setParam({ from: event.target.value || null })} />
-          <Input label="To (Guam, ChST)" type="date" value={to ?? ''} onChange={(event) => setParam({ to: event.target.value || null })} />
+          <Input label="From" type="date" value={from ?? ''} onChange={(event) => setParam({ from: event.target.value || null })} />
+          <Input label="To" type="date" value={to ?? ''} onChange={(event) => setParam({ to: event.target.value || null })} />
         </div>
         {(actor || client || filtered) && (
           <div className="flex flex-wrap items-center gap-2 text-sm text-neutral-700">
@@ -277,7 +277,7 @@ export function TaxAuditLogs(): ReactElement {
             <Table stickyHeader containerClassName="max-h-[calc(100dvh-24rem)] min-h-64" aria-label="Audit entries">
               <TableHeader>
                 <TableRow>
-                  <TableHead stickyLeft className="z-30 min-w-52 bg-neutral-50">When (Guam, ChST)</TableHead>
+                  <TableHead stickyLeft className="z-30 min-w-52 bg-neutral-50">When</TableHead>
                   <TableHead className="bg-neutral-50">Who</TableHead>
                   <TableHead className="bg-neutral-50">What</TableHead>
                   <TableHead className="bg-neutral-50">Outcome</TableHead>
@@ -290,7 +290,7 @@ export function TaxAuditLogs(): ReactElement {
                   <TableRow key={entry.id} className="bg-white">
                     <TableCell stickyLeft className="bg-white py-2">
                       <button type="button" onClick={() => setSelected(entry)} className="min-h-10 whitespace-nowrap text-left font-semibold text-primary-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
-                        {guamDateTime(entry.occurred_at).replace(' ChST', '')}
+                        {guamDateTime(entry.occurred_at)}
                       </button>
                     </TableCell>
                     <TableCell className="py-2">

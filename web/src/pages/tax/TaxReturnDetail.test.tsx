@@ -27,7 +27,11 @@ const stage = (overrides: Partial<TaxWorkflowStage>): TaxWorkflowStage => ({
   is_active: true, requires_signature_before_entry: false, requests_signature_on_entry: false, is_terminal: false,
   portal_action_kind: 'none', platform_default_key: 'in_preparation', ...overrides,
 });
-const STAGES = [stage({}), stage({ id: 2, name: 'Ready to File', slug: 'ready_to_file_renamed', position: 10, requires_signature_before_entry: true })];
+const STAGES = [
+  stage({}),
+  stage({ id: 2, name: 'Ready to File', slug: 'ready_to_file_renamed', position: 10, requires_signature_before_entry: true }),
+  stage({ id: 3, name: 'In Review', slug: 'in_review', position: 5, platform_default_key: 'in_review' }),
+];
 
 function record(overrides: Partial<TaxReturnRecord> = {}): TaxReturnRecord {
   return {
@@ -132,10 +136,41 @@ describe('Notice Responses', () => {
 });
 
 describe('Return page', () => {
-  it('labels the due date as Guam time and links back to the client', async () => {
+  it('shows the due date in Guam time without ChST jargon and links back to the client', async () => {
     renderDetail();
-    expect(await screen.findByText('Due Apr 15, 2027 (Guam, ChST)')).toBeTruthy();
+    expect(await screen.findByText(/Due Apr 15, 2027 · All dates and times are Guam time\./)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Sample Taxpayer' }).getAttribute('href')).toBe('/tax/clients/5/returns');
+    expect(screen.getByRole('navigation', { name: 'Return sections' }).textContent).toContain('Client consents');
+  });
+
+  it('lets staff edit Preparer, Reviewer and team notes right in place and send for review in one step', async () => {
+    mocks.api.updateReturn
+      .mockResolvedValueOnce(record({ assigned_to: { id: 3, name: 'Example Preparer' } }))
+      .mockResolvedValueOnce(record({ assigned_to: { id: 3, name: 'Example Preparer' }, reviewed_by: { id: 3, name: 'Example Preparer' } }))
+      .mockResolvedValueOnce(record({ assigned_to: { id: 3, name: 'Example Preparer' }, reviewed_by: { id: 3, name: 'Example Preparer' }, notes: 'Check Schedule B' }));
+    mocks.api.transitionReturn.mockResolvedValueOnce(record({
+      stage: { id: 3, name: 'In Review', slug: 'in_review', color: null, is_terminal: false },
+      reviewed_by: { id: 3, name: 'Example Preparer' },
+    }));
+
+    renderDetail();
+    await screen.findByRole('heading', { name: 'Details & team' });
+
+    await userEvent.selectOptions(screen.getByLabelText('Preparer'), '3');
+    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { assigned_to_id: 3 }));
+    expect(await screen.findByText('Preparer updated.')).toBeTruthy();
+
+    await userEvent.selectOptions(screen.getByLabelText('Reviewer'), '3');
+    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { reviewed_by_id: 3 }));
+    expect(await screen.findByText('Reviewer updated.')).toBeTruthy();
+
+    await userEvent.type(screen.getByLabelText('Notes for your team'), 'Check Schedule B');
+    await userEvent.click(screen.getByRole('button', { name: 'Save notes' }));
+    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { notes: 'Check Schedule B' }));
+
+    await userEvent.click(screen.getByRole('button', { name: /Send for review/ }));
+    await waitFor(() => expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 3));
+    expect(await screen.findByText(/Sent to In Review for Example Preparer/)).toBeTruthy();
   });
 
   it('returns to the list with the same filters it was opened from', async () => {
@@ -249,7 +284,8 @@ describe('Return page', () => {
     renderDetail('/tax/returns/71/history');
     expect(await screen.findByText('Stage changed to In Preparation')).toBeTruthy();
     expect(screen.getByText(/can’t be edited or deleted/)).toBeTruthy();
-    expect(screen.getByText(/ChST · Example Preparer/)).toBeTruthy();
+    expect(screen.getByText(/Example Preparer/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain('ChST');
   });
 
   it('hides Invoice Center linking from an organization without Firm Operations and sends no request', async () => {

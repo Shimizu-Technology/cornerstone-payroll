@@ -312,8 +312,8 @@ for (const viewport of VIEWPORTS) {
     test('J2: a monthly template with two dependent tasks, assigned, generated and completed with proof; payroll stays read-only', async ({ page }) => {
       const state = await mockApi(page);
       await page.goto('/tax/operations?view=templates');
-      await expect(page.getByRole('heading', { name: 'Operations', exact: true })).toBeVisible();
-      await expect(page.getByRole('navigation', { name: 'Tax Practice', exact: true }).getByRole('link', { name: 'Operations' })).toHaveAttribute('aria-current', 'page');
+      await expect(page.getByRole('heading', { name: 'Recurring work', exact: true })).toBeVisible();
+      await expect(page.getByRole('navigation', { name: 'Tax Practice', exact: true }).getByRole('link', { name: /Recurring work/ })).toHaveAttribute('aria-current', 'page');
       await expect(page.getByText('Migrated history · read-only').first()).toBeVisible();
 
       await page.getByRole('button', { name: 'New template' }).click();
@@ -450,7 +450,7 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/tax/audit-logs');
       await expect(page.getByRole('heading', { name: 'Tax audit log' })).toBeVisible();
       if (!phone) {
-        await expect(page.getByRole('columnheader', { name: 'When (Guam, ChST)' })).toBeVisible();
+        await expect(page.getByRole('columnheader', { name: 'When', exact: true })).toBeVisible();
         await expectStickyTable(page, 'Audit entries');
       }
       await page.getByRole('radio', { name: 'Refused attempts' }).click();

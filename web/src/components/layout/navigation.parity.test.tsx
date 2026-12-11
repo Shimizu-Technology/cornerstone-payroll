@@ -1754,7 +1754,7 @@ describe('Behavior fix 3: Every visible sidebar entry is findable in ⌘K for ea
 
 describe('Tax Practice navigation stays merge-dark per role (shared navigation.ts entries)', () => {
   const ALL_ROLES = ['super_admin', 'org_admin', 'manager', 'accountant', 'client', 'employee'] as const;
-  const TAX_PRACTICE_ITEM: RenderedSidebarItem = { label: 'Tax Practice', href: '/tax/clients', icon: 'lucide-landmark' };
+  const TAX_PRACTICE_ITEM: RenderedSidebarItem = { label: 'Tax Practice', href: '/tax', icon: 'lucide-landmark' };
   const TAX_SETUP_ITEM: RenderedSidebarItem = { label: 'Tax Practice setup', href: '/settings/tax-practice', icon: 'lucide-settings2' };
 
   function taxSection(): RenderedSidebarSection | undefined {
@@ -1852,7 +1852,7 @@ describe('Tax Practice navigation stays merge-dark per role (shared navigation.t
     await user.clear(input);
     await user.type(input, 'Tax Practice');
     await user.click(within(dialog).getByRole('button', { name: /^Tax Practice(?! setup)/ }));
-    expect(screen.getByTestId('tax-cmd-location').textContent).toBe('/tax/clients');
+    expect(screen.getByTestId('tax-cmd-location').textContent).toBe('/tax');
     onView.unmount();
 
     configureScenario('org_admin', 'normal');

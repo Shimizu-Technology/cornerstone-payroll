@@ -12,7 +12,7 @@ import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { CheckboxRow, FieldGroup, TaxDialog } from '@/components/tax/TaxFormParts';
 import { useSingleFlight } from '@/components/tax/useSingleFlight';
 import { useIsTaxAdmin } from '@/components/tax/TaxPracticeContext';
-import { errorCode, PORTAL_ACTION_LABELS, TAX_RETURNS_PATH, validationMessage } from '@/lib/tax-practice';
+import { errorCode, PORTAL_ACTION_LABELS, stageSlugFromName, TAX_RETURNS_PATH, validationMessage } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxPortalActionKind, type TaxWorkflowStage, type TaxWorkflowStageInput } from '@/services/tax-practice';
 
 const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded-full text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 disabled:pointer-events-none disabled:opacity-40 sm:h-10 sm:w-10 sm:pointer-coarse:h-11 sm:pointer-coarse:w-11';
@@ -27,7 +27,7 @@ function stageProblem(error: unknown): string {
     case 'workflow_stage_order_invalid':
       return 'The stages changed while you were reordering. The latest order is shown; try again.';
     case 'workflow_stage_seed_conflict':
-      return 'A standard stage clashes with one of your stages’ codes. Rename that stage’s code, then try again.';
+      return 'A standard stage clashes with one of your existing stages. Rename that stage, then try again.';
     case 'tax_admin_required':
       return 'Only Tax admins can change stages.';
     default:
@@ -102,12 +102,10 @@ function StageDialog({ stage, nextPosition, onClose, onSaved }: StageDialogProps
       setNameError('Name the stage.');
       return;
     }
-    if (form.slug.trim() && !/^[a-z][a-z0-9_]{0,59}$/.test(form.slug.trim())) {
-      setFailure('The code must start with a letter and use only lowercase letters, numbers and underscores.');
-      return;
-    }
+    const trimmedName = form.name.trim();
+    const resolvedSlug = editing ? (editing.slug || stageSlugFromName(trimmedName)) : stageSlugFromName(trimmedName);
     const input: TaxWorkflowStageInput = {
-      name: form.name.trim(), slug: form.slug.trim() || undefined, description: form.description.trim() || null, color: form.color || null,
+      name: trimmedName, slug: resolvedSlug, description: form.description.trim() || null, color: form.color || null,
       notify_client: form.notify_client, requires_signature_before_entry: form.requires_signature_before_entry,
       requests_signature_on_entry: form.requests_signature_on_entry, is_terminal: form.is_terminal, portal_action_kind: form.portal_action_kind,
     };
@@ -132,7 +130,7 @@ function StageDialog({ stage, nextPosition, onClose, onSaved }: StageDialogProps
       busy={busy}
       wide
       title={editing ? `Edit ${editing.name}` : 'Add a stage'}
-      description="Renaming a stage or changing its code never changes what it enforces. Only the rules below do."
+      description="Renaming a stage never changes what it enforces. Only the rules below do."
       footer={<>
         <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
         <Button type="submit" form="tax-stage-form" loading={busy}>{editing ? 'Save stage' : 'Add stage'}</Button>
@@ -141,10 +139,7 @@ function StageDialog({ stage, nextPosition, onClose, onSaved }: StageDialogProps
       <form id="tax-stage-form" noValidate onSubmit={submit} className="space-y-6">
         {failure && <Alert tone="error">{failure}</Alert>}
         <FieldGroup title="Name">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Input label="Stage name" autoComplete="off" value={form.name} error={nameError} onChange={(event) => { update({ name: event.target.value }); setNameError(undefined); }} />
-            <Input label="Code (optional)" helperText="Lowercase, for links and reports. Made from the name if blank." autoComplete="off" value={form.slug} onChange={(event) => update({ slug: event.target.value.toLowerCase() })} />
-          </div>
+          <Input label="Stage name" autoComplete="off" value={form.name} error={nameError} onChange={(event) => { update({ name: event.target.value }); setNameError(undefined); }} />
           <div className="space-y-1.5">
             <label htmlFor="tax-stage-description" className={FIELD_LABEL}>What happens in this stage (optional)</label>
             <Textarea id="tax-stage-description" rows={2} value={form.description} onChange={(event) => update({ description: event.target.value })} />

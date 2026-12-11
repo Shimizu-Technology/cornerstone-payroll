@@ -1,12 +1,12 @@
 import { useCallback, useState, type ReactElement } from 'react';
-import { useSearchParams } from 'react-router';
-import { Alert } from '@/components/ui/alert';
+import { Link, useSearchParams } from 'react-router';
+import { ArrowRight } from 'lucide-react';
 import { Segmented } from '@/components/tax/TaxFormParts';
 import { OperationAssignmentsView } from '@/components/tax/operations/OperationAssignmentsView';
 import { OperationCyclesView } from '@/components/tax/operations/OperationCyclesView';
 import { OperationTasksView } from '@/components/tax/operations/OperationTasksView';
 import { OperationTemplatesView } from '@/components/tax/operations/OperationTemplatesView';
-import { TAX_OPERATIONS_PATH } from '@/lib/tax-practice';
+import { PAYROLL_RUN_BOARD_PATH, TAX_OPERATIONS_PATH } from '@/lib/tax-practice';
 
 type View = 'tasks' | 'checklists' | 'templates' | 'assignments';
 const VIEWS: { value: View; label: string }[] = [
@@ -45,10 +45,25 @@ export function TaxOperations(): ReactElement {
   return (
     <div className="mx-auto max-w-6xl space-y-5">
       <div>
-        <h1 className="font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950 sm:text-3xl">Operations</h1>
+        <h1 className="font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950 sm:text-3xl">Recurring work</h1>
         <p className="mt-1.5 max-w-2xl text-sm leading-6 text-neutral-600">
-          Recurring client work like monthly bookkeeping and GRT filings, as checklists with due dates in Guam time (ChST). Payroll runs stay on the Payroll Run Board.
+          Recurring client work like monthly bookkeeping and GRT filings, as checklists. All dates and times are Guam time.
         </p>
+      </div>
+      <div className="flex flex-col gap-3 rounded-2xl border border-primary-200 bg-primary-50/50 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <p className="text-sm font-bold text-neutral-950">Looking for Payroll Checklists?</p>
+          <p className="mt-0.5 text-sm text-neutral-700">
+            Payroll runs live on the Payroll Run Board so payroll and tax checklists never double up.
+          </p>
+        </div>
+        <Link
+          to={PAYROLL_RUN_BOARD_PATH}
+          className="inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-full border border-primary-300 bg-white px-4 text-sm font-semibold text-primary-800 hover:bg-primary-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-10"
+        >
+          <span>Open Payroll Run Board</span>
+          <ArrowRight aria-hidden="true" className="h-4 w-4" />
+        </Link>
       </div>
       {unavailable ? <OperationsUnavailable /> : (
         <>
@@ -63,9 +78,6 @@ export function TaxOperations(): ReactElement {
           {view === 'checklists' && <OperationCyclesView onUnavailable={markUnavailable} />}
           {view === 'templates' && <OperationTemplatesView onUnavailable={markUnavailable} />}
           {view === 'assignments' && <OperationAssignmentsView onUnavailable={markUnavailable} cyclePath={cyclePath} />}
-          <Alert tone="info" className="text-neutral-700">
-            Need a payroll run? It’s on the Payroll Run Board in Payroll, not here, so payroll and tax checklists never double up.
-          </Alert>
         </>
       )}
     </div>

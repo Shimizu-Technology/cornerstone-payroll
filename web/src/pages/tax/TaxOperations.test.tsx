@@ -68,8 +68,10 @@ describe('Operations Boards', () => {
     expect(screen.queryByRole('radio', { name: 'Checklists' })).toBeNull();
   });
 
-  it('shows my tasks with their client and checklist, and asks for the firm’s on request', async () => {
+  it('shows my tasks with their client and checklist, links to the Payroll Run Board, and asks for the firm’s on request', async () => {
     renderPage('/tax/operations');
+    expect(screen.getByRole('heading', { name: 'Recurring work' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Open Payroll Run Board/ }).getAttribute('href')).toBe('/app/client-inbox?view=runs');
     const list = await screen.findByRole('list', { name: 'Operations tasks' });
     expect(within(list).getByText('Reconcile bank accounts')).toBeTruthy();
     expect(within(list).getByRole('link', { name: 'Example Trading LLC' })).toBeTruthy();

@@ -54,20 +54,32 @@ describe('Workflow stage settings', () => {
     expect(mocks.api.updateWorkflowStage).not.toHaveBeenCalled();
   });
 
-  it('renames a stage’s code while keeping its signature rule', async () => {
-    mocks.api.updateWorkflowStage.mockResolvedValue({ ...filing, slug: 'file_with_agency' });
+  it('hides the internal code field and auto-generates a code when adding a stage while keeping signature rules on edit', async () => {
+    mocks.api.createWorkflowStage.mockResolvedValue(stage({ id: 9, name: 'Waiting on Client', slug: 'waiting_on_client', position: 20 }));
+    mocks.api.updateWorkflowStage.mockResolvedValue({ ...filing, name: 'Ready to File' });
     renderStages('admin');
-    await userEvent.click(await screen.findByRole('button', { name: 'Edit Filing' }));
+
+    await userEvent.click(await screen.findByRole('button', { name: /Add a stage/ }));
+    const addDialog = screen.getByRole('dialog', { name: 'Add a stage' });
+    expect(within(addDialog).queryByLabelText(/Code/)).toBeNull();
+    await userEvent.type(within(addDialog).getByLabelText('Stage name'), 'Waiting on Client');
+    await userEvent.click(within(addDialog).getByRole('button', { name: 'Add stage' }));
+    await waitFor(() => expect(mocks.api.createWorkflowStage).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Waiting on Client', slug: 'waiting_on_client',
+    })));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Filing' }));
     const dialog = screen.getByRole('dialog', { name: 'Edit Filing' });
-    const code = within(dialog).getByLabelText('Code (optional)');
-    await userEvent.clear(code);
-    await userEvent.type(code, 'file_with_agency');
+    expect(within(dialog).queryByLabelText(/Code/)).toBeNull();
+    const nameInput = within(dialog).getByLabelText('Stage name');
+    await userEvent.clear(nameInput);
+    await userEvent.type(nameInput, 'Ready to File');
     expect((within(dialog).getByRole('checkbox', { name: /Needs the taxpayer’s signature before a return can enter/ }) as HTMLInputElement).checked).toBe(true);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save stage' }));
     await waitFor(() => expect(mocks.api.updateWorkflowStage).toHaveBeenCalledWith(2, expect.objectContaining({
-      slug: 'file_with_agency', requires_signature_before_entry: true,
+      name: 'Ready to File', slug: 'filing', requires_signature_before_entry: true,
     })));
-    expect(await screen.findByText('Filing was saved.')).toBeTruthy();
+    expect(await screen.findByText('Ready to File was saved.')).toBeTruthy();
   });
 
   it('explains plainly when the signature rule can’t be turned on yet', async () => {

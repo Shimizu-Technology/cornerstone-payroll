@@ -219,7 +219,7 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, on
       onOpenChange={(next) => { if (!next) onClose(); }}
       busy={busy}
       wide
-      title="Record a signed §7216 consent"
+      title="Record a signed client consent"
       description="For a consent the taxpayer signed on paper or outside the portal. Use and Disclosure consents are always separate records, each with its own signed copy."
       footer={<>
         <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
@@ -265,7 +265,7 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, on
         <FieldGroup title="The signature">
           <div className="grid gap-3 sm:grid-cols-2">
             <Input label="Taxpayer who signed" autoComplete="off" value={form.signer} error={errors.signer} onChange={(event) => update({ signer: event.target.value })} />
-            <Input label="Day signed (Guam, ChST)" type="date" max={guamToday()} value={form.signedOn} error={errors.signedOn} onChange={(event) => update({ signedOn: event.target.value })} />
+            <Input label="Day signed" type="date" max={guamToday()} value={form.signedOn} error={errors.signedOn} onChange={(event) => update({ signedOn: event.target.value })} />
           </div>
           {evidenceFailed ? (
             <Alert tone="error">The client’s documents couldn’t be loaded. Close this and try again.</Alert>
@@ -335,7 +335,7 @@ interface TaxConsentManagerProps {
  * IRS §7216 consents on a client: view, record and revoke Use and Disclosure
  * consents as strictly separate records. Revoking takes effect at once.
  */
-export function TaxConsentManager({ clientId, returnId, returnYear, purpose, title = '§7216 consents', onChanged }: TaxConsentManagerProps): ReactElement {
+export function TaxConsentManager({ clientId, returnId, returnYear, purpose, title = 'Client consents', onChanged }: TaxConsentManagerProps): ReactElement {
   const [consents, setConsents] = useState<TaxConsent[]>();
   const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);

@@ -215,7 +215,7 @@ function DocumentRow({ returnId, document, onChange, onDelete }: DocumentRowProp
         <div className="flex shrink-0 flex-wrap items-center gap-1">
           {document.scan_status === 'error' && (
             <Button type="button" variant="outline" disabled={busy} onClick={rescan}>
-              <RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Rescan
+              <RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Check again
             </Button>
           )}
           <Button type="button" variant="outline" disabled={!document.downloadable || busy} onClick={download} aria-describedby={document.downloadable ? undefined : `tax-document-scan-${document.id}`}>

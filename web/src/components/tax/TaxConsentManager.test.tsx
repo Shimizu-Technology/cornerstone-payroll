@@ -37,7 +37,7 @@ afterEach(cleanup);
 
 async function openRecord() {
   await userEvent.click(await screen.findByRole('button', { name: /Record a signed consent/ }));
-  return screen.getByRole('dialog', { name: 'Record a signed §7216 consent' });
+  return screen.getByRole('dialog', { name: 'Record a signed client consent' });
 }
 
 async function fillCommon(dialog: HTMLElement) {
