@@ -218,7 +218,7 @@ describe('UI-07: feedback never moves or resizes the keypad or Continue', () => 
     // bottom; nothing is cut off, and only if it can't fit does the screen scroll from the top.
     expect(rule('.k-idle > .k-info')).toMatch(/flex: 1 0 auto;\s*justify-content: flex-end/);
     expect(rule('.k-body.k-idle')).toContain('overflow-y: auto');
-    expect(css).toContain('grid-template-rows: minmax(0, 1fr)');
+    expect(rule('.k-idle')).toContain('grid-template-rows: minmax(min-content, 1fr)');
     expect(rule('.k-act-idle')).toMatch(/flex: none;.*justify-content: flex-end/);
     expect(rule('.k-continue')).toMatch(/height: var\(--k-btn-h\);\s*min-height: var\(--k-btn-h\)/);
     expect(rule('.k-key')).toContain('height: var(--k-key-h)');
