@@ -1,5 +1,6 @@
 import { ApiError, getApiBaseUrl } from '@/services/api';
 import { supportToken } from '@/support/grant';
+import { trackedFetch } from '@/lib/tracked-fetch';
 
 export function sendPayrollApprovalRequest(
   token: string,
@@ -12,7 +13,7 @@ export function sendPayrollApprovalRequest(
   // A support view is read-only. This raw request skips fetchWithFeedback, so refuse here too.
   if (supportToken) return Promise.reject(new ApiError('This support session is view only.', 403));
 
-  return fetch(`${baseUrl}${path}`, {
+  return trackedFetch(`${baseUrl}${path}`, {
     method,
     cache: 'no-store',
     redirect: 'error',
