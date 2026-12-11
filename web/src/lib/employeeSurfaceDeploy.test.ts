@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { build } from 'vite';
 import { REAL_BUILD_TIMEOUT_MS } from '../test-support/timeouts';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -304,19 +304,26 @@ describe('employee site deploy files', () => {
     expect(redirects).not.toContain('{{API_ORIGIN}}');
   });
 
-  it('caches hashed staff assets for a year and leaves the page shell revalidating', () => {
+  it('caches each hashed staff asset for a year by its exact path, so a missing chunk 404 is never long-cached', () => {
     const dist = tempDir();
     writeFileSync(path.join(dist, 'index.html'), 'app shell');
+    mkdirSync(path.join(dist, 'assets'));
+    for (const file of ['index-BATJMwIS.js', 'index-DhB0z_XP.css', 'pdf.worker-a1B2c3D4.mjs', 'unhashed.js']) {
+      writeFileSync(path.join(dist, 'assets', file), 'asset');
+    }
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     main({ VITE_APP_SURFACE: 'staff', VITE_API_URL: 'https://api-staging.example.test/api/v1' }, { distDir: dist });
     log.mockRestore();
-    for (const headers of [readFileSync(path.join(dist, '_headers'), 'utf8'), read('public', '_headers')]) {
-      const blocks = headers.split(/\n(?=\/)/).map((block) => block.trim());
-      const assets = blocks.find((block) => block.startsWith('/assets/*'));
-      expect(assets).toContain('Cache-Control: public, max-age=31536000, immutable');
-      // Netlify merges overlapping rules, so the catch-all must not set its own Cache-Control.
-      expect(blocks.find((block) => block.startsWith('/*'))).not.toContain('Cache-Control');
-    }
+
+    const blocks = readFileSync(path.join(dist, '_headers'), 'utf8').split(/\n(?=\/)/).map((block) => block.trim());
+    const assetRules = blocks.filter((block) => block.startsWith('/assets/'));
+    expect(assetRules).toEqual(['index-BATJMwIS.js', 'index-DhB0z_XP.css', 'pdf.worker-a1B2c3D4.mjs']
+      .map((file) => `/assets/${file}\n  Cache-Control: public, max-age=31536000, immutable`));
+    // Netlify applies a wildcard by request path even to a 404, so none may exist.
+    expect(blocks.some((block) => block.startsWith('/assets/*'))).toBe(false);
+    // Netlify merges overlapping rules, so the catch-all must not set its own Cache-Control.
+    expect(blocks.find((block) => block.startsWith('/*'))).not.toContain('Cache-Control');
+    expect(read('public', '_headers')).not.toContain('Cache-Control');
   });
 
   it('keeps the staff template when no external API origin is configured', () => {
