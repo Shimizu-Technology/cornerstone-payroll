@@ -1,6 +1,6 @@
 # Certified Payroll — Build Plan
 
-**Status:** Draft for spec approval, revision 2 (review fixes, see the end of this file). No application code yet.
+**Status:** Draft for spec approval, revision 3 (review fixes, see the end of this file). No application code yet.
 **Date:** December 11, 2026
 **Inputs:** [SPEC.md](SPEC.md), [RESEARCH.md](RESEARCH.md), [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md), [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md)
 
@@ -157,7 +157,7 @@ Legend: `Q#`/`B#` = [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md); `SR-#` = [SPEC
 - **Depends on:** CP-0.5, CP-1.1. **Blocked by:** nothing. **Defaults from:** SR-11, SR-17.
 
 #### CP-1.3b Calculation: CWHSSA/FLSA overtime — Money
-- **Scope:** OT attribution per employee per workweek across all of the employee's lines (covered and private), in order of `(work_date, started_at nulls last, sequence_in_day, id)`; hours past the weekly threshold (and past `daily_ot_threshold` when a rule set sets one) are OT. Overtime method per employee per workweek (SPEC §5.2): weighted average on basic cash only (29 CFR 778.115, 5.32) unless an advance agreement in `certified_payroll_ot_agreements` (employee, effective dates, document) covers the whole workweek, in which case rate in effect. Per-line settings from each line's project: `weighted_ot_floor_mode` (`per_classification_wd_floor` default, `weekly_weighted_only`) and `excess_cash_fringe_ot_treatment`. Non-discretionary bonuses and shift differentials join the regular rate for the workweeks they were earned in (29 CFR 778.208–778.211); discretionary bonuses stay out. Fringe never enters the 0.5× premium. Rounding and penny allocation per SPEC §5.2 step 7. Removes the CP-1.3a interim blocker.
+- **Scope:** OT attribution per employee per workweek across all of the employee's lines (covered and private), in order of `(work_date, started_at nulls last, sequence_in_day, pay_period_id, id)`, skipping voided pay periods; hours past the weekly threshold (and past `daily_ot_threshold` when a rule set sets one) are OT. Overtime method per employee per workweek (SPEC §5.2): weighted average on basic cash only (29 CFR 778.115, 5.32) unless an advance agreement in `certified_payroll_ot_agreements` (employee, effective dates, document) covers the whole workweek, in which case rate in effect. Per-line settings from each line's project: `weighted_ot_floor_mode` (`per_classification_wd_floor` default, `weekly_weighted_only`) and `excess_cash_fringe_ot_treatment`. Non-discretionary bonuses and shift differentials join the regular rate for the workweeks they were earned in (29 CFR 778.208–778.211); discretionary bonuses stay out. Fringe never enters the 0.5× premium. Rounding and penny allocation per SPEC §5.2 step 7. Removes the CP-1.3a interim blocker.
 - **Files:** `weekly_calculation.rb`, `api/app/services/certified_payroll/overtime_allocation.rb`, migration for agreements.
 - **Migration / RLS:** `certified_payroll_ot_agreements`, `RLS_PROTECTED_TABLES`.
 - **Acceptance:** J2 OT figures match hand-computed goldens for each setting combination; the two-covered-projects case (section 6.3) is deterministic and matches; invariants in section 6.2 hold over generated weeks; non-certified hourly employees in the same pay period are untouched.
@@ -450,3 +450,4 @@ Report formats are the one place where "configurable" means a versioned, reviewe
 - `sequence_in_day` is unique per pay period, employee and work date, so void-and-replace corrections and second paychecks for the same day work; voided pay periods' entries are excluded. SPEC §4.2, CP-1.1.
 - Penny allocation starts from floored cents and hands out the remaining cents by largest remainder. WH-347 Column 6A's OT rate is `applied_basic_rate + premium`, so the row ties to project gross. SPEC §5.2 step 7.
 - CP-1.4b cross-references corrected: overflow is CP-1.6, and it merges before CP-1.7.
+- The OT ordering key includes `pay_period_id` and skips voided pay periods everywhere it appears (SPEC §4.2, §5.2 step 1; CP-1.3b).
