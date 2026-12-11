@@ -1,6 +1,6 @@
 // Employee surface entry (VITE_APP_SURFACE=employee). Vite resolves `./App`
 // to this file, so none of the staff app is in this bundle.
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router';
 import { brandFrom, brandStyle, employerBrand, fetchTenantBranding, type EmployeeBrand, type TenantBrandingResult } from './employee/brand';
 import { ClerkAuthProvider } from './employee/ClerkAuth';
@@ -10,40 +10,75 @@ import { DevPreviewAuthProvider } from './employee/DevPreviewAuth';
 import { HideAmountsProvider } from './employee/HideAmounts';
 import { useSignOut } from './employee/hooks';
 import { useEmployeeInstallMetadata } from './employee/install';
-import { isSigningOut } from './employee/routing';
+import { isSigningOut, SECURITY_PATH, TIME_ONLY_PATH } from './employee/routing';
 import { EmployeeSessionProvider } from './employee/SessionProvider';
 import { EmployeeShell } from './employee/Shell';
 import { SignOutProvider } from './employee/SignOut';
 import {
   AccessEndedScreen, BootScreen, ErrorState, LoadingState, NetworkErrorState, OfflineState, RateLimitedState, TemporarilyUnavailableState, TenantConnectionErrorScreen, TenantUnavailableScreen, TwoStepScreen, UnavailableScreen, UnlinkedAccountScreen, type TwoStepAuto,
 } from './employee/StateScreens';
-import { HelpTab } from './employee/help';
-import { ClockScreen } from './employee/clock';
-import { WorkLinesScreen } from './employee/work-lines';
-import { WorkSummaryScreen } from './employee/work-summary';
+// The time clock stays in the first download: kiosks run with a frozen clock in
+// their browser tests, where a suspended screen would never be revealed.
 import { KioskScreen } from './employee/kiosk';
-import { LegalDocumentScreen, TermsUpdateScreen } from './employee/legal';
-import { ScheduleScreen } from './employee/schedule';
-import { MyInfoTab } from './employee/myinfo';
 import { HomeTab, PayTab } from './employee/pay';
-import { PaperlessStep } from './employee/paperless';
 import { PAPERLESS_PATH } from './employee/paperlessState';
 import { EmployerPicker } from './employee/picker';
 import { SignInScreen, WelcomeScreen } from './employee/screens';
-import { ActivateScreen, FinishSignUpScreen, LinkCheckScreen, SignedInInvite, SignInFirst, SignUpAccountScreen } from './employee/signup';
 import { arrivedAt, signInReturn } from './employee/signupState';
-import { SECURITY_PATH, SecurityScreen } from './employee/security';
-import { TIME_ONLY_PATH, TimeOnlyScreen } from './employee/time-only';
 import { NoEmployeeLinkScreen } from './employee/NoEmployeeLinkScreen';
-import { TaxesTab } from './employee/taxes';
-import { WithholdingScreen } from './employee/withholding';
-import { W4FormScreen } from './employee/w4-form';
 import type { ViewOnlyGrant } from './employee/ViewOnlyBanner';
 import { parseLinks } from './employee/api';
 import { PostHogPageView } from './providers/PostHogProvider';
 import { supportToken } from './support/grant';
 import { useSupportView } from './support/useSupportView';
 import './employee/employee.css';
+
+// Only sign-in, the shell, Home (with Pay) and the kiosk are in the first download: on a
+// phone over 3G every screen in that bundle cost download and parse time
+// before Home could show. The other screens load when opened, and the tab
+// screens are fetched in the background once the employee's session is ready.
+const loadHelp = () => import('./employee/help');
+const loadClock = () => import('./employee/clock');
+const loadSchedule = () => import('./employee/schedule');
+const loadMyInfo = () => import('./employee/myinfo');
+const loadTaxes = () => import('./employee/taxes');
+const HelpTab = lazy(() => loadHelp().then((m) => ({ default: m.HelpTab })));
+const ClockScreen = lazy(() => loadClock().then((m) => ({ default: m.ClockScreen })));
+const WorkLinesScreen = lazy(() => import('./employee/work-lines').then((m) => ({ default: m.WorkLinesScreen })));
+const WorkSummaryScreen = lazy(() => import('./employee/work-summary').then((m) => ({ default: m.WorkSummaryScreen })));
+const LegalDocumentScreen = lazy(() => import('./employee/legal').then((m) => ({ default: m.LegalDocumentScreen })));
+const TermsUpdateScreen = lazy(() => import('./employee/legal').then((m) => ({ default: m.TermsUpdateScreen })));
+const ScheduleScreen = lazy(() => loadSchedule().then((m) => ({ default: m.ScheduleScreen })));
+const MyInfoTab = lazy(() => loadMyInfo().then((m) => ({ default: m.MyInfoTab })));
+const PaperlessStep = lazy(() => import('./employee/paperless').then((m) => ({ default: m.PaperlessStep })));
+const ActivateScreen = lazy(() => import('./employee/signup').then((m) => ({ default: m.ActivateScreen })));
+const FinishSignUpScreen = lazy(() => import('./employee/signup').then((m) => ({ default: m.FinishSignUpScreen })));
+const LinkCheckScreen = lazy(() => import('./employee/signup').then((m) => ({ default: m.LinkCheckScreen })));
+const SignedInInvite = lazy(() => import('./employee/signup').then((m) => ({ default: m.SignedInInvite })));
+const SignInFirst = lazy(() => import('./employee/signup').then((m) => ({ default: m.SignInFirst })));
+const SignUpAccountScreen = lazy(() => import('./employee/signup').then((m) => ({ default: m.SignUpAccountScreen })));
+const SecurityScreen = lazy(() => import('./employee/security').then((m) => ({ default: m.SecurityScreen })));
+const TimeOnlyScreen = lazy(() => import('./employee/time-only').then((m) => ({ default: m.TimeOnlyScreen })));
+const TaxesTab = lazy(() => loadTaxes().then((m) => ({ default: m.TaxesTab })));
+const WithholdingScreen = lazy(() => import('./employee/withholding').then((m) => ({ default: m.WithholdingScreen })));
+const W4FormScreen = lazy(() => import('./employee/w4-form').then((m) => ({ default: m.W4FormScreen })));
+
+// The tab screens, fetched once Home has what it needs so a tab opens without waiting.
+function usePreloadTabScreens(ready: boolean): void {
+  useEffect(() => {
+    if (!ready) return undefined;
+    const preload = (): void => {
+      for (const load of [loadTaxes, loadMyInfo, loadHelp, loadClock, loadSchedule]) void load().catch(() => {});
+    };
+    const idle = (window as Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number }).requestIdleCallback;
+    if (idle) {
+      const handle = idle(preload, { timeout: 3_000 });
+      return () => (window as Window & { cancelIdleCallback?: (handle: number) => void }).cancelIdleCallback?.(handle);
+    }
+    const timer = window.setTimeout(preload, 1_500);
+    return () => window.clearTimeout(timer);
+  }, [ready]);
+}
 
 function useTenantBranding() {
   const [branding, setBranding] = useState<TenantBrandingResult>();
@@ -86,6 +121,7 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
   const signOutAsync = useSignOut();
   const signOut = (): void => { void signOutAsync(); };
   const twoStepAuto = useRef<TwoStepAuto>({ verify: false, setup: false });
+  usePreloadTabScreens(state.status === 'ready');
 
   if (viewAs && state.status === 'problem') return (
     <EmployeeShell viewAs={viewAs} showNav={false}>
@@ -115,7 +151,8 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
   // A new Terms or Privacy Notice version took effect since this employee last agreed.
   // A former employee keeps read-only access under the terms they agreed to.
   if (state.status === 'ready' && !viewAs && state.info.status !== 'former' && state.info.terms && !state.info.terms.accepted) {
-    return <TermsUpdateScreen terms={state.info.terms} onSignOut={signOut} />;
+    // Its own boundary, so loading this screen never hides the session around it. Employee data still waits behind it.
+    return <Suspense fallback={<BootScreen />}><TermsUpdateScreen terms={state.info.terms} onSignOut={signOut} /></Suspense>;
   }
 
   if (state.status === 'problem') {
@@ -134,6 +171,7 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
   return (
     <EmployeeShell viewAs={viewAs} showNav={!onStep}>
       {state.status === 'loading' ? <LoadingState /> : (
+        <Suspense fallback={<LoadingState />}>
         <Routes>
           <Route index element={<HomeTab />} />
           <Route path="pay" element={<PayTab />} />
@@ -151,6 +189,7 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
           <Route path={PAPERLESS_PATH.slice(1)} element={<PaperlessStep />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </Suspense>
       )}
     </EmployeeShell>
   );
@@ -280,7 +319,10 @@ export default function EmployeeApp({ viewAs }: { viewAs?: ViewOnlyGrant | null 
           <AuthProvider brand={brand}>
             <SignOutProvider>
               <HideAmountsProvider>
-                <AppRoutes viewAs={grant} />
+                {/* Screens outside the shell (sign-up, legal, terms) show the startup screen while they load. */}
+                <Suspense fallback={<BootScreen />}>
+                  <AppRoutes viewAs={grant} />
+                </Suspense>
               </HideAmountsProvider>
             </SignOutProvider>
           </AuthProvider>
