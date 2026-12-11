@@ -435,8 +435,9 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
       expect(staff.reload.role).to eq("client")
     end
 
-    it "refuses changing a user's role to tax_only while they have an active portal-eligible employee link" do
+    it "allows changing a user's role to tax_only while keeping their self-only employee link, clearing company_id and company_assignments" do
       staff = create(:user, organization: organization, company: company, role: :accountant)
+      create(:company_assignment, user: staff, company: company)
       TaxStaffAccessGrant.create!(
         organization: organization,
         user: staff,
@@ -449,16 +450,19 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
       emp = create(:employee, company: company)
       link = EmployeeAccountLink.create!(user: staff, company: company, employee: emp, status: "active", activated_at: 1.day.ago)
 
-      patch "/api/v1/admin/users/#{staff.id}", params: { user: { role: "tax_only" } }
+      # Still refuses Payroll client assignments when moving to tax_only.
+      patch "/api/v1/admin/users/#{staff.id}", params: { user: { role: "tax_only", company_ids: [ company.id ] } }
       expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body["code"]).to eq("active_employee_links_exist")
+      expect(response.parsed_body["code"]).to eq("tax_only_cannot_have_company_assignments")
       expect(staff.reload.role).to eq("accountant")
 
-      # Succeeds once the employee link is revoked.
-      link.update!(status: "revoked", revoked_at: Time.current)
+      # Transitioning to tax_only keeps the self-only employee link and drops Payroll company access.
       patch "/api/v1/admin/users/#{staff.id}", params: { user: { role: "tax_only" } }
       expect(response).to have_http_status(:ok)
-      expect(staff.reload.role).to eq("tax_only")
+      expect(staff.reload).to have_attributes(role: "tax_only", company_id: nil)
+      expect(staff.company_assignments).to be_empty
+      expect(staff.accessible_company_ids).to eq([])
+      expect(link.reload).to be_active
     end
 
     it "leaves Payroll roles, company assignments, and employee links intact when revoking a Tax grant" do
@@ -674,24 +678,36 @@ RSpec.describe "Api::V1::Admin::TaxStaffAccessGrants", type: :request do
       expect(response.parsed_body.dig("user", "role")).to eq("tax_only")
     end
 
-    it "denies tax_only users on /api/v1/employee/* endpoints even if an active EmployeeAccountLink exists in DB" do
+    it "allows tax_only users on /api/v1/employee/* only for their own active link under MFA while denying other links and off modules" do
       emp = create(:employee, company: company)
+      other_emp = create(:employee, company: company)
+      other_user = create(:user, organization: organization, company: company, role: :portal_employee)
       link = EmployeeAccountLink.create!(user: tax_only_user, company: company, employee: emp, status: "active", activated_at: 1.day.ago)
+      other_link = EmployeeAccountLink.create!(user: other_user, company: company, employee: other_emp, status: "active", activated_at: 1.day.ago)
       allow_any_instance_of(CompanyFeatures).to receive(:employee_portal_enabled?).and_return(true)
+
+      # Without verified MFA, employee portal endpoints return 403.
+      no_mfa_token = mint_console_jwt(sub: tax_only_user.clerk_id, fva: [ 0, -1 ], two_factor_enabled: false)
+      get "/api/v1/employee/links", headers: { "Authorization" => "Bearer #{no_mfa_token}" }
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("mfa_enrollment_required")
 
       mfa_token = mint_console_jwt(sub: tax_only_user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true)
       headers = { "Authorization" => "Bearer #{mfa_token}", "X-Employee-Link-Id" => link.id.to_s }
 
       get "/api/v1/employee/links", headers: headers
-      expect(response).to have_http_status(:not_found)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("links").map { |row| row["id"] }).to eq([ link.id ])
 
       get "/api/v1/employee/context", headers: headers
-      expect(response).to have_http_status(:not_found)
+      expect(response).to have_http_status(:ok)
 
+      # Phone clock stays off for non-demo companies.
       get "/api/v1/employee/clock", headers: headers
       expect(response).to have_http_status(:not_found)
 
-      get "/api/v1/employee/statements", headers: headers
+      # Another employee's link is strictly refused.
+      get "/api/v1/employee/context", headers: { "Authorization" => "Bearer #{mfa_token}", "X-Employee-Link-Id" => other_link.id.to_s }
       expect(response).to have_http_status(:not_found)
     end
 

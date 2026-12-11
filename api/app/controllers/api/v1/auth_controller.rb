@@ -21,10 +21,11 @@ module Api
         else
           current_user.company_id
         end
-        links = (Current.view_as_grant || current_user.tax_only?) ? [] : openable_employee_links
+        impersonated = @clerk_token_payload&.key?("act") == true
+        links = (Current.view_as_grant || (current_user.tax_only? && impersonated)) ? [] : openable_employee_links
         # Tax Practice refuses View-As and Clerk-impersonated (act claim) sessions,
         # so /auth/me never advertises the workspace for either.
-        tax_staff = !Current.view_as_grant && @clerk_token_payload&.key?("act") != true &&
+        tax_staff = !Current.view_as_grant && !impersonated &&
           current_user.active_tax_staff_access_grant?
         payload = {
           user: {
@@ -57,11 +58,19 @@ module Api
           entitlements: PlatformEntitlements::Presenter.auth_summary(user: current_user, company: current_company)
         }
         payload[:roles][:time_supervisor] = true if current_user.time_supervisor? && !Current.view_as_grant
-        # Menu switch for a login with more than one role (p2.01 / #874). Each
+        # Menu switch for a login with more than one role (p2.01 / #874 / p2.12). Each
         # destination still checks its own permission on every request.
         if current_user.tax_only? && !Current.view_as_grant
           url = TaxStaffAccess::EntranceUrl.resolve
           payload[:user][:tax_staff_entrance_url] = url if url
+          unless impersonated
+            employee_url = WorkspaceDestinations.employee_app_url(current_user)
+            payload[:user][:employee_app_url] = employee_url if employee_url
+            views = EmployeeLinks::AppUrl.employee_views_for_login(current_user)
+            payload[:user][:employee_app_urls] = views if views.size > 1
+            time_entry_url = WorkspaceDestinations.time_entry_url(current_user)
+            payload[:user][:time_entry_url] = time_entry_url if time_entry_url
+          end
         elsif !Current.view_as_grant
           if current_user.portal_employee? || current_user.time_supervisor?
             url = employee_app_url

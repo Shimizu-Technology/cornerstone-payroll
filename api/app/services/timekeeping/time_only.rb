@@ -18,7 +18,7 @@ module Timekeeping
     MAX_MINUTES = 1440
     MAX_TEXT = 500
     RECENT_ENTRY_LIMIT = 50
-    REFUSED_ROLES = %w[client tax_only].freeze
+    REFUSED_ROLES = %w[client].freeze
 
     class Error < StandardError
       attr_reader :code, :status, :details
@@ -172,6 +172,7 @@ module Timekeeping
             locked_users = User.where(id: [ actor.id, target_id ].uniq.sort).order(:id).lock.index_by(&:id)
             authorized = authorize.call(locked_company)
             target = locked_users[target_id]
+            target.association(:organization).target = locked_company.organization if target&.organization_id == locked_company.organization_id
             target.association(:company).target = locked_company if target&.company_id == locked_company.id
             unless target && grantable?(target, locked_company)
               raise ValidationError.new("invalid_user", "That login can't be authorized for time entry here.")
@@ -367,6 +368,7 @@ module Timekeeping
       raise AuthorizationError unless fresh_user && locked_grant
 
       locked_grant.association(:company).target = locked_company
+      fresh_user.association(:organization).target = locked_company.organization if fresh_user.organization_id == locked_company.organization_id
       fresh_user.association(:company).target = locked_company if fresh_user.company_id == locked_company.id
       fresh_features = CompanyFeatures.for(locked_company, retire_windows: false)
       unless self.class.destination_allowed?(fresh_user, locked_grant) && origin_allowed?(locked_company, fresh_features)

@@ -37,7 +37,7 @@ module EmployeePortalRequestContext
     return unless subject.is_a?(String) && subject.present? && !subject.start_with?("pending_")
 
     user = User.find_by(clerk_id: subject)
-    return unless user && !user.tax_only? && StagingOutboundPolicy.tester?(user_id: user.id, email: user.email, id: subject)
+    return unless user && StagingOutboundPolicy.tester?(user_id: user.id, email: user.email, id: subject)
     # An inactive login this route refuses anyway never costs a Clerk call.
     return unless user.payroll_access_allowed? || reactivating_login?(user)
 

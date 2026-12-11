@@ -45,7 +45,7 @@ module Api
           granted = TimekeepingTimeOnlyGrant.active.where(company_id: current_company.id).pluck(:user_id)
           users = User.active.where(organization_id: current_company.organization_id)
             .where.not(role: Timekeeping::TimeOnly::REFUSED_ROLES).where.not(id: granted)
-            .includes(:company).order(:name).limit(200).select { |user| Timekeeping::TimeOnly.grantable?(user, current_company) }
+            .includes(:company, :organization).order(:name).limit(200).select { |user| Timekeeping::TimeOnly.grantable?(user, current_company) }
           payable = Timekeeping::TimeOnly.payable_worker_ids(current_company, users)
           users.reject { |user| payable.include?(user.id) }.map { |user| { id: user.id.to_s, name: user.name, email: user.email } }
         end
