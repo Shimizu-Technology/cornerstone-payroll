@@ -104,6 +104,17 @@ RSpec.describe TaxWorkHours::ChoicesClient do
       stub_tax(response_body: across.to_json)
       expect { client.fetch }.not_to raise_error
     end
+
+    it "refuses non-string or invalid status_effective_at values, while accepting nil or ISO8601 strings" do
+      base_client = work_choices_feed["clients"][1]
+      refused(work_choices_feed(clients: [ base_client.merge("status_effective_at" => 1) ]), /client 1 is incomplete/)
+      refused(work_choices_feed(clients: [ base_client.merge("status_effective_at" => "") ]), /client 1 is incomplete/)
+      refused(work_choices_feed(clients: [ base_client.merge("status_effective_at" => "not-a-timestamp") ]), /client 1 is incomplete/)
+
+      valid = work_choices_feed(clients: [ base_client.merge("status_effective_at" => "2026-12-01T03:00:00Z") ])
+      stub_tax(response_body: valid.to_json)
+      expect(client.fetch["clients"].first["status_effective_at"]).to eq("2026-12-01T03:00:00Z")
+    end
   end
 
   describe "failure wording" do
@@ -147,13 +158,43 @@ RSpec.describe TaxWorkHours::ChoicesClient do
     end
 
     it "gives up with a plain failure once the total time is spent, not after every retry" do
-      ticks = [ 0, 0, 14.8 ].each
+      ticks = [ 0, 0, 14.8, 14.8 ].each
       clock = -> { ticks.next }
       slow = described_class.new(configuration: configuration, sleeper: ->(_) { }, clock: -> { now }, monotonic: clock)
       stub_tax(status: 502)
 
       expect { slow.fetch }.to raise_error(TaxWorkHours::Error) { |e| expect(e.code).to eq("network") }
       expect(a_request(:get, "https://tax.example.test/api/v1/payroll/work_choices")).to have_been_made.once
+    end
+
+    it "enforces the total deadline while streaming slow chunks and tightens per-read timeout" do
+      ticks = [ 0.0, 0.0, 12.5, 15.2 ].each
+      clock = -> { ticks.next }
+      slow = described_class.new(configuration: configuration, sleeper: ->(_) { }, clock: -> { now }, monotonic: clock)
+
+      read_timeouts = []
+      allow_any_instance_of(Net::HTTP).to receive(:read_timeout=).and_wrap_original do |original, value|
+        read_timeouts << value
+        original.call(value)
+      end
+
+      streamed_response = instance_double(Net::HTTPOK, code: "200")
+      allow(streamed_response).to receive(:[]).with("Content-Length").and_return(nil)
+      allow(streamed_response).to receive(:read_body) do |&block|
+        block.call('{"schema_version":"1.0",')
+        block.call('"catalog_revision":"rev-slow"}')
+      end
+      allow_any_instance_of(Net::HTTP).to receive(:request) do |_http, _req, &block|
+        block.call(streamed_response)
+        streamed_response
+      end
+      expect(JSON).not_to receive(:parse)
+
+      expect { slow.fetch }.to raise_error(TaxWorkHours::Error) { |e|
+        expect(e.code).to eq("network")
+        expect(e.message).to include("out of time")
+      }
+      expect(read_timeouts).to eq([ 8.0, 2.5 ])
     end
 
     it "refuses an answer larger than the limit, declared or streamed, before parsing it" do

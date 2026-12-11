@@ -27,6 +27,12 @@ RSpec.describe TimekeepingWorkAttribution, type: :model do
     expect(attribution(client: own_category).tap(&:valid?).errors[:base]).to include("client choice must be a client")
     expect(attribution(client: foreign_client).tap(&:valid?).errors[:base]).to include("client choice must belong to the same company")
     expect(attribution(client: own_client, category: own_client).tap(&:valid?).errors[:base]).to include("category choice must be a category")
+
+    # Pointing multiple slots at the same record must still validate every slot (no hash key deduplication).
+    expect(attribution(client: own_category, category: own_category).tap(&:valid?).errors[:base])
+      .to include("client choice must be a client")
+    expect(attribution(client: own_client, category: own_client, task: own_client).tap(&:valid?).errors[:base])
+      .to include("category choice must be a category", "task choice must be a task")
   end
 
   it "is read-only once saved" do
