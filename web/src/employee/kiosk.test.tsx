@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KioskScreen } from './kiosk';
 import { INPUT_LOCK_MS } from './kiosk/tapGuard';
+import { workerHoursTotals } from './kiosk/view';
 import {
   KIOSK_DEVICE_TOKEN_STORAGE_KEY,
   kioskApi,
@@ -200,22 +201,22 @@ describe('KioskScreen', () => {
     expect(screen.getByRole('heading', { name: 'Enter your worker number' })).toBeTruthy();
     expect(statusSpy).not.toHaveBeenCalled();
     expect(screen.getByText('Harbor Demo Co')).toBeTruthy();
-    expect(screen.getByText('Tamuning Clinic')).toBeTruthy();
+    expect(screen.getByText(/Tamuning Clinic/)).toBeTruthy();
     expect(window.localStorage.getItem(KIOSK_DEVICE_TOKEN_STORAGE_KEY)).toBe('kiosk_dev_test_token');
 
-    // Worker 1 signs in, clocks in through the 5 s count, and taps Done.
+    // Worker 1 signs in, clocks in with 1 tap (saved immediately at tap time), and taps Done.
     await signIn('101', 'Ana C.');
     await tapForward('Clock in');
-    expect(screen.getByRole('heading', { name: 'Clocking you in' })).toBeTruthy();
-    expect(clockIn).not.toHaveBeenCalled();
-    await flush(5_000);
     expect(clockIn).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('heading', { name: "You're clocked in" })).toBeTruthy();
     expect(screen.getByText('Saved')).toBeTruthy();
     expect(document.querySelector('[data-kiosk-time]')?.textContent).toBe('8:01 AM');
-    expect(endSpy).toHaveBeenCalledWith('kiosk_dev_test_token', 'kiosk_ses_ana');
+    // Session stays open during the 5 s Undo window and closes cleanly when Done is tapped.
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+    expect(endSpy).not.toHaveBeenCalled();
 
     await tapForward('Done');
+    expect(endSpy).toHaveBeenCalledWith('kiosk_dev_test_token', 'kiosk_ses_ana');
     expect(greeting('Ana C.')).toBeNull();
     expect(screen.getByRole('heading', { name: 'Enter your worker number' })).toBeTruthy();
 
@@ -224,6 +225,71 @@ describe('KioskScreen', () => {
     expect(greeting('Ben S.')).toBeTruthy();
     expect(screen.queryByText(/Ana C\./)).toBeNull();
     expect(startSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows live hours_summary totals and lets a worker Undo a just-saved punch within 5 seconds', async () => {
+    await renderPairedKiosk();
+    vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana', {
+      worker: {
+        display_name: 'Ana C.',
+        status: 'clocked_out',
+        active_shift: null,
+        assignment_version: 1,
+        allowed_work_categories: [],
+        hours_summary: {
+          today_date: '2026-12-05',
+          week_start_date: '2026-12-01',
+          today_completed_seconds: 3_600,
+          week_completed_seconds: 28_800,
+        },
+      },
+    }));
+    const clockIn = vi.spyOn(kioskApi, 'clockIn').mockResolvedValue(fixtureClockIn);
+    const undoSpy = vi.spyOn(kioskApi, 'undoAction').mockResolvedValue({
+      undone: true,
+      undone_action: 'clock_in',
+      original_action_key: 'k',
+      server_now: '2026-12-05T08:01:02.000+10:00',
+      worker: {
+        status: 'clocked_out',
+        active_shift: null,
+        active_break: null,
+        assignment_version: 1,
+        allowed_work_categories: [],
+        break_types: ['paid_rest', 'unpaid_meal'],
+        hours_summary: {
+          today_date: '2026-12-05',
+          week_start_date: '2026-12-01',
+          today_completed_seconds: 3_600,
+          week_completed_seconds: 28_800,
+        },
+      },
+    });
+    const endSpy = vi.spyOn(kioskApi, 'endSession').mockResolvedValue({ ended: true });
+
+    await signIn('101', 'Ana C.');
+    expect(document.querySelector('[data-kiosk-today-hours]')?.textContent).toBe('1 h 0 min');
+    expect(document.querySelector('[data-kiosk-week-hours]')?.textContent).toBe('8 h 0 min');
+
+    await tapForward('Clock in');
+    expect(clockIn).toHaveBeenCalledTimes(1);
+    const sentKey = clockIn.mock.calls[0][2].actionKey;
+    expect(screen.getByRole('heading', { name: "You're clocked in" })).toBeTruthy();
+
+    // Tap Undo immediately (no 1 s forward lock on Undo).
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await flush();
+    expect(undoSpy).toHaveBeenCalledWith('kiosk_dev_fixture', 'kiosk_ses_ana', { actionKey: sentKey });
+    expect(greeting('Ana C.')).toBeTruthy();
+    expect(screen.getByText('Undone.')).toBeTruthy();
+    expect(endSpy).not.toHaveBeenCalled();
+
+    // Clock in again and let the 5-second auto-return clear to idle and end the session.
+    await tapForward('Clock in');
+    expect(screen.getByRole('heading', { name: "You're clocked in" })).toBeTruthy();
+    await flush(5_200);
+    expect(endSpy).toHaveBeenCalledWith('kiosk_dev_fixture', 'kiosk_ses_ana');
+    expect(screen.getByRole('heading', { name: 'Enter your worker number' })).toBeTruthy();
   });
 
   it('clears the stored device token and shows the turned-off stop screen, with setup only for managers, when revoked', async () => {
@@ -278,9 +344,7 @@ describe('KioskScreen', () => {
 
     await signIn('101', 'Ana C.');
     await tapForward('Cleaning, Clock in');
-    expect(document.querySelector('.k-cd-detail-top')?.textContent).toBe('Ana C. · Cleaning · Tamuning Clinic');
-    await flush(5_000);
-    // Saving: no tiles, no exits, nothing to change the choice with.
+    // Saving immediately at tap time: no tiles, no exits, nothing to change the choice with.
     expect(screen.getByRole('heading', { name: 'Saving your clock-in…' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Clock in/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Exit/ })).toBeNull();
@@ -391,7 +455,6 @@ describe('KioskScreen', () => {
 
     await signIn('101', 'Ana C.');
     await tapForward('Front desk, Clock in');
-    await tapForward('Clock in now');
     expect(screen.getByRole('heading', { name: "We don't know if your clock-in was saved." })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Exit The time clock keeps trying' }));
     await flush();
@@ -428,7 +491,6 @@ describe('KioskScreen', () => {
 
     await signIn('101', 'Ana C.');
     await tapForward('Cleaning, Clock in');
-    await tapForward('Clock in now');
     expect(screen.getByText('Trying again in 2 seconds')).toBeTruthy();
 
     // Try now resends the same key and body, at once.
@@ -450,7 +512,6 @@ describe('KioskScreen', () => {
     await flush();
     await signIn('101', 'Ana C.');
     await tapForward('Front desk, Clock in');
-    await tapForward('Clock in now');
     const fresh = clockIn.mock.calls.find(([, session]) => session === 'kiosk_ses_ana_2');
     expect(fresh).toBeTruthy();
     expect(fresh?.[2].actionKey).not.toBe(firstParams.actionKey);
@@ -842,5 +903,225 @@ describe('KioskScreen W1b', () => {
     await flush();
     expect(screen.getByText("This time clock's setup has ended.")).toBeTruthy();
     expect(screen.queryByLabelText('Pairing code')).toBeNull();
+  });
+});
+
+describe('PR 2 Undo & hours summary edge cases', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  it('workerHoursTotals only adds active shift seconds to Today/This week when work dates match', () => {
+    const serverNow = Date.parse('2026-12-07T09:00:00+10:00');
+    const overnight = workerHoursTotals({
+      display_name: 'Ana C.',
+      status: 'working',
+      active_shift: {
+        id: '201',
+        status: 'working',
+        timezone: 'Pacific/Guam',
+        clocked_in_at: '2026-12-06T22:00:00+10:00',
+        clocked_out_at: null,
+        clock_in_work_date: '2026-12-06',
+        clock_out_work_date: null,
+        workweek_started_on: '2026-12-06',
+        crosses_midnight: true,
+        worked_seconds: null,
+      },
+      allowed_work_categories: [],
+      assignment_version: 1,
+      hours_summary: {
+        today_date: '2026-12-07',
+        week_start_date: '2026-12-06',
+        today_completed_seconds: 0,
+        week_completed_seconds: 3_600,
+      },
+    }, serverNow);
+    expect(overnight).toEqual({ today: '0 min', week: '12 h 0 min' });
+
+    const priorWeek = workerHoursTotals({
+      display_name: 'Ana C.',
+      status: 'working',
+      active_shift: {
+        id: '202',
+        status: 'working',
+        timezone: 'Pacific/Guam',
+        clocked_in_at: '2026-12-05T22:00:00+10:00',
+        clocked_out_at: null,
+        clock_in_work_date: '2026-12-05',
+        clock_out_work_date: null,
+        workweek_started_on: '2026-11-29',
+        crosses_midnight: true,
+        worked_seconds: null,
+      },
+      allowed_work_categories: [],
+      assignment_version: 1,
+      hours_summary: {
+        today_date: '2026-12-07',
+        week_start_date: '2026-12-06',
+        today_completed_seconds: 1_800,
+        week_completed_seconds: 7_200,
+      },
+    }, serverNow);
+    expect(priorWeek).toEqual({ today: '30 min', week: '2 h 0 min' });
+  });
+
+  it('workerHoursTotals leaves an unpaid meal in progress out of the live portion, but not a paid rest break', () => {
+    const serverNow = Date.parse('2026-12-07T09:00:00+10:00');
+    const onBreak = (breakType: 'unpaid_meal' | 'paid_rest') => workerHoursTotals({
+      display_name: 'Ana C.',
+      status: 'on_break',
+      active_shift: {
+        id: '203',
+        status: 'on_break',
+        timezone: 'Pacific/Guam',
+        clocked_in_at: '2026-12-07T05:00:00+10:00',
+        clocked_out_at: null,
+        clock_in_work_date: '2026-12-07',
+        clock_out_work_date: null,
+        workweek_started_on: '2026-12-06',
+        crosses_midnight: false,
+        worked_seconds: null,
+      },
+      active_break: { id: '91', break_type: breakType, started_at: '2026-12-07T08:15:00+10:00' },
+      allowed_work_categories: [],
+      assignment_version: 1,
+      hours_summary: {
+        today_date: '2026-12-07',
+        week_start_date: '2026-12-06',
+        today_completed_seconds: 0,
+        week_completed_seconds: 3_600,
+      },
+    }, serverNow);
+    // 4 h on the clock, 45 min of it on the meal so far.
+    expect(onBreak('unpaid_meal')).toEqual({ today: '3 h 15 min', week: '4 h 15 min' });
+    expect(onBreak('paid_rest')).toEqual({ today: '4 h 0 min', week: '5 h 0 min' });
+  });
+
+  it('hides Undo when a saved punch carries review_exceptions', async () => {
+    await bootWithFakeTimers();
+    const startSession = vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana', {
+      worker: {
+        display_name: 'Ana C.',
+        status: 'working',
+        active_shift: {
+          id: '201',
+          status: 'working',
+          timezone: 'Pacific/Guam',
+          clocked_in_at: '2026-12-05T05:00:00+10:00',
+          clocked_out_at: null,
+          clock_in_work_date: '2026-12-05',
+          clock_out_work_date: null,
+          workweek_started_on: '2026-11-29',
+          crosses_midnight: false,
+          worked_seconds: null,
+          open_check: { state: 'ok' },
+        },
+        active_break: null,
+        assignment_version: 1,
+        allowed_work_categories: [],
+        break_types: ['paid_rest'],
+      },
+    }));
+    vi.spyOn(kioskApi, 'clockOut').mockResolvedValue({
+      action: 'clock_out',
+      action_key: 'k_exc',
+      saved: true,
+      status: 'completed',
+      timezone: 'Pacific/Guam',
+      site: { id: '5', name: 'Kitchen Main' },
+      punch: { id: '1', punch_type: 'clock_out', capture_channel: 'kiosk', occurred_at: '2026-12-05T08:01:00+10:00', work_date: '2026-12-05', timezone: 'Pacific/Guam' },
+      shift: {
+        id: '201', status: 'completed', timezone: 'Pacific/Guam', clocked_in_at: '2026-12-05T05:00:00+10:00', clocked_out_at: '2026-12-05T08:01:00+10:00',
+        clock_in_work_date: '2026-12-05', clock_out_work_date: '2026-12-05', workweek_started_on: '2026-11-29', crosses_midnight: false, worked_seconds: 10_860,
+      },
+      review_exceptions: [{ id: '99', exception_type: 'stale_shift_review' }],
+    });
+    typeSpaced('246813');
+    await tapForward('Continue');
+    expect(startSession).toHaveBeenCalledTimes(1);
+    await tapForward('Clock out');
+    expect(document.querySelector('main')?.getAttribute('data-kiosk-screen')).toBe('success');
+    expect(document.querySelector('[data-kiosk-undo]')).toBeNull();
+  });
+
+  it('guards double-tap Undo, handles undo_window_expired, and preserves shiftCheck after Undo', async () => {
+    await bootWithFakeTimers();
+    const staleShift = {
+      id: '201',
+      status: 'working' as const,
+      timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-04T05:00:00+10:00',
+      clocked_out_at: null,
+      clock_in_work_date: '2026-12-04',
+      clock_out_work_date: null,
+      workweek_started_on: '2026-11-29',
+      crosses_midnight: false,
+      worked_seconds: null,
+      open_check: { state: 'stale' as const, reason: 'elapsed' as const, open_seconds: 97_260, occurrence: null },
+    };
+    const staleWorker = {
+      display_name: 'Ana C.',
+      status: 'working' as const,
+      active_shift: staleShift,
+      active_break: null,
+      assignment_version: 1,
+      allowed_work_categories: [],
+      break_types: ['paid_rest' as const],
+    };
+    vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana', { worker: staleWorker }));
+    const startBreak = vi.spyOn(kioskApi, 'startBreak').mockResolvedValue({
+      action: 'break_start',
+      action_key: 'k_brk_1',
+      saved: true,
+      status: 'on_break',
+      timezone: 'Pacific/Guam',
+      site: { id: '5', name: 'Kitchen Main' },
+      break: { id: '90', break_type: 'paid_rest', started_at: '2026-12-05T08:01:00+10:00' },
+      shift: staleShift,
+    });
+    let resolveUndo!: (v: Awaited<ReturnType<typeof kioskApi.undoAction>>) => void;
+    const undoSpy = vi.spyOn(kioskApi, 'undoAction').mockImplementationOnce(() => new Promise((r) => { resolveUndo = r; }));
+
+    typeSpaced('246813');
+    await tapForward('Continue');
+    await tapForward('Yes, still working');
+    await tapForward(/^Start rest break/);
+    expect(startBreak.mock.calls[0][2].shiftCheck).toBe('still_working');
+
+    const undoBtn = document.querySelector('[data-kiosk-undo]') as HTMLButtonElement;
+    fireEvent.click(undoBtn);
+    fireEvent.click(undoBtn);
+    expect(undoSpy).toHaveBeenCalledTimes(1);
+
+    resolveUndo({
+      undone: true,
+      undone_action: 'break_start',
+      original_action_key: 'k_brk_1',
+      server_now: '2026-12-05T08:01:02+10:00',
+      worker: staleWorker,
+    });
+    await flush();
+    expect(document.querySelector('main')?.getAttribute('data-kiosk-screen')).toBe('worker');
+
+    // Re-tapping Start rest break after Undo still sends shiftCheck: 'still_working'.
+    await tapForward(/^Start rest break/);
+    expect(startBreak).toHaveBeenCalledTimes(2);
+    expect(startBreak.mock.calls[1][2].shiftCheck).toBe('still_working');
+
+    // Permanent undo_window_expired removes the Undo button and displays the error alert.
+    undoSpy.mockRejectedValueOnce(new KioskApiError('expired', 409, 'undo_window_expired'));
+    fireEvent.click(document.querySelector('[data-kiosk-undo]') as HTMLButtonElement);
+    await flush();
+    expect(document.querySelector('[data-kiosk-undo-error]')?.textContent).toContain('Too late to undo');
+    expect(document.querySelector('[data-kiosk-undo]')).toBeNull();
   });
 });

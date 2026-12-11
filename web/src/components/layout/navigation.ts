@@ -1,49 +1,84 @@
 // Single source of truth for app navigation (desktop sidebar, ⌘K command palette,
 // and phone header scope). Add new pages here — never directly in Sidebar.tsx or
 // CommandPalette.tsx.
+//
+// The sidebar reads top to bottom by scope: work across all clients, then the
+// client switcher and the selected client's groups inside a "Working on" frame,
+// then the firm's own setup and finances. Put a page in the group whose scope it
+// acts on, keep optional pages at the bottom of their group, and keep old names
+// and everyday words in `keywords` so ⌘K still finds them.
 import {
   Activity,
   ArchiveRestore,
+  BadgeCheck,
   Bell,
+  BellRing,
+  BookOpenCheck,
+  Boxes,
   Building,
   Building2,
   CalendarCheck,
+  CalendarClock,
   CalendarDays,
+  CalendarRange,
+  ChartLine,
   ClipboardCheck,
   ClipboardList,
+  Clock,
+  Eye,
   FileBarChart2,
+  FileClock,
+  FileDown,
+  FilePenLine,
   FileSpreadsheet,
   FileWarning,
-  Files,
+  Fingerprint,
   FolderOpen,
   HandCoins,
+  History,
+  IdCard,
+  Inbox,
+  KeyRound,
   Landmark,
   LayoutDashboard,
-  Link2,
   ListChecks,
   ListPlus,
+  ListTodo,
+  ListTree,
   Mail,
   MailCheck,
   MapPin,
+  Megaphone,
   MessagesSquare,
+  Network,
   Package,
+  Palette,
+  Percent,
   PieChart,
+  PiggyBank,
+  Plug,
   Printer,
+  Receipt,
   ReceiptText,
-  Route,
+  Repeat,
+  Rocket,
   ScanLine,
-  Settings,
-  Shield,
+  Send,
+  Settings2,
+  ShieldAlert,
   ShieldCheck,
+  ShoppingBag,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Tablet,
   Timer,
   ToggleRight,
+  UserCheck,
   UserCog,
   Users,
   WalletCards,
-  Wrench,
+  FileCheck2,
   type LucideIcon,
 } from 'lucide-react';
 import type { StaffAuthEntitlements } from '@/services/platform-entitlements';
@@ -70,25 +105,33 @@ import {
 export type NavigationScope = 'client' | 'firm' | 'personal' | 'platform' | 'tax';
 
 export type NavigationGroupId =
-  | 'primary'
-  | 'tools'
-  | 'settings'
+  | 'all_clients'
+  | 'payroll'
   | 'client_portal'
+  | 'people'
+  | 'time'
+  | 'client_setup'
+  | 'firm'
+  | 'firm_finances'
   | 'tax_practice'
-  | 'activity'
-  | 'administration'
+  | 'platform'
   | 'account';
+
+/** Where a group renders: above the client switcher, inside the selected client's frame, or below it. */
+export type NavigationSection = 'all_clients' | 'client' | 'firm';
 
 export interface NavigationGroup {
   id: NavigationGroupId;
-  /** Heading shown in the sidebar section divider; omitted for the top primary section. */
+  /** Heading shown in the sidebar. */
   label?: string | ((ctx: NavigationContext) => string);
-  /** Group badge shown in the ⌘K command palette. */
-  commandLabel: string;
-  /** Icon rendered in the sidebar section divider. */
-  icon?: LucideIcon;
   /** Where the group renders in the sidebar: main `<nav>` (default) or the footer account menu. */
   placement?: 'sidebar' | 'account_menu';
+  section?: NavigationSection;
+  /**
+   * Starts folded for staff, with a chevron and item count; the open/closed choice is
+   * remembered per user. Only setup and firm groups fold — never daily work.
+   */
+  foldable?: boolean;
 }
 
 export interface NavigationCompany {
@@ -99,6 +142,8 @@ export interface NavigationCompany {
   historical_payroll_enabled?: boolean;
   firm_ops_enabled?: boolean;
   practice_portal?: boolean;
+  test_workspace?: boolean;
+  payroll_environment?: string;
   form_941x_workspace_available?: boolean;
   client_managed_employee_lifecycle?: boolean;
   has_open_employee_verifications?: boolean;
@@ -141,6 +186,8 @@ export interface NavigationContext {
   permitsOrganizationModule: (moduleKey: string, organizationId: number | null | undefined) => boolean;
   w2cCorrectionsAvailable: boolean;
   accountingHandoffAvailable: boolean;
+  /** At least one eligible live payroll client has the withheld-money (remittance) queue turned on for this staff member. */
+  remittanceQueueAvailable: boolean;
   counts?: NavigationCounts | null;
 }
 
@@ -151,6 +198,8 @@ export interface NavigationEntry {
   commandLabel?: string;
   /** Short second line in the sidebar that tells two similar names apart. */
   hint?: string;
+  /** The name this page had before the Dec 2026 menu cleanup; ⌘K still finds it and says so. */
+  formerLabel?: string;
   description: string;
   group: NavigationGroupId;
   scope: NavigationScope;
@@ -163,22 +212,38 @@ export interface NavigationEntry {
   matchesTab?: (tab: string | null) => boolean;
   /** Whether child paths under this entry's path inherit its scope in the phone header. */
   matchPrefix?: boolean;
+  /** Found in ⌘K only; the sidebar reaches it through another entry's page. */
+  searchOnly?: boolean;
+  /** Other URLs that open this same page, so the phone header names it there too. */
+  alsoAt?: string[];
+  /**
+   * The id of the entry whose page this link opens. The phone header names that page by
+   * the other entry, so a firm-wide shortcut never relabels a client's page.
+   */
+  shortcutTo?: string;
 }
 
 export const NAVIGATION_GROUPS: readonly NavigationGroup[] = [
-  { id: 'primary', commandLabel: 'Sidebar' },
-  { id: 'tools', label: 'Tools', commandLabel: 'Tools', icon: Wrench },
-  { id: 'settings', label: 'Settings', commandLabel: 'Settings', icon: Settings },
-  { id: 'client_portal', label: 'Client Portal', commandLabel: 'Client Portal', icon: FileSpreadsheet },
-  { id: 'tax_practice', label: 'Tax Practice', commandLabel: 'Tax Practice', icon: Landmark },
-  { id: 'activity', label: 'Activity', commandLabel: 'Administration', icon: ClipboardList },
+  { id: 'all_clients', label: 'All clients', section: 'all_clients' },
+  { id: 'payroll', label: 'Payroll', section: 'client' },
   {
-    id: 'administration',
-    label: (ctx) => (ctx.isAdmin ? 'Administration' : 'Clients'),
-    commandLabel: 'Administration',
-    icon: Shield,
+    id: 'client_portal',
+    label: (ctx) => (ctx.isClient ? 'Files & messages' : 'Client portal'),
+    section: 'client',
   },
-  { id: 'account', commandLabel: 'Account', placement: 'account_menu' },
+  { id: 'people', label: 'People', section: 'client' },
+  { id: 'time', label: 'Time & shifts', section: 'client' },
+  {
+    id: 'client_setup',
+    label: (ctx) => (ctx.isClient ? 'Settings' : 'Client setup'),
+    section: 'client',
+    foldable: true,
+  },
+  { id: 'firm', label: 'Your firm (all clients)', section: 'firm', foldable: true },
+  { id: 'firm_finances', label: 'Firm finances (all clients)', section: 'firm', foldable: true },
+  { id: 'tax_practice', label: 'Tax Practice', section: 'firm' },
+  { id: 'platform', label: 'Platform', section: 'firm', foldable: true },
+  { id: 'account', placement: 'account_menu' },
 ];
 
 export const NAVIGATION_GROUP_ORDER: readonly NavigationGroupId[] = NAVIGATION_GROUPS.map((group) => group.id);
@@ -199,24 +264,108 @@ const TAX_INELIGIBLE_ROLES = new Set(['client', 'employee', 'portal_employee', '
 const isDemoCompanyStaff = (ctx: NavigationContext) =>
   Boolean(ctx.activeCompanyId) && ctx.activeCompany?.demo === true && !ctx.isClient;
 
+/** Mirrors Company#practice_copy?: a test workspace that isn't a demo company. */
+const isPracticeCopy = (ctx: NavigationContext) =>
+  (ctx.activeCompany?.test_workspace ?? ctx.activeCompany?.payroll_environment === 'migration_rehearsal') &&
+  ctx.activeCompany?.demo !== true;
+
+/** Policies and licenses open from How this client runs, which hides them on practice copies. */
+const showsHrComplianceLinks = (ctx: NavigationContext) =>
+  !ctx.isClient &&
+  Boolean(ctx.activeCompanyId) &&
+  ctx.hasCapability('payroll_operations') &&
+  permitsPortals(ctx) &&
+  !isPracticeCopy(ctx);
+
 export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
-  // ── Primary ──────────────────────────────────────────────────────────
+  // ── All clients (firm-wide work, above the client switcher) ──────────
+  {
+    id: 'client-inbox',
+    label: 'Inbox',
+    formerLabel: 'Client Inbox',
+    description: 'Everything waiting on you across all clients: hours sent in, messages, and HR tasks.',
+    group: 'all_clients',
+    scope: 'firm',
+    href: () => '/app/client-inbox',
+    visible: (ctx) => !ctx.isClient,
+    icon: Inbox,
+    keywords: ['inbox', 'client inbox', 'waiting', 'messages', 'portal'],
+    count: (ctx) => ctx.counts?.waiting_count,
+  },
+  {
+    id: 'remittance-queue',
+    label: 'Withheld money',
+    description: 'Money taken out of paychecks that still has to be paid to someone, across all clients.',
+    group: 'all_clients',
+    scope: 'firm',
+    href: () => '/app/remittance-queue',
+    visible: (ctx) => !ctx.isClient && ctx.hasCapability('payroll_operations') && ctx.remittanceQueueAvailable,
+    icon: PiggyBank,
+    keywords: ['withheld money', 'remittance', 'remittance queue', '401k', 'child support', 'garnishment', 'insurance', 'liabilities'],
+  },
+  {
+    id: 'agency-notices',
+    label: 'Agency notices',
+    formerLabel: 'Agency Notices',
+    description: 'Letters from the IRS, Social Security and DRT across your clients, and what still needs an answer.',
+    group: 'all_clients',
+    scope: 'firm',
+    href: () => '/app/agency-notices',
+    visible: (ctx) => !ctx.isClient && ctx.hasCapability('payroll_operations'),
+    icon: FileWarning,
+    keywords: ['agency notices', 'notices', 'irs', 'drt', 'ssa', 'letter', '941', 'compliance'],
+  },
+  {
+    id: 'year-end',
+    label: 'Year-end filing',
+    formerLabel: 'Year-End Filing',
+    description: 'Prepare W-2GU and 1099 year-end filings across clients.',
+    group: 'all_clients',
+    scope: 'firm',
+    href: () => '/year-end',
+    visible: (ctx) => !ctx.isClient,
+    icon: CalendarCheck,
+    keywords: ['year-end', 'year end', 'w-2', 'w2', 'w-2gu', 'w-3', '1099', 'filing'],
+  },
+  {
+    // When the selected client has no queue, the link opens another client's, so it
+    // sits with the firm-wide work instead of inside the selected client's frame.
+    id: 'employee-verifications-other-client',
+    shortcutTo: 'employee-verifications',
+    label: 'Updates to verify',
+    formerLabel: 'To verify',
+    description: 'Changes clients made themselves that Cornerstone should double-check. Opens a client that has open work.',
+    group: 'all_clients',
+    scope: 'firm',
+    href: (ctx) =>
+      ctx.verificationCompany ? `/companies/${ctx.verificationCompany.id}/verifications` : '/verifications',
+    visible: (ctx) =>
+      !ctx.isClient &&
+      ctx.hasCapability('payroll_operations') &&
+      Boolean(ctx.verificationCompany) &&
+      ctx.verificationCompany?.id !== ctx.activeCompanyId,
+    icon: BadgeCheck,
+    keywords: ['to verify', 'verifications', 'queue', 'employees'],
+  },
+
+  // ── Payroll (selected client) ────────────────────────────────────────
   {
     id: 'home',
-    label: 'Home',
-    description: 'Open the main workspace overview.',
-    group: 'primary',
+    label: 'Client overview',
+    formerLabel: 'Home',
+    description: "This client's current pay period, headcount, and year-to-date totals.",
+    group: 'payroll',
     scope: 'client',
     href: () => '/app',
     visible: (ctx) => !ctx.isClient,
     icon: LayoutDashboard,
-    keywords: ['home', 'overview', 'app', 'dashboard'],
+    keywords: ['home', 'overview', 'app', 'dashboard', 'client overview'],
   },
   {
     id: 'portal-dashboard',
     label: 'Dashboard',
     description: 'Open the main workspace overview.',
-    group: 'primary',
+    group: 'payroll',
     scope: 'client',
     href: () => '/app',
     visible: (ctx) => ctx.isClient,
@@ -224,136 +373,11 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     keywords: ['home', 'overview', 'app', 'dashboard'],
   },
   {
-    id: 'client-inbox',
-    label: 'Client Inbox',
-    description: 'Portal work across your accessible clients.',
-    group: 'primary',
-    scope: 'firm',
-    href: () => '/app/client-inbox',
-    visible: (ctx) => !ctx.isClient,
-    icon: Files,
-    keywords: ['inbox', 'client inbox', 'waiting', 'messages', 'portal'],
-    count: (ctx) => ctx.counts?.waiting_count,
-  },
-  {
-    id: 'agency-notices',
-    label: 'Agency Notices',
-    description: 'Track employer payroll agency notices across authorized clients.',
-    group: 'primary',
-    scope: 'firm',
-    href: () => '/app/agency-notices',
-    visible: (ctx) => !ctx.isClient && ctx.hasCapability('payroll_operations'),
-    icon: FileWarning,
-    keywords: ['agency notices', 'notices', 'irs', 'drt', 'compliance'],
-  },
-  {
-    id: 'form-941x',
-    label: 'Form 941-X',
-    description: 'Prepare Form 941-X corrected quarterly tax filings.',
-    group: 'primary',
-    scope: 'client',
-    href: () => '/app/form-941x',
-    visible: (ctx) =>
-      !ctx.isClient &&
-      ctx.hasCapability('payroll_operations') &&
-      ctx.activeCompany?.form_941x_workspace_available === true,
-    icon: ReceiptText,
-    keywords: ['form 941-x', '941x', '941-x', 'corrected filings', 'amended'],
-  },
-  {
-    id: 'portal-payroll-files',
-    label: 'Pay period files',
-    description: 'Upload and track payroll files for each pay period.',
-    group: 'primary',
-    scope: 'client',
-    href: () => '/payroll-files',
-    visible: (ctx) => ctx.isClient,
-    icon: FileSpreadsheet,
-    keywords: ['pay period files', 'payroll files', 'submissions', 'uploads'],
-  },
-  {
-    id: 'portal-messages',
-    label: 'Messages',
-    description: 'Message your payroll team and share files.',
-    group: 'primary',
-    scope: 'client',
-    href: () => '/messages',
-    visible: (ctx) => ctx.isClient,
-    icon: MessagesSquare,
-    keywords: ['messages', 'chat', 'conversations', 'payroll team'],
-    count: (ctx) => ctx.counts?.unread_count,
-  },
-  {
-    id: 'employees',
-    label: 'Employees',
-    description: 'Manage employee profiles, rates, and payroll setup.',
-    group: 'primary',
-    scope: 'client',
-    href: (ctx) => (ctx.activeCompanyId ? employeesPath(ctx.activeCompanyId) : '/employees'),
-    visible: () => true,
-    icon: Users,
-    keywords: ['workers', 'staff', 'employee list'],
-  },
-  {
-    id: 'employee-app-rollout',
-    label: 'Employee app',
-    description: 'Invite employees and track employee app rollout.',
-    group: 'primary',
-    scope: 'client',
-    href: (ctx) => (ctx.activeCompanyId ? employeeAppRolloutPath(ctx.activeCompanyId) : '/employee-app/rollout'),
-    visible: (ctx) => Boolean(ctx.activeCompanyId) && permitsPortals(ctx),
-    icon: Smartphone,
-    keywords: ['employee app', 'employee app rollout', 'rollout', 'invites', 'portal'],
-  },
-  {
-    id: 'employee-app-status',
-    label: 'Employee app status',
-    description: 'Check employee app sign-in and activation status.',
-    group: 'primary',
-    scope: 'client',
-    href: (ctx) => (ctx.activeCompanyId ? employeeAppStatusPath(ctx.activeCompanyId) : '/employee-app/status'),
-    visible: (ctx) => Boolean(ctx.activeCompanyId) && permitsPortals(ctx),
-    icon: ClipboardCheck,
-    keywords: ['employee app', 'employee app status', 'status', 'activation'],
-  },
-  {
-    id: 'contact-details',
-    label: 'Contact Details',
-    description: 'Update employee emails, mobile numbers, and mailing addresses in one place.',
-    group: 'primary',
-    scope: 'client',
-    href: (ctx) => (ctx.activeCompanyId ? employeeContactDetailsPath(ctx.activeCompanyId) : '/contact-details'),
-    visible: (ctx) => !ctx.isClient,
-    icon: Mail,
-    keywords: ['email', 'phone', 'mobile', 'address', 'contacts', 'shared inbox'],
-  },
-  {
-    id: 'portal-contact-details',
-    label: 'Contact details',
-    description: 'Update employee emails, mobile numbers, and mailing addresses in one place.',
-    group: 'primary',
-    scope: 'client',
-    href: (ctx) => (ctx.activeCompanyId ? employeeContactDetailsPath(ctx.activeCompanyId) : '/contact-details'),
-    visible: (ctx) => ctx.isClient,
-    icon: Mail,
-    keywords: ['email', 'phone', 'mobile', 'address', 'contacts', 'shared inbox'],
-  },
-  {
-    id: 'departments',
-    label: 'Departments',
-    description: 'Manage department lists for payroll grouping.',
-    group: 'primary',
-    scope: 'client',
-    href: () => '/departments',
-    visible: () => true,
-    icon: Building,
-    keywords: ['teams', 'groups'],
-  },
-  {
     id: 'pay-periods',
-    label: 'Pay Periods',
+    label: 'Pay periods',
+    formerLabel: 'Pay Periods',
     description: 'Review, calculate, approve, and commit payroll runs.',
-    group: 'primary',
+    group: 'payroll',
     scope: 'client',
     href: (ctx) => (ctx.activeCompanyId ? payRunsPath(ctx.activeCompanyId) : '/pay-periods'),
     visible: (ctx) => !ctx.isClient,
@@ -364,7 +388,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     id: 'portal-pay-periods',
     label: 'Pay periods',
     description: 'Review payroll runs and pay period summaries.',
-    group: 'primary',
+    group: 'payroll',
     scope: 'client',
     href: (ctx) => (ctx.activeCompanyId ? payRunsPath(ctx.activeCompanyId) : '/pay-periods'),
     visible: (ctx) => ctx.isClient,
@@ -373,64 +397,107 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   },
   {
     id: 'checks-payments',
-    label: 'Checks & Payments',
+    label: 'Checks & payments',
+    formerLabel: 'Checks & Payments',
     description: 'Manage standalone checks, tax deposits, and payment records.',
-    group: 'primary',
+    group: 'payroll',
     scope: 'client',
     href: () => '/checks-payments',
     visible: (ctx) => !ctx.isClient,
     icon: WalletCards,
-    keywords: ['checks', 'payments', 'deposits'],
+    keywords: ['checks', 'payments', 'deposits', 'direct deposit'],
   },
   {
     id: 'reports',
     label: 'Reports',
     description: 'Open the reports center.',
-    group: 'primary',
+    group: 'payroll',
     scope: 'client',
     href: () => '/reports',
     visible: () => true,
     icon: FileBarChart2,
-    keywords: ['reports', 'exports', 'reports center'],
+    keywords: ['reports', 'exports', 'reports center', 'register'],
   },
   {
-    id: 'year-end',
-    label: 'Year-End Filing',
-    description: 'Prepare W-2GU and 1099 year-end filings across clients.',
-    group: 'primary',
-    scope: 'firm',
-    href: () => '/year-end',
+    id: 'transmittals',
+    label: 'Payroll transmittals',
+    formerLabel: 'Transmittal Builder',
+    description: 'Build the summary package sent to the client after each payroll, with saved versions.',
+    group: 'payroll',
+    scope: 'client',
+    href: () => '/tools/transmittals',
+    visible: (ctx) => !ctx.isClient && permitsFirmOps(ctx),
+    icon: Send,
+    keywords: ['transmittal', 'transmittal builder', 'package', 'documents'],
+  },
+  {
+    id: 'timecard-ocr',
+    label: 'Scan timecards',
+    formerLabel: 'Timecard OCR',
+    description: 'Upload photos of paper timecards and turn them into hours.',
+    group: 'payroll',
+    scope: 'client',
+    href: () => '/tools/timecard-ocr',
     visible: (ctx) => !ctx.isClient,
-    icon: CalendarCheck,
-    keywords: ['year-end', 'year end', 'w-2', 'w2', '1099', 'filing'],
+    icon: ScanLine,
+    keywords: ['timecards', 'timecard ocr', 'ocr', 'scan', 'photo', 'paper'],
+  },
+  {
+    id: 'form-941x',
+    label: 'Form 941-X',
+    description: 'Prepare Form 941-X corrected quarterly tax filings.',
+    group: 'payroll',
+    scope: 'client',
+    href: () => '/app/form-941x',
+    visible: (ctx) =>
+      !ctx.isClient &&
+      ctx.hasCapability('payroll_operations') &&
+      ctx.activeCompany?.form_941x_workspace_available === true,
+    icon: ReceiptText,
+    keywords: ['form 941-x', '941x', '941-x', '941', 'corrected filings', 'amended'],
   },
   {
     id: 'w2c-corrections',
-    label: 'W-2c Corrections',
+    label: 'W-2c corrections',
+    formerLabel: 'W-2c Corrections',
     description: 'Prepare W-2c and W-3c corrections for this client.',
-    group: 'primary',
+    group: 'payroll',
     scope: 'client',
     href: () => '/app/w2c-corrections',
     visible: (ctx) => !ctx.isClient && ctx.hasCapability('payroll_operations') && ctx.w2cCorrectionsAvailable,
-    icon: ReceiptText,
-    keywords: ['w-2c', 'w2c', 'w-3c', 'corrections', 'amended'],
+    icon: FileCheck2,
+    keywords: ['w-2c', 'w2c', 'w-3c', 'w-2', 'w2', 'corrections', 'amended'],
+  },
+
+  // ── Client portal (selected client) ──────────────────────────────────
+  {
+    id: 'portal-payroll-files',
+    label: 'Pay period files',
+    description: 'Upload and track payroll files for each pay period.',
+    group: 'client_portal',
+    scope: 'client',
+    href: () => '/payroll-files',
+    visible: (ctx) => ctx.isClient,
+    icon: FileSpreadsheet,
+    keywords: ['pay period files', 'payroll files', 'submissions', 'uploads'],
   },
   {
-    id: 'employee-loans',
-    label: 'Employee Loans',
-    description: 'Manage employee installment loan balances and payments.',
-    group: 'primary',
+    id: 'portal-messages',
+    label: 'Messages',
+    description: 'Message your payroll team and share files.',
+    group: 'client_portal',
     scope: 'client',
-    href: () => '/employee-loans',
-    visible: (ctx) => !ctx.isClient,
-    icon: HandCoins,
-    keywords: ['loans', 'deductions'],
+    href: () => '/messages',
+    visible: (ctx) => ctx.isClient,
+    icon: MessagesSquare,
+    keywords: ['messages', 'chat', 'conversations', 'payroll team'],
+    count: (ctx) => ctx.counts?.unread_count,
   },
   {
     id: 'portal-documents',
     label: 'Documents',
     description: 'View and upload payroll documents.',
-    group: 'primary',
+    group: 'client_portal',
     scope: 'client',
     href: () => '/documents',
     visible: (ctx) => ctx.isClient,
@@ -441,7 +508,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     id: 'portal-change-requests',
     label: 'Change requests',
     description: 'Submit and track payroll change requests.',
-    group: 'primary',
+    group: 'client_portal',
     scope: 'client',
     href: () => '/change-requests',
     visible: (ctx) => ctx.isClient,
@@ -449,10 +516,476 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     keywords: ['change requests', 'updates', 'requests'],
   },
   {
+    id: 'payroll-submissions',
+    label: 'Pay period files',
+    formerLabel: 'Pay Period Files',
+    description: 'Hours and files the client sends in for each payroll.',
+    group: 'client_portal',
+    scope: 'client',
+    href: () => '/settings/payroll-submissions',
+    visible: (ctx) => !ctx.isClient,
+    icon: FileSpreadsheet,
+    keywords: ['pay period files', 'submissions', 'uploads', 'hours', 'portal'],
+  },
+  {
+    id: 'client-messages-admin',
+    label: 'Messages',
+    formerLabel: 'Client Messages',
+    description: 'Conversations and file requests with the selected client.',
+    group: 'client_portal',
+    scope: 'client',
+    href: () => '/settings/client-messages',
+    visible: (ctx) => !ctx.isClient,
+    icon: MessagesSquare,
+    keywords: ['messages', 'client messages', 'portal', 'file request', 'missing file'],
+  },
+  {
+    id: 'client-documents-admin',
+    label: 'Documents',
+    formerLabel: 'Client Documents',
+    description: 'Review documents uploaded through the client portal.',
+    group: 'client_portal',
+    scope: 'client',
+    href: () => '/settings/client-documents',
+    visible: (ctx) => !ctx.isClient,
+    icon: FolderOpen,
+    keywords: ['documents', 'client documents', 'portal', 'uploads'],
+  },
+  {
+    id: 'client-change-requests',
+    label: 'Change requests',
+    formerLabel: 'Change Requests',
+    description: 'Review and approve payroll changes requested by client managers and employees.',
+    group: 'client_portal',
+    scope: 'client',
+    href: () => '/settings/client-change-requests',
+    visible: (ctx) => !ctx.isClient && ctx.canManageClientConfiguration,
+    icon: FilePenLine,
+    keywords: ['change requests', 'approvals', 'new hire', 'raise', 'portal'],
+  },
+  {
+    id: 'employee-verifications',
+    label: 'Updates to verify',
+    formerLabel: 'To verify',
+    description: 'Changes the client made themselves that Cornerstone should double-check.',
+    group: 'client_portal',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.verificationCompany ? `/companies/${ctx.verificationCompany.id}/verifications` : '/verifications',
+    visible: (ctx) =>
+      !ctx.isClient &&
+      ctx.hasCapability('payroll_operations') &&
+      Boolean(ctx.verificationCompany) &&
+      ctx.verificationCompany?.id === ctx.activeCompanyId,
+    icon: BadgeCheck,
+    keywords: ['to verify', 'verifications', 'queue', 'employees'],
+  },
+
+  // ── People (selected client) ─────────────────────────────────────────
+  {
+    id: 'employees',
+    label: 'Employees',
+    description: 'Manage employee profiles, rates, and payroll setup, including W-4 and W-9 reviews.',
+    group: 'people',
+    scope: 'client',
+    href: (ctx) => (ctx.activeCompanyId ? employeesPath(ctx.activeCompanyId) : '/employees'),
+    visible: () => true,
+    icon: Users,
+    keywords: ['workers', 'staff', 'employee list', 'w-4', 'w-9'],
+  },
+  {
+    id: 'contact-details',
+    label: 'Contact details',
+    formerLabel: 'Contact Details',
+    description: 'Update employee emails, mobile numbers, and mailing addresses in one place.',
+    group: 'people',
+    scope: 'client',
+    href: (ctx) => (ctx.activeCompanyId ? employeeContactDetailsPath(ctx.activeCompanyId) : '/contact-details'),
+    visible: (ctx) => !ctx.isClient,
+    icon: Mail,
+    keywords: ['email', 'phone', 'mobile', 'address', 'contacts', 'shared inbox'],
+  },
+  {
+    id: 'portal-contact-details',
+    label: 'Contact details',
+    description: 'Update employee emails, mobile numbers, and mailing addresses in one place.',
+    group: 'people',
+    scope: 'client',
+    href: (ctx) => (ctx.activeCompanyId ? employeeContactDetailsPath(ctx.activeCompanyId) : '/contact-details'),
+    visible: (ctx) => ctx.isClient,
+    icon: Mail,
+    keywords: ['email', 'phone', 'mobile', 'address', 'contacts', 'shared inbox'],
+  },
+  {
+    id: 'employee-loans',
+    label: 'Loans & deductions',
+    formerLabel: 'Employee Loans',
+    description: 'Manage employee installment loans and recurring deductions.',
+    group: 'people',
+    scope: 'client',
+    href: () => '/employee-loans',
+    visible: (ctx) => !ctx.isClient,
+    icon: HandCoins,
+    keywords: ['loans', 'employee loans', 'deductions', 'repayment'],
+  },
+  {
+    id: 'departments',
+    label: 'Departments',
+    description: 'Manage department lists for payroll grouping.',
+    group: 'people',
+    scope: 'client',
+    href: () => '/departments',
+    visible: () => true,
+    icon: Building,
+    keywords: ['teams', 'groups'],
+  },
+  {
+    id: 'company-policies',
+    label: 'Company policies',
+    description: 'Handbooks and policies employees sign, with paper acknowledgments.',
+    group: 'people',
+    scope: 'client',
+    href: (ctx) => (ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/policies` : '/policies'),
+    visible: showsHrComplianceLinks,
+    icon: BookOpenCheck,
+    keywords: ['policies', 'policy', 'handbook', 'acknowledgments', 'sign'],
+  },
+  {
+    id: 'company-credentials',
+    label: 'Licenses & certificates',
+    description: 'Health cards, licenses, and certificates, with expiry dates.',
+    group: 'people',
+    scope: 'client',
+    href: (ctx) => (ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/credentials` : '/credentials'),
+    visible: showsHrComplianceLinks,
+    icon: IdCard,
+    keywords: ['licenses', 'certificates', 'credentials', 'health card', 'health certificate', 'food handler', 'expiry'],
+  },
+  {
+    id: 'employee-app-rollout',
+    label: 'Employee app',
+    description: 'Invite employees and track employee app rollout.',
+    group: 'people',
+    scope: 'client',
+    href: (ctx) => (ctx.activeCompanyId ? employeeAppRolloutPath(ctx.activeCompanyId) : '/employee-app/rollout'),
+    visible: (ctx) => Boolean(ctx.activeCompanyId) && permitsPortals(ctx),
+    icon: Smartphone,
+    keywords: ['employee app', 'employee app rollout', 'rollout', 'invites', 'portal'],
+  },
+  {
+    id: 'employee-app-status',
+    label: 'Employee app status',
+    description: 'Check employee app sign-in and activation status.',
+    group: 'people',
+    scope: 'client',
+    href: (ctx) => (ctx.activeCompanyId ? employeeAppStatusPath(ctx.activeCompanyId) : '/employee-app/status'),
+    visible: (ctx) => Boolean(ctx.activeCompanyId) && permitsPortals(ctx),
+    icon: UserCheck,
+    keywords: ['employee app', 'employee app status', 'status', 'activation'],
+  },
+
+  // ── Time & shifts (selected client) ──────────────────────────────────
+  {
+    id: 'timekeeping-review',
+    label: 'Review shifts',
+    formerLabel: 'Shift review & corrections',
+    description: 'Check clock-ins and fix missed punches before payroll.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-review` : '/timekeeping-review',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    icon: Clock,
+    keywords: ['timekeeping', 'shift review', 'corrections', 'punches', 'missed punch', 'clock in', 'timecard'],
+  },
+  {
+    id: 'timekeeping-assignments',
+    label: 'Work schedules',
+    hint: 'Sites and work categories for hourly staff',
+    formerLabel: 'Schedules & work choices',
+    description: 'Manage employee work schedules and timekeeping assignments.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-assignments` : '/timekeeping-assignments',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
+    icon: CalendarRange,
+    keywords: ['timekeeping', 'schedules', 'assignments', 'work choices'],
+  },
+  {
+    id: 'timekeeping-practice-choices',
+    label: 'Client & task choices',
+    hint: 'The practice’s clients, categories and tasks',
+    description: 'Manage shared practice clients, categories, and tasks for staff time.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId
+        ? `/companies/${ctx.activeCompanyId}/timekeeping-practice-choices`
+        : '/timekeeping-practice-choices',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
+    icon: ListTree,
+    keywords: ['timekeeping', 'practice', 'clients', 'categories', 'tasks', 'choices'],
+  },
+  {
+    id: 'timekeeping-kiosks',
+    label: 'Time-clock kiosks',
+    formerLabel: 'Site kiosks',
+    description: 'Set up and manage the tablets employees clock in on.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-kiosks` : '/timekeeping-kiosks',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
+    icon: Tablet,
+    keywords: ['timekeeping', 'kiosks', 'site kiosks', 'clock', 'tablet'],
+  },
+  {
+    id: 'timekeeping-workforce-exports',
+    label: 'Hours exports',
+    description: 'Export approved timekeeping hours for payroll.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId
+        ? `/companies/${ctx.activeCompanyId}/timekeeping-workforce-exports`
+        : '/timekeeping-workforce-exports',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    icon: FileDown,
+    keywords: ['timekeeping', 'hours', 'exports', 'workforce'],
+  },
+  {
+    id: 'timekeeping-activity-history',
+    label: 'Timekeeping activity',
+    description: 'Review timekeeping audit and activity history.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId
+        ? `/companies/${ctx.activeCompanyId}/timekeeping-activity-history`
+        : '/timekeeping-activity-history',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    icon: History,
+    keywords: ['timekeeping', 'activity', 'history', 'audit'],
+  },
+  {
+    id: 'aire-history-approval',
+    label: 'Review time history',
+    formerLabel: 'Review AIRE history',
+    description: 'Review and approve time records brought over from the old time app.',
+    group: 'time',
+    scope: 'client',
+    href: () => '/app/aire-history-approval',
+    visible: (ctx) => (ctx.isAdmin || ctx.isAccountant) && ctx.hasCapability('payroll_operations'),
+    icon: FileClock,
+    keywords: ['aire', 'review aire history', 'history', 'approval', 'time tracking', 'old time app'],
+  },
+
+  // ── Client setup (selected client; folded for staff) ─────────────────
+  {
+    id: 'operating-profile',
+    label: 'How this client runs',
+    description: "One page that describes this client's payroll setup, modules, and behavior.",
+    group: 'client_setup',
+    scope: 'client',
+    href: (ctx) => (ctx.activeCompanyId ? companyOperatingProfilePath(ctx.activeCompanyId) : '/operating-profile'),
+    visible: (ctx) => Boolean(ctx.activeCompanyId) && ctx.hasCapability('payroll_operations'),
+    icon: SlidersHorizontal,
+    keywords: ['operating profile', 'how this client runs', 'modules', 'switches'],
+  },
+  {
+    id: 'company-package',
+    label: 'Client plan & features',
+    formerLabel: 'Company package',
+    description: 'See the plan, add-ons, who pays, and whether the plan is enforced.',
+    group: 'client_setup',
+    scope: 'client',
+    href: (ctx) => (ctx.activeCompanyId ? companyPackagePath(ctx.activeCompanyId) : '/company-package'),
+    visible: (ctx) => Boolean(ctx.activeCompanyId) && !ctx.isClient && Boolean(ctx.staffEntitlements),
+    icon: Package,
+    keywords: ['plan', 'package', 'company package', 'add-ons', 'modules', 'features', 'tier', 'entitlements'],
+  },
+  {
+    id: 'pay-schedule-settings',
+    label: 'Pay schedule & workweek',
+    formerLabel: 'Pay Schedule',
+    description: 'Confirm how often this client pays and the legal overtime workweek.',
+    group: 'client_setup',
+    scope: 'client',
+    href: () => '/pay-schedule-settings',
+    visible: (ctx) => Boolean(ctx.activeCompanyId) && ctx.hasCapability('payroll_operations'),
+    icon: CalendarClock,
+    keywords: ['pay schedule', 'workweek', 'frequency', 'pay date', 'overtime'],
+  },
+  {
+    id: 'company-closeout-checklist',
+    label: 'Pay-run checklist',
+    formerLabel: 'Close-out checklist',
+    description: 'The steps to finish each of this client’s payrolls: firm items, its changes to them, and its own.',
+    group: 'client_setup',
+    scope: 'client',
+    href: (ctx) => (ctx.activeCompanyId ? companyCloseoutChecklistPath(ctx.activeCompanyId) : '/closeout-checklist'),
+    visible: (ctx) => Boolean(ctx.activeCompanyId) && !ctx.isClient && ctx.canManageClientConfiguration,
+    icon: ListChecks,
+    keywords: ['close-out checklist', 'closeout', 'checklist', 'pay-run steps', 'custom checklist', 'checklist overrides', 'fulfillment', 'eftps', 'remittance'],
+  },
+  {
+    id: 'standing-changes',
+    label: 'Recurring pay changes',
+    formerLabel: 'Standing Changes',
+    description: 'Changes that repeat every payroll for this client, like a fixed bonus.',
+    group: 'client_setup',
+    scope: 'client',
+    href: () => '/standing-changes',
+    visible: (ctx) => ctx.canManageClientConfiguration,
+    icon: Repeat,
+    keywords: ['standing changes', 'recurring', 'repeat', 'changes'],
+  },
+  {
+    id: 'payroll-fields',
+    label: 'Pay items & deductions',
+    formerLabel: 'Payroll Fields',
+    description: 'The kinds of pay, deductions, and employer contributions this client uses.',
+    group: 'client_setup',
+    scope: 'client',
+    href: () => '/payroll-fields',
+    visible: (ctx) => ctx.hasCapability('manage_payroll_fields'),
+    icon: ListPlus,
+    keywords: ['payroll fields', 'pay items', 'earnings codes', 'deductions', 'additions', 'employer contributions', '401k', 'rent', 'benefits'],
+  },
+  {
+    id: 'payroll-reminders',
+    label: 'Payroll reminders',
+    formerLabel: 'Payroll Reminders',
+    description: 'Configure payroll reminder recipients and timing.',
+    group: 'client_setup',
+    scope: 'client',
+    href: () => '/payroll-reminders',
+    visible: (ctx) => ctx.canManageClientConfiguration,
+    icon: BellRing,
+    keywords: ['reminders', 'notifications', 'email'],
+  },
+  {
+    id: 'employee-app-settings',
+    label: 'Employee app branding & help',
+    description: 'Customize employee app branding, logo, and help contacts.',
+    group: 'client_setup',
+    scope: 'client',
+    href: (ctx) => (ctx.activeCompanyId ? employeeAppSettingsPath(ctx.activeCompanyId) : '/employee-app'),
+    visible: (ctx) =>
+      permitsPortals(ctx) &&
+      Boolean(ctx.activeCompanyId) &&
+      (ctx.isClient ? ctx.user?.client_access_level !== 'viewer' : ctx.canManageClientAdministration),
+    icon: Palette,
+    keywords: ['employee app', 'branding', 'help', 'logo', 'portal'],
+  },
+  {
+    id: 'employee-app-switch',
+    label: 'Turn employee app on or off',
+    formerLabel: 'Employee app switch',
+    description: 'Turn employee app features on or off for this client.',
+    group: 'client_setup',
+    scope: 'client',
+    href: (ctx) => (ctx.activeCompanyId ? employeeAppSwitchPath(ctx.activeCompanyId) : '/employee-app/switch'),
+    visible: (ctx) =>
+      permitsPortals(ctx) &&
+      Boolean(ctx.activeCompanyId) &&
+      ctx.hasCapability('manage_employee_app_switch'),
+    icon: ToggleRight,
+    keywords: ['employee app', 'switch', 'toggle', 'features'],
+  },
+  {
+    id: 'time-tracking-sources',
+    label: 'Time-clock connections',
+    formerLabel: 'Time Tracking Sources',
+    description: "Where this client's hours come from: external time tracking import sources.",
+    group: 'client_setup',
+    scope: 'client',
+    href: () => '/time-tracking-sources',
+    visible: (ctx) => ctx.isAdmin,
+    icon: Plug,
+    keywords: ['time tracking', 'time tracking sources', 'integrations', 'sources', 'aire'],
+  },
+  {
+    id: 'timekeeping-roles-access',
+    label: 'Timekeeping access',
+    formerLabel: 'Roles & access',
+    description: 'Who can approve hours for this client: timekeeping supervisor roles and access.',
+    group: 'client_setup',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-roles-access` : '/timekeeping-roles-access',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    icon: KeyRound,
+    keywords: ['timekeeping', 'roles', 'access', 'supervisors'],
+  },
+  {
+    id: 'timekeeping-location-rules',
+    label: 'Site location rules',
+    description: 'Configure site location rules and geofence pins for phone clock-ins.',
+    group: 'client_setup',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId
+        ? `/companies/${ctx.activeCompanyId}/timekeeping-location-rules`
+        : '/timekeeping-location-rules',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    icon: MapPin,
+    keywords: ['timekeeping', 'location', 'location rules', 'site location rules', 'geofence', 'pins', 'phone'],
+  },
+  {
+    id: 'data-migration',
+    label: 'Import old payroll',
+    formerLabel: 'Data Migration',
+    description: 'Bring in payroll history from a previous provider: import, reconcile, and lock it.',
+    group: 'client_setup',
+    scope: 'client',
+    href: () => '/historical-payroll',
+    visible: (ctx) => !ctx.isClient && ctx.activeCompany?.historical_payroll_enabled === true,
+    icon: ArchiveRestore,
+    keywords: ['quickbooks', 'historical payroll', 'data migration', 'prior provider', 'migration', 'import'],
+  },
+  {
+    id: 'payroll-go-live',
+    label: 'Go-live checklist',
+    formerLabel: 'Payroll Go-live',
+    description: 'Steps before running the first real payroll: transfer setup, reconcile parallel runs, approve launch.',
+    group: 'client_setup',
+    scope: 'client',
+    href: (ctx) => (ctx.activeCompanyId ? payrollGoLivePath(ctx.activeCompanyId) : '/payroll-go-live'),
+    visible: (ctx) => !ctx.isClient && ctx.activeCompany?.historical_payroll_enabled === true,
+    icon: Rocket,
+    keywords: ['quickbooks', 'parallel payroll', 'cutover', 'migration', 'go-live', 'payroll go-live'],
+  },
+  {
+    id: 'accountant-audit-logs',
+    label: 'Activity history',
+    formerLabel: 'Activity History',
+    description: 'Review activity for the selected client.',
+    group: 'client_setup',
+    scope: 'client',
+    href: () => '/settings/audit-logs',
+    visible: (ctx) => ctx.isAccountant,
+    icon: ClipboardList,
+    keywords: ['audit', 'logs', 'history', 'activity'],
+  },
+  {
+    id: 'sign-in-as',
+    label: 'View as this client',
+    formerLabel: 'Sign in as',
+    description: 'See the client portal the way this client sees it. You stay signed in.',
+    group: 'client_setup',
+    scope: 'client',
+    href: () => '/app/sign-in-as',
+    visible: (ctx) => Boolean(ctx.activeCompanyId) && ctx.hasCapability('start_view_as'),
+    icon: Eye,
+    keywords: ['view as', 'sign in as', 'impersonate', 'client portal', 'preview client', 'portal'],
+  },
+  {
     id: 'portal-team-access',
     label: 'Team Access',
     description: 'Manage who on your team can access the client portal.',
-    group: 'primary',
+    group: 'client_setup',
     scope: 'client',
     href: () => '/team-access',
     visible: (ctx) =>
@@ -467,7 +1000,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     id: 'portal-support-access',
     label: 'Support access',
     description: 'Review support view sessions and access logs.',
-    group: 'primary',
+    group: 'client_setup',
     scope: 'client',
     href: () => '/support-access',
     visible: (ctx) => ctx.isClient,
@@ -475,79 +1008,100 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     keywords: ['support access', 'view as', 'audit', 'logs'],
   },
 
-  // ── Tools ────────────────────────────────────────────────────────────
+  // ── Your firm (all clients; folded) ──────────────────────────────────
   {
-    id: 'data-migration',
-    label: 'Data Migration',
-    description: 'Import, reconcile, and lock source payroll records.',
-    group: 'tools',
-    scope: 'client',
-    href: () => '/historical-payroll',
-    visible: (ctx) => !ctx.isClient && ctx.activeCompany?.historical_payroll_enabled === true,
-    icon: ArchiveRestore,
-    keywords: ['quickbooks', 'historical payroll', 'migration', 'import'],
-  },
-  {
-    id: 'payroll-go-live',
-    label: 'Payroll Go-live',
-    description: 'Transfer reviewed setup, reconcile parallel runs, and approve launch.',
-    group: 'tools',
-    scope: 'client',
-    href: (ctx) => (ctx.activeCompanyId ? payrollGoLivePath(ctx.activeCompanyId) : '/payroll-go-live'),
-    visible: (ctx) => !ctx.isClient && ctx.activeCompany?.historical_payroll_enabled === true,
-    icon: Route,
-    keywords: ['quickbooks', 'parallel payroll', 'cutover', 'migration', 'go-live'],
-  },
-  {
-    id: 'timecard-ocr',
-    label: 'Timecard OCR',
-    description: 'Import and review scanned timecards.',
-    group: 'tools',
-    scope: 'client',
-    href: () => '/tools/timecard-ocr',
-    visible: (ctx) => !ctx.isClient,
-    icon: ScanLine,
-    keywords: ['timecards', 'ocr', 'scan'],
-  },
-  {
-    id: 'transmittals',
-    label: 'Transmittal Builder',
-    description: 'Build pay-period or standalone transmittals with preserved versions.',
-    group: 'tools',
-    scope: 'client',
-    href: () => '/tools/transmittals',
-    visible: (ctx) => !ctx.isClient && permitsFirmOps(ctx),
-    icon: ClipboardCheck,
-    keywords: ['transmittal', 'documents'],
-  },
-  {
-    id: 'finance-overview',
-    label: 'Finance Overview',
-    description: 'Invoices owed to you and expenses you owe, together in one financial book.',
-    group: 'tools',
+    id: 'clients',
+    label: 'All clients',
+    formerLabel: 'Client Management',
+    description: 'Add, edit, and close out clients.',
+    group: 'firm',
     scope: 'firm',
-    href: () => '/tools/finance',
-    visible: (ctx) => !ctx.isClient && ctx.isAdmin && permitsFirmOps(ctx),
-    icon: LayoutDashboard,
-    keywords: ['finance', 'books', 'overview', 'accounting', 'receivables', 'payables'],
-    matchPrefix: true,
+    href: () => '/settings/clients',
+    visible: (ctx) => ctx.canViewClientManagement,
+    icon: Building2,
+    keywords: ['clients', 'companies', 'client management', 'client info'],
   },
   {
-    id: 'client-profitability',
-    label: 'Client Profitability',
-    description: 'Compare revenue, costs, and margins across clients.',
-    group: 'tools',
+    id: 'users',
+    label: 'Users & access',
+    formerLabel: 'User Management',
+    description: 'Staff and client user accounts, and what each person can do.',
+    group: 'firm',
     scope: 'firm',
-    href: () => '/reports/client-profitability',
-    visible: (ctx) => !ctx.isClient && ctx.hasCapability('view_client_profitability') && permitsFirmOps(ctx),
-    icon: PieChart,
-    keywords: ['profitability', 'margin', 'revenue', 'clients', 'reports'],
+    href: () => '/settings/users',
+    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin,
+    icon: UserCog,
+    keywords: ['users', 'user management', 'staff', 'permissions', 'invites'],
+  },
+  {
+    id: 'organization-package',
+    label: 'Firm plan & defaults',
+    formerLabel: 'Organization package',
+    description: "The firm's plan, features, client and staff limits, and the defaults new clients start with.",
+    group: 'firm',
+    scope: 'firm',
+    href: () => ORGANIZATION_PACKAGE_PATH,
+    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin && ctx.hasCapability('manage_organization_modules'),
+    icon: Boxes,
+    keywords: ['organization', 'organization package', 'firm', 'package', 'modules', 'limits', 'seats', 'seasonal', 'switches', 'firm operations', 'tax practice', 'firm defaults'],
+    matchesTab: (tab) => tab !== FIRM_CHECKLISTS_TAB,
+  },
+  {
+    id: 'firm-configuration-defaults',
+    label: 'Firm defaults',
+    description: 'Tip, overtime and portal defaults every inheriting client follows, with Guam effective dates.',
+    group: 'firm',
+    scope: 'firm',
+    href: () => organizationPackagePath(FIRM_DEFAULTS_TAB),
+    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin && ctx.hasCapability('manage_organization_modules'),
+    icon: SlidersHorizontal,
+    keywords: ['firm configuration defaults', 'organization defaults', 'tips default', 'overtime', 'workweek alignment', 'former employee access', 'sensitive documents'],
+    matchesTab: (tab) => tab === FIRM_DEFAULTS_TAB,
+    searchOnly: true,
+  },
+  {
+    id: 'firm-closeout-checklists',
+    label: 'Pay-run checklist (all clients)',
+    formerLabel: 'Firm checklists',
+    description: 'Checklist steps that apply to every client’s committed pay runs: core steps and the firm’s own items.',
+    group: 'firm',
+    scope: 'firm',
+    href: () => organizationPackagePath(FIRM_CHECKLISTS_TAB),
+    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin && ctx.hasCapability('manage_organization_modules'),
+    icon: ListTodo,
+    keywords: ['close-out checklists', 'closeout checklist', 'checklist defaults', 'every client', 'fulfillment steps', 'firm checklist', 'firm checklists', 'eftps'],
+    matchesTab: (tab) => tab === FIRM_CHECKLISTS_TAB,
+  },
+  {
+    id: 'tax-config',
+    label: 'Tax rates & tables',
+    formerLabel: 'Tax Configuration',
+    description: 'Withholding tables and wage limits for each year.',
+    group: 'firm',
+    scope: 'firm',
+    href: () => '/settings/tax-config',
+    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin,
+    icon: Percent,
+    keywords: ['tax config', 'tax configuration', 'rates', 'withholding', 'wage base'],
+  },
+  {
+    id: 'overrides-report',
+    label: 'Exceptions & approvals',
+    formerLabel: 'Overrides',
+    description: 'Warnings someone overrode and exceptions they approved across all clients, for the dates you choose.',
+    group: 'firm',
+    scope: 'firm',
+    href: () => '/reports/overrides',
+    visible: (ctx) => !ctx.isClient && ctx.hasCapability('manage_client_administration'),
+    icon: ShieldAlert,
+    keywords: ['override', 'overrides', 'overrides report', 'exceptions', 'approvals'],
   },
   {
     id: 'accounting-handoff',
-    label: 'Re-keying Log',
+    label: 'Re-keying log',
+    formerLabel: 'Re-keying Log',
     description: 'Track accounting re-keying time and errors across clients.',
-    group: 'tools',
+    group: 'firm',
     scope: 'firm',
     href: () => accountingHandoffPath(),
     visible: (ctx) => !ctx.isClient && ctx.hasCapability('payroll_operations') && ctx.accountingHandoffAvailable,
@@ -555,360 +1109,110 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     keywords: ['re-keying', 'rekeying', 'accounting handoff', 'quickbooks', 'measurement', 'log', 'reports'],
   },
   {
+    id: 'admin-audit-logs',
+    label: 'Activity history',
+    formerLabel: 'Activity History',
+    description: 'Who changed what, and when: organization activity and security events.',
+    group: 'firm',
+    scope: 'firm',
+    href: () => '/settings/audit-logs',
+    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin,
+    icon: ClipboardList,
+    keywords: ['audit', 'logs', 'history', 'activity'],
+  },
+  {
+    id: 'live-activity',
+    label: 'Live activity',
+    formerLabel: 'Live Activity',
+    description: 'See who is online, work in progress, and whether it is safe to deploy.',
+    group: 'firm',
+    scope: 'firm',
+    href: () => '/settings/activity',
+    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin,
+    icon: Activity,
+    keywords: ['online', 'presence', 'deploy', 'safe', 'activity', 'jobs', 'analytics'],
+  },
+  {
+    id: 'demo-access',
+    label: 'Demo access',
+    description: 'Choose who can sign in to a demo company and get its emails.',
+    group: 'firm',
+    scope: 'firm',
+    href: () => '/settings/demo-access',
+    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin && ctx.companies.some((company) => company.demo),
+    icon: MailCheck,
+    keywords: ['demo', 'allow list', 'approved emails', 'invites'],
+  },
+  {
+    id: 'release-notes-admin',
+    label: 'Release notes',
+    formerLabel: 'Release Notes',
+    description: "Draft, approve, and publish What's new updates for firm staff and client portal users.",
+    group: 'firm',
+    scope: 'firm',
+    href: () => '/settings/release-notes',
+    visible: (ctx) => ctx.isAdmin && ctx.hasCapability('manage_release_notes'),
+    icon: Megaphone,
+    keywords: ["what's new", 'whats new', 'release notes', 'changelog', 'drafts', 'approve', 'publish', 'updates'],
+  },
+
+  // ── Firm finances (all clients; folded) ──────────────────────────────
+  {
+    id: 'finance-overview',
+    label: 'Finances overview',
+    formerLabel: 'Finance Overview',
+    description: "The firm's own money: invoices owed to you and expenses you owe, in one financial book.",
+    group: 'firm_finances',
+    scope: 'firm',
+    href: () => '/tools/finance',
+    visible: (ctx) => !ctx.isClient && ctx.isAdmin && permitsFirmOps(ctx),
+    icon: ChartLine,
+    keywords: ['finance', 'finance overview', 'books', 'overview', 'accounting', 'receivables', 'payables'],
+    matchPrefix: true,
+  },
+  {
     id: 'invoice-center',
-    label: 'Invoice Center',
-    description: 'Create, import, and track customer invoices and receivables.',
-    group: 'tools',
+    label: 'Invoices',
+    formerLabel: 'Invoice Center',
+    description: 'Create, import, and track the invoices the firm sends its clients.',
+    group: 'firm_finances',
     scope: 'firm',
     href: () => '/tools/invoices',
     visible: (ctx) => !ctx.isClient && ctx.isAdmin && permitsFirmOps(ctx),
-    icon: ReceiptText,
-    keywords: ['invoice', 'billing', 'receivables', 'payments'],
+    icon: Receipt,
+    keywords: ['invoice', 'invoice center', 'billing', 'receivables', 'payments'],
     matchPrefix: true,
   },
   {
     id: 'bills-purchases',
-    label: 'Bills & Purchases',
-    description: 'See what you owe, what you paid, and original vendor documents.',
-    group: 'tools',
+    label: 'Bills & purchases',
+    formerLabel: 'Bills & Purchases',
+    description: 'See what the firm owes, what it paid, and original vendor documents.',
+    group: 'firm_finances',
     scope: 'firm',
     href: () => '/tools/expenses',
     visible: (ctx) => !ctx.isClient && ctx.isAdmin && permitsFirmOps(ctx),
-    icon: WalletCards,
+    icon: ShoppingBag,
     keywords: ['bills', 'purchases', 'expenses', 'vendors', 'payables'],
     matchPrefix: true,
   },
-
-  // ── Settings ─────────────────────────────────────────────────────────
   {
-    id: 'sign-in-as',
-    label: 'Sign in as',
-    description: 'View the client portal as a client user without signing out.',
-    group: 'settings',
-    scope: 'client',
-    href: () => '/app/sign-in-as',
-    visible: (ctx) => Boolean(ctx.activeCompanyId) && ctx.hasCapability('start_view_as'),
-    icon: ShieldCheck,
-    keywords: ['view as', 'sign in as', 'impersonate', 'client portal', 'preview client', 'portal'],
-  },
-  {
-    id: 'standing-changes',
-    label: 'Standing Changes',
-    description: 'Manage recurring standing payroll changes for this client.',
-    group: 'settings',
-    scope: 'client',
-    href: () => '/standing-changes',
-    visible: (ctx) => ctx.canManageClientConfiguration,
-    icon: ListPlus,
-    keywords: ['standing changes', 'recurring', 'changes'],
-  },
-  {
-    id: 'aire-account-connection',
-    label: 'Time tracking account',
-    description: 'Connect your personal time tracking account for this client.',
-    group: 'settings',
-    scope: 'client',
-    href: () => '/app/aire-account-connection',
-    visible: (ctx) => ctx.hasCapability('manage_own_aire_account_link'),
-    icon: Link2,
-    keywords: ['aire', 'time tracking', 'account', 'connection'],
-  },
-  {
-    id: 'operating-profile',
-    label: 'How this client runs',
-    description: 'Configure operating profile, modules, and client behavior.',
-    group: 'settings',
-    scope: 'client',
-    href: (ctx) => (ctx.activeCompanyId ? companyOperatingProfilePath(ctx.activeCompanyId) : '/operating-profile'),
-    visible: (ctx) => Boolean(ctx.activeCompanyId) && ctx.hasCapability('payroll_operations'),
-    icon: SlidersHorizontal,
-    keywords: ['operating profile', 'how this client runs', 'modules', 'switches'],
-  },
-  {
-    id: 'company-package',
-    label: 'Company package',
-    description: 'See the plan, add-ons, who pays, and whether the plan is enforced.',
-    group: 'settings',
-    scope: 'client',
-    href: (ctx) => (ctx.activeCompanyId ? companyPackagePath(ctx.activeCompanyId) : '/company-package'),
-    visible: (ctx) => Boolean(ctx.activeCompanyId) && !ctx.isClient && Boolean(ctx.staffEntitlements),
-    icon: Package,
-    keywords: ['plan', 'package', 'add-ons', 'modules', 'tier', 'entitlements'],
-  },
-  {
-    id: 'company-closeout-checklist',
-    label: 'Close-out checklist',
-    description: 'This client’s pay-run close-out items: firm items, its changes to them, and its own.',
-    group: 'settings',
-    scope: 'client',
-    href: (ctx) => (ctx.activeCompanyId ? companyCloseoutChecklistPath(ctx.activeCompanyId) : '/closeout-checklist'),
-    visible: (ctx) => Boolean(ctx.activeCompanyId) && !ctx.isClient && ctx.canManageClientConfiguration,
-    icon: ListChecks,
-    keywords: ['close-out checklist', 'closeout', 'checklist', 'custom checklist', 'checklist overrides', 'fulfillment', 'eftps', 'remittance'],
-  },
-  {
-    id: 'pay-schedule-settings',
-    label: 'Pay Schedule',
-    description: 'Confirm pay schedule and the legal overtime workweek.',
-    group: 'settings',
-    scope: 'client',
-    href: () => '/pay-schedule-settings',
-    visible: (ctx) => Boolean(ctx.activeCompanyId) && ctx.hasCapability('payroll_operations'),
-    icon: CalendarDays,
-    keywords: ['pay schedule', 'workweek', 'frequency', 'pay date'],
-  },
-  {
-    id: 'employee-app-settings',
-    label: 'Employee app branding & help',
-    description: 'Customize employee app branding, logo, and help contacts.',
-    group: 'settings',
-    scope: 'client',
-    href: (ctx) => (ctx.activeCompanyId ? employeeAppSettingsPath(ctx.activeCompanyId) : '/employee-app'),
-    visible: (ctx) =>
-      permitsPortals(ctx) &&
-      Boolean(ctx.activeCompanyId) &&
-      (ctx.isClient ? ctx.user?.client_access_level !== 'viewer' : ctx.canManageClientAdministration),
-    icon: Smartphone,
-    keywords: ['employee app', 'branding', 'help', 'logo', 'portal'],
-  },
-  {
-    id: 'employee-app-switch',
-    label: 'Employee app switch',
-    description: 'Turn employee app features on or off for this client.',
-    group: 'settings',
-    scope: 'client',
-    href: (ctx) => (ctx.activeCompanyId ? employeeAppSwitchPath(ctx.activeCompanyId) : '/employee-app/switch'),
-    visible: (ctx) =>
-      permitsPortals(ctx) &&
-      Boolean(ctx.activeCompanyId) &&
-      ctx.hasCapability('manage_employee_app_switch'),
-    icon: ToggleRight,
-    keywords: ['employee app', 'switch', 'toggle', 'features'],
-  },
-  {
-    id: 'timekeeping-assignments',
-    label: 'Schedules & work choices',
-    hint: 'Sites and work categories for hourly staff',
-    description: 'Manage employee work schedules and timekeeping assignments.',
-    group: 'settings',
-    scope: 'client',
-    href: (ctx) =>
-      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-assignments` : '/timekeeping-assignments',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
-    icon: CalendarDays,
-    keywords: ['timekeeping', 'schedules', 'assignments', 'work choices'],
-  },
-  {
-    id: 'timekeeping-practice-choices',
-    label: 'Client & task choices',
-    hint: 'The practice’s clients, categories and tasks',
-    description: 'Manage shared practice clients, categories, and tasks for staff time.',
-    group: 'settings',
-    scope: 'client',
-    href: (ctx) =>
-      ctx.activeCompanyId
-        ? `/companies/${ctx.activeCompanyId}/timekeeping-practice-choices`
-        : '/timekeeping-practice-choices',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
-    icon: ListPlus,
-    keywords: ['timekeeping', 'practice', 'clients', 'categories', 'tasks', 'choices'],
-  },
-  {
-    id: 'timekeeping-kiosks',
-    label: 'Site kiosks',
-    description: 'Set up and manage on-site timekeeping kiosks.',
-    group: 'settings',
-    scope: 'client',
-    href: (ctx) =>
-      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-kiosks` : '/timekeeping-kiosks',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
-    icon: Smartphone,
-    keywords: ['timekeeping', 'kiosks', 'clock', 'tablet'],
-  },
-  {
-    id: 'timekeeping-review',
-    label: 'Shift review & corrections',
-    description: 'Review punches, shifts, and timekeeping corrections.',
-    group: 'settings',
-    scope: 'client',
-    href: (ctx) =>
-      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-review` : '/timekeeping-review',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
-    icon: ClipboardCheck,
-    keywords: ['timekeeping', 'shift review', 'corrections', 'punches'],
-  },
-  {
-    id: 'timekeeping-roles-access',
-    label: 'Roles & access',
-    description: 'Manage timekeeping supervisor roles and access.',
-    group: 'settings',
-    scope: 'client',
-    href: (ctx) =>
-      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-roles-access` : '/timekeeping-roles-access',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
-    icon: ShieldCheck,
-    keywords: ['timekeeping', 'roles', 'access', 'supervisors'],
-  },
-  {
-    id: 'timekeeping-location-rules',
-    label: 'Site location rules',
-    description: 'Configure site location rules and geofence pins for phone clock-ins.',
-    group: 'settings',
-    scope: 'client',
-    href: (ctx) =>
-      ctx.activeCompanyId
-        ? `/companies/${ctx.activeCompanyId}/timekeeping-location-rules`
-        : '/timekeeping-location-rules',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
-    icon: MapPin,
-    keywords: ['timekeeping', 'location', 'location rules', 'site location rules', 'geofence', 'pins', 'phone'],
-  },
-  {
-    id: 'timekeeping-workforce-exports',
-    label: 'Hours exports',
-    description: 'Export approved timekeeping hours for payroll.',
-    group: 'settings',
-    scope: 'client',
-    href: (ctx) =>
-      ctx.activeCompanyId
-        ? `/companies/${ctx.activeCompanyId}/timekeeping-workforce-exports`
-        : '/timekeeping-workforce-exports',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
-    icon: FileSpreadsheet,
-    keywords: ['timekeeping', 'hours', 'exports', 'workforce'],
-  },
-  {
-    id: 'timekeeping-activity-history',
-    label: 'Timekeeping activity',
-    description: 'Review timekeeping audit and activity history.',
-    group: 'settings',
-    scope: 'client',
-    href: (ctx) =>
-      ctx.activeCompanyId
-        ? `/companies/${ctx.activeCompanyId}/timekeeping-activity-history`
-        : '/timekeeping-activity-history',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
-    icon: ClipboardList,
-    keywords: ['timekeeping', 'activity', 'history', 'audit'],
-  },
-  {
-    id: 'check-settings',
-    label: 'My Printer & Checks',
-    description: 'Choose your printer profile and calibrate check alignment.',
-    group: 'settings',
-    scope: 'client',
-    href: () => '/check-settings',
-    visible: (ctx) => ctx.hasCapability('use_printer_profiles'),
-    icon: Printer,
-    keywords: ['printer', 'checks', 'layout', 'calibration'],
-  },
-  {
-    id: 'payroll-fields',
-    label: 'Payroll Fields',
-    description: 'Manage reusable client-wide additions, deductions, and employer contributions.',
-    group: 'settings',
-    scope: 'client',
-    href: () => '/payroll-fields',
-    visible: (ctx) => ctx.hasCapability('manage_payroll_fields'),
-    icon: ListPlus,
-    keywords: ['payroll fields', 'deductions', 'additions', 'employer contributions', '401k', 'rent', 'benefits'],
-  },
-  {
-    id: 'payroll-reminders',
-    label: 'Payroll Reminders',
-    description: 'Configure payroll reminder recipients and timing.',
-    group: 'settings',
-    scope: 'client',
-    href: () => '/payroll-reminders',
-    visible: (ctx) => ctx.canManageClientConfiguration,
-    icon: Bell,
-    keywords: ['reminders', 'notifications', 'email'],
-  },
-  {
-    id: 'time-tracking-sources',
-    label: 'Time Tracking Sources',
-    description: 'Configure external time tracking import sources.',
-    group: 'settings',
-    scope: 'client',
-    href: () => '/time-tracking-sources',
-    visible: (ctx) => ctx.isAdmin,
-    icon: Link2,
-    keywords: ['time tracking', 'integrations', 'sources'],
-  },
-  {
-    id: 'aire-history-approval',
-    label: 'Review AIRE history',
-    description: 'Review and approve imported AIRE time tracking history.',
-    group: 'settings',
-    scope: 'client',
-    href: () => '/app/aire-history-approval',
-    visible: (ctx) => (ctx.isAdmin || ctx.isAccountant) && ctx.hasCapability('payroll_operations'),
-    icon: Link2,
-    keywords: ['aire', 'history', 'approval', 'time tracking'],
-  },
-
-  // ── Client Portal (staff admin) ──────────────────────────────────────
-  {
-    id: 'payroll-submissions',
-    label: 'Pay Period Files',
-    description: 'Review pay period files submitted by the client.',
-    group: 'client_portal',
-    scope: 'client',
-    href: () => '/settings/payroll-submissions',
-    visible: (ctx) => !ctx.isClient,
-    icon: FileSpreadsheet,
-    keywords: ['pay period files', 'submissions', 'uploads', 'portal'],
-  },
-  {
-    id: 'client-messages-admin',
-    label: 'Client Messages',
-    description: 'Conversations and file requests with the selected client.',
-    group: 'client_portal',
-    scope: 'client',
-    href: () => '/settings/client-messages',
-    visible: (ctx) => !ctx.isClient,
-    icon: MessagesSquare,
-    keywords: ['messages', 'portal', 'file request', 'missing file'],
-  },
-  {
-    id: 'client-documents-admin',
-    label: 'Client Documents',
-    description: 'Review documents uploaded through the client portal.',
-    group: 'client_portal',
-    scope: 'client',
-    href: () => '/settings/client-documents',
-    visible: (ctx) => !ctx.isClient,
-    icon: Files,
-    keywords: ['documents', 'portal', 'uploads'],
-  },
-  {
-    id: 'client-change-requests',
-    label: 'Change Requests',
-    description: 'Review and approve payroll changes requested by client managers and employees.',
-    group: 'client_portal',
-    scope: 'client',
-    href: () => '/settings/client-change-requests',
-    visible: (ctx) => !ctx.isClient && ctx.canManageClientConfiguration,
-    icon: ClipboardCheck,
-    keywords: ['change requests', 'approvals', 'portal'],
-  },
-  {
-    id: 'employee-verifications',
-    label: 'To verify',
-    description: 'Verify client-managed employee updates and lifecycle changes.',
-    group: 'client_portal',
-    scope: 'client',
-    href: (ctx) =>
-      ctx.verificationCompany ? `/companies/${ctx.verificationCompany.id}/verifications` : '/verifications',
-    visible: (ctx) => !ctx.isClient && Boolean(ctx.verificationCompany) && ctx.hasCapability('payroll_operations'),
-    icon: ClipboardCheck,
-    keywords: ['to verify', 'verifications', 'queue', 'employees'],
+    id: 'client-profitability',
+    label: 'Client profitability',
+    formerLabel: 'Client Profitability',
+    description: 'Compare revenue, costs, and margins across clients.',
+    group: 'firm_finances',
+    scope: 'firm',
+    href: () => '/reports/client-profitability',
+    visible: (ctx) => !ctx.isClient && ctx.hasCapability('view_client_profitability') && permitsFirmOps(ctx),
+    icon: PieChart,
+    keywords: ['profitability', 'margin', 'revenue', 'clients', 'reports'],
   },
 
   // ── Tax Practice ─────────────────────────────────────────────────────
-  // Tax Practice opens only for someone with Tax access while the workspace is
-  // on; setup shows only to an organization or platform admin whose plan
-  // includes it. A live firm with the workspace off sees nothing new.
+  // Tax Practice opens its own /tax workspace only for someone with Tax access
+  // while the workspace is on; setup shows only to an organization or platform
+  // admin whose plan includes it. A live firm with the workspace off sees nothing new.
   {
     id: 'tax-practice',
     label: 'Tax Practice',
@@ -929,154 +1233,27 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     label: 'Tax Practice setup',
     description: 'Turn on the Tax Practice workspace and choose who has Tax access.',
     group: 'tax_practice',
-    scope: 'platform',
+    scope: 'firm',
     href: () => '/settings/tax-practice',
     visible: (ctx) =>
       !ctx.isClient &&
       (ctx.user?.role === 'org_admin' || ctx.isSuperAdmin) &&
       ctx.user?.organization_modules?.includes(TAX_PRACTICE_MODULE) === true,
-    icon: SlidersHorizontal,
+    icon: Settings2,
     keywords: ['tax practice setup', 'tax practice settings', 'tax access', 'tax staff', 'tax workspace'],
   },
 
-  // ── Activity (accountant) ────────────────────────────────────────────
-  {
-    id: 'accountant-audit-logs',
-    label: 'Activity History',
-    description: 'Review activity for the selected client.',
-    group: 'activity',
-    scope: 'client',
-    href: () => '/settings/audit-logs',
-    visible: (ctx) => ctx.isAccountant,
-    icon: ClipboardList,
-    keywords: ['audit', 'logs', 'history', 'activity'],
-  },
-
-  // ── Administration ───────────────────────────────────────────────────
+  // ── Platform (super admin; folded) ───────────────────────────────────
   {
     id: 'organizations',
     label: 'Organizations',
     description: 'Manage organization-level settings and accounts.',
-    group: 'administration',
+    group: 'platform',
     scope: 'platform',
     href: () => '/settings/organizations',
     visible: (ctx) => ctx.canViewClientManagement && ctx.isSuperAdmin,
-    icon: Building2,
+    icon: Network,
     keywords: ['orgs', 'platform', 'organizations'],
-  },
-  {
-    id: 'live-activity',
-    label: 'Live Activity',
-    description: 'See who is online, work in progress, and whether it is safe to deploy.',
-    group: 'administration',
-    scope: 'firm',
-    href: () => '/settings/activity',
-    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin,
-    icon: Activity,
-    keywords: ['online', 'presence', 'deploy', 'safe', 'activity', 'jobs', 'analytics'],
-  },
-  {
-    id: 'clients',
-    label: 'Client Management',
-    description: 'Manage company/client records.',
-    group: 'administration',
-    scope: 'firm',
-    href: () => '/settings/clients',
-    visible: (ctx) => ctx.canViewClientManagement,
-    icon: Building2,
-    keywords: ['clients', 'companies', 'client management'],
-  },
-  {
-    id: 'organization-package',
-    label: 'Organization package',
-    description: 'Firm modules, client and staff limits, managed companies, and organization switches.',
-    group: 'administration',
-    scope: 'firm',
-    href: () => ORGANIZATION_PACKAGE_PATH,
-    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin && ctx.hasCapability('manage_organization_modules'),
-    icon: Package,
-    keywords: ['organization', 'firm', 'package', 'limits', 'seats', 'seasonal', 'switches', 'firm operations', 'tax practice', 'firm defaults'],
-    matchesTab: (tab) => tab !== FIRM_DEFAULTS_TAB && tab !== FIRM_CHECKLISTS_TAB,
-  },
-  {
-    id: 'firm-configuration-defaults',
-    label: 'Firm defaults',
-    description: 'Tip, overtime and portal defaults every inheriting client follows, with Guam effective dates.',
-    group: 'administration',
-    scope: 'firm',
-    href: () => organizationPackagePath(FIRM_DEFAULTS_TAB),
-    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin && ctx.hasCapability('manage_organization_modules'),
-    icon: SlidersHorizontal,
-    keywords: ['firm configuration defaults', 'organization defaults', 'tips default', 'overtime', 'workweek alignment', 'former employee access', 'sensitive documents'],
-    matchesTab: (tab) => tab === FIRM_DEFAULTS_TAB,
-  },
-  {
-    id: 'firm-closeout-checklists',
-    label: 'Firm checklists',
-    commandLabel: 'Firm close-out checklists',
-    description: 'Core close-out steps and the firm’s custom checklist items for every committed pay run.',
-    group: 'administration',
-    scope: 'firm',
-    href: () => organizationPackagePath(FIRM_CHECKLISTS_TAB),
-    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin && ctx.hasCapability('manage_organization_modules'),
-    icon: ListChecks,
-    keywords: ['close-out checklists', 'closeout checklist', 'checklist defaults', 'fulfillment steps', 'firm checklist', 'firm checklists', 'eftps'],
-    matchesTab: (tab) => tab === FIRM_CHECKLISTS_TAB,
-  },
-  {
-    id: 'tax-config',
-    label: 'Tax Configuration',
-    description: 'Review tax tables and payroll tax configuration.',
-    group: 'administration',
-    scope: 'tax',
-    href: () => '/settings/tax-config',
-    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin,
-    icon: SlidersHorizontal,
-    keywords: ['tax config', 'rates', 'tax configuration'],
-  },
-  {
-    id: 'users',
-    label: 'User Management',
-    description: 'Invite and manage staff and client users.',
-    group: 'administration',
-    scope: 'firm',
-    href: () => '/settings/users',
-    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin,
-    icon: UserCog,
-    keywords: ['users', 'permissions', 'invites'],
-  },
-  {
-    id: 'demo-access',
-    label: 'Demo access',
-    description: 'Choose who can sign in to a demo company and get its emails.',
-    group: 'administration',
-    scope: 'firm',
-    href: () => '/settings/demo-access',
-    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin && ctx.companies.some((company) => company.demo),
-    icon: MailCheck,
-    keywords: ['demo', 'allow list', 'approved emails', 'invites'],
-  },
-  {
-    id: 'release-notes-admin',
-    label: 'Release Notes',
-    description: "Draft, approve, and publish What's new updates for firm staff and client portal users.",
-    group: 'administration',
-    scope: 'firm',
-    href: () => '/settings/release-notes',
-    visible: (ctx) => ctx.isAdmin && ctx.hasCapability('manage_release_notes'),
-    icon: Sparkles,
-    keywords: ["what's new", 'whats new', 'release notes', 'changelog', 'drafts', 'approve', 'publish', 'updates'],
-  },
-  {
-    id: 'admin-audit-logs',
-    label: 'Activity History',
-    description: 'Review organization activity and security events.',
-    group: 'administration',
-    scope: 'firm',
-    href: () => '/settings/audit-logs',
-    visible: (ctx) => ctx.canViewClientManagement && ctx.isAdmin,
-    icon: ClipboardList,
-    keywords: ['audit', 'logs', 'history', 'activity'],
   },
 
   // ── Account (sidebar account menu + ⌘K) ──────────────────────────────
@@ -1113,6 +1290,31 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     icon: Bell,
     keywords: ['notifications', 'alerts', 'email preferences', 'account'],
   },
+  {
+    id: 'check-settings',
+    label: 'My printer & checks',
+    formerLabel: 'My Printer & Checks',
+    description: 'Choose your printer profile and line up checks with your own printer.',
+    group: 'account',
+    scope: 'personal',
+    href: () => '/check-settings',
+    visible: (ctx) => ctx.hasCapability('use_printer_profiles'),
+    icon: Printer,
+    keywords: ['printer', 'checks', 'check settings', 'alignment', 'offset', 'layout', 'calibration'],
+  },
+  {
+    id: 'aire-account-connection',
+    label: 'My time-clock login',
+    formerLabel: 'Time tracking account',
+    description: 'Connect your own time tracking sign-in for clocking in.',
+    group: 'account',
+    scope: 'personal',
+    href: () => '/app/aire-account-connection',
+    alsoAt: ['/app/time-account-connection'],
+    visible: (ctx) => ctx.hasCapability('manage_own_aire_account_link'),
+    icon: Fingerprint,
+    keywords: ['aire', 'time tracking', 'time tracking account', 'clock', 'account', 'connection'],
+  },
 ];
 
 export interface BuildNavigationContextInput {
@@ -1134,6 +1336,7 @@ export interface BuildNavigationContextInput {
   permitsOrganizationModule: (moduleKey: string, organizationId: number | null | undefined) => boolean;
   w2cCorrectionsAvailable: boolean;
   accountingHandoffAvailable?: boolean;
+  remittanceQueueAvailable?: boolean;
   counts?: NavigationCounts | null;
 }
 
@@ -1179,6 +1382,7 @@ export function buildNavigationContext(input: BuildNavigationContextInput): Navi
     permitsOrganizationModule: input.permitsOrganizationModule,
     w2cCorrectionsAvailable: input.w2cCorrectionsAvailable,
     accountingHandoffAvailable: input.accountingHandoffAvailable ?? false,
+    remittanceQueueAvailable: input.remittanceQueueAvailable ?? false,
     counts: input.counts,
   };
 }
@@ -1187,24 +1391,35 @@ export interface VisibleNavigationGroup {
   group: NavigationGroup;
   label?: string;
   entries: NavigationEntry[];
+  /** Starts folded with a chevron and count. Client portal users have few links, so theirs never fold. */
+  foldable: boolean;
+}
+
+export interface VisibleNavigationOptions {
+  /** Include the footer account menu group (⌘K lists it; the sidebar renders it separately). */
+  includeAccountMenu?: boolean;
+  /** Include ⌘K-only entries. */
+  includeSearchOnly?: boolean;
 }
 
 export function getVisibleNavigationGroups(
   ctx: NavigationContext,
-  options: { includeAccountMenu?: boolean } = {},
+  options: VisibleNavigationOptions = {},
 ): VisibleNavigationGroup[] {
   return NAVIGATION_GROUPS.flatMap((group) => {
     if (group.placement === 'account_menu' && !options.includeAccountMenu) return [];
-    const entries = NAVIGATION_ENTRIES.filter((entry) => entry.group === group.id && entry.visible(ctx));
+    const entries = NAVIGATION_ENTRIES.filter(
+      (entry) => entry.group === group.id && (options.includeSearchOnly || !entry.searchOnly) && entry.visible(ctx),
+    );
     if (entries.length === 0) return [];
     const label = typeof group.label === 'function' ? group.label(ctx) : group.label;
-    return [{ group, label, entries }];
+    return [{ group, label, entries, foldable: Boolean(group.foldable) && !ctx.isClient }];
   });
 }
 
 export function getVisibleNavigationEntries(
   ctx: NavigationContext,
-  options?: { includeAccountMenu?: boolean },
+  options?: VisibleNavigationOptions,
 ): NavigationEntry[] {
   return getVisibleNavigationGroups(ctx, options).flatMap(({ entries }) => entries);
 }
@@ -1236,6 +1451,7 @@ const PROBE_BASE_CONTEXT: Omit<NavigationContext, 'activeCompanyId' | 'verificat
   permitsOrganizationModule: () => true,
   w2cCorrectionsAvailable: false,
   accountingHandoffAvailable: false,
+  remittanceQueueAvailable: false,
 };
 
 const PROBE_STATIC_CTX: NavigationContext = {
@@ -1260,32 +1476,42 @@ export function resolveNavigationScope(
   search: string,
   options: { isAdmin: boolean },
 ): NavigationScope | null {
-  const normalized = normalizePath(pathname);
-
-  if (normalized === '/settings/audit-logs') {
+  if (normalizePath(pathname) === '/settings/audit-logs') {
     const hasCompanyFilter = Boolean(Number(new URLSearchParams(search).get('company_id')));
     return options.isAdmin && !hasCompanyFilter ? 'firm' : 'client';
   }
 
+  return resolveNavigationEntry(pathname, search)?.scope ?? null;
+}
+
+/**
+ * The first navigation entry whose page is at this URL (or under it, for `matchPrefix`
+ * entries). Entries for one tab of a page (?tab=) match only on their own tab.
+ */
+export function resolveNavigationEntry(pathname: string, search = ''): NavigationEntry | null {
+  const normalized = normalizePath(pathname);
   const normalizedCompanyPath = normalizeCompanySegment(normalized);
+  const tab = new URLSearchParams(search).get('tab');
 
   for (const entry of NAVIGATION_ENTRIES) {
+    if (entry.shortcutTo || (entry.matchesTab && !entry.matchesTab(tab))) continue;
     const staticPath = normalizePath(entry.href(PROBE_STATIC_CTX));
     const companyPath = normalizePath(entry.href(PROBE_COMPANY_CTX));
 
     if (
       normalized === staticPath ||
       normalized === companyPath ||
-      normalizedCompanyPath === companyPath
+      normalizedCompanyPath === companyPath ||
+      entry.alsoAt?.some((path) => normalizePath(path) === normalized)
     ) {
-      return entry.scope;
+      return entry;
     }
 
     if (
       entry.matchPrefix &&
       (normalized.startsWith(`${staticPath}/`) || normalizedCompanyPath.startsWith(`${companyPath}/`))
     ) {
-      return entry.scope;
+      return entry;
     }
   }
 

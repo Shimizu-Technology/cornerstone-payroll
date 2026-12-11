@@ -105,9 +105,11 @@ describe('Consented Payroll company link', () => {
     mocks.api.revokeConsent.mockResolvedValue(consent({ status: 'revoked', active: false, revoked_at: '2026-12-08T00:00:00Z' }));
     renderPanel();
     expect(await screen.findByText('Linked to Example Trading Payroll.')).toBeTruthy();
+    // Wait for the consent list to load before the mocks switch to the revoked answers.
+    const revoke = await screen.findByRole('button', { name: 'Revoke' });
     mocks.api.getPayrollLink.mockRejectedValue(refusal('tax_consent_required', 403));
     mocks.api.listConsents.mockResolvedValue([consent({ status: 'revoked', active: false, revoked_at: '2026-12-08T00:00:00Z' })]);
-    await userEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
+    await userEvent.click(revoke);
     await userEvent.click(within(screen.getByRole('dialog', { name: 'Revoke this consent?' })).getByRole('button', { name: 'Revoke consent' }));
     expect(await screen.findByText('Linked, but blocked.')).toBeTruthy();
     expect(mocks.api.revokeConsent).toHaveBeenCalledWith(5, 61, undefined);

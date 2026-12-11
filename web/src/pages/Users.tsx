@@ -1,6 +1,6 @@
 import { formatGuamDateTime } from '@/lib/utils';
 import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { roleLabel } from '@/lib/role-labels';
 import { invitationNotSent, invitationOutcomeMessage } from '@/lib/invitationOutcome';
 import { useState, useEffect, useCallback, useId, useRef, Fragment, type Dispatch, type SetStateAction } from 'react';
@@ -31,6 +31,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { ClientManagementDialog } from '@/components/users/ClientManagementDialog';
 import { UserActivityPanel } from '@/components/users/UserActivityPanel';
 import { RecoverClerkLoginDialog } from '@/components/users/RecoverClerkLoginDialog';
+import { PhoneNumberLookupCard } from '@/components/users/PhoneNumberLookupCard';
 import { ResetTwoStepDialog } from '@/components/users/ResetTwoStepDialog';
 import { MovePracticeLoginDialog } from '@/components/users/MovePracticeLoginDialog';
 import { RoleGuide, RoleHint, type RoleOption } from '@/components/users/RoleGuide';
@@ -219,7 +220,7 @@ export function Users() {
     setErrorMessage(message);
     setErrorActions(actions);
   }, [setErrorMessage]);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const { notify } = useFeedback();
   // The account exists but the sign-in invitation did not go out. Kept apart from
   // success so it reads as unfinished work, with a retry beside it.
   const [inviteWarning, setInviteWarning] = useState<{ user: User; reason: string; confirmedFailure: boolean } | null>(null);
@@ -340,12 +341,6 @@ export function Users() {
     loadCompanies();
   }, [loadCompanies]);
 
-  useEffect(() => {
-    if (successMessage) {
-      const timer = setTimeout(() => setSuccessMessage(null), 6000);
-      return () => clearTimeout(timer);
-    }
-  }, [successMessage]);
 
   // --- New user form ---
   const handleStartAddNew = async () => {
@@ -410,10 +405,9 @@ export function Users() {
       }
       setInviteWarning(null);
       if (invitationNeedsRetry(response)) {
-        setSuccessMessage(null);
         setInviteWarning({ user: response.data, reason: inviteFailureReason(response), confirmedFailure: invitationNotSent(response) });
       } else {
-        setSuccessMessage(`Account created. ${invitationOutcomeMessage(response)}`);
+        notify({ tone: 'success', message: `Account created. ${invitationOutcomeMessage(response)}` });
       }
 
       handleCancelAddNew();
@@ -438,10 +432,9 @@ export function Users() {
       const response = await usersApi.resendInvitation(user.id);
       await fetchUsers();
       setError(null);
-      setSuccessMessage(null);
       setInviteWarning(null);
       if (invitationNeedsRetry(response)) setInviteWarning({ user, reason: inviteFailureReason(response), confirmedFailure: invitationNotSent(response) });
-      else setSuccessMessage(invitationOutcomeMessage(response));
+      else notify({ tone: 'success', message: invitationOutcomeMessage(response) });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to resend invitation';
       setError(message, errorCode(err) === 'practice_copy_closed' ? { user, move: true } : null);
@@ -550,6 +543,7 @@ export function Users() {
       setEditOpenedTaxRole(null);
       setEditOpenedTaxUserId(null);
       setEditOpenedGrantUpdatedAt(null);
+      notify({ tone: 'success', message: 'User access saved.' });
       fetchUsers();
     } catch (err) {
       if (isReverificationCancelledError(err)) {
@@ -596,6 +590,7 @@ export function Users() {
       if (user.active === false) { await usersApi.activate(user.id); }
       else { await usersApi.deactivate(user.id); }
       setError(null);
+      notify({ tone: 'success', message: user.active === false ? `${user.name} can sign in again.` : `${user.name} is deactivated and can no longer sign in.` });
       fetchUsers();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to update user';
@@ -612,7 +607,7 @@ export function Users() {
     try {
       await usersApi.delete(user.id);
       setError(null);
-      setSuccessMessage(`${user.name} has been deleted`);
+      notify({ tone: 'success', message: `${user.name} has been deleted` });
       fetchUsers();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to delete user';
@@ -633,10 +628,9 @@ export function Users() {
       // The skipped message already says when to resend.
       ? `${moved} ${inviteFailureReason(invitation)}${invitation.invitation_delivery_status === 'skipped' ? '' : ' Use Resend on their row to try again.'}` : null;
     if (inviteFailure) {
-      setSuccessMessage(null);
       setError(inviteFailure);
     } else {
-      setSuccessMessage(`${moved}${user.active === false ? ' The login is still inactive.' : ''}${invitation ? ` ${invitationOutcomeMessage(invitation)}` : ''}`);
+      notify({ tone: 'success', message: `${moved}${user.active === false ? ' The login is still inactive.' : ''}${invitation ? ` ${invitationOutcomeMessage(invitation)}` : ''}` });
     }
     void fetchUsers({ keepFeedback: true }).then(refreshError => {
       if (refreshError) setError([inviteFailure, `The user list could not be refreshed: ${refreshError}`].filter(Boolean).join(' '));
@@ -913,7 +907,7 @@ export function Users() {
   return (
     <div>
       <Header
-        title="User Management"
+        title="Users & access"
         organizationWide
         description="Manage staff accounts, roles, and payroll client access"
         actions={
@@ -928,6 +922,9 @@ export function Users() {
 
       <div className="p-4 sm:p-6 lg:p-8">
         <RoleGuide roles={roleGuideOptions} />
+        {(currentUser?.role === 'super_admin' || currentUser?.role === 'org_admin') && (
+          <PhoneNumberLookupCard users={users} onResetTwoStep={setTwoStepUser} />
+        )}
 
         {error && (
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error}>
@@ -962,10 +959,6 @@ export function Users() {
           </ActionFeedback>
         )}
 
-        {successMessage && (
-          <ActionFeedback tone="success" message={successMessage}><Mail className="w-5 h-5 text-green-600 shrink-0 mt-0.5" />
-            <p className="text-green-700">{successMessage}</p></ActionFeedback>
-        )}
 
         {/* Invite New User Form */}
         {isAddingNew && (
@@ -1310,7 +1303,7 @@ export function Users() {
             setUsers((rows) => rows.map((row) => row.id === updated.id ? updated : row));
             setInviteWarning((warning) => warning?.user.id === updated.id ? null : warning);
             setError(null);
-            setSuccessMessage(`Clerk account linked for ${updated.name}.`);
+            notify({ tone: 'success', message: `Clerk account linked for ${updated.name}.` });
             setRecoveryUser(null);
           }}
         />

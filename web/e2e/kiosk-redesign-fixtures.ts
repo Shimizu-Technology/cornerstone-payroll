@@ -9,10 +9,8 @@
 //
 // Nothing reaches the internet: Google Fonts is answered from e2e/fonts, so the
 // text measures the same on every machine and no CDN change can move a label.
-import { readFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { serveFonts } from './helpers/google-fonts';
 import { pseudoize } from '../src/employee/kiosk/i18n';
 import { STRINGS, type StringKey } from '../src/employee/kiosk/strings.en';
 
@@ -39,6 +37,45 @@ export const VIEWPORTS = [
 ] as const;
 export type Viewport = (typeof VIEWPORTS)[number];
 
+/**
+ * Every size the time clock must fit with no page scroll (the layout spec): the five above, phones
+ * upright and turned sideways, and tablets both ways. `tablet` picks the project as above.
+ */
+export const FIT_VIEWPORTS = [
+  ...VIEWPORTS,
+  { name: '430x932', width: 430, height: 932, tablet: false },
+  { name: '667x375', width: 667, height: 375, tablet: false },
+  { name: '844x390', width: 844, height: 390, tablet: false },
+  { name: '932x430', width: 932, height: 430, tablet: false },
+  { name: '768x1024', width: 768, height: 1024, tablet: true },
+  { name: '1024x768', width: 1024, height: 768, tablet: true },
+  { name: '1366x1024', width: 1366, height: 1024, tablet: true },
+] as const;
+export type FitViewport = (typeof FIT_VIEWPORTS)[number];
+
+/**
+ * What a device actually shows in Safari with its toolbars up (the sizes Leon saw on his iPhone),
+ * plus a short landscape tablet window. The layout spec checks them at normal text.
+ */
+export const SAFARI_VIEWPORTS = [
+  { name: '375x555', width: 375, height: 555, tablet: false },
+  { name: '390x664', width: 390, height: 664, tablet: false },
+  { name: '667x325', width: 667, height: 325, tablet: false },
+  { name: '812x325', width: 812, height: 325, tablet: false },
+  { name: '844x340', width: 844, height: 340, tablet: false },
+  { name: '768x920', width: 768, height: 920, tablet: true },
+  { name: '900x540', width: 900, height: 540, tablet: true },
+] as const;
+export type SafariViewport = (typeof SAFARI_VIEWPORTS)[number];
+
+/** The landing map and tap matrix run at the five sizes and on phones turned sideways. */
+export const LANDING_VIEWPORTS = [
+  ...VIEWPORTS,
+  { name: '667x375', width: 667, height: 375, tablet: false },
+  { name: '844x390', width: 844, height: 390, tablet: false },
+] as const;
+export type LandingViewport = (typeof LANDING_VIEWPORTS)[number];
+
 /** Normal text, and +40% text through the dev-only pseudo-locale (`?kioskPseudo=1`, kiosk spec 9). */
 export const TEXT_SIZES = [
   { name: 'normal', pseudo: false },
@@ -47,7 +84,7 @@ export const TEXT_SIZES = [
 export type TextSize = (typeof TEXT_SIZES)[number];
 
 /** Tags the projects grep on: kiosk-tablet, kiosk-phone, and kiosk-ipad-webkit (1180×820 only). */
-export function viewportTag(vp: Viewport): string {
+export function viewportTag(vp: { name: string; tablet: boolean }): string {
   return vp.tablet ? (vp.name === '1180x820' ? '@kiosk-tablet @kiosk-ipad' : '@kiosk-tablet') : '@kiosk-phone';
 }
 
@@ -128,6 +165,12 @@ export interface MockState {
   held: (() => Promise<void>)[];
   /** Refuse the next N sign-ins as a wrong PIN. */
   wrongPins: number;
+  /** The pairing's end, when it isn't the fixture's (an urgent renewal banner within 2 days). */
+  expiresAt: string | null;
+  /** The status lock, when it isn't open (a paused time clock). */
+  lock: Record<string, unknown> | null;
+  /** Refuse every pairing with this error code (Setup's red banner). */
+  pairError: string | null;
   /** Every request the time clock sent, in order; `attended` is false once the worker has left (X-Kiosk-Attended). */
   calls: { method: string; path: string; body: Record<string, unknown> | null; attended: boolean }[];
 }
@@ -154,6 +197,12 @@ function sessionFor(state: MockState) {
       assignment_version: 3,
       allowed_work_categories: CATEGORIES,
       break_types: ['paid_rest', 'unpaid_meal'],
+      hours_summary: {
+        today_date: '2026-12-07',
+        week_start_date: '2026-12-06',
+        today_completed_seconds: 0,
+        week_completed_seconds: 50_400,
+      },
       ...state.worker,
     },
     session_max_expires_at: iso(900_000),
@@ -165,14 +214,14 @@ function punchResult(action: string, body: Record<string, unknown> | null) {
   if (action === 'leaving') return { reported_at: NOW };
   const result: Record<string, unknown> = {
     action,
-    action_key: 'k',
+    action_key: typeof body?.action_key === 'string' ? body.action_key : 'k',
     saved: true,
     status: action === 'clock_out' || action === 'break_end_clock_out' ? 'clocked_out' : action === 'break_start' ? 'on_break' : 'working',
     timezone: TZ,
     site: { id: '5', name: 'Kitchen Main' },
     punch: { id: '1', punch_type: action === 'clock_out' ? 'clock_out' : 'clock_in', capture_channel: 'kiosk', occurred_at: NOW, work_date: '2026-12-07', timezone: TZ },
     shift: shift('2026-12-07T05:00:00+10:00', { status: 'completed', clocked_out_at: NOW, worked_seconds: 14_400 }),
-    break: { id: '88', break_type: 'paid_rest', started_at: '2026-12-07T08:50:00+10:00', ended_at: NOW, duration_seconds: 600, paid: true },
+    break: { id: '88', break_type: typeof body?.break_type === 'string' ? body.break_type : 'paid_rest', started_at: '2026-12-07T08:50:00+10:00', ended_at: NOW, duration_seconds: 600, paid: body?.break_type !== 'unpaid_meal' },
   };
   if (body?.shift_check === 'forgot_clock_out') {
     result.next_session = { token: 'e2e-session-2', expires_at: iso(120_000), session_max_expires_at: iso(900_000), commit_grant: { token: 'e2e-grant-2', expires_at: iso(1_200_000) } };
@@ -211,21 +260,23 @@ async function handle(route: Route, holder: Holder): Promise<void> {
   const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
   state.calls.push({ method: req.method(), path, body, attended: (await req.allHeaders())['x-kiosk-attended'] !== 'false' });
 
+  const dev = state.expiresAt ? { ...device, expires_at: state.expiresAt } : device;
   if (path === '/status') {
     if (state.statusDown) return abort();
     return json(200, {
-      device,
+      device: dev,
       timezone: TZ,
       server_now: NOW,
       local_date: '2026-12-07',
       identification: { mode: 'pin_only', pin_length: 6 },
       break_types: ['paid_rest', 'unpaid_meal'],
-      lock: { state: 'open' },
-      renew_by: device.expires_at,
+      lock: state.lock ?? { state: 'open' },
+      renew_by: dev.expires_at,
       phone_clock_allowed: true,
     });
   }
   if (path === '/pair') {
+    if (state.pairError) return json(422, { code: state.pairError, error: 'raw' });
     return json(201, { device_token: DEVICE_TOKEN, device, timezone: TZ, server_now: NOW, local_date: '2026-12-07', identification: { mode: 'pin_only', pin_length: 6 }, break_types: ['paid_rest', 'unpaid_meal'], lock: { state: 'open' }, renew_by: device.expires_at, phone_clock_allowed: true });
   }
   if (path === '/sessions') {
@@ -234,6 +285,16 @@ async function handle(route: Route, holder: Holder): Promise<void> {
       return json(401, { code: 'invalid_credentials', error: 'raw' });
     }
     return json(201, sessionFor(state));
+  }
+  if (/^\/actions\/[^/]+\/undo$/.test(path)) {
+    const actionKey = decodeURIComponent(path.split('/')[2] ?? 'k');
+    return json(200, {
+      undone: true,
+      undone_action: 'clock_out',
+      original_action_key: actionKey,
+      server_now: NOW,
+      worker: sessionFor(state).worker,
+    });
   }
   if (path === '/sessions/end' || path.startsWith('/actions/')) return json(202, {});
   if (path === '/sessions/extend') {
@@ -265,6 +326,9 @@ export interface KioskOptions {
   statusDown?: boolean;
   holdPunches?: boolean;
   wrongPins?: number;
+  expiresAt?: string;
+  lock?: Record<string, unknown>;
+  pairError?: string;
 }
 
 /** Answers every held punch (see `holdPunches`). */
@@ -337,6 +401,9 @@ export async function openKiosk(page: Page, options: KioskOptions = {}): Promise
     holdPunches: Boolean(options.holdPunches),
     held: [],
     wrongPins: options.wrongPins ?? 0,
+    expiresAt: options.expiresAt ?? null,
+    lock: options.lock ?? null,
+    pairError: options.pairError ?? null,
     calls: [],
   };
   const existing = mocks.get(page);
@@ -372,27 +439,6 @@ async function loadFonts(page: Page): Promise<void> {
     await Promise.all(faces.map((face) => document.fonts.load(face, sample).catch(() => [])));
     await document.fonts.ready;
   });
-}
-
-const FONTS_DIR = join(dirname(fileURLToPath(import.meta.url)), 'fonts');
-/**
- * The saved stylesheet with each font file inlined as a data: URL. WebKit refuses a font
- * file answered by route.fulfill (a "WebKitBlobResource error 1" console error), so the
- * files never go over the network at all.
- */
-const FONTS_CSS = readFileSync(join(FONTS_DIR, 'fonts.css'), 'utf8').replace(
-  /url\((https:\/\/fonts\.gstatic\.com\/[^)]+)\)/g,
-  (_, url: string) => `url(data:font/woff2;base64,${readFileSync(join(FONTS_DIR, basename(new URL(url).pathname))).toString('base64')})`,
-);
-
-/**
- * Google Fonts, offline: every stylesheet request gets the saved latin and latin-ext
- * faces with the files from e2e/fonts inlined. Anything still asked of fonts.gstatic.com
- * is a 404, which the console check reports, so a stylesheet change can't slip by.
- */
-async function serveFonts(context: BrowserContext): Promise<void> {
-  await context.route('https://fonts.googleapis.com/**', (route) => route.fulfill({ status: 200, contentType: 'text/css', body: FONTS_CSS }));
-  await context.route('https://fonts.gstatic.com/**', (route) => route.fulfill({ status: 404, body: '' }));
 }
 
 async function installKiosk(context: BrowserContext, holder: Holder, options: KioskOptions) {
@@ -579,6 +625,6 @@ export async function expectNoSecretsInStorage(page: Page, pin = PIN): Promise<v
 }
 
 /** Every kiosk spec runs on the fake clock with reduced motion and the site's time zone. */
-export function useKioskContext(vp: Viewport) {
+export function useKioskContext(vp: { width: number; height: number }) {
   test.use({ viewport: { width: vp.width, height: vp.height }, contextOptions: { reducedMotion: 'reduce' }, timezoneId: TZ });
 }

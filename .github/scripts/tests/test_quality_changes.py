@@ -257,6 +257,7 @@ class QualityChangesClassificationTest(unittest.TestCase):
             "web/src/employee/ui.tsx",
             "web/src/employee/brand.ts",
             "web/src/employee/employee.css",
+            "web/src/ios-date-inputs.css",
             "web/src/EmployeeApp.tsx",
             "web/src/employee-main.tsx",
             "web/src/services/api.ts",
@@ -264,6 +265,7 @@ class QualityChangesClassificationTest(unittest.TestCase):
             "web/src/components/ui/button.tsx",
             "web/e2e/kiosk-redesign-taps.spec.ts",
             "web/e2e/kiosk-redesign-fixtures.ts",
+            "web/e2e/helpers/google-fonts.ts",
             "web/e2e/fonts/fonts.css",
             "web/e2e/fonts/LDIoaomQNQcsA88c7O9yZ4KMCoOg4Ko20yygg_vb.woff2",
             "web/playwright.config.ts",
@@ -320,14 +322,24 @@ class QualityChangesClassificationTest(unittest.TestCase):
             r"""(?:import|export)\s+(?:[^'"()]*?from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)""",
             re.S,
         )
+        css_import_re = re.compile(r"""@import\s+(?:url\(\s*)?['"](\.[^'"]+)['"]""")
         pending = [web / "src" / "employee-main.tsx"] + sorted((web / "e2e").glob("kiosk-redesign-*.ts"))
         seen: set[Path] = set()
         while pending:
             file = pending.pop().resolve()
-            if file in seen or file.suffix not in (".ts", ".tsx"):
-                seen.add(file)
+            if file in seen:
                 continue
             seen.add(file)
+            if file.suffix == ".css":
+                # A stylesheet's own relative @imports (theme.css, ios-date-inputs.css) load too.
+                for spec in css_import_re.findall(file.read_text(encoding="utf-8")):
+                    target = file.parent / spec
+                    if not target.is_file():
+                        self.fail(f"{file.relative_to(REPO_ROOT)} imports {spec!r}, which does not resolve")
+                    pending.append(target)
+                continue
+            if file.suffix not in (".ts", ".tsx"):
+                continue
             for match in import_re.finditer(file.read_text(encoding="utf-8")):
                 spec = match.group(1) or match.group(2)
                 if spec in ("./App", "./App.tsx") and file.name == "employee-main.tsx":

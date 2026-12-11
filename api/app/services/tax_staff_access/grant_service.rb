@@ -110,6 +110,14 @@ module TaxStaffAccess
           invited_by: @actor,
           invited_at: now
         )
+        if organization.demo?
+          DemoAccess.authorize_organization_invite!(
+            organization: organization,
+            email: user.email,
+            actor: @actor,
+            source: "tax_staff_invite"
+          )
+        end
 
         grant = TaxStaffAccessGrant.create!(
           organization: organization,

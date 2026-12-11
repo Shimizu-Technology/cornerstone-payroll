@@ -99,7 +99,7 @@ function CompanySwitch({ companyId }: { companyId: number }) {
   if (loadError && !state) {
     return (
       <>
-        <Header title="Employee app switch" />
+        <Header title="Turn employee app on or off" />
         <div className="space-y-3 p-4 sm:p-6 lg:p-8">
           <Alert tone="error">{loadError}</Alert>
           <Button variant="outline" onClick={() => void load()}>Try again</Button>
@@ -116,7 +116,7 @@ function CompanySwitch({ companyId }: { companyId: number }) {
 
   return (
     <>
-      <Header title="Employee app switch" description="Turn the employee app on for this company one part at a time." />
+      <Header title="Turn employee app on or off" description="Turn the employee app on for this company one part at a time." />
       <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6 lg:p-8">
         <p className="max-w-3xl text-sm leading-6 text-neutral-700">
           Each part turns on only when every check it needs passes. Turning anything off always works, and every change needs a reason and is recorded in the activity history.

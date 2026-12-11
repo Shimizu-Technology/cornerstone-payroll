@@ -77,7 +77,7 @@ import { ClientGrant, ClientSupportView } from '@/support/ClientSupportView';
 import { StartSupportView } from '@/support/StartSupportView';
 import { SupportAccessLogs } from '@/support/SupportAccessLogs';
 import { supportToken } from '@/support/grant';
-import { reverificationCopy } from '@/lib/clerkReverificationCopy';
+import { duplicatePhoneClerkErrors, reverificationCopy } from '@/lib/clerkReverificationCopy';
 
 const ClientDashboard = lazy(() => import('@/pages/client/ClientDashboard').then((module) => ({ default: module.ClientDashboard })));
 const ClientPayPeriods = lazy(() => import('@/pages/client/ClientPayPeriods').then((module) => ({ default: module.ClientPayPeriods })));
@@ -419,6 +419,7 @@ function AppRoutes() {
       {/* Public routes */}
       <Route path="/" element={<PublicHome />} />
       <Route path="/login" element={<Login />} />
+      <Route path="/login/invite/:inviteUserId" element={<Login />} />
       <Route path="/invite" element={<Invite />} />
       <Route path="/w9" element={<PublicW9SignPage />} />
       <Route path="/assisted-w4" element={<AssistedW4SignPage />} />
@@ -589,7 +590,10 @@ function TaxOnlyRoutes(): ReactElement {
 }
 
 const clerkPubKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
-const staffClerkLocalization = { reverification: reverificationCopy };
+const staffClerkLocalization = {
+  reverification: reverificationCopy,
+  unstable__errors: duplicatePhoneClerkErrors,
+};
 
 function AppWithClerk({ children }: { children: React.ReactNode }) {
   if (!clerkPubKey) {
@@ -629,6 +633,7 @@ function StaffWorkspace(): ReactElement {
   // A company-scoped time supervisor (#874) gets its own workspace and never
   // mounts the staff or client shell.
   if (isAuthenticated && user?.role === 'time_supervisor') {
+    // It mounts no CompanyProvider; SupervisorWorkspace scopes its toasts to the company it selects.
     return isPublicPath(pathname) ? content : (
       <RouteErrorBoundary>
         <Suspense fallback={<PageLoader />}>

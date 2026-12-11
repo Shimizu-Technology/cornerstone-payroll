@@ -50,13 +50,15 @@ require Rails.root.join("db/migrate/20261208200100_add_loan_deduction_schedules_
 require Rails.root.join("db/migrate/20261208200200_validate_loan_deduction_schedules_module_switch_key")
 require Rails.root.join("db/migrate/20261209140000_add_payroll_register_import_module_switch_key")
 require Rails.root.join("db/migrate/20261209140050_validate_payroll_register_import_module_switch_key")
-require Rails.root.join("db/migrate/20261209161000_create_timekeeping_practice_choices")
+require Rails.root.join("db/migrate/20261209153000_add_kiosk_pin_self_set_and_worker_undo")
+require Rails.root.join("db/migrate/20261211020000_create_timekeeping_practice_choices")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
   # their keys reference the kiosk sessions, so they roll back before them.
   def later_kiosk_migrations
     [
+      AddKioskPinSelfSetAndWorkerUndo.new,
       AddLocationBlockedRecoverySource.new, AddSiteLocationRules.new,
       CreateTimekeepingKioskLeavingReports.new, LinkKioskIntentsToClockActions.new,
       KioskPlainIndexMigration.wrap(IndexKioskIntentReferences.new), CreateTimekeepingKioskActionIntents.new,
@@ -238,6 +240,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         TimekeepingKioskWorkerCredential.reset_column_information
         TimekeepingKioskSession.reset_column_information
         TimekeepingKioskDevice.reset_column_information
+        TimekeepingShift.reset_column_information
+        TimekeepingPunch.reset_column_information
         TimekeepingBreak.reset_column_information
         TimekeepingShiftException.reset_column_information
         TimekeepingSite.reset_column_information

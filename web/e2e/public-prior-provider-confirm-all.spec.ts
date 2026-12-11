@@ -97,6 +97,28 @@ for (const width of [1280, 390]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 
+  test(`every amount input in a paycheck row lines up at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1000 });
+    await fixture(page);
+    await page.goto('/companies/1/prior-provider-history');
+    const labels = ['Gross', 'Income tax', 'Social Security', 'Medicare', 'Pre-tax deductions', 'Post-tax deductions', 'Net pay'];
+    const inputs = labels.map((label) => page.getByLabel(label, { exact: true }).first());
+    // The first pay date opens by itself.
+    await expect(inputs[0]).toBeVisible();
+    await inputs[0].scrollIntoViewIfNeeded();
+    await shot(page, `paycheck-row-${width}`);
+    // Inputs that share a grid row share a top edge: no label wraps to push one down.
+    const boxes = await Promise.all(inputs.map(async (input) => (await input.boundingBox())!));
+    const rows = new Map<number, number[]>();
+    boxes.forEach((box) => {
+      const row = [...rows.keys()].find((top) => Math.abs(top - box.y) < box.height) ?? box.y;
+      rows.set(row, [...(rows.get(row) ?? []), box.y]);
+    });
+    rows.forEach((tops) => expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1));
+    // Each amount fits its input.
+    for (const input of inputs) expect(await input.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  });
+
   test(`confirm all attests 20 pay dates in one dialog at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 });
     const requests = await fixture(page);

@@ -30,25 +30,25 @@ describe('Payroll Fields command permission', () => {
     access.fields = fields;
     const user = userEvent.setup();
     render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
-    await user.type(screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...'), 'Payroll Fields');
-    expect(screen.queryByRole('button', { name: /^Payroll Fields/ }) !== null).toBe(fields);
+    await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'Pay items & deductions');
+    expect(screen.queryByRole('button', { name: /^Pay items & deductions/ }) !== null).toBe(fields);
   });
 });
 
-describe('Sign in as (View as) command discoverability', () => {
-  it('surfaces Sign in as when searching "view as" if the user has start_view_as capability', async () => {
+describe('View as this client (was Sign in as) command discoverability', () => {
+  it('surfaces View as this client when searching "view as" if the user has start_view_as capability', async () => {
     access.viewAs = true;
     const user = userEvent.setup();
     render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
-    await user.type(screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...'), 'view as');
-    expect(screen.getByRole('button', { name: /Sign in as/i })).toBeTruthy();
+    await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'view as');
+    expect(screen.getByRole('button', { name: /View as this client/i })).toBeTruthy();
   });
 
-  it('hides Sign in as without start_view_as capability', async () => {
+  it('hides View as this client without start_view_as capability', async () => {
     access.viewAs = false;
     const user = userEvent.setup();
     render(<MemoryRouter><CommandPalette open onOpenChange={vi.fn()} /></MemoryRouter>);
-    await user.type(screen.getByPlaceholderText('Search sidebar pages, reports, actions, or clients...'), 'view as');
-    expect(screen.queryByRole('button', { name: /Sign in as/i })).toBeNull();
+    await user.type(screen.getByRole('textbox', { name: 'Find a page or client' }), 'view as');
+    expect(screen.queryByRole('button', { name: /View as this client/i })).toBeNull();
   });
 });

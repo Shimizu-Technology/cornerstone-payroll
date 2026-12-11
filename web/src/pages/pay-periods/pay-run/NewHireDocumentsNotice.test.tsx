@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render as rtlRender, type RenderOptions, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it } from 'vitest';
 import type { ComponentProps } from 'react';
 import { NewHireDocumentsNotice } from './NewHireDocumentsNotice';
 import { PayRunFeedback } from './PayRunFeedback';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 const gaps = [
   { employee_id: 11, employee_name: 'Juniper Moss', missing: ['Identity and work authorization', 'Signed withholding election'] },

@@ -1,4 +1,4 @@
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useState, useLayoutEffect, useId } from 'react';
 import {
   Dialog,
@@ -140,6 +140,7 @@ export function PayrollItemEditModal({
   const [removing, setRemoving] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
 
   useLayoutEffect(() => {
     if (item && open) {
@@ -396,6 +397,7 @@ export function PayrollItemEditModal({
       }
       const recalcResult = await payrollItemsApi.recalculate(payPeriodId, item.id);
       onSaved(recalcResult.payroll_item);
+      notify({ tone: 'success', message: `Paycheck for ${item.employee_name || 'this employee'} saved and recalculated.` });
       onOpenChange(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save');
@@ -415,6 +417,7 @@ export function PayrollItemEditModal({
     try {
       await payrollItemsApi.delete(payPeriodId, item.id);
       onRemoved?.(item.id);
+      notify({ tone: 'success', message: `${item.employee_name || 'Employee'} removed from this payroll.` });
       onOpenChange(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to remove');

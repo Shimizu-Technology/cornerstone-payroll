@@ -15,7 +15,7 @@
 // are tested at their edges, not near them.
 import { expect, test, type Page } from '@playwright/test';
 import {
-  VIEWPORTS,
+  LANDING_VIEWPORTS,
   advance,
   boxOf,
   centerOf,
@@ -67,15 +67,8 @@ async function controlUnder(page: Page, point: { x: number; y: number }): Promis
 }
 
 /** A deliberate tap once the lock and guard have cleared: the destination works. */
-async function proceed(page: Page, state: MockState, t: Transition, sentByFirst: number): Promise<void> {
+async function proceed(page: Page, _state: MockState, t: Transition): Promise<void> {
   await settle(page);
-  if (t.to === 'countdown') {
-    // The count runs out and commits exactly once: the extra taps queued nothing.
-    await advance(page, 5_200);
-    await screenIs(page, 'success');
-    expect(punches(state).length, `${t.id}: one punch after the count`).toBe(sentByFirst + 1);
-    return;
-  }
   if (t.to === 'idle') {
     await page.keyboard.type('24');
     await expect(page.locator('[data-dot="on"], [data-dot="reveal"]')).toHaveCount(2);
@@ -90,7 +83,7 @@ async function proceed(page: Page, state: MockState, t: Transition, sentByFirst:
   await expect.poll(() => currentScreen(page), { message: `${t.id}: a forward tap on ${before} works after the lock` }).not.toBe(before);
 }
 
-for (const vp of VIEWPORTS) {
+for (const vp of LANDING_VIEWPORTS) {
   test.describe(`kiosk double and triple taps ${vp.name} ${viewportTag(vp)}`, () => {
     useKioskContext(vp);
 
@@ -124,22 +117,22 @@ for (const vp of VIEWPORTS) {
             if (strict) {
               expect(now, `${vp.name} ${t.id}: tap ${n} at ${gap} ms changed nothing`).toEqual(first);
             } else {
-              // A short phone's guard-covered overlap (4.22): the late tap may open the next
-              // step, but never saves anything on its own.
-              expect(now.punches, `${vp.name} ${t.id}: tap ${n} at ${gap} ms sent no punch`).toBe(first.punches);
+              // Past the 2 s landing guard on a guard-covered phone overlap, tap 2 is a new deliberate tap
+              // (which saves immediately and shows Success with Undo); tap 3 must never send a second punch.
+              expect(now.punches, `${vp.name} ${t.id}: tap ${n} at ${gap} ms sent at most one deliberate punch`).toBeLessThanOrEqual(first.punches + 1);
             }
           }
-          if (strict) await proceed(page, state, t, first.punches);
+          if (strict) await proceed(page, state, t);
         }
         expect(errors, 'console and page errors').toEqual([]);
       });
     }
 
-    test('Cancel at 100, 200, 500 and 900 ms into a count saves nothing', async ({ page }) => {
+    test('Undo at 100, 200, 500 and 900 ms on success reverses the punch immediately', async ({ page }) => {
       const errors = collectErrors(page);
       const triggers = [
         { worker: 'working' as const, path: ['[data-kiosk-action="clockOut"]'] },
-        { worker: 'working' as const, path: ['[data-kiosk-action="startBreak"]', '[data-kiosk-answer="unpaid_meal"]'] },
+        { worker: 'working' as const, path: ['[data-kiosk-action="startMealBreak"]'] },
         { worker: 'meal' as const, path: ['[data-kiosk-action="endBreakOut"]', '[data-kiosk-answer="no-work"]'] },
       ];
       for (const { worker, path } of triggers) {
@@ -147,17 +140,16 @@ for (const vp of VIEWPORTS) {
           const state = await openKiosk(page, { worker });
           await signIn(page);
           for (const selector of path) await step(page, selector);
-          await screenIs(page, 'countdown');
+          await screenIs(page, 'success');
+          expect(punches(state)).toHaveLength(1);
           await advance(page, at);
-          // Cancel is never locked or guarded, even inside the first second.
-          await page.locator('[data-kiosk-cancel]').click();
+          // Undo is never forward-locked, so a wrong tap can be reversed even inside the first second.
+          await page.locator('[data-kiosk-undo]').click();
           await screenIs(page, 'worker');
-          await expect(page.locator('[data-kiosk-notice]')).toContainText('Canceled. Nothing was saved.');
-          await advance(page, 6_000);
-          expect(punches(state), `${path.join(' → ')}: Cancel at ${at} ms`).toEqual([]);
+          await expect(page.locator('[data-kiosk-notice]')).toContainText('That action was undone. Your previous status is back.');
           await expect.poll(
-            () => state.calls.some((c) => /\/actions\/[^/]+\/cancel$/.test(c.path)),
-            { message: 'the intent is closed as canceled', timeout: 3_000 },
+            () => state.calls.some((c) => /\/actions\/[^/]+\/undo$/.test(c.path)),
+            { message: 'the undo request was sent', timeout: 3_000 },
           ).toBe(true);
         }
       }
@@ -168,34 +160,31 @@ for (const vp of VIEWPORTS) {
       const errors = collectErrors(page);
       const state = await openKiosk(page, { worker: 'working' });
       await signIn(page);
-      await step(page, '[data-kiosk-action="startBreak"]', 'breakType');
       await settle(page);
-      const tile = page.locator('[data-kiosk-answer="unpaid_meal"]');
+      const mealBtn = page.locator('[data-kiosk-action="startMealBreak"]');
       for (const off of [13, 40]) {
-        const box = await boxOf(page, '[data-kiosk-answer="unpaid_meal"]');
+        const box = await boxOf(page, '[data-kiosk-action="startMealBreak"]');
         const c = centerOf(box);
         await page.mouse.move(c.x, c.y);
         await page.mouse.down();
-        await expect(tile).toHaveClass(/k-pressed/);
+        await expect(mealBtn).toHaveClass(/k-pressed/);
         // Straight down, so the release stays inside even the narrowest viewport.
         await page.mouse.move(c.x, box.y + box.height + off, { steps: 4 });
         await page.mouse.up();
-        await expect(tile, `slid ${off} px past the edge`).toHaveClass(/k-slid/);
-        await expect(tile).not.toHaveClass(/k-pressed/);
+        await expect(mealBtn, `slid ${off} px past the edge`).toHaveClass(/k-slid/);
+        await expect(mealBtn).not.toHaveClass(/k-pressed/);
         await advance(page, 300);
-        await expect(tile).not.toHaveClass(/k-slid/);
-        expect(await currentScreen(page), `slid ${off} px: no activation`).toBe('breakType');
+        await expect(mealBtn).not.toHaveClass(/k-slid/);
+        expect(await currentScreen(page), `slid ${off} px: no activation`).toBe('worker');
         await settle(page);
       }
       // Slid 10 px past the edge: still inside the box plus 12 px, so it counts on release.
-      const box = await boxOf(page, '[data-kiosk-answer="unpaid_meal"]');
+      const box = await boxOf(page, '[data-kiosk-action="startMealBreak"]');
       const c = centerOf(box);
       await page.mouse.move(c.x, c.y);
       await page.mouse.down();
       await page.mouse.move(c.x, box.y + box.height + 10, { steps: 4 });
       await page.mouse.up();
-      await screenIs(page, 'countdown');
-      await advance(page, 5_200);
       await screenIs(page, 'success');
       expect(punches(state).map((p) => p.path)).toEqual(['/breaks/start']);
       expect(errors).toEqual([]);
@@ -205,29 +194,25 @@ for (const vp of VIEWPORTS) {
       const errors = collectErrors(page);
       const state = await openKiosk(page, { worker: 'working' });
       await signIn(page);
-      await step(page, '[data-kiosk-action="startBreak"]', 'breakType');
       await settle(page);
-      const meal = centerOf(await boxOf(page, '[data-kiosk-answer="unpaid_meal"]'));
-      const rest = centerOf(await boxOf(page, '[data-kiosk-answer="paid_rest"]'));
+      const meal = centerOf(await boxOf(page, '[data-kiosk-action="startMealBreak"]'));
+      const rest = centerOf(await boxOf(page, '[data-kiosk-action="startRestBreak"]'));
       // Pointer events as a touchscreen sends them: the first finger down is the primary one.
       await page.evaluate(({ meal, rest }) => {
         const fire = (type: string, id: number, primary: boolean, p: { x: number; y: number }) => {
           const target = document.elementFromPoint(p.x, p.y) ?? document.body;
           target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: id, pointerType: 'touch', isPrimary: primary, clientX: p.x, clientY: p.y, button: 0, buttons: type === 'pointerup' ? 0 : 1 }));
         };
-        // A primary finger presses the meal tile; a second finger (not primary) taps the rest tile meanwhile.
+        // A primary finger presses the meal button; a second finger (not primary) taps the rest button meanwhile.
         fire('pointerdown', 1, true, meal);
         fire('pointerdown', 2, false, rest);
         fire('pointerup', 2, false, rest);
         fire('pointerup', 1, true, meal);
       }, { meal, rest });
-      await screenIs(page, 'countdown');
-      await expect(page.locator('main[data-kiosk-screen="countdown"]')).toHaveAttribute('data-kind', /break/);
-      await advance(page, 5_200);
       await screenIs(page, 'success');
       const sent = punches(state);
       expect(sent.map((p) => p.path), 'one punch, for the primary finger').toEqual(['/breaks/start']);
-      expect(sent[0].body?.break_type, 'the meal tile the primary finger tapped').toBe('unpaid_meal');
+      expect(sent[0].body?.break_type, 'the meal button the primary finger tapped').toBe('unpaid_meal');
       expect(errors).toEqual([]);
     });
   });

@@ -1,7 +1,7 @@
 import { formatGuamDateTime } from '@/lib/utils';
 import { useSearchParams } from 'react-router';
 import { InboxReturnLink } from '@/components/client-portal/InboxReturnLink';
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany } from '@/lib/company-write-access';
@@ -33,6 +33,7 @@ export function AdminEmployeeChangeRequestsPage() {
   const [savingAction, setSavingAction] = useState<'approve' | 'reject' | null>(null);
   const saving = savingAction !== null;
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
   const detailRef = useRef<HTMLDivElement>(null);
   const currentStatusRef = useRef(status);
   const listRequestIdRef = useRef(0);
@@ -108,6 +109,7 @@ export function AdminEmployeeChangeRequestsPage() {
       } else {
         await adminEmployeeChangeRequestsApi.reject(selected.id, reviewNotes);
       }
+      notify({ tone: 'success', message: action === 'approve' ? 'Change request approved and applied.' : 'Change request rejected. The requester can see your note.' });
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : `Failed to ${action} request`);
@@ -118,7 +120,7 @@ export function AdminEmployeeChangeRequestsPage() {
 
   return (
     <div>
-      <Header title="Change Requests" description="Review and approve payroll changes requested by client managers and employees." />
+      <Header title="Change requests" description="Review and approve payroll changes requested by client managers and employees." />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         <InboxReturnLink />

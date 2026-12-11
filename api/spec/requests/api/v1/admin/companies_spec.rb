@@ -324,7 +324,7 @@ RSpec.describe "Api::V1::Admin::Companies", type: :request do
       expect(response.parsed_body.fetch("company")).to include(
         "id" => client_company.id,
         "can_update" => true,
-        "editable_fields" => contain_exactly("address_line1", "address_line2", "city", "state", "zip", "phone", "email", "filing_contact_name")
+        "editable_fields" => contain_exactly("address_line1", "address_line2", "ssa_address_line1", "ssa_address_line2", "city", "state", "zip", "phone", "email", "filing_contact_name")
       )
       expect(response.parsed_body.fetch("company")).not_to have_key("payroll_file_format_options")
     end
@@ -354,6 +354,24 @@ RSpec.describe "Api::V1::Admin::Companies", type: :request do
       expect(client_company.ein).not_to eq("99-9999999")
       expect(client_company.address_line1).to eq("123 Marine Corps Drive")
       expect(client_company.phone).to eq("671-555-0100")
+    end
+
+    it "lets assigned accountants save and clear the Address for SSA filing without changing the stored address" do
+      client_company.update!(address_line1: "1234 Chalan Pale Duenas Tamuning")
+      patch "/api/v1/admin/companies/#{client_company.id}", params: { company: { ssa_address_line1: "1234 Chalan P Duenas", ssa_address_line2: "Attn Payroll" } }, as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(client_company.reload).to have_attributes(address_line1: "1234 Chalan Pale Duenas Tamuning", ssa_address_line1: "1234 Chalan P Duenas", ssa_address_line2: "Attn Payroll")
+      get "/api/v1/admin/companies/#{client_company.id}"
+      expect(response.parsed_body.fetch("company")).to include("ssa_address_line1" => "1234 Chalan P Duenas", "ssa_address_line2" => "Attn Payroll")
+
+      patch "/api/v1/admin/companies/#{client_company.id}", params: { company: { ssa_address_line1: "1234 Chalan Pale Duenas Tamuning" } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.body).to include("22 characters or fewer")
+
+      patch "/api/v1/admin/companies/#{client_company.id}", params: { company: { ssa_address_line1: "", ssa_address_line2: "" } }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(client_company.reload).to have_attributes(ssa_address_line1: nil, ssa_address_line2: nil)
     end
 
     it "prevents assigned accountants from updating unassigned clients" do

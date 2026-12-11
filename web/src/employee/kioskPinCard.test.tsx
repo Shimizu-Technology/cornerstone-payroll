@@ -16,6 +16,8 @@ const PIN_STATUS = {
   configured_at: '2026-12-07T22:00:00Z',
   locked_until: null,
   can_change: true,
+  identification_mode: 'worker_code_and_pin',
+  pin_length: 4,
 };
 
 type Handler = (init?: RequestInit) => Response;
@@ -29,6 +31,7 @@ function mockRoutes(kioskPin: Handler, context: Record<string, unknown> = {}): R
     }),
     '/employee/help': () => Response.json({ help_contacts: [] }),
     '/employee/kiosk_pin': kioskPin,
+    '/employee/kiosk_pin/generate': () => Response.json({ pin: '482910', kiosk_pin: { ...PIN_STATUS, identification_mode: 'pin_only', pin_length: 6, can_generate: true } }),
   };
   return vi.fn<typeof fetch>(async (input, init) => {
     const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/api\/v1/, '');
@@ -82,6 +85,38 @@ describe('Time clock PIN card', () => {
     expect(card.textContent).toContain("gives out PINs automatically, so you can't choose your own");
   });
 
+  it('hides the worker number in PIN-only mode, lets workers choose a simple six-digit PIN, and keeps a refusal generic', async () => {
+    const fetchMock = show((init) => init?.method === 'PATCH'
+      ? Response.json({ code: 'pin_unavailable', error: "That PIN can't be used. Pick a different one." }, { status: 422 })
+      : Response.json({ kiosk_pin: { ...PIN_STATUS, identification_mode: 'pin_only', pin_length: 6, pin_self_set_pending: true } }));
+    const card = await screen.findByRole('region', { name: 'Time clock PIN' });
+    expect(within(card).queryByText('Worker number')).toBeNull();
+    expect(within(card).getByText('Set your 6-digit time clock PIN to start clocking in.')).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'Choose my own PIN' })).toBeTruthy();
+    await userEvent.click(within(card).getByRole('button', { name: 'Choose my own PIN' }));
+    expect(within(card).getByLabelText(/^New PIN/).getAttribute('maxlength')).toBe('6');
+    await userEvent.type(within(card).getByLabelText(/^New PIN/), '123456');
+    await userEvent.type(within(card).getByLabelText('Type the new PIN again'), '123456');
+    await userEvent.click(within(card).getByRole('button', { name: 'Save new PIN' }));
+    expect(await within(card).findByText("That PIN can't be used. Pick a different one.")).toBeTruthy();
+    expect(card.textContent).not.toMatch(/already uses|another worker/i);
+    const patches = pinCalls(fetchMock).filter((init) => init.method === 'PATCH');
+    expect(patches.map((init) => JSON.parse(String(init.body)))).toEqual([{ pin: '123456', pin_confirmation: '123456' }]);
+  });
+
+  it('generates a one-time PIN and clears it when the worker confirms saving it', async () => {
+    const fetchMock = show((init) => Response.json(init?.method === 'POST'
+      ? { pin: '482910', kiosk_pin: { ...PIN_STATUS, identification_mode: 'pin_only', pin_length: 6, can_generate: true } }
+      : { kiosk_pin: { ...PIN_STATUS, identification_mode: 'pin_only', pin_length: 6, can_generate: true } }));
+    const card = await screen.findByRole('region', { name: 'Time clock PIN' });
+    await userEvent.click(within(card).getByRole('button', { name: 'Get a new PIN' }));
+    expect(await within(card).findByText('482910')).toBeTruthy();
+    expect(card.textContent).toContain('Save this PIN now. It will only be shown once.');
+    await userEvent.click(within(card).getByRole('button', { name: 'Done — I saved it' }));
+    expect(within(card).queryByText('482910')).toBeNull();
+    expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/employee/kiosk_pin/generate'))).toBe(true);
+  });
+
   it('changes the PIN after checking it on the device first, and sends it only in the request', async () => {
     const fetchMock = show((init) => {
       if (init?.method === 'PATCH') {
@@ -97,10 +132,10 @@ describe('Time clock PIN card', () => {
     expect(pin.getAttribute('type')).toBe('password');
     expect(pin.getAttribute('inputmode')).toBe('numeric');
 
-    await userEvent.type(pin, '1234');
-    await userEvent.type(again, '1234');
+    await userEvent.type(pin, '1101');
+    await userEvent.type(again, '1101');
     await userEvent.click(within(card).getByRole('button', { name: 'Save new PIN' }));
-    expect(await within(card).findByText(/harder to guess/)).toBeTruthy();
+    expect(await within(card).findByText("Your PIN can't be the same as your worker number.")).toBeTruthy();
     expect(pinCalls(fetchMock).filter((init) => init.method === 'PATCH')).toHaveLength(0);
 
     await userEvent.clear(pin);

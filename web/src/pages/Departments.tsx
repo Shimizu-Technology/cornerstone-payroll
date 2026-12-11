@@ -1,4 +1,4 @@
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useState, useEffect, useCallback } from 'react';
 import { Plus, Edit2, Building, Users, Check, X, AlertCircle } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
@@ -37,6 +37,7 @@ export function Departments() {
   const [departments, setDepartments] = useState<DepartmentWithCount[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
   
   // New department form
   const [isAddingNew, setIsAddingNew] = useState(false);
@@ -85,6 +86,7 @@ export function Departments() {
       } else {
         await departmentsApi.create({ name: newDeptName.trim(), company_id: companyId });
       }
+      notify({ tone: 'success', message: `Department “${newDeptName.trim()}” added.` });
       setNewDeptName('');
       setIsAddingNew(false);
       fetchDepartments();
@@ -127,6 +129,7 @@ export function Departments() {
       } else {
         await departmentsApi.update(editingId, { name: editName.trim() });
       }
+      notify({ tone: 'success', message: 'Department renamed.' });
       setEditingId(null);
       setEditName('');
       fetchDepartments();
@@ -156,6 +159,7 @@ export function Departments() {
       } else {
         await departmentsApi.update(dept.id, { active: !dept.active });
       }
+      notify({ tone: 'success', message: `${dept.name} ${dept.active ? 'deactivated' : 'reactivated'}.` });
       fetchDepartments();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update department');

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
+import { PageContainer } from '@/components/layout/PageContainer';
 import { PdfDocumentView, PdfPreviewProvider, useMountedPdfPreview } from '@/components/documents/PdfPreview';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -59,8 +60,9 @@ function ReviewQueue({ companyId }: { companyId: number }) {
   }, [companyId, filter]);
 
   return (
-    <div className="space-y-5">
+    <div>
       <Header title="W-9s to review" description="Review contractor submissions and follow up on missing taxpayer IDs." />
+      <PageContainer className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Link className="inline-block text-sm font-medium text-primary-700 underline" to={employeesPath(companyId)}>
           Back to Employees
@@ -120,6 +122,7 @@ function ReviewQueue({ companyId }: { companyId: number }) {
           </CardContent>
         </Card>
       ))}
+      </PageContainer>
     </div>
   );
 }
@@ -231,11 +234,12 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
   const busy = Boolean(decision) || copyBusy;
 
   return (
-    <div className="space-y-5">
+    <div>
       <Header
         title={review ? `Form W-9 — ${review.employee_name}` : 'Form W-9 review'}
         description={review ? `${review.company_name} · ${sourceLabels[review.source]} · Received ${formatDate(review.received_on)}` : undefined}
       />
+      <PageContainer className="space-y-5">
       <Link className="inline-block text-sm font-medium text-primary-700 underline" to={w9ReviewsPath(companyId)}>
         Back to W-9 reviews
       </Link>
@@ -403,6 +407,7 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
           </Card>
         </div>
       )}
+      </PageContainer>
     </div>
   );
 }
