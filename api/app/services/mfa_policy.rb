@@ -26,8 +26,8 @@ class MfaPolicy
   end
 
   def self.required_for?(user:, env: ENV, surface: nil)
-    return true if surface == :tax_portal
     return false unless user.present?
+    return true if surface == :tax_portal
     return true if enabled?(env: env)
 
     (user.respond_to?(:tax_only?) && user.tax_only?) ||

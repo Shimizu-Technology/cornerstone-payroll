@@ -174,18 +174,42 @@ RSpec.describe "tax_client identity, default-deny allowlist, CORS, and portal az
 
       expect(SharedIdentity::SessionFence.enforced_for?(tax_client)).to be(true)
 
-      # Defense-in-depth: even if a tax_client AuditLog row existed, AuditLogAccessScope hides it.
-      TenantScope.as_system(reason: "Seed synthetic audit rows for scope check") do
-        AuditLog.record!(
-          user: tax_client,
-          organization_id: organization.id,
-          company_id: nil,
-          action: "authentication#signed_in",
-          record_type: "users",
-          record_id: tax_client.id,
-          subject_name: tax_client.name,
-          event_category: "security"
-        )
+      # AuditLog fails closed if anything tries to record a tax_client actor into Payroll audit_logs.
+      expect {
+        TenantScope.as_system(reason: "Verify AuditLog refuses tax_client actors") do
+          AuditLog.record!(
+            user: tax_client,
+            organization_id: organization.id,
+            company_id: nil,
+            action: "authentication#signed_in",
+            record_type: "users",
+            record_id: tax_client.id,
+            subject_name: tax_client.name,
+            event_category: "security"
+          )
+        end
+      }.to raise_error(ActiveRecord::RecordInvalid, /tax_audit_logs/)
+
+      # Defense-in-depth: even if a raw tax_client AuditLog row existed, AuditLogAccessScope hides it.
+      TenantScope.as_system(reason: "Seed synthetic raw audit row for scope check") do
+        AuditLog.insert_all!([
+          {
+            user_id: tax_client.id,
+            organization_id: organization.id,
+            company_id: nil,
+            action: "authentication#signed_in",
+            record_type: "users",
+            record_id: tax_client.id,
+            subject_name: tax_client.name,
+            event_category: "security",
+            actor_type: "tax_client",
+            actor_id: tax_client.id.to_s,
+            actor_name: tax_client.name,
+            actor_role: "tax_client",
+            metadata: {},
+            created_at: Time.current
+          }
+        ])
       end
 
       visible_to_org_admin = AuditLogAccessScope.new(
@@ -228,6 +252,37 @@ RSpec.describe "tax_client identity, default-deny allowlist, CORS, and portal az
         action: "authentication#signed_in",
         outcome: "success"
       )
+    end
+
+    it "refuses non-tax_client users and cross-organization tax_clients presenting a portal origin on /api/v1/auth/me" do
+      activate_client_portal!
+
+      # Staff user presenting a Tax Portal origin token is refused on /auth/me
+      get "/api/v1/auth/me", headers: auth_headers(user: org_admin, azp: portal_origin)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("tax_portal_origin_forbidden")
+
+      # Unbound Clerk user presenting a Tax Portal origin token does not trigger PayrollInvitation binding
+      expect(PayrollInvitation).not_to receive(:new)
+      unbound_stub = Struct.new(:clerk_id).new("user_unbound_portal_test")
+      get "/api/v1/auth/me", headers: auth_headers(user: unbound_stub, azp: portal_origin)
+      expect(response).to have_http_status(:unauthorized)
+
+      # tax_client from another organization presenting this organization's portal origin is refused
+      other_org = create(:organization, slug: "other-portal-org-#{SecureRandom.hex(4)}")
+      other_tax_client = create(
+        :user,
+        organization: other_org,
+        company: nil,
+        role: :tax_client,
+        name: "Other Org Taxpayer",
+        email: "other-org-taxpayer@example.test",
+        clerk_id: "user_other_org_tc_#{SecureRandom.hex(4)}"
+      )
+
+      get "/api/v1/auth/me", headers: auth_headers(user: other_tax_client, azp: portal_origin)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("tax_portal_origin_forbidden")
     end
 
     it "denies tax_client without MFA even when REQUIRE_MFA=false and writes denials only to tax_audit_logs" do
@@ -318,8 +373,12 @@ RSpec.describe "tax_client identity, default-deny allowlist, CORS, and portal az
         expect(response.parsed_body["code"]).to eq("tax_portal_origin_forbidden")
       end
 
-      # /api/v1/auth/me remains permitted for Tax Client Portal origin tokens.
+      # /api/v1/auth/me refuses non-tax_client users presenting a portal origin, while permitting the matching tax_client.
       get "/api/v1/auth/me", headers: auth_headers(user: super_admin, azp: portal_origin)
+      expect(response).to have_http_status(:forbidden), response.body
+      expect(response.parsed_body["code"]).to eq("tax_portal_origin_forbidden")
+
+      get "/api/v1/auth/me", headers: auth_headers(user: tax_client, azp: portal_origin)
       expect(response).to have_http_status(:ok), response.body
 
       # Internal TaxStaffAccess::Verifier also refuses Tax Client Portal origins.

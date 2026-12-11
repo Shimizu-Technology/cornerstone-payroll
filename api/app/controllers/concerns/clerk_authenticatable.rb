@@ -32,7 +32,8 @@ module ClerkAuthenticatable
       return render json: { error: "This sign-in is limited to the employee portal" }, status: :forbidden
     end
 
-    if TaxPortalOriginRegistry.portal_origin?(@clerk_token_payload["azp"]) && !allow_tax_portal_origin_token?
+    portal_origin_token = TaxPortalOriginRegistry.portal_origin?(@clerk_token_payload["azp"])
+    if portal_origin_token && !allow_tax_portal_origin_token?
       return render_tax_portal_origin_forbidden
     end
 
@@ -59,7 +60,7 @@ module ClerkAuthenticatable
 
     return head :unauthorized if !@current_user && view_as_requested?
 
-    unless @current_user
+    unless @current_user || portal_origin_token
       denied_user = nil
       @current_user = PayrollInvitation.new.bind_from_metadata(clerk_id, request: request, azp: @clerk_token_payload["azp"]) do |candidate|
         denied_user = candidate if mfa_verification_required_for?(candidate)
@@ -77,6 +78,19 @@ module ClerkAuthenticatable
       @current_user = nil
       render json: { error: "Staging tester binding does not match" }, status: :forbidden
       return
+    end
+
+    if portal_origin_token && !tax_portal_origin_permitted_for?(@current_user, @clerk_token_payload["azp"])
+      denied_user = @current_user
+      @current_user = nil
+      record_tax_client_security_denial(
+        denied_user,
+        action: "authentication#portal_origin_forbidden",
+        http_status: 403,
+        reason: "Portal origin token is not permitted for this user or organization",
+        code: "tax_portal_origin_forbidden"
+      )
+      return render_tax_portal_origin_forbidden
     end
 
     unless @current_user.payroll_access_allowed?
@@ -187,6 +201,17 @@ module ClerkAuthenticatable
 
   def allow_tax_portal_origin_token?
     false
+  end
+
+  # Only tax_client logins may present a Tax Client Portal origin token, and
+  # only for an organization whose branded portal host matches their scope.
+  # Phase 3 slice p3.02 will extend this helper to also permit an active
+  # TaxClientPortalLink for the portal host's organization.
+  def tax_portal_origin_permitted_for?(user, azp)
+    return false unless user.is_a?(User) && user.tax_client?
+
+    origin_org_id = TaxPortalOriginRegistry.enabled_origin_organization_id(azp)
+    origin_org_id.present? && origin_org_id == user.organization_id
   end
 
   def allow_tax_client_route?
