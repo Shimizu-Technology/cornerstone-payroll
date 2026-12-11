@@ -30,13 +30,9 @@ class AddWithdrawalConfirmationToDeliveryConsents < ActiveRecord::Migration[8.1]
   def up
     with_session_lock_timeout do
       COLUMNS.each { |name, type, options| add_column :delivery_consents, name, type, **options, if_not_exists: true }
-      add_check_constraint :delivery_consents,
-        "withdrawal_confirmation_status IS NULL OR withdrawal_confirmation_status IN (#{STATUSES.map { |status| "'#{status}'" }.join(', ')})",
-        name: STATUS_CHECK, validate: false, if_not_exists: true
-      validate_check_constraint :delivery_consents, name: STATUS_CHECK
-      add_check_constraint :delivery_consents, "withdrawal_confirmation_attempts >= 0",
-        name: ATTEMPTS_CHECK, validate: false, if_not_exists: true
-      validate_check_constraint :delivery_consents, name: ATTEMPTS_CHECK
+      add_validated_check_constraint STATUS_CHECK,
+        "withdrawal_confirmation_status IS NULL OR withdrawal_confirmation_status IN (#{STATUSES.map { |status| "'#{status}'" }.join(', ')})"
+      add_validated_check_constraint ATTEMPTS_CHECK, "withdrawal_confirmation_attempts >= 0"
 
       # An interrupted concurrent build leaves an invalid index; rebuild it.
       remove_index :delivery_consents, name: UNSENT_INDEX, algorithm: :concurrently, if_exists: true if invalid_index?(UNSENT_INDEX)
@@ -64,6 +60,25 @@ class AddWithdrawalConfirmationToDeliveryConsents < ActiveRecord::Migration[8.1]
     yield
   ensure
     execute "SET lock_timeout = #{connection.quote(previous || '0')}"
+  end
+
+  # Adds the check NOT VALID, then validates it, skipping whichever step a
+  # rerun after a partial failure already did. The lookup is by name only:
+  # check_constraint_exists?(validate: false) misses a validated constraint,
+  # so `if_not_exists: true` would re-add it and raise PG::DuplicateObject.
+  def add_validated_check_constraint(name, expression)
+    unless check_constraint_exists?(:delivery_consents, name: name)
+      add_check_constraint :delivery_consents, expression, name: name, validate: false
+    end
+    validate_check_constraint :delivery_consents, name: name unless check_constraint_validated?(name)
+  end
+
+  def check_constraint_validated?(name)
+    select_value(<<~SQL) == true
+      SELECT convalidated
+      FROM pg_constraint
+      WHERE conrelid = 'delivery_consents'::regclass AND conname = #{connection.quote(name)}
+    SQL
   end
 
   def invalid_index?(name)
