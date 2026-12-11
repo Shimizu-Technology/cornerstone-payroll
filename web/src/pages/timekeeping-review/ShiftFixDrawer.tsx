@@ -1,0 +1,1116 @@
+import { useId, type FormEvent } from 'react';
+import { ChevronDown, Clock, ShieldAlert, X } from 'lucide-react';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
+import { Textarea } from '@/components/ui/textarea';
+import { FIELD_LABEL } from '@/components/ui/field-styles';
+import {
+  formatDurationWords,
+  type LongBreakPreview,
+  type RealBreakDrafts,
+} from '@/lib/long-break-correction';
+import {
+  formatSecondsAsHours,
+  type MealReliefBasis,
+  type OvertimeAuthorizationStatus,
+  type ShiftDecisionStatus,
+  type TimekeepingShiftReviewItem,
+} from '@/services/timekeeping-reviews';
+import {
+  authorityKindLabel,
+  BREAK_TYPE_WORDS,
+  decisionReasonHelperText,
+  decisionReasonLabel,
+  decisionReasonPlaceholder,
+  exceptionTypeLabel,
+  formatBreakLabel,
+  formatBreakMinutesInput,
+  formatGuamDateTime,
+  formatGuamTime,
+  formatGuamWorkDate,
+  humanizeStatus,
+  isShiftStillClockedIn,
+  locationCheckText,
+  OT_STATUS_LABEL,
+  REVIEW_STATUS_BADGE,
+  reviewStatusLabel,
+  shiftSourceLabel,
+  WEEKDAY_NAMES,
+  workerDisplayName,
+} from './review-formatters';
+
+export interface StaleDecisionDraft {
+  shiftId: string;
+  staleRevisionToken: string;
+  reviewStatus: ShiftDecisionStatus;
+  otStatus: OvertimeAuthorizationStatus;
+  reason: string;
+}
+
+export interface StaleCorrectionDraft {
+  shiftId: string;
+  staleRevisionToken: string;
+  clockIn: string;
+  clockOut: string;
+  paidBreakMins: string;
+  unpaidBreakMins: string;
+  clockInEdited: boolean;
+  clockOutEdited: boolean;
+  paidBreakEdited: boolean;
+  unpaidBreakEdited: boolean;
+  realBreaks: RealBreakDrafts;
+  reason: string;
+}
+
+interface ShiftFixDrawerProps {
+  open: boolean;
+  onClose: () => void;
+  audience: 'staff' | 'supervisor';
+  canAttest: boolean;
+  shift: TimekeepingShiftReviewItem | null;
+  detailLoading: boolean;
+  saving: boolean;
+  error: string;
+  conflictMessage: string;
+  refreshBlocked: boolean;
+  onRetryRefresh: () => void;
+
+  // Decision form
+  decisionStatus: ShiftDecisionStatus;
+  onDecisionStatusChange: (status: ShiftDecisionStatus) => void;
+  otStatus: OvertimeAuthorizationStatus;
+  onOtStatusChange: (status: OvertimeAuthorizationStatus) => void;
+  decisionReason: string;
+  onDecisionReasonChange: (value: string) => void;
+  isDecisionReasonRequired: boolean;
+  isDecisionSubmitDisabled: boolean;
+  onDecisionSubmit: (e: FormEvent) => void;
+
+  // Correction form
+  corrClockIn: string;
+  corrClockOut: string;
+  corrPaidBreakMins: string;
+  corrUnpaidBreakMins: string;
+  corrPaidBreakEdited: boolean;
+  corrUnpaidBreakEdited: boolean;
+  hasTimeEdits: boolean;
+  onCorrClockInChange: (value: string) => void;
+  onCorrClockOutChange: (value: string) => void;
+  onCorrPaidBreakChange: (value: string) => void;
+  onCorrUnpaidBreakChange: (value: string) => void;
+  realBreakDrafts: RealBreakDrafts;
+  onUpdateRealBreak: (sourceBreakId: string, change: Partial<RealBreakDrafts[string]>) => void;
+  correctionPreview: LongBreakPreview | null;
+  correctionStatus: { tone: 'success' | 'error'; message: string } | null;
+  onSaveTimeEditsOnly: () => void;
+
+  // Stale conflict drafts
+  staleDecisionDraft: StaleDecisionDraft | null;
+  onReapplyStaleDecision: () => void;
+  onDismissStaleDecision: () => void;
+  staleCorrectionDraft: StaleCorrectionDraft | null;
+  realBreaksStaleEdited: boolean;
+  onReapplyStaleCorrection: () => void;
+  onDismissStaleCorrection: () => void;
+
+  // Employer confirmation (staff only)
+  attestType: 'meal_waiver' | 'split_shift_emergency';
+  onAttestTypeChange: (value: 'meal_waiver' | 'split_shift_emergency') => void;
+  attestWorkDate: string;
+  onAttestWorkDateChange: (value: string) => void;
+  attestRelatedShiftId: string;
+  onAttestRelatedShiftIdChange: (value: string) => void;
+  attestReason: string;
+  onAttestReasonChange: (value: string) => void;
+  attestEvidence: string;
+  onAttestEvidenceChange: (value: string) => void;
+  onAttestSubmit: (e: FormEvent) => void;
+
+  isMutationBlocked: boolean;
+}
+
+export function ShiftFixDrawer({
+  open,
+  onClose,
+  audience,
+  canAttest,
+  shift,
+  detailLoading,
+  saving,
+  error,
+  conflictMessage,
+  refreshBlocked,
+  onRetryRefresh,
+  decisionStatus,
+  onDecisionStatusChange,
+  otStatus,
+  onOtStatusChange,
+  decisionReason,
+  onDecisionReasonChange,
+  isDecisionReasonRequired,
+  isDecisionSubmitDisabled,
+  onDecisionSubmit,
+  corrClockIn,
+  corrClockOut,
+  corrPaidBreakMins,
+  corrUnpaidBreakMins,
+  corrPaidBreakEdited,
+  corrUnpaidBreakEdited,
+  hasTimeEdits,
+  onCorrClockInChange,
+  onCorrClockOutChange,
+  onCorrPaidBreakChange,
+  onCorrUnpaidBreakChange,
+  realBreakDrafts,
+  onUpdateRealBreak,
+  correctionPreview,
+  correctionStatus,
+  onSaveTimeEditsOnly,
+  staleDecisionDraft,
+  onReapplyStaleDecision,
+  onDismissStaleDecision,
+  staleCorrectionDraft,
+  realBreaksStaleEdited,
+  onReapplyStaleCorrection,
+  onDismissStaleCorrection,
+  attestType,
+  onAttestTypeChange,
+  attestWorkDate,
+  onAttestWorkDateChange,
+  attestRelatedShiftId,
+  onAttestRelatedShiftIdChange,
+  attestReason,
+  onAttestReasonChange,
+  attestEvidence,
+  onAttestEvidenceChange,
+  onAttestSubmit,
+  isMutationBlocked,
+}: ShiftFixDrawerProps) {
+  const noteId = useId();
+  const formId = useId();
+
+  const stillClockedIn = shift ? isShiftStillClockedIn(shift) : false;
+  const longBreakSources = shift?.long_break_corrections ?? [];
+  const breakTotalsFromPreview = Boolean(
+    correctionPreview && (correctionPreview.usingRealBreaks || correctionPreview.clearing),
+  );
+  const showOvertimeSelector = Boolean(
+    shift && (shift.compensable_time.overtime_flagged || otStatus !== 'not_applicable'),
+  );
+  const showAttestation = Boolean(
+    shift
+      && canAttest
+      && (Boolean(shift.policy_summary.meal_waiver_pending_employer_attestation)
+        || Boolean(shift.policy_summary.split_shift_emergency_pending_approval)),
+  );
+
+  const displayedWorkedSeconds =
+    shift && (hasTimeEdits || breakTotalsFromPreview) && correctionPreview
+      ? correctionPreview.workedSeconds
+      : shift?.compensable_time.known_compensable_worked_seconds ?? 0;
+
+  const displayedUnpaidSeconds =
+    shift && (hasTimeEdits || breakTotalsFromPreview) && correctionPreview
+      ? correctionPreview.unpaidSeconds
+      : shift?.effective.unpaid_break_seconds ?? 0;
+
+  const historyCount = shift
+    ? 1 + shift.decisions.length + shift.corrections.length + shift.exceptions.length + shift.recovery_events.length
+    : 0;
+
+  const submitLabel =
+    decisionStatus === 'approved'
+      ? hasTimeEdits
+        ? 'Save & approve'
+        : 'Save & approve'
+      : decisionStatus === 'needs_correction'
+        ? 'Needs a fix'
+        : 'Deny shift';
+
+  const canSaveTimeEditsOnly = Boolean(
+    shift
+      && shift.status === 'completed'
+      && !isMutationBlocked
+      && !(staleCorrectionDraft && staleCorrectionDraft.shiftId === shift.id)
+      && corrClockIn
+      && corrClockOut
+      && decisionReason.trim().length > 0
+      && correctionPreview?.valid !== false,
+  );
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
+      placement="right"
+    >
+      <DialogContent
+        variant="drawer"
+        className="flex h-full w-full flex-col overflow-x-hidden overflow-y-hidden bg-white p-0 shadow-2xl"
+        data-testid="shift-fix-drawer"
+      >
+        {/* Fixed Header */}
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-neutral-200 bg-white px-4 py-4 sm:px-6">
+          <div className="min-w-0">
+            <DialogTitle className="break-words text-lg font-semibold leading-snug text-neutral-900">
+              {shift ? workerDisplayName(shift) : 'Shift details'}
+            </DialogTitle>
+            {shift ? (
+              <DialogDescription className="mt-1 break-words text-xs text-neutral-500">
+                {formatGuamWorkDate(shift.effective.clock_in_work_date)}
+                {' · '}
+                {shift.review_group?.name || 'Unassigned'}
+                {' · '}
+                {shiftSourceLabel(shift)}
+              </DialogDescription>
+            ) : (
+              <DialogDescription className="mt-1 text-xs text-neutral-500">
+                Guam time (ChST)
+              </DialogDescription>
+            )}
+          </div>
+          <button
+            type="button"
+            aria-label="Close shift details"
+            onClick={onClose}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-neutral-200 bg-white text-neutral-600 transition hover:bg-neutral-50 hover:text-neutral-900"
+          >
+            <X className="h-5 w-5" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Vertically Scrolling Body */}
+        <div
+          data-testid="shift-fix-drawer-body"
+          className="min-w-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto px-4 py-4 sm:px-6"
+        >
+          {detailLoading ? (
+            <p role="status" className="py-10 text-center text-sm text-neutral-500">
+              Loading shift details…
+            </p>
+          ) : !shift ? (
+            <div className="space-y-3 py-6">
+              {error ? <Alert tone="error">{error}</Alert> : (
+                <p className="text-center text-sm text-neutral-500">
+                  Select a shift to review its times, breaks, and history.
+                </p>
+              )}
+            </div>
+          ) : (
+            <>
+              {/* Status & flag strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={REVIEW_STATUS_BADGE[shift.current_review_status] ?? 'default'}>
+                    {reviewStatusLabel(shift.current_review_status)}
+                  </Badge>
+                  {stillClockedIn && <Badge variant="warning">Still clocked in</Badge>}
+                  {shift.effective.corrected && <Badge variant="outline">Edited</Badge>}
+                  {shift.location_flagged && <Badge variant="warning">Location check</Badge>}
+                  {shift.compensable_time.overtime_flagged && (
+                    <Badge variant="warning">
+                      {OT_STATUS_LABEL[shift.compensable_time.overtime_authorization_status]}
+                    </Badge>
+                  )}
+                  {shift.exceptions.map((exc) => (
+                    <Badge key={exc.id} variant="warning">
+                      {exceptionTypeLabel(exc.exception_type)}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+
+              {error && <Alert tone="error">{error}</Alert>}
+
+              {conflictMessage && (
+                <Alert tone="warning">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>{conflictMessage}</span>
+                    {refreshBlocked && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={onRetryRefresh}
+                        disabled={detailLoading}
+                      >
+                        Retry refresh
+                      </Button>
+                    )}
+                  </div>
+                </Alert>
+              )}
+
+              {shift.self_review_blocked && (
+                <Alert tone="warning">
+                  <div className="flex items-start gap-2">
+                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      You cannot review your own shift. Another authorized reviewer in this group must approve or edit it.
+                    </span>
+                  </div>
+                </Alert>
+              )}
+
+              {stillClockedIn && (
+                <Alert tone="warning">
+                  <div className="flex items-start gap-2">
+                    <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      This employee is still clocked in since {formatGuamTime(shift.effective.clocked_in_at)}.
+                      Shifts must be clocked out before they can be approved.
+                    </span>
+                  </div>
+                </Alert>
+              )}
+
+              {staleDecisionDraft && staleDecisionDraft.shiftId === shift.id && (
+                <Alert tone="warning">
+                  <div className="space-y-2 text-xs">
+                    <p className="font-semibold">
+                      This shift was updated while you were reviewing it. Check the latest times before saving.
+                    </p>
+                    <p>
+                      Saved draft: {reviewStatusLabel(staleDecisionDraft.reviewStatus)} ·{' '}
+                      {OT_STATUS_LABEL[staleDecisionDraft.otStatus]}
+                      {staleDecisionDraft.reason ? ` · Note: ${staleDecisionDraft.reason}` : ''}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={onReapplyStaleDecision}
+                        disabled={isMutationBlocked}
+                      >
+                        Reapply my decision draft
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={onDismissStaleDecision}
+                      >
+                        Dismiss
+                      </Button>
+                    </div>
+                  </div>
+                </Alert>
+              )}
+
+              {staleCorrectionDraft && staleCorrectionDraft.shiftId === shift.id && (
+                <Alert tone="warning">
+                  <div className="space-y-2 text-xs">
+                    <p className="font-semibold">
+                      This shift changed before your time edit was saved. Check the latest times below before reapplying.
+                    </p>
+                    <p>
+                      Note: {staleCorrectionDraft.reason}
+                      {staleCorrectionDraft.clockInEdited ? ` · Clock in: ${staleCorrectionDraft.clockIn}` : ''}
+                      {staleCorrectionDraft.clockOutEdited ? ` · Clock out: ${staleCorrectionDraft.clockOut}` : ''}
+                      {staleCorrectionDraft.paidBreakEdited ? ` · Paid break: ${staleCorrectionDraft.paidBreakMins}m` : ''}
+                      {staleCorrectionDraft.unpaidBreakEdited ? ` · Unpaid meal: ${staleCorrectionDraft.unpaidBreakMins}m` : ''}
+                      {realBreaksStaleEdited ? ' · Real break time edited' : ''}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={onReapplyStaleCorrection}
+                        disabled={isMutationBlocked}
+                      >
+                        Reapply my time edit
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={onDismissStaleCorrection}
+                      >
+                        Dismiss
+                      </Button>
+                    </div>
+                  </div>
+                </Alert>
+              )}
+
+              {/* Compact Summary Strip */}
+              <div className="grid grid-cols-3 gap-2 rounded-xl border border-neutral-200 bg-neutral-50 p-3">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-neutral-500">Worked total</p>
+                  <p className="mt-0.5 text-base font-bold tabular-nums text-neutral-900">
+                    {formatSecondsAsHours(displayedWorkedSeconds)}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-neutral-500">Unpaid meal</p>
+                  <p className="mt-0.5 text-base font-bold tabular-nums text-neutral-900">
+                    {Math.round(displayedUnpaidSeconds / 60)} min
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-neutral-500">
+                    {shift.compensable_time.weekly_totals_scope === 'review_group_scoped'
+                      ? 'Week (your groups)'
+                      : 'This week'}
+                  </p>
+                  <p className="mt-0.5 text-base font-bold tabular-nums text-neutral-900">
+                    {formatSecondsAsHours(shift.compensable_time.weekly_worked_seconds)}
+                  </p>
+                  {shift.compensable_time.weekly_overtime_seconds > 0 && (
+                    <p className="text-[11px] font-semibold tabular-nums text-warning-800">
+                      +{formatSecondsAsHours(shift.compensable_time.weekly_overtime_seconds)} OT
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {shift.compensable_time.weekly_totals_scope === 'review_group_scoped' && (
+                <p className="-mt-3 text-xs text-neutral-500">
+                  Weekly total only includes shifts in your assigned groups.
+                </p>
+              )}
+
+              {/* Primary Fix & Review Form */}
+              <form id={formId} className="min-w-0 space-y-5" onSubmit={onDecisionSubmit}>
+                {/* Shift Times & Breaks (completed shifts) */}
+                {shift.status === 'completed' && (
+                  <section aria-label="Shift times and breaks" className="min-w-0 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-neutral-900">Shift times &amp; breaks</h3>
+                      <span className="text-xs text-neutral-500">Guam time (ChST)</span>
+                    </div>
+
+                    {/* Stacked on phone (<640px) so datetime-local never overflows at 320px/390px; 2-up on sm+ */}
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="min-w-0">
+                        <Input
+                          type="datetime-local"
+                          step={1}
+                          label="Clock in"
+                          aria-label="Clock in"
+                          className="min-w-0 w-full max-w-full box-border"
+                          value={corrClockIn}
+                          disabled={isMutationBlocked}
+                          onChange={(e) => onCorrClockInChange(e.target.value)}
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <Input
+                          type="datetime-local"
+                          step={1}
+                          label="Clock out"
+                          aria-label="Clock out"
+                          className="min-w-0 w-full max-w-full box-border"
+                          value={corrClockOut}
+                          disabled={isMutationBlocked}
+                          onChange={(e) => onCorrClockOutChange(e.target.value)}
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <Input
+                          type="number"
+                          min={0}
+                          step="any"
+                          label="Unpaid meal (minutes)"
+                          aria-label="Unpaid meal (minutes)"
+                          className="min-w-0 w-full max-w-full box-border"
+                          value={
+                            breakTotalsFromPreview && correctionPreview && (correctionPreview.usingRealBreaks || !corrUnpaidBreakEdited)
+                              ? formatBreakMinutesInput(correctionPreview.unpaidSeconds)
+                              : corrUnpaidBreakMins
+                          }
+                          readOnly={Boolean(correctionPreview?.usingRealBreaks)}
+                          title={correctionPreview?.usingRealBreaks ? 'Set by the real break time below' : undefined}
+                          disabled={isMutationBlocked}
+                          onChange={(e) => onCorrUnpaidBreakChange(e.target.value)}
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <Input
+                          type="number"
+                          min={0}
+                          step="any"
+                          label="Paid break (minutes)"
+                          aria-label="Paid break (minutes)"
+                          className="min-w-0 w-full max-w-full box-border"
+                          value={
+                            breakTotalsFromPreview && correctionPreview && (correctionPreview.usingRealBreaks || !corrPaidBreakEdited)
+                              ? formatBreakMinutesInput(correctionPreview.paidSeconds)
+                              : corrPaidBreakMins
+                          }
+                          readOnly={Boolean(correctionPreview?.usingRealBreaks)}
+                          title={correctionPreview?.usingRealBreaks ? 'Set by the real break time below' : undefined}
+                          disabled={isMutationBlocked}
+                          onChange={(e) => onCorrPaidBreakChange(e.target.value)}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Long-break real meal interval correction (spec 8.13) */}
+                    {longBreakSources.length > 0 && correctionPreview && (
+                      <fieldset className="min-w-0 space-y-3 rounded-xl border border-neutral-200 bg-neutral-50/70 p-3" aria-describedby="real-break-help">
+                        <legend className="px-1 text-sm font-semibold text-neutral-900">Real break time</legend>
+                        <p id="real-break-help" className="text-xs text-neutral-600">
+                          This break ran past its limit, so it was saved as paid. If the worker really took an unpaid meal,
+                          enter when it started and ended. The rest of the break counts as work.
+                        </p>
+                        {longBreakSources.map((source, index) => {
+                          const draft = realBreakDrafts[source.source_break_id];
+                          if (!draft) return null;
+                          const label = BREAK_TYPE_WORDS[source.break_type] ?? 'Break';
+                          const fieldsDisabled = isMutationBlocked || !draft.enabled;
+                          const problem = correctionPreview.problems[source.source_break_id];
+                          const nameSuffix = longBreakSources.length > 1 ? `, break ${index + 1}` : '';
+                          const fieldName = (visible: string) => (nameSuffix ? `${visible}${nameSuffix}` : visible);
+                          const titleId = `real-break-${source.source_break_id}-title`;
+                          return (
+                            <div
+                              key={source.source_break_id}
+                              role="group"
+                              aria-labelledby={titleId}
+                              className="min-w-0 space-y-2"
+                              data-testid={`real-break-${source.source_break_id}`}
+                            >
+                              <label className="flex items-start gap-2 text-sm text-neutral-800">
+                                <input
+                                  type="checkbox"
+                                  className="mt-1 h-4 w-4 shrink-0"
+                                  checked={draft.enabled}
+                                  disabled={isMutationBlocked}
+                                  onChange={(e) => onUpdateRealBreak(source.source_break_id, { enabled: e.target.checked })}
+                                />
+                                <span id={titleId} className="min-w-0 break-words">
+                                  Take the real meal off this {label.toLowerCase()}: recorded {formatGuamTime(source.started_at)} to{' '}
+                                  {formatGuamTime(source.ended_at)} ({formatDurationWords(source.duration_seconds)})
+                                </span>
+                              </label>
+                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <div className="min-w-0">
+                                  <Input
+                                    type="datetime-local"
+                                    step={1}
+                                    label="Real break start"
+                                    aria-label={fieldName('Real break start (Pacific/Guam)')}
+                                    className="min-w-0 w-full max-w-full box-border"
+                                    value={draft.start}
+                                    disabled={fieldsDisabled}
+                                    onChange={(e) => onUpdateRealBreak(source.source_break_id, { start: e.target.value })}
+                                  />
+                                </div>
+                                <div className="min-w-0">
+                                  <Input
+                                    type="datetime-local"
+                                    step={1}
+                                    label="Real break end"
+                                    aria-label={fieldName('Real break end (Pacific/Guam)')}
+                                    className="min-w-0 w-full max-w-full box-border"
+                                    value={draft.end}
+                                    disabled={fieldsDisabled}
+                                    onChange={(e) => onUpdateRealBreak(source.source_break_id, { end: e.target.value })}
+                                  />
+                                </div>
+                                <div className="min-w-0 sm:col-span-2">
+                                  <Select
+                                    label="How you know they did no work"
+                                    aria-label={fieldName('How you know they did no work')}
+                                    value={draft.reliefBasis}
+                                    disabled={fieldsDisabled}
+                                    onChange={(e) => onUpdateRealBreak(source.source_break_id, { reliefBasis: e.target.value as MealReliefBasis })}
+                                  >
+                                    <option value="confirmed_with_worker">I confirmed it with the worker</option>
+                                    <option value="worker_answer_at_kiosk" disabled={!source.worker_said_relieved}>
+                                      {source.worker_said_relieved
+                                        ? 'The worker said so at the time clock'
+                                        : 'The worker said so at the time clock (not recorded)'}
+                                    </option>
+                                  </Select>
+                                </div>
+                              </div>
+                              <p
+                                className="min-h-9 text-xs text-danger-700"
+                                aria-live="polite"
+                                data-testid={`real-break-problem-${source.source_break_id}`}
+                              >
+                                {draft.enabled ? (problem ?? '') : ''}
+                              </p>
+                            </div>
+                          );
+                        })}
+                        <dl className="grid grid-cols-3 gap-2 rounded-lg bg-white p-2.5 text-sm border border-neutral-200" data-testid="correction-preview">
+                          <div className="min-w-0">
+                            <dt className="text-xs text-neutral-500">Paid breaks</dt>
+                            <dd className="font-semibold tabular-nums">{formatDurationWords(correctionPreview.paidSeconds)}</dd>
+                          </div>
+                          <div className="min-w-0">
+                            <dt className="text-xs text-neutral-500">Unpaid meals</dt>
+                            <dd className="font-semibold tabular-nums">{formatDurationWords(correctionPreview.unpaidSeconds)}</dd>
+                          </div>
+                          <div className="min-w-0">
+                            <dt className="text-xs text-neutral-500">Worked</dt>
+                            <dd className="font-semibold tabular-nums">{formatDurationWords(correctionPreview.workedSeconds)}</dd>
+                          </div>
+                        </dl>
+                      </fieldset>
+                    )}
+
+                    {/* Standalone save time edits action + reserved status line (UI-07) */}
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs text-neutral-500">
+                          {hasTimeEdits
+                            ? 'Changes will be saved when you click below, or save times only without deciding yet.'
+                            : 'Original punches stay saved permanently in the history log.'}
+                        </p>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={!canSaveTimeEditsOnly}
+                          onClick={onSaveTimeEditsOnly}
+                        >
+                          Save time edits only
+                        </Button>
+                      </div>
+                      <p
+                        role="status"
+                        aria-live="polite"
+                        data-testid="correction-status"
+                        className={`min-h-10 text-xs ${correctionStatus?.tone === 'error' ? 'text-danger-700' : 'text-success-700'}`}
+                      >
+                        {correctionStatus?.message ?? ''}
+                      </p>
+                    </div>
+                  </section>
+                )}
+
+                {/* Review Decision Selector */}
+                <section aria-label="Review decision" className="min-w-0 space-y-3 border-t border-neutral-200 pt-4">
+                  <div className="space-y-1.5">
+                    <span className={FIELD_LABEL}>Review status</span>
+                    <div
+                      role="radiogroup"
+                      aria-label="Review status"
+                      className="grid grid-cols-3 gap-2"
+                    >
+                      {(
+                        [
+                          { value: 'approved', label: 'Approve', disabled: stillClockedIn },
+                          { value: 'needs_correction', label: 'Needs a fix', disabled: false },
+                          { value: 'denied', label: 'Deny', disabled: false },
+                        ] as const
+                      ).map((option) => {
+                        const active = decisionStatus === option.value;
+                        const activeClasses =
+                          option.value === 'approved'
+                            ? 'border-success-600 bg-success-50 text-success-900 ring-1 ring-success-600'
+                            : option.value === 'needs_correction'
+                              ? 'border-warning-600 bg-warning-50 text-warning-900 ring-1 ring-warning-600'
+                              : 'border-danger-600 bg-danger-50 text-danger-900 ring-1 ring-danger-600';
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            disabled={isMutationBlocked || option.disabled}
+                            onClick={() => onDecisionStatusChange(option.value)}
+                            className={`min-h-11 sm:min-h-10 rounded-xl border px-2.5 py-2 text-center text-xs sm:text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 disabled:cursor-not-allowed disabled:opacity-50 ${
+                              active
+                                ? activeClasses
+                                : 'border-neutral-300 bg-white text-neutral-700 hover:bg-neutral-50'
+                            }`}
+                          >
+                            {option.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {showOvertimeSelector && (
+                    <div className="min-w-0 space-y-1">
+                      <Select
+                        label="Overtime"
+                        aria-label="Overtime authorization"
+                        value={otStatus}
+                        disabled={isMutationBlocked}
+                        onChange={(e) => onOtStatusChange(e.target.value as OvertimeAuthorizationStatus)}
+                      >
+                        <option value="not_applicable">No overtime</option>
+                        <option value="pending">Overtime waiting review</option>
+                        <option value="approved">Overtime approved</option>
+                        <option value="denied_unauthorized">Overtime unapproved (hours still paid)</option>
+                      </Select>
+                      <p className="text-xs text-neutral-500">
+                        Worked overtime is still paid, even when marked unapproved.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Note for employee */}
+                  <div className="min-w-0 space-y-1.5">
+                    <label htmlFor={noteId} className={FIELD_LABEL}>
+                      {decisionReasonLabel(isDecisionReasonRequired)}
+                    </label>
+                    <Textarea
+                      id={noteId}
+                      rows={3}
+                      required={isDecisionReasonRequired}
+                      placeholder={decisionReasonPlaceholder(decisionStatus, otStatus)}
+                      value={decisionReason}
+                      disabled={isMutationBlocked}
+                      onChange={(e) => onDecisionReasonChange(e.target.value)}
+                    />
+                    <p
+                      className={`text-xs ${
+                        isDecisionReasonRequired && !decisionReason.trim()
+                          ? 'font-medium text-warning-800'
+                          : 'text-neutral-500'
+                      }`}
+                    >
+                      {decisionReasonHelperText(decisionStatus, otStatus)}
+                    </p>
+                  </div>
+                </section>
+              </form>
+
+              {/* Conditional Employer Confirmation (staff only, never shown to supervisors) */}
+              {showAttestation && (
+                <section aria-label="Employer confirmation" className="min-w-0 space-y-3 rounded-xl border border-neutral-200 bg-neutral-50/60 p-3.5">
+                  <h3 className="text-sm font-semibold text-neutral-900">
+                    Confirm meal waiver or split-shift emergency
+                  </h3>
+                  <form className="min-w-0 space-y-3" onSubmit={onAttestSubmit}>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="min-w-0">
+                        <Select
+                          label="Exception type"
+                          aria-label="Attestation exception type"
+                          value={attestType}
+                          disabled={isMutationBlocked}
+                          onChange={(e) => onAttestTypeChange(e.target.value as 'meal_waiver' | 'split_shift_emergency')}
+                        >
+                          <option value="meal_waiver">Meal waiver</option>
+                          <option value="split_shift_emergency">Split-shift emergency</option>
+                        </Select>
+                      </div>
+                      <div className="min-w-0">
+                        {attestType === 'meal_waiver' ? (
+                          <Input
+                            label="Guam work date"
+                            aria-label="Attestation work date"
+                            className="min-w-0 w-full max-w-full box-border"
+                            value={attestWorkDate}
+                            disabled={isMutationBlocked}
+                            onChange={(e) => onAttestWorkDateChange(e.target.value)}
+                          />
+                        ) : (
+                          <Input
+                            label="Paired shift ID"
+                            aria-label="Attestation paired shift ID"
+                            className="min-w-0 w-full max-w-full box-border"
+                            value={attestRelatedShiftId}
+                            disabled={isMutationBlocked}
+                            onChange={(e) => onAttestRelatedShiftIdChange(e.target.value)}
+                          />
+                        )}
+                      </div>
+                    </div>
+                    <Input
+                      label="Confirmation note"
+                      aria-label="Attestation reason"
+                      placeholder="Explain why the employer confirms this exception"
+                      value={attestReason}
+                      disabled={isMutationBlocked}
+                      onChange={(e) => onAttestReasonChange(e.target.value)}
+                    />
+                    <Input
+                      label="Supporting evidence"
+                      aria-label="Attestation evidence summary"
+                      placeholder="Supporting form or log reference"
+                      value={attestEvidence}
+                      disabled={isMutationBlocked}
+                      onChange={(e) => onAttestEvidenceChange(e.target.value)}
+                    />
+                    <Button
+                      type="submit"
+                      variant="outline"
+                      size="sm"
+                      disabled={isMutationBlocked || !attestReason.trim() || !attestEvidence.trim()}
+                    >
+                      Save employer confirmation
+                    </Button>
+                  </form>
+                </section>
+              )}
+
+              {/* Collapsible History & Audit Log */}
+              <details
+                key={shift.id}
+                className="group min-w-0 rounded-xl border border-neutral-200 bg-neutral-50/50"
+              >
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-3 text-sm font-semibold text-neutral-800 [&::-webkit-details-marker]:hidden">
+                  <span>History &amp; audit log ({historyCount})</span>
+                  <ChevronDown
+                    className="h-4 w-4 shrink-0 text-neutral-500 transition-transform group-open:rotate-180"
+                    aria-hidden="true"
+                  />
+                </summary>
+                <div className="space-y-4 border-t border-neutral-200 px-3.5 py-3 text-xs text-neutral-700">
+                  {/* Original punch */}
+                  <section aria-label="Original punch" className="space-y-1">
+                    <h4 className="font-semibold text-neutral-900">Original punch (saved permanently)</h4>
+                    <p title={shift.original.clocked_in_at}>
+                      In: {formatGuamDateTime(shift.original.clocked_in_at)}
+                    </p>
+                    <p title={shift.original.clocked_out_at ?? undefined}>
+                      Out:{' '}
+                      {shift.original.clocked_out_at
+                        ? formatGuamDateTime(shift.original.clocked_out_at)
+                        : 'Still clocked in'}
+                    </p>
+                    <p>
+                      Worked: {formatSecondsAsHours(shift.original.worked_seconds)} · {shiftSourceLabel(shift)}
+                    </p>
+                  </section>
+
+                  {/* Individual punches */}
+                  <section aria-label="Original punches" className="space-y-1">
+                    <h4 className="font-semibold text-neutral-900">Punches</h4>
+                    {shift.punches.length === 0 ? (
+                      <p className="text-neutral-500">No punches recorded.</p>
+                    ) : (
+                      <ul className="divide-y divide-neutral-200">
+                        {shift.punches.map((punch) => (
+                          <li key={punch.id} className="py-1.5">
+                            <span className="font-medium capitalize">
+                              {punch.punch_type.replaceAll('_', ' ')} ({punch.capture_channel === 'kiosk' ? 'Time clock' : humanizeStatus(punch.capture_channel)})
+                            </span>
+                            <time dateTime={punch.occurred_at} title={punch.occurred_at} className="ml-2 text-neutral-500">
+                              {formatGuamDateTime(punch.occurred_at)}
+                            </time>
+                            {punch.notes && <p className="mt-0.5 break-words">{punch.notes}</p>}
+                            {punch.location_check && (
+                              <p className={punch.location_check.decision === 'allowed_flagged' ? 'text-warning-800' : 'text-neutral-500'}>
+                                {locationCheckText(punch.location_check)}
+                                {punch.location_check.decision === 'allowed_flagged' && ' · flagged for review'}
+                              </p>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+
+                  {(shift.location_block_attempts?.length ?? 0) > 0 && (
+                    <section aria-label="Refused clock-ins" className="space-y-1">
+                      <h4 className="font-semibold text-neutral-900">Clock-ins the location rules refused</h4>
+                      <ul className="divide-y divide-neutral-200">
+                        {shift.location_block_attempts!.map((attempt, index) => (
+                          <li key={`${attempt.attempted_at}:${attempt.code}:${index}`} className="py-1.5">
+                            <time dateTime={attempt.attempted_at} title={attempt.attempted_at}>
+                              {formatGuamDateTime(attempt.attempted_at)}
+                            </time>
+                            {attempt.location_check && (
+                              <p className="text-neutral-500">{locationCheckText(attempt.location_check)}</p>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+
+                  {/* Recorded breaks */}
+                  <section aria-label="Original breaks" className="space-y-1">
+                    <h4 className="font-semibold text-neutral-900">Breaks</h4>
+                    {shift.breaks.length === 0 ? (
+                      <p className="text-neutral-500">No breaks recorded.</p>
+                    ) : (
+                      <ul className="divide-y divide-neutral-200">
+                        {shift.breaks.map((shiftBreak) => (
+                          <li key={shiftBreak.id} className="py-1.5">
+                            <p className="font-medium text-neutral-900">
+                              {formatBreakLabel(shiftBreak)}
+                            </p>
+                            <p className="text-neutral-500">
+                              <time dateTime={shiftBreak.started_at} title={shiftBreak.started_at}>
+                                {formatGuamDateTime(shiftBreak.started_at)}
+                              </time>
+                              {' → '}
+                              {shiftBreak.ended_at ? (
+                                <time dateTime={shiftBreak.ended_at} title={shiftBreak.ended_at}>
+                                  {formatGuamDateTime(shiftBreak.ended_at)}
+                                </time>
+                              ) : (
+                                humanizeStatus(shiftBreak.status)
+                              )}
+                            </p>
+                            {shiftBreak.notes && <p className="mt-0.5 break-words">{shiftBreak.notes}</p>}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+
+                  {/* Exceptions */}
+                  {shift.exceptions.length > 0 && (
+                    <section aria-label="Recorded exceptions" className="space-y-1">
+                      <h4 className="font-semibold text-neutral-900">Flagged notes &amp; exceptions</h4>
+                      <ul className="space-y-1.5">
+                        {shift.exceptions.map((exc) => (
+                          <li key={exc.id} className="rounded-lg border border-neutral-200 bg-white p-2 break-words">
+                            <span className="font-semibold text-neutral-900">
+                              {exceptionTypeLabel(exc.exception_type)}
+                            </span>{' '}
+                            ({authorityKindLabel(exc.authority_kind)}) — {exc.reason}
+                            <span className="mt-0.5 block text-neutral-500">
+                              Evidence: {exc.evidence_summary} · By: {exc.actor_name ?? exc.actor_label ?? 'Unknown'}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+
+                  {/* Recovery events */}
+                  {shift.recovery_events.length > 0 && (
+                    <section aria-label="Original recovery events" className="space-y-1">
+                      <h4 className="font-semibold text-neutral-900">Recovery events</h4>
+                      <ul className="divide-y divide-neutral-200">
+                        {shift.recovery_events.map((event) => (
+                          <li key={event.id} className="py-1.5 break-words">
+                            <span className="font-medium">
+                              {humanizeStatus(event.recovery_kind)} ({humanizeStatus(event.recovery_source)})
+                            </span>
+                            <time dateTime={event.occurred_at} title={event.occurred_at} className="ml-2 text-neutral-500">
+                              {formatGuamDateTime(event.occurred_at)}
+                            </time>
+                            <p className="mt-0.5">{event.reason}</p>
+                            <p className="text-neutral-500">Recorded by user {event.actor_user_id}</p>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+
+                  {/* Prior decisions */}
+                  <section aria-label="Prior reviews" className="space-y-1">
+                    <h4 className="font-semibold text-neutral-900">
+                      Review history ({shift.decisions.length})
+                    </h4>
+                    {shift.decisions.length === 0 ? (
+                      <p className="text-neutral-500">No review decisions recorded yet.</p>
+                    ) : (
+                      <ul className="space-y-1.5">
+                        {shift.decisions.map((dec) => (
+                          <li key={dec.id} className="rounded-lg border border-neutral-200 bg-white p-2 break-words">
+                            <span className="font-semibold text-neutral-900">
+                              {reviewStatusLabel(dec.review_status)}
+                            </span>
+                            {' · '}
+                            {formatSecondsAsHours(dec.compensable_worked_seconds)}
+                            {dec.overtime_authorization_status !== 'not_applicable' && (
+                              <> · {OT_STATUS_LABEL[dec.overtime_authorization_status]}</>
+                            )}
+                            <span className="mt-0.5 block text-neutral-500">
+                              {dec.reason ? `Note: ${dec.reason} · ` : ''}
+                              By {dec.actor_name || `User #${dec.actor_user_id}`} on {formatGuamDateTime(dec.decided_at)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+
+                  {/* Prior time edits */}
+                  {shift.corrections.length > 0 && (
+                    <section aria-label="Time edit history" className="space-y-1">
+                      <h4 className="font-semibold text-neutral-900">
+                        Time edits ({shift.corrections.length})
+                      </h4>
+                      <ul className="space-y-1.5">
+                        {shift.corrections.map((corr) => (
+                          <li key={corr.id} className="rounded-lg border border-neutral-200 bg-white p-2 break-words">
+                            <span className="font-semibold text-neutral-900">
+                              Edit #{corr.revision_number}
+                            </span>
+                            {' — '}
+                            {formatSecondsAsHours(corr.corrected_worked_seconds)} (
+                            {formatGuamTime(corr.corrected_clocked_in_at)} → {formatGuamTime(corr.corrected_clocked_out_at)})
+                            <span className="mt-0.5 block text-neutral-500">
+                              Note: {corr.reason} · By {corr.actor_name || `User #${corr.actor_user_id}`} on{' '}
+                              {formatGuamDateTime(corr.recorded_at)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+
+                  {/* Pay-policy context */}
+                  <section aria-label="Pay-policy details" className="space-y-1 border-t border-neutral-200 pt-2 text-neutral-500">
+                    <p>
+                      Workweek starts: {WEEKDAY_NAMES[shift.pay_policy.workweek.starts_on_weekday] ?? 'Sunday'} ({shift.pay_policy.workweek.workweek_started_on}, {humanizeStatus(shift.pay_policy.workweek.confirmation_status)})
+                    </p>
+                    <p>
+                      {audience === 'supervisor' || shift.pay_policy.work_profile.overtime_review_applies !== undefined ? (
+                        <>
+                          Overtime review: {shift.pay_policy.work_profile.overtime_review_applies ? 'Applies' : 'Not required'} ({humanizeStatus(shift.pay_policy.work_profile.confirmation_status)})
+                        </>
+                      ) : (
+                        <>
+                          Work profile: {shift.pay_policy.work_profile.pay_basis || 'unconfirmed'} · Overtime status: {humanizeStatus(shift.pay_policy.work_profile.overtime_status)} ({humanizeStatus(shift.pay_policy.work_profile.confirmation_status)})
+                        </>
+                      )}
+                    </p>
+                  </section>
+                </div>
+              </details>
+            </>
+          )}
+        </div>
+
+        {/* Sticky Footer */}
+        {shift && !detailLoading && (
+          <div className="shrink-0 space-y-2 border-t border-neutral-200 bg-neutral-50 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
+            {isDecisionReasonRequired && !decisionReason.trim() && (
+              <p className="text-xs font-medium text-warning-800">
+                Add a note for the employee above before saving.
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-2">
+              <Button type="button" variant="outline" onClick={onClose} disabled={saving}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                form={formId}
+                loading={saving}
+                loadingLabel="Saving…"
+                disabled={isDecisionSubmitDisabled}
+                variant={decisionStatus === 'denied' ? 'danger' : 'primary'}
+                className={
+                  decisionStatus === 'approved'
+                    ? 'bg-success-600 text-white hover:bg-success-700'
+                    : decisionStatus === 'needs_correction'
+                      ? 'bg-warning-600 text-white hover:bg-warning-700'
+                      : undefined
+                }
+              >
+                {submitLabel}
+              </Button>
+            </div>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}

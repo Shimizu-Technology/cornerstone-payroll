@@ -163,6 +163,23 @@ export async function mockPhoneLayoutApi(page: Page): Promise<void> {
         summary: { total_shifts: 2, pending_count: 1, approved_count: 1, denied_count: 0, needs_correction_count: 0, exceptions_count: 2, overtime_flagged_count: 2 },
         shifts, pagination: { next_cursor: null },
       };
+    } else if (/^\/admin\/timekeeping_reviews\/shifts\/[^/]+$/.test(path)) {
+      const id = path.split('/').pop();
+      body = { shift: shifts.find((item) => item.id === id) ?? shifts[0] };
+    } else if (/^\/admin\/timekeeping_reviews\/shifts\/[^/]+\/decisions$/.test(path)) {
+      const id = path.split('/')[4];
+      const base = shifts.find((item) => item.id === id) ?? shifts[0];
+      const updated = { ...base, current_review_status: 'approved' as const };
+      body = {
+        action: 'decide_shift',
+        decision: {
+          id: '900', shift_id: base.id, decision_number: 1, supersedes_decision_id: null, shift_correction_id: null,
+          target_source_revision: 0, review_group_id: 3, actor_user_id: 3, actor_name: 'Demo Owner',
+          review_status: 'approved', overtime_authorization_status: 'approved', compensable_worked_seconds: 36000,
+          reason: null, decided_at: '2026-12-05T19:00:00+10:00', metadata: {},
+        },
+        shift: updated,
+      };
     } else if (path === '/admin/timekeeping_workforce_exports') {
       body = hoursPreview;
     } else if (path === '/tax_practice/context') {

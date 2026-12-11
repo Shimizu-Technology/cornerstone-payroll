@@ -1,0 +1,335 @@
+import type {
+  OvertimeAuthorizationStatus,
+  ShiftDecisionStatus,
+  ShiftReviewStatus,
+  TimekeepingLocationCheck,
+  TimekeepingShiftBreak,
+  TimekeepingShiftExceptionItem,
+  TimekeepingShiftReviewItem,
+} from '@/services/timekeeping-reviews';
+
+export const QUALIFYING_UNPAID_MEAL_SECONDS = 30 * 60;
+
+export const REVIEW_STATUS_LABEL: Record<ShiftReviewStatus, string> = {
+  pending: 'Waiting',
+  approved: 'Approved',
+  denied: 'Denied',
+  needs_correction: 'Needs a fix',
+};
+
+export const REVIEW_STATUS_BADGE: Record<ShiftReviewStatus, 'info' | 'success' | 'warning' | 'danger'> = {
+  pending: 'info',
+  approved: 'success',
+  denied: 'danger',
+  needs_correction: 'warning',
+};
+
+export const OT_STATUS_LABEL: Record<OvertimeAuthorizationStatus, string> = {
+  not_applicable: 'No overtime',
+  pending: 'Overtime waiting review',
+  approved: 'Overtime approved',
+  denied_unauthorized: 'Overtime unapproved (hours still paid)',
+};
+
+export const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+export const REVIEW_EXCEPTION_LABELS: Record<string, string> = {
+  long_break_review: 'Long break',
+  stale_shift_review: 'Forgotten clock-out',
+  late_delivery_review: 'Late delivery',
+  meal_waiver: 'Meal waiver',
+  split_shift_emergency: 'Split-shift emergency',
+};
+
+export const AUTHORITY_KIND_LABELS: Record<string, string> = {
+  worker_report: 'Worker report',
+  employer_attestation: 'Employer confirmation',
+};
+
+export const ENTRY_SOURCE_LABEL: Record<string, string> = {
+  phone: 'Phone clock',
+  kiosk: 'Time clock',
+  manual_recovery: 'Manager entry',
+};
+
+export const BREAK_TYPE_WORDS: Record<string, string> = {
+  unpaid_meal: 'Meal break',
+  meal: 'Meal break',
+  on_duty_meal: 'On-duty meal',
+  paid_rest: 'Rest break',
+  rest: 'Rest break',
+};
+
+export function reviewStatusLabel(status: string): string {
+  return REVIEW_STATUS_LABEL[status as ShiftReviewStatus] ?? humanizeStatus(status);
+}
+
+export function exceptionTypeLabel(type: TimekeepingShiftExceptionItem['exception_type']): string {
+  return REVIEW_EXCEPTION_LABELS[type] ?? humanizeStatus(type);
+}
+
+export function authorityKindLabel(kind: string): string {
+  return AUTHORITY_KIND_LABELS[kind] ?? humanizeStatus(kind);
+}
+
+/** "needs_confirmation" -> "Needs confirmation". */
+export function humanizeStatus(value: string | null | undefined): string {
+  if (!value) return 'Unconfirmed';
+  const words = value.replaceAll('_', ' ').trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** Kiosk shifts are stored with the phone default; the opening punch records the real channel. */
+export function shiftSourceLabel(shift: TimekeepingShiftReviewItem): string {
+  const opening = shift.punches.find((punch) => punch.punch_type === 'clock_in');
+  const source = shift.entry_source === 'phone' && opening?.capture_channel === 'kiosk' ? 'kiosk' : shift.entry_source;
+  return ENTRY_SOURCE_LABEL[source] ?? humanizeStatus(source);
+}
+
+export function workerDisplayName(shift: TimekeepingShiftReviewItem): string {
+  return shift.employee?.full_name?.trim() || `Unlinked worker (#${shift.clock_subject_id})`;
+}
+
+export function workerInitials(name: string): string {
+  const parts = name
+    .replace(/\([^)]*\)/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+export function isShiftStillClockedIn(shift: TimekeepingShiftReviewItem): boolean {
+  return shift.status !== 'completed' || !shift.effective.clocked_out_at;
+}
+
+export function shiftNeedsAttention(shift: TimekeepingShiftReviewItem): boolean {
+  return (
+    isShiftStillClockedIn(shift)
+    || shift.has_exceptions
+    || Boolean(shift.location_flagged)
+    || shift.current_review_status === 'needs_correction'
+  );
+}
+
+/**
+ * Plain-English break label (fixes p1.12 nit #4: short <30 min meal breaks
+ * never read as "Unpaid Meal · Paid").
+ */
+export function formatBreakLabel(
+  shiftBreak: Pick<TimekeepingShiftBreak, 'break_type' | 'paid' | 'duration_seconds' | 'qualifying_unpaid_meal'>,
+): string {
+  const type = shiftBreak.break_type;
+  const isMeal = type === 'unpaid_meal' || type === 'meal';
+  if (isMeal) {
+    if (shiftBreak.paid) {
+      if (shiftBreak.duration_seconds !== null && shiftBreak.duration_seconds < QUALIFYING_UNPAID_MEAL_SECONDS) {
+        return 'Meal break · Paid (under 30 min)';
+      }
+      return 'Meal break · Paid';
+    }
+    return 'Meal break · Unpaid';
+  }
+  if (type === 'on_duty_meal') {
+    return shiftBreak.paid ? 'On-duty meal · Paid' : 'On-duty meal · Unpaid';
+  }
+  if (type === 'paid_rest' || type === 'rest') {
+    return shiftBreak.paid ? 'Rest break · Paid' : 'Rest break · Unpaid';
+  }
+  return `${humanizeStatus(type)} · ${shiftBreak.paid ? 'Paid' : 'Unpaid'}`;
+}
+
+export function formatShiftBreakSummary(shift: TimekeepingShiftReviewItem): string {
+  if (!shift.effective.corrected && shift.breaks.length > 0) {
+    const labels = shift.breaks.map((shiftBreak) => {
+      if (!shiftBreak.ended_at || shiftBreak.status !== 'completed') {
+        return 'Break in progress';
+      }
+      const mins = Math.round((shiftBreak.duration_seconds ?? 0) / 60);
+      const isMeal = shiftBreak.break_type === 'unpaid_meal' || shiftBreak.break_type === 'meal';
+      if (isMeal && shiftBreak.paid && shiftBreak.duration_seconds !== null && shiftBreak.duration_seconds < QUALIFYING_UNPAID_MEAL_SECONDS) {
+        return `Meal break · Paid (under 30 min, ${mins}m)`;
+      }
+      return mins > 0 ? `${formatBreakLabel(shiftBreak)} (${mins}m)` : formatBreakLabel(shiftBreak);
+    });
+    return labels.join(' · ');
+  }
+
+  const parts: string[] = [];
+  if (shift.effective.unpaid_break_seconds > 0) {
+    parts.push(`${Math.round(shift.effective.unpaid_break_seconds / 60)}m meal · unpaid`);
+  }
+  if (shift.effective.paid_break_seconds > 0) {
+    parts.push(`${Math.round(shift.effective.paid_break_seconds / 60)}m rest · paid`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'No breaks recorded';
+}
+
+export function toGuamLocalInput(iso: string | null): string {
+  if (!iso) return '';
+  // ISO strings returned by the backend are already in Pacific/Guam (+10:00).
+  // Preserve seconds when present so editing another field never truncates them.
+  const secMatch = iso.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})/);
+  if (secMatch) return secMatch[1];
+  const minMatch = iso.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/);
+  return minMatch ? minMatch[1] : '';
+}
+
+export function fromGuamLocalInput(localValue: string): string {
+  if (!localValue) return '';
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(localValue)) {
+    return `${localValue}+10:00`;
+  }
+  return `${localValue}:00+10:00`;
+}
+
+export function formatBreakMinutesInput(seconds: number): string {
+  if (seconds % 60 === 0) return String(seconds / 60);
+  return String(Number((seconds / 60).toFixed(4)));
+}
+
+export function breakMinutesToSeconds(minutes: string): number {
+  return Math.max(0, Math.round(Number(minutes || '0') * 60));
+}
+
+export function formatGuamWorkDate(workDate: string): string {
+  const match = workDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return workDate;
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0));
+  if (Number.isNaN(date.getTime())) return workDate;
+  return date.toLocaleDateString('en-US', {
+    timeZone: 'UTC',
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+export function formatGuamClockTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleTimeString('en-US', {
+    timeZone: 'Pacific/Guam',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+export function formatGuamTime(iso: string): string {
+  return new Date(iso).toLocaleString('en-US', {
+    timeZone: 'Pacific/Guam',
+    weekday: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+/** Full Guam date and time for admin reading, e.g. "Dec 8, 2026, 6:50:57 PM ChST" (raw ISO stays in dateTime/title). */
+export function formatGuamDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${date.toLocaleString('en-US', {
+    timeZone: 'Pacific/Guam',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+  })} ChST`;
+}
+
+export function decisionReasonRequired(
+  status: ShiftDecisionStatus,
+  overtimeStatus: OvertimeAuthorizationStatus,
+): boolean {
+  return status !== 'approved' || overtimeStatus === 'denied_unauthorized';
+}
+
+export function decisionReasonLabel(required: boolean): string {
+  return required ? 'Note for employee (required)' : 'Note for employee (optional)';
+}
+
+export function decisionReasonHelperText(
+  status: ShiftDecisionStatus,
+  overtimeStatus: OvertimeAuthorizationStatus,
+): string {
+  if (status === 'needs_correction') {
+    return 'Required for Needs a fix so the employee knows what to fix.';
+  }
+  if (status === 'denied') {
+    return 'Required when denying a shift so the employee and payroll record show why.';
+  }
+  if (overtimeStatus === 'denied_unauthorized') {
+    return 'Required when marking overtime unapproved so the record shows why (worked hours are still paid).';
+  }
+  return 'Optional when approving a shift. Leave blank to approve without a note.';
+}
+
+export function decisionReasonPlaceholder(
+  status: ShiftDecisionStatus,
+  overtimeStatus: OvertimeAuthorizationStatus,
+): string {
+  if (status === 'needs_correction') {
+    return 'Explain what needs to be fixed on this shift';
+  }
+  if (status === 'denied') {
+    return 'Explain why this shift is being denied';
+  }
+  if (overtimeStatus === 'denied_unauthorized') {
+    return 'Explain why overtime was not approved';
+  }
+  return 'Optional note for the employee or audit log';
+}
+
+export function locationCheckText(check: TimekeepingLocationCheck): string {
+  const site = check.site_name ?? 'the site';
+  const accuracy = check.accuracy_meters !== null ? `, phone accurate to ${check.accuracy_meters} m` : '';
+  switch (check.result) {
+    case 'inside':
+      return `Location: at ${site} (${check.distance_meters ?? 0} m from the pin${accuracy})`;
+    case 'outside':
+      return `Location: about ${check.distance_meters ?? '?'} m from ${site}, radius ${check.radius_meters ?? '?'} m${accuracy}`;
+    case 'refused':
+      return 'Location: the worker did not share it';
+    case 'unavailable':
+      return `Location: unavailable${check.reason ? ` (${check.reason.replaceAll('_', ' ')})` : ''}`;
+    default:
+      return 'Location: not checked (site has no pin)';
+  }
+}
+
+export function derivePairedShiftId(
+  exc: { shift_id?: string | null; related_shift_id?: string | null },
+  selectedShiftId: string,
+): string {
+  const anchorId = exc.shift_id?.trim() || '';
+  const relatedId = exc.related_shift_id?.trim() || '';
+  if (anchorId && anchorId !== selectedShiftId && relatedId === selectedShiftId) {
+    return anchorId;
+  }
+  if (relatedId && relatedId !== selectedShiftId && (!anchorId || anchorId === selectedShiftId)) {
+    return relatedId;
+  }
+  return '';
+}
+
+export function findPendingSplitPairedShiftId(shift: TimekeepingShiftReviewItem): string {
+  const attestedPairs = new Set(
+    shift.exceptions
+      .filter((exc) => exc.exception_type === 'split_shift_emergency' && exc.authority_kind === 'employer_attestation')
+      .map((exc) => derivePairedShiftId(exc, shift.id))
+      .filter(Boolean),
+  );
+  const workerReports = shift.exceptions.filter(
+    (exc) => exc.exception_type === 'split_shift_emergency' && exc.authority_kind === 'worker_report',
+  );
+  const unattested = workerReports.find((exc) => {
+    const otherId = derivePairedShiftId(exc, shift.id);
+    return Boolean(otherId) && !attestedPairs.has(otherId);
+  });
+  const candidate = unattested ?? workerReports.find((exc) => Boolean(derivePairedShiftId(exc, shift.id)));
+  return candidate ? derivePairedShiftId(candidate, shift.id) : '';
+}
