@@ -123,6 +123,10 @@ Rails.application.routes.draw do
             member { post :revoke }
           end
           resource :payroll_link, only: %i[show update destroy]
+          # Staff Portal Access: Tax admins invite and revoke Tax Client Portal links (#985).
+          get :portal_access, to: "portal_access#index"
+          post "portal_access/invitations", to: "portal_access#invitations"
+          post "portal_access/:id/revoke", to: "portal_access#revoke", as: :revoke_portal_access
         end
         resources :service_types, only: %i[index create update] do
           resources :tasks, controller: "service_tasks", only: %i[index create update destroy]
@@ -221,6 +225,16 @@ Rails.application.routes.draw do
           end
         end
         resource :preferences, only: %i[show update]
+        # §7216 consents and account links under acting-link authority (#985).
+        resources :consents, only: %i[index show] do
+          member do
+            post :sign
+            post :revoke
+          end
+        end
+        resources :account_links, only: :index do
+          member { post :revoke }
+        end
       end if payroll_routes
 
       resources :form_500s, only: [] do
