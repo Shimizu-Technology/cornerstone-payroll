@@ -138,7 +138,7 @@ export function TaxDailyTasks(): ReactElement {
       const next = event.key === 'Home' ? 0
         : event.key === 'End' ? items.length - 1
           : event.key === 'ArrowDown' ? (index + 1) % items.length
-            : (index - 1 + items.length) % items.length;
+            : (index <= 0 ? items.length - 1 : index - 1);
       items[next]?.focus();
     }
     document.addEventListener('pointerdown', onPointerDown);

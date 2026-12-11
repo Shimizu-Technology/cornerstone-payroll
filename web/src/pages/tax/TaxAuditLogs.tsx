@@ -167,11 +167,11 @@ export function TaxAuditLogs(): ReactElement {
     });
   }
 
-  const filtered = Boolean(outcome || category || from || to || action || actor || client);
+  const search = searchText.trim().toLowerCase();
+  const filtered = Boolean(outcome || category || from || to || action || actor || client || search);
   const activeMoreCount = [category, action, from, to].filter(Boolean).length;
   const clearFilters = () => { setSearchText(''); setParams(new URLSearchParams(), { replace: true }); };
   // The search narrows the entries already loaded, by who, what (in plain words) and which client.
-  const search = searchText.trim().toLowerCase();
   const shownEntries = useMemo(() => (search && entries
     ? entries.filter((entry) => [actorLabel(entry), actionLabel(entry.action), entry.tax_client_name ?? '', entry.reason ?? '']
       .some((text) => text.toLowerCase().includes(search)))
@@ -283,7 +283,7 @@ export function TaxAuditLogs(): ReactElement {
                       <span className="block break-words font-semibold text-neutral-950">{actionLabel(entry.action)}</span>
                       <span className="block truncate text-sm text-neutral-700">{actorLabel(entry)}</span>
                     </span>
-                    <Badge variant={OUTCOME_VARIANT[entry.outcome]}>{AUDIT_OUTCOME_LABELS[entry.outcome]}</Badge>
+                    <Badge variant={OUTCOME_VARIANT[entry.outcome]}>{AUDIT_OUTCOME_LABELS[entry.outcome] ?? entry.outcome}</Badge>
                   </span>
                   <span className="mt-1 block text-sm text-neutral-600">{guamDateTime(entry.occurred_at)}</span>
                   {entry.reason && <span className="mt-1 block break-words text-sm text-neutral-600">{entry.reason}</span>}
@@ -321,7 +321,7 @@ export function TaxAuditLogs(): ReactElement {
                       <span className="block text-xs text-neutral-500">{AUDIT_CATEGORY_LABELS[entry.event_category] ?? entry.event_category}</span>
                     </TableCell>
                     <TableCell className="py-2">
-                      <Badge variant={OUTCOME_VARIANT[entry.outcome]}>{AUDIT_OUTCOME_LABELS[entry.outcome]}</Badge>
+                      <Badge variant={OUTCOME_VARIANT[entry.outcome]}>{AUDIT_OUTCOME_LABELS[entry.outcome] ?? entry.outcome}</Badge>
                     </TableCell>
                     <TableCell className="py-2">
                       {entry.tax_client_id ? (

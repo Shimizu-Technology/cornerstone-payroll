@@ -33,12 +33,13 @@ export function useTaxStaffPeople(
   options: UseTaxStaffPeopleOptions = {},
 ): TaxPersonReference[] {
   const { seedReturns, skipReturnsFetch = false, extras = [] } = options;
+  const hasSeedReturns = Boolean(seedReturns);
   const [fetched, setFetched] = useState<TaxPersonReference[]>([]);
 
   useEffect(() => {
     const controller = new AbortController();
     const fromReturns = (): Promise<TaxPersonReference[]> => {
-      if (skipReturnsFetch || seedReturns || typeof taxPracticeApi?.listReturns !== 'function') return Promise.resolve([]);
+      if (skipReturnsFetch || hasSeedReturns || typeof taxPracticeApi?.listReturns !== 'function') return Promise.resolve([]);
       return Promise.resolve(taxPracticeApi.listReturns({ page: 1, per_page: 100 }, controller.signal))
         .then((page) => collectPeopleFromReturns(page?.items))
         .catch(() => []);
@@ -56,7 +57,7 @@ export function useTaxStaffPeople(
       .catch(() => undefined);
 
     return () => controller.abort();
-  }, [context.organization_id, seedReturns, skipReturnsFetch]);
+  }, [context.organization_id, hasSeedReturns, skipReturnsFetch]);
 
   const extraKey = extras.map((person) => (person?.id ? `${person.id}:${person.name}` : '')).join('|');
 

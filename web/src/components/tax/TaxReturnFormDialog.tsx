@@ -40,7 +40,6 @@ interface ReturnDraft {
   notes: string;
 }
 
-/** Returns for last year are prepared until autumn; from October the current year is the usual one. */
 function emptyDraft(returnType: TaxReturnType = 'individual'): ReturnDraft {
   return {
     tax_client_id: null, client_name: '', tax_year: defaultTaxYear(), return_type: returnType, form_type: '', jurisdiction: 'guam',

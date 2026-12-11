@@ -29,9 +29,10 @@ const ADMIN_SETTINGS_PATHS = [
 ];
 
 function safeHttpUrl(value: string | null | undefined): string | null {
-  if (!value) return null;
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
   try {
-    const url = new URL(value, window.location.origin);
+    const url = new URL(trimmed);
     return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : null;
   } catch {
     return null;

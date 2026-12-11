@@ -105,11 +105,13 @@ describe('Tax Practice shell access', () => {
     expect(screen.queryByRole('link', { name: 'Log my time' })).toBeNull();
     cleanup();
 
-    mocks.user = { ...mocks.user, time_entry_url: 'javascript:alert(1)' };
-    renderShell();
-    expect(await screen.findByText('Client list')).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Log my time' })).toBeNull();
-    cleanup();
+    for (const unsafeUrl of ['javascript:alert(1)', '//evil.example.test/clock', 'data:text/html,<script>alert(1)</script>', 'relative/path']) {
+      mocks.user = { ...mocks.user, time_entry_url: unsafeUrl };
+      renderShell();
+      expect(await screen.findByText('Client list')).toBeTruthy();
+      expect(screen.queryByRole('link', { name: 'Log my time' })).toBeNull();
+      cleanup();
+    }
 
     mocks.user = { ...mocks.user, time_entry_url: 'https://time.example.test/clock' };
     renderShell();

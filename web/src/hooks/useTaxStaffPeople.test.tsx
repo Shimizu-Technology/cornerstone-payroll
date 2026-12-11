@@ -48,6 +48,25 @@ describe('useTaxStaffPeople', () => {
     ]));
   });
 
+  it('does not re-fetch the staff directory when seedReturns gets a new array reference', async () => {
+    mocks.api.listStaffMembers.mockResolvedValue([{ id: 5, name: 'Avery Preparer', tax_role: 'employee' }]);
+    const firstItems = [{ assigned_to: { id: 5, name: 'Avery Preparer' }, reviewed_by: null }] as never;
+    const secondItems = [{ assigned_to: { id: 9, name: 'Second Preparer' }, reviewed_by: null }] as never;
+
+    const { result, rerender } = renderHook(
+      ({ items }) => useTaxStaffPeople(context, { seedReturns: items, skipReturnsFetch: true }),
+      { initialProps: { items: firstItems } },
+    );
+
+    await waitFor(() => expect(result.current).toEqual([{ id: 5, name: 'Avery Preparer' }]));
+    rerender({ items: secondItems });
+    await waitFor(() => expect(result.current).toEqual([
+      { id: 5, name: 'Avery Preparer' },
+      { id: 9, name: 'Second Preparer' },
+    ]));
+    expect(mocks.api.listStaffMembers).toHaveBeenCalledTimes(1);
+  });
+
   it('falls back to people seen on returns when the directory cannot be read', async () => {
     mocks.api.listStaffMembers.mockRejectedValue(new Error('offline'));
     mocks.api.listReturns.mockResolvedValue({

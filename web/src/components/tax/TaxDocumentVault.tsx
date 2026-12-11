@@ -81,12 +81,16 @@ function UploadForm({ returnId, onUploaded }: UploadFormProps): ReactElement {
         accepted.push({ key: `f${keySeed.current}`, file, category: guessCategory(file.name), status: 'queued' });
       }
     }
-    setQueue((current) => {
-      const waiting = current.filter((item) => item.status !== 'done');
-      const room = Math.max(0, MAX_BATCH - waiting.length);
-      if (accepted.length > room) refused.push(`Up to ${MAX_BATCH} files go up at a time. Upload these first, then add the rest.`);
-      return [...waiting, ...accepted.slice(0, room)];
-    });
+    const waitingNow = queue.filter((item) => item.status !== 'done');
+    const room = Math.max(0, MAX_BATCH - waitingNow.length);
+    if (accepted.length > room) refused.push(`Up to ${MAX_BATCH} files go up at a time. Upload these first, then add the rest.`);
+    const toAdd = accepted.slice(0, room);
+    if (toAdd.length > 0) {
+      setQueue((current) => {
+        const waiting = current.filter((item) => item.status !== 'done');
+        return [...waiting, ...toAdd.slice(0, Math.max(0, MAX_BATCH - waiting.length))];
+      });
+    }
     if (refused.length) setProblem(refused.join(' '));
     if (inputRef.current) inputRef.current.value = '';
   }
@@ -270,16 +274,31 @@ function DocumentPreviewDialog({ returnId, document, onClose, onBlocked }: {
       try {
         const link = await taxPracticeApi.documentDownloadUrl(returnId, document.id, 'inline');
         if (controller.signal.aborted) return;
-        let src = link.url;
+        let validatedUrl: string;
         try {
-          const response = await fetch(link.url, { signal: controller.signal, credentials: 'omit' });
+          const parsed = new URL(link.url.trim());
+          if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+            throw new Error('Unsupported preview URL protocol');
+          }
+          validatedUrl = parsed.toString();
+        } catch {
+          setPreview({ document, problem: 'The preview couldn’t load. Try downloading the file instead.' });
+          return;
+        }
+        let src = validatedUrl;
+        let response: Response | undefined;
+        try {
+          response = await fetch(validatedUrl, { signal: controller.signal, credentials: 'omit' });
+        } catch {
+          if (controller.signal.aborted) return;
+          // Network or CORS fetch block: fall back to the validated short-lived signed HTTP(S) URL.
+        }
+        if (response) {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const blob = await response.blob();
           if (controller.signal.aborted) return;
           blobUrl = URL.createObjectURL(new Blob([blob], { type: document.content_type }));
           src = blobUrl;
-        } catch {
-          if (controller.signal.aborted) return;
         }
         setPreview({ document, src });
       } catch (error) {
@@ -314,9 +333,9 @@ function DocumentPreviewDialog({ returnId, document, onClose, onBlocked }: {
       ) : !preview?.src ? (
         <WorkspaceLoader label="Loading preview" minHeightClassName="min-h-40" />
       ) : isImage ? (
-        <img src={preview.src} alt={preview.document.filename} className="mx-auto h-auto max-w-full rounded-lg" />
+        <img src={preview.src} alt={preview.document.filename} referrerPolicy="no-referrer" className="mx-auto h-auto max-w-full rounded-lg" />
       ) : (
-        <iframe src={preview.src} title={`Preview of ${preview.document.filename}`} className="h-[70dvh] w-full rounded-lg border border-neutral-200" />
+        <iframe src={preview.src} title={`Preview of ${preview.document.filename}`} referrerPolicy="no-referrer" className="h-[70dvh] w-full rounded-lg border border-neutral-200" />
       )}
     </TaxDialog>
   );

@@ -110,10 +110,11 @@ function sentenceCase(text: string): string {
 export function describeTaxAuditAction(action: string): string {
   const [path = '', verb = ''] = action.split('#');
   const controller = path.split('/').filter(Boolean).pop() ?? '';
-  const known = DESCRIPTIONS[controller]?.[verb];
-  if (known) return known;
+  const controllerMap = Object.hasOwn(DESCRIPTIONS, controller) ? DESCRIPTIONS[controller] : undefined;
+  const known = controllerMap && Object.hasOwn(controllerMap, verb) ? controllerMap[verb] : undefined;
+  if (typeof known === 'string') return known;
   const noun = controller.replace(/^tax_return_/, 'return ').replace(/^tax_/, '').replace(/_/g, ' ').trim();
-  const verbWord = GENERIC_VERBS[verb];
+  const verbWord = Object.hasOwn(GENERIC_VERBS, verb) ? GENERIC_VERBS[verb] : undefined;
   const otherVerb = verb.replace(/_/g, ' ').trim();
   if (!noun) return verbWord ?? (otherVerb ? sentenceCase(otherVerb) : 'Tax Practice activity');
   if (verbWord) return `${verbWord} ${noun}`;

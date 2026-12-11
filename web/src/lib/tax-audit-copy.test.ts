@@ -14,5 +14,7 @@ describe('describeTaxAuditAction', () => {
     expect(describeTaxAuditAction('api/v1/tax_practice/engagement_letters#index')).toBe('Viewed engagement letters');
     expect(describeTaxAuditAction('api/v1/tax_practice/engagement_letters#send_reminder')).toBe('Engagement letters: send reminder');
     expect(describeTaxAuditAction('')).toBe('Tax Practice activity');
+    expect(typeof describeTaxAuditAction('api/v1/tax_practice/clients#toString')).toBe('string');
+    expect(typeof describeTaxAuditAction('api/v1/tax_practice/constructor#valueOf')).toBe('string');
   });
 });
