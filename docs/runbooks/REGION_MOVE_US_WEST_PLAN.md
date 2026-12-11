@@ -342,8 +342,8 @@ rollback;
 ```
 
 ```bash
-psql "$SRC_DIRECT_URL" -At -f region_move_fingerprint.sql > /tmp/fp_src.txt
-psql "$DST_DIRECT_URL" -At -f region_move_fingerprint.sql > /tmp/fp_dst.txt
+psql "$SRC_DIRECT_URL" -qAt -f region_move_fingerprint.sql > /tmp/fp_src.txt
+psql "$DST_DIRECT_URL" -qAt -f region_move_fingerprint.sql > /tmp/fp_dst.txt
 diff /tmp/fp_src.txt /tmp/fp_dst.txt && echo FINGERPRINT_MATCH
 wc -l /tmp/fp_src.txt; rm -f /tmp/fp_src.txt /tmp/fp_dst.txt
 ```
@@ -366,7 +366,7 @@ Expected on both:
 - `rls:status` `enforced_tables` = **EXPECT_RLS**. That value is `RLS_PROTECTED_TABLES + RLS_PARENT_PROTECTED_TABLES` at the deployed SHA, which was 251 at `78df1e56d`. Recompute it with `cd api && ruby -e 'require "./lib/rls_tables"; puts RlsTables::RLS_PROTECTED_TABLES.size + RlsTables::RLS_PARENT_PROTECTED_TABLES.size'`.
 - `not_enforced: []` and kill switch false.
 - **`isolated_runtime` with `"ready":true` and `"failures":[]`.** This line covers the 22 Tax-protected tables and the Tax SECURITY DEFINER functions. It is the same `EXPECT_ISOLATED` check that `deploy_and_record.sh` applies. Required, not optional, for a §7216 move.
-- `db:integrity` passing, `invalid_idx=0`, the same `latest_migrations` as the source, and `open_switches=none`.
+- `db:integrity` passing on both. On NEW_WEB only, where the owner-SQL block runs: `invalid_idx=0`, `open_switches=none`, and the same `latest_migrations` as the source.
 - `production:readiness`: FAIL lines only on the 2027 tables (same as today) **plus one expected FAIL, `a Solid Queue worker has a recent heartbeat`.** No worker runs between C2 and C13, so that check cannot pass yet. Every other FAIL stops the window. Rerun readiness on both services after the worker starts at C13; it must then show only the 2027-table FAILs.
 - NEW_EMP must also pass its `employee_web` checks in readiness: `DB_POOL_MAX` ≤ 3, the Oregon Key Value round trip, and surface isolation.
 
@@ -567,7 +567,7 @@ Moto 5.2.7 has two bugs that the test harness works around. It returns HTTP 500 
 | D-14 | **Reserve the Oregon services** (§2.1 rows 1–3): create them in Oregon with auto-deploy off, suspend them, and give them no database env. Record the exact `onrender.com` hostnames, since Render adds a suffix if a name is taken. The prep PR needs these. |
 | D-14 | **Prep PR**, written with the hostnames just recorded and merged and deployed through the normal `deploy_and_record.sh` flow. Changes: add both new hosts **and the current `cornerstone-payroll-employee-api.onrender.com`** (missing today) to `StagingOutboundPolicy::KNOWN_PRODUCTION_HOSTS` (`api/lib/staging_outbound_policy.rb:20`). Add the new hosts to `EmployeeEmails::Brand::HOSTED_API_HOSTS` (`api/app/services/employee_emails/brand.rb:30`), or email logos fall back to initials. Set `DEFAULT_STAFF_API_ORIGIN` (`web/scripts/finalize-surface-dist.mjs:13`), a single fallback constant, to the new web host. Builds normally take the host from `VITE_API_URL`; this is only the fallback. Add the new host to the report-only CSP in `web/public/_headers` and keep the old one there until decommission, and set `region: oregon` in `ops/render/employee-web.render.yaml`. Fix the probe base URL in `WRITE_MAINTENANCE.md`, which says `cornerstone-payroll-api.onrender.com` while the real host is `cornerstone-payroll.onrender.com`. |
 | D-14 | **Privacy policy PR, user-facing, merged at cutover:** `web/src/pages/legal/PrivacyPolicy.tsx` says the servers and database are in Singapore. Change it to the United States (Oregon), and update `docs/legal` and `docs/security` drafts that name Singapore. The release note goes to Leon. |
-| D-10 | Create the Neon project (with `default_endpoint_settings`), the Oregon Key Value (Starter), the S3 buckets with copied lifecycle rules, the GuardDuty plan, the R2 bucket and the IAM stage 1 changes (§2). Build and smoke-test the runner image (§3.1). Add the new prod hosts to the **staging** deny-lists (§2.3). Ask Cornerstone whether any outside party (bank, agency portal, client firewall) allowlists Render Singapore's outbound IPs; Oregon's are different. |
+| D-10 | Create the Neon project (with `default_endpoint_settings`), the Oregon Key Value (Starter), the S3 buckets with copied lifecycle rules, the GuardDuty plan, the R2 bucket and the IAM stage 1 changes (§2). Build and smoke-test the runner image (§3.1). Create `tmp/deploy/postcheck_emp.sh` (§3.2). Add the new prod hosts to the **staging** deny-lists (§2.3). Ask Cornerstone whether any outside party (bank, agency portal, client firewall) allowlists Render Singapore's outbound IPs; Oregon's are different. |
 | D-7 | **Staging rehearsal** end to end (§9). Measure latency from the Cornerstone office. |
 | D-3 | Bring up the runner. **First**, run the dry-run restore into the new project and verify it (§3.1–3.2), recording the timings. **Then** set the Oregon services' env (§2.3) and deploy NEW_WEB and NEW_EMP for the first time, with `WRITE_MAINTENANCE=true`. **Build the worker too**: set its start command to the hold command `echo "Payroll worker held on revision ${RENDER_GIT_COMMIT:-unknown}"; exec sleep infinity`, deploy it on the production SHA, and confirm it goes Live and logs that line. It runs no jobs. Then suspend it. Bulk-copy S3 and R2 (§3.3) and run `verify_copy.py`. |
 | D-2 | Tell Cornerstone staff and live clients (MoSa's, JMC, AIRE) the window. Confirm no payday, deposit or filing deadline within 48 h after it. Pick a Saturday 18:00–20:00 ChST: after the business day and well before the 03:15–03:45 ChST nightly jobs. Tell the alert recipients (`ERROR_ALERT_RECIPIENTS` and the Route 53 SNS subscribers) that outage alerts will fire during the window, or plan to disable the CloudWatch alarm actions at C2 and re-enable them at C14 (`aws cloudwatch disable-alarm-actions` / `enable-alarm-actions --alarm-names …`, region `us-east-1`). |
@@ -635,6 +635,7 @@ OLD_WEB=srv-d74hd8v5r7bs73ctg8a0 OLD_WORKER=srv-d75lj8muk2gs73dbg5og OLD_EMP=srv
 NEW_WEB=<srv-…> NEW_WORKER=<srv-…> NEW_EMP=<srv-…>
 NEW_WEB_HOST=<cornerstone-payroll-usw.onrender.com> NEW_EMP_HOST=<…-employee-api.onrender.com>
 SHA=<full production SHA, the one deployed on all three Oregon services at D-3>
+EMP_SITE=<employee site's production address, for example https://mosas.shimizu-technology.com>
 RAPI() { curl -sS -H "Authorization: Bearer $RENDER_API_KEY" -H 'Content-Type: application/json' "$@"; }
 ```
 
@@ -731,10 +732,11 @@ RM=/private/tmp/cornerstone-region-move
 (cd $RM/site2 && NETLIFY_SITE_ID=bb4a2a1d-92cd-41e4-a3ce-a79649e9b9b2 npx -y netlify-cli@27.16.2 deploy --prod --no-build --dir web/dist --json) | python3 -c 'import json,sys;print("site2",json.load(sys.stdin).get("deploy_id"))'
 ```
 
-Verify **both** live sites. `EMP_SITE` is the employee site's production address (`https://mosas.shimizu-technology.com` or the team address). The loop splits each line with `read -r`, so it behaves the same in zsh and bash:
+Verify **both** live sites. `EMP_SITE` is set in the setup block at the top of §4.2. The loop splits each line with `read -r`, so it behaves the same in zsh and bash:
 
 ```bash
 while read -r site host; do
+  [ -n "$site" ] && [ -n "$host" ] || { echo FAIL missing site/host; break; }
   js=$(curl -s "$site/" | grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' | head -1)
   curl -s "$site$js" | grep -q "$host" && echo "OK $site bundle -> $host" || echo "FAIL $site bundle"
   curl -sI "$site/" | grep -iE '^content-security-policy(-report-only)?:' | grep -q "$host" && echo "OK $site CSP -> $host" || echo "FAIL $site CSP"
@@ -769,8 +771,12 @@ The checks stay **unhealthy** until the worker heartbeats at C13, because `/heal
 
    ```bash
    RAPI -X POST https://api.render.com/v1/services/$NEW_WORKER/resume
+   for i in $(seq 1 30); do   # /resume returns before the service is running; wait until Render reports it not suspended
+     [ "$(RAPI https://api.render.com/v1/services/$NEW_WORKER | python3 -c 'import json,sys;print(json.load(sys.stdin)["suspended"])')" = not_suspended ] && { echo WORKER_RESUMED; break; }; sleep 10; done
    RAPI -X PATCH https://api.render.com/v1/services/$NEW_WORKER -d '{"serviceDetails":{"envSpecificDetails":{"startCommand":"bundle exec ruby bin/jobs"}}}'
-   RAPI -X POST https://api.render.com/v1/services/$NEW_WORKER/deploys -d "{\"commitId\":\"$SHA\"}" | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])'
+   for i in 1 2 3 4 5; do   # retry if Render rejects the deploy while the resume is still settling
+     DEP=$(RAPI -X POST https://api.render.com/v1/services/$NEW_WORKER/deploys -d "{\"commitId\":\"$SHA\"}" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)
+     [ -n "$DEP" ] && { echo "deploy $DEP"; break; }; echo "deploy rejected, retrying"; sleep 15; done
    # Wait until that deploy is Live (dashboard, or GET /v1/services/$NEW_WORKER/deploys?limit=1), then in the NEW_WEB shell:
    ssh -o BatchMode=yes $NEW_WEB@ssh.oregon.render.com "cd /opt/render/project/src/api && bundle exec rails runner 'puts SolidQueue::Process.where(kind: \"Worker\", last_heartbeat_at: 2.minutes.ago..).count'"   # ≥ 1
    ```
@@ -850,7 +856,7 @@ Book 2 hours. The D-3 dry run and the §9 rehearsal give measured numbers. Updat
      -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and usename in (current_user, 'payroll_app')"
    psql "$SRC_DIRECT_URL" -Atc "show default_transaction_read_only"   # off
    ```
-5. Turn off maintenance mode on the old web and employee API (PATCH `enabled:false`), and remove `WRITE_MAINTENANCE` (Save and deploy). Resume the old worker, then run `postcheck.sh` over the Singapore SSH address and the C1 probe. Re-enable the CloudWatch alarm actions if they were disabled. If C15 already repointed `tmp/deploy/`, restore the `.bak-<date>-singapore` copies.
+5. Turn off maintenance mode on the old web and employee API (PATCH `enabled:false`), and remove `WRITE_MAINTENANCE` (Save and deploy). Resume the old worker, then run `postcheck.sh` over the Singapore SSH address and the C1 probe. Re-enable the CloudWatch alarm actions if they were disabled.
 6. Record why it failed. The Oregon resources stay up for the next attempt.
 
 **R2 — after C13, first 72 hours:** emergency use only, and Leon decides. Prefer a forward fix: the Oregon stack has its own PITR and a Neon branch restore takes minutes. A true return to Singapore means rerunning §4.2 in reverse: freeze Oregon, then dump and restore into a **fresh** Singapore database, because the old one is missing every write since C13. It is not allowed once real tax-return data exists, because that would put the data back in Singapore.
