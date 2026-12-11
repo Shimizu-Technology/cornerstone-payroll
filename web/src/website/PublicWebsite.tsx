@@ -1,0 +1,171 @@
+import { useEffect, useId, useState, type ReactElement } from 'react';
+import { Link, NavLink, useLocation } from 'react-router';
+import { Menu, X } from 'lucide-react';
+import { FallbackContact } from './InquiryForm';
+import { FormSection, Section, type SectionContext } from './sections';
+import { BUSINESS_INQUIRY_PATH, findPage, formatTitle, pagePath, siteColors, visiblePages } from './site-data';
+import type { WebsiteSiteData, WebsiteTemplateKey } from './types';
+
+const TEMPLATE_DEFAULTS: Record<WebsiteTemplateKey, { primary: string; accent: string }> = {
+  accounting_tax_firm: { primary: '#1d3a5f', accent: '#a16207' },
+  employer_business: { primary: '#7c2d12', accent: '#0f766e' },
+};
+
+function useDocumentMeta(title: string, description: string | undefined, robotsIndex: boolean | undefined): void {
+  useEffect(() => {
+    document.title = title;
+    const upsert = (name: string, content: string | undefined): void => {
+      let meta = document.head.querySelector<HTMLMetaElement>(`meta[name="${name}"]`);
+      if (!content) {
+        meta?.remove();
+        return;
+      }
+      if (!meta) {
+        meta = document.createElement('meta');
+        meta.name = name;
+        document.head.appendChild(meta);
+      }
+      meta.content = content;
+    };
+    upsert('description', description);
+    upsert('robots', robotsIndex === false ? 'noindex, nofollow' : undefined);
+  }, [title, description, robotsIndex]);
+}
+
+interface PublicWebsiteProps {
+  data: WebsiteSiteData;
+  /** Where the site's root lives in this router ("" on its own domain). */
+  basePath: string;
+}
+
+/**
+ * A curated public website (#988) rendered only from structured site data:
+ * Home, About, Services, Resources, Contact, and, for tax firms, the Business
+ * Tax Inquiry form at /intake/business. Loading a page never calls the API;
+ * only sending a form does.
+ */
+export function PublicWebsite({ data, basePath }: PublicWebsiteProps): ReactElement {
+  const { pathname } = useLocation();
+  const { site } = data;
+  const branding = site.branding;
+  const siteName = branding.display_name?.trim() || site.site_host_label;
+  const colors = siteColors(branding.primary_color, branding.accent_color, TEMPLATE_DEFAULTS[site.template_key]);
+  const subPath = pathname.startsWith(basePath) ? pathname.slice(basePath.length) : pathname;
+  const normalizedSubPath = subPath.replace(/^\/+|\/+$/g, '').toLowerCase();
+  const businessInquiry = normalizedSubPath === BUSINESS_INQUIRY_PATH && site.template_key === 'accounting_tax_firm';
+  const page = businessInquiry ? undefined : findPage(data, subPath);
+  const pageTitle = businessInquiry ? 'Business tax inquiry' : page?.seo_title || page?.title || 'Page not found';
+  const title = page?.page_key === 'home' && !page.seo_title ? siteName : formatTitle(site.seo_metadata.title_template, pageTitle, siteName);
+  useDocumentMeta(title, page?.seo_description || site.seo_metadata.default_description, site.seo_metadata.robots_index);
+
+  const ctx: SectionContext = { basePath, branding, siteName, colors, template: site.template_key, pagePath: `/${normalizedSubPath}` };
+  const pages = visiblePages(data);
+  const homePath = basePath || '/';
+
+  let content: ReactElement;
+  if (businessInquiry) {
+    content = (
+      <>
+        <PageIntro title="Business tax inquiry" intro="Tell us about your business and what you need. We'll reply with next steps and a quote, usually within one business day." colors={colors} />
+        <FormSection ctx={ctx} formKind="business_tax_inquiry" />
+      </>
+    );
+  } else if (page) {
+    const startsWithHero = page.sections[0]?.type === 'hero';
+    content = (
+      <>
+        {!startsWithHero && <PageIntro title={page.title} colors={colors} />}
+        {page.sections.map((section, index) => <Section key={section.id ?? `${section.type}-${index}`} section={section} ctx={ctx} />)}
+      </>
+    );
+  } else {
+    content = (
+      <section className="px-4 py-20 text-center sm:px-6">
+        <h1 className="text-3xl font-bold text-slate-900">We couldn't find that page</h1>
+        <p className="mt-3 text-lg text-slate-700">It may have moved. Try the home page or contact us.</p>
+        <Link to={homePath} className="mt-6 inline-flex min-h-11 items-center rounded-lg px-5 font-semibold" style={{ backgroundColor: colors.primary, color: colors.onPrimary }}>
+          Go to the home page
+        </Link>
+      </section>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen flex-col overflow-x-clip bg-white text-slate-900 antialiased">
+      <a href="#site-main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-slate-900 focus:shadow">
+        Skip to main content
+      </a>
+      <SiteHeader siteName={siteName} logoUrl={branding.logo_url} homePath={homePath} pages={pages.map((item) => ({ title: item.title, to: pagePath(basePath, item) }))} colors={colors} homeActive={normalizedSubPath === ''} />
+      <main id="site-main" tabIndex={-1} className="flex-1 outline-none">{content}</main>
+      <footer className="border-t border-slate-200 bg-slate-50 px-4 py-10 sm:px-6">
+        <div className="mx-auto grid max-w-6xl gap-8 sm:grid-cols-2">
+          <div className="min-w-0">
+            <p className="text-lg font-semibold">{siteName}</p>
+            {branding.tagline && <p className="mt-1 text-slate-700">{branding.tagline}</p>}
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-700">Contact</h2>
+            <FallbackContact branding={branding} />
+          </div>
+        </div>
+        <p className="mx-auto mt-8 max-w-6xl text-sm text-slate-600">© {new Date().getFullYear()} {siteName}</p>
+      </footer>
+    </div>
+  );
+}
+
+function PageIntro({ title, intro, colors }: { title: string; intro?: string; colors: ReturnType<typeof siteColors> }): ReactElement {
+  return (
+    <section className="border-b border-slate-200 px-4 py-12 sm:px-6" style={{ borderTop: `4px solid ${colors.accent}` }}>
+      <div className="mx-auto max-w-6xl">
+        <h1 className="text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl">{title}</h1>
+        {intro && <p className="mt-3 max-w-2xl text-lg text-slate-700">{intro}</p>}
+      </div>
+    </section>
+  );
+}
+
+function SiteHeader({ siteName, logoUrl, homePath, pages, colors, homeActive }: {
+  siteName: string; logoUrl?: string; homePath: string; pages: Array<{ title: string; to: string }>;
+  colors: ReturnType<typeof siteColors>; homeActive: boolean;
+}): ReactElement {
+  const [open, setOpen] = useState(false);
+  const menuId = useId();
+  const safeLogo = logoUrl?.startsWith('https://') ? logoUrl : undefined;
+  const linkClass = ({ isActive }: { isActive: boolean }): string =>
+    `inline-flex min-h-11 items-center rounded-lg px-3 text-base font-medium ${isActive ? 'underline decoration-2 underline-offset-8' : 'hover:bg-slate-100'}`;
+  const navLinks = pages.map((item) => (
+    <li key={item.to}>
+      <NavLink to={item.to} end={item.to === homePath} className={(state) => linkClass({ isActive: item.to === homePath ? homeActive : state.isActive })} style={{ textDecorationColor: colors.accent }}>
+        {item.title}
+      </NavLink>
+    </li>
+  ));
+
+  return (
+    <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
+      <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-2 sm:px-6">
+        <Link to={homePath} className="flex min-h-11 min-w-0 items-center gap-3 text-lg font-semibold" style={{ color: colors.ink }}>
+          {safeLogo && <img src={safeLogo} alt="" className="h-9 w-9 shrink-0 rounded object-contain" />}
+          <span className="truncate">{siteName}</span>
+        </Link>
+        <nav aria-label="Main" className="hidden md:block">
+          <ul className="flex items-center gap-1">{navLinks}</ul>
+        </nav>
+        <button
+          type="button"
+          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-300 md:hidden"
+          aria-expanded={open}
+          aria-controls={menuId}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? <X aria-hidden="true" className="h-5 w-5" /> : <Menu aria-hidden="true" className="h-5 w-5" />}
+          <span className="sr-only">{open ? 'Close menu' : 'Open menu'}</span>
+        </button>
+      </div>
+      <nav id={menuId} aria-label="Main" hidden={!open} className="border-t border-slate-200 px-4 py-2 md:hidden">
+        <ul className="flex flex-col" onClick={() => setOpen(false)}>{navLinks}</ul>
+      </nav>
+    </header>
+  );
+}

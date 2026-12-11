@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isPublicPath } from './public-routes';
+import { isPublicPath, isPublicWebsitePath } from './public-routes';
 
 describe('isPublicPath', () => {
   it('lets the legal pages render without waiting for sign-in', () => {
@@ -31,5 +31,14 @@ describe('isPublicPath', () => {
     expect(['/', '/login', '/invite'].every(isPublicPath)).toBe(true);
     expect(isPublicPath('/app')).toBe(false);
     expect(isPublicPath('/privacy/extra')).toBe(false);
+  });
+});
+
+describe('isPublicWebsitePath', () => {
+  it('matches the Website template preview and nothing that only starts with the same letters', () => {
+    expect(isPublicWebsitePath('/website-preview')).toBe(true);
+    expect(isPublicWebsitePath('/website-preview/accounting_tax_firm/intake/business')).toBe(true);
+    expect(isPublicWebsitePath('/website-previews')).toBe(false);
+    expect(isPublicWebsitePath('/app/website')).toBe(false);
   });
 });
