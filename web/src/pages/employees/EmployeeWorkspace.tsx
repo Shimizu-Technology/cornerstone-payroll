@@ -66,6 +66,7 @@ import {
 import { employeesApi, payStubsApi, reportsApi, type EmployeeDocumentReadinessResponse } from '@/services/api';
 import type { Employee } from '@/types';
 import { ReadinessOverrideActions } from './ReadinessOverrideActions';
+import { prefetchEmployeeOverview } from './prefetchEmployeeOverview';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { employeePaymentDelivery } from '@/lib/employee-payment-delivery';
 import { SavedHours } from '@/components/employees/SavedHours';
@@ -162,6 +163,11 @@ export function EmployeeWorkspace(): ReactElement {
 
   const loadRequestIdRef = useRef(0);
   const identityRef = useRef<HTMLElement>(null);
+  // Read by load() without making the tab or capability a reason to reload.
+  const overviewPrefetchRef = useRef({ overview: activeTab === 'overview', timekeeping: canManageTimekeeping });
+  useEffect(() => {
+    overviewPrefetchRef.current = { overview: activeTab === 'overview', timekeeping: canManageTimekeeping };
+  }, [activeTab, canManageTimekeeping]);
   const routeKey = `${companyId}:${employeeId}`;
   const hasValidRouteIds = [companyId, employeeId].every((value) => Number.isInteger(value) && value > 0);
   const employeeListFallback = companyId > 0 ? employeesPath(companyId) : '/employees';
@@ -204,6 +210,7 @@ export function EmployeeWorkspace(): ReactElement {
     }
     setError(null);
     setPayHistoryError(null);
+    if (!background && overviewPrefetchRef.current.overview) prefetchEmployeeOverview(companyId, employeeId, overviewPrefetchRef.current.timekeeping);
     try {
       const [employeeResult, historyResult] = await Promise.allSettled([
         getEmployeeProfile(employeeId),
