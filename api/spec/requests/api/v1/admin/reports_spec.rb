@@ -166,15 +166,27 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
     end
 
     describe "query count" do
-      # Each paycheck carries an earnings line and an active payroll field, the
-      # two records the year-to-date totals once read one paycheck at a time.
+      # The year-to-date totals use the current payroll year; these runs are in 2026.
+      around { |example| travel_to(Date.new(2026, 9, 20)) { example.run } }
+
+      let(:earlier_period) do
+        create(:pay_period, :committed, company: company,
+          start_date: Date.new(2026, 8, 18), end_date: Date.new(2026, 8, 31), pay_date: Date.new(2026, 9, 4))
+      end
+      let(:uniform_deduction) { DeductionType.create!(company: company, category: "post_tax", name: "Uniform", active: true) }
+
+      # Each paycheck carries an earnings line, an active payroll field and a
+      # deduction line, alternating between two runs: the records the
+      # year-to-date totals once read one paycheck at a time.
       def add_dashboard_paychecks(count)
-        count.times do
+        Array.new(count) do |index|
           worker = create(:employee, company: company, department: department)
-          item = create(:payroll_item, pay_period: native_period, employee: worker, company: company,
+          item = create(:payroll_item, pay_period: index.even? ? native_period : earlier_period, employee: worker, company: company,
             gross_pay: 1000, net_pay: 800, total_deductions: 200)
           PayrollItemEarning.create!(payroll_item: item, category: "regular", label: "Regular Pay", amount: 1000, hours: 80)
           create(:payroll_item_field_entry, payroll_item: item, label: "Spot bonus", amount: 25)
+          PayrollItemDeduction.create!(payroll_item: item, deduction_type: uniform_deduction, category: "post_tax", label: "Uniform", amount: 15)
+          item
         end
       end
 
@@ -205,10 +217,22 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
         add_dashboard_paychecks(3)
         queries = dashboard_queries
 
-        # A joined eager load aliases every column (t0_r0, t1_r0, ...) and repeats each
-        # paycheck once per earning, field and deduction row: 2.8 s for a 100-person year.
-        expect(queries.grep(/"payroll_items"\."id" AS t0_r0/)).to be_empty
-        expect(queries.grep(/FROM "payroll_item_earnings" WHERE "payroll_item_earnings"\."payroll_item_id" IN/).size).to eq(1)
+        # A joined eager load repeats each paycheck once per earning, field and
+        # deduction row and selects every column: 2.8 s for a 100-person year.
+        expect(queries.grep(/FROM "payroll_items"/).grep(/LEFT OUTER JOIN/)).to be_empty
+        %w[payroll_item_earnings payroll_item_field_entries payroll_item_deductions].each do |table|
+          expect(queries.grep(/FROM "#{table}" WHERE "#{table}"\."payroll_item_id" IN/).size).to eq(1), table
+        end
+      end
+
+      it "counts only active payroll-field bonuses in the year-to-date bonus" do
+        paychecks = add_dashboard_paychecks(2)
+        create(:payroll_item_field_entry, payroll_item: paychecks.first, label: "Retention bonus", amount: 500, active: false)
+
+        get "/api/v1/admin/reports/dashboard"
+
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("stats", "ytd_totals", "bonus").to_d).to eq(50)
       end
     end
 
