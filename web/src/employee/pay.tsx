@@ -415,7 +415,7 @@ function HomeWithPay(): ReactElement {
 // ---------- Pay ----------
 
 /** Shaped like Latest pay (amount, date lines, button), so the card doesn't grow when it loads. */
-function LatestPaySkeleton(): ReactElement {
+export function LatestPaySkeleton(): ReactElement {
   return (
     <div className="space-y-4" aria-busy="true">
       <span className="sr-only" role="status">Loading your pay</span>
@@ -430,11 +430,15 @@ function LatestPaySkeleton(): ReactElement {
   );
 }
 
-/** The year switch's row and the list, before the newest year is known, so the list doesn't drop when the switch appears. */
-function PayListSkeleton(): ReactElement {
+/**
+ * The list before the newest year is known. How many years there are isn't
+ * known yet either, so it reserves only the plain year label's row (one year);
+ * the taller year switch replaces it only for people with more than one year.
+ */
+export function PayListSkeleton(): ReactElement {
   return (
     <div className="space-y-4">
-      <div aria-hidden="true" className="emp-skel h-[52px] w-40" />
+      <div aria-hidden="true" className="emp-skel h-6 w-14" />
       <SkeletonRows rows={5} label="Loading your pay stubs" />
     </div>
   );
