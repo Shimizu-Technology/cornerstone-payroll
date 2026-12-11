@@ -14,10 +14,14 @@ class AuditLogAccessScope
     authorize_role!
     validate_requested_company!
 
-    return AuditLog.all if user.super_admin?
-    return organization_scope if user.organization_admin?
-
-    AuditLog.where(company_id: scoped_company_id)
+    scope = if user.super_admin?
+      AuditLog.all
+    elsif user.organization_admin?
+      organization_scope
+    else
+      AuditLog.where(company_id: scoped_company_id)
+    end
+    scope.where("audit_logs.actor_type IS DISTINCT FROM 'tax_client'")
   end
 
   private

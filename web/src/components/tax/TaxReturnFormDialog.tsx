@@ -10,7 +10,7 @@ import {
   RETURN_TYPE_LABELS, validationMessage, writeTaxSession,
 } from '@/lib/tax-practice';
 import {
-  taxPracticeApi, type TaxJurisdiction, type TaxNoticeCategory, type TaxPriority,
+  taxPracticeApi, type TaxJurisdiction, type TaxNoticeCategory, type TaxPersonReference, type TaxPriority,
   type TaxReturnDetail, type TaxReturnInput, type TaxReturnType, type TaxWorkflowStage,
 } from '@/services/tax-practice';
 import { TaxNoticeRoutingCue } from './TaxNoticeRoutingCue';
@@ -103,7 +103,7 @@ function payloadFrom(draft: ReturnDraft): TaxReturnInput {
 
 type FieldErrors = Partial<Record<'client' | 'tax_year', string>>;
 
-/** Who a return can be assigned to without a staff directory: nobody, the signed-in staff member, or whoever it already names. */
+/** Assignable staff come from Tax Practice staff grants and practice returns, plus "Me" and whoever is already chosen. */
 interface TaxReturnFormDialogProps {
   open: boolean;
   /** Edit this return; without one the dialog creates a return. */
@@ -115,11 +115,12 @@ interface TaxReturnFormDialogProps {
   /** For a new return: start as a Notice Response. */
   startAsNotice?: boolean;
   stages: TaxWorkflowStage[];
+  people?: TaxPersonReference[];
   onClose: () => void;
   onSaved: (saved: TaxReturnDetail) => void;
 }
 
-export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, startAsNotice = false, stages, onClose, onSaved }: TaxReturnFormDialogProps): ReactElement {
+export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, startAsNotice = false, stages, people = [], onClose, onSaved }: TaxReturnFormDialogProps): ReactElement {
   const creating = !taxReturn;
   const context = useTaxPractice();
   const draftKey = newReturnDraftKey(context);
@@ -248,7 +249,7 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
               {JURISDICTIONS.map((value) => <option key={value} value={value}>{JURISDICTION_LABELS[value]}</option>)}
             </Select>
             <Input label="Form (optional)" placeholder="For example 1040" autoComplete="off" value={draft.form_type} onChange={(event) => update({ form_type: event.target.value })} />
-            <Input label="Due date (Guam, ChST)" type="date" value={draft.due_on} helperText="The day it’s due in Guam." onChange={(event) => update({ due_on: event.target.value })} />
+            <Input label="Due date" type="date" value={draft.due_on} helperText="The day it’s due in Guam time." onChange={(event) => update({ due_on: event.target.value })} />
             {creating && (
               <Select label="Starting stage" value={draft.stage_id} onChange={(event) => update({ stage_id: event.target.value })}>
                 <option value="">No stage yet</option>
@@ -278,8 +279,8 @@ export function TaxReturnFormDialog({ open, taxReturn, clientId, clientName, sta
         )}
         <FieldGroup title="Who’s working on it">
           <div className="grid gap-3 sm:grid-cols-2">
-            <PersonSelect label="Preparer" value={draft.assigned_to_id} current={taxReturn?.assigned_to} userId={context.user_id} onChange={(value) => update({ assigned_to_id: value })} />
-            {!creating && <PersonSelect label="Reviewer" value={draft.reviewed_by_id} current={taxReturn?.reviewed_by} userId={context.user_id} onChange={(value) => update({ reviewed_by_id: value })} />}
+            <PersonSelect label="Preparer" value={draft.assigned_to_id} current={taxReturn?.assigned_to} people={people} userId={context.user_id} onChange={(value) => update({ assigned_to_id: value })} />
+            <PersonSelect label="Reviewer" value={draft.reviewed_by_id} current={taxReturn?.reviewed_by} people={people} userId={context.user_id} onChange={(value) => update({ reviewed_by_id: value })} />
           </div>
         </FieldGroup>
         <div className="space-y-1.5">

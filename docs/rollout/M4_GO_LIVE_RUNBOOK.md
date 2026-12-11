@@ -81,6 +81,11 @@ Step 7  Wave 1: everyone else, or a group the client picks   all nine gates + G7
 - [ ] For the QuickBooks original-stub cases, generate the sample files on the lead's machine and keep them in the private evidence location: `OUTPUT_DIR=… bundle exec rails demo:quickbooks_sample`.
 - [ ] The persona mailbox aliases, passwords and backup codes are in the access-logged vault, with one reviewer assigned per script run (demo plan §3).
 - [ ] View-only Sign in as is ready: `VIEW_AS_READY=true` on Payroll web and the employee service, and the Cornerstone principal's and owner's staff logins have the support-view permission. It works in production once the RLS guard is in `raise` and `CLERK_AUTHORIZED_PARTIES` is set (`ViewAsGrant.ready?` in `api/app/models/view_as_grant.rb`). It doesn't wait for two-step sign-in: while `REQUIRE_MFA` is off, starting a view asks for a fresh password or email code instead.
+  The support-view permission (`users.view_as_allowed`) has no screen. The lead grants it from a Render shell on the Payroll API, one login at a time; it works only for a Super Admin:
+  ```bash
+  EMAIL=… ALLOWED=true OPERATOR="<your name>" bundle exec rails users:set_view_as_allowed
+  ```
+  ✅ `OK    users:set_view_as_allowed user=… before=false after=true`. A rerun prints `(no change)` and writes nothing. Each change writes a `users#set_view_as_allowed` security entry to the audit log. `OPERATOR` names the person running it in that entry; without it, the actor is the system job `users:set_view_as_allowed`. `ALLOWED=false` removes the permission and ends that login's open Sign in as views (each one also gets a `view_as#ended` entry); it does this even when the permission is already off. The task refuses, with exit 1 and no change, if the login isn't a Super Admin, if `ALLOWED=true` is asked for an inactive login, or if the email matches more than one login that differ only by letter case (it prints only their user ids).
 
 **Verify:** the go-live record lists the deployed commits and the seed output.
 **Rollback:** nothing to roll back. A failed seed is rerun after the fix.

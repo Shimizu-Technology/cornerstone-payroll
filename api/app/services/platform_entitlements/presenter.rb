@@ -58,6 +58,8 @@ module PlatformEntitlements
       def auth_summary(user:, company:)
         return unless user
 
+        return if user.tax_client?
+
         organization = company&.organization || user.organization
         return unless organization
 

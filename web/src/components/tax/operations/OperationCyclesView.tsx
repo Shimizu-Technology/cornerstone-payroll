@@ -141,7 +141,7 @@ function GenerateDialog({ open, onClose, onGenerated }: GenerateDialogProps): Re
           )}
           </>
         )}
-        <Input label="A date in the period (Guam, ChST)" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+        <Input label="A date in the period" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
       </form>
     </TaxDialog>
   );
@@ -334,7 +334,7 @@ export function OperationCyclesView({ onUnavailable }: { onUnavailable: () => vo
                 <TableRow>
                   <TableHead stickyLeft className="z-30 min-w-60 bg-neutral-50">Client and checklist</TableHead>
                   <TableHead className="bg-neutral-50">Period</TableHead>
-                  <TableHead className="whitespace-nowrap bg-neutral-50">Due (Guam, ChST)</TableHead>
+                  <TableHead className="whitespace-nowrap bg-neutral-50">Due</TableHead>
                   <TableHead className="bg-neutral-50">Status</TableHead>
                 </TableRow>
               </TableHeader>
@@ -348,7 +348,7 @@ export function OperationCyclesView({ onUnavailable }: { onUnavailable: () => vo
                       </button>
                     </TableCell>
                     <TableCell className="whitespace-nowrap py-3 text-neutral-700">{formatDateRange(cycle.period_start, cycle.period_end)}</TableCell>
-                    <TableCell className="whitespace-nowrap py-3 text-neutral-700">{guamDueLabel(cycle.due_on).replace(' (Guam, ChST)', '')}</TableCell>
+                    <TableCell className="whitespace-nowrap py-3 text-neutral-700">{guamDueLabel(cycle.due_on)}</TableCell>
                     <TableCell className="py-3"><CycleBadges cycle={cycle} /></TableCell>
                   </TableRow>
                 ))}

@@ -189,6 +189,11 @@ export type DailyTaskStatus =
   | 'filed_with_drt' | 'filed_with_irs' | 'completed' | 'other';
 export type DailyTaskPriority = 'low' | 'normal' | 'high' | 'urgent';
 
+export interface DailyTaskStaffMember {
+  id: number;
+  name: string;
+}
+
 export interface DailyTask {
   id: number;
   task_date: string;
@@ -200,6 +205,8 @@ export interface DailyTask {
   position: number;
   due_on: string | null;
   assigned_to_id: number | null;
+  assigned_to_name?: string | null;
+  reviewed_by_name?: string | null;
   created_by_id: number | null;
   completed_at: string | null;
   completed_by_id: number | null;
@@ -237,6 +244,7 @@ export interface DailyTaskFilters {
 
 export interface DailyTaskBoard {
   daily_tasks: DailyTask[];
+  staff_members?: DailyTaskStaffMember[];
   meta: { from: string; to: string; scope: 'mine' | 'firm'; today: string };
   statuses: DailyTaskStatus[];
   done_statuses: DailyTaskStatus[];

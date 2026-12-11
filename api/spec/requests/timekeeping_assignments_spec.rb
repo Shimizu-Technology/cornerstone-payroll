@@ -601,4 +601,144 @@ RSpec.describe "Timekeeping schedules and allowed work categories", type: :reque
     expect(response).to have_http_status(:unprocessable_content)
     expect(response.parsed_body["code"]).to eq("site_archived")
   end
+
+  describe "configurable sites (rename, unarchive, and active-kiosk archive guard)" do
+    it "renames an active site with code update, audits before/after metadata, and enforces uniqueness and archive guards" do
+      post "/api/v1/admin/timekeeping_assignments/sites",
+        params: { name: "Tamuning Clinic", code: "TAM" }, as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:created)
+      site_a_id = response.parsed_body.dig("site", "id")
+
+      post "/api/v1/admin/timekeeping_assignments/sites",
+        params: { name: "Hagatna Annex", code: "HAG" }, as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:created)
+      site_b_id = response.parsed_body.dig("site", "id")
+
+      # Rename and update code on active site.
+      patch "/api/v1/admin/timekeeping_assignments/sites/#{site_a_id}",
+        params: { name: "Tamuning Main Clinic", code: "TMC" }, as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["site"]).to include("id" => site_a_id, "name" => "Tamuning Main Clinic", "code" => "TMC", "status" => "active")
+
+      TenantScope.with_company(demo_company.id) do
+        audit = AuditLog.where(company_id: demo_company.id, action: "timekeeping_site#update", record_id: site_a_id).order(:id).last
+        expect(audit).to be_present
+        expect(audit.metadata["before"]).to include("name" => "Tamuning Clinic", "code" => "TAM")
+        expect(audit.metadata["after"]).to include("name" => "Tamuning Main Clinic", "code" => "TMC")
+      end
+
+      # Blank name rejected (422).
+      patch "/api/v1/admin/timekeeping_assignments/sites/#{site_a_id}",
+        params: { name: "   " }, as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("invalid_site")
+
+      # Duplicate active name or code rejected (409).
+      patch "/api/v1/admin/timekeeping_assignments/sites/#{site_a_id}",
+        params: { name: "Hagatna Annex" }, as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("duplicate_site")
+
+      patch "/api/v1/admin/timekeeping_assignments/sites/#{site_a_id}",
+        params: { name: "Tamuning Main Clinic", code: "HAG" }, as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("duplicate_site")
+
+      # Non-writer accountant cannot rename sites.
+      patch "/api/v1/admin/timekeeping_assignments/sites/#{site_a_id}",
+        params: { name: "Unauthorized Rename" }, as: :json, headers: staff_headers(accountant)
+      expect(response).to have_http_status(:forbidden)
+
+      # Cross-company site cannot be renamed (404).
+      other_site_id = nil
+      TenantScope.with_company(other_demo_company.id) do
+        other_site_id = Timekeeping::Assignments.new.create_site!(
+          company: other_demo_company, params: { name: "Other Co Site" }, authorize: ->(_co) { org_admin }
+        )[:id]
+      end
+      patch "/api/v1/admin/timekeeping_assignments/sites/#{other_site_id}",
+        params: { name: "Cross Tenant" }, as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:not_found)
+
+      # Archive site B, then verify renaming an archived site is rejected with 422.
+      post "/api/v1/admin/timekeeping_assignments/sites/#{site_b_id}/archive",
+        as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("site", "status")).to eq("archived")
+
+      patch "/api/v1/admin/timekeeping_assignments/sites/#{site_b_id}",
+        params: { name: "Renamed Archived" }, as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("site_archived")
+
+      # Unarchive site B restores it cleanly and writes an audit event.
+      post "/api/v1/admin/timekeeping_assignments/sites/#{site_b_id}/unarchive",
+        as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["site"]).to include("id" => site_b_id, "status" => "active", "archived_at" => nil)
+
+      TenantScope.with_company(demo_company.id) do
+        site_b = TimekeepingSite.find(site_b_id)
+        expect(site_b).to have_attributes(status: "active", archived_at: nil, archived_by_user_id: nil)
+        audit = AuditLog.where(company_id: demo_company.id, action: "timekeeping_site#unarchive", record_id: site_b_id).last
+        expect(audit).to be_present
+      end
+
+      # Unarchiving when another active site now shares the same name is rejected (409).
+      post "/api/v1/admin/timekeeping_assignments/sites/#{site_b_id}/archive",
+        as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:ok)
+
+      post "/api/v1/admin/timekeeping_assignments/sites",
+        params: { name: "Hagatna Annex", code: "HAG2" }, as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:created)
+
+      post "/api/v1/admin/timekeeping_assignments/sites/#{site_b_id}/unarchive",
+        as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("duplicate_site")
+    end
+
+    it "blocks archiving a site that has active pending or paired kiosks until they are moved or revoked" do
+      post "/api/v1/admin/timekeeping_assignments/sites",
+        params: { name: "North Yard", code: "NY" }, as: :json, headers: staff_headers(manager)
+      site_a_id = response.parsed_body.dig("site", "id")
+
+      post "/api/v1/admin/timekeeping_assignments/sites",
+        params: { name: "South Depot", code: "SD" }, as: :json, headers: staff_headers(manager)
+      site_b_id = response.parsed_body.dig("site", "id")
+
+      # Create a pending kiosk at site A.
+      post "/api/v1/admin/timekeeping_kiosks",
+        params: { site_id: site_a_id, name: "Yard Tablet" }, as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:created)
+      device_id = response.parsed_body.dig("device", "id")
+
+      # Archiving site A is blocked while pending kiosk exists.
+      post "/api/v1/admin/timekeeping_assignments/sites/#{site_a_id}/archive",
+        as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("site_has_active_kiosks")
+      expect(response.parsed_body["error"]).to eq("Move or revoke the kiosks at this site before archiving it.")
+
+      # Move kiosk to site B, then site A can be archived cleanly.
+      patch "/api/v1/admin/timekeeping_kiosks/devices/#{device_id}/site",
+        params: { site_id: site_b_id }, as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:ok)
+
+      post "/api/v1/admin/timekeeping_assignments/sites/#{site_a_id}/archive",
+        as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("site", "status")).to eq("archived")
+
+      # Site B now has the active kiosk, so archiving site B is blocked until revoked.
+      moved_device_id = response.parsed_body.dig("site", "id")
+      expect(moved_device_id).to eq(site_a_id)
+
+      post "/api/v1/admin/timekeeping_assignments/sites/#{site_b_id}/archive",
+        as: :json, headers: staff_headers(manager)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("site_has_active_kiosks")
+    end
+  end
 end

@@ -21,15 +21,28 @@ vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks.practice }));
 
 const context = { organization_id: 1, organization_name: 'Example Firm', demo: true, user_id: 3, grant_id: 4, tax_role: 'employee' as const };
 
+const staffMembers = [
+  { id: 1, name: 'Sample Admin' },
+  { id: 2, name: 'Sample Checker' },
+  { id: 3, name: 'Sample Preparer' },
+];
+
 const task = (overrides: Partial<DailyTask>): DailyTask => ({
-  id: 1, task_date: '2026-12-08', title: 'Call example client about W-2', description: null, priority: 'high', status: 'not_started', done: false,
-  position: 0, due_on: '2026-12-09', assigned_to_id: 3, created_by_id: 3, completed_at: null, completed_by_id: null, tax_client_id: 12,
+  id: 1, task_date: '2026-12-08', title: 'Call example client about W-2', description: 'Ask for the second employer copy',
+  priority: 'high', status: 'not_started', done: false, position: 0, due_on: '2026-12-09',
+  assigned_to_id: 3, assigned_to_name: 'Sample Preparer', reviewed_by_name: 'Sample Checker',
+  created_by_id: 3, completed_at: null, completed_by_id: null, tax_client_id: 12,
   tax_client_name: 'Example Trading LLC', practice_service_type_id: null, tax_return_id: 72, copied_from_id: null,
   created_at: '2026-12-08T00:00:00Z', updated_at: '2026-12-08T00:00:00Z', ...overrides,
 });
 
 const board = (tasks: DailyTask[], date = '2026-12-08'): DailyTaskBoard => ({
-  daily_tasks: tasks, meta: { from: date, to: date, scope: 'mine', today: '2026-12-08' }, statuses: [], done_statuses: [], priorities: [],
+  daily_tasks: tasks,
+  staff_members: staffMembers,
+  meta: { from: date, to: date, scope: 'firm', today: '2026-12-08' },
+  statuses: [],
+  done_statuses: [],
+  priorities: [],
 });
 
 function Where() {
@@ -49,12 +62,27 @@ function renderBoard(path = '/tax/daily-tasks?date=2026-12-08') {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
-  vi.setSystemTime(new Date('2026-12-08T02:00:00Z')); // 2026-12-08 12:00 Guam (ChST)
+  vi.setSystemTime(new Date('2026-12-08T02:00:00Z')); // 2026-12-08 12:00 Guam
   vi.resetAllMocks();
   sessionStorage.clear();
   mocks.practice.listClients.mockResolvedValue({ items: [], page: 1, perPage: 8, total: 0 });
   mocks.practice.listClientReturns.mockResolvedValue({ returns: [], meta: { total: 0 } });
-  mocks.api.listDailyTasks.mockResolvedValue(board([task({}), task({ id: 2, title: 'Review sample return', priority: 'normal', tax_client_id: null, tax_client_name: null, tax_return_id: null })]));
+  mocks.api.listDailyTasks.mockResolvedValue(board([
+    task({}),
+    task({
+      id: 2,
+      title: 'Review sample return',
+      description: null,
+      priority: 'normal',
+      due_on: '2026-12-05',
+      assigned_to_id: 2,
+      assigned_to_name: 'Sample Checker',
+      reviewed_by_name: null,
+      tax_client_id: null,
+      tax_client_name: null,
+      tax_return_id: null,
+    }),
+  ]));
 });
 afterEach(() => {
   cleanup();
@@ -62,14 +90,107 @@ afterEach(() => {
 });
 
 describe('Daily Task Board', () => {
-  it('labels the board date as Guam (ChST), links clients and returns, and asks for my open tasks', async () => {
+  it('defaults to Firm tasks, states Guam time once in the subtitle without ChST jargon, and shows Staff, Reviewed by, notes preview, and Late badge', async () => {
     renderBoard();
-    expect(await screen.findByText('Board date · Guam (ChST)')).toBeTruthy();
+    expect(await screen.findByText(/All dates and times are Guam time\./)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/ChST/);
     expect(screen.getByRole('heading', { name: /Tuesday, Dec 8, 2026/ })).toBeTruthy();
+
+    expect(mocks.api.listDailyTasks).toHaveBeenCalledWith(
+      expect.objectContaining({ date: '2026-12-08', scope: 'firm', status: 'open' }),
+      expect.anything(),
+    );
+
     const list = screen.getByRole('list', { name: 'Daily tasks' });
     expect(within(list).getByRole('link', { name: 'Example Trading LLC' }).getAttribute('href')).toBe('/tax/clients/12');
     expect(within(list).getByRole('link', { name: 'Open return' }).getAttribute('href')).toBe('/tax/returns/72');
-    expect(mocks.api.listDailyTasks).toHaveBeenCalledWith(expect.objectContaining({ date: '2026-12-08', scope: 'mine', status: 'open' }), expect.anything());
+    expect(within(list).getByText('Ask for the second employer copy')).toBeTruthy();
+    expect(within(list).getAllByText('Late')).toHaveLength(1);
+
+    const table = screen.getByRole('table', { name: 'Daily tasks' });
+    expect(within(table).getByRole('columnheader', { name: 'Task' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: 'Client' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: 'Staff' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: 'Reviewed by' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: 'Status' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: 'Due' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: 'Priority' })).toBeTruthy();
+    expect(within(table).getByText('Sample Preparer')).toBeTruthy();
+    expect(within(table).getAllByText('Sample Checker')).toHaveLength(2);
+    expect(within(table).getByText('Ask for the second employer copy')).toBeTruthy();
+    expect(within(table).getAllByText('Late')).toHaveLength(1);
+  });
+
+  it('switches between Firm tasks (default, omitted from URL) and My tasks (?scope=mine) and uses More filters badge', async () => {
+    renderBoard('/tax/daily-tasks');
+    await screen.findByRole('list', { name: 'Daily tasks' });
+    expect(screen.getByRole('button', { name: 'Firm tasks' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('where').textContent).toBe('');
+
+    await userEvent.click(screen.getByRole('button', { name: 'My tasks' }));
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('?scope=mine'));
+    expect(mocks.api.listDailyTasks).toHaveBeenLastCalledWith(
+      expect.objectContaining({ scope: 'mine', status: 'open' }),
+      expect.anything(),
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: 'Firm tasks' }));
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe(''));
+
+    await userEvent.click(screen.getByRole('button', { name: /More filters/ }));
+    await userEvent.selectOptions(screen.getByLabelText('Priority'), 'urgent');
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('?priority=urgent'));
+    expect(screen.getByLabelText('1 active').textContent).toBe('1');
+  });
+
+  it('lists real active teammate names in DailyTaskDialog instead of "The current assignee"', async () => {
+    renderBoard();
+    const list = await screen.findByRole('list', { name: 'Daily tasks' });
+    await userEvent.click(within(list).getByRole('button', { name: 'Edit Review sample return' }));
+    const dialog = screen.getByRole('dialog', { name: 'Edit Review sample return' });
+    const staffSelect = within(dialog).getByLabelText('Staff') as HTMLSelectElement;
+    const optionTexts = Array.from(staffSelect.options).map((option) => option.text);
+    expect(optionTexts).toEqual(['Unassigned', 'Me', 'Sample Admin', 'Sample Checker']);
+    expect(staffSelect.value).toBe('2');
+    expect(dialog.textContent).not.toContain('The current assignee');
+    expect(dialog.textContent).not.toMatch(/ChST/);
+  });
+
+  it('passes optional Staff and Client from Add several (in the More menu) to bulkCreateDailyTasks', async () => {
+    mocks.practice.listClients.mockResolvedValue({
+      items: [{ id: 12, display_name: 'Example Trading LLC' }],
+      page: 1,
+      perPage: 8,
+      total: 1,
+    });
+    mocks.api.bulkCreateDailyTasks.mockResolvedValue({ daily_tasks: [], created_count: 2 });
+    renderBoard();
+    await screen.findByRole('list', { name: 'Daily tasks' });
+
+    await userEvent.click(screen.getByRole('button', { name: 'More' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Add several' }));
+    const dialog = screen.getByRole('dialog', { name: 'Add several tasks' });
+    expect(dialog.textContent).not.toMatch(/ChST/);
+
+    await userEvent.type(within(dialog).getByLabelText('Tasks, one per line'), 'Prep GRT\nCheck 1040');
+    await userEvent.selectOptions(within(dialog).getByLabelText('Staff (optional)'), '2');
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Example Trading LLC' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add 2 tasks' }));
+
+    await waitFor(() => expect(mocks.api.bulkCreateDailyTasks).toHaveBeenCalledWith('2026-12-08', [
+      { title: 'Prep GRT', priority: 'normal', assigned_to_id: 2, tax_client_id: 12 },
+      { title: 'Check 1040', priority: 'normal', assigned_to_id: 2, tax_client_id: 12 },
+    ]));
+    expect(await screen.findByText('Added 2 tasks.')).toBeTruthy();
+  });
+
+  it('prints the board in one click via window.print', async () => {
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => undefined);
+    renderBoard();
+    await screen.findByRole('list', { name: 'Daily tasks' });
+    await userEvent.click(screen.getByRole('button', { name: 'Print' }));
+    expect(printSpy).toHaveBeenCalledTimes(1);
+    printSpy.mockRestore();
   });
 
   it('ignores a slow answer for the previous date once the date changes', async () => {
@@ -92,7 +213,7 @@ describe('Daily Task Board', () => {
     let finishReorder: (value: DailyTask[]) => void = () => undefined;
     let finishNextDay: (value: DailyTaskBoard) => void = () => undefined;
     mocks.api.reorderDailyTasks.mockImplementationOnce(() => new Promise((resolve) => { finishReorder = resolve; }));
-    renderBoard('/tax/daily-tasks?date=2026-12-08&scope=firm&status=all');
+    renderBoard('/tax/daily-tasks?date=2026-12-08&status=all');
     const list = await screen.findByRole('list', { name: 'Daily tasks' });
     await userEvent.click(within(list).getByRole('button', { name: 'Move Review sample return up' }));
     expect(mocks.api.reorderDailyTasks).toHaveBeenCalledWith('2026-12-08', [2, 1]);
@@ -117,13 +238,13 @@ describe('Daily Task Board', () => {
   });
 
   it('restores the saved filters on arrival without loading or saving over them with the default board first', async () => {
-    sessionStorage.setItem('tax-practice:3:1:daily-board-search', '?scope=firm&status=done');
+    sessionStorage.setItem('tax-practice:3:1:daily-board-search', '?scope=mine&status=done');
     renderBoard('/tax/daily-tasks');
-    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('?scope=firm&status=done'));
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('?scope=mine&status=done'));
     await waitFor(() => expect(mocks.api.listDailyTasks).toHaveBeenCalled());
     expect(mocks.api.listDailyTasks).toHaveBeenCalledTimes(1);
-    expect(mocks.api.listDailyTasks).toHaveBeenCalledWith(expect.objectContaining({ scope: 'firm', status: 'done' }), expect.anything());
-    expect(sessionStorage.getItem('tax-practice:3:1:daily-board-search')).toBe('?scope=firm&status=done');
+    expect(mocks.api.listDailyTasks).toHaveBeenCalledWith(expect.objectContaining({ scope: 'mine', status: 'done' }), expect.anything());
+    expect(sessionStorage.getItem('tax-practice:3:1:daily-board-search')).toBe('?scope=mine&status=done');
   });
 
   it('copies selected tasks to the next day and says how many were already there', async () => {
@@ -134,7 +255,7 @@ describe('Daily Task Board', () => {
     await userEvent.click(within(list).getByRole('checkbox', { name: 'Select Review sample return' }));
     await userEvent.click(screen.getByRole('button', { name: 'Copy to another date' }));
     const dialog = screen.getByRole('dialog', { name: 'Copy 2 tasks to another date' });
-    expect((within(dialog).getByLabelText('Copy to (Guam, ChST)') as HTMLInputElement).value).toBe('2026-12-09');
+    expect((within(dialog).getByLabelText('Copy to') as HTMLInputElement).value).toBe('2026-12-09');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Copy tasks' }));
     await waitFor(() => expect(mocks.api.copyDailyTasks).toHaveBeenCalledWith([1, 2], '2026-12-09'));
     expect(await screen.findByText('Copied 1 task to Dec 9, 2026; 1 was already there.')).toBeTruthy();
@@ -173,7 +294,9 @@ describe('Daily Task Board', () => {
     });
     mocks.api.runDailyTaskImport.mockResolvedValue({ created_count: 1 });
     renderBoard();
-    await userEvent.click(await screen.findByRole('button', { name: 'Import spreadsheet' }));
+    await screen.findByRole('list', { name: 'Daily tasks' });
+    await userEvent.click(screen.getByRole('button', { name: 'More' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Import spreadsheet' }));
     const dialog = screen.getByRole('dialog', { name: 'Import tasks from a spreadsheet' });
     const file = new File(['title\nCall example client\n=SUM(A1)\n'], 'tasks.csv', { type: 'text/csv' });
     await userEvent.upload(within(dialog).getByLabelText('Spreadsheet'), file);
@@ -192,7 +315,9 @@ describe('Daily Task Board', () => {
   it('refuses an oversized or unsupported file before sending it, and explains a refused workbook', async () => {
     mocks.api.previewDailyTaskImport.mockRejectedValue(new ApiError('Refused', 422, undefined, { code: 'file_macros_refused' }));
     renderBoard();
-    await userEvent.click(await screen.findByRole('button', { name: 'Import spreadsheet' }));
+    await screen.findByRole('list', { name: 'Daily tasks' });
+    await userEvent.click(screen.getByRole('button', { name: 'More' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Import spreadsheet' }));
     const dialog = screen.getByRole('dialog', { name: 'Import tasks from a spreadsheet' });
     const input = within(dialog).getByLabelText('Spreadsheet');
     fireEvent.change(input, { target: { files: [new File(['x'.repeat(1024 * 1024 + 1)], 'big.csv', { type: 'text/csv' })] } });
