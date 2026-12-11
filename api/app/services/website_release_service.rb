@@ -50,8 +50,10 @@ module WebsiteReleaseService
           code: "website_publish_in_progress", status: :conflict)
       end
 
+      # Without new rules, keep the rules of what's live now, so publishing
+      # after a rollback never brings back a rolled-back release's rules.
       rules = if redirects.nil?
-        Array(locked.releases.where(status: ROLLBACK_SOURCES).newest_first.first&.snapshot&.dig("redirects"))
+        Array(locked.status == "published" ? locked.published_release&.snapshot&.dig("redirects") : nil)
       else
         WebsiteRedirectManifest.normalize_tenant_rules(redirects)
       end
@@ -135,6 +137,12 @@ module WebsiteReleaseService
         release.reload
         next superseded(site) unless release.status == "building"
         next fail_release!(release, site, failure, requested_by_id) if failure
+        # The site's address can't change mid-publish (TenantSite refuses it),
+        # but a release built for another address must never go live.
+        if site.default_host != release.snapshot.dig("hosts", "default") || site.site_host_label != prepared[:site_key]
+          fail_release!(release, site, "The site's address changed during the publish", requested_by_id)
+          next superseded(site)
+        end
 
         bundle = prepared[:bundle]
         go_live!(site, release, deploy, previous_status: nil)

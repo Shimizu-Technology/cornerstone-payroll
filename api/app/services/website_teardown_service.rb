@@ -49,6 +49,16 @@ module WebsiteTeardownService
     site_key = system_scope(organization_id, company_id, trigger, requested_by_id, "Read a Website site key for teardown") do
       scoped_site(organization_id, company_id)&.site_host_label
     end
+    # Re-checked right before the host call: a delayed job from an earlier
+    # switch-off must never delete a site that was turned back on and
+    # published again since.
+    if WebsiteReleaseService.publishing_on?(organization_id, company_id)
+      system_scope(organization_id, company_id, trigger, requested_by_id, "Skip Website host teardown: publishing is back on") do
+        audit!(organization_id, company_id, "tenant_site#unpublish", "success", nil, reason: "Publishing was turned back on",
+          metadata: { trigger: trigger, skipped: true })
+      end
+      return result
+    end
     host_call(organization_id, company_id, trigger, requested_by_id, "tenant_site#unpublish", result) do
       adapter.unpublish(site_key: site_key)
     end

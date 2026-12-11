@@ -119,7 +119,8 @@ RSpec.describe WebsiteStaticBundle do
     expect(contact).to include("Please don&#39;t include Social Security numbers")
     expect(contact).to include("office@harbor-tax.example.test") # offline fallback
     expect(bundle.files.fetch("/_headers")).to include("connect-src #{api_origin};", "script-src 'self'", "frame-ancestors 'none'")
-    expect(bundle.files.fetch("/assets/site.js")).to include("credentials: 'omit'")
+    expect(bundle.files.fetch("/assets/site.js")).to include("credentials: 'omit'", "new window.AbortController()", "var SEND_TIMEOUT_MS = 15000;",
+      "window.clearTimeout(timer);")
     expect(bundle.files.fetch("/index.html")).not_to include(api_origin.delete_prefix("https://") + "/api/v1/public/tenant")
   end
 
@@ -174,7 +175,8 @@ RSpec.describe WebsiteStaticBundle do
 
   describe WebsiteRedirectManifest do
     it "refuses case, dot-segment, and encoded tricks aimed at reserved paths" do
-      [ "/Portal", "/PORTAL/*", "/./portal", "/a/../portal", "/Assets/x", "/a/./b" ].each do |from|
+      [ "/Portal", "/PORTAL/*", "/./portal", "/a/../portal", "/Assets/x", "/a/./b", "//portal", "//portal/*", "//assets/site.js",
+        "//_redirects", "//", "//*" ].each do |from|
         expect { described_class.normalize_tenant_rules([ { from: from, to: "/" } ]) }.to raise_error(described_class::Invalid), from
       end
     end

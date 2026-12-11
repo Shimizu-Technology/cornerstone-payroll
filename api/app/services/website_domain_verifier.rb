@@ -139,6 +139,20 @@ module WebsiteDomainVerifier
         load_site_and_domain(organization_id, company_id, domain_id).last.update!(dns_status: "failed", ssl_status: "failed")
       end
       raise Refused.new("This hostname is already connected to another site.", code: "domain_conflict", status: :conflict)
+    rescue WebsitePublisher::Error => error
+      # The alias may already be on the host even though a later step failed.
+      # Ownership is proven, so record it: removal, expiry, and teardown then
+      # know to detach it, and checking again finishes the setup.
+      in_tenant_scope(organization_id, company_id) do
+        site, domain = load_site_and_domain(organization_id, company_id, domain_id)
+        if CHECKABLE.include?(domain.dns_status)
+          domain.update!(verified_at: domain.verified_at || now, claim_expires_at: [ domain.claim_expires_at, now + SSL_CLAIM_WINDOW ].compact.max,
+            dns_status: "pending", ssl_status: "pending")
+        end
+        audit!(site, actor, domain, "tenant_domain#verify", "error", request_id, reason: "static host error while attaching",
+          metadata: { ownership_proven: true, error_class: error.class.name })
+      end
+      raise
     end
 
     domain = in_tenant_scope(organization_id, company_id) do
@@ -228,10 +242,16 @@ module WebsiteDomainVerifier
     return :publishing_off if status == :active && !WebsiteReleaseService.publishing_on?(organization_id, company_id)
 
     outcome = system_scope(organization_id, company_id, "Record a custom domain's certificate result") do
-      domain = TenantDomain.find_by(id: tenant_domain_id, organization_id: organization_id, company_id: company_id)
-      next :skipped unless domain && (domain.dns_status == "pending" || status == :expired)
+      ApplicationRecord.transaction do
+        # Locked and re-checked: an admin's removal (or anything else that
+        # moved the domain on) since the check above always wins.
+        domain = TenantDomain.lock("FOR UPDATE").find_by(id: tenant_domain_id, organization_id: organization_id, company_id: company_id)
+        still_waiting = domain && (domain.dns_status == "pending" ||
+          (status == :expired && domain.dns_status == "expired" && domain.dangling_dns_warning_at.nil?))
+        next :skipped unless still_waiting
 
-      finish!(domain, status, now)
+        finish!(domain, status, now)
+      end
     end
     if %i[failed expired].include?(outcome)
       detach_outside!(adapter, found[:site_key], found[:hostname], organization_id, company_id, tenant_domain_id)

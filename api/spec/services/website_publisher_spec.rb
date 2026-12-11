@@ -104,6 +104,8 @@ RSpec.describe WebsitePublisher do
     it "rejects an API URL with a query or fragment and unsafe bundle paths" do
       expect(described_class.configuration_failure(env: ready_env.merge("NETLIFY_API_URL" => "#{api}?x=1"))).to match(/API URL/)
       expect(described_class.configuration_failure(env: ready_env.merge("NETLIFY_API_URL" => "#{api}#frag"))).to match(/API URL/)
+      expect(described_class.configuration_failure(env: ready_env.merge("NETLIFY_API_URL" => "#{api}?"))).to match(/API URL/)
+      expect(described_class.configuration_failure(env: ready_env.merge("NETLIFY_API_URL" => "#{api}#"))).to match(/API URL/)
       expect { adapter.deploy(site_key: "harbor-tax", primary_host: "harbor-tax.sites.sites-platform.example.test", files: { "/../escape.html" => "x" }) }
         .to raise_error(WebsitePublisher::DeployFailed, /unsafe file path/)
     end

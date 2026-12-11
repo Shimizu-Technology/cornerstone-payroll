@@ -108,6 +108,7 @@ class WebsiteStaticBundle
         var PHONE = /^\\+?[0-9 ().-]{7,40}$/;
         var REQUIRED = { contact: ['name', 'email', 'message'], interest: ['name', 'email'], business_tax_inquiry: ['name', 'email', 'business_name'] };
         var TOO_LONG = 'Your message is too long to send. Shorten it and try again.';
+        var SEND_TIMEOUT_MS = 15000;
 
         function show(el, visible) { if (el) { if (visible) { el.removeAttribute('hidden'); } else { el.setAttribute('hidden', ''); } } }
 
@@ -175,12 +176,21 @@ class WebsiteStaticBundle
             if (!endpoint || !window.fetch) { fail(); return; }
             sending = true;
             if (button) { button.disabled = true; }
-            window.fetch(endpoint, {
+            // A stalled API gives up after SEND_TIMEOUT_MS and shows the office's
+            // contact details, so the button never stays disabled.
+            var controller = window.AbortController ? new window.AbortController() : null;
+            var timer = window.setTimeout(function () { if (controller) { controller.abort(); } }, SEND_TIMEOUT_MS);
+            var request = window.fetch(endpoint, {
               method: 'POST',
               credentials: 'omit',
               headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify(values)
-            }).then(function (response) {
+              body: JSON.stringify(values),
+              signal: controller ? controller.signal : undefined
+            });
+            var deadline = new Promise(function (_, reject) {
+              window.setTimeout(function () { reject(new Error('timeout')); }, SEND_TIMEOUT_MS + 1000);
+            });
+            Promise.race([request, deadline]).then(function (response) {
               return response.json().catch(function () { return null; }).then(function (body) {
                 if (response.status === 201) {
                   show(form, false);
@@ -196,6 +206,7 @@ class WebsiteStaticBundle
                 }
               });
             }).catch(fail).then(function () {
+              window.clearTimeout(timer);
               sending = false;
               if (button) { button.disabled = false; }
             });

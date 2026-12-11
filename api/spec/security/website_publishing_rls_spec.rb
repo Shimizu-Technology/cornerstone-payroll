@@ -437,4 +437,61 @@ RSpec.describe "Website publishing under enforced RLS", :rls do
     expect(WebsiteDomainVerifier.poll_ssl!(tenant_domain_id: waiting.id, organization_id: org_a.id, company_id: nil)).to eq(:publishing_off)
     TenantScope.with_website_org(org_a.id) { expect(waiting.reload.dns_status).to eq("pending") }
   end
+
+  describe "late changes during a publish or teardown" do
+    let(:memory) { WebsitePublishingSpecInterruptedHost.new }
+
+    it "never takes a release live for an address that changed mid-upload" do
+      enforce_as_runtime_role!
+      site_a = create_site(org_a, "harbor-tax")
+      release = TenantScope.with_website_org(org_a.id) { WebsiteReleaseService.request_publish!(site: site_a, actor: super_admin, portal_url: nil) }
+      memory.during_deploy = lambda do
+        memory.during_deploy = nil
+        # Bypasses the model guard, as a direct write would.
+        TenantScope.with_website_org(org_a.id) { TenantSite.where(id: site_a.id).update_all(site_host_label: "harbor-renamed") }
+      end
+
+      expect(WebsiteReleaseService.deploy!(release_id: release.id, organization_id: org_a.id, company_id: nil)).to eq(:superseded)
+      expect(memory.site("harbor-tax")).to be_nil
+      TenantScope.with_website_org(org_a.id) do
+        expect(release.reload.status).to eq("failed")
+        expect(site_a.reload).to have_attributes(status: "draft", published_release_id: nil)
+      end
+    end
+
+    it "leaves the host alone when publishing came back on before a delayed teardown reached it" do
+      enforce_as_runtime_role!
+      site_a = create_site(org_a, "harbor-tax")
+      publish!(site_a)
+      close_org_switch!
+      allow(WebsiteReleaseService).to receive(:publishing_on?).and_return(false, true)
+
+      result = WebsiteTeardownService.teardown_site!(organization_id: org_a.id, company_id: nil, trigger: "org_publishing_off")
+      expect(result.status).to eq(:torn_down)
+      expect(memory.site("harbor-tax")).to be_present
+      expect(memory.calls.map(&:first)).not_to include(:unpublish)
+      TenantScope.with_website_org(org_a.id) do
+        expect(WebsiteAuditLog.where(action: "tenant_site#unpublish").pluck(:reason)).to eq([ "Publishing was turned back on" ])
+      end
+    end
+  end
+
+  it "never overwrites a domain an admin removed while its certificate was being checked" do
+    enforce_as_runtime_role!
+    site_a = create_site(org_a, "harbor-tax")
+    publish!(site_a)
+    domain = TenantScope.with_website_org(org_a.id) do
+      site_a.domains.create!(hostname: "www.harbor-tax.example.test", dns_status: "pending", ssl_status: "pending")
+        .tap { |record| record.update!(verified_at: Time.current) }
+    end
+    memory.attach_domain(site_key: "harbor-tax", primary_host: "harbor-tax.sites.#{base_domain}", hostname: domain.hostname)
+    allow(memory).to receive(:domain_ssl_status).and_wrap_original do |original, **args|
+      TenantScope.with_website_org(org_a.id) { WebsiteDomainService.remove_domain!(site: site_a, domain: domain.reload, actor: super_admin) }
+      original.call(**args)
+    end
+
+    expect(WebsiteDomainVerifier.poll_ssl!(tenant_domain_id: domain.id, organization_id: org_a.id, company_id: nil)).to eq(:skipped)
+    TenantScope.with_website_org(org_a.id) { expect(domain.reload).to have_attributes(dns_status: "removed", ssl_status: "removed") }
+    expect(WebsiteHostRegistry.resolve(domain.hostname)).to be_nil
+  end
 end

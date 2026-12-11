@@ -132,6 +132,67 @@ RSpec.describe "Website publishing admin API", type: :request do
     expect(audit_rows("tenant_site_release#rollback").map(&:first)).to eq(%w[success denied])
   end
 
+  it "carries forward the live release's redirects, not a rolled-back release's, and never strands a release it couldn't queue" do
+    headers = sign_in(org_admin_a)
+    create_site!(org_path, headers, "alpha-firm-site")
+    turn_on_org_publishing!
+
+    publish = lambda do |params = {}|
+      post "#{org_path}/publish", headers: headers, as: :json, params: params
+      expect(response).to have_http_status(:accepted), response.body
+      perform_enqueued_jobs(only: WebsitePublishJob)
+      response.parsed_body.dig("release", "id")
+    end
+    first_id = publish.call(redirects: [ { from: "/kept", to: "/contact" } ])
+    publish.call(redirects: [ { from: "/dropped", to: "/contact" } ])
+    post "#{org_path}/releases/#{first_id}/rollback", headers: headers, as: :json
+    expect(response).to have_http_status(:ok)
+    publish.call
+    redirects = memory.live_files("alpha-firm-site").fetch("/_redirects")
+    expect(redirects).to include("/kept /contact 301")
+    expect(redirects).not_to include("/dropped")
+
+    allow(WebsitePublishJob).to receive(:perform_later).and_raise(ActiveJob::EnqueueError, "queue down")
+    post "#{org_path}/publish", headers: headers, as: :json
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.parsed_body.fetch("code")).to eq("website_publish_queue_unavailable")
+    TenantScope.with_website_org(org_a.id) { expect(TenantSiteRelease.where(status: "building").count).to eq(0) }
+    expect(audit_rows("tenant_site_release#publish").last).to eq(%w[error website_publish_queue_unavailable])
+  end
+
+  it "refuses to change the site address while a publish is building" do
+    headers = sign_in(org_admin_a)
+    create_site!(org_path, headers, "alpha-firm-site")
+    turn_on_org_publishing!
+    post "#{org_path}/publish", headers: headers, as: :json
+    expect(response).to have_http_status(:accepted)
+
+    put org_path, headers: headers, as: :json, params: { site: { site_host_label: "alpha-renamed" } }
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("errors").join).to include("while a publish is in progress")
+  end
+
+  it "keeps cleanup state when the host fails partway through attaching a domain" do
+    headers = sign_in(org_admin_a)
+    create_site!(org_path, headers, "alpha-firm-site")
+    turn_on_org_publishing!
+    post "#{org_path}/domains", headers: headers, as: :json, params: { hostname: "www.alpha-firm.example.test" }
+    domain = response.parsed_body.fetch("domain")
+    resolver = instance_double(WebsiteDomainVerifier::Resolver, txt_records: [ domain.fetch("verification_token") ], cname_target: nil)
+    allow(WebsiteDomainVerifier::Resolver).to receive(:new).and_return(resolver)
+
+    memory.fail_next!(:attach_domain, WebsitePublisher::Transient.new("ssl provisioning timed out"))
+    post "#{org_path}/domains/#{domain['id']}/verify", headers: headers, as: :json
+    expect(response).to have_http_status(:bad_gateway)
+    expect(response.parsed_body.fetch("error")).to include("didn't finish connecting this domain")
+    expect(response.parsed_body.fetch("error")).not_to include("Nothing changed")
+
+    get "#{org_path}/domains/#{domain['id']}", headers: headers
+    expect(response.parsed_body.dig("domain", "ownership_proven")).to be(true)
+    expect { delete "#{org_path}/domains/#{domain['id']}", headers: headers }
+      .to have_enqueued_job(WebsiteTeardownJob).with(org_a.id, nil, "domain_removed", org_admin_a.id, domain.fetch("id"))
+  end
+
   it "refuses cleanly and audits when the host is unconfigured, unreachable, or writes are paused" do
     headers = sign_in(org_admin_a)
     create_site!(org_path, headers, "alpha-firm-site")

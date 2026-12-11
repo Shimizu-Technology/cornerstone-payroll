@@ -41,7 +41,8 @@ module WebsitePublisher
       raw = env["NETLIFY_API_URL"].to_s.strip.delete_suffix("/")
       uri = URI.parse(raw)
       return nil unless uri.is_a?(URI::HTTPS) && uri.host.present? && uri.userinfo.nil?
-      return nil if uri.query.present? || uri.fragment.present?
+      # nil, not blank: a trailing bare "?" or "#" is refused too.
+      return nil unless uri.query.nil? && uri.fragment.nil?
 
       uri
     rescue URI::InvalidURIError

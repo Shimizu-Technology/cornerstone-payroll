@@ -25,6 +25,7 @@ class TenantSite < ApplicationRecord
   validates :site_host_label, presence: true, uniqueness: { case_sensitive: false }
   validate :site_host_label_valid
   validate :site_host_label_immutable_after_publish, on: :update
+  validate :site_host_label_fixed_while_publishing, on: :update
   validate :existing_pages_compatible_with_template, on: :update, if: :will_save_change_to_template_key?
   validate :scope_immutable, on: :update
   validate :company_scope_consistent
@@ -71,6 +72,14 @@ class TenantSite < ApplicationRecord
     return unless first_published_at_in_database.present? && will_save_change_to_site_host_label?
 
     errors.add(:site_host_label, "cannot be changed after the site has been published")
+  end
+
+  # A release being built targets <site_host_label>.sites.<domain> (#989), so
+  # the label can't change until that publish finishes.
+  def site_host_label_fixed_while_publishing
+    return unless will_save_change_to_site_host_label? && releases.where(status: "building").exists?
+
+    errors.add(:site_host_label, "can't be changed while a publish is in progress")
   end
 
   def existing_pages_compatible_with_template

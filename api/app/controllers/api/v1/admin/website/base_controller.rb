@@ -259,7 +259,9 @@ module Api
             refuse_website_action!(error.message, code: error.code, status: error.status, action: "tenant_domain#verify",
               event_category: "domain", record_type: "TenantDomain", record_id: domain_id)
           rescue WebsitePublisher::Error => error
-            website_host_failed!(error, action: "tenant_domain#verify", event_category: "domain", record_type: "TenantDomain", record_id: domain_id)
+            website_host_failed!(error, action: "tenant_domain#verify", event_category: "domain", record_type: "TenantDomain", record_id: domain_id,
+              message: "The website host didn't finish connecting this domain. Your live site is unchanged; check the domain again " \
+                       "in a few minutes to finish setting it up.")
           end
 
           def releases_index
@@ -287,7 +289,17 @@ module Api
               site: site, actor: current_user, portal_url: website_portal_url, redirects: redirects,
               notes: params[:notes], request_id: request.request_id
             )
-            WebsitePublishJob.perform_later(release.id, site.organization_id, site.company_id, current_user.id)
+            unless enqueue_publish(release, site)
+              # Don't leave a release "building" that no job will ever deploy.
+              release.update!(status: "failed", notes: [ release.notes, "Publish failed: it couldn't be queued" ].compact.join("\n\n")
+                .truncate(WebsiteReleaseService::NOTES_MAX))
+              record_website_audit!(event_category: "publish", action: "tenant_site_release#publish", outcome: "error",
+                reason: "website_publish_queue_unavailable", record_type: "TenantSiteRelease", record_id: release.id.to_s)
+              return render json: {
+                error: "We couldn't start publishing right now. Nothing changed on your live site. Try again in a few minutes.",
+                code: "website_publish_queue_unavailable"
+              }, status: :service_unavailable
+            end
             render json: { release: serialize_release(release, site.reload) }, status: :accepted
           rescue WebsiteReleaseService::Refused => error
             refuse_website_action!(error.message, code: error.code, status: error.status, action: "tenant_site_release#publish",
@@ -490,16 +502,26 @@ module Api
             render json: { error: message, code: code }, status: status
           end
 
-          def website_host_failed!(error, action:, event_category:, record_type: nil, record_id: nil)
+          def website_host_failed!(error, action:, event_category:, record_type: nil, record_id: nil,
+                                   message: "The website host didn't respond. Nothing changed on your live site. Try again in a few minutes.")
             PayrollTelemetry.log(:error, "website_host_failed", error_class: error.class.name, action: action, request_id: request.request_id)
             in_website_scope do
               record_website_audit!(event_category: event_category, action: action, outcome: "error", reason: error.message,
                 record_type: record_type, record_id: record_id&.to_s, metadata: { error_class: error.class.name })
             end
             render json: {
-              error: "The website host didn't respond. Nothing changed on your live site. Try again in a few minutes.",
+              error: message,
               code: "website_host_unavailable"
             }, status: :bad_gateway
+          end
+
+          # True once the job is on the queue.
+          def enqueue_publish(release, site)
+            job = WebsitePublishJob.perform_later(release.id, site.organization_id, site.company_id, current_user.id)
+            job.present? && job.successfully_enqueued? != false
+          rescue StandardError => error
+            PayrollTelemetry.log(:error, "website_publish_enqueue_failed", release_id: release.id, error_class: error.class.name)
+            false
           end
 
           def redirect_rules_param

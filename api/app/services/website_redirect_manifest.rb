@@ -24,7 +24,7 @@ module WebsiteRedirectManifest
   MAX_RULES = 200
   STATUSES = [ 301, 302 ].freeze
   # A site path, optionally with :placeholders and a trailing * splat.
-  FROM_PATTERN = %r{\A/(?:[A-Za-z0-9\-._~]+|:[a-z_]{1,32})?(?:/(?:[A-Za-z0-9\-._~]+|:[a-z_]{1,32}))*(?:/\*)?/?\z}
+  FROM_PATTERN = %r{\A/(?!/)(?:(?:[A-Za-z0-9\-._~]+|:[a-z_]{1,32})(?:/(?:[A-Za-z0-9\-._~]+|:[a-z_]{1,32}))*(?:/\*)?/?)?\z}
   TO_PATH_PATTERN = %r{\A/(?!/)(?:[A-Za-z0-9\-._~/%=&?#]|:[a-z_]{1,32}|:splat)*\z}
   PLACEHOLDER = /:(?:splat|[a-z_]{1,32})/
   UNSAFE_CHARS = /\s|[[:cntrl:]]|\\/
