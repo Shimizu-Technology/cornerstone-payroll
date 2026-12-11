@@ -26,7 +26,10 @@ class OrganizationModuleSwitch < ApplicationRecord
 
   before_destroy :prevent_destroy
   after_commit { TaxPortalOriginRegistry.invalidate! if key == TAX_PRACTICE_CLIENT_PORTAL_KEY }
-  after_commit { WebsiteHostRegistry.invalidate_public_form_hosts! if key == WEBSITE_PUBLISHING_KEY }
+  # Public form and public tax intake origins (#988, #987) follow these switches.
+  after_commit do
+    WebsiteHostRegistry.invalidate_public_hosts! if [ WEBSITE_PUBLISHING_KEY, TAX_PRACTICE_PUBLIC_INTAKE_KEY ].include?(key)
+  end
 
   scope :open, -> { where(turned_off_at: nil) }
   scope :for_key, ->(key) { where(key: key) }

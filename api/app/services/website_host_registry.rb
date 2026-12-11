@@ -12,10 +12,19 @@ class WebsiteHostRegistry
   # published site host or verified custom domain.
   PUBLIC_FORMS_PATH = %r{\A/api/v1/public/website_forms/?\z}
   PUBLIC_FORMS_METHODS = %w[POST OPTIONS].freeze
-  PUBLIC_FORM_HOSTS_TTL = 45.seconds
+  PUBLIC_FORMS_CAPABILITY = "public_forms"
+  # Public Personal Tax Intake (#987): tenant_domain_resolve's capability for
+  # an organization site whose org.tax_practice.public_intake switch is on,
+  # and the only paths that accept such a site origin's non-credentialed CORS.
+  TAX_INTAKE_CAPABILITY = "tax_public_intake"
+  TAX_INTAKE_PATH = %r{\A/api/v1/public/tax_intake/submissions(?:/\h{8}-\h{4}-\h{4}-\h{4}-\h{12}/documents)?/?\z}
+  TAX_INTAKE_METHODS = %w[POST].freeze
+  # The snapshot of public hosts both answer CORS from.
+  PUBLIC_HOSTS_CAPABILITIES = [ PUBLIC_FORMS_CAPABILITY, TAX_INTAKE_CAPABILITY ].freeze
+  PUBLIC_HOSTS_TTL = 45.seconds
 
-  @public_form_hosts_version = 0
-  PUBLIC_FORM_HOSTS_LOCK = Mutex.new
+  @public_hosts_version = 0
+  PUBLIC_HOSTS_LOCK = Mutex.new
 
   class << self
     def base_domain(env: ENV)
@@ -130,33 +139,57 @@ class WebsiteHostRegistry
       nil
     end
 
+    # Resolves a browser Origin (origin_host's strict form) to its active
+    # site, live through tenant_domain_resolve, or nil. Public tax intake
+    # (#987) resolves every request this way.
+    def resolve_origin(origin, env: ENV)
+      host = origin_host(origin, env: env)
+      host && resolve(host, env: env)
+    end
+
     # True when the Origin belongs to a published site or verified custom
     # domain that takes public form posts. Answers from a short-lived snapshot
     # of every such host, so CORS preflights and throttled 429s never run a
     # query per visitor-supplied hostname. The form endpoint itself still
     # resolves each post live.
     def public_form_origin?(origin, env: ENV)
-      host = origin_host(origin, env: env)
-      host.present? && public_form_hosts(env: env).include?(host)
+      public_origin_capability?(origin, PUBLIC_FORMS_CAPABILITY, env: env)
     end
 
-    def public_form_hosts(env: ENV)
-      version = PUBLIC_FORM_HOSTS_LOCK.synchronize { @public_form_hosts_version.to_s }
-      key = [ "website-public-form-hosts", base_domain(env: env).to_s ]
-      RequestPathCache.store.fetch(key, version: version, expires_in: PUBLIC_FORM_HOSTS_TTL) do
-        load_public_form_hosts(env: env)
+    # The same for an organization site offering Public Personal Tax Intake
+    # (#987), for non-credentialed CORS on the intake routes; the intake
+    # endpoint still resolves each request live.
+    def public_tax_intake_origin?(origin, env: ENV)
+      public_origin_capability?(origin, TAX_INTAKE_CAPABILITY, env: env)
+    end
+
+    # host => the public capabilities tenant_domain_resolve grants it, for
+    # every published site host and verified custom domain of a tenant whose
+    # Website publishing switch is on. Built from active sites only, never
+    # keyed by a visitor's hostname, and dropped when a site, domain or
+    # publishing or intake switch changes.
+    def public_hosts(env: ENV)
+      version = PUBLIC_HOSTS_LOCK.synchronize { @public_hosts_version.to_s }
+      key = [ "website-public-hosts", base_domain(env: env).to_s ]
+      RequestPathCache.store.fetch(key, version: version, expires_in: PUBLIC_HOSTS_TTL) do
+        load_public_hosts(env: env)
       end
     end
 
-    def invalidate_public_form_hosts!
-      PUBLIC_FORM_HOSTS_LOCK.synchronize { @public_form_hosts_version += 1 }
+    def invalidate_public_hosts!
+      PUBLIC_HOSTS_LOCK.synchronize { @public_hosts_version += 1 }
     end
 
     private
 
+    def public_origin_capability?(origin, capability, env:)
+      host = origin_host(origin, env: env)
+      host.present? && public_hosts(env: env).fetch(host, []).include?(capability)
+    end
+
     # Published hosts of every tenant whose Website publishing switch is on,
     # each confirmed through tenant_domain_resolve.
-    def load_public_form_hosts(env:)
+    def load_public_hosts(env:)
       org_ids, company_scopes = TenantScope.as_system(reason: "List tenants with Website publishing on") do
         [
           OrganizationModuleSwitch.for_key(OrganizationModuleSwitch::WEBSITE_PUBLISHING_KEY).open.distinct.pluck(:organization_id),
@@ -170,7 +203,10 @@ class WebsiteHostRegistry
       candidates += company_scopes.flat_map do |organization_id, company_id|
         TenantScope.with_website_company(organization_id, company_id) { published_hosts(TenantSite.for_company(company_id), env: env) }
       end
-      candidates.uniq.select { |host| resolve(host, env: env)&.fetch(:active_capabilities)&.include?("public_forms") }.to_set.freeze
+      candidates.uniq.each_with_object({}) do |host, hosts|
+        capabilities = Array(resolve(host, env: env)&.fetch(:active_capabilities)) & PUBLIC_HOSTS_CAPABILITIES
+        hosts[host] = capabilities.freeze if capabilities.any?
+      end.freeze
     end
 
     def published_hosts(sites, env:)

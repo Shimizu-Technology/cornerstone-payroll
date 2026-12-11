@@ -167,7 +167,7 @@ class ScanTaxReturnDocumentJob < ApplicationJob
 
   def promote!(document, storage)
     vault_key = TaxDocumentStorage.key_for(TaxDocumentStorage::VAULT_PREFIX, organization_id: document.organization_id,
-      tax_return_id: document.tax_return_id, filename: document.filename)
+      filename: document.filename, **document.storage_namespace)
     begin
       storage.promote!(document.quarantine_key, vault_key, content_type: document.content_type,
         checksum: document.checksum_sha256, byte_size: document.byte_size)

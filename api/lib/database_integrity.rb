@@ -37,6 +37,7 @@ require_relative "../db/migrate/support/tax_client_portal_guards"
 require_relative "../db/migrate/support/website_module_guards"
 require_relative "../db/migrate/support/tax_client_portal_core_guards"
 require_relative "../db/migrate/support/certified_payroll_guards"
+require_relative "../db/migrate/support/tax_intake_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -72,7 +73,8 @@ module DatabaseIntegrity
     WebsiteModuleGuards::APPEND_NAME => WebsiteModuleGuards::SECURITY_DEFINER_ATTRIBUTES,
     WebsiteModuleGuards::DOMAIN_RESOLVE_NAME => WebsiteModuleGuards::SECURITY_DEFINER_ATTRIBUTES,
     TaxClientPortalCoreGuards::GUARD_FUNCTION_NAME => TaxClientPortalCoreGuards::TRIGGER_FUNCTION_ATTRIBUTES,
-    CertifiedPayrollGuards::TRIGGER_FUNCTION_NAME => CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES
+    CertifiedPayrollGuards::TRIGGER_FUNCTION_NAME => CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    TaxIntakeGuards::GUARD_FUNCTION_NAME => TaxIntakeGuards::TRIGGER_FUNCTION_ATTRIBUTES
   }.freeze
 
   def self.install!(connection = ActiveRecord::Base.connection)
@@ -165,7 +167,7 @@ module DatabaseIntegrity
       TaxPracticeAccessGuards.schema_sql(schema) +
       TaxClientMasterGuards.schema_sql(schema, include_website: true) +
       TaxReturnWorkflowGuards.schema_sql(schema) +
-      TaxReturnDocumentGuards.schema_sql(schema) +
+      TaxReturnDocumentGuards.schema_sql(schema, include_intake: true) +
       TaxReturnConsentGuards.schema_sql(schema, include_rendered_text: true) +
       InvoiceTaxPracticeOriginGuards.schema_sql(schema) +
       PracticeOperationsGuards.schema_sql(schema) +
@@ -174,7 +176,8 @@ module DatabaseIntegrity
       TaxClientPortalGuards.schema_sql(schema) +
       WebsiteModuleGuards.schema_sql(schema) +
       TaxClientPortalCoreGuards.schema_sql(schema) +
-      CertifiedPayrollGuards.schema_sql(schema)
+      CertifiedPayrollGuards.schema_sql(schema) +
+      TaxIntakeGuards.schema_sql(schema)
   end
 
   def self.normalize_trigger(definition, namespace)

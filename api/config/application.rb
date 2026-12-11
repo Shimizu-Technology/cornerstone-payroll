@@ -28,6 +28,7 @@ require "action_cable/engine"
 # you've limited to :test, :development, or :production.
 Bundler.require(*Rails.groups)
 require_relative "../lib/multipart_upload_body_limit"
+require_relative "../lib/public_tax_intake_body_limit"
 
 module Api
   class Application < Rails::Application
@@ -82,6 +83,8 @@ module Api
     config.middleware.insert_after ActionDispatch::RequestId, WriteMaintenance
     # After CORS, so a refused upload is still readable by the browser.
     config.middleware.insert_after WriteMaintenance, MultipartUploadBodyLimit
+    # Anonymous public tax intake questionnaires are capped before parsing (#987).
+    config.middleware.insert_after MultipartUploadBodyLimit, PublicTaxIntakeBodyLimit
 
     trusted_proxy_cidrs = ENV.fetch("TRUSTED_PROXY_CIDRS", "")
                                .split(",")

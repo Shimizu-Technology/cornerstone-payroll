@@ -7073,6 +7073,41 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.check_constraint "relationship IS NULL OR char_length(relationship::text) <= 100", name: "tax_dependents_relationship_check"
   end
 
+  create_table "tax_intake_submissions", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.bigint "tax_client_id"
+    t.bigint "tax_return_id"
+    t.bigint "matched_tax_client_id"
+    t.string "source", default: "public_intake", null: false
+    t.string "status", default: "pending_review", null: false
+    t.text "payload", null: false
+    t.string "upload_token_digest", null: false
+    t.timestamptz "upload_token_expires_at", null: false
+    t.timestamptz "upload_token_revoked_at"
+    t.integer "upload_files_count", default: 0, null: false
+    t.bigint "upload_bytes_total", default: 0, null: false
+    t.timestamptz "submitted_at", null: false
+    t.bigint "reviewed_by_id"
+    t.timestamptz "reviewed_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["id", "organization_id"], name: "idx_tax_intake_submissions_tenant_key", unique: true
+    t.index ["matched_tax_client_id", "organization_id"], name: "idx_tax_intake_submissions_matched_client", where: "(matched_tax_client_id IS NOT NULL)"
+    t.index ["organization_id", "status", "submitted_at"], name: "idx_tax_intake_submissions_org_status_submitted"
+    t.index ["reviewed_by_id"], name: "idx_tax_intake_submissions_reviewed_by", where: "(reviewed_by_id IS NOT NULL)"
+    t.index ["tax_client_id", "organization_id"], name: "idx_tax_intake_submissions_client", where: "(tax_client_id IS NOT NULL)"
+    t.index ["tax_return_id", "tax_client_id", "organization_id"], name: "idx_tax_intake_submissions_return_client", where: "(tax_return_id IS NOT NULL)"
+    t.index ["upload_token_digest"], name: "idx_tax_intake_submissions_upload_token_digest", unique: true
+    t.check_constraint "source::text = ANY (ARRAY['public_intake'::character varying, 'kiosk'::character varying]::text[])", name: "tax_intake_submissions_source_check"
+    t.check_constraint "status::text = 'pending_review'::text AND tax_client_id IS NULL AND tax_return_id IS NULL AND reviewed_at IS NULL AND reviewed_by_id IS NULL OR (status::text = ANY (ARRAY['approved_new'::character varying, 'merged'::character varying, 'kept_separate'::character varying]::text[])) AND tax_client_id IS NOT NULL AND reviewed_at IS NOT NULL AND upload_token_revoked_at IS NOT NULL OR status::text = 'rejected'::text AND tax_client_id IS NULL AND tax_return_id IS NULL AND reviewed_at IS NOT NULL AND upload_token_revoked_at IS NOT NULL", name: "tax_intake_submissions_review_lifecycle_check"
+    t.check_constraint "status::text = ANY (ARRAY['pending_review'::character varying, 'approved_new'::character varying, 'merged'::character varying, 'kept_separate'::character varying, 'rejected'::character varying]::text[])", name: "tax_intake_submissions_status_check"
+    t.check_constraint "tax_return_id IS NULL OR tax_client_id IS NOT NULL", name: "tax_intake_submissions_return_needs_client"
+    t.check_constraint "upload_bytes_total >= 0 AND upload_bytes_total <= 104857600", name: "tax_intake_submissions_upload_bytes_total_check"
+    t.check_constraint "upload_files_count >= 0 AND upload_files_count <= 15", name: "tax_intake_submissions_upload_files_count_check"
+    t.check_constraint "upload_token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tax_intake_submissions_upload_token_digest_check"
+    t.check_constraint "upload_token_expires_at > submitted_at", name: "tax_intake_submissions_upload_token_expiry_check"
+  end
+
   create_table "tax_practice_notifications", force: :cascade do |t|
     t.bigint "organization_id", null: false
     t.bigint "tax_client_id"
@@ -7237,8 +7272,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
 
   create_table "tax_return_documents", force: :cascade do |t|
     t.bigint "organization_id", null: false
-    t.bigint "tax_client_id", null: false
-    t.bigint "tax_return_id", null: false
+    t.bigint "tax_client_id"
+    t.bigint "tax_return_id"
     t.string "category", default: "other", null: false
     t.string "filename", null: false
     t.string "content_type", null: false
@@ -7257,6 +7292,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.bigint "deleted_by_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.uuid "tax_intake_submission_id"
     t.index ["deleted_by_id", "organization_id"], name: "idx_tax_return_documents_deleted_by", where: "(deleted_by_id IS NOT NULL)"
     t.index ["id", "organization_id"], name: "idx_tax_return_documents_tenant_key", unique: true
     t.index ["id", "tax_client_id", "organization_id"], name: "idx_tax_return_documents_client_tenant_key", unique: true
@@ -7266,6 +7302,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.index ["quarantine_key"], name: "idx_tax_return_documents_quarantine_key", unique: true, where: "(quarantine_key IS NOT NULL)"
     t.index ["storage_key"], name: "idx_tax_return_documents_storage_key", unique: true, where: "(storage_key IS NOT NULL)"
     t.index ["tax_client_id", "organization_id"], name: "idx_tax_return_documents_client"
+    t.index ["tax_intake_submission_id", "organization_id"], name: "idx_tax_return_documents_intake_submission", where: "(tax_intake_submission_id IS NOT NULL)"
     t.index ["tax_return_id", "tax_client_id", "organization_id"], name: "idx_tax_return_documents_return_client"
     t.index ["uploaded_by_id", "organization_id"], name: "idx_tax_return_documents_uploaded_by", where: "(uploaded_by_id IS NOT NULL)"
     t.check_constraint "byte_size >= 1 AND byte_size <= 52428800", name: "tax_return_documents_byte_size_check"
@@ -7279,10 +7316,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.check_constraint "deleted_at IS NULL OR client_visible = false", name: "tax_return_documents_deleted_hidden"
     t.check_constraint "description IS NULL OR char_length(description::text) <= 500", name: "tax_return_documents_description_check"
     t.check_constraint "legacy_uploaded_by_name IS NULL OR char_length(legacy_uploaded_by_name::text) <= 200", name: "tax_return_documents_legacy_uploaded_by_name_check"
-    t.check_constraint "quarantine_key IS NULL OR char_length(quarantine_key::text) <= 1024 AND quarantine_key::text !~ '(^|/)\\.\\.(/|$)'::text AND starts_with(quarantine_key::text, ((('tax_quarantine/org/'::text || organization_id) || '/tax_returns/'::text) || tax_return_id) || '/'::text)", name: "tax_return_documents_quarantine_key_namespace"
+    t.check_constraint "quarantine_key IS NULL OR char_length(quarantine_key::text) <= 1024 AND quarantine_key::text !~ '(^|/)\\.\\.(/|$)'::text AND (COALESCE(starts_with(quarantine_key::text, ((('tax_quarantine/org/'::text || organization_id) || '/tax_returns/'::text) || tax_return_id) || '/'::text), false) OR COALESCE(starts_with(quarantine_key::text, ((('tax_quarantine/org/'::text || organization_id) || '/tax_intake/'::text) || tax_intake_submission_id) || '/'::text), false))", name: "tax_return_documents_quarantine_key_namespace"
     t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "tax_return_documents_scan_status_check"
-    t.check_constraint "storage_key IS NULL OR char_length(storage_key::text) <= 1024 AND storage_key::text !~ '(^|/)\\.\\.(/|$)'::text AND starts_with(storage_key::text, ((('tax_vault/org/'::text || organization_id) || '/tax_returns/'::text) || tax_return_id) || '/'::text)", name: "tax_return_documents_storage_key_namespace"
+    t.check_constraint "storage_key IS NULL OR char_length(storage_key::text) <= 1024 AND storage_key::text !~ '(^|/)\\.\\.(/|$)'::text AND (COALESCE(starts_with(storage_key::text, ((('tax_vault/org/'::text || organization_id) || '/tax_returns/'::text) || tax_return_id) || '/'::text), false) OR COALESCE(starts_with(storage_key::text, ((('tax_vault/org/'::text || organization_id) || '/tax_intake/'::text) || tax_intake_submission_id) || '/'::text), false))", name: "tax_return_documents_storage_key_namespace"
     t.check_constraint "storage_key IS NULL OR scan_status::text = 'clean'::text", name: "tax_return_documents_vault_only_clean"
+    t.check_constraint "tax_intake_submission_id IS NULL OR byte_size <= 26214400", name: "tax_return_documents_intake_byte_size"
+    t.check_constraint "tax_intake_submission_id IS NULL OR upload_source::text = 'public_intake'::text", name: "tax_return_documents_intake_source"
+    t.check_constraint "tax_return_id IS NOT NULL AND tax_client_id IS NOT NULL OR tax_return_id IS NULL AND tax_client_id IS NULL AND tax_intake_submission_id IS NOT NULL", name: "tax_return_documents_attached_or_staged"
     t.check_constraint "upload_source::text = ANY (ARRAY['staff'::character varying::text, 'portal'::character varying::text, 'public_intake'::character varying::text, 'legacy_import'::character varying::text])", name: "tax_return_documents_upload_source_check"
   end
 
@@ -10876,6 +10916,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
   add_foreign_key "tax_config_audit_logs", "annual_tax_configs"
   add_foreign_key "tax_dependents", "organizations", on_delete: :restrict
   add_foreign_key "tax_dependents", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_dependents_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_intake_submissions", "organizations", on_delete: :restrict
+  add_foreign_key "tax_intake_submissions", "tax_clients", column: ["matched_tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_intake_submissions_matched_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_intake_submissions", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_intake_submissions_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_intake_submissions", "tax_returns", column: ["tax_return_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_intake_submissions_tax_return_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_intake_submissions", "users", column: "reviewed_by_id", name: "fk_tax_intake_submissions_reviewed_by", on_delete: :restrict
   add_foreign_key "tax_practice_notifications", "organizations", on_delete: :restrict
   add_foreign_key "tax_practice_notifications", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_practice_notifications_tax_client_tenant", on_delete: :restrict
   add_foreign_key "tax_practice_notifications", "tax_returns", column: ["tax_return_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_practice_notifications_tax_return_client", on_delete: :restrict
@@ -10892,6 +10937,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
   add_foreign_key "tax_return_consents", "users", column: "signer_user_id", name: "fk_tax_return_consents_signer_user", on_delete: :restrict
   add_foreign_key "tax_return_documents", "organizations", on_delete: :restrict
   add_foreign_key "tax_return_documents", "tax_clients", column: ["tax_client_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_return_documents_tax_client_tenant", on_delete: :restrict
+  add_foreign_key "tax_return_documents", "tax_intake_submissions", column: ["tax_intake_submission_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_return_documents_intake_submission_tenant", on_delete: :restrict
   add_foreign_key "tax_return_documents", "tax_returns", column: ["tax_return_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_return_documents_tax_return_tenant", on_delete: :restrict
   add_foreign_key "tax_return_documents", "tax_returns", column: ["tax_return_id", "tax_client_id", "organization_id"], primary_key: ["id", "tax_client_id", "organization_id"], name: "fk_tax_return_documents_tax_return_client_tenant", on_delete: :restrict
   add_foreign_key "tax_return_documents", "users", column: ["deleted_by_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_tax_return_documents_deleted_by_tenant", on_delete: :restrict

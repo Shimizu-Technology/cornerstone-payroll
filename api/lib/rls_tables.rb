@@ -129,7 +129,7 @@ module RlsTables
     practice_client_operation_assignments practice_daily_tasks practice_operation_cycles practice_operation_tasks
     practice_operation_template_tasks practice_operation_templates practice_service_tasks practice_service_types
     tax_audit_logs tax_client_account_links tax_client_contacts tax_client_service_types tax_clients
-    tax_compliance_templates tax_dependents tax_practice_notifications tax_practice_settings tax_return_consents
+    tax_compliance_templates tax_dependents tax_intake_submissions tax_practice_notifications tax_practice_settings tax_return_consents
     tax_return_documents tax_return_income_sources tax_return_workflow_events tax_returns tax_transmittals
     tax_workflow_stages
   ].freeze
@@ -182,20 +182,44 @@ module RlsTables
     "tax_compliance_templates" => {
       portal: { organization_wide: true, condition: "status <> 'draft'" }.freeze
     }.freeze,
+    # An anonymous intake session (#987) reads, inserts and updates only its
+    # own submission, and inserts or updates it only while it is pending
+    # review with an unrevoked, unexpired upload token, so staff review
+    # revokes the token in PostgreSQL too.
+    "tax_intake_submissions" => {
+      intake: {
+        submission_column: "id", commands: %i[select insert update],
+        insert_condition: "status = 'pending_review' AND upload_token_revoked_at IS NULL AND tax_client_id IS NULL " \
+          "AND tax_return_id IS NULL AND reviewed_at IS NULL AND reviewed_by_id IS NULL",
+        update_condition: "status = 'pending_review' AND upload_token_revoked_at IS NULL " \
+          "AND upload_token_expires_at > now() AND tax_client_id IS NULL AND tax_return_id IS NULL"
+      }.freeze
+    }.freeze,
     # A portal session reads only its own client's undeleted, client_visible
     # documents on a published (portal_visible) return that scanned clean,
     # plus its own portal uploads in any scan state (downloads still require
     # clean, #973). A document on a return unpublished later, or staged with
     # no return, stays invisible. It inserts only pending, client_visible
     # portal uploads in quarantine on a published return that takes
-    # documents (#984).
+    # documents (#984). An intake session reads its own submission's
+    # unattached public intake uploads only while that submission's token is
+    # open, and stages one only as a live, pending upload (#987), so a revoked
+    # or expired token reads and writes nothing.
     "tax_return_documents" => {
       portal: { client_column: "tax_client_id", visible_column: "client_visible",
                 condition: "deleted_at IS NULL AND (scan_status = 'clean' OR upload_source = 'portal') " \
                   "AND EXISTS (#{PORTAL_DOCUMENT_RETURN} AND r.portal_visible = true)",
                 commands: %i[select insert],
                 insert_condition: "upload_source = 'portal' AND scan_status = 'pending' AND storage_key IS NULL " \
-                  "AND EXISTS (#{PORTAL_DOCUMENT_RETURN} AND r.portal_visible = true AND r.documents_enabled = true)" }.freeze
+                  "AND EXISTS (#{PORTAL_DOCUMENT_RETURN} AND r.portal_visible = true AND r.documents_enabled = true)" }.freeze,
+      intake: {
+        submission_column: "tax_intake_submission_id",
+        condition: "tax_return_id IS NULL AND tax_client_id IS NULL AND upload_source = 'public_intake' AND EXISTS (" \
+          "SELECT 1 FROM tax_intake_submissions s WHERE s.id = tax_return_documents.tax_intake_submission_id " \
+          "AND s.organization_id = tax_return_documents.organization_id AND s.status = 'pending_review' " \
+          "AND s.upload_token_revoked_at IS NULL AND s.upload_token_expires_at > now())",
+        insert_condition: "scan_status = 'pending' AND deleted_at IS NULL"
+      }.freeze
     }.freeze
   }.freeze
   # RlsDatabase.install_website_policy! options per Website table (#986).
