@@ -165,6 +165,53 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       )
     end
 
+    describe "query count" do
+      # Each paycheck carries an earnings line and an active payroll field, the
+      # two records the year-to-date totals once read one paycheck at a time.
+      def add_dashboard_paychecks(count)
+        count.times do
+          worker = create(:employee, company: company, department: department)
+          item = create(:payroll_item, pay_period: native_period, employee: worker, company: company,
+            gross_pay: 1000, net_pay: 800, total_deductions: 200)
+          PayrollItemEarning.create!(payroll_item: item, category: "regular", label: "Regular Pay", amount: 1000, hours: 80)
+          create(:payroll_item_field_entry, payroll_item: item, label: "Spot bonus", amount: 25)
+        end
+      end
+
+      def dashboard_queries
+        queries = []
+        callback = lambda do |_name, _start, _finish, _id, payload|
+          next if payload[:cached] || payload[:name] == "SCHEMA" || payload[:sql].match?(/\A\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|SET|RESET)/)
+
+          queries << payload[:sql]
+        end
+        ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { get "/api/v1/admin/reports/dashboard" }
+        expect(response).to have_http_status(:ok)
+        queries
+      end
+
+      it "reads the year-to-date totals with the same number of queries however many paychecks the year holds" do
+        add_dashboard_paychecks(2)
+        get "/api/v1/admin/reports/dashboard"
+        small = dashboard_queries.size
+        add_dashboard_paychecks(10)
+        large = dashboard_queries.size
+
+        expect(large).to eq(small)
+        expect(response.parsed_body.dig("stats", "ytd_totals", "employee_count")).to eq(13)
+      end
+
+      it "loads the year's paychecks and their lines in separate queries, not one joined eager load" do
+        add_dashboard_paychecks(3)
+        queries = dashboard_queries
+
+        # A joined eager load aliases every column (t0_r0, t1_r0, ...) and repeats each
+        # paycheck once per earning, field and deduction row: 2.8 s for a 100-person year.
+        expect(queries.grep(/"payroll_items"\."id" AS t0_r0/)).to be_empty
+        expect(queries.grep(/FROM "payroll_item_earnings" WHERE "payroll_item_earnings"\."payroll_item_id" IN/).size).to eq(1)
+      end
+    end
+
     it "selects the current regular workflow before a later empty draft or adjustment" do
       current = create(:pay_period, company: company, start_date: "2026-10-01", end_date: "2026-10-15", pay_date: "2026-10-31")
       create(:pay_period, company: company, start_date: "2026-11-01", end_date: "2026-11-15", pay_date: "2026-11-30")
