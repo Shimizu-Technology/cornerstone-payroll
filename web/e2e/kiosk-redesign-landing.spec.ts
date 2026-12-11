@@ -1,11 +1,13 @@
 // The landing map (kiosk spec 4.22, 11.4 #6, acceptance #8): for every
-// screen-changing tap, at five sizes and at normal and +40% text, measure the
+// screen-changing tap, at five sizes and on phones turned sideways (667×375,
+// 844×390), at normal and +40% text, measure the
 // trigger's box, tap its centre, and list every enabled control on the new screen
 // that overlaps the box.
 //
 // - Tablets (all three sizes, both text sizes) and 390×844 at normal text: no
 //   overlap except the controls the map allows there.
-// - Short phones (375×667, and 390×844 at +40%) and the manager and offline steps:
+// - Short phones (375×667, and 390×844 at +40%), phones turned sideways, and the
+//   manager and offline steps:
 //   every overlap must be covered by the landing guard. The spec proves it by
 //   pressing the overlapping control at the point nearest the tap and checking the
 //   press is dropped (no screen change, no punch), inside the 1 s forward lock and
@@ -14,7 +16,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import {
   TEXT_SIZES,
-  VIEWPORTS,
+  LANDING_VIEWPORTS,
   advance,
   boxOf,
   centerOf,
@@ -28,7 +30,7 @@ import {
   viewportTag,
   type Box,
   type TextSize,
-  type Viewport,
+  type LandingViewport,
 } from './kiosk-redesign-fixtures';
 import { TRANSITIONS, reachTrigger } from './kiosk-redesign-transitions';
 
@@ -41,9 +43,13 @@ const GUARD_PX = 48;
 const RETAP_ROUNDS_MS = [200, 1_200, 1_600];
 const RETAP_ROUND_SPAN_MS = 250;
 
-/** Where the map can't separate everything and the landing guard covers it (4.22; revision-5 changelog). */
-function guardCovered(vp: Viewport, text: TextSize): boolean {
-  return vp.name === '375x667' || (vp.name === '390x844' && text.pseudo);
+/**
+ * Where the map can't separate everything and the landing guard covers it (4.22; revision-5
+ * changelog): the short phone, the taller one at +40%, and phones turned sideways, where about
+ * 300 px under the header holds every screen's actions in the same right-hand column.
+ */
+function guardCovered(vp: LandingViewport, text: TextSize): boolean {
+  return vp.name === '375x667' || (vp.name === '390x844' && text.pseudo) || vp.name === '667x375' || vp.name === '844x390';
 }
 
 /**
@@ -52,26 +58,51 @@ function guardCovered(vp: Viewport, text: TextSize): boolean {
  */
 const EXPECTED_GUARD_COVERED: Record<string, string[]> = {
   '375x667 normal': [
-    'startBreak→breakType', 'backToWork(meal)→mealQuestion', 'goHome(meal)→mealQuestion', 'clockOut(short)→shortCheck',
+    'backToWork(meal)→mealQuestion', 'backToWork(422 over 30)→mealQuestion', 'goHome(meal)→mealQuestion', 'clockOut(short)→shortCheck',
     'stillWorking→actions', 'forgotBreak→actions', 'goBack(short)→actions', 'continue→lost clock-in',
     'stillOnBreak→actions', 'stillWorking(long break)→chained check', 'chained stillOnBreak→actions',
     'chained forgotBreak→actions', 'stillHereYes→worker',
   ],
   '375x667 +40%': [
-    'startBreak→breakType', 'goHome(meal)→mealQuestion', 'clockOut(short)→shortCheck',
+    'backToWork(meal)→mealQuestion', 'backToWork(422 over 30)→mealQuestion', 'goHome(meal)→mealQuestion', 'clockOut(short)→shortCheck',
     'stillWorking→actions', 'stillOnBreak→actions', 'forgotBreak→actions', 'goBack(short)→actions', 'continue→lost clock-in',
     'continue→actions', 'newShift→actions',
     'stillWorking(long break)→chained check', 'chained stillOnBreak→actions', 'chained forgotBreak→actions',
-    'tryNow(saveFailed)→success',
+    'tryNow(saveFailed)→success', 'leaving→success', 'stillHereYes→worker',
   ],
   // p3.04 (#877) extended idle.forgot ("Ask your manager for a new one."); at +40% text this
   // wraps to two lines on 390 px, causing the flex-end keypad column to shift Continue up into
   // the pagination zone on the actions screen. The landing guard covers the overlap.
   '390x844 +40%': [
-    'startBreak→breakType', 'backToWork(meal)→mealQuestion', 'clockOut(short)→shortCheck',
+    'backToWork(meal)→mealQuestion', 'clockOut(short)→shortCheck',
     'stillWorking→actions', 'stillOnBreak→actions', 'forgotBreak→actions', 'goBack(short)→actions',
-    'continue→lost clock-in', 'continue→actions', 'forgotOut(on break)→countdown',
+    'continue→lost clock-in', 'continue→actions',
     'stillWorking(long break)→chained check', 'chained stillOnBreak→actions', 'chained forgotBreak→actions',
+    'stillHereYes→worker',
+  ],
+  // Phones turned sideways: Continue, the answers and Undo all sit in the one right-hand column, so
+  // the next screen's actions land near the tap and the guard drops them (proved below).
+  '667x375 normal': [
+    'back(mealQuestion)→actions', 'continue→breakCheck', 'continue→shiftCheck', 'goBack(short)→actions',
+    'goHome(meal)→mealQuestion', 'stillHereYes→worker', 'stillOnBreak→actions',
+    'stillWorking(long break)→chained check', 'stillWorking→actions', 'undo(break start)→actions',
+    'undo(meal go home)→actions', 'undo→actions',
+  ],
+  '667x375 +40%': [
+    'back(mealQuestion)→actions', 'continue→actions', 'continue→breakCheck', 'continue→lost clock-in',
+    'continue→shiftCheck', 'goBack(short)→actions', 'goHome(meal)→mealQuestion', 'stillHereYes→worker',
+    'stillOnBreak→actions', 'stillWorking(long break)→chained check', 'stillWorking→actions',
+    'undo(break start)→actions', 'undo(meal go home)→actions', 'undo→actions',
+  ],
+  '844x390 normal': [
+    'back(mealQuestion)→actions', 'continue→breakCheck', 'continue→shiftCheck', 'stillHereYes→worker',
+    'stillWorking→actions', 'undo(break start)→actions', 'undo(meal go home)→actions', 'undo→actions',
+  ],
+  '844x390 +40%': [
+    'back(mealQuestion)→actions', 'continue→actions', 'continue→breakCheck', 'continue→lost clock-in',
+    'continue→shiftCheck', 'goBack(short)→actions', 'goHome(meal)→mealQuestion', 'stillHereYes→worker',
+    'stillOnBreak→actions', 'stillWorking(long break)→chained check', 'stillWorking→actions',
+    'undo(break start)→actions', 'undo(meal go home)→actions', 'undo→actions',
   ],
 };
 
@@ -83,11 +114,6 @@ const EXPECTED_GUARD_COVERED: Record<string, string[]> = {
 const KNOWN_DEVIATIONS: Record<string, string[]> = {
   // Still here's Yes reaches into Start break's hit area (its box plus 4 px); the tap centre is 34 px clear.
   '390x844 normal': ['stillHereYes→worker'],
-  // The meal answers (Go home) land on the countdown's "End break and clock out now" (spec 4.22:
-  // "now" belongs in the safe zone, clear of every trigger). The guard drops a retap there, but
-  // once the 2 s guard and the 1 s lock are over, a slow "did it take?" tap on that spot saves at
-  // once and skips the 5 s count. Allowed on this guard-covered size only as a deviation, for W2/W3.
-  '390x844 +40%': ['mealNo(go home)→countdown', 'mealYes(go home)→countdown'],
 };
 
 interface Control extends Box { text: string; key: string }
@@ -136,7 +162,7 @@ async function allowedKeys(page: Page, selectors: string[]): Promise<Set<string>
   return new Set(all);
 }
 
-for (const vp of VIEWPORTS) {
+for (const vp of LANDING_VIEWPORTS) {
   for (const text of TEXT_SIZES) {
     const config = `${vp.name} ${text.name}`;
     test.describe(`kiosk landing map ${config} ${viewportTag(vp)}`, () => {

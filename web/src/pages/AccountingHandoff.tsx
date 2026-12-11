@@ -286,7 +286,7 @@ export function AccountingHandoff() {
       <Header
         contextLabel="Staff Operations"
         contextValue="Accounting re-keying"
-        title="Re-keying Log"
+        title="Re-keying log"
         description="Log how long it takes to re-key each committed payroll into QuickBooks, and how many errors you catch, so a future journal export is judged on real numbers."
         actions={
           <Button variant="outline" onClick={() => setReloadKey(key => key + 1)} disabled={loading}>

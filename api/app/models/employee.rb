@@ -4,6 +4,7 @@ class Employee < ApplicationRecord
   validates :name_suffix, inclusion: { in: %w[JR SR II III IV V VI] }, allow_blank: true
   before_validation { self.name_suffix = name_suffix.to_s.strip.upcase.delete(".").presence }
   include TracksRecordCreation
+  include SsaFilingAddress
 
   belongs_to :created_by, class_name: "User", optional: true
   include PayrollAdjustable

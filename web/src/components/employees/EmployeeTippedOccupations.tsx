@@ -1,4 +1,5 @@
 import { useCompany } from '@/contexts/CompanyContext';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -24,7 +25,7 @@ export function EmployeeTippedOccupations({ employeeId, companyId, readOnly }: {
   const [endDate, setEndDate] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
+  const { notify } = useFeedback();
 
   useEffect(() => {
     let active = true;
@@ -42,19 +43,17 @@ export function EmployeeTippedOccupations({ employeeId, companyId, readOnly }: {
     setStartDate('');
     setEndDate(row === 'add' ? '' : row.effective_to ?? '');
     setError('');
-    setMessage('');
   }
 
   async function save(action: () => ReturnType<typeof tippedOccupationsApi.history>, success: string) {
     setSaving(true);
     setError('');
-    setMessage('');
     try {
       setHistory(await action());
       setEditing(undefined);
-      setMessage(success);
+      notify({ tone: 'success', message: success });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save the occupation code.');
+      notify({ tone: 'error', message: err instanceof Error ? err.message : 'Could not save the occupation code.' });
     } finally {
       setSaving(false);
     }
@@ -125,7 +124,6 @@ export function EmployeeTippedOccupations({ employeeId, companyId, readOnly }: {
           </form>
         )}
         {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
-        {message && <p role="status" className="text-sm">{message}</p>}
       </CardContent>
     </Card>
   );

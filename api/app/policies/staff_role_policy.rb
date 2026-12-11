@@ -267,6 +267,7 @@ class StaffRolePolicy
     "api/v1/admin/users#two_step_setup" => :reset_two_step_sign_in,
     "api/v1/admin/users#reset_two_step" => :reset_two_step_sign_in,
     "api/v1/admin/users#sign_out_everywhere" => :reset_two_step_sign_in,
+    "api/v1/admin/users#lookup_phone_number" => :reset_two_step_sign_in,
     "api/v1/admin/pay_periods#corrected_hours" => :payroll_operations,
     "api/v1/admin/pay_periods#connect_corrected_hours" => :payroll_operations,
     "api/v1/admin/annual_retirement_limits#create" => :manage_platform,

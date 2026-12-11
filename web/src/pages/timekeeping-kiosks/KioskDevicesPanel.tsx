@@ -32,11 +32,12 @@ interface KioskDevicesPanelProps {
   reload: () => Promise<void>;
   revokingId: string | null;
   onRevoke: (device: AdminKioskDevice) => void;
+  onNewCode?: (device: AdminKioskDevice) => void;
 }
 
 const ALERT_NOTE = 'Kiosk admins were emailed about possible PIN guessing. Each unlock is recorded.';
 
-export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRevoke }: KioskDevicesPanelProps) {
+export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRevoke, onNewCode }: KioskDevicesPanelProps) {
   const now = new Date();
   const timeZoneBySite = new Map(workspace.sites.map((site) => [site.id, site.timezone]));
   const companyLock = workspace.company_lock;
@@ -245,11 +246,19 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                             {device.re_pair_required ? 'Remove old pairing' : 'Revoke kiosk'}
                           </Button>
                         )}
+                        {workspace.module_open && device.status === 'pending_pairing' && (
+                          <Button type="button" size="sm" variant="outline" disabled={revokingId !== null} onClick={() => onNewCode?.(device)}>New code</Button>
+                        )}
                       </div>
                       {/* Reserved under the buttons so a refusal never moves them (UI-07). */}
                       <p role="status" aria-live="polite" data-testid={`device-feedback-${device.id}`} className="mt-1 min-h-5 max-w-sm text-xs text-red-700">
                         {rowErrors[device.id] ?? ''}
                       </p>
+                      {workspace.module_open && device.status === 'pending_pairing' && (
+                        <p className="mt-1 max-w-sm text-xs text-amber-800">
+                          Pairing is waiting for the tablet{device.pairing_expired ? ' and its code has expired' : ''}. Generate a fresh code here if needed.
+                        </p>
+                      )}
                       {pause?.scope === 'company' && (
                         <p className="max-w-sm text-xs text-neutral-600">Use Unlock all time clocks to reopen it.</p>
                       )}

@@ -397,7 +397,7 @@ describe('PayPeriods delete confirmation', () => {
       ...editablePeriod, employee_count: employeeCount,
       payroll_items: [{ id: 1, hours_worked: hours }],
     } });
-    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    render(<FeedbackProvider><MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter></FeedbackProvider>);
     fireEvent.click((await screen.findAllByRole('button', { name: 'Delete' }))[0]);
     return screen.findByRole('dialog', { name: 'Delete unfinished pay run?' });
   };

@@ -1,7 +1,86 @@
 # frozen_string_literal: true
 
 module TimekeepingPhoneClockGuards
-  def self.schema_sql
+  # With worker undo (20261209153000), a worker at the kiosk may undo a
+  # just-saved punch within 30 seconds of its timestamp (the service enforces a
+  # 15-second window; the trigger uses only row timestamps, never wall-clock
+  # now(), so travel_to specs stay deterministic):
+  # - an active working shift may transition to 'undone' within 30s of clocked_in_at;
+  # - a completed shift may reopen once (OLD.undo_reopened_at IS NULL) within
+  #   30s of OLD.clocked_out_at;
+  # - a punch may be stamped undone_at / undone_action_key once within 30s of
+  #   occurred_at, while timekeeping_clock_actions remains strictly append-only.
+  def self.schema_sql(include_worker_undo: false)
+    shift_undo_guards = if include_worker_undo
+      <<~SQL.gsub(/^(?=.)/, "        ")
+        IF OLD.status = 'undone' THEN
+          RAISE EXCEPTION 'Undone timekeeping shifts are immutable'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
+        IF OLD.undo_reopened_at IS NOT NULL
+           AND (NEW.undo_reopened_at, NEW.undo_reopened_action_key)
+               IS DISTINCT FROM (OLD.undo_reopened_at, OLD.undo_reopened_action_key) THEN
+          RAISE EXCEPTION 'Timekeeping shift undo reopen metadata is written once'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
+        IF NEW.status = 'undone' THEN
+          IF OLD.status <> 'working'
+             OR NEW.undone_at IS NULL
+             OR NEW.undone_at < OLD.clocked_in_at
+             OR NEW.undone_at > OLD.clocked_in_at + INTERVAL '30 seconds' THEN
+            RAISE EXCEPTION 'Timekeeping shifts can only be undone from working within 30 seconds of clock-in'
+              USING ERRCODE = 'check_violation';
+          END IF;
+        END IF;
+
+        IF OLD.status = 'completed' THEN
+          IF NEW.status IN ('working', 'on_break')
+             AND OLD.undo_reopened_at IS NULL
+             AND NEW.undo_reopened_at IS NOT NULL
+             AND NEW.undo_reopened_action_key IS NOT NULL
+             AND NEW.undo_reopened_at >= OLD.clocked_out_at
+             AND NEW.undo_reopened_at <= OLD.clocked_out_at + INTERVAL '30 seconds'
+             AND NEW.clocked_out_at IS NULL
+             AND NEW.clock_out_work_date IS NULL
+             AND NEW.worked_seconds IS NULL
+             AND NEW.undone_at IS NULL
+             AND NEW.undone_action_key IS NULL THEN
+            RETURN NEW;
+          END IF;
+          RAISE EXCEPTION 'Completed timekeeping shifts are immutable'
+            USING ERRCODE = 'check_violation';
+        END IF;
+      SQL
+    else
+      <<~SQL.gsub(/^(?=.)/, "        ")
+        IF OLD.status = 'completed' THEN
+          RAISE EXCEPTION 'Completed timekeeping shifts are immutable'
+            USING ERRCODE = 'check_violation';
+        END IF;
+      SQL
+    end
+
+    punch_undo_branch = if include_worker_undo
+      <<~SQL.gsub(/^(?=.)/, "        ")
+        IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'timekeeping_punches' THEN
+          IF OLD.undone_at IS NULL
+             AND NEW.undone_at IS NOT NULL
+             AND NEW.undone_action_key IS NOT NULL
+             AND NEW.undone_at >= OLD.occurred_at
+             AND NEW.undone_at <= OLD.occurred_at + INTERVAL '30 seconds'
+             AND (to_jsonb(NEW) - ARRAY['undone_at', 'undone_action_key'])
+                 = (to_jsonb(OLD) - ARRAY['undone_at', 'undone_action_key']) THEN
+            RETURN NEW;
+          END IF;
+        END IF;
+
+      SQL
+    else
+      ""
+    end
+
     <<~SQL
       CREATE OR REPLACE FUNCTION protect_timekeeping_clock_subject_lifecycle() RETURNS trigger
       LANGUAGE plpgsql AS $$
@@ -49,11 +128,7 @@ module TimekeepingPhoneClockGuards
             USING ERRCODE = 'check_violation';
         END IF;
 
-        IF OLD.status = 'completed' THEN
-          RAISE EXCEPTION 'Completed timekeeping shifts are immutable'
-            USING ERRCODE = 'check_violation';
-        END IF;
-
+#{shift_undo_guards}
         RETURN NEW;
       END;
       $$;
@@ -71,7 +146,7 @@ module TimekeepingPhoneClockGuards
       CREATE OR REPLACE FUNCTION prevent_timekeeping_evidence_mutation() RETURNS trigger
       LANGUAGE plpgsql AS $$
       BEGIN
-        RAISE EXCEPTION 'Timekeeping punch and action evidence is append-only and cannot be modified or deleted'
+#{punch_undo_branch}        RAISE EXCEPTION 'Timekeeping punch and action evidence is append-only and cannot be modified or deleted'
           USING ERRCODE = 'check_violation';
       END;
       $$;
