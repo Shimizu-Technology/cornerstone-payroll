@@ -967,7 +967,7 @@ export function PayPeriods() {
           </div>
         )}
         {unconfirmedChanges !== null && activeCompanyId && (
-          <div className="rounded-lg border border-neutral-200 bg-white p-3 text-sm text-neutral-700">
+          <div className="mb-4 rounded-lg border border-neutral-200 bg-white p-3 text-sm text-neutral-700">
             {unconfirmedChanges > 0 && <span className="mr-2">{contactChangeWarning(unconfirmedChanges)}</span>}
             <Link className="font-medium text-primary-700 underline" to={confirmationPath}>Changes to confirm</Link>
           </div>
@@ -1009,25 +1009,31 @@ export function PayPeriods() {
           </div>
         )}
 
-        {/* Status filter tabs */}
-        <div className="mb-4 flex flex-wrap gap-2 pb-1">
-          <Button
-            variant={statusFilter === undefined ? 'primary' : 'outline'}
-            size="sm"
-            onClick={() => updateViewParam('status')}
-          >
-            All ({Object.values(companyStatusCounts).reduce((a, b) => a + b, 0)})
-          </Button>
-          {(['draft', 'calculated', 'approved', 'committed', 'locked'] as const).map((status) => (
+        {/* Status filter tabs: one row that scrolls sideways when it doesn't fit */}
+        <div className="mb-4">
+          <div role="group" aria-label="Filter pay periods by status" data-scroll-row className="-m-2 flex flex-nowrap gap-2 overflow-x-auto p-2">
             <Button
-              key={status}
-              variant={statusFilter === status ? 'primary' : 'outline'}
+              variant={statusFilter === undefined ? 'primary' : 'outline'}
               size="sm"
-              onClick={() => updateViewParam('status', status)}
+              className="shrink-0"
+              aria-pressed={statusFilter === undefined}
+              onClick={() => updateViewParam('status')}
             >
-              {status === 'locked' ? 'Imported & locked' : payPeriodStatusConfig[status]?.label || status} ({companyStatusCounts[status] || 0})
+              All ({Object.values(companyStatusCounts).reduce((a, b) => a + b, 0)})
             </Button>
-          ))}
+            {(['draft', 'calculated', 'approved', 'committed', 'locked'] as const).map((status) => (
+              <Button
+                key={status}
+                variant={statusFilter === status ? 'primary' : 'outline'}
+                size="sm"
+                className="shrink-0"
+                aria-pressed={statusFilter === status}
+                onClick={() => updateViewParam('status', status)}
+              >
+                {status === 'locked' ? 'Imported & locked' : payPeriodStatusConfig[status]?.label || status} ({companyStatusCounts[status] || 0})
+              </Button>
+            ))}
+          </div>
         </div>
 
         <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

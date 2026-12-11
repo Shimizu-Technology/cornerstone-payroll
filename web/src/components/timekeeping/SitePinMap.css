@@ -1,10 +1,27 @@
+.site-pin-map,
+.site-pin-preview-map {
+  position: relative;
+  z-index: 0;
+  isolation: isolate;
+}
+
+.site-pin-map .leaflet-container {
+  touch-action: none;
+}
+
 .site-pin-map .leaflet-control-zoom a {
   width: 44px;
   height: 44px;
   line-height: 44px;
 }
 
-.site-pin-map .leaflet-div-icon.site-pin-map__icon {
+.site-pin-map .leaflet-div-icon.site-pin-map__icon,
+.site-pin-preview-map .leaflet-div-icon.site-pin-map__icon {
   border: 0;
   background: transparent;
+}
+
+.site-pin-preview-map .leaflet-container {
+  cursor: default;
+  pointer-events: none;
 }

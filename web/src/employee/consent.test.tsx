@@ -321,6 +321,46 @@ describe('employee electronic-delivery consent screens', () => {
     expect(await screen.findByText("Saved. You'll get paper copies.")).toBeTruthy();
   });
 
+  it('tells the employee to ask their employer for written confirmation when no verified email is on file', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/my-info');
+    let w2Status: 'consented' | 'withdrawn' = 'consented';
+    const withdrawnPayload = (): ReturnType<typeof makeConsentsPayload> => {
+      const payload = makeConsentsPayload({ payStatus: 'withdrawn', w2Status });
+      Object.assign(payload.consents[0], { withdrawal_confirmation: { status: 'sent' } });
+      if (w2Status === 'withdrawn') {
+        Object.assign(payload.consents[1], { withdrawal_confirmation: { status: 'not_sent', reason: 'email_not_verified' } });
+      }
+      return payload;
+    };
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 3, company_name: 'Harbor Finch', status: 'active' }] }),
+      '/employee/context': () => Response.json({
+        first_name: 'Jordan',
+        status: 'active',
+        features: { profile_requests: false, delivery_consent: true },
+      }),
+      'GET /employee/delivery_consents': () => Response.json(withdrawnPayload()),
+      'POST /employee/delivery_consents/withdraw': () => {
+        w2Status = 'withdrawn';
+        return Response.json(withdrawnPayload());
+      },
+    }));
+    render(<EmployeeApp />);
+
+    const payCard = await screen.findByRole('region', { name: 'Electronic pay statements' });
+    const w2Card = screen.getByRole('region', { name: 'Electronic Form W-2GU' });
+    expect(within(payCard).getByText('We emailed you a confirmation of this change.')).toBeTruthy();
+    expect(within(w2Card).queryByText(/written confirmation/)).toBeNull();
+
+    await userEvent.click(within(w2Card).getByRole('button', { name: 'Switch back to paper (withdraw consent)' }));
+    await userEvent.click(within(w2Card).getByRole('button', { name: 'Confirm paper delivery' }));
+    expect(await within(w2Card).findByText(
+      "We couldn't email you a confirmation because there's no verified email on file. Ask your employer for written confirmation of this change.",
+    )).toBeTruthy();
+    expect(within(payCard).queryByText(/Ask your employer for written confirmation/)).toBeNull();
+  });
+
   it('targets only the clicked disclosure card when printing', async () => {
     signedIn();
     window.history.pushState({}, '', '/my-info');

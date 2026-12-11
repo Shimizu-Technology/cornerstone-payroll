@@ -40,19 +40,32 @@ class Organization < ApplicationRecord
   belongs_to :primary_company, class_name: "Company", optional: true
 
   before_validation :normalize_slug
+  before_validation :normalize_portal_host_label
   after_create :create_default_finance_book!
   after_update_commit :disconnect_cable_users_after_deactivation, if: :saved_change_to_status?
 
   validates :name, presence: true
   validates :slug, presence: true, uniqueness: true
+  validates :portal_host_label,
+    uniqueness: { case_sensitive: false },
+    format: {
+      with: TaxPortalOriginRegistry::HOST_LABEL_PATTERN,
+      message: "must be a lowercase DNS label (1-63 letters, digits, or hyphens; cannot start with xn--)"
+    },
+    exclusion: { in: TenantSubdomainRegistry::RESERVED_SLUGS, message: "is reserved and cannot be used" },
+    allow_nil: true
   validates :status, inclusion: { in: STATUSES }
   validates :client_limit, numericality: { only_integer: true, greater_than: 0 }, allow_nil: true
   validate :primary_company_must_belong_to_organization
   # A demo organization is chosen at creation and stays one (#970); the
   # organizations_demo_immutable trigger refuses the change too.
   validate :demo_unchanged, on: :update
+  validate :portal_host_label_immutable_after_client_portal_activation, on: :update
 
-  after_commit { TenantSubdomainRegistry.invalidate! }
+  after_commit do
+    TenantSubdomainRegistry.invalidate!
+    TaxPortalOriginRegistry.invalidate!
+  end
 
   scope :active, -> { where(status: "active") }
 
@@ -62,6 +75,15 @@ class Organization < ApplicationRecord
 
   def active?
     status == "active"
+  end
+
+  def portal_host_label_locked?
+    return false unless persisted?
+
+    OrganizationModuleSwitch
+      .for_organization(self)
+      .for_key(OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY)
+      .exists?
   end
 
   def save_company_within_client_limit!(company)
@@ -94,6 +116,19 @@ class Organization < ApplicationRecord
 
   def demo_unchanged
     errors.add(:demo, "is set when the organization is created and can't be changed") if will_save_change_to_demo?
+  end
+
+  def portal_host_label_immutable_after_client_portal_activation
+    return unless will_save_change_to_portal_host_label? && portal_host_label_locked?
+
+    errors.add(:portal_host_label, "cannot be changed once the Tax Client Portal has been activated")
+  end
+
+  def normalize_portal_host_label
+    return unless will_save_change_to_portal_host_label?
+
+    value = portal_host_label
+    self.portal_host_label = value.is_a?(String) ? value.strip.downcase.presence : value
   end
 
   def normalize_slug

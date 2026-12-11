@@ -2,7 +2,8 @@
 # scripts/finalize-surface-dist.mjs (which fills {{API_ORIGIN}} from
 # VITE_API_URL). Real files win over the rewrite, so only client-side routes
 # fall through to the app shell.
-/terms   /legal/employee-terms-2026-12-01-draft.html   200
-/privacy /legal/employee-privacy-2026-12-01-draft.html  200
+/terms   /legal/employee-terms-2026-12-11.html   200
+/privacy /legal/employee-privacy-2026-12-11.html  200
 /manifest/*  {{API_ORIGIN}}/api/v1/public/tenant_branding/manifest/:splat  200
+/assets/*  /404.html  404
 /*    /index.html   200

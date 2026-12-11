@@ -73,10 +73,10 @@ describe('Tax Documents Vault', () => {
     expect(buttons.every((button) => button.disabled)).toBe(true);
     expect(within(list).getByText('Blocked: virus found')).toBeTruthy();
     expect(within(list).getByText('Scan failed')).toBeTruthy();
-    expect(within(list).getByText(/opens once the malware scan finds it clean/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Check again/ })).toBeTruthy();
-    // Rescan appears only for failed (error) scans, never for pending, infected, or clean files.
-    const rescanButtons = within(list).getAllByRole('button', { name: /^Rescan$/ });
+    expect(within(list).getByText(/opens once the virus check finds it clean/)).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /Check again/ }).length).toBeGreaterThanOrEqual(2);
+    // Check again appears only once inside the document list for failed (error) scans, never for pending, infected, or clean files.
+    const rescanButtons = within(list).getAllByRole('button', { name: /^Check again$/ });
     expect(rescanButtons).toHaveLength(1);
     expect(screen.queryByRole('button', { name: /mark clean/i })).toBeNull();
   });
@@ -89,13 +89,14 @@ describe('Tax Documents Vault', () => {
     mocks.api.rescanDocument.mockResolvedValueOnce(document({ id: 95, filename: 'failed.pdf', scan_status: 'pending', downloadable: false }));
 
     render(<TaxDocumentVault returnId={71} />);
-    await userEvent.click(await screen.findByRole('button', { name: /^Rescan$/ }));
+    const list = await screen.findByRole('list', { name: 'Documents on this return' });
+    await userEvent.click(within(list).getByRole('button', { name: /^Check again$/ }));
     expect(await screen.findByText(/Rescanning is paused because the virus scanner or document storage isn’t ready/)).toBeTruthy();
 
-    await userEvent.click(screen.getByRole('button', { name: /^Rescan$/ }));
+    await userEvent.click(within(list).getByRole('button', { name: /^Check again$/ }));
     await waitFor(() => expect(mocks.api.rescanDocument).toHaveBeenCalledWith(71, 95));
     expect(await screen.findByText('Checking for viruses')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /^Rescan$/ })).toBeNull();
+    expect(within(list).queryByRole('button', { name: /^Check again$/ })).toBeNull();
   });
 
   it('downloads a clean file through a short-lived link', async () => {

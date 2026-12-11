@@ -16,8 +16,9 @@ import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
 import { TaxReturnHistory } from '@/components/tax/TaxReturnHistory';
 import { TaxReturnIncomeSources } from '@/components/tax/TaxReturnIncomeSources';
 import { TaxReturnFacts, TaxReturnFilingPanel, TaxReturnOutcomePanel, TaxReturnStagePanel } from '@/components/tax/TaxReturnOverview';
+import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
-  guamDueLabel, JURISDICTION_LABELS, NOTICE_CATEGORY_LABELS, PAYMENT_STATUS_LABELS, PRIORITY_LABELS, RETURN_TYPE_LABELS,
+  guamDueLabel, isReturnLate, JURISDICTION_LABELS, NOTICE_CATEGORY_LABELS, PAYMENT_STATUS_LABELS, PRIORITY_LABELS, RETURN_TYPE_LABELS,
   returnListReturnPath, taxClientPath, taxReturnPath,
 } from '@/lib/tax-practice';
 import { ApiError } from '@/services/api';
@@ -42,6 +43,7 @@ export function TaxReturnDetail(): ReactElement {
   const [stagesAttempt, setStagesAttempt] = useState(0);
   const [notice, setNotice] = useState<string>();
   const valid = Number.isSafeInteger(returnId) && returnId > 0;
+  const staffPeople = useTaxStaffPeople(context, { extras: [taxReturn?.assigned_to, taxReturn?.reviewed_by] });
 
   useEffect(() => {
     if (!valid) return;
@@ -104,8 +106,8 @@ export function TaxReturnDetail(): ReactElement {
     { id: 'overview', label: 'Overview', href: taxReturnPath(taxReturn.id), icon: FileText, end: true },
     { id: 'income', label: 'Income sources', mobileLabel: 'Income', href: taxReturnPath(taxReturn.id, 'income'), icon: Banknote, count: taxReturn.income_sources.length },
     { id: 'fees', label: 'Fees and payments', mobileLabel: 'Fees', href: taxReturnPath(taxReturn.id, 'fees'), icon: Wallet },
-    { id: 'documents', label: 'Documents', mobileLabel: 'Files', href: taxReturnPath(taxReturn.id, 'documents'), icon: FolderLock },
-    { id: 'consents', label: '§7216 consents', mobileLabel: 'Consents', href: taxReturnPath(taxReturn.id, 'consents'), icon: FileSignature },
+    { id: 'documents', label: 'Documents', href: taxReturnPath(taxReturn.id, 'documents'), icon: FolderLock },
+    { id: 'consents', label: 'Client consents', mobileLabel: 'Consents', href: taxReturnPath(taxReturn.id, 'consents'), icon: FileSignature },
     { id: 'history', label: 'History', href: taxReturnPath(taxReturn.id, 'history'), icon: History },
   ];
   const title = `${taxReturn.tax_year} ${RETURN_TYPE_LABELS[taxReturn.return_type] ?? 'return'}${taxReturn.form_type && taxReturn.form_type !== 'general' ? ` · Form ${taxReturn.form_type}` : ''}`;
@@ -122,13 +124,14 @@ export function TaxReturnDetail(): ReactElement {
             <span className="break-words">{title}</span>
           </h1>
           <div className="mt-2 flex flex-wrap items-center gap-2">
+            {isReturnLate(taxReturn) && <Badge variant="danger">Late</Badge>}
             <Badge variant={taxReturn.stage?.is_terminal ? 'success' : 'info'}>{taxReturn.stage?.name ?? 'No stage yet'}</Badge>
             <Badge variant="outline">{JURISDICTION_LABELS[taxReturn.jurisdiction] ?? 'Agency'}</Badge>
             {isNotice && taxReturn.notice_category && <Badge variant="outline">{NOTICE_CATEGORY_LABELS[taxReturn.notice_category]} notice</Badge>}
             {taxReturn.priority && taxReturn.priority !== 'normal' && <Badge variant="warning">{PRIORITY_LABELS[taxReturn.priority]} priority</Badge>}
             {taxReturn.payment_status && <Badge variant={taxReturn.payment_status === 'paid' || taxReturn.payment_status === 'waived' ? 'success' : 'outline'}>{PAYMENT_STATUS_LABELS[taxReturn.payment_status]}</Badge>}
           </div>
-          <p className="mt-2 text-sm text-neutral-700">Due {guamDueLabel(taxReturn.due_on)}</p>
+          <p className="mt-2 text-sm text-neutral-700">Due {guamDueLabel(taxReturn.due_on)} · All dates and times are Guam time.</p>
         </div>
         <Button type="button" variant="outline" onClick={() => setParams({ edit: '1' })}>
           <Pencil aria-hidden="true" className="mr-2 h-4 w-4" />Edit details
@@ -149,13 +152,14 @@ export function TaxReturnDetail(): ReactElement {
           <TaxReturnStagePanel
             taxReturn={taxReturn}
             stages={stages}
+            people={staffPeople}
             stagesFailed={stagesFailed}
             onRetryStages={() => setStagesAttempt((value) => value + 1)}
             onSaved={saved}
           />
           <TaxReturnFilingPanel taxReturn={taxReturn} onSaved={saved} />
           <TaxReturnOutcomePanel taxReturn={taxReturn} onSaved={saved} />
-          <TaxReturnFacts taxReturn={taxReturn} />
+          <TaxReturnFacts taxReturn={taxReturn} people={staffPeople} onSaved={saved} />
           {isNotice && (taxReturn.notice_number || taxReturn.payroll_notice_reference) && (
             <section aria-label="Notice details" className="rounded-2xl border border-neutral-200 bg-white p-4 text-sm text-neutral-800 sm:p-5">
               {taxReturn.notice_number && <p><span className="font-semibold">Notice number:</span> {taxReturn.notice_number}</p>}
@@ -188,6 +192,7 @@ export function TaxReturnDetail(): ReactElement {
         open={editing}
         taxReturn={taxReturn}
         stages={stages}
+        people={staffPeople}
         onClose={() => setParams({}, { replace: true })}
         onSaved={(next) => { saved(next); setNotice('Changes saved.'); setParams({}, { replace: true }); }}
       />

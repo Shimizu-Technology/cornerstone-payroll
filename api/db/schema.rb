@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_11_020000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_11_234000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1274,16 +1274,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_020000) do
     t.string "withdrawn_user_agent", limit: 512
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "withdrawal_confirmation_status", limit: 20
+    t.string "withdrawal_confirmation_skip_reason", limit: 40
+    t.string "withdrawal_confirmation_recipient_email"
+    t.integer "withdrawal_confirmation_attempts", default: 0, null: false
+    t.datetime "withdrawal_confirmation_sent_at"
     t.index ["company_id", "employee_id", "kind", "given_at", "id"], name: "idx_delivery_consents_employee_kind"
     t.index ["company_id", "employee_id", "kind"], name: "idx_delivery_consents_active_unique", unique: true, where: "(withdrawn_at IS NULL)"
     t.index ["delivery_disclosure_id"], name: "index_delivery_consents_on_delivery_disclosure_id"
     t.index ["employee_account_link_id"], name: "index_delivery_consents_on_employee_account_link_id"
     t.index ["user_id"], name: "index_delivery_consents_on_user_id"
+    t.index ["withdrawal_confirmation_status", "updated_at"], name: "idx_delivery_consents_withdrawal_confirmation_unsent", where: "((withdrawal_confirmation_status)::text = ANY (ARRAY[('pending'::character varying)::text, ('failed'::character varying)::text]))"
     t.index ["withdrawn_by_user_id"], name: "index_delivery_consents_on_withdrawn_by_user_id"
     t.check_constraint "disclosure_digest::text ~ '^[0-9a-f]{64}$'::text", name: "delivery_consents_digest_check"
     t.check_constraint "kind::text <> 'w2gu'::text OR access_proof_verified_at IS NOT NULL", name: "delivery_consents_w2gu_access_proof_check"
     t.check_constraint "kind::text = ANY (ARRAY['pay_statements'::character varying::text, 'w2gu'::character varying::text])", name: "delivery_consents_kind_check"
     t.check_constraint "method::text = ANY (ARRAY['employee_portal_checkbox'::character varying::text, 'employee_portal_pdf_verified'::character varying::text])", name: "delivery_consents_method_check"
+    t.check_constraint "withdrawal_confirmation_attempts >= 0", name: "delivery_consents_withdrawal_confirmation_attempts_check"
+    t.check_constraint "withdrawal_confirmation_status IS NULL OR (withdrawal_confirmation_status::text = ANY (ARRAY['pending'::character varying::text, 'sent'::character varying::text, 'skipped'::character varying::text, 'failed'::character varying::text]))", name: "delivery_consents_withdrawal_confirmation_status_check"
     t.check_constraint "withdrawn_at IS NULL OR withdrawn_at >= given_at", name: "delivery_consents_withdrawn_after_given_check"
   end
 
@@ -4426,9 +4434,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_020000) do
     t.boolean "tax_staff_shared_login_enabled", default: false, null: false
     t.datetime "updated_at", null: false
     t.boolean "demo", default: false, null: false
+    t.string "portal_host_label"
+    t.index "lower((portal_host_label)::text)", name: "index_organizations_on_lower_portal_host_label", unique: true, where: "(portal_host_label IS NOT NULL)"
     t.index ["primary_company_id"], name: "index_organizations_on_primary_company_id"
     t.index ["slug"], name: "index_organizations_on_slug", unique: true
     t.index ["status"], name: "index_organizations_on_status"
+    t.check_constraint "portal_host_label IS NULL OR portal_host_label::text ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'::text AND \"left\"(portal_host_label::text, 4) <> 'xn--'::text", name: "organizations_portal_host_label_check"
   end
 
   create_table "pay_component_tax_rules", force: :cascade do |t|
@@ -8094,10 +8105,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_020000) do
     t.bigint "updated_by_user_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.integer "pairing_duration_days", default: 90, null: false
     t.index ["company_id"], name: "idx_tk_kiosk_settings_company", unique: true
     t.index ["updated_by_user_id"], name: "idx_tk_kiosk_settings_updated_by", where: "(updated_by_user_id IS NOT NULL)"
     t.check_constraint "break_types <@ ARRAY['paid_rest'::character varying, 'unpaid_meal'::character varying]", name: "tk_kiosk_settings_break_types_check"
     t.check_constraint "identification_mode::text = ANY (ARRAY['pin_only'::character varying::text, 'worker_code_and_pin'::character varying::text])", name: "tk_kiosk_settings_mode_check"
+    t.check_constraint "pairing_duration_days = ANY (ARRAY[30, 90, 180, 365])", name: "tk_kiosk_settings_pairing_duration_days_check"
     t.check_constraint "pin_length = 6", name: "tk_kiosk_settings_pin_length_check"
   end
 
@@ -8200,7 +8213,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_020000) do
     t.index ["company_id", "source_instance"], name: "idx_tk_practice_choice_syncs_company", unique: true
     t.index ["requested_by_user_id"], name: "idx_on_requested_by_user_id_314f843cf8"
     t.check_constraint "status::text <> 'succeeded'::text OR catalog_revision IS NOT NULL AND last_succeeded_at IS NOT NULL", name: "tk_practice_choice_syncs_success_check"
-    t.check_constraint "status::text = ANY (ARRAY['succeeded'::character varying, 'failed'::character varying]::text[])", name: "tk_practice_choice_syncs_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['succeeded'::character varying::text, 'failed'::character varying::text])", name: "tk_practice_choice_syncs_status_check"
   end
 
   create_table "timekeeping_practice_choices", force: :cascade do |t|
@@ -8227,10 +8240,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_020000) do
     t.index ["id", "company_id"], name: "idx_tk_practice_choices_tenant_key", unique: true
     t.check_constraint "(kind::text = 'task'::text) = (parent_source_id IS NOT NULL)", name: "tk_practice_choices_parent_check"
     t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 240", name: "tk_practice_choices_name_check"
-    t.check_constraint "kind::text = ANY (ARRAY['client'::character varying, 'category'::character varying, 'task'::character varying]::text[])", name: "tk_practice_choices_kind_check"
+    t.check_constraint "kind::text = ANY (ARRAY['client'::character varying::text, 'category'::character varying::text, 'task'::character varying::text])", name: "tk_practice_choices_kind_check"
     t.check_constraint "status::text <> 'merged'::text OR kind::text = 'client'::text", name: "tk_practice_choices_merged_client_check"
     t.check_constraint "status::text = 'merged'::text OR merged_into_source_id IS NULL", name: "tk_practice_choices_merge_target_check"
-    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'archived'::character varying, 'merged'::character varying]::text[])", name: "tk_practice_choices_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'archived'::character varying::text, 'merged'::character varying::text])", name: "tk_practice_choices_status_check"
   end
 
   create_table "timekeeping_punches", force: :cascade do |t|
@@ -8513,7 +8526,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_020000) do
     t.string "review_status", null: false
     t.string "overtime_authorization_status", default: "not_applicable", null: false
     t.integer "compensable_worked_seconds", null: false
-    t.string "reason", null: false
+    t.string "reason"
     t.string "action_key", null: false
     t.string "request_fingerprint", null: false
     t.datetime "decided_at", null: false
@@ -8527,12 +8540,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_020000) do
     t.index ["employee_id"], name: "index_timekeeping_shift_review_decisions_on_employee_id"
     t.index ["id", "company_id", "shift_id"], name: "idx_tk_shift_review_decisions_tenant_shift_key", unique: true
     t.check_constraint "char_length(btrim(action_key::text)) >= 1 AND char_length(btrim(action_key::text)) <= 128", name: "tk_shift_review_decisions_action_key_check"
-    t.check_constraint "char_length(btrim(reason::text)) >= 1 AND char_length(btrim(reason::text)) <= 1000", name: "tk_shift_review_decisions_reason_check"
     t.check_constraint "compensable_worked_seconds >= 0", name: "tk_shift_review_decisions_compensable_seconds_check"
     t.check_constraint "decision_number = 1 AND supersedes_decision_id IS NULL OR decision_number > 1 AND supersedes_decision_id IS NOT NULL", name: "tk_shift_review_decisions_supersedes_check"
     t.check_constraint "decision_number >= 1", name: "tk_shift_review_decisions_number_check"
     t.check_constraint "overtime_authorization_status::text = ANY (ARRAY['not_applicable'::character varying::text, 'pending'::character varying::text, 'approved'::character varying::text, 'denied_unauthorized'::character varying::text])", name: "tk_shift_review_decisions_ot_status_check"
     t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_shift_review_decisions_fingerprint_check"
+    t.check_constraint "review_status::text = 'approved'::text AND overtime_authorization_status::text <> 'denied_unauthorized'::text AND (reason IS NULL OR char_length(btrim(reason::text)) >= 1 AND char_length(btrim(reason::text)) <= 1000) OR ((review_status::text = ANY (ARRAY['denied'::character varying::text, 'needs_correction'::character varying::text])) OR overtime_authorization_status::text = 'denied_unauthorized'::text) AND reason IS NOT NULL AND char_length(btrim(reason::text)) >= 1 AND char_length(btrim(reason::text)) <= 1000", name: "tk_shift_review_decisions_reason_check"
     t.check_constraint "review_status::text = ANY (ARRAY['approved'::character varying::text, 'denied'::character varying::text, 'needs_correction'::character varying::text])", name: "tk_shift_review_decisions_review_status_check"
     t.check_constraint "target_source_revision = 0 AND shift_correction_id IS NULL OR target_source_revision > 0 AND shift_correction_id IS NOT NULL", name: "tk_shift_review_decisions_source_revision_check"
   end
@@ -8648,7 +8661,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_020000) do
     t.index ["revoked_by_user_id"], name: "index_timekeeping_time_only_grants_on_revoked_by_user_id"
     t.index ["user_id", "status"], name: "idx_tk_time_only_grants_user_status"
     t.check_constraint "char_length(btrim(grant_reason)) >= 1 AND char_length(btrim(grant_reason)) <= 500", name: "tk_time_only_grants_reason_check"
-    t.check_constraint "status::text = 'active'::text AND revoked_at IS NULL AND revoked_by_user_id IS NULL AND revocation_reason IS NULL OR status::text = 'revoked'::text AND revoked_at IS NOT NULL AND revoked_by_user_id IS NOT NULL AND char_length(btrim(revocation_reason)) >= 1 AND char_length(btrim(revocation_reason)) <= 500", name: "tk_time_only_grants_lifecycle_check"
+    t.check_constraint "status::text = 'active'::text AND revoked_at IS NULL AND revoked_by_user_id IS NULL AND revocation_reason IS NULL OR status::text = 'revoked'::text AND revoked_at IS NOT NULL AND revoked_by_user_id IS NOT NULL AND revocation_reason IS NOT NULL AND char_length(btrim(revocation_reason)) >= 1 AND char_length(btrim(revocation_reason)) <= 500", name: "tk_time_only_grants_lifecycle_check"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'revoked'::character varying::text])", name: "tk_time_only_grants_status_check"
   end
 
@@ -8937,7 +8950,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_020000) do
     t.index ["workos_id"], name: "index_users_on_workos_id", unique: true
     t.check_constraint "NOT platform_owner OR role = 5 AND active = true AND lower(email::text) = 'shimizutechnology@gmail.com'::text", name: "users_platform_owner_identity"
     t.check_constraint "client_access_level::text = ANY (ARRAY['manager'::character varying::text, 'viewer'::character varying::text])", name: "users_client_access_level_check"
-    t.check_constraint "company_id IS NOT NULL OR role = 8", name: "users_company_required_unless_tax_only"
+    t.check_constraint "company_id IS NOT NULL OR (role = ANY (ARRAY[8, 10]))", name: "users_company_required_unless_tax_only"
     t.check_constraint "deactivation_reason IS NULL OR (deactivation_reason::text = ANY (ARRAY['last_employee_link_closed'::character varying::text, 'pending_sign_up_closed'::character varying::text, 'deactivated'::character varying::text]))", name: "users_deactivation_reason_check"
     t.check_constraint "invite_email_status IS NULL OR (invite_email_status::text = ANY (ARRAY['queued'::character varying::text, 'sent'::character varying::text, 'captured'::character varying::text, 'refused'::character varying::text, 'skipped'::character varying::text, 'failed'::character varying::text]))", name: "users_invite_email_status_check"
     t.check_constraint "practice_company_id IS NULL OR company_id = practice_company_id AND role = 4", name: "users_practice_scope"

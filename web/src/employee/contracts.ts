@@ -810,6 +810,16 @@ export interface ActiveDeliveryConsent {
   matchesCurrentDisclosure: boolean;
 }
 
+/**
+ * The email confirming a withdrawal: being sent, sent, or not sent (reason
+ * "email_not_verified" when there's no verified email on file). Null when
+ * none is owed.
+ */
+export interface WithdrawalConfirmation {
+  status: 'sending' | 'sent' | 'not_sent';
+  reason: string | null;
+}
+
 export interface DeliveryConsentItem {
   kind: DeliveryConsentKind;
   status: DeliveryConsentStatus;
@@ -817,6 +827,7 @@ export interface DeliveryConsentItem {
   paperChosenAt: string | null;
   activeConsent: ActiveDeliveryConsent | null;
   lastWithdrawnAt: string | null;
+  withdrawalConfirmation: WithdrawalConfirmation | null;
   disclosure: DeliveryDisclosure | null;
   requiresAccessProof: boolean;
   emailNoticeLockedOn: boolean;
@@ -853,6 +864,13 @@ function parseDisclosure(value: unknown): DeliveryDisclosure | null {
   };
 }
 
+function parseWithdrawalConfirmation(value: unknown): WithdrawalConfirmation | null {
+  const row = record(value);
+  const status = oneOf(row?.status, ['sending', 'sent', 'not_sent'] as const);
+  if (!row || !status) return null;
+  return { status, reason: text(row.reason) };
+}
+
 function parseActiveConsent(value: unknown): ActiveDeliveryConsent | null {
   const row = record(value);
   const consentId = id(row?.id);
@@ -887,6 +905,7 @@ export function parseDeliveryConsents(data: unknown): DeliveryConsentsState {
       paperChosenAt: text(row.paper_chosen_at),
       activeConsent: parseActiveConsent(row.active_consent),
       lastWithdrawnAt: text(row.last_withdrawn_at),
+      withdrawalConfirmation: parseWithdrawalConfirmation(row.withdrawal_confirmation),
       disclosure: parseDisclosure(row.disclosure),
       requiresAccessProof: kind === 'w2gu' || bool(row.requires_access_proof),
       emailNoticeLockedOn: bool(row.email_notice_locked_on),

@@ -91,3 +91,26 @@ it('labels a practice client portal and explains its permitted actions', () => {
   expect(screen.queryByText(/You have read-only access/)).toBeNull();
   expect(screen.getByText('Cornerstone Payroll · Client Portal')).toBeTruthy();
 });
+
+it('keeps the selected-client phone header scope on Review shifts (?tab=report) and legacy Hours exports URLs', () => {
+  for (const path of [
+    '/companies/1/timekeeping-review',
+    '/companies/1/timekeeping-review?tab=report',
+    '/companies/1/timekeeping-workforce-exports',
+  ]) {
+    const rendered = render(
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route element={<Layout />}>
+            <Route path="/companies/:companyId/timekeeping-review" element={<h1>Review shifts</h1>} />
+            <Route path="/companies/:companyId/timekeeping-workforce-exports" element={<h1>Hours exports</h1>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    );
+    const phoneHeaderScope = screen.getByTestId('phone-header-scope');
+    expect(within(phoneHeaderScope).getByText('Working on')).toBeTruthy();
+    expect(within(phoneHeaderScope).getByText('Synthetic client')).toBeTruthy();
+    rendered.unmount();
+  }
+});

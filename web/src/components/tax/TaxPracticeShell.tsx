@@ -1,22 +1,32 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
-import { Link, Navigate, Outlet, useNavigate } from 'react-router';
+import { Link, Navigate, Outlet, useLocation } from 'react-router';
 import {
-  ArrowLeft, CalendarCheck, ClipboardList, FileSpreadsheet, FileStack, Landmark, ListOrdered, LogOut, ScrollText, Send, Settings2, SlidersHorizontal, Tags,
+  ArrowLeft, CalendarCheck, ClipboardList, FileSpreadsheet, FileStack, Home, Landmark, ListOrdered, LogOut, ScrollText, Send, Settings2, SlidersHorizontal, Tags,
   Users,
 } from 'lucide-react';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { WorkspaceTabs, type WorkspaceTab } from '@/components/records/WorkspaceTabs';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSignOutToLogin } from '@/hooks/useSignOutToLogin';
 import { ApiError } from '@/services/api';
 import { supportToken } from '@/support/grant';
 import { taxPracticeApi, type TaxPracticeContext } from '@/services/tax-practice';
 import {
-  localTaxAccessProblem, supportViewProblem, taxAccessProblem, TAX_AUDIT_LOG_PATH, TAX_DAILY_TASKS_PATH, TAX_HOME_PATH, TAX_OPERATIONS_PATH,
-  TAX_RETURNS_PATH, TAX_SETTINGS_PATH, TAX_STAGES_PATH, TAX_TRANSMITTALS_PATH, taxSetupPath, type TaxAccessProblem,
+  localTaxAccessProblem, supportViewProblem, taxAccessProblem, TAX_AUDIT_LOG_PATH, TAX_CLIENTS_PATH, TAX_DAILY_TASKS_PATH, TAX_HOME_PATH,
+  TAX_IMPORT_PATH, TAX_OPERATIONS_PATH, TAX_RETURNS_PATH, TAX_SERVICE_TYPES_PATH, TAX_SETTINGS_PATH, TAX_STAGES_PATH, TAX_TRANSMITTALS_PATH,
+  taxSetupPath, type TaxAccessProblem,
 } from '@/lib/tax-practice';
 import { TaxAccessNotice } from './TaxAccessNotice';
 import { TaxPracticeContextProvider, useIsTaxAdmin } from './TaxPracticeContext';
+
+const ADMIN_SETTINGS_PATHS = [
+  TAX_SETTINGS_PATH,
+  TAX_STAGES_PATH,
+  TAX_SERVICE_TYPES_PATH,
+  TAX_IMPORT_PATH,
+  TAX_AUDIT_LOG_PATH,
+];
 
 /** Logins that never hold a Tax staff grant; they go back to their own workspace. */
 const NON_STAFF_ROLES = new Set(['client', 'employee', 'portal_employee']);
@@ -32,8 +42,9 @@ const topLinkClass = 'inline-flex min-h-11 items-center gap-2 rounded-full px-3 
  * refusal is explained with the next step instead of a partial screen.
  */
 export function TaxPracticeShell(): ReactElement {
-  const { user, signOut, refreshUser } = useAuth();
-  const navigate = useNavigate();
+  const { user, refreshUser } = useAuth();
+  const leave = useSignOutToLogin();
+  const location = useLocation();
   const [context, setContext] = useState<TaxPracticeContext>();
   const [problem, setProblem] = useState<TaxAccessProblem>();
   const [attempt, setAttempt] = useState(0);
@@ -81,24 +92,24 @@ export function TaxPracticeShell(): ReactElement {
   const canOpenSetup = !taxOnly && (user?.role === 'org_admin' || user?.role === 'super_admin');
   const isAdmin = context?.tax_role === 'admin';
   const tabs: WorkspaceTab[] = [
-    { id: 'clients', label: 'Clients', href: TAX_HOME_PATH, icon: Users },
-    { id: 'returns', label: 'Returns and notices', mobileLabel: 'Returns', href: TAX_RETURNS_PATH, icon: FileStack },
+    { id: 'home', label: 'Home', href: TAX_HOME_PATH, icon: Home, end: true },
+    { id: 'clients', label: 'Clients', href: TAX_CLIENTS_PATH, icon: Users },
+    { id: 'returns', label: 'Returns', href: TAX_RETURNS_PATH, icon: FileStack },
     { id: 'daily-tasks', label: 'Daily tasks', mobileLabel: 'Daily', href: TAX_DAILY_TASKS_PATH, icon: CalendarCheck },
-    { id: 'operations', label: 'Operations', href: TAX_OPERATIONS_PATH, icon: ClipboardList },
+    { id: 'operations', label: 'Recurring work', mobileLabel: 'Recurring', href: TAX_OPERATIONS_PATH, icon: ClipboardList },
     { id: 'transmittals', label: 'Transmittals', href: TAX_TRANSMITTALS_PATH, icon: Send },
-    { id: 'stages', label: 'Workflow stages', mobileLabel: 'Stages', href: TAX_STAGES_PATH, icon: ListOrdered },
     ...(isAdmin ? [
-      { id: 'import', label: 'Import clients', mobileLabel: 'Import', href: '/tax/import', icon: FileSpreadsheet },
-      { id: 'service-types', label: 'Service types', mobileLabel: 'Services', href: '/tax/service-types', icon: Tags },
-      { id: 'settings', label: 'Settings', href: TAX_SETTINGS_PATH, icon: SlidersHorizontal },
-      { id: 'audit-log', label: 'Audit log', href: TAX_AUDIT_LOG_PATH, icon: ScrollText },
+      { id: 'settings', label: 'Settings', href: TAX_SETTINGS_PATH, icon: SlidersHorizontal, matchPaths: ADMIN_SETTINGS_PATHS },
     ] : []),
   ];
-
-  async function leave(): Promise<void> {
-    await signOut({ redirectUrl: '/login' }).catch(() => undefined);
-    navigate('/login', { replace: true });
-  }
+  const settingsSubTabs: WorkspaceTab[] = [
+    { id: 'practice-settings', label: 'Practice settings', mobileLabel: 'Practice', href: TAX_SETTINGS_PATH, icon: SlidersHorizontal },
+    { id: 'stages', label: 'Workflow stages', mobileLabel: 'Stages', href: TAX_STAGES_PATH, icon: ListOrdered },
+    { id: 'service-types', label: 'Service types', mobileLabel: 'Services', href: TAX_SERVICE_TYPES_PATH, icon: Tags },
+    { id: 'import', label: 'Import clients', mobileLabel: 'Import', href: TAX_IMPORT_PATH, icon: FileSpreadsheet },
+    { id: 'audit-log', label: 'Audit log', href: TAX_AUDIT_LOG_PATH, icon: ScrollText },
+  ];
+  const onSettingsRoute = ADMIN_SETTINGS_PATHS.some((prefix) => location.pathname === prefix || location.pathname.startsWith(`${prefix}/`));
 
   return (
     <div className="min-h-dvh bg-neutral-50">
@@ -147,6 +158,11 @@ export function TaxPracticeShell(): ReactElement {
           <WorkspaceLoader label="Checking your Tax Practice access" />
         ) : (
           <TaxPracticeContextProvider value={context}>
+            {isAdmin && onSettingsRoute && (
+              <div className="-mx-4 mb-5 sm:mx-auto sm:max-w-7xl sm:overflow-hidden sm:rounded-2xl sm:border sm:border-neutral-200">
+                <WorkspaceTabs label="Tax Practice settings" tabs={settingsSubTabs} />
+              </div>
+            )}
             <Outlet />
           </TaxPracticeContextProvider>
         )}
@@ -164,7 +180,7 @@ export function TaxAdminRoute({ children }: { children: ReactElement }): ReactEl
       problem={taxAccessProblem(new ApiError('Tax admin role required', 403, undefined, { code: 'tax_admin_required' }))}
       backAction={(
         <Link to={TAX_HOME_PATH} className="inline-flex min-h-11 items-center justify-center rounded-full border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-700 hover:border-primary-300 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2">
-          <ArrowLeft aria-hidden="true" className="mr-2 h-4 w-4" />Back to Tax clients
+          <ArrowLeft aria-hidden="true" className="mr-2 h-4 w-4" />Back to Tax Home
         </Link>
       )}
     />
