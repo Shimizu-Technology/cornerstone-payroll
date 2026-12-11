@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "webmock/rspec"
 
 RSpec.describe TaxWorkHours::ChoicesClient do
   let(:configuration) { TaxWorkHours::Configuration.new(base_url: "https://tax.example.test", secret: "spec-secret") }
