@@ -252,7 +252,7 @@ async function mockApi(page: Page, scenario: Scenario = {}): Promise<MockState> 
       const entries = [
         audit(1),
         audit(2, { action: 'api/v1/tax_practice/returns#index', outcome: 'denied', http_status: 403, event_category: 'security', reason: 'Tax admin role required', actor_name: 'Example Staff', tax_client_id: null, tax_client_name: null }),
-        audit(3, { action: 'api/v1/tax_practice/transmittals#pdf', event_category: 'download' }),
+        audit(3, { action: 'api/v1/tax_practice/tax_transmittals#pdf', event_category: 'download' }),
       ].filter((entry) => !outcome || entry.outcome === outcome);
       return json({ audit_logs: entries, meta: { per_page: 50, has_more: false, next_cursor: null, time_zone: 'Pacific/Guam' }, filter_options: {} });
     }
@@ -454,19 +454,20 @@ for (const viewport of VIEWPORTS) {
         await expect(page.getByRole('columnheader', { name: 'When', exact: true })).toBeVisible();
         await expectStickyTable(page, 'Audit entries');
       }
+      const entries = phone ? page.getByRole('list', { name: 'Audit entries' }) : page.getByRole('table', { name: 'Audit entries' });
+      await expect(entries.getByText('Downloaded transmittal PDF')).toBeVisible();
       await page.getByRole('button', { name: 'Refused attempts' }).click();
       await expect(page).toHaveURL(/outcome=denied/);
-      const entries = phone ? page.getByRole('list', { name: 'Audit entries' }) : page.getByRole('table', { name: 'Audit entries' });
       await expect(entries.getByText('Tax admin role required')).toBeVisible();
       await expect(entries.getByText('Downloaded transmittal PDF')).toHaveCount(0);
-      expect(state.requests.some((entry) => entry.startsWith('GET /tax_practice/audit_logs?') && entry.includes('outcome=denied'))).toBe(true);
+      await expect.poll(() => state.requests.some((entry) => entry.startsWith('GET /tax_practice/audit_logs?') && entry.includes('outcome=denied'))).toBe(true);
 
       const downloadPromise = page.waitForEvent('download');
       await page.getByRole('button', { name: 'Export CSV' }).click();
       const download = await downloadPromise;
       expect(download.suggestedFilename()).toBe('tax-audit-log-20261208-1015-chst.csv');
       await expect(page.getByText(/The export itself is now in the audit log/)).toBeVisible();
-      expect(state.requests.some((entry) => entry.startsWith('GET /tax_practice/audit_logs/export?') && entry.includes('outcome=denied') && entry.includes('export_format=csv'))).toBe(true);
+      await expect.poll(() => state.requests.some((entry) => entry.startsWith('GET /tax_practice/audit_logs/export?') && entry.includes('outcome=denied') && entry.includes('export_format=csv'))).toBe(true);
       expect(await horizontalOverflow(page)).toBe(0);
       if (phone) expect(await smallTargets(page)).toEqual([]);
     });
