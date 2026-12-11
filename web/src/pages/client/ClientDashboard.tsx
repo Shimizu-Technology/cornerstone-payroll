@@ -6,6 +6,7 @@ import { Header } from '@/components/layout/Header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ListRowsSkeleton, LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { PayrollFilesEntry } from '@/components/payroll-submissions/PayrollFilesEntry';
 import { clientDashboardApi, clientDocumentsApi, clientPayPeriodsApi, clientReportsApi, type ClientDashboardSummary, type ClientPayrollHistoryResponse } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
@@ -202,7 +203,9 @@ export function ClientDashboard(): ReactElement {
               <h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Needs your attention</h2>
             </CardHeader>
             <CardContent className="min-h-24 text-sm">
-              <p role="status">Checking for payroll approvals…</p>
+              <LoadingRegion label="Checking for payroll approvals…" className="space-y-2">
+                <Skeleton className="h-4 w-3/4" /><Skeleton className="h-4 w-1/2" /><Skeleton className="h-4 w-40" />
+              </LoadingRegion>
             </CardContent>
           </Card>
         ) : firmOps && activeCompanyId != null ? (
@@ -220,7 +223,9 @@ export function ClientDashboard(): ReactElement {
             <h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Needs your attention</h2>
           </CardHeader>
           <CardContent className="space-y-3 text-sm">
-            {!currentPayroll && <p role="status">Checking for payroll approvals…</p>}
+            {!currentPayroll && <LoadingRegion label="Checking for payroll approvals…" className="space-y-2">
+              <Skeleton className="h-4 w-3/4" /><Skeleton className="h-4 w-1/2" />
+            </LoadingRegion>}
             {currentPayroll && !payroll && (
               <div>
                 <p role="alert">Couldn't check for payroll approvals.</p>
@@ -274,25 +279,29 @@ export function ClientDashboard(): ReactElement {
         <div className="grid grid-cols-2 gap-3 sm:gap-6 xl:grid-cols-4">
           <PortalStat
             label="Active employees"
-            value={loading ? '—' : String(stats?.active_employees ?? 0)}
+            loading={loading}
+            value={String(stats?.active_employees ?? 0)}
             sublabel={loading ? undefined : `${stats?.total_employees ?? 0} total records`}
             icon={<Users className="h-5 w-5" />}
           />
           <PortalStat
             label="YTD net pay"
-            value={loading ? '—' : formatCurrency(stats?.ytd_totals?.net_pay ?? 0)}
+            loading={loading}
+            value={formatCurrency(stats?.ytd_totals?.net_pay ?? 0)}
             sublabel={loading ? undefined : `${stats?.ytd_totals?.payroll_count ?? 0} pay periods`}
             icon={<CalendarDays className="h-5 w-5" />}
           />
           <PortalStat
             label="Uploaded documents"
-            value={loading ? '—' : String(documentCount)}
+            loading={loading}
+            value={String(documentCount)}
             sublabel="Stored for payroll review"
             icon={<FolderOpen className="h-5 w-5" />}
           />
           <PortalStat
             label="Recent payrolls"
-            value={loading ? '—' : String(stats?.recent_payrolls?.length ?? 0)}
+            loading={loading}
+            value={String(stats?.recent_payrolls?.length ?? 0)}
             sublabel={loading
               ? undefined
               : stats?.ytd_totals?.payroll_count && stats.ytd_totals.payroll_count > (stats?.recent_payrolls?.length ?? 0)
@@ -323,7 +332,16 @@ export function ClientDashboard(): ReactElement {
           />
         </div>
 
-        {stats?.recent_payrolls?.length ? (
+        {loading ? (
+          <Card>
+            <CardHeader>
+              <CardTitle>Recent payrolls</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <LoadingRegion label="Loading recent payrolls"><ListRowsSkeleton rows={3} /></LoadingRegion>
+            </CardContent>
+          </Card>
+        ) : stats?.recent_payrolls?.length ? (
           <Card>
             <CardHeader>
               <CardTitle>Recent payrolls</CardTitle>
@@ -364,6 +382,7 @@ interface PortalStatProps {
   value: string;
   sublabel?: string;
   icon: React.ReactNode;
+  loading?: boolean;
 }
 
 function PortalStat({
@@ -371,6 +390,7 @@ function PortalStat({
   value,
   sublabel,
   icon,
+  loading = false,
 }: PortalStatProps): ReactElement {
   return (
     <Card>
@@ -379,8 +399,13 @@ function PortalStat({
           <p className="text-xs font-medium text-neutral-500 sm:text-sm">{label}</p>
           <div className="shrink-0 rounded-xl bg-primary-50 p-2 text-primary-700">{icon}</div>
         </div>
-        <p className="mt-2 break-words text-xl font-semibold tracking-tight text-neutral-900 tabular-nums sm:mt-3 sm:text-3xl">{value}</p>
-        {sublabel && <p className="mt-1 text-xs text-neutral-500 sm:mt-1.5 sm:text-sm">{sublabel}</p>}
+        {loading ? <div aria-hidden="true">
+          <Skeleton className="mt-2 h-7 w-20 sm:mt-3 sm:h-9" />
+          <Skeleton className="mt-1.5 h-3 w-24 sm:mt-2 sm:h-4" />
+        </div> : <>
+          <p className="mt-2 break-words text-xl font-semibold tracking-tight text-neutral-900 tabular-nums sm:mt-3 sm:text-3xl">{value}</p>
+          {sublabel && <p className="mt-1 text-xs text-neutral-500 sm:mt-1.5 sm:text-sm">{sublabel}</p>}
+        </>}
       </CardContent>
     </Card>
   );
