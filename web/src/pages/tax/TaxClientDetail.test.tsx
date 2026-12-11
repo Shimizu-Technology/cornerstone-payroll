@@ -299,6 +299,17 @@ describe('Client sections', () => {
     expect(within(card).getByRole('link', { name: 'Open return' }).getAttribute('href')).toBe('/tax/returns/71');
   });
 
+  it('draws the Overview without a duplicate React key warning', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    mocks.api.listClientReturns.mockResolvedValue({ returns: [], meta: { total: 0 } });
+    renderDetail('/tax/clients/5');
+    await screen.findByRole('heading', { name: 'Latest return' });
+    await screen.findByRole('heading', { name: 'Details' });
+    const keyWarnings = consoleError.mock.calls.filter((call) => call.map(String).join(' ').includes('same key'));
+    consoleError.mockRestore();
+    expect(keyWarnings).toEqual([]);
+  });
+
   it('manages client consents on their own tab with §7216 explained inside', async () => {
     mocks.api.listConsents.mockResolvedValue([]);
     renderDetail('/tax/clients/5/consents');

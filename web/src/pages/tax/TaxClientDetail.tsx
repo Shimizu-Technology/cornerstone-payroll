@@ -303,7 +303,7 @@ export function TaxClientDetail(): ReactElement {
       <TaxPanelErrorBoundary resetKey={`${client.id}:${tab}`}>
       {tab === 'overview' && (
         <div className="space-y-5">
-          <LatestReturnCard key={client.id} clientId={client.id} />
+          <LatestReturnCard key={`latest-return-${client.id}`} clientId={client.id} />
           <section aria-labelledby="tax-profile-title" className="rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
             <h2 id="tax-profile-title" className="text-base font-bold text-neutral-950">Details</h2>
             <dl className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -325,7 +325,7 @@ export function TaxClientDetail(): ReactElement {
               </div>
             )}
           </section>
-          <TaxSensitivePanel key={client.id} client={client} onUpdated={setClient} />
+          <TaxSensitivePanel key={`sensitive-${client.id}`} client={client} onUpdated={setClient} />
         </div>
       )}
 

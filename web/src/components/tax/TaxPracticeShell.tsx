@@ -18,6 +18,7 @@ import {
   taxSetupPath, type TaxAccessProblem,
 } from '@/lib/tax-practice';
 import { TaxAccessNotice } from './TaxAccessNotice';
+import { TaxPanelErrorBoundary } from './TaxPanelErrorBoundary';
 import { TaxPracticeContextProvider, useIsTaxAdmin } from './TaxPracticeContext';
 
 const ADMIN_SETTINGS_PATHS = [
@@ -187,7 +188,14 @@ export function TaxPracticeShell(): ReactElement {
                 <WorkspaceTabs label="Tax Practice settings" tabs={settingsSubTabs} />
               </div>
             )}
-            <Outlet />
+            {/* A page that fails to draw keeps the header and tabs; moving to another page clears it. */}
+            <TaxPanelErrorBoundary
+              resetKey={location.pathname}
+              title="This page ran into a problem. Nothing was lost."
+              description="Try loading it again, or use the tabs above to open another part of Tax Practice."
+            >
+              <Outlet />
+            </TaxPanelErrorBoundary>
           </TaxPracticeContextProvider>
         )}
       </main>

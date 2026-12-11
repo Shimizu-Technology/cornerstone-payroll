@@ -33,6 +33,10 @@ function Where() {
   return <p data-testid="where">{location.pathname}</p>;
 }
 
+function BrokenPage(): never {
+  throw new Error('Broken page');
+}
+
 function renderShell(path = '/tax/clients') {
   return render(
     <MemoryRouter initialEntries={[path]}>
@@ -41,6 +45,7 @@ function renderShell(path = '/tax/clients') {
           <Route index element={<p>Tax home</p>} />
           <Route path="clients" element={<p>Client list</p>} />
           <Route path="stages" element={<p>Stages page</p>} />
+          <Route path="broken" element={<BrokenPage />} />
           <Route path="settings" element={<TaxAdminRoute><p>Settings page</p></TaxAdminRoute>} />
           <Route path="import" element={<TaxAdminRoute><p>Import page</p></TaxAdminRoute>} />
         </Route>
@@ -191,6 +196,20 @@ describe('Tax Practice shell access', () => {
     await userEvent.click(screen.getByRole('button', { name: /Try again/ }));
     expect(await screen.findByText('Client list')).toBeTruthy();
     expect(mocks.context).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the header and tabs when a page fails to draw, and clears the problem on another tab', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    renderShell('/tax/broken');
+    expect(await screen.findByRole('heading', { name: 'This page ran into a problem. Nothing was lost.' })).toBeTruthy();
+    const nav = screen.getByRole('navigation', { name: 'Tax Practice' });
+    expect(nav.textContent).toContain('Clients');
+    expect(screen.getByRole('link', { name: /Payroll/ })).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('link', { name: 'Clients' }));
+    expect(await screen.findByText('Client list')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'This page ran into a problem. Nothing was lost.' })).toBeNull();
+    consoleError.mockRestore();
   });
 
   it('sends client portal logins back to their own workspace without asking Tax', async () => {
