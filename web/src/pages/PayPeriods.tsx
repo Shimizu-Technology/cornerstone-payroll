@@ -66,6 +66,8 @@ interface PayPeriodMobileCardProps {
   readOnly: boolean;
   commitBlocked: boolean;
   actionInFlight: string | null;
+  /** The row is from before a refresh still in flight; nothing on it may act. */
+  stale: boolean;
   onView: () => void;
   onEdit: () => void;
   onDelete: () => void;
@@ -80,6 +82,7 @@ function PayPeriodMobileCard({
   readOnly,
   commitBlocked,
   actionInFlight,
+  stale,
   onView,
   onEdit,
   onDelete,
@@ -133,17 +136,17 @@ function PayPeriodMobileCard({
         />
       </div>
       <MobileCardActions>
-        <Button variant="outline" size="sm" onClick={onView}>View</Button>
-        {!readOnly && period.capabilities.edit && <Button variant="ghost" size="sm" onClick={onEdit}>Edit</Button>}
-        {!readOnly && period.capabilities.delete && <Button variant="ghost" size="sm" className="text-danger-700" onClick={onDelete} disabled={actionInFlight !== null}>Delete</Button>}
-        {!readOnly && period.capabilities.enter_hours && <Button size="sm" onClick={onEnterHours}>Enter hours</Button>}
+        <Button variant="outline" size="sm" onClick={onView} disabled={stale}>View</Button>
+        {!readOnly && period.capabilities.edit && <Button variant="ghost" size="sm" onClick={onEdit} disabled={stale}>Edit</Button>}
+        {!readOnly && period.capabilities.delete && <Button variant="ghost" size="sm" className="text-danger-700" onClick={onDelete} disabled={stale || actionInFlight !== null}>Delete</Button>}
+        {!readOnly && period.capabilities.enter_hours && <Button size="sm" onClick={onEnterHours} disabled={stale}>Enter hours</Button>}
         {!readOnly && period.capabilities.run && period.status === 'calculated' && (
           <>
-            <Button variant="outline" size="sm" onClick={onRun} disabled={actionInFlight !== null}>Recalculate</Button>
-            {period.capabilities.approve && <Button size="sm" onClick={onApprove} disabled={actionInFlight !== null}>Approve</Button>}
+            <Button variant="outline" size="sm" onClick={onRun} disabled={stale || actionInFlight !== null}>Recalculate</Button>
+            {period.capabilities.approve && <Button size="sm" onClick={onApprove} disabled={stale || actionInFlight !== null}>Approve</Button>}
           </>
         )}
-        {!readOnly && !commitBlocked && period.capabilities.commit && <Button size="sm" onClick={onCommit} disabled={actionInFlight !== null}>Commit</Button>}
+        {!readOnly && !commitBlocked && period.capabilities.commit && <Button size="sm" onClick={onCommit} disabled={stale || actionInFlight !== null}>Commit</Button>}
         {readOnly && <Badge variant="default"><LockKeyhole className="mr-2 h-3 w-3" />Read only</Badge>}
       </MobileCardActions>
       </MobileRecordCard>
@@ -233,6 +236,7 @@ export function PayPeriods() {
     payPeriodViewKeyRef.current = payPeriodViewKey;
     loadRequestIdRef.current += 1;
     setLoading(true);
+    setActionPeriodKey(null);
   }, [payPeriodViewKey]);
 
   useLayoutEffect((): void => {
@@ -268,6 +272,8 @@ export function PayPeriods() {
   const [checkSettingsError, setCheckSettingsError] = useState<string | null>(null);
   const [scheduleContext, setScheduleContext] = useState<string>('Loading this client’s pay-schedule rules…');
   const [actionInFlight, setActionInFlight] = useState<string | null>(null);
+  // Rows on screen during a refresh are from before it; no money action may start from them.
+  const refreshingRef = useRef(false);
   const [editingPayPeriod, setEditingPayPeriod] = useState<PayrollHistoryRecord | null>(null);
   const [createPaydayDecision, setCreatePaydayDecision] = useState<PaydayDecision | null>(null);
   const [createPayDateConfirmed, setCreatePayDateConfirmed] = useState(false);
@@ -443,7 +449,7 @@ export function PayPeriods() {
   };
 
   const handleRunPayroll = async (id: number) => {
-    if (readOnlyWorkspace) return;
+    if (readOnlyWorkspace || refreshingRef.current) return;
     const isCurrentMutation = currentMutationGuard();
     try {
       setActionInFlight(`run-${id}`);
@@ -471,7 +477,7 @@ export function PayPeriods() {
   };
 
   const openEditModal = (period: PayrollHistoryRecord) => {
-    if (readOnlyWorkspace) return;
+    if (readOnlyWorkspace || refreshingRef.current) return;
     setEditingPayPeriod(period);
     setEditError(null);
     setError(null);
@@ -551,7 +557,7 @@ export function PayPeriods() {
   };
 
   const handleApprove = async (id: number) => {
-    if (readOnlyWorkspace) return;
+    if (readOnlyWorkspace || refreshingRef.current) return;
     const isCurrentMutation = currentMutationGuard();
     try {
       setActionInFlight(`approve-${id}`);
@@ -573,7 +579,7 @@ export function PayPeriods() {
   // Load the run fresh so the commit review shows current check numbering
   // and warnings, the same dialog the pay run itself uses.
   const handleCommit = async (id: number) => {
-    if (readOnlyWorkspace || actionInFlight !== null) return;
+    if (readOnlyWorkspace || refreshingRef.current || actionInFlight !== null) return;
     const isCurrentMutation = currentMutationGuard();
     try {
       setActionInFlight(`commit-details-${id}`);
@@ -609,7 +615,7 @@ export function PayPeriods() {
   };
 
   const openDeleteDialog = async (id: number) => {
-    if (readOnlyWorkspace || actionInFlight !== null) return;
+    if (readOnlyWorkspace || refreshingRef.current || actionInFlight !== null) return;
     const isCurrentMutation = currentMutationGuard();
     try {
       setActionInFlight(`delete-details-${id}`);
@@ -931,6 +937,7 @@ export function PayPeriods() {
   const companyStatusCounts = payPeriodCompanyId === activeCompanyId ? statusCounts : {};
   const visiblePayPeriods = companyPayPeriods;
   const refreshing = loading && visiblePayPeriods.length > 0;
+  refreshingRef.current = refreshing;
   const recordDestination = (period: PayrollHistoryRecord, tab: PayRunWorkspaceTab): string => {
     if (period.record_type === 'imported' && activeCompanyId) {
       return importedPayRunPath(activeCompanyId, period.id, { returnTo });
@@ -1094,6 +1101,7 @@ export function PayPeriods() {
         </div>
 
         {/* Pay Period Table */}
+        <div className="mb-2 flex min-h-6 justify-end"><UpdatingIndicator active={refreshing} /></div>
         <Card>
           {loading && !refreshing ? (
             <LoadingRegion label="Loading pay periods" className="px-4 py-1 sm:px-6">
@@ -1112,9 +1120,8 @@ export function PayPeriods() {
                     : 'No pay periods found. Create your first pay period to get started.'}
             </div>
           ) : (
-            <div className="relative" aria-busy={refreshing || undefined}>
-              <UpdatingIndicator active={refreshing} className="pointer-events-none absolute right-3 top-2 z-10 rounded-full bg-white/90 px-2" />
-              <div className={`transition-opacity duration-150 motion-reduce:transition-none ${refreshing ? 'opacity-60' : ''}`}>
+            <div aria-busy={refreshing || undefined}>
+              <div inert={refreshing} className={`transition-opacity duration-150 motion-reduce:transition-none ${refreshing ? 'opacity-60' : ''}`}>
               <div className="space-y-3 p-3 sm:hidden">
                 {visiblePayPeriods.map((period) => (
                   <PayPeriodMobileCard
@@ -1123,6 +1130,7 @@ export function PayPeriods() {
                     readOnly={readOnlyWorkspace || period.test_workspace_role === 'baseline'}
                     commitBlocked={trainingReplayWorkspace || Boolean(period.parallel_run)}
                     actionInFlight={actionInFlight}
+                    stale={refreshing}
                     onView={() => navigate(recordDestination(period, 'overview'))}
                     onEnterHours={() => navigate(recordDestination(period, 'work'))}
                     onEdit={() => openEditModal(period)}
@@ -1225,19 +1233,19 @@ export function PayPeriods() {
                       </TableCell>
                       <TableCell className={`sticky right-0 z-10 w-[140px] min-w-[140px] border-l border-neutral-200 text-right shadow-[-12px_0_18px_-14px_rgba(15,23,42,0.45)] ${rowTone}`}>
                         <div className="flex items-center justify-end gap-1">
-                          <Button variant="outline" size="sm" onClick={() => navigate(recordDestination(period, 'overview'))}>View</Button>
+                          <Button variant="outline" size="sm" disabled={refreshing} onClick={() => navigate(recordDestination(period, 'overview'))}>View</Button>
                           {!periodReadOnly && (period.capabilities.edit || period.capabilities.delete
                             || period.capabilities.enter_hours || (period.capabilities.run && period.status === 'calculated')
                             || (!commitBlocked && period.capabilities.commit)) && (
                             <Button variant="ghost" size="sm" aria-label={`More actions for ${formatDateRange(period.start_date, period.end_date)}`}
-                              onClick={() => setActionPeriodKey(period.key)}>
+                              disabled={refreshing} onClick={() => setActionPeriodKey(period.key)}>
                               <Ellipsis className="h-4 w-4" aria-hidden="true" />
                             </Button>
                           )}
                         </div>
                         {period.parallel_run && <Badge variant="info">Cannot commit</Badge>}
                         {periodReadOnly && <Badge variant="default">Read only</Badge>}
-                        {actionPeriodKey === period.key && !periodReadOnly && (
+                        {actionPeriodKey === period.key && !periodReadOnly && !refreshing && (
                           <Dialog open onOpenChange={(open) => { if (!open) setActionPeriodKey(null); }}>
                             <DialogContent>
                               <DialogTitle>Pay period actions</DialogTitle>

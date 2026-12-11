@@ -177,6 +177,8 @@ export function EmployeeList() {
       setEmployeeCompanyId(requestedCompanyId);
     } catch (err) {
       if (requestId !== employeeRequestIdRef.current || requestedCompanyId !== companyIdRef.current) return;
+      setEmployees([]);
+      setMeta(null);
       setError(err instanceof Error ? err.message : 'Failed to load employees');
     } finally {
       if (requestId === employeeRequestIdRef.current && requestedCompanyId === companyIdRef.current) {
@@ -506,6 +508,7 @@ export function EmployeeList() {
         )}
 
         {/* Loading State */}
+        <div className="mb-2 flex min-h-6 justify-end"><UpdatingIndicator active={refreshing} /></div>
         {isLoading && !refreshing ? (
           <LoadingRegion label="Loading employees" className="space-y-3">
             <Skeleton className="h-11 w-32" />
@@ -532,9 +535,8 @@ export function EmployeeList() {
             )}
           </div>
         ) : (
-          <div className="relative" aria-busy={refreshing || undefined}>
-            <UpdatingIndicator active={refreshing} className="pointer-events-none absolute right-0 top-2.5 z-10" />
-            <div className={`space-y-6 transition-opacity duration-150 motion-reduce:transition-none ${refreshing ? 'opacity-60' : ''}`}>
+          <div aria-busy={refreshing || undefined}>
+            <div inert={refreshing} className={`space-y-6 transition-opacity duration-150 motion-reduce:transition-none ${refreshing ? 'opacity-60' : ''}`}>
               {grouped.map(({ type, label, employees: groupEmployees }) => {
                 const isCollapsed = collapsedGroups.has(type);
                 return (
@@ -643,7 +645,7 @@ export function EmployeeList() {
                       variant="outline"
                       size="sm"
                       className="min-h-11 min-w-11 sm:min-h-11"
-                      disabled={companyMeta.current_page === 1}
+                      disabled={refreshing || companyMeta.current_page === 1}
                       onClick={() => updateFilter('page', String(companyMeta.current_page - 1))}
                     >
                       <ChevronLeft className="w-4 h-4" />
@@ -652,7 +654,7 @@ export function EmployeeList() {
                       variant="outline"
                       size="sm"
                       className="min-h-11 min-w-11 sm:min-h-11"
-                      disabled={companyMeta.current_page === companyMeta.total_pages}
+                      disabled={refreshing || companyMeta.current_page === companyMeta.total_pages}
                       onClick={() => updateFilter('page', String(companyMeta.current_page + 1))}
                     >
                       <ChevronRight className="w-4 h-4" />
