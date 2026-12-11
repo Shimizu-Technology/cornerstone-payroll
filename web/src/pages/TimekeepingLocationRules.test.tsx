@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import L from 'leaflet';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
@@ -62,10 +63,11 @@ describe('TimekeepingLocationRules', () => {
   });
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     document.body.style.overflow = '';
   });
 
-  it('keeps the rules off until a site is pinned, then pins it prominently from an address search', async () => {
+  it('keeps the rules off until a site is pinned, explains why Save pin is disabled, then pins it from an address search', async () => {
     vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules());
     vi.mocked(timekeepingLocationRulesApi.searchPlaces).mockResolvedValue({ results: [{ label: 'Hagåtña, Guam', latitude: 13.4757, longitude: 144.7489 }] });
     vi.mocked(timekeepingLocationRulesApi.updatePin).mockResolvedValue({ site: { id: 31, name: 'Harbor Yard', code: 'HY', status: 'active', pin: pinned } });
@@ -78,16 +80,20 @@ describe('TimekeepingLocationRules', () => {
     expect((screen.getByRole('button', { name: 'Save policy' }) as HTMLButtonElement).disabled).toBe(true);
 
     fireEvent.click(screen.getByRole('button', { name: 'Add pin' }));
-    // Address search is primary; raw coordinates start collapsed.
+    // Address search is primary; raw coordinates start collapsed; disabled Save pin explains why.
     expect(screen.getByLabelText('Search address or place')).toBeTruthy();
     expect(screen.queryByLabelText('Latitude')).toBeNull();
     expect(screen.queryByLabelText('Longitude')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Save pin' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('Drop a pin on the map or search an address first.')).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText('Search address or place'), { target: { value: 'Hagatna' } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Hagåtña, Guam' }));
 
-    // Selecting a search result shows a concise read-only coordinate summary without forcing raw inputs open.
+    // Selecting a search result enables Save pin, clears the hint, and shows a read-only summary without opening raw inputs.
+    expect((screen.getByRole('button', { name: 'Save pin' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText('Drop a pin on the map or search an address first.')).toBeNull();
     expect(screen.getByText(/13\.475700, 144\.748900 · radius 150 m/)).toBeTruthy();
     expect(screen.queryByLabelText('Latitude')).toBeNull();
 
@@ -105,34 +111,38 @@ describe('TimekeepingLocationRules', () => {
     expect((screen.getByRole('button', { name: 'Save policy' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it('collapses coordinates under Enter coordinates (advanced) by default and auto-expands on validation error or when search is unavailable', async () => {
+  it('collapses coordinates under Enter coordinates (advanced) by default, keeps invalid coordinate errors visible, and updates the disabled Save pin hint', async () => {
     vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules());
     renderPage();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Add pin' }));
     const toggle = screen.getByRole('button', { name: /Enter coordinates \(advanced\)/i });
+    const saveButton = screen.getByRole('button', { name: 'Save pin' }) as HTMLButtonElement;
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByLabelText('Latitude')).toBeNull();
+    expect(saveButton.disabled).toBe(true);
+    expect(screen.getByText('Drop a pin on the map or search an address first.')).toBeTruthy();
 
-    // Submitting with empty coordinates auto-expands the coordinates section so validation errors are never hidden.
-    fireEvent.submit(screen.getByLabelText('Place name (optional)').closest('form')!);
+    // Opening advanced coordinates and entering an invalid latitude keeps the section open so errors are never hidden.
+    fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByLabelText('Latitude')).toBeTruthy();
-    expect(screen.getByText(/Enter a latitude from -90 to 90/)).toBeTruthy();
-
-    // Entering an invalid latitude keeps the section open even if the user clicks the toggle.
     fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '95' } });
+    expect(screen.getByText(/Enter a latitude from -90 to 90/)).toBeTruthy();
+    expect(screen.getByText('Fix the highlighted coordinates above before saving.')).toBeTruthy();
+    expect(saveButton.disabled).toBe(true);
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByLabelText('Latitude')).toBeTruthy();
 
-    // Entering valid coordinates allows collapsing again while keeping a read-only summary visible.
+    // Entering valid coordinates enables Save pin and allows collapsing again while keeping a read-only summary visible.
     fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '13.4757' } });
     fireEvent.change(screen.getByLabelText('Longitude'), { target: { value: '144.7489' } });
+    expect(saveButton.disabled).toBe(false);
+    expect(screen.queryByText(/Fix the highlighted coordinates/)).toBeNull();
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByLabelText('Latitude')).toBeNull();
-    expect(screen.getByText(/13\.475700, 144\.748900/)).toBeTruthy();
+    expect(screen.getByText(/13\.475700, 144\.748900 · radius 150 m/)).toBeTruthy();
   });
 
   it('auto-expands Enter coordinates when place search is unavailable and no pin is set yet', async () => {
@@ -146,7 +156,9 @@ describe('TimekeepingLocationRules', () => {
     expect(screen.getByLabelText('Longitude')).toBeTruthy();
   });
 
-  it('opens an accessible Expand map modal, syncs address search and radius updates back to the draft, and closes on Done or Escape', async () => {
+  it('syncs map taps, pin drags, address search, and radius in Expand map on Use this pin, reverts on Escape/Cancel/Close, and restores focus to Expand map', async () => {
+    const mapSpy = vi.spyOn(L, 'map');
+    const markerSpy = vi.spyOn(L, 'marker');
     vi.mocked(timekeepingLocationRulesApi.get).mockResolvedValue(rules());
     vi.mocked(timekeepingLocationRulesApi.searchPlaces).mockResolvedValue({
       results: [{ label: 'Tamuning Plaza, Guam', latitude: 13.4888, longitude: 144.7708 }],
@@ -154,44 +166,86 @@ describe('TimekeepingLocationRules', () => {
     renderPage();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Add pin' }));
-    fireEvent.click(screen.getByRole('button', { name: /Expand map/i }));
+    const expandButton = screen.getByRole('button', { name: /Expand map/i });
+    expandButton.focus();
+    fireEvent.click(expandButton);
 
     const dialog = await screen.findByRole('dialog');
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(document.body.style.overflow).toBe('hidden');
+    // Only the original Expand map trigger exists (no stray duplicate button).
+    expect(screen.getAllByRole('button', { name: /Expand map/i })).toHaveLength(1);
     expect(within(dialog).getByLabelText('Expanded OpenStreetMap pin picker')).toBeTruthy();
 
-    // Search and pick a place inside the expanded modal.
-    fireEvent.change(within(dialog).getByLabelText('Search address or place'), { target: { value: 'Tamuning' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Search' }));
-    fireEvent.click(await within(dialog).findByRole('button', { name: 'Tamuning Plaza, Guam' }));
+    // Tapping the expanded map updates the draft live.
+    const expandedMap = mapSpy.mock.results.at(-1)?.value as L.Map;
+    act(() => {
+      expandedMap.fire('click', { latlng: L.latLng(13.512345, 144.812345) });
+    });
+    expect(within(dialog).getByText(/13\.512345, 144\.812345/)).toBeTruthy();
 
-    // Adjust the radius slider inside the expanded modal.
-    fireEvent.change(within(dialog).getByLabelText('Allowed distance slider'), { target: { value: '300' } });
-    expect(within(dialog).getByText(/13\.488800, 144\.770800 · 300 m/)).toBeTruthy();
+    // Dragging the pin marker inside the expanded map updates the coordinates live too.
+    const expandedMarker = markerSpy.mock.results.at(-1)?.value as L.Marker;
+    act(() => {
+      expandedMarker.setLatLng(L.latLng(13.525, 144.825));
+      expandedMarker.fire('dragend');
+    });
+    expect(within(dialog).getByText(/13\.525000, 144\.825000/)).toBeTruthy();
 
-    // Close via Done and verify edits persist in the editor draft and body scroll unlocks.
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+    // Distance input has an accessible visible label and invalid values announce an alert.
+    const modalDistanceInput = within(dialog).getByLabelText('Distance') as HTMLInputElement;
+    fireEvent.change(modalDistanceInput, { target: { value: '5' } });
+    expect(within(dialog).getByRole('alert').textContent).toContain('25 m to 3,000 m');
+
+    // Slider is associated with its visible Allowed distance label and updates the draft live.
+    const modalSlider = within(dialog).getByLabelText('Allowed distance') as HTMLInputElement;
+    fireEvent.change(modalSlider, { target: { value: '300' } });
+    expect(within(dialog).queryByRole('alert')).toBeNull();
+
+    // Use this pin keeps the updated coordinates & radius in the editor draft and restores focus to Expand map.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Use this pin' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(document.body.style.overflow).toBe('');
+    await waitFor(() => expect(document.activeElement).toBe(expandButton));
     expect((screen.getByLabelText('Allowed distance from the pin') as HTMLInputElement).value).toBe('300');
-    expect((screen.getByLabelText('Place name (optional)') as HTMLInputElement).value).toBe('Tamuning Plaza, Guam');
-    expect(screen.getByText(/13\.488800, 144\.770800 · radius 300 m/)).toBeTruthy();
+    expect(screen.getByText(/13\.525000, 144\.825000 · radius 300 m/)).toBeTruthy();
 
-    // Reopen and close with Escape.
-    fireEvent.click(screen.getByRole('button', { name: /Expand map/i }));
-    expect(await screen.findByRole('dialog')).toBeTruthy();
-    expect(document.body.style.overflow).toBe('hidden');
+    // Reopen, search a new place & change radius, then press Escape -> reverts back to the opening snapshot!
+    fireEvent.click(expandButton);
+    const secondDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(secondDialog).getByLabelText('Search address or place'), { target: { value: 'Tamuning' } });
+    fireEvent.click(within(secondDialog).getByRole('button', { name: 'Search' }));
+    fireEvent.click(await within(secondDialog).findByRole('button', { name: 'Tamuning Plaza, Guam' }));
+    fireEvent.change(within(secondDialog).getByLabelText('Allowed distance'), { target: { value: '600' } });
+    expect(within(secondDialog).getByText(/13\.488800, 144\.770800 · 600 m/)).toBeTruthy();
+
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(document.body.style.overflow).toBe('');
+    await waitFor(() => expect(document.activeElement).toBe(expandButton));
+    expect((screen.getByLabelText('Allowed distance from the pin') as HTMLInputElement).value).toBe('300');
+    expect((screen.getByLabelText('Place name (optional)') as HTMLInputElement).value).toBe('');
+    expect(screen.getByText(/13\.525000, 144\.825000 · radius 300 m/)).toBeTruthy();
 
-    // Reopen and close with the Close button.
-    fireEvent.click(screen.getByRole('button', { name: /Expand map/i }));
-    const reopenedDialog = await screen.findByRole('dialog');
-    fireEvent.click(within(reopenedDialog).getByRole('button', { name: 'Close expanded map' }));
+    // Reopen, tap map again, then click Cancel -> reverts back to the opening snapshot!
+    fireEvent.click(expandButton);
+    const thirdDialog = await screen.findByRole('dialog');
+    const thirdMap = mapSpy.mock.results.at(-1)?.value as L.Map;
+    act(() => {
+      thirdMap.fire('click', { latlng: L.latLng(13.6, 144.9) });
+    });
+    expect(within(thirdDialog).getByText(/13\.600000, 144\.900000/)).toBeTruthy();
+    fireEvent.click(within(thirdDialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(document.body.style.overflow).toBe('');
+    await waitFor(() => expect(document.activeElement).toBe(expandButton));
+    expect(screen.getByText(/13\.525000, 144\.825000 · radius 300 m/)).toBeTruthy();
+
+    // Reopen and close with the X button -> also discards and returns focus to Expand map.
+    fireEvent.click(expandButton);
+    const fourthDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(fourthDialog).getByRole('button', { name: 'Close expanded map' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(expandButton));
   });
 
   it('shows inline map previews for pinned sites and omits them for unpinned sites', async () => {

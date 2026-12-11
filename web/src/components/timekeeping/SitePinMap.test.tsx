@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const leaflet = vi.hoisted(() => {
@@ -103,15 +103,22 @@ describe('SitePinMap', () => {
     expect(leaflet.map.flyTo).toHaveBeenLastCalledWith([13.5, 144.8], 19, { animate: true, duration: 0.35 });
   });
 
-  it('renders an Expand map button when onExpand is provided and invokes it on click', () => {
+  it('renders an Expand map button when onExpand is provided and pauses the inline canvas without unmounting the trigger', () => {
     const onExpand = vi.fn();
-    const { getByRole } = render(
+    const { getByRole, queryByLabelText, rerender } = render(
       <SitePinMap latitude="13.4757" longitude="144.7489" radiusMeters={150} onPositionChange={vi.fn()} onExpand={onExpand} />,
     );
 
     const expandButton = getByRole('button', { name: /Expand map/i });
     fireEvent.click(expandButton);
     expect(onExpand).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <SitePinMap latitude="13.4757" longitude="144.7489" radiusMeters={150} onPositionChange={vi.fn()} onExpand={onExpand} paused />,
+    );
+    expect(getByRole('button', { name: /Expand map/i })).toBe(expandButton);
+    expect(queryByLabelText('OpenStreetMap pin picker')).toBeNull();
+    expect(leaflet.map.remove).toHaveBeenCalledTimes(1);
   });
 
   it('invalidates map size on mount frame, settle timer, and resize, and cleans up on unmount', () => {
@@ -150,9 +157,13 @@ describe('SitePinMap', () => {
 });
 
 describe('SitePinPreviewMap', () => {
+  const originalIO = globalThis.IntersectionObserver;
+
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    if (originalIO === undefined) Reflect.deleteProperty(globalThis, 'IntersectionObserver');
+    else globalThis.IntersectionObserver = originalIO;
   });
 
   beforeEach(() => {
@@ -160,7 +171,57 @@ describe('SitePinPreviewMap', () => {
     Object.keys(leaflet.handlers).forEach((key) => { delete leaflet.handlers[key]; });
   });
 
-  it('renders a non-interactive OSM preview with pin, radius circle, referrerPolicy, accessible label, and clean unmount', () => {
+  it('lazy-mounts Leaflet only when IntersectionObserver reports the preview card is near the viewport', () => {
+    let ioCallback: IntersectionObserverCallback | null = null;
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    class FakeIntersectionObserver {
+      constructor(cb: IntersectionObserverCallback) {
+        ioCallback = cb;
+      }
+      observe = observe;
+      disconnect = disconnect;
+      unobserve = vi.fn();
+      takeRecords = () => [];
+      root = null;
+      rootMargin = '120px';
+      thresholds = [0];
+    }
+    globalThis.IntersectionObserver = FakeIntersectionObserver as unknown as typeof IntersectionObserver;
+
+    const { getByRole, unmount } = render(
+      <SitePinPreviewMap latitude={13.4757} longitude={144.7489} radiusMeters={150} siteName="Harbor Yard" />,
+    );
+
+    // Before intersecting, renders the sized placeholder with zero Leaflet instances and zero tile requests.
+    expect(getByRole('img', { name: 'Map preview for Harbor Yard' })).toBeTruthy();
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(leaflet.mapFactory).not.toHaveBeenCalled();
+    expect(leaflet.tileLayer).not.toHaveBeenCalled();
+
+    // Non-intersecting update does not mount Leaflet.
+    act(() => {
+      ioCallback?.([{ isIntersecting: false } as IntersectionObserverEntry], {} as IntersectionObserver);
+    });
+    expect(leaflet.mapFactory).not.toHaveBeenCalled();
+
+    // Scrolling into view mounts Leaflet with referrerPolicy and disconnects the observer.
+    act(() => {
+      ioCallback?.([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+    });
+    expect(disconnect).toHaveBeenCalled();
+    expect(leaflet.mapFactory).toHaveBeenCalledTimes(1);
+    expect(leaflet.tileLayer).toHaveBeenCalledWith(
+      'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      expect.objectContaining({ referrerPolicy: 'strict-origin-when-cross-origin' }),
+    );
+
+    unmount();
+    expect(leaflet.map.remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders a non-interactive OSM preview with pin, radius circle, referrerPolicy, accessible label, and clean unmount when IntersectionObserver is unavailable', () => {
+    Reflect.deleteProperty(globalThis, 'IntersectionObserver');
     const { getByRole, unmount } = render(
       <SitePinPreviewMap latitude={13.4757} longitude={144.7489} radiusMeters={150} siteName="Harbor Yard" />,
     );
@@ -200,6 +261,7 @@ describe('SitePinPreviewMap', () => {
   });
 
   it('updates marker and radius circle when saved pin coordinates change', () => {
+    Reflect.deleteProperty(globalThis, 'IntersectionObserver');
     const { rerender } = render(
       <SitePinPreviewMap latitude={13.4757} longitude={144.7489} radiusMeters={150} siteName="Harbor Yard" />,
     );

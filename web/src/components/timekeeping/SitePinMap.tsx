@@ -1,6 +1,6 @@
-import { useEffect, useRef, type ReactElement, type RefObject } from 'react';
+import { useEffect, useRef, useState, type ReactElement, type RefObject } from 'react';
 import L, { type Circle, type Map as LeafletMap, type Marker } from 'leaflet';
-import { Maximize2 } from 'lucide-react';
+import { MapPin, Maximize2 } from 'lucide-react';
 import 'leaflet/dist/leaflet.css';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -72,8 +72,12 @@ export interface SitePinMapProps {
   onExpand?: () => void;
   /** Optional ref for the "Expand map" trigger (used to restore focus after closing the modal). */
   expandButtonRef?: RefObject<HTMLButtonElement | null>;
+  /** Unmount the inline Leaflet canvas while an expanded modal is open (keeps the Expand button mounted for focus return). */
+  paused?: boolean;
   /** Stretch the map canvas to fill its parent flex container (used inside the expanded modal). */
   fillHeight?: boolean;
+  /** Hide the footer instruction caption (used in compact full-height modal layouts). */
+  hideCaption?: boolean;
   /** Accessible label for the interactive map canvas. */
   ariaLabel?: string;
   className?: string;
@@ -89,7 +93,9 @@ export function SitePinMap({
   onPositionChange,
   onExpand,
   expandButtonRef,
+  paused = false,
   fillHeight = false,
+  hideCaption = false,
   ariaLabel = 'OpenStreetMap pin picker',
   className,
   mapClassName,
@@ -106,6 +112,7 @@ export function SitePinMap({
   disabledRef.current = disabled;
 
   useEffect(() => {
+    if (paused) return undefined;
     const container = containerRef.current;
     if (!container) return undefined;
     const initial = validPosition(latitude, longitude);
@@ -137,13 +144,13 @@ export function SitePinMap({
       markerRef.current = null;
       circleRef.current = null;
     };
-    // Map setup is intentionally one-time; current callbacks and disabled state use refs.
+    // Map setup re-initializes only when paused toggles; live callbacks and disabled state use refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [paused]);
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || paused) return;
     const position = validPosition(latitude, longitude);
 
     if (!position) {
@@ -182,7 +189,7 @@ export function SitePinMap({
       map.flyTo(position, nextZoom, { animate: true, duration: 0.35 });
       lastPositionRef.current = key;
     }
-  }, [latitude, longitude, radiusMeters, disabled]);
+  }, [latitude, longitude, radiusMeters, disabled, paused]);
 
   return (
     <section
@@ -210,16 +217,29 @@ export function SitePinMap({
           </Button>
         </div>
       )}
-      <div
-        ref={containerRef}
-        className={cn(
-          'site-pin-map w-full min-w-0 overflow-hidden rounded-lg border border-neutral-300',
-          fillHeight ? 'min-h-[260px] flex-1 sm:min-h-[380px]' : 'h-64 sm:h-72',
-          mapClassName,
-        )}
-        aria-label={ariaLabel}
-      />
-      <p className="text-xs text-neutral-600">Tap the map or drag the pin to set the site location. Map tiles © OpenStreetMap contributors.</p>
+      {paused ? (
+        <div
+          aria-hidden="true"
+          className={cn(
+            'w-full min-w-0 rounded-lg border border-neutral-200 bg-neutral-100',
+            fillHeight ? 'min-h-0 flex-1' : 'h-64 sm:h-72',
+            mapClassName,
+          )}
+        />
+      ) : (
+        <div
+          ref={containerRef}
+          className={cn(
+            'site-pin-map w-full min-w-0 overflow-hidden',
+            fillHeight ? 'min-h-0 flex-1' : 'h-64 rounded-lg border border-neutral-300 sm:h-72',
+            mapClassName,
+          )}
+          aria-label={ariaLabel}
+        />
+      )}
+      {!hideCaption && (
+        <p className="text-xs text-neutral-600">Tap the map or drag the pin to set the site location. Map tiles © OpenStreetMap contributors.</p>
+      )}
     </section>
   );
 }
@@ -232,7 +252,7 @@ export interface SitePinPreviewMapProps {
   className?: string;
 }
 
-/** Lightweight non-interactive OSM preview showing a saved site pin and its radius circle. */
+/** Lightweight non-interactive OSM preview showing a saved site pin and its radius circle, mounted lazily on scroll. */
 export function SitePinPreviewMap({
   latitude,
   longitude,
@@ -240,20 +260,43 @@ export function SitePinPreviewMap({
   siteName,
   className,
 }: SitePinPreviewMapProps): ReactElement | null {
+  const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<LeafletMap | null>(null);
   const markerRef = useRef<Marker | null>(null);
   const circleRef = useRef<Circle | null>(null);
   const validCoords = Number.isFinite(latitude) && Number.isFinite(longitude)
     && latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180;
+  const [visible, setVisible] = useState<boolean>(() => typeof IntersectionObserver === 'undefined');
   const latestRef = useRef({ latitude, longitude, radiusMeters });
   latestRef.current = { latitude, longitude, radiusMeters };
 
   useEffect(() => {
-    const container = containerRef.current;
-    if (!container || !validCoords) return undefined;
+    if (visible || !validCoords) return undefined;
+    const node = wrapperRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return undefined;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '120px' },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [visible, validCoords]);
 
-    const position: [number, number] = [latitude, longitude];
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || !validCoords || !visible) return undefined;
+
+    const current = latestRef.current;
+    const position: [number, number] = [current.latitude, current.longitude];
     const map = L.map(container, {
       zoomControl: false,
       attributionControl: false,
@@ -263,14 +306,14 @@ export function SitePinPreviewMap({
       boxZoom: false,
       keyboard: false,
       touchZoom: false,
-    }).setView(position, previewZoom(radiusMeters), { animate: false });
+    }).setView(position, previewZoom(current.radiusMeters), { animate: false });
     mapRef.current = map;
 
     L.tileLayer(TILE_URL, { maxZoom: 19, referrerPolicy: TILE_REFERRER_POLICY }).addTo(map);
     markerRef.current = L.marker(position, { icon: previewPinIcon(), interactive: false, keyboard: false }).addTo(map);
-    if (radiusMeters > 0) {
+    if (current.radiusMeters > 0) {
       circleRef.current = L.circle(position, {
-        radius: radiusMeters,
+        radius: current.radiusMeters,
         color: '#0f766e',
         weight: 2,
         fillColor: '#14b8a6',
@@ -280,9 +323,9 @@ export function SitePinPreviewMap({
     }
 
     const syncSizeAndBounds = (): void => {
-      const current = latestRef.current;
+      const latest = latestRef.current;
       map.invalidateSize({ pan: false });
-      fitPreviewToCircle(container, map, [current.latitude, current.longitude], current.radiusMeters, circleRef.current);
+      fitPreviewToCircle(container, map, [latest.latitude, latest.longitude], latest.radiusMeters, circleRef.current);
     };
 
     const rafId = requestAnimationFrame(syncSizeAndBounds);
@@ -297,14 +340,12 @@ export function SitePinPreviewMap({
       markerRef.current = null;
       circleRef.current = null;
     };
-    // Preview map initializes once per mounted preview; coordinate/radius updates are synced below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [validCoords]);
+  }, [validCoords, visible]);
 
   useEffect(() => {
     const container = containerRef.current;
     const map = mapRef.current;
-    if (!container || !map || !validCoords) return;
+    if (!container || !map || !validCoords || !visible) return;
     const position: [number, number] = [latitude, longitude];
 
     if (markerRef.current) {
@@ -332,12 +373,13 @@ export function SitePinPreviewMap({
     }
 
     fitPreviewToCircle(container, map, position, radiusMeters, circleRef.current);
-  }, [latitude, longitude, radiusMeters, validCoords]);
+  }, [latitude, longitude, radiusMeters, validCoords, visible]);
 
   if (!validCoords) return null;
 
   return (
     <div
+      ref={wrapperRef}
       role="img"
       aria-label={siteName ? `Map preview for ${siteName}` : 'Site pin map preview'}
       className={cn(
@@ -345,13 +387,21 @@ export function SitePinPreviewMap({
         className,
       )}
     >
-      <div ref={containerRef} aria-hidden="true" tabIndex={-1} className="pointer-events-none h-full w-full select-none" />
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute right-1 bottom-1 z-[1] rounded bg-white/85 px-1.5 py-0.5 text-[10px] leading-tight text-neutral-600"
-      >
-        © OSM
-      </span>
+      {visible ? (
+        <>
+          <div ref={containerRef} aria-hidden="true" tabIndex={-1} className="pointer-events-none h-full w-full select-none" />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute right-2 bottom-2 z-[1] rounded bg-white/85 px-2 py-1 text-[10px] leading-none text-neutral-600"
+          >
+            © OSM
+          </span>
+        </>
+      ) : (
+        <div aria-hidden="true" className="flex h-full w-full items-center justify-center text-neutral-400">
+          <MapPin className="size-5" />
+        </div>
+      )}
     </div>
   );
 }

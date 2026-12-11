@@ -5,6 +5,10 @@
   isolation: isolate;
 }
 
+.site-pin-map .leaflet-container {
+  touch-action: none;
+}
+
 .site-pin-map .leaflet-control-zoom a {
   width: 44px;
   height: 44px;

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Link } from 'react-router';
-import { ChevronDown, Crosshair, MapPin, Maximize2, Search, X } from 'lucide-react';
+import { ChevronDown, Crosshair, MapPin, Search, SlidersHorizontal, X } from 'lucide-react';
 import { LocationRulesSummary, PinSummary } from '@/components/timekeeping/LocationRulesSummary';
 import { PageContainer } from '@/components/layout/PageContainer';
 import { SitePinMap, SitePinPreviewMap } from '@/components/timekeeping/SitePinMap';
@@ -44,6 +44,12 @@ function errorMessage(error: unknown, fallback: string): string {
     if (typeof raw === 'string' && raw) return raw;
   }
   return fallback;
+}
+
+function isNarrowPhoneViewport(): boolean {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(max-width: 639px)').matches;
 }
 
 const ENFORCEMENT_HELP: Record<LocationEnforcement, string> = {
@@ -104,7 +110,7 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
           <fieldset className="space-y-2" disabled={saving}>
             <legend className="mb-1 text-sm font-semibold text-neutral-900">Location check</legend>
             {(['off', 'flag', 'require'] as const).map((value) => (
-              <label key={value} className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-neutral-200 p-3 has-[:checked]:border-primary-400 has-[:checked]:bg-primary-50/40 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
+              <label key={value} className="flex min-h-11 cursor-pointer items-start gap-4 rounded-lg border border-neutral-200 p-4 has-[:checked]:border-primary-400 has-[:checked]:bg-primary-50/40 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
                 <input
                   type="radio"
                   name="enforcement"
@@ -130,7 +136,7 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
                 ['block', 'Don\'t save the clock-in', 'The worker sees how to turn location on, or records the time they worked for review.'],
                 ['flag', 'Save it and flag it for review', 'The clock-in saves, and team review shows it had no location.'],
               ] as const).map(([value, label, help]) => (
-                <label key={value} className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-neutral-200 p-3 has-[:checked]:border-primary-400 has-[:checked]:bg-primary-50/40 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
+                <label key={value} className="flex min-h-11 cursor-pointer items-start gap-4 rounded-lg border border-neutral-200 p-4 has-[:checked]:border-primary-400 has-[:checked]:bg-primary-50/40 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
                   <input
                     type="radio"
                     name="unavailable_action"
@@ -150,13 +156,13 @@ function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRu
           )}
 
           {enforcement !== 'off' && (
-            <p className="rounded-lg bg-neutral-50 p-3 text-sm text-neutral-700">
+            <p className="rounded-lg bg-neutral-50 p-4 text-sm text-neutral-700">
               Workers see: &ldquo;{rules.worker_notice}&rdquo;
             </p>
           )}
           {needsPin && <Alert tone="warning">Pin at least one active site below before turning location rules on.</Alert>}
 
-          <div className="flex max-w-full flex-nowrap items-center gap-3 overflow-x-auto">
+          <div className="flex max-w-full flex-nowrap items-center gap-4 overflow-x-auto">
             <Button type="submit" size="md" loading={saving} loadingLabel="Saving…" disabled={!changed || needsPin} className="shrink-0">Save policy</Button>
             <p role="status" className="min-h-5 shrink-0 text-sm text-success-700">{saved && !changed ? 'Policy saved.' : ''}</p>
           </div>
@@ -222,7 +228,7 @@ function PinSearchPanel({
   onUseMyLocation,
 }: PinSearchPanelProps): ReactElement {
   return (
-    <div className="min-w-0 space-y-3">
+    <div className="min-w-0 space-y-4">
       {placeSearchAvailable && (
         <form
           className="space-y-2"
@@ -285,7 +291,7 @@ function PinSearchPanel({
         ) : (
           <div className="space-y-2">
             <ul
-              className={compactResults ? 'max-h-48 space-y-2 overflow-y-auto pr-1' : 'space-y-2'}
+              className={compactResults ? 'max-h-48 space-y-2 overflow-y-auto pr-2' : 'space-y-2'}
               aria-label="Places found"
             >
               {results.map((place) => (
@@ -293,10 +299,10 @@ function PinSearchPanel({
                   <button
                     type="button"
                     disabled={saving}
-                    className="flex min-h-11 w-full items-start gap-2 rounded-lg border border-neutral-200 bg-white p-3 text-left text-sm hover:border-primary-300 focus-visible:outline-2 focus-visible:outline-primary-500 disabled:cursor-not-allowed disabled:opacity-60"
+                    className="flex min-h-11 w-full items-start gap-2 rounded-lg border border-neutral-200 bg-white p-4 text-left text-sm hover:border-primary-300 focus-visible:outline-2 focus-visible:outline-primary-500 disabled:cursor-not-allowed disabled:opacity-60"
                     onClick={() => onChoose(place)}
                   >
-                    <MapPin aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary-700" />
+                    <MapPin aria-hidden="true" className="mt-1 size-4 shrink-0 text-primary-700" />
                     <span className="min-w-0 break-words">{place.label}</span>
                   </button>
                 </li>
@@ -336,6 +342,7 @@ function SitePinEditor({
   const [touched, setTouched] = useState(false);
   const [coordsOpen, setCoordsOpen] = useState<boolean>(() => !rules.place_search_available && !site.pin);
   const [expanded, setExpanded] = useState(false);
+  const [modalControlsOpen, setModalControlsOpen] = useState<boolean>(() => !isNarrowPhoneViewport());
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<PlaceResult[] | null>(null);
   const [searching, setSearching] = useState(false);
@@ -344,6 +351,7 @@ function SitePinEditor({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const expandButtonRef = useRef<HTMLButtonElement>(null);
+  const expandedSnapshotRef = useRef<{ draft: PinDraft; touched: boolean } | null>(null);
 
   const validation = validatePinDraft(draft, rules.radius_bounds);
   const hasValidCoords = !validation.latitude && !validation.longitude;
@@ -385,6 +393,32 @@ function SitePinEditor({
     setDraft((current) => ({ ...current, ...patch }));
   };
 
+  const openExpandedModal = (): void => {
+    expandedSnapshotRef.current = { draft: { ...draft }, touched };
+    setModalControlsOpen(!isNarrowPhoneViewport());
+    setExpanded(true);
+  };
+
+  const applyExpandedModal = (): void => {
+    expandedSnapshotRef.current = null;
+    setExpanded(false);
+  };
+
+  const discardExpandedModal = (): void => {
+    const snapshot = expandedSnapshotRef.current;
+    expandedSnapshotRef.current = null;
+    if (snapshot) {
+      editGeneration.current += 1;
+      searchSeq.current += 1;
+      setSearching(false);
+      setResults(null);
+      setSearchError(null);
+      setDraft(snapshot.draft);
+      setTouched(snapshot.touched);
+    }
+    setExpanded(false);
+  };
+
   const handleQueryChange = (value: string): void => {
     searchSeq.current += 1;
     setQuery(value);
@@ -424,6 +458,7 @@ function SitePinEditor({
     update({ latitude: place.latitude.toFixed(6), longitude: place.longitude.toFixed(6), label: place.label.slice(0, 255) });
     setResults(null);
     setTouched(true);
+    if (expanded && isNarrowPhoneViewport()) setModalControlsOpen(false);
   };
 
   const useMyLocation = (): void => {
@@ -448,6 +483,7 @@ function SitePinEditor({
         }
         update({ latitude: latitude.toFixed(6), longitude: longitude.toFixed(6) });
         setTouched(true);
+        if (expanded && isNarrowPhoneViewport()) setModalControlsOpen(false);
       },
       () => {
         if (requestSeq === locatingSeq.current) setLocating(false);
@@ -504,6 +540,14 @@ function SitePinEditor({
     ? Math.min(sliderMax, Math.max(sliderMin, Math.round(parsedRadius)))
     : sliderMin;
 
+  const disabledHint = !valid
+    ? (!hasValidCoords
+      ? (draft.latitude.trim() === '' && draft.longitude.trim() === ''
+        ? 'Drop a pin on the map or search an address first.'
+        : 'Fix the highlighted coordinates above before saving.')
+      : 'Enter a valid allowed distance before saving.')
+    : null;
+
   return (
     <div className="mt-4 space-y-4 rounded-xl border border-neutral-200 bg-neutral-50/60 p-4">
       {!expanded && (
@@ -525,44 +569,25 @@ function SitePinEditor({
         />
       )}
 
-      {!expanded ? (
-        <SitePinMap
-          latitude={draft.latitude}
-          longitude={draft.longitude}
-          radiusMeters={validation.radiusMeters}
-          disabled={saving}
-          onExpand={() => setExpanded(true)}
-          expandButtonRef={expandButtonRef}
-          onPositionChange={(nextLatitude, nextLongitude) => {
-            update({ latitude: nextLatitude, longitude: nextLongitude });
-            setTouched(true);
-          }}
-        />
-      ) : (
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-neutral-200 bg-white p-4">
-          <p className="text-sm text-neutral-600">Expanded map is open.</p>
-          <Button
-            ref={expandButtonRef}
-            type="button"
-            variant="outline"
-            size="md"
-            disabled={saving}
-            onClick={() => setExpanded(true)}
-            className="shrink-0"
-          >
-            <span className="inline-flex items-center gap-2">
-              <Maximize2 aria-hidden="true" className="size-4" />
-              Expand map
-            </span>
-          </Button>
-        </div>
-      )}
+      <SitePinMap
+        latitude={draft.latitude}
+        longitude={draft.longitude}
+        radiusMeters={validation.radiusMeters}
+        disabled={saving}
+        paused={expanded}
+        onExpand={openExpandedModal}
+        expandButtonRef={expandButtonRef}
+        onPositionChange={(nextLatitude, nextLongitude) => {
+          update({ latitude: nextLatitude, longitude: nextLongitude });
+          setTouched(true);
+        }}
+      />
 
       <form className="space-y-4" onSubmit={(event) => { void save(event); }} noValidate>
         {hasValidCoords && (
-          <div className="rounded-lg border border-neutral-200 bg-white p-3 text-sm text-neutral-700">
+          <div className="rounded-lg border border-neutral-200 bg-white p-4 text-sm text-neutral-700">
             <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="min-w-0 space-y-0.5">
+              <div className="min-w-0 space-y-1">
                 {draft.label.trim() && (
                   <p className="break-words font-medium text-neutral-900">{draft.label.trim()}</p>
                 )}
@@ -596,9 +621,9 @@ function SitePinEditor({
               ? `${rules.radius_bounds.min_meters} to ${rules.radius_bounds.max_meters.toLocaleString()} meters. Phones are often off by 10 to 50 m, so 100 to 200 m suits most sites.`
               : `${minFeet} to ${maxFeet.toLocaleString()} feet. Phones are often off by 30 to 150 ft, so 330 to 660 ft suits most sites.`}
           />
-          <fieldset className="sm:pt-7" disabled={saving}>
+          <fieldset className="sm:pt-6" disabled={saving}>
             <legend className="sr-only">Distance unit</legend>
-            <div className="inline-flex rounded-lg border border-neutral-300 bg-white p-0.5">
+            <div className="inline-flex rounded-lg border border-neutral-300 bg-white p-1">
               {(['m', 'ft'] as const).map((unit) => (
                 <label key={unit} className="inline-flex min-h-11 min-w-12 cursor-pointer items-center justify-center rounded-md px-3 text-sm font-semibold text-neutral-700 has-[:checked]:bg-primary-600 has-[:checked]:text-white has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-primary-500">
                   <input
@@ -633,7 +658,7 @@ function SitePinEditor({
             aria-expanded={showCoordinates}
             aria-controls={`${prefix}-coordinates`}
             onClick={() => setCoordsOpen((open) => (hasCoordinateError ? true : !open))}
-            className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-4 py-2.5 text-left text-sm font-semibold text-neutral-800 hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-primary-500"
+            className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-4 py-2 text-left text-sm font-semibold text-neutral-800 hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-primary-500"
           >
             <span>Enter coordinates (advanced)</span>
             <ChevronDown
@@ -676,9 +701,27 @@ function SitePinEditor({
             Clock-ins within {radiusText(validation.radiusMeters)} of this pin count as at {site.name}.
           </p>
         )}
+        {disabledHint && (
+          <p
+            id={`${prefix}-save-hint`}
+            className={`text-sm ${!hasValidCoords && (draft.latitude.trim() !== '' || draft.longitude.trim() !== '') ? 'text-danger-600' : 'text-neutral-600'}`}
+          >
+            {disabledHint}
+          </p>
+        )}
         {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
         <div className="flex max-w-full flex-nowrap items-center gap-2 overflow-x-auto">
-          <Button type="submit" size="md" loading={saving} loadingLabel="Saving…" disabled={!valid} className="shrink-0">Save pin</Button>
+          <Button
+            type="submit"
+            size="md"
+            loading={saving}
+            loadingLabel="Saving…"
+            disabled={!valid}
+            aria-describedby={disabledHint ? `${prefix}-save-hint` : undefined}
+            className="shrink-0"
+          >
+            Save pin
+          </Button>
           <Button
             type="button"
             variant="outline"
@@ -696,12 +739,18 @@ function SitePinEditor({
         </div>
       </form>
 
-      <Dialog open={expanded} onOpenChange={setExpanded} returnFocusRef={expandButtonRef}>
-        <DialogContent className="dialog-wide dialog-center-mobile !mx-auto flex h-[calc(100dvh-2rem)] max-h-[calc(100dvh-2rem)] w-full max-w-6xl flex-col overflow-x-hidden overflow-y-auto !rounded-2xl !p-0 sm:h-[92dvh] sm:max-h-[92dvh]">
-          <div className="flex items-start justify-between gap-4 border-b border-neutral-200 p-4">
-            <div className="min-w-0 space-y-1">
-              <DialogTitle>Set pin for {site.name}</DialogTitle>
-              <DialogDescription>
+      <Dialog
+        open={expanded}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) discardExpandedModal();
+        }}
+        returnFocusRef={expandButtonRef}
+      >
+        <DialogContent className="dialog-wide dialog-center-mobile !mx-auto flex h-[calc(100dvh-2rem)] !max-h-[calc(100dvh-2rem)] w-full max-w-6xl flex-col !overflow-hidden !rounded-2xl !p-0 sm:h-[92dvh] sm:!max-h-[92dvh]">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-neutral-200 px-4 py-2">
+            <div className="min-w-0">
+              <DialogTitle className="truncate">Set pin for {site.name}</DialogTitle>
+              <DialogDescription className="hidden text-xs sm:block">
                 Search an address, tap the map, or drag the pin to adjust the location and radius.
               </DialogDescription>
             </div>
@@ -710,88 +759,115 @@ function SitePinEditor({
               variant="ghost"
               size="md"
               aria-label="Close expanded map"
-              onClick={() => setExpanded(false)}
+              onClick={discardExpandedModal}
               className="min-h-11 min-w-11 shrink-0 p-2"
             >
               <X aria-hidden="true" className="size-5" />
             </Button>
           </div>
 
-          <div className="space-y-4 border-b border-neutral-200 bg-neutral-50/70 p-4">
-            <PinSearchPanel
-              siteName={site.name}
-              placeSearchAvailable={rules.place_search_available}
-              placeSearchProvider={rules.place_search_provider}
-              inputId={`${prefix}-modal-place-search`}
-              query={query}
-              results={results}
-              searching={searching}
-              searchError={searchError}
-              locating={locating}
-              saving={saving}
-              compactResults
-              onQueryChange={handleQueryChange}
-              onSearch={search}
-              onChoose={choose}
-              onUseMyLocation={useMyLocation}
-            />
-
-            <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-center">
-              <div className="min-w-0 space-y-1">
-                <div className="flex items-center justify-between gap-2 text-sm">
-                  <label htmlFor={`${prefix}-modal-radius-slider`} className="font-semibold text-neutral-800">
-                    Allowed distance
-                  </label>
-                  <span className="tabular-nums text-neutral-600">
-                    {validation.radiusMeters !== null ? radiusText(validation.radiusMeters) : `${draft.radius || '—'} ${draft.unit}`}
-                  </span>
-                </div>
-                <input
-                  id={`${prefix}-modal-radius-slider`}
-                  type="range"
-                  min={sliderMin}
-                  max={sliderMax}
-                  step={draft.unit === 'ft' ? 10 : 5}
-                  value={sliderValue}
-                  disabled={saving}
-                  aria-label="Allowed distance slider"
-                  onChange={(event) => update({ radius: event.target.value })}
-                  className="h-11 w-full min-w-0 cursor-pointer accent-primary-700"
-                />
-                {validation.radius && <p className="text-sm text-danger-600">{validation.radius}</p>}
-              </div>
-              <div className="flex max-w-full flex-nowrap items-center gap-2 overflow-x-auto">
-                <div className="w-24 shrink-0">
-                  <Input
-                    id={`${prefix}-modal-radius-input`}
-                    aria-label="Allowed distance in modal"
-                    inputMode="numeric"
-                    value={draft.radius}
-                    disabled={saving}
-                    onChange={(event) => update({ radius: event.target.value })}
-                  />
-                </div>
-                <div className="inline-flex shrink-0 rounded-lg border border-neutral-300 bg-white p-0.5" role="group" aria-label="Distance unit in modal">
-                  {(['m', 'ft'] as const).map((unit) => (
-                    <button
-                      key={unit}
-                      type="button"
-                      disabled={saving}
-                      aria-pressed={draft.unit === unit}
-                      onClick={() => switchUnit(unit)}
-                      className={`inline-flex min-h-11 min-w-12 cursor-pointer items-center justify-center rounded-md px-3 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-primary-500 disabled:cursor-not-allowed disabled:opacity-60 ${draft.unit === unit ? 'bg-primary-600 text-white' : 'text-neutral-700 hover:bg-neutral-50'}`}
-                    >
-                      {unit === 'm' ? 'Meters' : 'Feet'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-neutral-200 bg-neutral-50 px-4 py-2">
+            <button
+              type="button"
+              aria-expanded={modalControlsOpen}
+              aria-controls={`${prefix}-modal-controls`}
+              onClick={() => setModalControlsOpen((open) => !open)}
+              className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-lg border border-neutral-200 bg-white px-4 py-2 text-sm font-semibold text-neutral-800 hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-primary-500"
+            >
+              <SlidersHorizontal aria-hidden="true" className="size-4 text-primary-700" />
+              <span>Search &amp; distance</span>
+              <ChevronDown
+                aria-hidden="true"
+                className={`size-4 text-neutral-500 transition-transform duration-150 ${modalControlsOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+            <p className="min-w-0 truncate tabular-nums text-xs text-neutral-600">
+              {hasValidCoords
+                ? `${Number(draft.latitude).toFixed(6)}, ${Number(draft.longitude).toFixed(6)}${validation.radiusMeters !== null ? ` · ${radiusText(validation.radiusMeters)}` : ''}`
+                : (validation.radiusMeters !== null ? `Radius ${radiusText(validation.radiusMeters)}` : 'Tap map to place pin')}
+            </p>
           </div>
 
-          <div className="flex min-h-[280px] flex-1 flex-col p-4 sm:min-h-[380px]">
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            {modalControlsOpen && (
+              <div
+                id={`${prefix}-modal-controls`}
+                className="absolute inset-x-0 top-0 z-10 max-h-full space-y-4 overflow-x-hidden overflow-y-auto border-b border-neutral-200 bg-white/95 p-4 shadow-md backdrop-blur-xs sm:static sm:z-auto sm:max-h-none sm:shrink-0 sm:overflow-visible sm:bg-neutral-50/70 sm:shadow-none"
+              >
+                <PinSearchPanel
+                  siteName={site.name}
+                  placeSearchAvailable={rules.place_search_available}
+                  placeSearchProvider={rules.place_search_provider}
+                  inputId={`${prefix}-modal-place-search`}
+                  query={query}
+                  results={results}
+                  searching={searching}
+                  searchError={searchError}
+                  locating={locating}
+                  saving={saving}
+                  compactResults
+                  onQueryChange={handleQueryChange}
+                  onSearch={search}
+                  onChoose={choose}
+                  onUseMyLocation={useMyLocation}
+                />
+
+                <div className="grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
+                  <div className="min-w-0 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-sm">
+                      <label htmlFor={`${prefix}-modal-radius-slider`} className="font-semibold text-neutral-800">
+                        Allowed distance
+                      </label>
+                      <span className="tabular-nums text-neutral-600">
+                        {validation.radiusMeters !== null ? radiusText(validation.radiusMeters) : `${draft.radius || '—'} ${draft.unit}`}
+                      </span>
+                    </div>
+                    <input
+                      id={`${prefix}-modal-radius-slider`}
+                      type="range"
+                      min={sliderMin}
+                      max={sliderMax}
+                      step={draft.unit === 'ft' ? 10 : 5}
+                      value={sliderValue}
+                      disabled={saving}
+                      onChange={(event) => update({ radius: event.target.value })}
+                      className="h-11 w-full min-w-0 cursor-pointer accent-primary-700"
+                    />
+                    {validation.radius && <p role="alert" className="text-sm text-danger-600">{validation.radius}</p>}
+                  </div>
+                  <div className="flex max-w-full flex-nowrap items-end gap-2 overflow-x-auto">
+                    <div className="w-24 shrink-0">
+                      <Input
+                        id={`${prefix}-modal-radius-input`}
+                        label="Distance"
+                        inputMode="numeric"
+                        value={draft.radius}
+                        disabled={saving}
+                        onChange={(event) => update({ radius: event.target.value })}
+                      />
+                    </div>
+                    <div className="inline-flex shrink-0 rounded-lg border border-neutral-300 bg-white p-1" role="group" aria-label="Distance unit in modal">
+                      {(['m', 'ft'] as const).map((unit) => (
+                        <button
+                          key={unit}
+                          type="button"
+                          disabled={saving}
+                          aria-pressed={draft.unit === unit}
+                          onClick={() => switchUnit(unit)}
+                          className={`inline-flex min-h-11 min-w-12 cursor-pointer items-center justify-center rounded-md px-3 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-primary-500 disabled:cursor-not-allowed disabled:opacity-60 ${draft.unit === unit ? 'bg-primary-600 text-white' : 'text-neutral-700 hover:bg-neutral-50'}`}
+                        >
+                          {unit === 'm' ? 'Meters' : 'Feet'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             <SitePinMap
               fillHeight
+              hideCaption
               ariaLabel="Expanded OpenStreetMap pin picker"
               latitude={draft.latitude}
               longitude={draft.longitude}
@@ -804,23 +880,23 @@ function SitePinEditor({
             />
           </div>
 
-          <div className="flex items-center justify-between gap-4 border-t border-neutral-200 bg-white p-4">
-            <div className="min-w-0 flex-1 text-sm text-neutral-700">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-t border-neutral-200 bg-white px-4 py-2 sm:gap-4 sm:py-4">
+            <div className="hidden min-w-0 flex-1 text-sm text-neutral-700 sm:block">
               {hasValidCoords ? (
                 <>
                   <p className="truncate font-medium text-neutral-900">{draft.label.trim() || site.name}</p>
-                  <p className="truncate tabular-nums text-xs text-neutral-600">
-                    {Number(draft.latitude).toFixed(6)}, {Number(draft.longitude).toFixed(6)}
-                    {validation.radiusMeters !== null ? ` · ${radiusText(validation.radiusMeters)}` : ''}
-                  </p>
+                  <p className="truncate text-xs text-neutral-600">Save pin after closing to apply.</p>
                 </>
               ) : (
                 <p className="truncate text-neutral-600">Tap the map or search an address to drop a pin.</p>
               )}
             </div>
-            <div className="flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto">
-              <Button type="button" variant="primary" size="md" onClick={() => setExpanded(false)} className="shrink-0">
-                Done
+            <div className="flex w-full shrink-0 flex-nowrap items-center justify-end gap-2 overflow-x-auto sm:w-auto">
+              <Button type="button" variant="outline" size="md" onClick={discardExpandedModal} className="shrink-0">
+                Cancel
+              </Button>
+              <Button type="button" variant="primary" size="md" onClick={applyExpandedModal} className="shrink-0">
+                Use this pin
               </Button>
             </div>
           </div>
@@ -909,7 +985,7 @@ function SitePinsCard({ rules, onApply }: { rules: LocationRules; onApply: Apply
               return (
                 <li key={site.id} className="py-4">
                   <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-start sm:gap-4">
+                    <div className="flex min-w-0 flex-1 flex-col gap-4 sm:flex-row sm:items-start">
                       {site.pin && !isEditing && (
                         <SitePinPreviewMap
                           latitude={site.pin.latitude}

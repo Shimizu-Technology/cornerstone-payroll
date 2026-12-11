@@ -15,7 +15,7 @@ import {
 
 export function PinSummary({ pin }: { pin: SitePin }): ReactElement {
   return (
-    <div className="space-y-0.5 text-sm text-neutral-700">
+    <div className="space-y-1 text-sm text-neutral-700">
       {pin.label && <p className="break-words">{pin.label}</p>}
       <p className="tabular-nums text-neutral-600">
         {pin.latitude.toFixed(6)}, {pin.longitude.toFixed(6)} · radius {radiusText(pin.radius_meters)}
@@ -31,7 +31,7 @@ export function PinSummary({ pin }: { pin: SitePin }): ReactElement {
 function SiteRow({ site }: { site: LocationRulesSite }): ReactElement {
   return (
     <li className="py-4">
-      <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:gap-4">
+      <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-start">
         {site.pin && (
           <SitePinPreviewMap
             latitude={site.pin.latitude}
