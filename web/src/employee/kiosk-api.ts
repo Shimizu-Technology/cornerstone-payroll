@@ -114,6 +114,13 @@ export interface KioskLastActionProblem {
 
 export type KioskWorkerStatus = 'clocked_out' | 'working' | 'on_break';
 
+export interface KioskWorkerHoursSummary {
+  today_date: string;
+  week_start_date: string;
+  today_completed_seconds: number;
+  week_completed_seconds: number;
+}
+
 export interface KioskWorker {
   /** Opaque worker id, when the server sends one. Two workers can share a display name; never match on it. */
   id?: string;
@@ -125,6 +132,23 @@ export interface KioskWorker {
   assignment_version: number;
   allowed_work_categories: KioskWorkCategoryOption[];
   break_types?: KioskBreakType[];
+  hours_summary?: KioskWorkerHoursSummary | null;
+}
+
+export interface KioskUndoActionResponse {
+  undone: boolean;
+  undone_action: KioskActionKind;
+  original_action_key: string;
+  server_now: string;
+  worker: {
+    status: KioskWorkerStatus;
+    active_shift: KioskShiftSummary | null;
+    active_break?: KioskActiveBreak | null;
+    assignment_version: number;
+    allowed_work_categories: KioskWorkCategoryOption[];
+    break_types?: KioskBreakType[];
+    hours_summary?: KioskWorkerHoursSummary | null;
+  };
 }
 
 export interface KioskCommitGrant {
@@ -615,6 +639,20 @@ export const kioskApi = {
       deviceToken,
       sessionToken,
       idempotencyKey: params.actionKey,
+      baseUrl,
+    }),
+
+  /** Immediate audited worker undo for a just-saved kiosk punch. */
+  undoAction: (
+    deviceToken: string,
+    sessionToken: string,
+    params: { actionKey: string },
+    baseUrl?: string,
+  ) =>
+    kioskRequest<KioskUndoActionResponse>(`/actions/${encodeURIComponent(params.actionKey)}/undo`, {
+      method: 'POST',
+      deviceToken,
+      sessionToken,
       baseUrl,
     }),
 };

@@ -4,7 +4,8 @@ import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { sendPayrollApprovalRequest } from '@/services/payroll-approval-api';
 import { estimateDraftGross } from '@/lib/draft-gross';
 import { needsSourceCoverageAcknowledgement } from '@/lib/payroll-source-coverage';
-import { useFeedbackState } from '@/components/ui/action-feedback';
+import { useFeedback, useFeedbackState } from '@/components/ui/action-feedback';
+import { useNoticeToast } from '@/components/ui/run-with-feedback';
 
 import { type NamedLoanDraft } from '@/components/payroll/NamedLoanInputs';
 import { namedLoanDefaultAmount, refreshDefaultNamedLoanDrafts } from '@/lib/loan-schedules';
@@ -92,6 +93,19 @@ export function usePayRunController({
   useEffect(() => { if (!error) setDocumentBlockedEmployees([]); }, [error]);
   const [calculationFailures, setCalculationFailures] = useState<PayrollCalculationFailure[]>([]);
   const [calculationNotice, setCalculationNotice] = useState<string | null>(null);
+  // Calculation and setup results confirm as a toast; a new run withdraws the old one.
+  useNoticeToast(calculationNotice);
+  const { notify, dismiss } = useFeedback();
+  // Every failure is a toast; a retry shows it again and a resolved error withdraws it.
+  const shownError = useRef<string | null>(null);
+  const runLoaded = payPeriod !== null;
+  useEffect(() => {
+    // With no run loaded, the page itself shows the error, so no toast repeats it.
+    const toasted = error && runLoaded ? error : null;
+    if (shownError.current && shownError.current !== toasted) dismiss({ tone: 'error', message: shownError.current });
+    if (toasted) notify({ tone: 'error', message: toasted });
+    shownError.current = toasted;
+  }, [dismiss, error, errorFeedbackAttempt, notify, runLoaded]);
   const [worksheetRefreshWarning, setWorksheetRefreshWarning] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
   const [processingAction, setProcessingAction] = useState<'calculate' | 'approve' | 'unapprove' | 'commit' | 'refresh' | 'restore' | null>(null);
@@ -1081,6 +1095,7 @@ export function usePayRunController({
       setError(null);
       const response = await payPeriodsApi.adoptConfirmedWorkweek(payPeriod.id);
       setPayPeriod(response.pay_period);
+      notify({ tone: 'success', message: 'Confirmed workweek applied to this pay run.' });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to use the confirmed workweek');
     } finally {
@@ -1099,6 +1114,9 @@ export function usePayRunController({
       setError(null);
       const response = await payPeriodsApi.approve(payPeriod.id);
       setPayPeriod(response.pay_period);
+      notify({ tone: 'success', message: response.pay_period.client_payroll_approval_required && response.pay_period.payroll_review?.published_at
+        ? 'Payroll approved. Sent to the client for approval.'
+        : 'Payroll approved.' });
     } catch (err) {
       if (isWorksheetDraftPending(err)) { setWorksheetDraftGuard('Approval'); return; }
       setError(err instanceof Error ? err.message : 'Failed to approve');
@@ -1149,6 +1167,7 @@ export function usePayRunController({
       setPayPeriod(current => current?.id === payPeriod.id && current.payroll_review?.id === payPeriod.payroll_review?.id
         ? { ...current, payroll_review: result.payroll_review } : current);
       setClientApprovalOpen(false);
+      notify({ tone: 'success', message: 'Client approval recorded.' });
     } catch (err) {
       if (!isReverificationCancelledError(err)) setError(err instanceof Error ? err.message : 'Failed to record client approval');
     } finally {
@@ -1174,6 +1193,7 @@ export function usePayRunController({
       const response = await payPeriodsApi.unapprove(payPeriod.id, reason);
       setPayPeriod(response.pay_period);
       restoreWorksheetDraft(response.pay_period);
+      notify({ tone: 'success', message: 'Payroll returned to Calculated. Make your changes, then approve it again.' });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to unapprove');
     } finally {
@@ -1208,6 +1228,7 @@ export function usePayRunController({
       if (!isCurrentRoute()) return;
       setCommitPeriodId(null);
       setPayPeriod(response.pay_period);
+      notify({ tone: 'success', message: 'Payroll committed. This pay run is now final.' });
       await loadPayPeriod(confirmedPeriodId, true);
     } catch (err) {
       if (isCurrentRoute() && isWorksheetDraftPending(err)) {
@@ -1271,6 +1292,7 @@ export function usePayRunController({
       setPayPeriod(response.pay_period);
       setPayDateCorrectionOpen(false);
       setPayDateCorrectionReason('');
+      notify({ tone: 'success', message: `Pay date corrected to ${formatDate(response.pay_period.pay_date)}.` });
       await loadPayPeriod(payPeriod.id, true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to correct pay date');

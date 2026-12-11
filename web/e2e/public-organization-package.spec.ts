@@ -269,8 +269,9 @@ test.describe('Organization package journeys (J5)', () => {
     await mockApi(page, world);
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto('/app');
-    await page.getByRole('navigation').getByRole('link', { name: 'Organization package' }).click();
-    await expect(page.getByRole('heading', { name: 'Organization Package & Firm Defaults', level: 1 })).toBeVisible();
+    await page.getByRole('navigation').getByRole('button', { name: /^Your firm \(all clients\)/ }).click();
+    await page.getByRole('navigation').getByRole('link', { name: 'Firm plan & defaults' }).click();
+    await expect(page.getByRole('heading', { name: 'Firm plan & defaults', level: 1 })).toBeVisible();
     const modules = page.getByRole('region', { name: 'Firm modules' });
     await expect(modules.getByText('Included with Firm Operations')).toBeVisible();
     await expect(page.getByRole('meter', { name: 'Active live payroll clients' })).toHaveAttribute('aria-valuetext', '3 of 5');

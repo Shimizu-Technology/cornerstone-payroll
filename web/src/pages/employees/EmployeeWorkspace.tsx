@@ -2,6 +2,7 @@ import HrTaskCardSlot from '@/components/employees/HrTaskCardSlot';
 import { EmployeeTippedOccupations } from '@/components/employees/EmployeeTippedOccupations';
 import { EmployeeAppPanel } from '@/components/employee-app/EmployeeAppPanel';
 import { EmployeeContactCard } from '@/components/employees/EmployeeContactCard';
+import { EmployeeTimeClockCard } from '@/components/employees/EmployeeTimeClockCard';
 import { EmployeeDocumentReadinessNotice } from '@/components/employees/EmployeeDocumentReadinessNotice';
 import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocumentsPanel';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
@@ -124,6 +125,8 @@ export function EmployeeWorkspace(): ReactElement {
   const readOnly = !canWriteCompany(activeCompany);
   const canReviewDocuments = useSelectedCompanyCapability('manage_client_configuration', companyId)
     && canWriteCompany(activeCompany, 'manage_client_configuration');
+  const canManageTimekeeping = useSelectedCompanyCapability('manage_client_administration', companyId)
+    && canWriteCompany(activeCompany, 'manage_client_administration');
   const activeTab = (tabParam ?? 'overview') as EmployeeWorkspaceTab;
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -414,6 +417,7 @@ export function EmployeeWorkspace(): ReactElement {
               canEditContact={!readOnly}
               onEditContact={() => setContactEditRequest((request) => request + 1)}
             />
+            <EmployeeTimeClockCard employee={employee} enabled={canManageTimekeeping} canEdit={!readOnly && canManageTimekeeping} />
             <EmployeeOverview
               companyId={companyId}
               employee={employee}

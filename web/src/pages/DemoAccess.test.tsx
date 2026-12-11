@@ -68,29 +68,22 @@ describe('Demo access page', () => {
       { id: 16, name: 'Harbor Finch Catering', organization_name: 'Cornerstone' },
     ] } });
     let finish: (value: { data: DemoAccessSummary }) => void = () => {};
-    api.setOnlyListed.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    api.addEmail.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
     const user = userEvent.setup();
     render(<DemoAccess />);
 
-    await user.click(await screen.findByRole('switch', { name: 'Only allow listed addresses' }));
+    await user.type(await screen.findByLabelText('Email address'), 'busy+check@example.org');
+    await user.click(screen.getByRole('button', { name: 'Add email' }));
     expect((screen.getByRole('combobox', { name: 'Demo company' }) as HTMLSelectElement).disabled).toBe(true);
-    finish({ data: summary({ only_listed_addresses: true }) });
+    finish({ data: summary() });
     await waitFor(() => expect((screen.getByRole('combobox', { name: 'Demo company' }) as HTMLSelectElement).disabled).toBe(false));
   });
 
-  it('starts with "Only allow listed addresses" off and turns it on', async () => {
-    api.setOnlyListed.mockResolvedValue({ data: summary({ only_listed_addresses: true }) });
-    const user = userEvent.setup();
+  it('explains that staff invites auto-approve while automatic emails stay blocked', async () => {
     render(<DemoAccess />);
 
-    const toggle = await screen.findByRole('switch', { name: 'Only allow listed addresses' });
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
-    expect(toggle.className).toContain('h-11');
-    await user.click(toggle);
-
-    expect(api.setOnlyListed).toHaveBeenCalledExactlyOnceWith(14, true);
-    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
-    expect(screen.getByRole('status').textContent).toBe('Invites now accept only emails on the list.');
+    expect(await screen.findByRole('heading', { name: 'Staff invites are approved automatically' })).toBeTruthy();
+    expect(screen.queryByRole('switch', { name: 'Only allow listed addresses' })).toBeNull();
   });
 
   it('adds a pasted address as the address alone, and checks the format first', async () => {
@@ -159,15 +152,13 @@ describe('Demo access page', () => {
   });
 
   it('ignores a save response for a demo that is no longer selected', async () => {
-    api.setOnlyListed.mockResolvedValue({ data: summary({ company: { id: 16, name: 'Harbor Finch Catering' }, only_listed_addresses: true }) });
+    api.addEmail.mockResolvedValue({ data: summary({ company: { id: 16, name: 'Harbor Finch Catering' } }) });
     const user = userEvent.setup();
     render(<DemoAccess />);
 
-    const toggle = await screen.findByRole('switch', { name: 'Only allow listed addresses' });
-    await user.click(toggle);
-    await waitFor(() => expect(api.setOnlyListed).toHaveBeenCalledOnce());
-    await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    await user.type(await screen.findByLabelText('Email address'), 'late+check@example.org');
+    await user.click(screen.getByRole('button', { name: 'Add email' }));
+    await waitFor(() => expect(api.addEmail).toHaveBeenCalledOnce());
     expect(screen.queryByText('Harbor Finch Catering')).toBeNull();
     expect(screen.getByRole('status').textContent).toBe('');
   });

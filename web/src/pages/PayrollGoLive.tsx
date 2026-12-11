@@ -13,6 +13,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { PageContainer } from '@/components/layout/PageContainer';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -183,23 +184,27 @@ export function PayrollGoLive(): ReactElement {
   };
 
   if (loading || activeCompanyId !== companyId) {
-    return <div className="flex min-h-[24rem] items-center justify-center text-sm font-medium text-neutral-500">Loading payroll go-live workspace…</div>;
+    return <PageContainer className="flex min-h-[24rem] items-center justify-center text-sm font-medium text-neutral-500">Loading payroll go-live workspace…</PageContainer>;
   }
 
   if (!payload) {
-    return <div className="rounded-2xl border border-danger-200 bg-danger-50 p-6 text-danger-800" role="alert"><p className="font-semibold">Go-live workspace unavailable</p><p className="mt-2 text-sm">{error}</p><Button className="mt-4" variant="outline" onClick={() => void load()}>Try again</Button></div>;
+    return (
+      <PageContainer>
+        <div className="rounded-2xl border border-danger-200 bg-danger-50 p-6 text-danger-800" role="alert"><p className="font-semibold">Go-live workspace unavailable</p><p className="mt-2 text-sm">{error}</p><Button className="mt-4" variant="outline" onClick={() => void load()}>Try again</Button></div>
+      </PageContainer>
+    );
   }
 
   const review = payload.data;
   const sealed = review?.status === 'approved';
 
   return (
-    <div className="space-y-6 pb-12">
+    <PageContainer className="space-y-6 pb-12">
       <header className="overflow-hidden rounded-[1.75rem] border border-neutral-800 bg-neutral-950 px-6 py-7 text-white shadow-xl shadow-neutral-950/10 sm:px-8">
         <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
           <div className="max-w-3xl">
             <div className="flex items-center gap-2 text-xs font-bold text-sky-300"><Route className="h-4 w-4" /> Controlled payroll launch</div>
-            <h1 className="mt-3 font-display text-3xl font-bold tracking-tight sm:text-4xl">Payroll go-live</h1>
+            <h1 className="mt-3 font-display text-3xl font-bold tracking-tight sm:text-4xl">Go-live checklist</h1>
             <p className="mt-3 max-w-2xl text-sm leading-6 text-neutral-300">Copy reviewed live setup into {activeCompany?.name || 'the successor client'}, prove two parallel payrolls against QuickBooks, and preserve an attributed approval record.</p>
           </div>
           <Badge className="w-fit border border-white/15 bg-white/10 px-3 py-1.5 text-white">
@@ -345,7 +350,7 @@ export function PayrollGoLive(): ReactElement {
           </CardContent>
         </Card>
       </>}
-    </div>
+    </PageContainer>
   );
 }
 

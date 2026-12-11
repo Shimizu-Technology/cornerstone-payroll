@@ -25,8 +25,11 @@ export const EXIT_MESSAGE_MS = 15_000;
 export const WRONG_PIN_MESSAGE_MS = 30_000;
 export const SLOW_NOTE_MS = 4_000;
 export const GRACE_MS = 5_000;
+export const SUCCESS_UNDO_MS = 5_000;
 export const SUCCESS_MS = 15_000;
 export const SUCCESS_MAX_MS = 60_000;
+/** The server takes an Undo up to 15 s after the punch; the tablet stops offering it 3 s sooner, counted from the tap. */
+export const UNDO_OFFER_MS = 12_000;
 export const UNCONFIRMED_MS = 60_000;
 /** "More time added" shows this long after a tap restarts the success countdown (4.12). */
 export const SUCCESS_BUMP_MS = 1_200;
@@ -44,7 +47,7 @@ export const SHORT_SHIFT_MS = 60 * 60_000;
 /** The meal question asks from 29:00 (4.9). */
 export const MEAL_QUESTION_MS = 29 * 60_000;
 /** Job tiles per page: tablet, phone, short phone (4.7). */
-export const PAGE_TILES = { tablet: 6, phone: 3, shortPhone: 2 } as const;
+export const PAGE_TILES = { tablet: 6, phone: 3, shortPhone: 2, compact: 4 } as const;
 export const OFFLINE_RETRY_STEPS_S = [5, 10, 20, 30] as const;
 export const CODE_MIN_DIGITS = 2;
 export const CODE_MAX_DIGITS = 24;
@@ -149,7 +152,7 @@ export type WorkerView = 'actions' | 'breakType' | 'mealQuestion' | 'breakCheck'
 
 export type KioskState =
   | { kind: 'booting' }
-  | { kind: 'setup'; fromStop: StopReason | null; busy: boolean; error: SetupError | null }
+  | { kind: 'setup'; fromStop: StopReason | null; fromIdle?: boolean; busy: boolean; error: SetupError | null }
   | {
     kind: 'setupReady';
     device: KioskDeviceInfo;
@@ -201,9 +204,17 @@ export type KioskState =
     result: ActionResult;
     clearsAt: number;
     shownAt: number;
-    /** A forgotten clock-out handed back a fresh session for "Clock in for a new shift" (8.10). */
+    /** The auto-return window a tap restarts, and the progress bar's full width. */
+    windowMs: number;
+    /** A forgotten clock-out handed back a fresh session for "Clock in for a new shift" (8.10), or an undoable punch kept its session open. */
     keepSession: boolean;
     nextSession: Session | null;
+    /** True when the worker can tap Undo during the immediate 5 s auto-return window. */
+    canUndo: boolean;
+    /** Undo hides at this monotonic time, inside the server's 15 s limit however often a tap extends the screen. */
+    undoUntil: number | null;
+    undoing: boolean;
+    undoError: StringKey | null;
     /** "More time added" until then (4.12). */
     bumpUntil: number | null;
   };
@@ -295,11 +306,16 @@ export type KioskEvent =
   | { type: 'PAGE'; delta: 1 | -1 }
   | { type: 'CHECK_ANSWER'; answer: 'still_working' | 'still_on_break' | 'forgot_break_end' }
   | { type: 'START_COUNTDOWN'; pending: PendingAction; now: number }
+  | { type: 'BEGIN_SAVE'; pending: PendingAction; now: number; atServerMs?: number | null }
   | { type: 'CANCEL_COUNTDOWN'; now: number }
   | { type: 'COMMIT'; now: number; atServerMs?: number | null }
   | { type: 'DROP_COUNTDOWN'; slept: boolean; now: number }
   | { type: 'DELIVERY_ATTEMPT'; actionKey: string }
-  | { type: 'SAVE_OK'; actionKey?: string; result: ActionResult; nextSession?: Session | null; now: number }
+  | { type: 'SAVE_OK'; actionKey?: string; result: ActionResult; nextSession?: Session | null; canUndo?: boolean; undoUntil?: number | null; now: number }
+  | { type: 'UNDO_START' }
+  | { type: 'UNDO_CLOSE'; now: number }
+  | { type: 'UNDO_OK'; worker: Partial<KioskWorker>; serverNow?: string | null; now: number }
+  | { type: 'UNDO_FAILED'; errorKey: StringKey; now: number }
   | { type: 'SAVE_FAILED'; actionKey?: string; nextAt?: number | null; now: number }
   | { type: 'RETRY_NOW'; now: number }
   | { type: 'GIVE_UP'; actionKey: string; now: number }
@@ -547,6 +563,7 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
           : state.wait;
         return { ...model, config: nextConfig, state: { ...state, entry, wait } };
       }
+      if (state.kind === 'setupReady') return model;
       return { ...model, config: nextConfig };
     }
 
@@ -576,12 +593,19 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       };
 
     case 'OPEN_SETUP':
-      if (state.kind !== 'stop') return model;
-      return { ...model, state: { kind: 'setup', fromStop: state.reason, busy: false, error: null } };
+      if (state.kind === 'stop') {
+        return { ...model, state: { kind: 'setup', fromStop: state.reason, busy: false, error: null } };
+      }
+      if (state.kind === 'idle') {
+        return { ...model, state: { kind: 'setup', fromStop: null, fromIdle: true, busy: false, error: null } };
+      }
+      return model;
 
     case 'SETUP_BACK':
-      if (state.kind !== 'setup' || state.fromStop === null || state.busy) return model;
-      return { ...model, state: stopState(state.fromStop, event.now) };
+      if (state.kind !== 'setup' || state.busy) return model;
+      if (state.fromStop !== null) return { ...model, state: stopState(state.fromStop, event.now) };
+      if (state.fromIdle) return { ...model, state: idleState(freshEntry(config.identification)) };
+      return model;
 
     case 'SETUP_SUBMIT':
       if (state.kind !== 'setup' || state.busy) return model;
@@ -742,6 +766,20 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       if (state.kind !== 'worker' || state.stillHere) return model;
       return { ...model, state: { kind: 'countdown', session: state.session, pending: event.pending, commitAt: event.now + GRACE_MS } };
 
+    // Immediate durable save at tap time (no pre-save countdown delay); Undo is available on Success.
+    case 'BEGIN_SAVE':
+      if (state.kind !== 'worker' || state.stillHere) return model;
+      return {
+        ...model,
+        state: {
+          kind: 'saving',
+          session: state.session,
+          pending: { ...event.pending, atServerMs: event.atServerMs ?? null },
+          attemptAt: event.now,
+          attempts: 1,
+        },
+      };
+
     // Cancel goes back to the actions with the check answers kept, so the worker picks again without a PIN (4.10).
     case 'CANCEL_COUNTDOWN': {
       if (state.kind !== 'countdown') return model;
@@ -788,6 +826,9 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       if (event.actionKey !== undefined && state.pending.actionKey !== event.actionKey) return model;
       const session = state.kind === 'unconfirmed' ? null : state.session;
       const nextSession = event.nextSession ?? null;
+      const undoUntil = event.undoUntil ?? null;
+      const canUndo = event.canUndo === true && session !== null && nextSession === null && (undoUntil === null || event.now < undoUntil);
+      const duration = canUndo ? SUCCESS_UNDO_MS : SUCCESS_MS;
       return {
         ...model,
         state: {
@@ -795,14 +836,65 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
           session,
           pending: state.pending,
           result: event.result,
-          clearsAt: event.now + SUCCESS_MS,
+          clearsAt: event.now + duration,
           shownAt: event.now,
-          keepSession: nextSession !== null,
+          windowMs: duration,
+          keepSession: nextSession !== null || canUndo,
           nextSession,
+          canUndo,
+          undoUntil: canUndo ? undoUntil : null,
+          undoing: false,
+          undoError: null,
           bumpUntil: null,
         },
       };
     }
+
+    case 'UNDO_START':
+      if (state.kind !== 'success' || !state.canUndo || state.undoing) return model;
+      return { ...model, state: { ...state, undoing: true, undoError: null, bumpUntil: null } };
+
+    // The offer ends inside the server's limit; a request already on the wire settles on its own answer.
+    case 'UNDO_CLOSE':
+      if (state.kind !== 'success' || !state.canUndo || state.undoing || state.undoUntil === null || event.now < state.undoUntil) return model;
+      return { ...model, state: { ...state, canUndo: false } };
+
+    case 'UNDO_OK': {
+      if (state.kind !== 'success' || !state.session) return model;
+      const serverMs = event.serverNow ? Date.parse(event.serverNow) : Number.NaN;
+      const serverClock = Number.isFinite(serverMs) ? { serverMs, atMono: event.now } : model.config.serverClock;
+      const patchedSession = patchWorker(state.session, event.worker);
+      const nextSession: Session = Number.isFinite(serverMs)
+        ? { ...patchedSession, serverAt: { serverMs, atMono: event.now } }
+        : patchedSession;
+      return {
+        ...model,
+        config: { ...model.config, serverClock },
+        state: workerState(nextSession, {
+          shiftCheck: state.pending?.body.shiftCheck === 'still_working' ? 'still_working' : null,
+          // Always null in practice: a punch carrying either break-check answer never offers Undo
+          // (the controller's canUndo), so this only guards a future change to that rule.
+          breakCheck: state.pending?.body.breakCheck ?? null,
+          notice: { tone: 'info', titleKey: 'notice.undone.t', bodyKey: 'notice.undone.b' },
+        }),
+      };
+    }
+
+    case 'UNDO_FAILED':
+      if (state.kind !== 'success') return model;
+      return {
+        ...model,
+        state: {
+          ...state,
+          undoing: false,
+          canUndo: event.errorKey === 'success.undoFailed' && (state.undoUntil === null || event.now < state.undoUntil),
+          undoError: event.errorKey,
+          // Never past the screen's 60 s cap, whenever the answer came back.
+          clearsAt: Math.min(event.now + SUCCESS_UNDO_MS, state.shownAt + SUCCESS_MAX_MS),
+          windowMs: SUCCESS_UNDO_MS,
+          bumpUntil: null,
+        },
+      };
 
     case 'SAVE_FAILED':
       if (state.kind !== 'saving' && state.kind !== 'saveFailed') return model;
@@ -889,16 +981,16 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       return { ...model, state: workerState(state.nextSession) };
 
     case 'SUCCESS_TAP':
-      if (state.kind !== 'success') return model;
+      if (state.kind !== 'success' || state.undoing) return model;
       {
         // Up to 60 s in all; a tap that can't add time changes nothing (4.12).
-        const clearsAt = Math.min(event.now + SUCCESS_MS, state.shownAt + SUCCESS_MAX_MS);
+        const clearsAt = Math.min(event.now + state.windowMs, state.shownAt + SUCCESS_MAX_MS);
         if (clearsAt <= state.clearsAt) return model;
         return { ...model, state: { ...state, clearsAt, bumpUntil: event.now + SUCCESS_BUMP_MS } };
       }
 
     case 'SUCCESS_TIMEOUT':
-      if (state.kind !== 'success' || event.now < state.clearsAt) return model;
+      if (state.kind !== 'success' || state.undoing || event.now < state.clearsAt) return model;
       return { ...model, state: idleState(freshEntry(mode)) };
 
     case 'UNCONFIRMED_TIMEOUT':

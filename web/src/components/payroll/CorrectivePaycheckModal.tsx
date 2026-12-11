@@ -1,4 +1,4 @@
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Dialog,
@@ -133,6 +133,7 @@ export function CorrectivePaycheckModal({
   const [previewError, setPreviewError, previewErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [issuing, setIssuing] = useState(false);
   const [issueError, setIssueError, issueErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
 
   // When the modal re-opens for a different item, reset the form.
   useEffect(() => {
@@ -298,6 +299,7 @@ export function CorrectivePaycheckModal({
         supplemental: result.supplemental_pay_period,
         correctiveItem: result.corrective_payroll_item,
       });
+      notify({ tone: 'success', message: `Corrective paycheck issued for ${originalItem.employee_name || 'this employee'}.` });
       onOpenChange(false);
     } catch (err) {
       setIssueError(err instanceof Error ? err.message : 'Failed to issue corrective paycheck');

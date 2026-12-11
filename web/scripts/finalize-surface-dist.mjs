@@ -243,6 +243,7 @@ export function staffReportOnlyCsp({ apiOrigin: api, apiWsOrigin, clerkOrigin, p
     'https://clerk-telemetry.com',
     'https://*.clerk-telemetry.com',
     'https://*.r2.cloudflarestorage.com',
+    'https://tile.openstreetmap.org',
     ...posthogConnectSources,
     ...sentryConnectSources,
   ].join(' ')

@@ -7,6 +7,8 @@ class PayrollItem < ApplicationRecord
   CUSTOM_EARNINGS_SOURCE_KEY = "custom_earnings_source"
   EMPLOYEE_DEFAULT_ADJUSTMENTS_SOURCE = "employee_default"
   MANUAL_ADJUSTMENTS_SOURCE = "manual"
+  FLOOR_CAPPED_LOANS_KEY = "floor_capped_loan_payments"
+  NET_PAY_FLOOR_REASON = "net_pay_floor"
   IMPORT_ORIGINS = %w[intake time_tracking timecard_ocr correction].freeze
 
   belongs_to :pay_period
@@ -772,6 +774,32 @@ class PayrollItem < ApplicationRecord
     custom_columns_data.to_h.fetch("requested_loan_deduction", loan_deduction).to_d
   end
 
+  # Every-payday loans the net-pay floor cut to $0 on this check, as
+  # { loan_id => { "requested", "reason" } }. The calculator rewrites it on
+  # each calculation; PayrollLoanConfigurationGuard reads it at commit so a
+  # floor cut is not mistaken for a due payment the direct amount replaced.
+  def floor_capped_loan_payments
+    payments = custom_columns_data.to_h[FLOOR_CAPPED_LOANS_KEY]
+    payments.is_a?(Hash) ? payments : {}
+  end
+
+  def floor_capped_loan_payments=(payments)
+    data = custom_columns_data.to_h.except(FLOOR_CAPPED_LOANS_KEY)
+    data[FLOOR_CAPPED_LOANS_KEY] = payments if payments.present?
+    self.custom_columns_data = data unless data == custom_columns_data.to_h
+  end
+
+  # A floor cut only explains a missing loan row on a check the floor emptied.
+  # Anything else (a stale or copied entry, a check with net pay) fails closed.
+  def floor_capped_loan?(loan_id)
+    entry = floor_capped_loan_payments[loan_id.to_s]
+    return false unless entry.is_a?(Hash) && entry["reason"] == NET_PAY_FLOOR_REASON && net_pay.to_d.zero?
+
+    BigDecimal(entry["requested"].to_s).positive?
+  rescue ArgumentError
+    false
+  end
+
   def deduction_review_warnings
     warnings = []
     if missing_source_hours? && hours_worked.to_d.zero? && overtime_hours.to_d.zero?
@@ -780,6 +808,14 @@ class PayrollItem < ApplicationRecord
     shortfall = (requested_loan_deduction - loan_deduction.to_d).round(2)
     if shortfall.positive?
       warnings << format("Loan requested $%.2f; collected $%.2f; $%.2f could not be deducted because pay was too low. Recalculate after entering hours.", requested_loan_deduction, loan_deduction, shortfall)
+    end
+    capped = floor_capped_loan_payments
+    if capped.any?
+      employee.employee_loans.select { |loan| capped.key?(loan.id.to_s) }.sort_by(&:name).each do |loan|
+        balance_note = loan.balance_tracked? ? " The loan balance is unchanged." : ""
+        warnings << format("%s: $%.2f was not deducted because pay was too low.%s",
+          loan.name, capped.dig(loan.id.to_s, "requested").to_d, balance_note)
+      end
     end
     warnings
   end

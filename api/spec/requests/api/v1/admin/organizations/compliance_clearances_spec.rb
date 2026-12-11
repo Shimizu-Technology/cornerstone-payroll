@@ -170,6 +170,37 @@ RSpec.describe "Api::V1::Admin::Organizations::ComplianceClearances", type: :req
         .to include("Demo organizations")
     end
 
+    it "keeps live organizations blocked without a real scanner or Tax storage while allowing immutable demo organizations to turn on the workspace" do
+      OrganizationComplianceClearanceService.grant!(organization, kind: counsel, actor: super_admin, reason: "Counsel memo",
+        session_claims: { "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true })
+      demo_org = create(:organization, demo: true)
+      demo_company = create(:company, organization: demo_org)
+      demo_admin = create(:user, organization: demo_org, company: demo_company, role: :org_admin, clerk_id: "user_cc_demo_readiness")
+      entitle_tax_practice!(demo_org)
+      key = OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY
+
+      original_allow_noop = TaxDocumentScanner.allow_noop
+      TaxDocumentScanner.allow_noop = false
+      allow(TaxDocumentStorage).to receive(:configuration_failure).and_return("Tax document storage isn't configured")
+
+      # Live organization stays blocked on both scanner and storage checks even with counsel clearance, isolation and MFA.
+      patch switch_path.call(key), params: { on: true, expected_id: nil }, headers: sign_in(org_admin), as: :json
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(failing_checks).to contain_exactly("tax_malware_scanner_ready", "tax_document_storage_ready")
+
+      # Immutable demo organization can turn on the workspace and records the paused-upload readiness details.
+      patch "/api/v1/admin/organizations/#{demo_org.id}/module_switches/#{key}",
+        params: { on: true, expected_id: nil }, headers: sign_in(demo_admin), as: :json
+      expect(response).to have_http_status(:ok), response.body
+      checks = response.parsed_body.dig("module_switch", "checks")
+      expect(checks.dig("tax_malware_scanner_ready", "status")).to eq("passed")
+      expect(checks.dig("tax_malware_scanner_ready", "detail")).to include("uploads stay paused")
+      expect(checks.dig("tax_document_storage_ready", "status")).to eq("passed")
+      expect(checks.dig("tax_document_storage_ready", "detail")).to include("uploads stay paused")
+    ensure
+      TaxDocumentScanner.allow_noop = original_allow_noop
+    end
+
     it "needs a written reason to turn off and keeps recorded Tax data readable" do
       demo_org = create(:organization, demo: true)
       demo_company = create(:company, organization: demo_org)

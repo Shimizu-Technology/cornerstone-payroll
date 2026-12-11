@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useRunWithFeedback } from '@/components/ui/run-with-feedback';
 import api from '@/services/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -20,6 +21,7 @@ export function ExpectedEntriesPanel({ payPeriod, disabled, onSaved, onEnterPay,
   const [pending, setPending] = useState<{ key: string; message: string } | null>(null);
   const busy = pending !== null;
   const [error, setError] = useState('');
+  const run = useRunWithFeedback();
   const data = payPeriod.expected_entries;
   const approved = payPeriod.status === 'approved';
   // Saved add-backs come from the server and survive a refresh; the one just
@@ -29,15 +31,16 @@ export function ExpectedEntriesPanel({ payPeriod, disabled, onSaved, onEnterPay,
     ? [{ ...addBackNotice.result, hours_entered: addBackNotice.hoursEntered, no_hours: false }] : [];
   const notices = [...saved, ...fresh];
   if (!data || payPeriod.correction_status === 'voided' || !['draft', 'calculated', 'approved'].includes(payPeriod.status) || (!data.fields.length && !data.missing_regulars.length && !notices.length)) return null;
-  const act = async (key: string, message: string, action: () => Promise<unknown>, reload = true) => {
+  const act = async (key: string, message: string, action: () => Promise<unknown>, reload = true, success?: string) => {
     setPending({ key, message }); setError('');
-    try { await action(); if (reload) await onSaved(); } catch (err) { setError(err instanceof Error ? err.message : 'Could not save entry'); }
-    finally { setPending(null); }
+    // Validation stays beside the field; the outcome of the save is a toast.
+    await run(action, { success: success ?? null, error: 'Could not save entry', refresh: reload ? () => onSaved() : undefined });
+    setPending(null);
   };
   const restore = (employeeId: number) => void act('restore:' + employeeId, 'Adding employee back to this run…', () => onRestore(employeeId), false);
   const resolve = (employee_id: number, payroll_standing_change_id?: number, undo = false) => {
     const body = { employee_id, payroll_standing_change_id, note: notes[payroll_standing_change_id ? 'f' + payroll_standing_change_id : 'e' + employee_id] || '' };
-    void act('resolve:' + (payroll_standing_change_id ? 'f' + payroll_standing_change_id : 'e' + employee_id), undo ? 'Undoing this entry…' : 'Saving this entry…', () => undo ? api.delete('/admin/pay_periods/' + payPeriod.id + '/entry_resolutions', { data: body }) : api.post('/admin/pay_periods/' + payPeriod.id + '/entry_resolutions', body));
+    void act('resolve:' + (payroll_standing_change_id ? 'f' + payroll_standing_change_id : 'e' + employee_id), undo ? 'Undoing this entry…' : 'Saving this entry…', () => undo ? api.delete('/admin/pay_periods/' + payPeriod.id + '/entry_resolutions', { data: body }) : api.post('/admin/pay_periods/' + payPeriod.id + '/entry_resolutions', body), true, undo ? 'Entry reopened for this run.' : 'Entry saved for this run.');
   };
   const fill = (field: ExpectedEntries['fields'][number]) => {
     const value = Number(values[field.id]);

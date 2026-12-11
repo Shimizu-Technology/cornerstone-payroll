@@ -1,5 +1,5 @@
 import { formatGuamDateTime } from '@/lib/utils';
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedback, useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { ArrowLeft, CheckCircle2, FileQuestion, MessageSquare, Plus, Wifi } from 'lucide-react';
@@ -11,7 +11,7 @@ import { appendUniqueById, hasMorePages } from '@/lib/paged-list';
 import { InboxReturnLink } from './InboxReturnLink';
 import { ResourceActivity, type ResourceActivityApi } from './ResourceActivity';
 import { useDisplayedMessages } from './useDisplayedMessages';
-import { MessageComposer, type ComposerSend } from './MessageComposer';
+import { MessageComposer, type ComposerSend, type ComposerSent } from './MessageComposer';
 import { MessageAttachments } from './MessageAttachments';
 import { FileRequestCard } from './FileRequestCard';
 import { stepLabel, type PortalDocumentsApi } from './portalFiles';
@@ -139,6 +139,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
   const [selectedThread, setSelectedThread] = useState<ClientPortalThread | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
   const [connected, setConnected] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
   const [refreshingAccess, setRefreshingAccess] = useState(false);
@@ -528,7 +529,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
     applyListedThread(response.data);
   }, [applyListedThread, companyId, fetchThread]);
 
-  const createThread = async ({ subject, body, document_ids, idempotency_key }: ComposerSend): Promise<void> => {
+  const createThread = async ({ subject, body, document_ids, idempotency_key }: ComposerSend): Promise<ComposerSent> => {
     if (unavailableRef.current) throw new Error('This client is unavailable.');
     const generation = dataGeneration.current;
     if (linkedPeriod && periodApi) {
@@ -543,6 +544,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
       window.dispatchEvent(new Event('portal-work-changed'));
       setLinkedPeriod(null);
       setNewFormOpen(false);
+      let refreshFailed = false;
       try {
         const threadResponse = await fetchThread(posted.thread_id);
         if (threadResponse && generation === dataGeneration.current && !unavailableRef.current && threadResponse.data.company_id === companyId) {
@@ -550,10 +552,10 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
           setSelectedThread(threadResponse.data);
         }
       } catch {
-        setError('Message sent. The conversation could not refresh. Reload to see it.');
+        refreshFailed = true;
       }
       openConversation(posted.thread_id);
-      return;
+      return { refreshFailed };
     }
     if (!subject && !body && !document_ids.length) throw new Error('Add a subject or message to start a conversation.');
     const response = await api.create({ subject: subject || 'Portal message', body: body || undefined, document_ids: document_ids.length ? document_ids : undefined, idempotency_key });
@@ -564,7 +566,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
     openConversation(response.data.id);
   };
 
-  const sendReply = async (thread: ClientPortalThread, { body, document_ids, idempotency_key }: ComposerSend): Promise<void> => {
+  const sendReply = async (thread: ClientPortalThread, { body, document_ids, idempotency_key }: ComposerSend): Promise<ComposerSent> => {
     if (unavailableRef.current) throw new Error('This client is unavailable.');
     const generation = dataGeneration.current;
     await api.createMessage(thread.id, { body: body || undefined, document_ids: document_ids.length ? document_ids : undefined, idempotency_key });
@@ -574,7 +576,8 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
     try {
       await refreshSelected(thread.id);
     } catch {
-      setError('Message sent. The conversation could not refresh. Reload to see it.');
+      // The composer turns this into one "sent, reload" warning.
+      return { refreshFailed: true };
     }
   };
 
@@ -588,6 +591,7 @@ function PortalMessagesContent({ api, periodApi, documents, documentsApi = noDoc
       if (generation !== dataGeneration.current || unavailableRef.current || response.data.company_id !== companyId) return;
       setSelectedThread(response.data);
       applyListedThread(response.data);
+      notify({ tone: 'success', message: status === 'resolved' ? 'Conversation marked resolved.' : 'Conversation reopened.' });
     } catch (err) {
       if (generation === dataGeneration.current && !unavailableRef.current) setError(err instanceof Error ? err.message : 'Failed to update conversation status');
     }

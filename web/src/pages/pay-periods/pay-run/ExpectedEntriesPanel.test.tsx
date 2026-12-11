@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ExpectedEntriesPanel } from './ExpectedEntriesPanel';
 import type { PayPeriod } from '@/types';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 const mocks = vi.hoisted(() => ({ post: vi.fn(), delete: vi.fn() }));
 vi.mock('@/services/api', () => ({ default: mocks }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -61,7 +63,7 @@ it('keeps restore failures visible and permits retry before entering hours', asy
   const props = { payPeriod: excluded, disabled: false, onRestore: restore, onCalculate: vi.fn().mockResolvedValue(undefined), onSaved: vi.fn(), onEnterPay: vi.fn() };
   const view = render(<ExpectedEntriesPanel onUnapprove={vi.fn()} {...props} />);
   fireEvent.click(screen.getByRole('button', { name: 'Add back to this run' }));
-  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Review employment status'));
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Review employment status'));
   fireEvent.click(screen.getByRole('button', { name: 'Add back to this run' }));
   await waitFor(() => expect(restore).toHaveBeenCalledTimes(2));
   view.rerender(<ExpectedEntriesPanel onUnapprove={vi.fn()} {...props} payPeriod={{ ...excluded, expected_entries: { ...excluded.expected_entries, fields: [{ ...excluded.expected_entries.fields[0], status: 'missing' }] } }} />);
@@ -123,7 +125,7 @@ it('shows busy calculation feedback, preserves the entered value after failure, 
   fireEvent.click(busy);
   expect(calculate).toHaveBeenCalledOnce();
   fail(new Error('Synthetic calculation failed'));
-  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Synthetic calculation failed'));
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Synthetic calculation failed'));
   expect(screen.getByLabelText('Hours: Manual hours')).toHaveProperty('value', '16');
   fireEvent.click(screen.getByRole('button', { name: 'Save and calculate' }));
   await waitFor(() => expect(calculate).toHaveBeenCalledTimes(2));

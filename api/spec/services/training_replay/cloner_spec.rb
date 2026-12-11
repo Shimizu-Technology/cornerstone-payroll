@@ -139,6 +139,20 @@ RSpec.describe TrainingReplay::Cloner do
     end
   end
 
+  # Issue #1119: the floor-cut record is calculation output naming live loans.
+  it "does not copy a practice source's floor-cut loan record into the practice input" do
+    capped = { "123" => { "requested" => "50.0", "reason" => PayrollItem::NET_PAY_FLOOR_REASON } }
+    first_practice_source.payroll_items.sole.update_columns(
+      custom_columns_data: { "requested_loan_deduction" => "0.0", PayrollItem::FLOOR_CAPPED_LOANS_KEY => capped }
+    )
+    target = build_target
+
+    described_class.new(company: target, actor: actor).call
+
+    practice = target.reload.pay_periods.find_by!(test_workspace_source_pay_period: first_practice_source)
+    expect(practice.payroll_items.sole.custom_columns_data).to eq("requested_loan_deduction" => "0.0")
+  end
+
   it "previews only same-tax-year baseline payroll" do
     preview = TrainingReplay::Preview.new(source_company: source_company).call
 

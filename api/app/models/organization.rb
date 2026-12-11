@@ -3,8 +3,10 @@
 class Organization < ApplicationRecord
   STATUSES = %w[active inactive].freeze
   CLIENT_LIMIT_REACHED_MESSAGE = "Client limit reached for this organization"
+  DEMO_RECIPIENT_REFUSED_MESSAGE = "This email address can't be used for this organization."
 
   has_many :companies, dependent: :restrict_with_error
+  has_many :demo_organization_email_approvals, dependent: :restrict_with_error
   has_many :employee_placeholder_emails, dependent: :destroy
   has_many :finance_books, dependent: :restrict_with_error
   has_many :users, dependent: :restrict_with_error

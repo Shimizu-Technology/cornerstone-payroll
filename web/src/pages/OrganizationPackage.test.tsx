@@ -203,7 +203,7 @@ describe('Organization package overview', () => {
     actor.role = 'org_admin';
     const page = renderPage();
     expect(await screen.findByRole('heading', { name: 'Organization package' })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Organization Package & Firm Defaults', level: 1 })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Firm plan & defaults', level: 1 })).toBeTruthy();
     const modules = within(screen.getByRole('region', { name: 'Firm modules' }));
     expect(within(modules.getByText('Firm Operations').closest('li')!).getByText('Included')).toBeTruthy();
     expect(within(modules.getByText('Website').closest('li')!).getByText('Included with Firm Operations')).toBeTruthy();

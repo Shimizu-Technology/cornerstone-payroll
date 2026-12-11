@@ -313,7 +313,7 @@ describe('employee app shell', () => {
     }));
     render(<EmployeeApp />);
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'Add your phone to keep your pay secure' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Set up two-step sign-in to keep your pay secure' })).toBeTruthy();
     expect(screen.queryByTestId('dev-preview-step-up')).toBeNull();
     await userEvent.click(screen.getByRole('link', { name: 'Set up now' }));
 
@@ -326,7 +326,7 @@ describe('employee app shell', () => {
     expect(screen.queryByRole('navigation', { name: 'Main' })).toBeNull();
 
     await userEvent.click(screen.getByRole('link', { name: 'Done' }));
-    expect(await screen.findByRole('heading', { level: 1, name: 'Add your phone to keep your pay secure' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Set up two-step sign-in to keep your pay secure' })).toBeTruthy();
     expect(window.location.pathname).toBe('/');
   });
 
