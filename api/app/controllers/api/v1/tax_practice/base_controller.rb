@@ -121,12 +121,25 @@ module Api
           refuse_before_tax_context!(user, :unauthorized, reason: "Session ended for an assisted W-4 handoff", code: "session_revoked")
         end
 
+        def render_tax_portal_origin_forbidden
+          refuse_before_tax_context!(nil, :forbidden,
+            reason: "Tax Client Portal origin tokens are refused on Tax Practice staff routes",
+            code: "tax_portal_origin_forbidden")
+        end
+
+        def render_tax_client_route_forbidden(user)
+          refuse_before_tax_context!(user, :forbidden,
+            reason: "Tax client accounts cannot access Tax Practice staff routes",
+            code: "tax_client_route_forbidden")
+        end
+
         # A refusal from the shared Clerk callbacks, before set_tax_request_context
         # has run (and, for a fenced session, after current_user was cleared),
         # so the user is recorded explicitly. View-As is refused as View-As.
         def refuse_before_tax_context!(user, status, reason:, code:)
           @tax_audit_organization_id ||= user&.organization_id
-          actor = { actor_type: user ? "staff" : "anonymous", actor_user_id: user&.id }
+          actor_type = user&.tax_client? ? "tax_client" : (user ? "staff" : "anonymous")
+          actor = { actor_type: actor_type, actor_user_id: user&.id }
           if view_as_or_impersonated?
             return render_tax_denied(:forbidden, reason: "View-As and impersonated sessions are never allowed on Tax Practice",
               code: "tax_view_as_prohibited", **actor)

@@ -635,6 +635,7 @@ Rails.application.routes.draw do
           resource :entitlements, only: [ :show, :update ], controller: "organizations/entitlements"
           resource :config_defaults, only: [ :show, :update ], controller: "organizations/config_defaults"
           resource :checklist_defaults, only: [ :show, :update ], controller: "organizations/checklist_defaults"
+          resource :portal_host, only: [ :show, :update ], controller: "organizations/portal_host"
           resources :module_switches, only: [ :index, :update ], param: :key,
             constraints: { key: /[^\/]+/ }, format: false, controller: "organizations/module_switches"
           resources :compliance_clearances, only: [ :index, :create ], controller: "organizations/compliance_clearances" do

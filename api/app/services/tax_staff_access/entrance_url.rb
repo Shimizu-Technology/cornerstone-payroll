@@ -42,7 +42,7 @@ module TaxStaffAccess
 
       uri = URI.parse(candidate)
       return nil unless allowed_uri?(uri)
-      return nil if TenantSubdomainRegistry.client_origin?(candidate)
+      return nil if TenantSubdomainRegistry.client_origin?(candidate) || TaxPortalOriginRegistry.portal_origin?(candidate)
 
       if !allowed_origins.nil?
         origin = origin_for_uri(uri)
@@ -61,7 +61,7 @@ module TaxStaffAccess
 
         uri = URI.parse(normalized)
         next unless allowed_uri?(uri)
-        next if TenantSubdomainRegistry.client_origin?(normalized)
+        next if TenantSubdomainRegistry.client_origin?(normalized) || TaxPortalOriginRegistry.portal_origin?(normalized)
 
         normalized
       rescue URI::InvalidURIError
