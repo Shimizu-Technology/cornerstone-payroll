@@ -1,6 +1,6 @@
 # Cover email to [Firm]: draft
 
-**Status: DRAFT. Not sent.** Leon reviews, picks the firm with Dafne, fills in the brackets, and sends it himself. Attach [M4_COUNSEL_REVIEW_PACKET_2026-12-06.md](M4_COUNSEL_REVIEW_PACKET_2026-12-06.md) and its exported attachments (packet §9).
+**Status: READY FOR PARALLEL REVIEW (non-blocking).** Leon reviews, picks the firm with Dafne, fills in the brackets, and sends it himself. Attach [M4_COUNSEL_REVIEW_PACKET_2026-12-06.md](M4_COUNSEL_REVIEW_PACKET_2026-12-06.md), [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md), [M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md](M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md), and its exported attachments (packet §9).
 
 ---
 

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Employee Privacy Notice · Cornerstone Payroll</title>
+  <link rel="stylesheet" href="/legal/employee-legal.css">
+</head>
+<body data-status="approved">
+  <header><a href="/">Cornerstone Payroll</a><a href="/sign-in">Sign in</a></header>
+  <main>
+    <h1>Employee Privacy Notice</h1>
+    <p class="version">Version 2026-12-11 · Effective date <time datetime="2026-12-11">December 11, 2026</time></p>
+    <p class="draft-notice">Draft — pending legal review</p>
+    <section>
+      <h2>Who is responsible for your information</h2>
+      <p>Your employer owns and controls your payroll records. Cornerstone Accounting and Business Management (“Cornerstone”) processes payroll and prepares tax statements on your employer’s behalf. Shimizu Technology builds and operates the Cornerstone Payroll platform as a service provider for Cornerstone and your employer. If you link more than one employer to your login, each employer controls access only to its own records.</p>
+    </section>
+    <section>
+      <h2>Information we hold and collect</h2>
+      <p><strong>Payroll records supplied by your employer and Cornerstone:</strong> your legal name, home mailing address, phone number, email address, date of birth, Social Security number, job and employment status, hours worked, pay rates, earnings, deductions, tax withholding elections, payment method (direct deposit or check), pay stubs (including earlier historical stubs uploaded by your employer), and Form W-2GU copies. Where your Social Security number appears in the employee app, only the last four digits are shown. Bank account numbers are not displayed or editable in the employee app.</p>
+      <p><strong>Account and activity records created by the employee app:</strong> your sign-in email, authentication credentials and two-step sign-in settings (including a mobile phone number if you enroll SMS verification codes), verified personal email and mobile number, up to five emergency contacts you enter (visible to your employer), home-address change requests and manager approvals, accepted Terms versions, separate electronic-delivery consent choices when offered, and security audit logs recording sign-ins, page views, PDF downloads, profile edits, IP address, and browser details.</p>
+    </section>
+    <section>
+      <h2>How we use your information</h2>
+      <p>We use your information to run payroll, display and deliver your pay stubs and Form W-2GU copies, send account and document availability emails (which never contain dollar amounts or Social Security numbers), verify your identity, enforce mandatory two-step sign-in, prevent unauthorized access or fraud, troubleshoot support requests, and comply with Guam and federal tax and labor laws.</p>
+      <p>We do not sell your personal information, we do not use it for advertising, and we do not use your payroll or employee-app data to train artificial-intelligence models.</p>
+    </section>
+    <section>
+      <h2>Who can see your information and where it is stored</h2>
+      <p>Access is limited to authorized personnel at your employer (who hold manager or read-only viewer permissions), Cornerstone, and Shimizu Technology as needed for payroll, security, support, or platform operation. Payroll and tax information is also shared with government agencies—such as the Guam Department of Revenue and Taxation, the Internal Revenue Service, the Social Security Administration, or the Guam Department of Labor—when required for tax filings or by law.</p>
+      <p><strong>Service providers and data locations:</strong> Shimizu Technology uses vetted infrastructure providers, each receiving only the data needed for its role:</p>
+      <ul>
+        <li><strong>Render</strong> (Singapore): runs the application servers and employee API.</li>
+        <li><strong>Neon</strong> (Singapore): hosts the PostgreSQL database with company-level row isolation.</li>
+        <li><strong>Amazon Web Services (AWS)</strong> (Singapore): stores encrypted backup copies of uploaded documents and generated PDFs and runs non-PII uptime checks.</li>
+        <li><strong>Cloudflare</strong> (United States or other countries): provides DNS, network security, and private file storage for generated pay stubs, tax forms, and documents.</li>
+        <li><strong>Netlify</strong> (United States or other countries): hosts the static website files your browser loads.</li>
+        <li><strong>Clerk</strong> (United States or other countries): handles sign-in, invitations, sessions, and mandatory two-step verification (including SMS verification codes to Guam numbers, authenticator app, passkeys, and backup codes).</li>
+        <li><strong>Resend</strong> (United States or other countries): delivers transactional emails such as invitations and tax-form or corrected-stub notices.</li>
+        <li><strong>Google</strong> (United States or other countries): supports optional “Sign in with Google” if you choose it and serves web fonts.</li>
+        <li><strong>PostHog</strong> (United States): optional privacy-scrubbed anonymous usage analytics, only when enabled.</li>
+        <li><strong>Sentry</strong> (United States): optional technical error reporting to diagnose software bugs, only when enabled.</li>
+      </ul>
+      <p>Because our application servers, primary database, and document backups are hosted in Singapore and other service providers operate in the United States or other countries, your information is stored and processed outside Guam.</p>
+    </section>
+    <section>
+      <h2>Support sessions (“Sign in as”)</h2>
+      <p>To investigate a problem you report, authorized Cornerstone super-administrators with support-view permission can open a time-limited, view-only support session to see the employee app as you see it. Starting a support session requires a fresh two-step security check and a written reason, lasts at most 30 minutes, shows a persistent “View only” banner, technically blocks all edits or submissions, turns off analytics and frontend error capture during the session, and is recorded in our audit log and in your employer’s Support access log.</p>
+      <p>If acting-for-user support is ever added in the future, it will require your employer to enable it, record who acted for you, and notify you. Even then, staff will remain blocked from accepting terms, giving or withdrawing delivery consents, signing tax or onboarding forms, or changing banking or sign-in security settings on your behalf.</p>
+    </section>
+    <section>
+      <h2>Product analytics and error tracking</h2>
+      <p><strong>Product analytics (PostHog):</strong> When enabled for the employee app, PostHog collects anonymous device-level usage events using a random browser identifier never linked to your name, email, employer, or user account. Route paths remove IDs and employer subdomains, page text and form inputs are masked, session recordings are off, IP addresses are discarded, and browser Do Not Track and Global Privacy Control signals are honored. Analytics are always disabled during support sessions and assisted tax-form signing.</p>
+      <p><strong>Error tracking (Sentry):</strong> When enabled, Sentry receives scrubbed technical error reports to help fix crashes. IP address storage is turned off, sensitive payroll and identity fields are scrubbed before sending, and frontend error capture is disabled during support sessions and assisted tax-form signing. Sign-in and security audit logs are maintained separately.</p>
+    </section>
+    <section>
+      <h2>Security, breach notification, and retention</h2>
+      <p>We protect your records using HTTPS encryption in transit, field-level encryption in the database for Social Security numbers, bank account numbers, and sensitive tokens, database-level row separation between employers, mandatory two-step sign-in with 10-minute re-verification for sensitive actions, role-based access controls, and tamper-resistant audit logs.</p>
+      <p>No system is completely immune to risk. If a security incident compromises unencrypted personal information, Shimizu Technology notifies Cornerstone and your employer as soon as practicable under Guam law (9 GCA § 48.30(c)), and the responsible parties notify affected Guam residents without unreasonable delay (9 GCA § 48.30(a)) and federal authorities when required (16 CFR 314.4(j)).</p>
+      <p>Payroll and pay-statement records are retained for at least six years to satisfy Guam labor recordkeeping rules (17 GAR § 4104(b); 22 GCA § 3212(a)) and at least four years for employment tax records under IRS rules, or longer if required by law or legal hold. Terminated employees retain read-only access for the period set by their employer (two years by default for pay stubs, and at least through October 15 of the following year for posted Form W-2GUs; profile information access ends at the employer’s original cutoff). Ending app access does not delete required archival payroll records.</p>
+    </section>
+    <section>
+      <h2>View or correct your information</h2>
+      <p>In My info, you can update your mobile phone number, personal email (with code verification), and emergency contacts, or submit a home-address change for your employer to approve. To correct your legal name or Social Security number, ask your manager to connect you with Cornerstone. Do not send a full Social Security number or bank account number by ordinary email.</p>
+    </section>
+    <section>
+      <h2>Electronic delivery, text messages, and contact details</h2>
+      <p>Pay statements and Form W-2GU each have a separate opt-in consent when electronic-only delivery is offered, and paper copies continue during the pilot. If you enroll a mobile phone number for two-step sign-in, Clerk sends one-time SMS verification codes to that number (standard carrier rates may apply); you can switch to an authenticator app in your account security settings instead. Cornerstone Payroll does not send payroll, schedule, or marketing text messages today.</p>
+      <p>For questions or requests about your payroll records or privacy, contact the people listed in Help or ask your manager. Your employer can connect you with Cornerstone Accounting and Business Management (671-482-8671) when needed. For technical platform questions, Shimizu Technology’s published support contact is <a href="mailto:support@shimizu-technology.com">support@shimizu-technology.com</a> (671-483-0219). We post updates to this notice here with a new version number and effective date.</p>
+    </section>
+  </main>
+  <footer><nav aria-label="Legal"><a href="/terms">Terms of Use</a><a href="/privacy">Privacy Notice</a></nav></footer>
+</body>
+</html>

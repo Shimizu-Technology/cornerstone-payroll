@@ -3,7 +3,7 @@
 **Status:** **DRAFT for Dafne and counsel review** (not yet adopted).
 **Date:** December 6, 2026.
 **Covers:** Rules for Shimizu Technology developer laptops/workstations, local production mirrors (`ops/local-prod/`), temporary audit/verification files (`tmp/`, `/tmp/`), Git repositories, and AI tools or personal workspaces.
-**Related docs:** [WISP Platform Security Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_DRAFT_2026-12-06.md) (§3.2, §5 R13, §12 G-14) · [Local Production Copy README](../../ops/local-prod/README.md) · [Staging Environment](../STAGING_ENVIRONMENT.md) · [Technical Recovery Drill Runbook](../runbooks/RECOVERY_DRILL.md) (§4, Phase 6) · [Key and Credential Procedure (G-3)](G3_KEY_AND_CREDENTIAL_PROCEDURE_DRAFT.md)
+**Related docs:** [WISP Platform Security Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) (§3.2, §5 R13, §12 G-14) · [Local Production Copy README](../../ops/local-prod/README.md) · [Staging Environment](../STAGING_ENVIRONMENT.md) · [Technical Recovery Drill Runbook](../runbooks/RECOVERY_DRILL.md) (§4, Phase 6) · [Key and Credential Procedure (G-3)](G3_KEY_AND_CREDENTIAL_PROCEDURE_DRAFT.md)
 
 This is an operational security rule, not legal advice. Once Dafne and Leon approve it (and counsel reviews any CSA/DPA alignment), it closes WISP Gap G-14.
 
@@ -36,7 +36,7 @@ The repository includes `ops/local-prod/` to run the production Rails code path 
 
 ### 3.1 Counts and digests only (standard practice)
 
-Read-only production checks, rollout verifications, and incident triage scripts must output **non-PII summaries only**: table counts, migration versions, commit SHAs, status booleans, and SHA-256 digests (`docs/runbooks/RECOVERY_DRILL.md:77-83`, [WISP Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_DRAFT_2026-12-06.md) §10.2). Do not print or write SSNs, EINs, bank routing/account numbers, dates of birth, personal emails, or employee wages to terminal logs or `tmp/` files.
+Read-only production checks, rollout verifications, and incident triage scripts must output **non-PII summaries only**: table counts, migration versions, commit SHAs, status booleans, and SHA-256 digests (`docs/runbooks/RECOVERY_DRILL.md:77-83`, [WISP Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) §10.2). Do not print or write SSNs, EINs, bank routing/account numbers, dates of birth, personal emails, or employee wages to terminal logs or `tmp/` files.
 
 ### 3.2 Narrow exception (temporary local inspection of real client data)
 
