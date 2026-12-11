@@ -183,7 +183,9 @@ for (const vp of LANDING_VIEWPORTS) {
           const controls = await enabledControls(page);
           const allowed = await allowedKeys(page, t.allowed ?? []);
           const overlaps = controls.filter((c) => !allowed.has(c.key) && intersect(c, trigger) !== null);
-          expect(punches(state).length - sentBefore, 'punches the trigger sent').toBe(t.sends ?? 0);
+          // Saving shows as the tap lands, before the punch reaches the mock (which records it once
+          // it has read the headers), so wait for the count rather than reading it once.
+          await expect.poll(() => punches(state).length - sentBefore, { message: 'punches the trigger sent' }).toBe(t.sends ?? 0);
 
           const known = (KNOWN_DEVIATIONS[config] ?? []).includes(t.id);
           if (known) {

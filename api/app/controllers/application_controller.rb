@@ -76,20 +76,40 @@ class ApplicationController < ActionController::API
         # Keep the session marker and its durable sign-in evidence atomic. If
         # the audit insert fails, the digest rolls back so the next request can
         # retry instead of silently losing this session's sign-in event.
-        AuditLog.record!(
-          user: current_user,
-          organization_id: current_user.organization_id,
-          company_id: nil,
-          action: "authentication#signed_in",
-          record_type: "users",
-          record_id: current_user.id,
-          subject_name: current_user.name,
-          metadata: { source: "clerk_session" },
-          event_category: "security"
-        )
+        # tax_client sign-ins route strictly to tax_audit_logs so taxpayer names
+        # never appear in Payroll admin audit_logs (#982).
+        if current_user.tax_client?
+          TaxAuditLog.append!(
+            organization_id: current_user.organization_id,
+            actor_type: "tax_client",
+            actor_user_id: current_user.id,
+            event_category: "security",
+            action: "authentication#signed_in",
+            outcome: "success",
+            http_status: 200,
+            resource_type: "User",
+            resource_id: current_user.id.to_s,
+            ip_address: request.remote_ip,
+            user_agent: request.user_agent,
+            request_id: request.request_id,
+            metadata: { source: "clerk_session" }
+          )
+        else
+          AuditLog.record!(
+            user: current_user,
+            organization_id: current_user.organization_id,
+            company_id: nil,
+            action: "authentication#signed_in",
+            record_type: "users",
+            record_id: current_user.id,
+            subject_name: current_user.name,
+            metadata: { source: "clerk_session" },
+            event_category: "security"
+          )
+        end
       end
     end
-  rescue ActiveRecord::ActiveRecordError => e
+  rescue ActiveRecord::ActiveRecordError, TaxAuditLog::AppendFailed => e
     Rails.logger.warn("[UserActivity] Failed to record activity for user=#{current_user&.id}: #{e.message}")
   end
 
@@ -234,7 +254,8 @@ class ApplicationController < ActionController::API
   def resolve_company_id
     return current_user&.company_id unless current_user
 
-    return if current_user.employee? || current_user.portal_employee? || current_user.tax_only? || current_user.time_supervisor?
+    return if current_user.employee? || current_user.portal_employee? || current_user.tax_only? ||
+      current_user.tax_client? || current_user.time_supervisor?
 
     requested_company = request.headers["X-Company-Id"]
     return authorized_explicit_company_id(requested_company) unless requested_company.nil?

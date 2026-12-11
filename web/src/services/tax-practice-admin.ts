@@ -1,6 +1,7 @@
 import api, { ApiError, getActiveCompanyId, getApiBaseUrl } from '@/services/api';
 import { supportToken } from '@/support/grant';
 import type { TaxStaffAccessGrantRecord, TaxStaffRole } from '@/types';
+import { trackedFetch } from '@/lib/tracked-fetch';
 
 // Organization-level Tax Practice controls for organization and platform
 // admins: the three org.tax_practice.* switches, Tax staff access grants and
@@ -91,7 +92,7 @@ function isTaxPracticeSwitch(item: { key: string }): boolean {
 /** A write the second-factor prompt can retry with a fresh token. A support view never writes. */
 function sendWithToken(token: string, path: string, method: 'POST' | 'PATCH', organizationId: number, body: object): Promise<Response> {
   if (supportToken) return Promise.reject(new ApiError('This support session is view only.', 403));
-  return fetch(`${getApiBaseUrl()}${path}`, {
+  return trackedFetch(`${getApiBaseUrl()}${path}`, {
     method,
     cache: 'no-store',
     redirect: 'error',

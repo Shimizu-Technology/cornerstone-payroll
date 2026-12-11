@@ -7,6 +7,7 @@ import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSignOutToLogin } from '@/hooks/useSignOutToLogin';
 import TimekeepingActivityHistory from '@/pages/TimekeepingActivityHistory';
 import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
 import TimekeepingWorkforceExports from '@/pages/TimekeepingWorkforceExports';
@@ -105,13 +106,12 @@ function SupervisorKioskPins(): ReactElement {
  * review group and self-review question; this shell only chooses a company.
  */
 export default function SupervisorWorkspace(): ReactElement {
-  const { user, signOut } = useAuth();
+  const { user } = useAuth();
+  const leave = useSignOutToLogin();
   const { pathname } = useLocation();
   const [context, setContext] = useState<SupervisorContext | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [companyId, setCompanyId] = useState<number | null>(null);
-  const [signingOut, setSigningOut] = useState(false);
-  const [signOutFailed, setSignOutFailed] = useState(false);
 
   // The review page is keyed by company and mounts only after this resolves, so
   // its first request already carries the company.
@@ -148,18 +148,6 @@ export default function SupervisorWorkspace(): ReactElement {
       : singleView(context.employee_app_url))
     : (user?.employee_app_urls?.length ? user.employee_app_urls : singleView(user?.employee_app_url));
 
-  const leave = async (): Promise<void> => {
-    setSigningOut(true);
-    setSignOutFailed(false);
-    try {
-      await signOut({ redirectUrl: '/login' });
-    } catch {
-      setSignOutFailed(true);
-    } finally {
-      setSigningOut(false);
-    }
-  };
-
   // Toasts belong to the login and the selected company: a company switch
   // clears them, while moving between pages of one company keeps a success.
   const feedbackScope = `${user?.id ?? 'signed-out'}:supervisor:${companyId ?? 'none'}`;
@@ -179,7 +167,7 @@ export default function SupervisorWorkspace(): ReactElement {
                   {employeeViews.length > 1 ? `My employee view · ${view.company_name}` : 'My employee view'}
                 </a>
               ))}
-              <Button type="button" variant="outline" size="sm" loading={signingOut} onClick={() => { void leave(); }}>Sign out</Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => { void leave(); }}>Sign out</Button>
             </div>
           </div>
           {hasCompanies && (
@@ -208,7 +196,6 @@ export default function SupervisorWorkspace(): ReactElement {
           )}
         </header>
         <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
-          {signOutFailed && <Alert tone="error" className="mb-4">Signing out did not finish. Try again.</Alert>}
           {loadFailed && <Alert tone="error">Your supervisor workspace did not load. Refresh the page to try again.</Alert>}
           {!context && !loadFailed && <p role="status" className="text-sm text-neutral-600">Loading…</p>}
           {context && context.companies.length === 0 && (

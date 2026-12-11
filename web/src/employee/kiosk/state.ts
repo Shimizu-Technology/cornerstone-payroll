@@ -16,6 +16,7 @@ import type {
   KioskWorkerStatus,
 } from '../kiosk-api';
 import type { ActionBody } from './delivery';
+import { t } from './i18n';
 import type { StringKey } from './strings.en';
 
 // Timer values from spec 7.1. Each is a named constant so it changes in one place.
@@ -314,7 +315,7 @@ export type KioskEvent =
   | { type: 'SAVE_OK'; actionKey?: string; result: ActionResult; nextSession?: Session | null; canUndo?: boolean; undoUntil?: number | null; now: number }
   | { type: 'UNDO_START' }
   | { type: 'UNDO_CLOSE'; now: number }
-  | { type: 'UNDO_OK'; worker: Partial<KioskWorker>; serverNow?: string | null; now: number }
+  | { type: 'UNDO_OK'; undoneAction: ActionKind; worker: Partial<KioskWorker>; serverNow?: string | null; now: number }
   | { type: 'UNDO_FAILED'; errorKey: StringKey; now: number }
   | { type: 'SAVE_FAILED'; actionKey?: string; nextAt?: number | null; now: number }
   | { type: 'RETRY_NOW'; now: number }
@@ -875,7 +876,13 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
           // Always null in practice: a punch carrying either break-check answer never offers Undo
           // (the controller's canUndo), so this only guards a future change to that rule.
           breakCheck: state.pending?.body.breakCheck ?? null,
-          notice: { tone: 'info', titleKey: 'notice.undone.t', bodyKey: 'notice.undone.b' },
+          // Name what was taken back and where the worker is now: the restored buttons alone look like nothing happened.
+          notice: {
+            tone: 'info',
+            titleKey: 'notice.undone.t',
+            titleParams: { action: t(`act.${event.undoneAction}`) },
+            bodyKey: stillKeyFor(nextSession.data.worker),
+          },
         }),
       };
     }

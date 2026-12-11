@@ -106,7 +106,7 @@
   .kiosk {
     --k-pad: 12px; --k-header-h: 44px; --k-col-gap: 24px;
     --k-key-gap: 8px;
-    --k-key-h: clamp(44px, calc((100dvh - max(4px, env(safe-area-inset-top)) - max(12px, env(safe-area-inset-bottom)) - 112px) / 5), 64px);
+    --k-key-h: clamp(44px, calc((100dvh - max(4px, env(safe-area-inset-top, 0px)) - max(12px, env(safe-area-inset-bottom, 0px)) - 112px) / 5), 64px);
     --k-btn-h: var(--k-key-h); --k-btn2-h: 44px; --k-min-h: 44px; --k-pri-gap: 8px;
     --k-fs-clock: clamp(28px, 9dvh, 40px); --k-fs-title: 22px; --k-fs-btn: 18px; --k-fs-digit: 24px;
     --k-fs-body: 16px; --k-fs-meta: 16px;
@@ -143,8 +143,8 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 /* ===== Frame (4.1) ===== */
 .k-hdr {
   flex: none; min-height: var(--k-header-h); display: flex; align-items: center; gap: 12px;
-  padding: 8px var(--k-pad); padding-top: max(8px, env(safe-area-inset-top));
-  padding-left: max(var(--k-pad), env(safe-area-inset-left)); padding-right: max(var(--k-pad), env(safe-area-inset-right));
+  padding: 8px var(--k-pad); padding-top: max(8px, env(safe-area-inset-top, 0px));
+  padding-left: max(var(--k-pad), env(safe-area-inset-left, 0px)); padding-right: max(var(--k-pad), env(safe-area-inset-right, 0px));
   background: var(--k-surface); border-bottom: 1px solid var(--k-line);
 }
 .k-mark {
@@ -172,8 +172,8 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 .k-body {
   flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 16px;
   padding: var(--k-pad);
-  padding-left: max(var(--k-pad), env(safe-area-inset-left)); padding-right: max(var(--k-pad), env(safe-area-inset-right));
-  padding-bottom: max(var(--k-pad), env(safe-area-inset-bottom));
+  padding-left: max(var(--k-pad), env(safe-area-inset-left, 0px)); padding-right: max(var(--k-pad), env(safe-area-inset-right, 0px));
+  padding-bottom: max(var(--k-pad), env(safe-area-inset-bottom, 0px));
   overflow: hidden;
 }
 /* Manager screens scroll; short phones get a safety scroll on every screen (5, "Scrolling"). */
@@ -702,8 +702,8 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
    no status pill or worker text ever shows through or overlaps the dialog heading (audit SF-2). ===== */
 .k-scrim {
   position: fixed; inset: 0; background: #0f172a; display: grid; place-items: center; z-index: 1000; overflow-y: auto; animation: k-fade .15s;
-  padding: max(var(--k-pad), env(safe-area-inset-top)) max(var(--k-pad), env(safe-area-inset-right))
-    max(var(--k-pad), env(safe-area-inset-bottom)) max(var(--k-pad), env(safe-area-inset-left));
+  padding: max(var(--k-pad), env(safe-area-inset-top, 0px)) max(var(--k-pad), env(safe-area-inset-right, 0px))
+    max(var(--k-pad), env(safe-area-inset-bottom, 0px)) max(var(--k-pad), env(safe-area-inset-left, 0px));
 }
 .k-dialog { background: var(--k-surface); border-radius: 22px; padding: clamp(20px, 4vw, 36px); width: 100%; max-width: 600px; text-align: center; box-shadow: 0 20px 60px rgba(0, 0, 0, .3); display: flex; flex-direction: column; }
 .k-dialog .k-btn + .k-btn { margin-top: var(--k-pri-gap); }
@@ -716,7 +716,7 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
      wider) and the column gap, times 44%. */
   .k-scrim { place-items: center start; }
   .k-dialog {
-    width: calc((100vw - max(var(--k-pad), env(safe-area-inset-left)) - max(var(--k-pad), env(safe-area-inset-right)) - var(--k-col-gap)) * .44);
+    width: calc((100vw - max(var(--k-pad), env(safe-area-inset-left, 0px)) - max(var(--k-pad), env(safe-area-inset-right, 0px)) - var(--k-col-gap)) * .44);
     max-width: none;
   }
 }
@@ -756,7 +756,7 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-has-renew .k-msg { margin-top: 6px; }
 }
 @media (max-width: 599px) and (max-height: 600px) {
-  .k-hdr { padding-top: max(4px, env(safe-area-inset-top)); padding-bottom: 4px; }
+  .k-hdr { padding-top: max(4px, env(safe-area-inset-top, 0px)); padding-bottom: 4px; }
   .k-mark { width: 36px; height: 36px; }
   .k-body { gap: 8px; }
   .k-wk:not(.k-wk-busy) { gap: 8px; }
@@ -809,7 +809,7 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
    Two short columns: the words on the left, the keys and buttons on the right. Everything is
    tightened so each screen fits the visible height with no scrolling; taps stay 44 px or more. */
 @media (min-width: 600px) and (orientation: landscape) and (max-height: 600px) {
-  .k-hdr { gap: 10px; padding-top: max(4px, env(safe-area-inset-top)); padding-bottom: 4px; }
+  .k-hdr { gap: 10px; padding-top: max(4px, env(safe-area-inset-top, 0px)); padding-bottom: 4px; }
   .k-mark { width: 36px; height: 36px; border-radius: 9px; }
   .k-mark svg.k-i { width: 20px; height: 20px; }
   .k-body { gap: 8px; }
@@ -907,13 +907,20 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-dialog .k-dialog-exit { min-height: var(--k-btn-h); }
   .k-count { margin-top: 4px; }
   .k-count-unit { margin-bottom: 6px; }
+  /* Switch time clock: center on sideways phones rather than pinning to the narrow left column. */
+  .k-scrim[data-kiosk-switch-dialog] { place-items: center; }
+  .k-scrim[data-kiosk-switch-dialog] .k-dialog { width: min(100%, 520px); }
 }
 /* Safari's address bar on a sideways phone leaves about 340 px: the help line gives its row to the
    keys (a manager can still be asked), the job tiles show one row at a time (WorkerScreen), and
    "Page 1 of 4" sits beside the pager. */
 @media (min-width: 600px) and (orientation: landscape) and (max-height: 360px) {
-  .kiosk { --k-key-h: clamp(44px, calc((100dvh - max(4px, env(safe-area-inset-top)) - max(12px, env(safe-area-inset-bottom)) - 86px) / 5), 64px); }
+  .kiosk { --k-key-h: clamp(44px, calc((100dvh - max(4px, env(safe-area-inset-top, 0px)) - max(12px, env(safe-area-inset-bottom, 0px)) - 86px) / 5), 64px); }
   .k-idle .k-help { display: none; }
+  /* Busy worker actions (Clock out, two break buttons, and a wrapped Exit) fit cleanly inside 325 px. */
+  .k-wk-busy .k-band-a { gap: 6px; }
+  .k-wk-busy .k-band-a .k-btn { padding-top: 4px; padding-bottom: 4px; }
+  .k-wk-busy .k-row-b { padding-top: 6px; }
   .k-pager-wrap { flex-direction: row; align-items: center; gap: 12px; }
   .k-pager-wrap > .k-pager { flex: 1; }
   /* With a notice (it says what to do next) the jobs heading, the hours summary and the going-home

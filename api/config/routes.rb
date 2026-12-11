@@ -17,6 +17,8 @@ Rails.application.routes.draw do
     namespace :v1 do
       namespace :public do
         get :employee_terms, to: "employee_terms#show", format: false if employee_routes
+        get "employee_terms/:kind/:version_number", to: "employee_terms#document", format: false,
+            constraints: { kind: /terms|privacy/, version_number: /[1-9]\d{0,5}/ } if employee_routes
         get :tenant_branding, to: "tenant_branding#show", format: false
         get "tenant_branding/logo/:slug/:file", to: "tenant_branding#logo", format: false,
             constraints: { slug: /[a-z0-9-]+/, file: /[0-9a-f]{16}\.(?:png|webp)/ }
@@ -103,6 +105,8 @@ Rails.application.routes.draw do
       namespace :tax_practice, format: false do
         get :context, to: "context#show"
         get :admin_context, to: "context#admin"
+        # Active Tax staff directory for preparer and reviewer pickers, every Tax staff role.
+        resources :staff_members, only: :index
         # Tax Client Master and service catalog (#971).
         resources :clients, only: %i[index show create update] do
           collection { post :ensure_internal }
@@ -192,6 +196,9 @@ Rails.application.routes.draw do
           end
         end
         resource :settings, controller: "practice_settings", only: %i[show update]
+        resources :compliance_templates, only: %i[index show create update destroy] do
+          member { post :publish }
+        end
         resources :notifications, controller: "practice_notifications", only: %i[index show create update] do
           member do
             post :mark_read
@@ -217,6 +224,7 @@ Rails.application.routes.draw do
         post "profile/email/confirm", to: "profile#confirm_email", format: false
         resources :emergency_contacts, only: %i[create update destroy], format: false
         resources :address_requests, only: %i[create update destroy], format: false
+        post :terms_acceptance, to: "terms_acceptances#create", format: false
         get :delivery_consents, to: "delivery_consents#show", format: false
         post :delivery_consents, to: "delivery_consents#create", format: false
         post "delivery_consents/withdraw", to: "delivery_consents#withdraw", format: false
@@ -641,6 +649,7 @@ Rails.application.routes.draw do
           resource :entitlements, only: [ :show, :update ], controller: "organizations/entitlements"
           resource :config_defaults, only: [ :show, :update ], controller: "organizations/config_defaults"
           resource :checklist_defaults, only: [ :show, :update ], controller: "organizations/checklist_defaults"
+          resource :portal_host, only: [ :show, :update ], controller: "organizations/portal_host"
           resources :module_switches, only: [ :index, :update ], param: :key,
             constraints: { key: /[^\/]+/ }, format: false, controller: "organizations/module_switches"
           resources :compliance_clearances, only: [ :index, :create ], controller: "organizations/compliance_clearances" do
@@ -694,6 +703,9 @@ Rails.application.routes.draw do
         get "activity", to: "activity#show"
         get "activity/deploy_readiness", to: "activity#deploy_readiness"
         resources :annual_retirement_limits, only: [ :index, :create, :update ]
+        resources :employee_legal_texts, only: %i[index create update destroy], format: false do
+          post :publish, on: :member
+        end
         get "record_activities/:record_type/:record_id", to: "record_activities#index"
         resources :prior_provider_histories, only: %i[index create] do
           post :preview, on: :collection
@@ -948,7 +960,9 @@ Rails.application.routes.draw do
         get "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#show_worker"
         put "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#assign_worker"
         post "timekeeping_assignments/sites", to: "timekeeping_assignments#create_site"
+        patch "timekeeping_assignments/sites/:id", to: "timekeeping_assignments#update_site"
         post "timekeeping_assignments/sites/:id/archive", to: "timekeeping_assignments#archive_site"
+        post "timekeeping_assignments/sites/:id/unarchive", to: "timekeeping_assignments#unarchive_site"
         post "timekeeping_assignments/review_groups", to: "timekeeping_assignments#create_review_group"
         post "timekeeping_assignments/review_groups/:id/archive", to: "timekeeping_assignments#archive_review_group"
         post "timekeeping_assignments/review_groups/:id/reviewers", to: "timekeeping_assignments#assign_reviewer"
@@ -965,6 +979,7 @@ Rails.application.routes.draw do
         post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"
         post "timekeeping_kiosks/:id/unlock", to: "timekeeping_kiosks#unlock"
         post "timekeeping_kiosks/:id/renew", to: "timekeeping_kiosks#renew"
+        patch "timekeeping_kiosks/devices/:id/site", to: "timekeeping_kiosks#change_site"
         post "timekeeping_kiosks/unlock_all", to: "timekeeping_kiosks#unlock_all"
         get "timekeeping_kiosks/unsaved_actions", to: "timekeeping_kiosks#unsaved_actions"
         post "timekeeping_kiosks/unsaved_actions/:id/handle", to: "timekeeping_kiosks#handle_unsaved_action"

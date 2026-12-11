@@ -610,7 +610,7 @@ function usePhoneClock(refreshOnEntry = false) {
   // Reads the clock again in place, for the client and task list. Unlike reload()
   // it never blanks the screen: the clock, the worker's current picks and any
   // pending punch stay as they are, and a failure is a note beside the list.
-  const reloadChoices = useCallback(async () => {
+  const reloadChoices = useCallback(async (): Promise<void> => {
     const reloadSeq = ++refreshSeqRef.current;
     setReloadingChoices(true);
     setChoicesNotice(null);
@@ -618,7 +618,7 @@ function usePhoneClock(refreshOnEntry = false) {
       const fresh = await api.clockStatus(linkId);
       if (activeLinkRef.current === linkId && refreshSeqRef.current === reloadSeq) update(fresh);
     } catch (reloadError: unknown) {
-      if (activeLinkRef.current !== linkId) return;
+      if (activeLinkRef.current !== linkId || refreshSeqRef.current !== reloadSeq) return;
       if (isSessionError(reloadError)) {
         reportError(reloadError);
         return;

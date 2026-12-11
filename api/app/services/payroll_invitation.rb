@@ -48,6 +48,9 @@ class PayrollInvitation
     saved = false
     # Drops unsaved changes, which with_lock refuses, as the caller's copy may hold.
     user.reload.with_lock(LOGIN_LOCK) do
+      if user.tax_client?
+        return { success: false, error: "Tax client portal accounts cannot use Payroll invitations", previous_invitation: :kept }
+      end
       return invitation_changed.merge(previous_invitation: :kept) unless user.awaiting_clerk_binding?
       if require_active && !user.active?
         return { success: false, error: "Activate this account before sending an invitation.", previous_invitation: :kept }
@@ -127,6 +130,7 @@ class PayrollInvitation
 
     user = User.find_by(id: id)
     return unless user
+    return if user.tax_client?
 
     return user if user.clerk_id == subject
 
@@ -158,8 +162,9 @@ class PayrollInvitation
   end
 
   def self.recoverable_by?(user, actor)
-    # Employee app logins bind only through their link (EmployeeLinks::Bind).
-    user.awaiting_clerk_binding? && !user.platform_owner? && !user.portal_employee? &&
+    # Employee app logins bind only through their link (EmployeeLinks::Bind),
+    # and tax_client logins bind only through Tax Client Portal invite redemption.
+    user.awaiting_clerk_binding? && !user.platform_owner? && !user.portal_employee? && !user.tax_client? &&
       (actor.super_admin? || (actor.org_admin? && user.organization_id == actor.organization_id && ADMIN_ROLES.exclude?(user.role)))
   end
 
@@ -214,6 +219,7 @@ class PayrollInvitation
     subject = binding.fetch(:subject)
     request = binding.fetch(:request)
     user.with_lock(LOGIN_LOCK) do
+      next if user.tax_client?
       # A simultaneous request can complete this exact binding first.
       next user if user.clerk_id == subject
       next unless user.clerk_invitation_id == binding.fetch(:invitation_id) && nonce_matches?(user, binding.fetch(:digest))

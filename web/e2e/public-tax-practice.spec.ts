@@ -80,6 +80,15 @@ async function mockApi(page: Page, scenario: Scenario): Promise<{ taxRequests: s
       if (scenario.taxRefusal) return json({ error: 'Refused', code: scenario.taxRefusal }, 403);
       return json({ organization_id: 1, organization_name: 'Example Firm', demo: true, user_id: 3, grant_id: 4, tax_role: 'admin' });
     }
+    if (path === '/tax_practice/returns') {
+      return json({ returns: [], meta: { page: 1, per_page: 100, total: 0 } });
+    }
+    if (path === '/tax_practice/workflow_stages') {
+      return json({ workflow_stages: [] });
+    }
+    if (path === '/tax_practice/daily_tasks') {
+      return json({ daily_tasks: [], meta: { from: '2026-12-11', to: '2026-12-11', scope: 'mine', today: '2026-12-11' }, statuses: [], done_statuses: [], priorities: [] });
+    }
     if (path === '/tax_practice/clients') {
       const type = url.searchParams.get('client_type');
       const items = [individual, business].filter((item) => !type || item.client_type === type);
@@ -147,7 +156,8 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByRole('button', { name: /open (navigation|menu|sidebar)/i })).toHaveCount(0);
       expect(await horizontalOverflow(page)).toBe(0);
 
-      await page.getByRole('radio', { name: 'Businesses' }).click();
+      await page.getByRole('button', { name: /More filters/ }).click();
+      await page.getByLabel('Client type').selectOption('business');
       await expect(page).toHaveURL(/type=business/);
       if (viewport.width >= 640) {
         const table = page.getByRole('table', { name: 'Tax clients' });
@@ -158,7 +168,7 @@ for (const viewport of VIEWPORTS) {
         }));
         expect(sticky).toEqual({ head: 'sticky', first: 'sticky' });
       } else {
-        expect(await smallTargets(page, 'main [role="radio"], main button, nav[aria-label="Tax Practice"] a')).toEqual([]);
+        expect(await smallTargets(page, 'main [aria-pressed], main button, nav[aria-label="Tax Practice"] a')).toEqual([]);
       }
 
       await page.getByRole('link', { name: /Example Trading LLC/ }).first().click();
@@ -172,7 +182,8 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByText('Linked, but blocked.')).toBeVisible();
       await page.getByRole('link', { name: 'All clients' }).click();
       await expect(page).toHaveURL(/\/tax\/clients\?type=business$/);
-      await expect(page.getByRole('radio', { name: 'Businesses' })).toHaveAttribute('aria-checked', 'true');
+      await page.getByRole('button', { name: /More filters/ }).click();
+      await expect(page.getByLabel('Client type')).toHaveValue('business');
     });
 
     test('the add-client dialog keeps its footer on screen and its draft across a reload', async ({ page }) => {
@@ -259,8 +270,8 @@ for (const viewport of VIEWPORTS) {
     test('a Tax-only login lands in Tax Practice with no Payroll navigation', async ({ page }) => {
       await mockApi(page, { role: 'tax_only', taxStaff: true });
       await page.goto('/app');
-      await expect(page).toHaveURL(/\/tax\/clients$/);
-      await expect(page.getByRole('heading', { name: 'Tax clients' })).toBeVisible();
+      await expect(page).toHaveURL(/\/tax$/);
+      await expect(page.getByRole('heading', { name: 'Tax Home' })).toBeVisible();
       await expect(page.getByRole('link', { name: /Pay periods|Employees|Client overview/i })).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
       expect(await horizontalOverflow(page)).toBe(0);

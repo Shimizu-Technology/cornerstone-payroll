@@ -97,8 +97,13 @@ module TaxWorkHours
         raise error("bad_response", "answer too large") if declared && declared > MAX_RESPONSE_BYTES
 
         streamed.read_body do |chunk|
+          remaining_for_body = deadline - @monotonic.call
+          raise error("network", "out of time") if remaining_for_body <= 0
+
           body << chunk
           raise error("bad_response", "answer too large") if body.bytesize > MAX_RESPONSE_BYTES
+
+          http.read_timeout = [ self.class::READ_TIMEOUT, remaining_for_body ].min
         end
       end
       [ response, body.force_encoding(Encoding::UTF_8) ]

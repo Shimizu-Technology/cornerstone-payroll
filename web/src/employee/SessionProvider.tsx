@@ -117,6 +117,11 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
   }, [problem, retry]);
 
   const reportError = useCallback((error: unknown): void => {
+    // New terms took effect mid-visit: reload the context, which asks for them.
+    if (error instanceof EmployeeApiError && error.kind === 'terms_acceptance_required') {
+      setAttempt((n) => n + 1);
+      return;
+    }
     setState({ status: 'problem', problem: problemFor(error, { opened: opened.current }) });
   }, []);
 
@@ -138,7 +143,9 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
     };
 
     setSwitchFailure(false);
-    if (state.status !== 'ready' || !state.info.features.w4Drafts || viewOnly || support) {
+    // While new terms wait for an answer the API refuses the draft discard
+    // (terms_acceptance_required), and no draft can have been edited since.
+    if (state.status !== 'ready' || !state.info.features.w4Drafts || viewOnly || support || state.info.terms?.accepted === false) {
       move();
       return;
     }
@@ -153,7 +160,7 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
       if (switching.current === controller) move();
     }, (error: unknown) => {
       if (switching.current !== controller) return;
-      if (error instanceof EmployeeApiError && ['not_found', 'resource_not_found'].includes(error.kind)) move();
+      if (error instanceof EmployeeApiError && ['not_found', 'resource_not_found', 'terms_acceptance_required'].includes(error.kind)) move();
       else setSwitchFailure(true);
     }).finally(() => {
       window.clearTimeout(timer);

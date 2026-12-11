@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
+import { announceRemittanceQueueChange } from '@/hooks/useRemittanceQueueAvailability';
 import { companyPackagePath } from '@/lib/routes';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
@@ -159,6 +160,8 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
       setStatus(updated);
       setEditing(undefined);
       setSaved(`${item.label} turned ${item.on ? 'off' : 'on'}.`);
+      // The layout's "Withheld money" answer depends on which clients have the queue.
+      announceRemittanceQueueChange();
     } catch (problem) {
       if (isReverificationCancelledError(problem)) {
         setError({ message: 'Sign-in check cancelled. Nothing was changed.', conflict: false });

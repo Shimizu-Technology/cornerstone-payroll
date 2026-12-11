@@ -71,6 +71,8 @@ class StaffRolePolicy
     manage_release_notes: %w[super_admin org_admin],
     # Approve client-facing "What's new" release notes before they can be published.
     approve_release_notes: %w[super_admin],
+    # Read the shared Employee app legal text; only manage_platform changes it.
+    view_employee_legal_text: %w[super_admin org_admin],
     manage_platform: %w[super_admin]
   }.freeze
 
@@ -113,10 +115,12 @@ class StaffRolePolicy
     manage_tax_staff_access: "Only organization admins can manage Tax staff access",
     manage_release_notes: "Only organization or platform admins can manage release notes",
     approve_release_notes: "Only super admins can approve client-facing release notes",
+    view_employee_legal_text: "Only an administrator can view the employee app legal text.",
     manage_platform: "Super admin access required"
   }.freeze
 
   CONTROLLER_CAPABILITIES = {
+    "api/v1/admin/employee_legal_texts" => :view_employee_legal_text,
     "api/v1/admin/overrides_report" => :manage_client_administration,
     "api/v1/admin/payroll_entry_resolutions" => :payroll_operations,
     "api/v1/admin/payroll_standing_changes" => :manage_client_configuration,
@@ -134,6 +138,7 @@ class StaffRolePolicy
     "api/v1/admin/organizations" => :manage_platform,
     "api/v1/admin/organizations/entitlements" => :manage_organization,
     "api/v1/admin/organizations/module_switches" => :manage_organization_modules,
+    "api/v1/admin/organizations/portal_host" => :manage_organization_modules,
     "api/v1/admin/organizations/compliance_clearances" => :manage_platform,
     "api/v1/admin/organizations/config_defaults" => :manage_organization_modules,
     "api/v1/admin/companies/entitlements" => :manage_client_administration,
@@ -266,6 +271,10 @@ class StaffRolePolicy
     "api/v1/admin/pay_periods#corrected_hours" => :payroll_operations,
     "api/v1/admin/pay_periods#connect_corrected_hours" => :payroll_operations,
     "api/v1/admin/annual_retirement_limits#create" => :manage_platform,
+    "api/v1/admin/employee_legal_texts#create" => :manage_platform,
+    "api/v1/admin/employee_legal_texts#update" => :manage_platform,
+    "api/v1/admin/employee_legal_texts#destroy" => :manage_platform,
+    "api/v1/admin/employee_legal_texts#publish" => :manage_platform,
     "api/v1/admin/annual_retirement_limits#update" => :manage_platform,
     "api/v1/admin/employee_retirement_year_inputs#create" => :manage_client_configuration,
     "api/v1/admin/employee_retirement_elections#create" => :manage_client_configuration,

@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Header } from '@/components/layout/Header';
+import { ListRowsSkeleton, LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { formatDateRange } from '@/lib/display-date';
 import { formatCurrency, formatDate, payPeriodStatusConfig } from '@/lib/utils';
 import { reportsApi, type DashboardResponse } from '@/services/api';
@@ -15,11 +16,15 @@ import { canWriteCompany } from '@/lib/company-write-access';
 import { employeesPath, importedPayRunPath, newEmployeePath, payRunPath, payRunsPath } from '@/lib/routes';
 
 interface DashboardPayload { companyId: number | null; stats: DashboardResponse['stats'] }
+/** Clients whose Home came back with no recent payrolls this session, so a return visit doesn't reserve the card. */
+const withoutRecentPayrolls = new Set<number | null>();
 function StatCard({ title, value, subtitle, loading }: { title: string; value: string | number; subtitle?: string; loading: boolean }): ReactElement {
   return <Card><CardContent className="pt-5">
     <p className="text-xs font-semibold text-neutral-600">{title}</p>
-    <p className="mt-2 text-2xl font-bold tabular-nums text-neutral-950">{loading ? '—' : value}</p>
-    {subtitle && <p className="mt-1 text-xs text-neutral-600">{subtitle}</p>}
+    {loading ? <div aria-hidden="true"><Skeleton className="mt-2 h-8 w-24" /><Skeleton className="mt-2 h-3 w-28" /></div> : <>
+      <p className="mt-2 text-2xl font-bold tabular-nums text-neutral-950">{value}</p>
+      {subtitle && <p className="mt-1 text-xs text-neutral-600">{subtitle}</p>}
+    </>}
   </CardContent></Card>;
 }
 
@@ -44,6 +49,8 @@ export function Dashboard(): ReactElement {
       try {
         const response = await reportsApi.dashboard();
         if (!cancelled) {
+          if (response.stats?.recent_payrolls?.length) withoutRecentPayrolls.delete(requestedCompanyId);
+          else withoutRecentPayrolls.add(requestedCompanyId);
           setDashboardPayload({ companyId: requestedCompanyId, stats: response.stats });
         }
       } catch (err) {
@@ -80,7 +87,11 @@ export function Dashboard(): ReactElement {
           {current && <Badge variant={current.status === 'approved' ? 'info' : current.status === 'calculated' ? 'warning' : 'default'}>{status?.label || current.status}</Badge>}
         </div></CardHeader>
         <CardContent>
-          {loading ? <p role="status" className="text-sm text-neutral-600">Loading current pay period…</p> : current ? <div className="space-y-4">
+          {loading ? <LoadingRegion label="Loading current pay period…" className="space-y-4">
+            <div><Skeleton className="h-7 w-56 max-w-full" /><Skeleton className="mt-2 h-4 w-72 max-w-full" /></div>
+            <div className="grid grid-cols-2 gap-4"><div><Skeleton className="h-3 w-16" /><Skeleton className="mt-2 h-7 w-28" /></div><div><Skeleton className="h-3 w-16" /><Skeleton className="mt-2 h-7 w-28" /></div></div>
+            <Skeleton className="h-11 w-full rounded-full sm:h-10 sm:w-28" />
+          </LoadingRegion> : current ? <div className="space-y-4">
             <div><h3 className="font-display text-xl font-bold text-neutral-950">{current.period_description}</h3>
               <p className="mt-1 text-sm text-neutral-600">{current.run_purpose === 'regular' ? 'Regular payroll' : current.run_purpose?.replaceAll('_', ' ') || 'Payroll'} · Pay date {formatDate(current.pay_date)}</p>
             </div>
@@ -111,6 +122,9 @@ export function Dashboard(): ReactElement {
         <p className="mt-2 text-lg font-semibold tabular-nums text-neutral-950">{formatCurrency(lastAdjustment.total_net)}</p>
       </CardContent></Card>}
 
+      {loading && !withoutRecentPayrolls.has(activeCompanyId) && <Card><CardHeader><h2 className="font-display text-lg font-bold text-neutral-950">Recent payrolls</h2></CardHeader><CardContent>
+        <LoadingRegion label="Loading recent payrolls"><ListRowsSkeleton rows={3} /></LoadingRegion>
+      </CardContent></Card>}
       {!!stats?.recent_payrolls?.length && <Card><CardHeader><h2 className="font-display text-lg font-bold text-neutral-950">Recent payrolls</h2></CardHeader><CardContent className="space-y-2">
         {stats.recent_payrolls.map(row => {
           const dateLabel = row.start_date && row.end_date ? formatDateRange(row.start_date, row.end_date) : row.period_description;

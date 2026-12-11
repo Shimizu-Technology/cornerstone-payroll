@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { useSearchParams } from 'react-router';
+import { PageSkeleton } from '@/components/ui/skeleton';
+import { Link, useSearchParams } from 'react-router';
 import { KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
 import { Button } from '@/components/ui/button';
 import { useFeedback } from '@/components/ui/action-feedback';
+import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import {
   timekeepingKiosksApi,
@@ -24,6 +26,7 @@ type KioskTab = 'devices' | 'workers' | 'settings' | 'unsaved';
 const TABS: KioskTab[] = ['devices', 'workers', 'settings', 'unsaved'];
 
 const PAIRING_POLL_MS = 15_000;
+const KIOSK_LIVE_POLL_MS = 30_000;
 
 function readTab(value: string | null): KioskTab {
   return TABS.includes(value as KioskTab) ? value as KioskTab : 'devices';
@@ -61,6 +64,14 @@ export default function TimekeepingKiosks() {
   const [slips, setSlips] = useState<KioskPinSlip[] | null>(null);
   // Bumped when worker PINs, settings, or kiosk pauses change here, so the PIN help panel reloads.
   const [pinHelpRefresh, setPinHelpRefresh] = useState(0);
+  const [devicesBusy, setDevicesBusy] = useState(false);
+  const [workersBusy, setWorkersBusy] = useState(false);
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [unsavedBusy, setUnsavedBusy] = useState(false);
+  const unsavedSilentRefreshRef = useRef<((signal: AbortSignal) => Promise<void>) | null>(null);
+  const registerUnsavedSilentRefresh = useCallback((fn: ((signal: AbortSignal) => Promise<void>) | null) => {
+    unsavedSilentRefreshRef.current = fn;
+  }, []);
 
   // A new batch never replaces PINs still on screen: they can't be shown again.
   const showSlips = useCallback((next: KioskPinSlip[]) => {
@@ -85,27 +96,32 @@ export default function TimekeepingKiosks() {
   // replace data refreshed after a revoke or save.
   const loadSeqRef = useRef(0);
   const loadedRef = useRef(false);
-  const loadWorkspace = useCallback(async () => {
+  const loadWorkspace = useCallback(async (opts?: { silent?: boolean; signal?: AbortSignal }) => {
+    const silent = Boolean(opts?.silent);
     const seq = ++loadSeqRef.current;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const data = await timekeepingKiosksApi.getWorkspace();
-      if (seq !== loadSeqRef.current) return;
+      if (opts?.signal?.aborted || seq !== loadSeqRef.current) return;
       loadedRef.current = true;
       setWorkspace(data);
       setLoadError(null);
-      const firstActiveSite = data.sites.find((s) => s.status === 'active');
-      if (firstActiveSite) {
-        setSelectedSiteId((current) => current || firstActiveSite.id);
-      }
+      const activeSiteList = data.sites.filter((s) => s.status === 'active');
+      setSelectedSiteId((current) => {
+        if (current && activeSiteList.some((s) => s.id === current)) return current;
+        return activeSiteList[0]?.id ?? '';
+      });
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (opts?.signal?.aborted || seq !== loadSeqRef.current) return;
+      if (silent) {
+        throw err;
+      }
       const message = errorText(err, 'Unable to load site kiosks.');
       // After the first load a failed refresh keeps the page and says so.
       if (loadedRef.current) notify('error', message);
       else setLoadError(message);
     } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
+      if (!silent && seq === loadSeqRef.current) setLoading(false);
     }
   }, [notify]);
 
@@ -117,6 +133,31 @@ export default function TimekeepingKiosks() {
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  const liveRefreshPaused =
+    loading
+    || creating
+    || revokingId !== null
+    || issuedPairing !== null
+    || slips !== null
+    || devicesBusy
+    || workersBusy
+    || settingsBusy
+    || unsavedBusy;
+
+  useLiveRefresh({
+    intervalMs: KIOSK_LIVE_POLL_MS,
+    enabled: workspace !== null,
+    paused: liveRefreshPaused,
+    resetKey: `${workspace?.company_id ?? 'none'}:${tab}:${unsavedFilter}`,
+    onRefresh: async (signal) => {
+      const tasks: Promise<void>[] = [loadWorkspace({ silent: true, signal })];
+      if (tab === 'unsaved' && unsavedSilentRefreshRef.current) {
+        tasks.push(unsavedSilentRefreshRef.current(signal));
+      }
+      await Promise.all(tasks);
+    },
+  });
 
   // While a pairing code is on screen, check quietly for the tablet to pair so
   // the code and its New code action give way to "paired" without a reload.
@@ -280,11 +321,7 @@ export default function TimekeepingKiosks() {
   }, []);
 
   if (loading && !workspace) {
-    return (
-      <div className="p-6">
-        <p role="status" className="text-sm text-neutral-600">Loading site kiosks…</p>
-      </div>
-    );
+    return <PageSkeleton label="Loading site kiosks…" />;
   }
 
   if (!workspace) {
@@ -359,14 +396,29 @@ export default function TimekeepingKiosks() {
       {visited.includes('devices') && (
         <div role="tabpanel" id="kiosk-panel-devices" aria-labelledby="kiosk-tab-devices" hidden={tab !== 'devices'} className="space-y-6">
             <section className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
-              <h2 className="text-lg font-semibold text-neutral-900">Pair a new kiosk</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-semibold text-neutral-900">Pair a new kiosk</h2>
+                <Link
+                  to={`/companies/${workspace.company_id}/timekeeping-assignments`}
+                  className="inline-flex min-h-11 shrink-0 items-center text-sm font-medium text-primary-700 underline underline-offset-4 hover:text-primary-800"
+                >
+                  Manage sites
+                </Link>
+              </div>
               {!moduleOpen ? (
                 <p className="mt-2 text-sm text-neutral-600">
                   Turn phone clock back on to pair a new kiosk.
                 </p>
               ) : activeSites.length === 0 ? (
                 <p className="mt-2 text-sm text-neutral-600">
-                  Create an active site in Schedules &amp; work choices before pairing a kiosk.
+                  Create an active site in{' '}
+                  <Link
+                    to={`/companies/${workspace.company_id}/timekeeping-assignments`}
+                    className="font-medium text-primary-700 underline underline-offset-4"
+                  >
+                    Schedules &amp; work choices
+                  </Link>{' '}
+                  before pairing a kiosk.
                 </p>
               ) : (
                 <form onSubmit={(e) => { void handleCreateDevice(e); }} className="mt-4 grid gap-4 sm:grid-cols-3">
@@ -474,6 +526,36 @@ export default function TimekeepingKiosks() {
               revokingId={revokingId}
               onRevoke={(device) => { void handleRevokeDevice(device); }}
               onNewCode={(device) => { void createFreshPairing(device.site_id, device.name, device.id); }}
+              onBusyChange={setDevicesBusy}
+              onDeviceMoved={(previousDevice, movedDevice) => {
+                setWorkspace((current) => {
+                  if (!current) return current;
+                  const destinationName = movedDevice.site_name ?? 'another site';
+                  const revokedPredecessor: AdminKioskDevice = {
+                    ...previousDevice,
+                    status: 'revoked',
+                    revoked_at: new Date().toISOString(),
+                    revocation_reason: `Moved to ${destinationName}`,
+                    active_session_present: false,
+                    lock: null,
+                  };
+                  const movedAlreadyPresent = current.devices.some((device) => device.id === movedDevice.id);
+                  const nextDevices = current.devices.map((device) => (
+                    device.id === previousDevice.id
+                      ? (movedDevice.id === previousDevice.id ? movedDevice : revokedPredecessor)
+                      : device
+                  ));
+                  if (movedDevice.id !== previousDevice.id && !movedAlreadyPresent) {
+                    nextDevices.unshift(movedDevice);
+                  }
+                  return { ...current, devices: nextDevices };
+                });
+                setIssuedPairing((current) => (
+                  current?.device.id === previousDevice.id
+                    ? { ...current, device: movedDevice }
+                    : current
+                ));
+              }}
             />
         </div>
       )}
@@ -487,6 +569,7 @@ export default function TimekeepingKiosks() {
             showSlips={showSlips}
             givePins={givePins}
             switchToWorkerCode={switchToWorkerCode}
+            onBusyChange={setWorkersBusy}
           />
         </div>
       )}
@@ -497,6 +580,7 @@ export default function TimekeepingKiosks() {
             workspace={workspace}
             onSaved={handleSettingsSaved}
             onGivePins={givePins}
+            onBusyChange={setSettingsBusy}
           />
         </div>
       )}
@@ -511,6 +595,8 @@ export default function TimekeepingKiosks() {
             notify={notify}
             onHandled={handleUnsavedHandled}
             onOpenCountChange={handleOpenCountChange}
+            onBusyChange={setUnsavedBusy}
+            registerSilentRefresh={registerUnsavedSilentRefresh}
           />
         </div>
       )}

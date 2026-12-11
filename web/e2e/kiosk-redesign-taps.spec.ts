@@ -146,7 +146,7 @@ for (const vp of LANDING_VIEWPORTS) {
           // Undo is never forward-locked, so a wrong tap can be reversed even inside the first second.
           await page.locator('[data-kiosk-undo]').click();
           await screenIs(page, 'worker');
-          await expect(page.locator('[data-kiosk-notice]')).toContainText('That action was undone. Your previous status is back.');
+          await expect(page.locator('[data-kiosk-notice]')).toContainText('was taken back.');
           await expect.poll(
             () => state.calls.some((c) => /\/actions\/[^/]+\/undo$/.test(c.path)),
             { message: 'the undo request was sent', timeout: 3_000 },
