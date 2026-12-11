@@ -45,7 +45,7 @@ describe('SetupScreen (4.17, 11.2 #13)', () => {
     const items = [...document.querySelectorAll('.k-steps > li')];
     expect(items).toHaveLength(3);
     for (const item of items) expect(item.children).toHaveLength(1); // one flex item, not prose split into columns
-    expect(items[0].querySelector('.k-step-text b')?.textContent).toBe('Site kiosks');
+    expect(items[0].querySelector('.k-step-text b')?.textContent).toBe('Time-clock kiosks');
     expect(items[1].querySelector('.k-step-text b')?.textContent).toBe('Create pairing code');
   });
 

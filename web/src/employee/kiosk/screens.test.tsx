@@ -71,7 +71,7 @@ describe('StopScreen (11.2 #14)', () => {
     cleanup();
     render(<StopScreen {...stopProps({ reason: 'paused', requiresManager: true })} />);
     expect(screen.getByText('Too many wrong PINs were typed here today. It stays paused until a manager unlocks it.')).toBeTruthy();
-    expect(screen.getByText('In Payroll, open the company, then Site kiosks › Kitchen Main. Check the alert, then tap Unlock.')).toBeTruthy();
+    expect(screen.getByText('In Payroll, open the company, then Time-clock kiosks › Kitchen Main. Check the alert, then tap Unlock.')).toBeTruthy();
   });
 
   it('offers the phone line, covering clock out and breaks, only offline or paused and only when allowed', () => {
@@ -160,7 +160,7 @@ describe('IdleScreen exit messages (4.14, 11.2 #16)', () => {
     expect(screen.queryByText(/stops working/)).toBeNull();
     cleanup();
     render(<IdleScreen {...idleProps({ renewBy: '2026-12-11T07:00:00+10:00' })} />);
-    expect(screen.getByText("Manager: this time clock's setup ends December 11. Renew it in Payroll › Site kiosks.")).toBeTruthy();
+    expect(screen.getByText("Manager: this time clock's setup ends December 11. Renew it in Payroll › Time-clock kiosks.")).toBeTruthy();
   });
 });
 

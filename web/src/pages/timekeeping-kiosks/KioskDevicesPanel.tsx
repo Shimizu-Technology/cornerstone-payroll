@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { CalendarClock, LockOpen, ShieldAlert } from 'lucide-react';
+import { ArchivedListSection } from '@/components/ui/ArchivedListSection';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -37,12 +38,24 @@ interface KioskDevicesPanelProps {
 
 const ALERT_NOTE = 'Kiosk admins were emailed about possible PIN guessing. Each unlock is recorded.';
 
+function formatRevokedAt(iso: string, timeZone?: string): string {
+  return new Date(iso).toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZone,
+  });
+}
+
 export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRevoke, onNewCode }: KioskDevicesPanelProps) {
   const now = new Date();
   const timeZoneBySite = new Map(workspace.sites.map((site) => [site.id, site.timezone]));
   const companyLock = workspace.company_lock;
   const companyPaused = isCompanyPaused(companyLock) ? companyLock : null;
   const liveDevices = workspace.devices.filter((device) => device.status !== 'revoked');
+  const revokedDevices = workspace.devices.filter((device) => device.status === 'revoked');
 
   const [busy, setBusy] = useState<{ deviceId: string; action: 'unlock' | 'renew' } | null>(null);
   // One per row, so a tap on another row never shifts this one (UI-07).
@@ -141,8 +154,18 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
         </div>
       )}
 
-      {workspace.devices.length === 0 ? (
-        <p className="mt-2 text-sm text-neutral-600">No kiosks paired yet.</p>
+      {liveDevices.length === 0 ? (
+        <div
+          data-testid="devices-empty-state"
+          className="mt-4 rounded-lg border border-dashed border-neutral-200 bg-neutral-50/60 p-4 text-sm text-neutral-600"
+        >
+          <p className="font-medium text-neutral-800">No kiosks paired yet.</p>
+          {workspace.module_open && (
+            <p className="mt-1 text-neutral-600">
+              Create a pairing code in Pair a new kiosk above to connect a time clock.
+            </p>
+          )}
+        </div>
       ) : (
         <div className="mt-4 max-h-[70dvh] overflow-auto rounded-lg border border-neutral-200" data-testid="devices-table-scroll">
           <table className="w-full min-w-[820px] border-separate border-spacing-0 text-sm">
@@ -158,7 +181,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
               </tr>
             </thead>
             <tbody>
-              {workspace.devices.map((device) => {
+              {liveDevices.map((device) => {
                 const timeZone = timeZoneBySite.get(device.site_id);
                 const pause = devicePause(device, companyLock, now);
                 const ownPause = pause?.scope === 'device';
@@ -195,7 +218,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                           </Badge>
                         )}
                       </div>
-                      {device.re_pair_required && device.status !== 'revoked' && (
+                      {device.re_pair_required && (
                         <p className="mt-1 max-w-xs text-xs text-amber-800">
                           This pairing was made before the phone clock was paused and no longer works. Remove it, then create a new pairing code for the tablet.
                         </p>
@@ -205,7 +228,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                       {device.status === 'paired' && device.expires_at ? formatDate(device.expires_at, timeZone) : '—'}
                     </td>
                     <td className="border-b border-neutral-100 px-3 py-3">
-                      <div className="flex items-start gap-2">
+                      <div className="flex flex-nowrap items-start gap-2">
                         {(ownPause || delay) && (
                           <Button
                             type="button"
@@ -232,20 +255,18 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                             Renew
                           </Button>
                         )}
-                        {device.status !== 'revoked' && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="border-red-300 text-red-700"
-                            disabled={revokingId !== null}
-                            loading={revokingId === device.id}
-                            loadingLabel="Revoking…"
-                            onClick={() => onRevoke(device)}
-                          >
-                            {device.re_pair_required ? 'Remove old pairing' : 'Revoke kiosk'}
-                          </Button>
-                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="border-red-300 text-red-700"
+                          disabled={revokingId !== null}
+                          loading={revokingId === device.id}
+                          loadingLabel="Revoking…"
+                          onClick={() => onRevoke(device)}
+                        >
+                          {device.re_pair_required ? 'Remove old pairing' : 'Revoke kiosk'}
+                        </Button>
                         {workspace.module_open && device.status === 'pending_pairing' && (
                           <Button type="button" size="sm" variant="outline" disabled={revokingId !== null} onClick={() => onNewCode?.(device)}>New code</Button>
                         )}
@@ -273,6 +294,54 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
           </table>
         </div>
       )}
+
+      <ArchivedListSection
+        label="Revoked"
+        count={revokedDevices.length}
+        description="Kept for audit history"
+        data-testid="revoked-kiosks-section"
+        className="mt-4"
+      >
+        <ul className="divide-y divide-neutral-200/80 rounded-lg border border-neutral-200 bg-white">
+          {revokedDevices.map((device) => {
+            const timeZone = timeZoneBySite.get(device.site_id);
+            return (
+              <li
+                key={device.id}
+                data-testid={`device-row-${device.id}`}
+                className="flex flex-col gap-2 p-4 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="break-words text-sm font-medium text-neutral-900">
+                      {device.name}
+                    </span>
+                    <Badge variant="default" className="text-neutral-600">
+                      <span data-testid={`device-status-${device.id}`}>
+                        {deviceStatusLabel(device)}
+                      </span>
+                    </Badge>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-neutral-600">
+                    <span>{device.site_name ?? 'Unknown'}</span>
+                    {device.revocation_reason && (
+                      <>
+                        <span aria-hidden="true" className="text-neutral-300">·</span>
+                        <span className="break-words text-neutral-600">{device.revocation_reason}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+                {device.revoked_at && (
+                  <p className="shrink-0 text-xs tabular-nums text-neutral-500 sm:text-right">
+                    Revoked {formatRevokedAt(device.revoked_at, timeZone)}
+                  </p>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </ArchivedListSection>
     </section>
   );
 }
