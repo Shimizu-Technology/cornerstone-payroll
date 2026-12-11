@@ -65,8 +65,8 @@ RSpec.describe "Tax transmittal, settings and notification database guards", :rl
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include(*tables)
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(24)
     expect(RlsTables::PROTECTED_TABLES.size).to eq(260)
-    expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES).to be_empty
-    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(8)
+    expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(6)
+    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(10)
     expect(RlsTables::PROTECTED_TABLES & tables).to be_empty
     expect(RlsTables::RLS_ORG_PROTECTED_TABLES & tables).to be_empty
     expect(RlsDatabase.table_status(connection).pluck("table") & tables).to be_empty

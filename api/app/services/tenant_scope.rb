@@ -102,6 +102,66 @@ class TenantScope
     end
   end
 
+  # Website scopes (#986). Like Tax scopes, they always lease their settings
+  # whether or not RlsContextGuard is enabled, never consult the kill switch,
+  # and NEVER set app.current_company_id so every Payroll company-scoped and
+  # organization-scoped table fails closed at the database level inside every
+  # Website scope (company sites use the dedicated app.website_company_id GUC).
+  def self.with_website_org(organization_id, &)
+    settings = isolated_settings(
+      organization_id: positive_id!(organization_id, "organization"),
+      website_org_scope: "true"
+    )
+    enter_isolated("website_org", settings, &)
+  end
+
+  def self.with_website_company(organization_id, company_id, &)
+    org_id = positive_id!(organization_id, "organization")
+    comp_id = positive_id!(company_id, "company")
+    settings = isolated_settings(
+      organization_id: org_id,
+      website_company_id: comp_id,
+      website_company_scope: "true"
+    )
+    enter_isolated("website_company", settings, &)
+  end
+
+  def self.with_website_public_write(tenant_site_id, &)
+    settings = isolated_settings(website_public_site_id: positive_id!(tenant_site_id, "tenant site"))
+    enter_isolated("website_public_write", settings, &)
+  end
+
+  # Sets app.rls_mode = 'website_system' with app.website_scope = 'system', the
+  # only combination Website system policies accept. Plain Payroll as_system
+  # ('system') and Tax as_tax_system ('tax_system') never match Website tables,
+  # and Payroll/Tax tables fail closed inside this scope. Every entry writes a
+  # mandatory website_audit_logs row via website_audit_log_append before yielding.
+  def self.as_website_system(reason:, actor:, organization_id:, company_id: nil, action: "website_system_scope", metadata: {}, &)
+    raise ArgumentError, "TenantScope requires a Website system reason" if reason.blank?
+    raise ArgumentError, "TenantScope requires a Website system actor" if actor.blank?
+    raise ArgumentError, "TenantScope requires a Website system action" if action.blank?
+    raise ArgumentError, "TenantScope requires a saved Website system actor" if actor.is_a?(User) && actor.id.blank?
+
+    org_id = positive_id!(organization_id, "organization")
+    comp_id = company_id.nil? ? nil : positive_id!(company_id, "company")
+    enter_isolated("website_system", isolated_settings(website_scope: "system"), rls_mode: "website_system") do
+      WebsiteAuditLog.append!(
+        organization_id: org_id,
+        company_id: comp_id,
+        event_category: "system_scope",
+        action: action,
+        outcome: "success",
+        reason: reason,
+        request_id: Current.request_id,
+        metadata: metadata,
+        **website_system_audit_actor(actor)
+      )
+      PayrollTelemetry.log(:info, "website_system_scope", reason: reason, actor_type: actor_type(actor),
+        actor_id: actor.try(:id), organization_id: org_id.to_i, company_id: comp_id&.to_i, request_id: Current.request_id)
+      yield
+    end
+  end
+
   def self.current
     ActiveSupport::IsolatedExecutionState[STATE_KEY]
   end
@@ -182,4 +242,14 @@ class TenantScope
     { actor_type: "system", actor_label: label }
   end
   private_class_method :tax_system_audit_actor
+
+  def self.website_system_audit_actor(actor)
+    if actor.is_a?(User)
+      return { actor_type: actor.client? ? "client" : "staff", actor_user_id: actor.id }
+    end
+
+    label = actor.is_a?(String) || actor.is_a?(Symbol) ? actor.to_s : [ actor.class.name, actor.try(:id) ].compact.join("#")
+    { actor_type: "system", actor_label: label }
+  end
+  private_class_method :website_system_audit_actor
 end

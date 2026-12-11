@@ -10,6 +10,8 @@ module ModuleSwitch
   # default; history recorded while it is on keeps needing client
   # administration to activate or reverse after it is turned off.
   REGISTER_IMPORT_KEY = "payroll.register_import"
+  WEBSITE_PUBLISHING_KEY = "company.website.publishing"
+  WEBSITE_ISOLATION_BLOCKER = "Website data isolation isn't ready, so Website publishing can't be turned on."
 
   KEYS = %w[
     hr.checklists
@@ -35,6 +37,7 @@ module ModuleSwitch
     timekeeping.phone_clock
     payroll.firm_ops
     payroll.loan_deduction_schedules
+    company.website.publishing
   ].freeze
 
   # Switch keys acquired in canonical sorted order at payroll commit, corrective
@@ -66,7 +69,7 @@ module ModuleSwitch
     "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue",
     "Corrected filings, notices & commit receipts", "Register import across tax years", "Phone clock",
-    "Run deadlines & cycle reminders", "Scheduled loan deductions"
+    "Run deadlines & cycle reminders", "Scheduled loan deductions", "Website publishing"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
@@ -387,6 +390,16 @@ module ModuleSwitch
       LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER
     end
 
+    def website_publishing_activation_blocker(company)
+      return "Modules stay off in practice copies." if company.practice_copy?
+
+      RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
+      nil
+    rescue RlsDatabase::IsolatedRuntimeNotReadyError, ActiveRecord::ActiveRecordError => error
+      Rails.logger.warn("[ModuleSwitch] Website isolation not ready: #{error.class}")
+      WEBSITE_ISOLATION_BLOCKER
+    end
+
     # Acquires module-switch family advisory locks in strictly deterministic
     # sorted (company_id, root_key) order matching #transition.
     def acquire_family_advisory_locks!(company_and_keys)
@@ -502,6 +515,9 @@ module ModuleSwitch
       end
       raise Invalid, "PTO handoff requires an effective payroll PTO setting" if key == "hr.pto_handoff"
       if key == LOAN_DEDUCTION_SCHEDULES_KEY && (blocker = loan_schedules_activation_blocker(company))
+        raise Invalid, blocker
+      end
+      if key == WEBSITE_PUBLISHING_KEY && (blocker = website_publishing_activation_blocker(company))
         raise Invalid, blocker
       end
     end

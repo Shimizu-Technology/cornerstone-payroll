@@ -12,7 +12,8 @@ RSpec.describe ModuleSwitch do
       "payroll.register_import",
       "timekeeping.phone_clock",
       "payroll.firm_ops",
-      "payroll.loan_deduction_schedules"
+      "payroll.loan_deduction_schedules",
+      "company.website.publishing"
     )
   end
 

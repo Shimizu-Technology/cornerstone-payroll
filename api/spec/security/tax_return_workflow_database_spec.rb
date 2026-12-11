@@ -56,7 +56,7 @@ RSpec.describe "Tax return workflow database guards", :rls do
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include(*TaxReturnWorkflowGuards::TABLES)
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(24)
     expect(RlsTables::PROTECTED_TABLES.size).to eq(260)
-    expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES).to be_empty
+    expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(6)
     expect(RlsTables::PROTECTED_TABLES & TaxReturnWorkflowGuards::TABLES).to be_empty
     expect(RlsTables::RLS_ORG_PROTECTED_TABLES & TaxReturnWorkflowGuards::TABLES).to be_empty
     expect(RlsDatabase.table_status(connection).pluck("table") & TaxReturnWorkflowGuards::TABLES).to be_empty

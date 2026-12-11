@@ -25,8 +25,8 @@ RSpec.describe "Tax compliance templates & policy settings database guards", :rl
     expect(RlsTables::PROTECTED_TABLES.size).to eq(260)
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include("tax_compliance_templates")
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(24)
-    expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(0)
-    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(8)
+    expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(6)
+    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(10)
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS)
       .to include(TaxComplianceTemplateGuards::REGION_POLICY_LOOKUP_SIGNATURE => "s")
 
