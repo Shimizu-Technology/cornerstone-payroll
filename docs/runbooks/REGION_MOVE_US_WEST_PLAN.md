@@ -1,0 +1,1157 @@
+# Region move: Singapore to US West (Oregon) — cutover plan
+
+**Status:** Plan, corrected after a staging rehearsal on Dec 11, 2026 (§10). No production change has been made. The rehearsal used only the Oregon staging copy, plus the Singapore staging web for speed measurements.
+**Approved by Leon:** Dec 11, 2026: move the whole stack to US West (Oregon, `us-west-2`) before any real tax-return data lands.
+**Why:** IRS §7216 rules restrict hosting tax return information outside the United States. Tax tables share the Payroll Neon database, so the database, the app servers and every bucket that holds payroll or tax files move together.
+**Related docs:** [Write maintenance](WRITE_MAINTENANCE.md) · [Backups and alerts](BACKUPS_AND_ALERTS.md) · [Recovery drill](RECOVERY_DRILL.md) · [Tax storage and malware scanning](TAX_STORAGE_AND_MALWARE_SCANNING.md) · [Staging environment](../STAGING_ENVIRONMENT.md) · local deploy kit `tmp/deploy/README.md` (git-ignored)
+
+> **Privacy rule:** Keep secrets, connection strings, account keys, real names and taxpayer data out of Git, PRs and chat. Commands below read secrets from environment variables or Render. They never print secret values.
+
+How the facts here were gathered (Dec 11, 2026): Render API (GET only) for services, regions, plans, env var **names** and non-secret host values; Netlify CLI `env:list` (names and API hosts only); this repo at `78df1e56d`; vendor docs (linked inline); latency measured from Leon's Mac in Hagåtña. I did not call the Neon or AWS APIs, so the Neon and AWS settings below marked **(confirm)** must be read from the console before executing.
+
+---
+
+## 0. Summary
+
+| Item | Answer |
+|---|---|
+| Method | New Neon project in `aws-us-west-2`, new Render services in Oregon, new `us-west-2` S3 buckets plus a new GuardDuty plan, a new R2 bucket with a western-North-America location. Neither Neon nor Render can change a region in place. |
+| Database copy | `pg_dump -Fc` piped to `pg_restore` from a temporary Oregon runner (a `postgres:17`-based image with the AWS CLI, rclone and Python added; §3.1). Database is about 142 MB (Recovery Drill figure; re-measure at D-7). Expected copy time is 5–10 minutes. |
+| Expected downtime | **Full outage of about 35–60 min** (Render maintenance page), preceded by **15 min of read-only** (`WRITE_MAINTENANCE`). Re-estimated from the staging rehearsal (§4.3, §10). Book a **2-hour window** on a non-payroll weekend evening. |
+| Point of no return | Step C13, when the new worker starts and writes reopen on the Oregon stack. Before that no Oregon job runs and no writes are accepted, so rollback takes about 15 minutes and loses nothing from the Singapore database. (Between C10 and C13, page loads on the new stack can still log sign-ins and access records to Oregon. R1 discards that database, so this doesn't affect rollback.) |
+| Cost delta | About **+$10/month** (the Oregon Key Value must be on Starter, because Render allows only one Free instance per workspace). One-time cost under **$25** (overlap days, runner, transfer). |
+| Latency from Guam | Each sequential API round trip gets about **40–100 ms slower** on office fiber (estimate) and about **130–200 ms slower** from Leon's Mac (measured Dec 12 on staging). On current `main` a page load has 2–3 sequential round trips, so pages feel about **0.3–0.5 s slower** from Leon's Mac (§10.3). |
+| Must happen first | A prep PR for hard-coded hosts and staging deny-lists (§4.1), Leon's decisions (§8.3), the staging rehearsal (§9, first run in §10), and the go/no-go checklist (§10.5). |
+
+---
+
+## 1. Inventory
+
+Status key: **MUST MOVE** = holds or processes Payroll/Tax data at rest in Singapore; **SHOULD MOVE** = no data at rest but sits in the data path or is region-coupled to something that moves; **STAYS** = already US-hosted, global, or holds no taxpayer data.
+
+| # | Component | Identifier | Current region | Status | Reason |
+|---|---|---|---|---|---|
+| 1 | Render web (staff API) | `cornerstone-payroll` `srv-d74hd8v5r7bs73ctg8a0`, Standard, 1 instance, pre-deploy `bundle exec rails db:safe_prepare` | Singapore | **MUST MOVE** | Processes all Payroll and Tax data. |
+| 2 | Render worker (Solid Queue) | `cornerstone-payroll-background-worker` `srv-d75lj8muk2gs73dbg5og`, Standard, `bundle exec ruby bin/jobs` | Singapore | **MUST MOVE** | Runs jobs over Payroll/Tax data, backups and the GuardDuty scan flow. |
+| 3 | Render employee API | `cornerstone-payroll-employee-api` `srv-dc39dufavr4c73eoiavg`, Starter, `APP_PROCESS_ROLE=employee_web` | Singapore | **MUST MOVE** | Serves pay stubs and W-2GU copies to employees. |
+| 4 | Render staging web | `cornerstone-payroll-staging` `srv-dbemoodg1s2s7383eea0`, Starter, **suspended** | Singapore | **MUST MOVE** | Runs on a production clone (real PII). |
+| 5 | Render staging worker | `cornerstone-payroll-staging-worker` `srv-dbemopdg1s2s7383egog`, 1c-2g, **suspended** | Singapore | **MUST MOVE** | Same as above. |
+| 6 | Render Key Value (rate limit) | `cornerstone-payroll-ratelimit` `red-dc39djnavr4c73eohb3g`, Free | Singapore | **MUST MOVE** | `RACK_ATTACK_REDIS_URL` on web and employee API uses its internal hostname. Render's private network does not cross regions ([Render regions](https://render.com/docs/regions)). Holds only rate-limit counters, so it starts empty. |
+| 7 | Neon production | project `royal-haze-68941541` "Cornerstone Payroll", endpoint `ep-bold-lab-a17qgpmw` (pooled `-pooler` + direct), PG 17, 7-day restore window | `aws-ap-southeast-1` | **MUST MOVE** | Primary, cache, queue and cable all share one database (`api/config/database.yml`). Payroll and Tax tables both live here. |
+| 8 | Neon staging branch | endpoint `ep-summer-bird-a13f6coa` (pooled + direct). Likely a child branch of `royal-haze-68941541` **(confirm)** | `aws-ap-southeast-1` | **MUST MOVE** | Production clone. |
+| 9 | S3 Tax documents | `cornerstone-tax-documents-prod-sg1` (`TAX_DOCUMENTS_BUCKET`) | `ap-southeast-1` | **MUST MOVE** | Tax vault and quarantine. |
+| 10 | S3 Tax backups | `cornerstone-tax-backups-prod-sg1` (`TAX_BACKUP_S3_BUCKET`), Object Lock GOVERNANCE 30 d | `ap-southeast-1` | **MUST MOVE** | Copies of the Tax vault. |
+| 11 | S3 upload scan | `cornerstone-tax-upload-scan-prod-sg1` (`UPLOAD_SCAN_BUCKET`), `scan/` expires after 1 day | `ap-southeast-1` | **MUST MOVE** | Transient copies of Tax uploads. Do not copy contents; new bucket starts empty. |
+| 12 | S3 Payroll document backup | `cornerstone-payroll-backups` (`BACKUP_S3_BUCKET`), versioned, Object Lock GOVERNANCE 30 d | `ap-southeast-1` | **MUST MOVE** | The brief's "nightly document backups". Holds copies of R2 Payroll PDFs, including W-2GU and Form 941 filing files. These are employment tax returns that Cornerstone prepares. |
+| 13 | GuardDuty Malware Protection for S3 | plan on bucket 11, tagging on, prefix `scan/` | `ap-southeast-1` | **MUST MOVE** | The plan protects one bucket in one region. It must be recreated for the new bucket. |
+| 14 | Cloudflare R2 Payroll documents | bucket `cornerstone-payroll` (`R2_BUCKET_NAME`). Staging shares it under a `staging/` write prefix | Location hint **(confirm in Cloudflare → R2 → bucket → Settings)**. Probably APAC, since the bucket was created from Guam. | **MUST MOVE** | Pay stubs, W-2GU and 941 PDFs. See open question Q2 on R2's best-effort location. |
+| 15 | Netlify staff site | site `1b8a6258-…` → `payroll.shimizu-technology.com`; `VITE_API_URL` host `cornerstone-payroll.onrender.com`; assisted W-4 edge function | Global CDN | **STAYS** (rebuild) | Static assets only. The bundle bakes in the API host, so it must be rebuilt with the new host. |
+| 16 | Netlify employee site | site `bb4a2a1d-…`; `VITE_API_URL` host `cornerstone-payroll-employee-api.onrender.com` | Global CDN | **STAYS** (rebuild) | Same as above. |
+| 17 | Tenant subdomains | `<slug>.shimizu-technology.com` are Netlify aliases with Cloudflare DNS-only CNAMEs ([CLIENT_SUBDOMAIN_ACTIVATION.md](../CLIENT_SUBDOMAIN_ACTIVATION.md)) | Global | **STAYS** | They point at Netlify, not Render, so nothing changes. |
+| 18 | Clerk production | `clerk.shimizu-technology.com` | US (Clerk has no region choice) | **STAYS** | `CLERK_AUTHORIZED_PARTIES` and `CORS_ORIGINS` list frontend origins, which do not change. |
+| 19 | Resend | API keys; webhook → `POST /api/v1/integrations/email_events` on staff web (`RESEND_WEBHOOK_SECRET`) | Account data in US. Sending region is set per domain **(confirm in Resend → Domains)** | **STAYS** (webhook URL changes) | Webhook endpoint must point at the new web host. If the sending region is `ap-northeast-1`, see Q5. |
+| 20 | Sentry | `SENTRY_DSN` / `VITE_SENTRY_DSN` not set on any service or site | n/a (off) | **STAYS** | Not live. When it is turned on, create the org in the **US** region; Sentry cannot change region later. |
+| 21 | PostHog | `VITE_PUBLIC_POSTHOG_HOST` = `us.i.posthog.com` | US Cloud | **STAYS** | Already US. |
+| 22 | Route 53 health checks + CloudWatch alarms + SNS | checks on `GET /health/dependencies` for staff web and employee API ([BACKUPS_AND_ALERTS.md](BACKUPS_AND_ALERTS.md) §1B) | Global checkers; alarms in `us-east-1` | **STAYS** (retarget) | Change each check's host to the new Render hostnames. |
+| 23 | Cloudflare DNS | `shimizu-technology.com` zone | Global | **STAYS** | Only changes if Leon chooses custom API domains (Q4). |
+| 24 | AIRE production (`aire-services`, `srv-d76a676dqaus73csasm0`, its own Neon `ap-southeast-1`) | `CORNERSTONE_PAYROLL_EVENTS_URL` host `cornerstone-payroll.onrender.com` | Singapore | **STAYS** (env change) | Different app and data owner. Its link to Payroll must be repointed. Its own region is a separate decision. |
+| 25 | Legacy Cornerstone Tax app (`cornerstone-tax`, `srv-d5nle894tr6s73da0450`) | `PAYROLL_API_BASE_URL` host `cornerstone-payroll.onrender.com`; own Neon `ap-southeast-2`; S3 `cornerstone-accounting-documents` in `ap-southeast-2` | Singapore (Render), Sydney (DB, S3) | **STAYS** for this plan (env change). See Q1. | It may hold client tax documents in Sydney. That falls outside this repo but inside the same §7216 concern. |
+| 26 | OpenRouter (AI) | `OPENROUTER_API_KEY` on the worker | Vendor (US) | **STAYS** | Not hosting. Sending tax data to it is a separate §7216 disclosure question (Q7). |
+| 27 | WorkOS | `WORKOS_*` set; redirect URI is `localhost` | n/a | **STAYS** | Appears unused. Copy as-is. |
+| 28 | GitHub / GitHub Actions | repo, CI | US | **STAYS** | Code only. |
+
+## 2. Target
+
+### 2.1 Target per component
+
+| # | Target | How it gets created |
+|---|---|---|
+| 1–3 | Render Oregon: `cornerstone-payroll-usw` (Standard), `cornerstone-payroll-usw-worker` (Standard), `cornerstone-payroll-usw-employee-api` (Starter). Same build, start and pre-deploy commands, `rootDir: api`, health check `/up`, auto-deploy **off**. Expected hostnames are `cornerstone-payroll-usw.onrender.com` and `cornerstone-payroll-usw-employee-api.onrender.com`; Render adds a suffix if a name is taken, so record the real ones. | Render cannot change a service's region ([render.com/docs/regions](https://render.com/docs/regions)), so these are new services. **Reserve them at D-14** so the prep PR knows the exact hostnames. Create them in the dashboard (New → Web Service / Background Worker → Region **Oregon**) or with the Render API, auto-deploy off, on the **pinned branch `region-move/pinned`** (see the note below this table), then **suspend all three before any deploy finishes**. Their env must not point at a database yet. The first real deploy happens at D-3, **after** the dry-run restore (§3.1), because the pre-deploy `db:safe_prepare` runs `db:prepare` and `solid_queue:setup` (`api/lib/database_predeploy.rb:15`). On an empty database that would load the schema and make `pg_restore` fail. Boot also runs `RlsDatabase.verify_runtime!` (`api/config/initializers/rls.rb`), which fails until `rls_admin.rls_kill_switch` exists. Copy env with the script in §2.3. Deploy the same SHA that production runs. Web and employee API start with `WRITE_MAINTENANCE=true`. The worker is **built** at D-3 on the production SHA with a hold start command, then suspended until C13 (§4.1 D-3). This is the same idea as the guarded command in [WRITE_MAINTENANCE.md](WRITE_MAINTENANCE.md), but this service's real command is `bundle exec ruby bin/jobs`, not that runbook's `bundle exec bin/jobs` example. |
+| 4–5 | Render Oregon staging pair `cornerstone-payroll-staging-usw` (Starter) and `-worker`, kept suspended between uses. | Created during the rehearsal (§9). Delete the Singapore pair afterwards. |
+| 6 | Render Key Value Oregon `cornerstone-payroll-usw-ratelimit` (**Starter, $10/mo**) | New instance. It cannot be Free: Render allows one Free Key Value per workspace, and the Singapore one stays until D+14. Starter also lifts Free's memory, connection and no-persistence limits. Copy its **internal** URL into `RACK_ATTACK_REDIS_URL` on the new web and employee API. |
+| 7 | Neon project **"Cornerstone Payroll (us-west-2)"**, region `aws-us-west-2`, PG 17, history retention 7 days. Owner role and database name **identical** to production's. Same compute sizing and scale-to-zero setting as `royal-haze` **(confirm)**. Logical replication stays off. | Neon cannot change a project's region ([neon.com/docs/introduction/regions](https://neon.com/docs/introduction/regions)); create a project and migrate ([region migration](https://neon.com/docs/import/region-migration)). API call below. Then run the `payroll_app` role step in §3.1. |
+| 8 | Staging becomes a child branch of the new production project, plus its own endpoint. | After cutover, follow the clone procedure in [STAGING_ENVIRONMENT.md](../STAGING_ENVIRONMENT.md) against the new project. |
+| 9–12 | `cornerstone-tax-documents-prod-usw2`, `cornerstone-tax-backups-prod-usw2`, `cornerstone-tax-upload-scan-prod-usw2`, `cornerstone-payroll-backups-usw2`, all in `us-west-2`. Same posture as today (table below). | AWS CLI below. Copy any bucket policy from the old bucket with the ARNs swapped (`aws s3api get-bucket-policy --bucket <old>`). |
+| 13 | GuardDuty Malware Protection plan in `us-west-2` on `cornerstone-tax-upload-scan-prod-usw2`, prefix `scan/`, tagging on | New IAM service role from the AWS console template (its EventBridge permissions are region-specific), then `create-malware-protection-plan`. Confirm Malware Protection for S3 is offered in `us-west-2` in the console before creating buckets. |
+| 14 | R2 bucket `cornerstone-payroll-wnam` with location hint `wnam` (western North America) | `npx wrangler r2 bucket create cornerstone-payroll-wnam --location wnam`. Add the bucket to the existing R2 API token's bucket scope, so access keys do not change. See Q2 for the S3 alternative. |
+| 15–16 | Same Netlify sites, rebuilt with the new `VITE_API_URL` | Netlify env change plus a pre-built deploy (§4, step C10). |
+| 22 | Same Route 53 checks with new hosts | `aws route53 update-health-check` (step C12). |
+
+**Pinned branch (rehearsal finding).** Render's `/resume` does not restart the last deploy. It starts a **new deploy from the head of the service's branch** (trigger `service_resumed`). In the rehearsal, `main` moved while the worker was suspended, so resuming it built a newer commit than the web was running. Every resume in this plan (C8, C13, R1 step 5) would do the same on `main`. So:
+
+- At D-3, create `region-move/pinned` at the production SHA (`git push origin <SHA>:refs/heads/region-move/pinned`) and set all three Oregon services to that branch with auto-deploy off.
+- At C2, also set the **old** worker's branch to `region-move/pinned` before suspending it, so an R1 resume rebuilds the production SHA and not whatever `main` holds by then: `RAPI -X PATCH https://api.render.com/v1/services/$OLD_WORKER -d '{"branch":"region-move/pinned"}'`.
+- Don't move the branch until after C15. Then set the services back to `main`.
+- Render keeps the build and pre-deploy commands under `serviceDetails.envSpecificDetails` (`startCommand`, `preDeployCommand`). PATCH and read them there.
+
+Neon project creation (fill the two names from production's `MIGRATION_DATABASE_URL` user and database; do not paste the URL):
+
+```bash
+curl -sS -X POST https://console.neon.tech/api/v2/projects \
+  -H "Authorization: Bearer $NEON_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"project":{"name":"Cornerstone Payroll (us-west-2)","region_id":"aws-us-west-2","pg_version":17,
+       "history_retention_seconds":604800,
+       "default_endpoint_settings":{"autoscaling_limit_min_cu":<PROD_MIN_CU>,"autoscaling_limit_max_cu":<PROD_MAX_CU>,"suspend_timeout_seconds":<PROD_SUSPEND_SECONDS>},
+       "branch":{"name":"main","role_name":"<PROD_OWNER_ROLE>","database_name":"<PROD_DB_NAME>"}}}' \
+  | python3 -c 'import json,sys;d=json.load(sys.stdin);p=d["project"];print(p["id"],p["region_id"],p["pg_version"]);[print(e["host"]) for e in d["endpoints"]]'
+```
+
+Read the three compute values from `GET /api/v2/projects/royal-haze-68941541/endpoints`, for the endpoint `ep-bold-lab-a17qgpmw`, before running the create call. Without `default_endpoint_settings` the new project gets Neon's defaults, which may be smaller (less RAM, fewer direct connections for `RLS_DATABASE_URL`) or use a different autosuspend. Also check that the plan allows one more project; there are three during the rehearsal. After the create, confirm the session timezone is UTC-equivalent on the new endpoint. Neon reports `GMT`, not `UTC` (both Oregon and Singapore staging did), which is the same offset; the §3.2 fingerprint checks equivalence, not the name.
+
+The owner role name must match production's. `pg_dump` writes `ALTER DEFAULT PRIVILEGES FOR ROLE <owner>` and the SECURITY DEFINER functions belong to the owner.
+
+S3 buckets. Run these with an admin profile. The `prod-usw2` names follow the existing `-prod-sg1` pattern.
+
+```bash
+R=us-west-2
+for B in cornerstone-tax-documents-prod-usw2 cornerstone-tax-upload-scan-prod-usw2; do
+  aws s3api create-bucket --bucket $B --region $R --create-bucket-configuration LocationConstraint=$R
+done
+for B in cornerstone-tax-backups-prod-usw2 cornerstone-payroll-backups-usw2; do
+  aws s3api create-bucket --bucket $B --region $R --create-bucket-configuration LocationConstraint=$R --object-lock-enabled-for-bucket
+  aws s3api put-object-lock-configuration --bucket $B --region $R --object-lock-configuration \
+    '{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"GOVERNANCE","Days":30}}}'
+done
+for B in cornerstone-tax-documents-prod-usw2 cornerstone-tax-backups-prod-usw2 cornerstone-tax-upload-scan-prod-usw2 cornerstone-payroll-backups-usw2; do
+  aws s3api put-public-access-block --bucket $B --region $R --public-access-block-configuration \
+    BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+  aws s3api put-bucket-encryption --bucket $B --region $R --server-side-encryption-configuration \
+    '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+done
+aws s3api put-bucket-versioning --bucket cornerstone-tax-documents-prod-usw2 --region $R --versioning-configuration Status=Enabled
+# Lifecycle rules: copied from the source buckets by copy_lifecycle.sh (below this block), never retyped.
+# GuardDuty (role ARN from the console's guided role step for this bucket and region)
+aws guardduty create-malware-protection-plan --region $R --role "$GD_ROLE_ARN" \
+  --protected-resource '{"S3Bucket":{"BucketName":"cornerstone-tax-upload-scan-prod-usw2","ObjectPrefixes":["scan/"]}}' \
+  --actions '{"Tagging":{"Status":"ENABLED"}}'
+```
+
+Lifecycle copy. Save it as `copy_lifecycle.sh` and run it with **bash** (`bash copy_lifecycle.sh`), not zsh, using the admin profile. It copies every source bucket's rules exactly. Two of them matter: `cornerstone-payroll-backups` has a 90-day noncurrent-version expiry (`docs/security/G5_RETENTION_AND_DISPOSAL_SCHEDULE_DRAFT.md`), and `scan/` expires after 1 day.
+
+- AWS now returns an extra top-level field, `TransitionDefaultMinimumObjectSize`, which `put` rejects, so the script keeps only `Rules`.
+- `NoSuchLifecycleConfiguration` is the only error it treats as "no rules". Anything else, such as AccessDenied, stops it.
+
+Tested Dec 11, 2026 with a stubbed `aws` covering a no-rule bucket, the extra field, and AccessDenied, invoked from zsh through bash.
+
+```bash
+# bash copy_lifecycle.sh   (admin AWS profile; run with bash, not zsh)
+set -euo pipefail
+while read -r OLD NEW; do
+  if ! OUT=$(aws s3api get-bucket-lifecycle-configuration --bucket "$OLD" --region ap-southeast-1 --output json 2>&1); then
+    if grep -q NoSuchLifecycleConfiguration <<<"$OUT"; then echo "no lifecycle on $OLD"; continue; fi
+    echo "lifecycle read failed on $OLD: $OUT" >&2; exit 1
+  fi
+  # get returns extra top-level fields (e.g. TransitionDefaultMinimumObjectSize) that put rejects; keep Rules only
+  RULES=$(python3 -c 'import json,sys; print(json.dumps({"Rules": json.load(sys.stdin)["Rules"]}))' <<<"$OUT")
+  aws s3api put-bucket-lifecycle-configuration --bucket "$NEW" --region us-west-2 --lifecycle-configuration "$RULES"
+  echo "lifecycle copied $OLD -> $NEW ($(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])["Rules"]))' "$RULES") rules)"
+done <<'PAIRS'
+cornerstone-tax-documents-prod-sg1 cornerstone-tax-documents-prod-usw2
+cornerstone-tax-backups-prod-sg1 cornerstone-tax-backups-prod-usw2
+cornerstone-tax-upload-scan-prod-sg1 cornerstone-tax-upload-scan-prod-usw2
+cornerstone-payroll-backups cornerstone-payroll-backups-usw2
+PAIRS
+```
+
+If the scan bucket prints `no lifecycle`, add its rule explicitly: `aws s3api put-bucket-lifecycle-configuration --bucket cornerstone-tax-upload-scan-prod-usw2 --region us-west-2 --lifecycle-configuration '{"Rules":[{"ID":"expire-scan","Status":"Enabled","Filter":{"Prefix":"scan/"},"Expiration":{"Days":1}}]}'`.
+
+Posture check, which must match the old bucket for every row:
+
+```bash
+for B in <old> <new>; do echo "== $B"; aws s3api get-bucket-location --bucket $B
+  aws s3api get-public-access-block --bucket $B; aws s3api get-bucket-encryption --bucket $B
+  aws s3api get-bucket-versioning --bucket $B; aws s3api get-object-lock-configuration --bucket $B 2>&1 | tail -3
+  aws s3api get-bucket-lifecycle-configuration --bucket $B --output json 2>&1; done   # rules must be identical
+aws guardduty list-malware-protection-plans --region us-west-2   # status ACTIVE
+```
+
+### 2.2 IAM changes
+
+Plan: keep the same IAM users and access keys, so no Render secret changes for AWS. Change only the policy `Resource` ARNs, in two stages.
+
+| Principal | Stage 1 (before the pre-copy) | Stage 2 (decommission, D+14) |
+|---|---|---|
+| `cornerstone-tax-storage` (User 1) | Add `arn:aws:s3:::cornerstone-tax-documents-prod-usw2/tax_quarantine/*`, `…/tax_vault/*` and the bucket ARN for `s3:ListBucket`, **alongside** the `-sg1` ARNs | Remove the `-sg1` ARNs |
+| `cornerstone-tax-backup` (User 2) | Add `cornerstone-tax-backups-prod-usw2/tax_vault/*` plus the bucket ARN | Remove `-sg1` |
+| `cornerstone-tax-scanner` (User 3) | Add `cornerstone-tax-upload-scan-prod-usw2/scan/*` plus the bucket ARN | Remove `-sg1` |
+| Payroll backup user (`BACKUP_S3_*`) | Add `cornerstone-payroll-backups-usw2` and `…/*` for List, Get, Put (still no Delete) | Remove the old bucket |
+| GuardDuty service role | New role for the `us-west-2` plan (console template) | Delete the `ap-southeast-1` plan and its role |
+| **New, temporary** `cornerstone-region-move` user (copy runner) | Read on the four old buckets (`s3:ListBucket`, `s3:ListBucketVersions`, `s3:GetObject`, `s3:GetObjectVersion`, `s3:GetObjectTagging`, `s3:GetObjectVersionTagging` (CopyObject with a source version ID copies its tags), `s3:GetObjectRetention`, `s3:GetObjectLegalHold`). Without the last one, the legal-hold check would fail with AccessDenied, and `copy_versions.py` stops on that rather than ignoring it. Write on the four new buckets (`s3:PutObject`, `s3:PutObjectTagging`, `s3:ListBucket`, `s3:ListBucketVersions`, `s3:GetObject`, `s3:GetObjectVersion`, `s3:GetObjectRetention`). No Delete, no BypassGovernanceRetention. | Delete the user and its keys |
+
+The production bucket-separation check (`fails closed if any two share a name`) still passes because each new bucket has a distinct name.
+
+### 2.3 Env var changes per service
+
+Copy every variable from the old service to its Oregon twin, then apply only the overrides below. Use a small script that GETs `/v1/services/<old>/env-vars` and PUTs `/v1/services/<new>/env-vars` with the override map. It prints keys only, never values. Values for overrides come from Neon, Render and the bucket names above.
+
+| Variable | New web `-usw` | New worker `-usw-worker` | New employee API | New value |
+|---|---|---|---|---|
+| `DATABASE_URL` | ✔ | ✔ | ✔ | new project **pooled** host `ep-<new>-pooler.us-west-2.aws.neon.tech`, same owner role |
+| `MIGRATION_DATABASE_URL` | ✔ | (not set today; leave unset) | (not set today) | new **direct** host, owner role |
+| `RLS_DATABASE_URL` | ✔ | ✔ | ✔ | new **direct** host, `payroll_app`, **new password** |
+| `RACK_ATTACK_REDIS_URL` | ✔ | – | ✔ | internal URL of the Oregon Key Value |
+| `EMPLOYEE_API_URL` | ✔ | ✔ | – | `https://<new employee API host>` |
+| `R2_BUCKET_NAME` | ✔ | ✔ | ✔ | `cornerstone-payroll-wnam` (R2_ENDPOINT and keys unchanged) |
+| `BACKUP_S3_BUCKET` / `BACKUP_S3_REGION` | ✔ | ✔ | – | `cornerstone-payroll-backups-usw2` / `us-west-2` |
+| `TAX_DOCUMENTS_BUCKET` / `TAX_STORAGE_REGION` | ✔ | ✔ | – | `cornerstone-tax-documents-prod-usw2` / `us-west-2` |
+| `TAX_BACKUP_S3_BUCKET` / `TAX_BACKUP_S3_REGION` | ✔ | ✔ | – | `cornerstone-tax-backups-prod-usw2` / `us-west-2` |
+| `UPLOAD_SCAN_BUCKET` / `UPLOAD_SCAN_REGION` | ✔ | ✔ | – | `cornerstone-tax-upload-scan-prod-usw2` / `us-west-2` |
+| `WRITE_MAINTENANCE` | `true` at first deploy, removed at step C13 | – | `true` at first deploy, removed at C13 | |
+
+After the copy, the script prints a **parity line** for each secret variable: the SHA-256 of its value on the old and new service, plus `match` or `MISMATCH`. Every copied secret must print `match`, with `RAILS_MASTER_KEY` and `SECRET_KEY_BASE` required. Hashes reveal nothing; values are never printed. The script also checks that `SOLID_QUEUE_IN_PUMA=false` on the new web and employee API, that `DB_PREPARED_STATEMENTS=false` on all three (the pooled `-pooler` endpoint is PgBouncer, and `database.yml` defaults this to true), and that `TZ` is unset everywhere (Rails stays on UTC; Guam-time schedules are pinned in `recurring.yml`).
+
+Unchanged and copied verbatim: `RAILS_MASTER_KEY` and `SECRET_KEY_BASE`, which must match so encrypted columns and `TaxIdDigest`/`FilingFileDigest` keep working. Also `CLERK_*`, `RESEND_*`, `R2_ACCESS_KEY_ID`/`R2_SECRET_ACCESS_KEY`/`R2_ENDPOINT`/`R2_ACCOUNT_ID`, all `*_SECRET`, `CORS_ORIGINS`, `FRONTEND_URL`, `TAX_STAFF_*`, `TIME_TRACKING_ALLOWED_HOSTS`, `CORNERSTONE_TAX_API_URL`, `RLS_CONTEXT_GUARD_MODE=raise`, `RLS_EXPECT_ENFORCED=true`, `DEPLOYMENT_ENV=production`, `APP_PROCESS_ROLE`, the `USE_SOLID_*` flags, `DB_*`, `WEB_CONCURRENCY` and `RAILS_MAX_THREADS`.
+
+Other services and sites:
+
+| Where | Variable | Change |
+|---|---|---|
+| Netlify staff site `1b8a6258-…` | `VITE_API_URL` | `https://<new web host>/api/v1` (step C10) |
+| Netlify employee site `bb4a2a1d-…` | `VITE_API_URL` | `https://<new employee API host>/api/v1` (step C10) |
+| `aire-services` (`srv-d76a676dqaus73csasm0`) | `CORNERSTONE_PAYROLL_EVENTS_URL` | same path, new web host (step C11) |
+| `cornerstone-tax` (`srv-d5nle894tr6s73da0450`) | `PAYROLL_API_BASE_URL` | new web host (step C11) |
+| Staging pair (both services; these lists **deny** staging from touching production) | `PRODUCTION_DATABASE_HOSTS` | **add** the new prod pooled and direct hosts and keep the old ones until decommission. Do this **before** any staging service starts again. |
+| Staging pair | `PRODUCTION_INTEGRATION_HOSTS` | **add** the two new `-usw` hosts |
+| Staging pair | `PRODUCTION_STORAGE_BUCKET`, `STAGING_STORAGE_BUCKET`, `R2_BUCKET_NAME` | `cornerstone-payroll-wnam` once R2 moves |
+| Staging pair | `STAGING_DATABASE_HOSTS`, `DATABASE_URL`, `MIGRATION_DATABASE_URL` | new staging branch hosts (§9) |
+
+---
+
+## 3. Data move
+
+### 3.1 Postgres
+
+**Method: `pg_dump | pg_restore`, not logical replication.**
+
+- Size: about 142 MB (Recovery Drill figure). Re-measure at D-7 with a read-only query through the existing deploy-check SSH path: `select pg_size_pretty(pg_database_size(current_database()))`. At this size a full copy takes minutes.
+- Logical replication would need `wal_level=logical` on the source. That setting cannot be reverted and restarts every compute in the project ([Neon docs](https://neon.com/docs/guides/logical-replication-neon-to-neon)). Logical replication also does not copy DDL, sequence values or roles. Use it only if the database grows past about 5 GB before the move.
+- Neon's Import Data Assistant (recommended under 10 GB) is the fallback if the runner below fails.
+
+**Where it runs:** a temporary Render Background Worker in **Oregon**, `cornerstone-region-move-runner`, built from the Dockerfile below with start command `sleep infinity`. It has SSH access, env vars `SRC_DIRECT_URL` (old direct owner URL) and `DST_DIRECT_URL` (new direct owner URL), the copy-user AWS keys, and an rclone config for R2 (env-based remotes, below). The `postgres:17` base guarantees `pg_dump` ≥ the server version, whereas the Ruby native runtime's client version is unknown. The stock image has no AWS CLI, rclone or Python, so the Dockerfile adds them. Data streams through a pipe and is never written to disk, which follows Recovery Drill rule 3 (no PII on local disk). Delete the runner after cutover.
+
+Runner Dockerfile. Keep it in a private repo or a gist that Render can build; it is not committed here.
+
+```dockerfile
+FROM postgres:17-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip python3 python3-boto3 rclone \
+ && curl -sSfL "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip" -o /tmp/awscli.zip \
+ && unzip -q /tmp/awscli.zip -d /tmp && /tmp/aws/install && rm -rf /tmp/aws /tmp/awscli.zip /var/lib/apt/lists/*
+# R2 remotes come from env: RCLONE_CONFIG_R2_TYPE=s3 RCLONE_CONFIG_R2_PROVIDER=Cloudflare
+#   RCLONE_CONFIG_R2_ACCESS_KEY_ID / _SECRET_ACCESS_KEY / RCLONE_CONFIG_R2_ENDPOINT (set as Render secrets)
+CMD ["sleep", "infinity"]
+```
+
+Rehearsal note: Render's native Ruby runtime already ships `pg_dump`, `pg_restore` and `psql` **18.7** (Debian bookworm). From an Oregon staging shell, pg_dump 18 dumped the PG 17 database and pg_restore 18 restored it into PG 17 with no errors. It has **no** `aws`, `rclone` or `boto3`, so the runner is still needed for §3.3. If the runner build fails at D-10, the database copy can run from the NEW_WORKER shell instead. NEW_WEB and NEW_EMP are suspended during C6, so their shells can't run it, and NEW_EMP's 512 MB is too small anyway (§3.2).
+
+Linux has `sha256sum`, not `shasum`; the checks below use Python's `hashlib`. Smoke-test the image at D-10: `pg_dump --version` (17.x), `aws --version` (2.x), `rclone version`, `python3 -c 'import boto3'`.
+
+**Steps** (run in the runner shell):
+
+```bash
+set -o pipefail   # so a pg_dump failure is not hidden by pg_restore's exit code
+# 0. Confirm targets: print host, database and user only (never the URL)
+for U in "$SRC_DIRECT_URL" "$DST_DIRECT_URL"; do psql "$U" -Atc "select current_database(), current_user, version()"; done
+python3 -c 'import os,urllib.parse as u;[print(k,u.urlparse(os.environ[k]).hostname) for k in ("SRC_DIRECT_URL","DST_DIRECT_URL")]'
+#    SRC host must contain ep-bold-lab-a17qgpmw.ap-southeast-1; DST host must be the new us-west-2 endpoint.
+pg_dump --version   # must be 17.x
+
+# 1. Runtime role on the target (cluster-level, created once; set a NEW password at the prompt)
+psql "$DST_DIRECT_URL" -v ON_ERROR_STOP=1 -c "CREATE ROLE payroll_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS" -c "\password payroll_app"
+#    Only CREATE ROLE here. The GRANT/REVOKE lines of api/db/rls_runtime_role.sql come over from the dump's ACLs exactly.
+
+# 1b. Per-database and per-role settings are not in pg_dump (no -C). Read them on the source and re-apply any on the target:
+psql "$SRC_DIRECT_URL" -Atc "select coalesce(datname,'*'), coalesce(rolname,'*'), setconfig from pg_db_role_setting s left join pg_database d on d.oid=s.setdatabase left join pg_roles r on r.oid=s.setrole"
+#    Expected: none for this database, payroll_app or the owner. Apply anything listed with ALTER DATABASE/ALTER ROLE ... SET on the target.
+#    (After C5, the source also shows default_transaction_read_only=on for the database. Do NOT copy that one.)
+
+# 2. Copy (source must be write-frozen first for the final run; see step C6)
+#    Neon creates two DEFAULT ACL entries owned by cloud_admin in every database. The owner can't
+#    restore them ("permission denied to change default privileges"), so restore from a TOC list
+#    without them. The list comes from the archive header only (pg_dump is cut off after it).
+L=$(mktemp)
+pg_dump -Fc --no-subscriptions --no-publications -d "$SRC_DIRECT_URL" | pg_restore -l > "$L.full" 2>/dev/null || true
+grep cloud_admin "$L.full"                     # expect exactly 2 lines: DEFAULT ACL ... SEQUENCES / TABLES cloud_admin
+grep -v cloud_admin "$L.full" > "$L"; grep -vc '^;' "$L"   # entry count (6,177 on Dec 11 staging)
+time (pg_dump -Fc --no-subscriptions --no-publications -d "$SRC_DIRECT_URL" \
+  | pg_restore --exit-on-error --no-owner --role=<PROD_OWNER_ROLE> -L "$L" -d "$DST_DIRECT_URL")
+echo "exit=$?"   # must be 0 (set -o pipefail above makes a pg_dump failure show here)
+rm -f "$L" "$L.full"
+```
+
+Rehearsed Dec 11, 2026 on the Oregon staging copy (109 MB): without the list, the restore stopped on the first `cloud_admin` entry, the same failure as the first Oregon copy. With the list it finished with exit 0 for both pg_dump and pg_restore in **37 s** in-region, and the fingerprint matched. The list holds only object names. If `grep cloud_admin` shows anything other than those two DEFAULT ACL lines, stop and review before excluding it.
+
+How each item survives the copy:
+
+| Item | How it survives |
+|---|---|
+| Tables, data, indexes, constraints, triggers (incl. the append-only triggers on `audit_logs`) | in the dump |
+| RLS: `ENABLE`/`FORCE ROW LEVEL SECURITY` and every `CREATE POLICY` | in the dump (pg_dump emits both) |
+| `payroll_app` grants, revokes and default privileges | ACL entries in the dump. `payroll_app` must exist first (step 1), or `--exit-on-error` stops the restore. |
+| SECURITY DEFINER functions (`payroll_employee_login_link_decision`, `tax_audit_log_append`, …) | Restored as owned by the owner role. `--no-owner` with the same role name gives identical ownership. |
+| Sequences | `setval` is in the dump. Verified below. |
+| Extensions | `btree_gist` and `plpgsql` (`api/db/schema.rb`). Neon supports both. Verified below. |
+| Role attributes and passwords | Not in `pg_dump`. Step 1 recreates `payroll_app` with `NOBYPASSRLS` and a new password, which goes into `RLS_DATABASE_URL`. |
+| Encrypted columns | Ciphertext copies byte for byte and decrypts with the same `RAILS_MASTER_KEY`. |
+
+**Dry run at D-3:** restore today's production into the new project **before** the Oregon web and employee API deploy for the first time. Run all verification below and record the times. Only then deploy NEW_WEB and NEW_EMP, so `db:safe_prepare` finds the schema already current and the RLS boot check finds `rls_admin`.
+
+**Recreating the target before the final copy (C6):** NEW_WEB and NEW_EMP are live from D-3 and keep connections open (Solid Cable polls `solid_cable_messages`). Render's `/suspend` returns before the processes stop, so confirm each step before moving on. Steps alternate between two shells: the **operator shell** (Leon's Mac, with `RAPI` and the service IDs defined at the top of §4.2) and the **runner shell**.
+
+```bash
+# operator shell: suspend, then wait until Render reports both suspended
+for s in $NEW_WEB $NEW_EMP; do RAPI -X POST https://api.render.com/v1/services/$s/suspend; done
+for i in $(seq 1 30); do
+  n=0; for s in $NEW_WEB $NEW_EMP; do
+    [ "$(RAPI https://api.render.com/v1/services/$s | python3 -c 'import json,sys;print(json.load(sys.stdin)["suspended"])')" = suspended ] && n=$((n+1)); done
+  [ $n = 2 ] && { echo BOTH_SUSPENDED; break; }; sleep 10; done
+```
+
+```bash
+# runner shell: end remaining app sessions, then confirm none are left
+psql "$DST_DIRECT_URL" -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and usename in (current_user, 'payroll_app')"
+psql "$DST_DIRECT_URL" -Atc "select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and usename in (current_user, 'payroll_app')"   # must be 0
+```
+
+Only after `BOTH_SUSPENDED` and a count of `0`, in the operator shell, delete and recreate the database through the Neon API, then wait until Neon's operations finish. Both calls return while their operations are still running:
+
+```bash
+NB=https://console.neon.tech/api/v2/projects/$NEW_PROJECT; DBS=$NB/branches/$NEW_BRANCH/databases
+NAPI() { curl -sS -H "Authorization: Bearer $NEON_API_KEY" -H 'Content-Type: application/json' "$@"; }
+opwait() { for i in $(seq 1 60); do n=$(NAPI "$NB/operations?limit=10" | python3 -c 'import json,sys;print(sum(o["status"] not in ("finished","skipped","cancelled") for o in json.load(sys.stdin)["operations"]))'); [ "$n" = 0 ] && { echo OPS_DONE; return; }; sleep 2; done; echo OPS_TIMEOUT; }
+NAPI -X DELETE $DBS/<PROD_DB_NAME> >/dev/null; opwait
+NAPI -X POST $DBS -d '{"database":{"name":"<PROD_DB_NAME>","owner_name":"<PROD_OWNER_ROLE>"}}' >/dev/null; opwait
+```
+
+Rehearsed: delete 2 s and create 4 s, both to `OPS_DONE`. If the delete fails because sessions still exist, repeat the runner-shell step. Once, the first connection from Leon's Mac to a just-created database took 3 minutes. From the Render shell it connected at once. Run the copy from the runner, not the Mac.
+
+`payroll_app` survives because roles are cluster-level. NEW_WEB and NEW_EMP are resumed at C8, after the fingerprint matches.
+
+### 3.2 Verification
+
+Save as `region_move_fingerprint.sql`. Run it on **both** databases from the runner as the owner, then `diff` the two outputs. It prints table names, counts and hashes only, with no row data.
+
+```sql
+\set ON_ERROR_STOP on
+begin read only;
+set local extra_float_digits = 3;
+-- 0. Session timezone must be UTC-equivalent on both sides (Neon reports GMT; Rails runs UTC; Guam schedules are pinned in recurring.yml)
+select 'timezone_utc=' || (now() at time zone current_setting('TimeZone') = now() at time zone 'UTC');
+set local timezone = 'UTC';
+-- Scope: every schema the app owns. rls_admin holds the kill switch that payroll_app must be able to read.
+-- 1. Per-table row count + order-independent content hash
+select format('row %s.%s count=%s md5=%s', n.nspname, c.relname,
+  (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', n.nspname, c.relname), false, true, '')))[1]::text,
+  (xpath('/row/h/text()', query_to_xml(format('select md5(coalesce(string_agg(md5(t::text), '''' order by md5(t::text)), '''')) as h from %I.%I t', n.nspname, c.relname), false, true, '')))[1]::text)
+from pg_class c join pg_namespace n on n.oid = c.relnamespace
+where c.relkind in ('r','p') and n.nspname in ('public','rls_admin') order by 1;
+-- 2. Schemas: owner and ACL
+select format('schema %s owner=%s acl=%s', nspname, pg_get_userbyid(nspowner), coalesce(nspacl, acldefault('n', nspowner))) from pg_namespace where nspname in ('public','rls_admin') order by 1;
+-- 3. Sequences
+select format('seq %s.%s last=%s', schemaname, sequencename, last_value) from pg_sequences where schemaname in ('public','rls_admin') order by 1;
+-- 4. Tables, views, sequences: owner, RLS flags, ACL
+select format('rel %s.%s kind=%s owner=%s rls=%s force=%s acl=%s', n.nspname, c.relname, c.relkind, pg_get_userbyid(c.relowner), c.relrowsecurity, c.relforcerowsecurity, coalesce(c.relacl, acldefault((case c.relkind when 'S' then 's' else 'r' end)::"char", c.relowner)))
+from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname in ('public','rls_admin') and c.relkind in ('r','p','S','v','m') order by 1;
+-- 5. Policies
+select format('policy %s.%s.%s cmd=%s permissive=%s roles=%s md5=%s', schemaname, tablename, policyname, cmd, permissive, roles, md5(coalesce(qual,'')||'|'||coalesce(with_check,''))) from pg_policies where schemaname in ('public','rls_admin') order by 1;
+-- 6. Functions: owner, SECURITY DEFINER, volatility, per-function settings (search_path, row_security), ACL, body hash
+select format('fn %s secdef=%s volatile=%s owner=%s config=%s acl=%s body=%s', p.oid::regprocedure, prosecdef, provolatile, pg_get_userbyid(proowner), proconfig, coalesce(proacl, acldefault('f', proowner)), md5(prosrc))
+from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname in ('public','rls_admin') order by 1;
+-- 7. Default privileges, with their schema
+select format('defacl role=%s schema=%s type=%s acl=%s', pg_get_userbyid(defaclrole), coalesce(defaclnamespace::regnamespace::text,'(all)'), defaclobjtype, defaclacl) from pg_default_acl order by 1;
+-- 8. Roles: the runtime role and the owner (owner must bypass RLS for the SECURITY DEFINER checks)
+select format('role %s super=%s bypassrls=%s login=%s', rolname, rolsuper, rolbypassrls, rolcanlogin) from pg_roles where rolname in ('payroll_app', current_user) order by 1;
+-- 9. Extensions, triggers, invalid indexes, migrations
+select format('ext %s %s', extname, extversion) from pg_extension order by 1;
+select format('trigger %s.%s enabled=%s', tgrelid::regclass, tgname, tgenabled) from pg_trigger where not tgisinternal order by 1;
+select 'invalid_idx=' || count(*) filter (where not indisvalid) from pg_index;
+select 'migrations=' || count(*) || ' max=' || max(version) from schema_migrations;
+rollback;
+```
+
+```bash
+psql "$SRC_DIRECT_URL" -qAt -f region_move_fingerprint.sql > /tmp/fp_src.txt
+psql "$DST_DIRECT_URL" -qAt -f region_move_fingerprint.sql > /tmp/fp_dst.txt
+diff /tmp/fp_src.txt /tmp/fp_dst.txt && echo FINGERPRINT_MATCH
+wc -l /tmp/fp_src.txt; rm -f /tmp/fp_src.txt /tmp/fp_dst.txt
+```
+
+Pass requires `FINGERPRINT_MATCH` with **no exceptions**, and the first line must read `timezone_utc=true` on both sides.
+
+The `acldefault()` wrapping is a rehearsal fix. When an object's ACL holds only the owner's default rights written out (for example `{owner=arwdDxtm/owner}`), pg_dump emits no GRANT, so the copy has a NULL ACL. NULL means the same default rights, but the first version of this script compared the raw columns and reported 5 false mismatches on staging (`rls_admin` schema, `audit_logs`, `demo_shape_conversions`, `tax_audit_logs`, `tax_return_workflow_events`). Normalizing both sides with `acldefault()` compares effective rights. Real grant differences, such as a missing `payroll_app` grant, still fail. Rehearsed result: 2,217 lines, 344 tables, `FINGERPRINT_MATCH`, about 5 s per side. The `role` line for the owner prints the owner role's name, which is not a secret but stays in the runner. `solid_cache_entries` and `solid_queue_*` match too, because the source is frozen and the worker is suspended before the dump. The files hold only names and hashes and are deleted after the diff.
+
+Then run the app-level checks on **both** new services, NEW_WEB and NEW_EMP. They are the same checks the deploy job runs. Only run them after the fingerprint diff: `production:readiness` writes (an encryption check writes a `tax_audit_logs` row, and it does cache and R2 round trips), so running it first would break the match.
+
+The employee API has no `MIGRATION_DATABASE_URL` (by design, §2.3). The owner-SQL block at the end of `postcheck.sh` (`latest_migrations`, `invalid_idx`, `forced_tables`, `open_switches`) therefore applies to **NEW_WEB only**. `tmp/deploy/postcheck.sh` stays unchanged. At D-10, create its Rails-only twin `tmp/deploy/postcheck_emp.sh`; it holds the first six lines of `postcheck.sh` (cd, rev, `production:readiness`, the two `rls:status` lines, `db:integrity`). The twin is local and git-ignored like the rest of `tmp/deploy`.
+
+```bash
+D=/Users/leonshimizu/Desktop/ShimizuTechnology/cornerstone-payroll/tmp/deploy
+head -6 $D/postcheck.sh > $D/postcheck_emp.sh; grep -c MIGRATION_DATABASE_URL $D/postcheck_emp.sh   # 0 (one-time, D-10)
+ssh -o BatchMode=yes $NEW_WEB@ssh.oregon.render.com 'bash -s' < $D/postcheck.sh
+# NEW_EMP is Starter (512 MB): do NOT run Rails over its SSH shell (see the warning below).
+```
+
+**OOM warning (rehearsal finding).** Running `bin/rails` tasks over SSH on a 512 MB Starter instance OOM-killed the Oregon staging web: Render logged `server_failed … oomKilled memoryLimit 512Mi`, and the service returned 502 until it restarted. NEW_EMP is Starter, so running `postcheck_emp.sh` over its SSH shell could take the employee API down during the window. Run the employee checks as a Render **one-off job** instead. A job runs in its own instance with the service's build and env: `RAPI -X POST https://api.render.com/v1/services/$NEW_EMP/jobs -d '{"startCommand":"bash -lc \"<the six postcheck_emp.sh lines>\""}'`, then read the job's logs. Prove this at D-3, when NEW_EMP first deploys. If jobs don't work there, raise NEW_EMP to Standard for the window and lower it after C15. NEW_WEB (Standard, 2 GB) and the worker (2 GB) are safe for SSH checks.
+
+Expected on both:
+
+- `rls:status` `enforced_tables` = **EXPECT_RLS**. That value is `RLS_PROTECTED_TABLES + RLS_PARENT_PROTECTED_TABLES` at the deployed SHA, which was 251 at `78df1e56d`. Recompute it with `cd api && ruby -e 'require "./lib/rls_tables"; puts RlsTables::RLS_PROTECTED_TABLES.size + RlsTables::RLS_PARENT_PROTECTED_TABLES.size'`.
+- `not_enforced: []` and kill switch false.
+- **`isolated_runtime` with `"ready":true` and `"failures":[]`.** This line covers the 22 Tax-protected tables and the Tax SECURITY DEFINER functions. It is the same `EXPECT_ISOLATED` check that `deploy_and_record.sh` applies. Required, not optional, for a §7216 move.
+- `db:integrity` passing on both. On NEW_WEB only, where the owner-SQL block runs: `invalid_idx=0`, `open_switches=none`, and the same `latest_migrations` as the source.
+- `production:readiness`: FAIL lines only on the 2027 tables (same as today) **plus one expected FAIL, `a Solid Queue worker has a recent heartbeat`.** No worker runs between C2 and C13, so that check cannot pass yet. Every other FAIL stops the window. Rerun readiness on both services after the worker starts at C13; it must then show only the 2027-table FAILs.
+- NEW_EMP must also pass its `employee_web` checks in readiness: `DB_POOL_MAX` ≤ 3, the Oregon Key Value round trip, and surface isolation.
+
+Then run `bundle exec rails runner 'puts EncryptedDataReadiness.verify!'` on NEW_WEB, which must print `true`. (On the Dec 11 staging copy it raised `PlaintextValue: 230 contractor EIN(s) are not encrypted`. Production already ran `employees:encrypt_contractor_eins`; that staging clone is older. See §10.4.) `SECRET_KEY_BASE`, which the `TaxIdDigest` and `FilingFileDigest` digests depend on, is proven by the env-copy parity line (§2.3).
+
+### 3.3 S3 and R2
+
+All copies run from the Oregon runner with the temporary `cornerstone-region-move` keys. Copy in bulk at D-3, then copy the delta during the freeze (C7).
+
+**Tax documents** (`-sg1` to `-usw2`, current versions; `tax_vault/` and `tax_quarantine/`):
+
+```bash
+aws s3 sync s3://cornerstone-tax-documents-prod-sg1 s3://cornerstone-tax-documents-prod-usw2 \
+  --source-region ap-southeast-1 --region us-west-2 --checksum-algorithm SHA256
+```
+
+**Backup buckets** (Tax backups and Payroll backups). Copy **every version, oldest first per key**, so the version history (pre-overwrite and deleted-primary copies) survives in order. Save the script below on the runner as `copy_versions.py`.
+
+- It stops if it finds any delete marker, legal hold, COMPLIANCE lock or retention over 30 days, because a copy would not carry those over.
+- It treats only `NoSuchObjectLockConfiguration` as "no lock". AccessDenied or any other error stops it, so a missing permission can't quietly switch off the legal-hold check.
+- `LastModified` has 1-second resolution, so it never sorts by time. It uses the newest-first order that S3 returns for each key's versions, reversed.
+- It passes `CopySource` as a dict, so keys with spaces, `+`, `%` or non-ASCII characters copy correctly.
+- It records each copied `(key, version)` pair in a manifest written atomically, so the C7 delta copies only what is new and an interrupted run can resume.
+
+The manifest holds keys and version IDs only, no contents. Keep it on the runner and delete it with the runner.
+
+```python
+# python3 copy_versions.py OLD NEW MANIFEST   (run on the runner; copy-user keys in env)
+import boto3, botocore, collections, datetime as dt, json, os, sys
+old, new, manifest = sys.argv[1:4]
+src = boto3.client('s3', region_name=os.environ.get('SRC_REGION', 'ap-southeast-1'))
+dst = boto3.client('s3', region_name=os.environ.get('DST_REGION', 'us-west-2'))
+
+def lock_call(fn, **kw):
+    # "No lock set" is the only error treated as empty; AccessDenied or anything else stops the run.
+    try:
+        return fn(**kw)
+    except botocore.exceptions.ClientError as e:
+        if e.response['Error']['Code'] == 'NoSuchObjectLockConfiguration':
+            return None
+        raise
+
+done = {tuple(x) for x in json.load(open(manifest))} if os.path.exists(manifest) else set()
+def save():
+    tmp = manifest + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(sorted(done), f)
+    os.replace(tmp, manifest)
+
+by_key, markers = collections.OrderedDict(), []
+for page in src.get_paginator('list_object_versions').paginate(Bucket=old):
+    for v in page.get('Versions', []):
+        by_key.setdefault(v['Key'], []).append(v)   # S3 returns each key's versions newest first
+    markers += page.get('DeleteMarkers', [])
+assert not markers, f'{len(markers)} delete markers: stop and review'
+
+limit = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=31)
+total = sum(len(vs) for vs in by_key.values())
+for key, vs in by_key.items():   # locks that a copy would not carry over
+    for v in vs:
+        hold = lock_call(src.get_object_legal_hold, Bucket=old, Key=key, VersionId=v['VersionId'])
+        assert not hold or hold.get('LegalHold', {}).get('Status') != 'ON', f'legal hold on a version of {key!r}: stop'
+        ret = lock_call(src.get_object_retention, Bucket=old, Key=key, VersionId=v['VersionId'])
+        r = ret and ret['Retention']
+        assert not r or (r['Mode'] == 'GOVERNANCE' and r['RetainUntilDate'] <= limit), f'COMPLIANCE or >30d retention on {key!r}: stop'
+
+copied = 0
+for key, vs in by_key.items():
+    for v in reversed(vs):   # oldest first, so the new version stack keeps the same order
+        ident = (key, v['VersionId'])
+        if ident in done:
+            continue
+        dst.copy_object(Bucket=new, Key=key, CopySource={'Bucket': old, 'Key': key, 'VersionId': v['VersionId']},
+                        MetadataDirective='COPY', ChecksumAlgorithm='SHA256')
+        done.add(ident); copied += 1
+        save()
+save()
+print(f'versions={total} copied_now={copied} total_in_manifest={len(done)}')
+```
+
+```bash
+python3 copy_versions.py cornerstone-tax-backups-prod-sg1 cornerstone-tax-backups-prod-usw2 /tmp/m_tax_backups.json
+python3 copy_versions.py cornerstone-payroll-backups cornerstone-payroll-backups-usw2 /tmp/m_payroll_backups.json
+```
+
+Running it again with the same manifest is the C7 delta. Versions already copied are skipped, so nothing is copied twice.
+
+`MetadataDirective='COPY'` keeps the `sha256` user metadata that the Tax backup job checks with `HeadObject`, so the next nightly run skips these objects instead of copying them again. Tags carry over through the default `TaggingDirective=COPY`, which is why the copy user needs `s3:GetObjectVersionTagging` (§2.2).
+
+The payroll backup bucket's 90-day noncurrent-version rule starts counting again from the copy date. Old versions therefore live up to 90 days longer in Oregon than they would have in Singapore. This is acceptable; Leon may note it in the G5 retention draft.
+
+**Upload scan bucket:** do not copy. It holds only transient `scan/` copies.
+
+**R2** (`cornerstone-payroll` to `cornerstone-payroll-wnam`), using rclone with one R2 remote, `r2` (configured from the runner's `RCLONE_CONFIG_R2_*` env vars), for both buckets:
+
+```bash
+rclone copy r2:cornerstone-payroll r2:cornerstone-payroll-wnam --checksum --transfers 16
+rclone check r2:cornerstone-payroll r2:cornerstone-payroll-wnam --download --one-way   # byte compare, ~136 MiB
+```
+
+**Checksum and Object Lock verification** for each S3 pair, run as `verify_copy.py` on the runner.
+
+- For the backup buckets it covers **every version**, paired per key in S3's own version order (newest first, reversed), never by `LastModified`.
+- It hashes each object by streaming it into SHA-256, with nothing written to disk.
+- It handles empty buckets and any key characters.
+- It checks that every new version carries GOVERNANCE retention that ends no earlier than the source's.
+- Only `NoSuchObjectLockConfiguration` counts as "no retention"; any other error stops it.
+
+Total volume is under 1 GB.
+
+```python
+# python3 verify_copy.py OLD NEW [--versions] [--lock]
+import boto3, botocore, hashlib, os, sys
+old, new = sys.argv[1:3]; versions = '--versions' in sys.argv; lock = '--lock' in sys.argv
+src = boto3.client('s3', region_name=os.environ.get('SRC_REGION', 'ap-southeast-1'))
+dst = boto3.client('s3', region_name=os.environ.get('DST_REGION', 'us-west-2'))
+
+def retention(c, b, k, vid):
+    try:
+        return c.get_object_retention(Bucket=b, Key=k, VersionId=vid)['Retention']
+    except botocore.exceptions.ClientError as e:
+        if e.response['Error']['Code'] == 'NoSuchObjectLockConfiguration':
+            return None
+        raise
+
+def listing(c, b):
+    out = {}
+    if versions:
+        for pg in c.get_paginator('list_object_versions').paginate(Bucket=b):
+            for v in pg.get('Versions', []):
+                out.setdefault(v['Key'], []).append(v)   # newest first, as S3 returns them
+        for k in out:
+            out[k].reverse()                              # oldest first; no LastModified sort (1 s resolution)
+    else:
+        for pg in c.get_paginator('list_objects_v2').paginate(Bucket=b):
+            for v in pg.get('Contents', []):
+                out[v['Key']] = [dict(v, VersionId=None)]
+    return out
+
+def sha(c, b, k, vid):
+    kw = {'Bucket': b, 'Key': k, **({'VersionId': vid} if vid else {})}
+    h = hashlib.sha256()
+    for chunk in c.get_object(**kw)['Body'].iter_chunks(1 << 20):
+        h.update(chunk)
+    return h.hexdigest()
+
+s, d = listing(src, old), listing(dst, new); bad = 0; n = 0
+for k, svs in s.items():
+    dvs = d.get(k, [])
+    if len(dvs) != len(svs):
+        print('VERSION_COUNT_MISMATCH', repr(k), len(svs), len(dvs)); bad += 1; continue
+    for sv, dv in zip(svs, dvs):
+        n += 1
+        if sv['Size'] != dv['Size'] or sha(src, old, k, sv['VersionId']) != sha(dst, new, k, dv['VersionId']):
+            print('CONTENT_MISMATCH', repr(k)); bad += 1
+        if lock:
+            r = retention(dst, new, k, dv['VersionId'])
+            sr = retention(src, old, k, sv['VersionId'])
+            if not r or r['Mode'] != 'GOVERNANCE' or (sr and r['RetainUntilDate'] < sr['RetainUntilDate']):
+                print('LOCK_WEAKER', repr(k)); bad += 1
+extra = set(d) - set(s)
+print(f'objects_checked={n} keys_src={len(s)} keys_dst={len(d)} extra_in_dst={len(extra)} problems={bad}')
+sys.exit(1 if bad else 0)
+```
+
+```bash
+python3 verify_copy.py cornerstone-tax-documents-prod-sg1 cornerstone-tax-documents-prod-usw2
+python3 verify_copy.py cornerstone-tax-backups-prod-sg1   cornerstone-tax-backups-prod-usw2   --versions --lock
+python3 verify_copy.py cornerstone-payroll-backups         cornerstone-payroll-backups-usw2   --versions --lock
+```
+
+Pass: `problems=0` on each pair. `extra_in_dst` may be above 0 only after C13, once the new backup jobs have written. An empty source bucket prints `objects_checked=0 … problems=0`, which also passes.
+
+**How these scripts were tested (Dec 11, 2026):** both ran against moto's in-memory S3 (moto 5.2.7, boto3 1.44), with no AWS calls. The test covered:
+
+- three versions of one key written in the same second, with a key containing a space, `+`, `%` and `é`;
+- a rerun copying 0 versions;
+- the newest destination version having the newest content;
+- `--versions --lock` passing;
+- empty buckets passing;
+- a tampered destination failing;
+- a legal hold stopping the copy;
+- an AccessDenied on the legal-hold read stopping the copy instead of being swallowed.
+
+Moto 5.2.7 has two bugs that the test harness works around. It returns HTTP 500 for `GetObjectRetention`/`GetObjectLegalHold`, so the harness serves those from `HeadObject`. It applies PutObject's Content-MD5 rule to CopyObject, so the harness adds the header it expects. Real S3 behaviour is proved on the D-3 bulk copy.
+
+**Why Object Lock holds:** a copy is a new object, so it takes the bucket default, GOVERNANCE for 30 days from the copy date. That is the same as or later than the original's retain-until date, so protection never shortens. `copy_versions.py` refuses to run if any legal hold, COMPLIANCE lock or retention over 30 days exists, because CopyObject would not carry those over. `--lock` proves the result version by version.
+
+---
+
+## 4. Cutover runbook
+
+### 4.1 Before the window
+
+| When | Step |
+|---|---|
+| D-14 | **Leon's decisions** in §8.3. |
+| D-14 | **Reserve the Oregon services** (§2.1 rows 1–3): create them in Oregon with auto-deploy off, suspend them, and give them no database env. Record the exact `onrender.com` hostnames, since Render adds a suffix if a name is taken. The prep PR needs these. |
+| D-14 | **Prep PR**, written with the hostnames just recorded and merged and deployed through the normal `deploy_and_record.sh` flow. Changes: add both new hosts **and the current `cornerstone-payroll-employee-api.onrender.com`** (missing today) to `StagingOutboundPolicy::KNOWN_PRODUCTION_HOSTS` (`api/lib/staging_outbound_policy.rb:20`). Add the new hosts to `EmployeeEmails::Brand::HOSTED_API_HOSTS` (`api/app/services/employee_emails/brand.rb:30`), or email logos fall back to initials. Set `DEFAULT_STAFF_API_ORIGIN` (`web/scripts/finalize-surface-dist.mjs:13`), a single fallback constant, to the new web host. Builds normally take the host from `VITE_API_URL`; this is only the fallback. Add the new host to the report-only CSP in `web/public/_headers` and keep the old one there until decommission, and set `region: oregon` in `ops/render/employee-web.render.yaml`. Fix the probe base URL in `WRITE_MAINTENANCE.md`, which says `cornerstone-payroll-api.onrender.com` while the real host is `cornerstone-payroll.onrender.com`. |
+| D-14 | **Privacy policy PR, user-facing, merged at cutover:** `web/src/pages/legal/PrivacyPolicy.tsx` says the servers and database are in Singapore. Change it to the United States (Oregon), and update `docs/legal` and `docs/security` drafts that name Singapore. The release note goes to Leon. |
+| D-10 | Create the Neon project (with `default_endpoint_settings`), the Oregon Key Value (Starter), the S3 buckets with copied lifecycle rules, the GuardDuty plan, the R2 bucket and the IAM stage 1 changes (§2). Build and smoke-test the runner image (§3.1). Create `tmp/deploy/postcheck_emp.sh` (§3.2). Add the new prod hosts to the **staging** deny-lists (§2.3). Ask Cornerstone whether any outside party (bank, agency portal, client firewall) allowlists Render Singapore's outbound IPs; Oregon's are different. |
+| D-7 | **Staging rehearsal** end to end (§9). Measure latency from the Cornerstone office. |
+| D-3 | Create `region-move/pinned` at the production SHA and point the three Oregon services at it (§2.1 note). Bring up the runner. **First**, run the dry-run restore into the new project and verify it (§3.1–3.2), recording the timings. **Then** set the Oregon services' env (§2.3) and deploy NEW_WEB and NEW_EMP for the first time, with `WRITE_MAINTENANCE=true`. **Build the worker too**: set its start command to the hold command `echo "Payroll worker held on revision ${RENDER_GIT_COMMIT:-unknown}"; exec sleep infinity`, deploy it on the production SHA, and confirm it goes Live and logs that line. It runs no jobs. Then suspend it. Bulk-copy S3 and R2 (§3.3) and run `verify_copy.py`. Prove the NEW_EMP one-off-job check (§3.2 OOM warning) and record the open-writes code of the kiosk probe on NEW_EMP (C13). |
+| D-2 | Tell Cornerstone staff and live clients (MoSa's, JMC, AIRE) the window. Confirm no payday, deposit or filing deadline within 48 h after it. Pick a Saturday 18:00–20:00 ChST: after the business day and well before the 03:15–03:45 ChST nightly jobs. Tell the alert recipients (`ERROR_ALERT_RECIPIENTS` and the Route 53 SNS subscribers) that outage alerts will fire during the window, or plan to disable the CloudWatch alarm actions at C2 and re-enable them at C14 (`aws cloudwatch disable-alarm-actions` / `enable-alarm-actions --alarm-names …`, region `us-east-1`). |
+| D-1 | **Pre-build both Netlify sites** with the script below. Record the current production deploy IDs for rollback: `npx -y netlify-cli@27.16.2 api getSite --data '{"site_id":"<id>"}' \| python3 -c 'import json,sys;print(json.load(sys.stdin)["published_deploy"]["id"])'`. |
+
+D-1 pre-build script. Run it on Leon's Mac with **bash** (`bash prebuild.sh`). It writes **outside the repo**, to `/private/tmp/cornerstone-region-move` (mode 700). That way `netlify-cli` can't resolve the project root to the repo checkout and miss the site1 edge bundle. Each site gets its own directory, `$RM/site1` and `$RM/site2`, holding `web/dist`; site1 also holds `.netlify/` with the edge bundle and import map. The script follows `deploy.sh` with these differences:
+
+- It **overrides `VITE_API_URL` explicitly**, so the site's current (Singapore) value can't leak in.
+- It asserts that the new host appears in the JS, `_headers` and `_redirects`, and that the old host doesn't.
+- It proves the edge function with a **draft** (non-production) deploy.
+- It removes the employee site's env file on any exit.
+- It is safe to re-run.
+
+Don't reboot the Mac between D-1 and the window, because `/private/tmp` may be cleared. If it is, re-run the script (about 35 minutes).
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+R=/Users/leonshimizu/Desktop/ShimizuTechnology/cornerstone-payroll; SHA=<production SHA>
+NEW_WEB_HOST=<…>; NEW_EMP_HOST=<…>
+RM=/private/tmp/cornerstone-region-move; WT=/private/tmp/cornerstone-region-move-wt
+umask 077; mkdir -p "$RM" && chmod 700 "$RM"; rm -rf "$RM/site1" "$RM/site2"; mkdir -p "$RM/site1" "$RM/site2" "$RM/secrets"; chmod 700 "$RM/secrets"
+ENVF="$RM/secrets/site2.env"; trap 'rm -f "$ENVF"; git -C "$R" worktree remove --force "$WT" 2>/dev/null || true' EXIT
+git -C "$R" worktree remove --force "$WT" 2>/dev/null || true; rm -rf "$WT"
+git -C "$R" worktree add -q --detach "$WT" "$SHA"; (cd "$WT/web" && npm ci --silent)
+# site1 (staff): the shell env overrides the site env during netlify build
+(cd "$WT" && VITE_API_URL="https://$NEW_WEB_HOST/api/v1" NETLIFY_SITE_ID=1b8a6258-1c42-4257-aed5-84616b44b504 \
+  npx -y netlify-cli@27.16.2 build --context production > "$RM/site1-build.log" 2>&1)
+mkdir -p "$RM/site1/web" "$RM/site1/.netlify"; cp -R "$WT/web/dist" "$RM/site1/web/"
+cp -R "$WT/web/.netlify/edge-functions-dist" "$RM/site1/.netlify/"; cp "$WT/web/.netlify/edge-functions-import-map.json" "$RM/site1/.netlify/"
+# site2 (employee): production env from Netlify, then VITE_API_URL overridden last
+NETLIFY_SITE_ID=bb4a2a1d-92cd-41e4-a3ce-a79649e9b9b2 npx -y netlify-cli@27.16.2 env:list --context production --json \
+  | python3 -c 'import json,sys,shlex;[print("export "+k+"="+shlex.quote(str(v))) for k,v in json.load(sys.stdin).items()]' > "$ENVF"
+[ "$(grep -c ^export "$ENVF")" -ge 5 ] || { echo "site2 env list came back short; rerun"; exit 1; }
+echo "export VITE_API_URL=https://$NEW_EMP_HOST/api/v1" >> "$ENVF"
+rm -rf "$WT/web/dist"; (cd "$WT/web" && source "$ENVF" && npm run build > "$RM/site2-build.log" 2>&1); rm -f "$ENVF"
+mkdir -p "$RM/site2/web"; cp -R "$WT/web/dist" "$RM/site2/web/"
+# Assertions: each must print OK
+chk(){ grep -rqs "$2" "$1" && echo "OK $3" || { echo "FAIL $3"; exit 1; }; }
+nochk(){ ! grep -rqs "$2" "$1" && echo "OK $3" || { echo "FAIL $3"; exit 1; }; }
+chk   "$RM/site1/web/dist/assets"     "$NEW_WEB_HOST" "site1 JS has new host"
+chk   "$RM/site1/web/dist/_headers"   "$NEW_WEB_HOST" "site1 CSP has new host"
+chk   "$RM/site1/web/dist/_redirects" "$NEW_WEB_HOST" "site1 assisted W-4 proxies use new host"
+nochk "$RM/site1/web/dist/_redirects" "cornerstone-payroll.onrender.com" "site1 redirects have no old host"
+chk   "$RM/site2/web/dist/assets"     "$NEW_EMP_HOST" "site2 JS has new host"
+chk   "$RM/site2/web/dist/_headers"   "$NEW_EMP_HOST" "site2 CSP connect-src has new host"
+chk   "$RM/site2/web/dist/_redirects" "$NEW_EMP_HOST" "site2 redirects use new host"
+# Prove the edge function ships: a DRAFT deploy (no --prod) from the site1 directory
+DRAFT=$(cd "$RM/site1" && NETLIFY_SITE_ID=1b8a6258-1c42-4257-aed5-84616b44b504 npx -y netlify-cli@27.16.2 deploy --no-build --dir web/dist --json \
+  | python3 -c 'import json,sys;print(json.load(sys.stdin)["deploy_id"])')
+(cd "$RM/site1" && npx -y netlify-cli@27.16.2 api getDeploy --data "{\"deploy_id\":\"$DRAFT\"}") \
+  | python3 -c 'import json,sys;d=json.load(sys.stdin);print("edge_functions_present="+str(d.get("edge_functions_present")));assert d.get("edge_functions_present") is True'
+echo PREBUILD_OK
+```
+
+If the site1 JS assertion fails, `netlify build` didn't honor the shell override. In that case, set `VITE_API_URL` on the staff site in Netlify first and run the script again. That is safe: the env var only takes effect on the next deploy, and nothing auto-publishes, because deploys run only through `deploy.sh`. The draft deploy is never published. Its context is `draft`, so the edge function skips signing there (it requires `production`); the check only proves the bundle shipped.
+
+### 4.2 The window (every step names its owner: **L** = Leon at the keyboard, **V** = an independent verifier, Benjo or Mark)
+
+Set once in the operator shell:
+
+```bash
+D=/Users/leonshimizu/Desktop/ShimizuTechnology/cornerstone-payroll/tmp/deploy
+OLD_WEB=srv-d74hd8v5r7bs73ctg8a0 OLD_WORKER=srv-d75lj8muk2gs73dbg5og OLD_EMP=srv-dc39dufavr4c73eoiavg
+NEW_WEB=<srv-…> NEW_WORKER=<srv-…> NEW_EMP=<srv-…>
+NEW_WEB_HOST=<cornerstone-payroll-usw.onrender.com> NEW_EMP_HOST=<…-employee-api.onrender.com>
+SHA=<full production SHA, the one deployed on all three Oregon services at D-3>
+EMP_SITE=<employee site's production address, for example https://mosas.shimizu-technology.com>
+RAPI() { curl -sS -H "Authorization: Bearer $RENDER_API_KEY" -H 'Content-Type: application/json' "$@"; }
+```
+
+**C1. Quiet gate (L), T-20.** This is the same gate `deploy_and_record.sh` uses: no claimed jobs and no staff audit activity in the last 2 hours.
+
+```bash
+Q=$(ssh -o BatchMode=yes $OLD_WEB@ssh.singapore.render.com 'bash -s' < $D/deploycheck.sh 2>&1)
+RUN=$(echo "$Q" | grep -oE "jobs_running=[0-9]+" | cut -d= -f2); LAST=$(echo "$Q" | grep -oE "last_audit_guam=.*" | cut -d= -f2)
+LAST_EPOCH=$(TZ=Pacific/Guam /bin/date -j -f "%Y-%m-%d %H:%M" "$(TZ=Pacific/Guam date +%Y)-$LAST" +%s 2>/dev/null || echo PARSE_FAIL)
+echo "jobs_running=$RUN last_staff_activity=$LAST"; echo "$Q" | grep inflight_by_company
+[ "$RUN" = 0 ] && [[ "$LAST_EPOCH" =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - LAST_EPOCH )) -ge 7200 ] && echo GATE_PASS || echo GATE_FAIL
+```
+
+`GATE_FAIL` stops the window. Overriding needs Leon's written reason, as with `QUIET_OVERRIDE_REASON`. Record `inflight_by_company` (draft, calculated or approved pay periods) in the cutover log.
+
+**C2. Read-only phase (L), T-15.** Follow [WRITE_MAINTENANCE.md](WRITE_MAINTENANCE.md) steps 1–2 on the **old** web and employee API (`WRITE_MAINTENANCE=true`, message "Moving to a new server. Back by <time> ChST."), then Save and deploy. Suspend the old worker:
+
+```bash
+RAPI -X PATCH https://api.render.com/v1/services/$OLD_WORKER -d '{"branch":"region-move/pinned"}' >/dev/null   # so an R1 resume rebuilds the production SHA
+RAPI -X POST https://api.render.com/v1/services/$OLD_WORKER/suspend
+```
+
+Before saving, confirm `SOLID_QUEUE_IN_PUMA=false` on the old web and employee API (it is today), so suspending the worker stops every job runner. If the D-2 plan chose to pause alarms, disable the CloudWatch alarm actions now (`aws cloudwatch disable-alarm-actions --region us-east-1 --alarm-names …`).
+
+The admin POST below returns 503 on both hosts, because the maintenance middleware runs before routing. Probe until every POST returns `503` with `"code":"write_maintenance"`. In the rehearsal, the env deploy took about 93 s to reach Live, and the old instance answered a few more requests for up to about 30 s after that, so expect mixed 401/503 at first:
+
+```bash
+for h in cornerstone-payroll.onrender.com cornerstone-payroll-employee-api.onrender.com; do
+  for i in 1 2 3; do curl -s -o /dev/null -w "$h %{http_code}\n" -X POST -H 'Connection: close' -H 'Content-Type: application/json' -d '{}' https://$h/api/v1/admin/departments; done; done
+```
+
+**C3. Drain (L).** Re-run the deploy check until `jobs_running=0` and `jobs_ready` stops changing. Wait at least 60 s after the last replacement instance is live.
+
+**C4. Full stop, T0 (L).** Reads also write metadata (sign-in activity, access logs; see WRITE_MAINTENANCE "Scope"), so the final copy needs a hard stop. Turn on Render's maintenance page for the old web and employee API. It takes effect at once and needs no deploy:
+
+```bash
+for s in $OLD_WEB $OLD_EMP; do RAPI -X PATCH https://api.render.com/v1/services/$s -d '{"serviceDetails":{"maintenanceMode":{"enabled":true}}}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["serviceDetails"]["maintenanceMode"])'; done
+curl -s -o /dev/null -w "%{http_code}\n" https://cornerstone-payroll.onrender.com/up   # expect 503 maintenance page
+```
+
+Rehearsed on Oregon staging: the PATCH shape above works, `/up` returned 503 within 1 s, and turning it off (`"enabled":false`) restored 200 within 1 s. Every path, API included, gets Render's **HTML** "Under Maintenance" page with a 503, not JSON, so open tabs show their generic error.
+
+**The full outage starts here.** Record T0 in UTC and ChST.
+
+**C5. Lock the old database (L, in the runner).** This guards against split-brain writes from any surviving connection. Terminate only app and owner sessions: Neon's own `cloud_admin` monitoring sessions can't be ended by the owner, which is `neon_superuser`, not a true superuser.
+
+```bash
+psql "$SRC_DIRECT_URL" -c "ALTER DATABASE <PROD_DB_NAME> SET default_transaction_read_only = on" \
+  -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and usename in (current_user, 'payroll_app')"
+psql "$SRC_DIRECT_URL" -Atc "show default_transaction_read_only"   # on (new session)
+psql "$SRC_DIRECT_URL" -Atc "select usename, count(*) from pg_stat_activity where datname = current_database() group by 1"   # only this session and Neon system users
+```
+
+**C6. Final database copy (L: operator shell, then runner).** Suspend NEW_WEB and NEW_EMP and wait for `BOTH_SUSPENDED` (operator shell). End their sessions and confirm a count of `0` (runner). Then recreate the target database (operator shell, Neon API). All three steps are in §3.1 ("Recreating the target before the final copy"). Then run §3.1 steps 1b and 2. The `pg_dump` session reads normally under `default_transaction_read_only`. Target time: 8–14 min, including the suspend.
+
+**C7. Final object delta (L, runner).**
+
+- Re-run the Tax documents `aws s3 sync` and the R2 `rclone copy` + `rclone check`.
+- Re-run `copy_versions.py` for both backup buckets **with the same D-3 manifests**, so only versions not already copied are copied.
+- Re-run `verify_copy.py` on all three S3 pairs.
+
+Target time: 3–6 min.
+
+**C8. Verify (L runs, V reads).**
+
+1. Run the §3.2 fingerprint `diff`; it must print `FINGERPRINT_MATCH`.
+2. Resume NEW_WEB and NEW_EMP (suspended at C6) so they start fresh against the restored database. A resume is a **new deploy from the pinned branch** (§2.1 note); rehearsed at 79–102 s to Live. Wait for both to be Live with `[WriteMaintenance] enabled=true` in the logs.
+3. Run the §3.2 app checks on **both** services:
+
+```bash
+for s in $NEW_WEB $NEW_EMP; do RAPI -X POST https://api.render.com/v1/services/$s/resume; done
+# after both are Live:
+ssh -o BatchMode=yes $NEW_WEB@ssh.oregon.render.com 'bash -s' < $D/postcheck.sh
+# NEW_EMP checks run as a one-off job, never over its 512 MB SSH shell (§3.2 OOM warning)
+ssh -o BatchMode=yes $NEW_WEB@ssh.oregon.render.com 'cd /opt/render/project/src/api && bundle exec rails runner "puts EncryptedDataReadiness.verify!" && bundle exec rails operations:tax_document_backup:readiness'
+```
+
+Gate, as defined in §3.2:
+
+- `enforced_tables` = EXPECT_RLS and `not_enforced: []`.
+- **`isolated_runtime` `"ready":true` with `"failures":[]`.**
+- Integrity ok on both. On NEW_WEB only, where the owner-SQL block runs: `invalid_idx=0`, `open_switches=none`, and the same `latest_migrations` as the source.
+- Readiness FAIL lines limited to the 2027 tables **plus the expected worker-heartbeat FAIL**.
+- `EncryptedDataReadiness` prints `true`.
+
+V independently checks one committed pay period's item count and gross/net totals against the C1 pre-freeze values, through a read-only session on the new database. Any mismatch stops the window and triggers rollback R1.
+
+**The new worker does not start here.** Solid Queue's recurring jobs would immediately send invoice and portal emails, dispatch AIRE calendar and acknowledgement calls, and run `PortalUploadCleanupJob` (which deletes from R2). All of that would happen before the point of no return and would be repeated if R1 resumed the old worker. The worker starts at C13.
+
+**C9.** (Removed: the worker now starts as part of C13.)
+
+**C10. Switch the frontends (L).** First set `VITE_API_URL` on both Netlify sites to the new hosts, so any later build matches. Then publish the D-1 pre-builds from `/private/tmp/cornerstone-region-move/site1` and `site2`, the same directories that passed the D-1 assertions:
+
+```bash
+RM=/private/tmp/cornerstone-region-move
+(cd $RM/site1 && NETLIFY_SITE_ID=1b8a6258-1c42-4257-aed5-84616b44b504 npx -y netlify-cli@27.16.2 deploy --prod --no-build --dir web/dist --json) | python3 -c 'import json,sys;print("site1",json.load(sys.stdin).get("deploy_id"))'
+(cd $RM/site2 && NETLIFY_SITE_ID=bb4a2a1d-92cd-41e4-a3ce-a79649e9b9b2 npx -y netlify-cli@27.16.2 deploy --prod --no-build --dir web/dist --json) | python3 -c 'import json,sys;print("site2",json.load(sys.stdin).get("deploy_id"))'
+```
+
+Verify **both** live sites. `EMP_SITE` is set in the setup block at the top of §4.2. The loop splits each line with `read -r`, so it behaves the same in zsh and bash:
+
+```bash
+while read -r site host; do
+  [ -n "$site" ] && [ -n "$host" ] || { echo FAIL missing site/host; break; }
+  js=$(curl -s "$site/" | grep -oE '/assets/index-[A-Za-z0-9_-]+\.js' | head -1)
+  curl -s "$site$js" | grep -q "$host" && echo "OK $site bundle -> $host" || echo "FAIL $site bundle"
+  curl -sI "$site/" | grep -iE '^content-security-policy(-report-only)?:' | grep -q "$host" && echo "OK $site CSP -> $host" || echo "FAIL $site CSP"
+done <<PAIRS
+https://payroll.shimizu-technology.com $NEW_WEB_HOST
+$EMP_SITE $NEW_EMP_HOST
+PAIRS
+```
+
+Any `FAIL` stops the window. The employee site's CSP is enforcing, so a missing host there blocks every employee API call. The staff site's CSP is report-only. Also run the `edge_functions_present/context` check from `deploy_and_record.sh` on the new site1 production deploy ID; it must show `True production`. If a rebuild is needed during the window, the site2 build can take 20–35 minutes, which is beyond the downtime estimate.
+
+**C11. Integrations (L).** These can run in parallel with C10.
+
+- `aire-services`: set `CORNERSTONE_PAYROLL_EVENTS_URL` to the new host, then Save and deploy. AIRE's outbox retries events rejected during the window (backoff capped at 1 h).
+- `cornerstone-tax`: set `PAYROLL_API_BASE_URL` to the new host, then Save and deploy.
+- Resend → Webhooks: change the endpoint URL to `https://$NEW_WEB_HOST/api/v1/integrations/email_events` and keep the signing secret. **Don't send the test event yet**: `WRITE_MAINTENANCE` makes it return 503 until C13. The test is C14 step 8.
+- Clerk: no change expected. Confirm in the Clerk dashboard that no webhook or redirect URL names an `onrender.com` host.
+
+**C12. Monitoring (L).**
+
+```bash
+aws route53 list-health-checks --query 'HealthChecks[].[Id,HealthCheckConfig.FullyQualifiedDomainName,HealthCheckConfig.ResourcePath]' --output text
+aws route53 update-health-check --health-check-id <web check> --fully-qualified-domain-name $NEW_WEB_HOST
+aws route53 update-health-check --health-check-id <employee check> --fully-qualified-domain-name $NEW_EMP_HOST
+```
+
+The checks stay **unhealthy** until the worker heartbeats at C13, because `/health/dependencies` returns 503 `"queue_worker":false` with no worker running. They must turn healthy within about 5 minutes after C13. The CloudWatch alarms in `us-east-1` keep their SNS targets; if their actions were disabled at C2, re-enable them at C14.
+
+**C13. Start the worker and reopen writes: POINT OF NO RETURN (L, with V's sign-off).** Proceed only if C8, C10, C11 and C12 all passed. In this order:
+
+1. **Start the worker.** It was built at D-3 on the production SHA and has been suspended with the hold start command ever since. Set the real start command **while it is still suspended**, then resume. The resume is itself a deploy from the pinned branch, so this is one deploy, not two:
+
+   ```bash
+   RAPI -X PATCH https://api.render.com/v1/services/$NEW_WORKER -d '{"serviceDetails":{"envSpecificDetails":{"startCommand":"bundle exec ruby bin/jobs"}}}' \
+     | python3 -c 'import json,sys;print(json.load(sys.stdin)["serviceDetails"]["envSpecificDetails"]["startCommand"])'   # bundle exec ruby bin/jobs
+   RAPI -X POST https://api.render.com/v1/services/$NEW_WORKER/resume -o /dev/null -w 'resume %{http_code}\n'      # 202
+   for i in $(seq 1 60); do   # strict=False: Render's JSON carries raw newlines inside commit messages
+     L=$(RAPI "https://api.render.com/v1/services/$NEW_WORKER/deploys?limit=1" | python3 -c 'import json,sys;d=json.load(sys.stdin,strict=False)[0]["deploy"];print(d["status"],d["commit"]["id"])')
+     echo "$L"; case "$L" in live*) break;; *failed*|canceled*) echo STOP; break;; esac; sleep 10; done
+   # the commit printed must equal $SHA; then in the NEW_WEB shell:
+   ssh -o BatchMode=yes $NEW_WEB@ssh.oregon.render.com "cd /opt/render/project/src/api && bundle exec rails runner 'puts SolidQueue::Process.where(kind: \"Worker\", last_heartbeat_at: 2.minutes.ago..).count'"   # ≥ 1
+   ```
+
+   The old worker stays suspended, because only one worker may ever run. If the worker logs `Payroll worker held on revision …`, the start command didn't change: fix it before going on.
+
+   Why the first version changed: it resumed, then PATCHed the command and POSTed a deploy in a retry loop. The rehearsal showed three problems. The resume already starts a deploy. Render's deploy reply has a raw newline in the commit message, so `json.load` failed and the loop counted every **successful** POST as rejected. Each "retry" then created a new deploy that cancelled the one before, 5 deploys in all. It still reached Live in 113 s and a heartbeat in 119 s, but only by luck. One cached worker deploy takes **37 s**; the D-3 hold build took 102 s.
+2. Remove `WRITE_MAINTENANCE` on NEW_WEB and NEW_EMP, then Save and deploy.
+3. Probe both hosts:
+
+```bash
+curl -s -o /dev/null -w "web %{http_code}\n" -X POST -H 'Content-Type: application/json' -d '{}' https://$NEW_WEB_HOST/api/v1/admin/departments       # 401
+curl -s -o /dev/null -w "emp %{http_code}\n" -X POST -H 'Content-Type: application/json' -d '{}' https://$NEW_EMP_HOST/api/v1/kiosk/sessions          # not 503
+curl -s https://$NEW_WEB_HOST/health/dependencies   # 200 "status":"ok" once the worker heartbeats
+```
+
+The employee API doesn't mount admin routes (`APP_PROCESS_ROLE=employee_web`), so an admin POST would return 404 there. Probe an employee-surface POST and expect a non-503 4xx. On the staging staff web the kiosk POST returned `503 write_maintenance` while frozen and **`401 kiosk_device_unauthorized`** once open (rehearsed). Staging has no employee API service, so confirm the same code on NEW_EMP at D-3. Reopening writes (an env-only deploy) took **100 s** from the deploy call to the first 401.
+
+4. Rerun `production:readiness` on NEW_WEB and NEW_EMP. The heartbeat FAIL must be gone, leaving only the 2027-table FAILs.
+
+**The full outage ends here.**
+
+**C14. Smoke tests (L does them; V watches and checks).** Target time: 10–15 min.
+
+1. `curl https://$NEW_WEB_HOST/up` → 200. `/health/dependencies` on both new hosts → 200 `"status":"ok"`. Both Route 53 checks are healthy. Re-enable the CloudWatch alarm actions if they were disabled.
+2. The `deploy_and_record.sh` checks against `https://payroll.shimizu-technology.com`: POST `/api/v1/assisted_w4/sessions/abort` and `/redeem` return the same codes as the last deploy record, and the `/employees` deep link → 200.
+3. Leon signs in to staff Payroll. The dashboard loads. Open the C8 pay period and check its totals. Download one existing pay stub PDF, which proves R2 reads from the new bucket.
+4. Make a harmless write in a **demo** company (for example, edit a demo department name and revert it). The audit log row appears.
+5. Sign in as a test employee on the employee site. The pay stub list and one PDF open.
+6. In the Tax Practice Demo org, run the [TAX_STORAGE runbook](TAX_STORAGE_AND_MALWARE_SCANNING.md) §6 step 4. EICAR → `infected`; a clean PDF → `tax_vault/`. This proves GuardDuty works in `us-west-2`.
+7. On the new worker: `operations:storage_backup:run` and `operations:tax_document_backup:run` → `succeeded`, with copied ≈ 0 because the metadata was preserved. The queue probe (`operations:queue_probe:enqueue`/`status`/`cleanup`) passes. `operations:error_alert:test` sends an email to both recipients.
+8. Resend → Webhooks → **send a test event** to the new endpoint; expect `2xx`, and it appears in the web logs. The AIRE outbox drains, so the window's 503s are now accepted.
+9. Write a deploy-style record for the move in `tmp/plan-audit-20261130/rls/GO_NO_GO_CHECKLIST.md`.
+
+**C15. Retire the old front door and repoint the deploy kit (L), T+30 after C14 passes.**
+
+- Suspend the old web and employee API (`…/suspend`). Open tabs and kiosk tablets get errors and must be refreshed. Message the timekeeping kiosk sites (`TIMEKEEPING_PHONE_CLOCK.md`) to reload.
+- The old database stays read-only, and nothing is deleted.
+- **Update the local deploy kit now, not at D+14,** so the next deploy (for example the privacy-policy PR) targets Oregon:
+  - Copy `deploy.sh`, `deploy_and_record.sh`, `deploycheck.sh` and `postcheck.sh` in `tmp/deploy/` to `*.bak-<date>-singapore`. Keep `postcheck_emp.sh` for future employee API checks.
+  - Replace the three service IDs and `ssh.singapore.render.com` with the Oregon IDs and `ssh.oregon.render.com`.
+  - Run Oregon deploys with `EXPECT_ISOLATED=1`, so the isolated-runtime check is always enforced.
+  - Update `tmp/deploy/README.md`.
+  - The `.bak` copies are what R2 uses.
+
+### 4.3 Downtime estimate
+
+Re-estimated from the Dec 11 staging rehearsal (§10.1). "Measured" means timed on Oregon staging. The production copy runs Singapore → Oregon, which staging could not time without touching the production Neon project. Its row is an estimate until the D-3 dry run.
+
+| Phase | Low | High | Basis |
+|---|---|---|---|
+| C2–C3 read-only (staff can still look things up) | 10 min | 15 min | env deploy to Live 93 s, then the drain wait |
+| C4–C13 **full outage** | | | |
+| C4 maintenance page + C5 lock | 1 | 3 | measured: PATCH takes effect in ≤ 1 s; lock and terminate are instant |
+| C6 suspend new services, recreate target, dump/restore | 4 | 9 | measured: suspend ≤ 1 s, recreate 6 s, in-region copy 37 s. Estimated: 2–5 min Singapore → Oregon from the runner |
+| C7 object delta + verify | 3 | 6 | not rehearsed (no staging buckets) |
+| C8 fingerprint, resume new services, checks on both, V's totals check | 8 | 12 | measured: fingerprint ≈ 10 s, resume deploy 79–102 s, readiness 6–10 s per run |
+| C10–C12 frontends (pre-built), integrations, monitoring (in parallel) | 6 | 12 | measured: Netlify publish 70 s per site |
+| C13 start worker, reopen (env deploys in parallel), probes, readiness rerun | 5 | 8 | measured: worker deploy 37 s, heartbeat +1 min, reopen 100 s |
+| Margin for human handoffs between L and V | 5 | 8 | |
+| **Full outage total** | **≈ 35 min** | **≈ 60 min** | was 45–75 |
+| C14 smoke tests (system open) | 10 | 15 | |
+
+Book 2 hours. The D-3 dry run gives the real cross-region copy time. If it exceeds 8 minutes, put the difference into the C6 row before Leon approves the date.
+
+---
+
+## 5. Rollback
+
+**Point of no return: C13, when the new worker starts and writes reopen on Oregon.** Until then, the old database is a frozen, complete copy. No Oregon job has run or sent anything outward, and no writes were accepted. The Oregon database holds only readiness's check rows and any sign-in or access-log rows from page loads between C10 and C13, since `WRITE_MAINTENANCE` still serves GETs, and those can write that metadata. R1 abandons the Oregon database, so those rows don't matter, and the next attempt recreates it at C6.
+
+**R1 — before C13 (any failed check):** about 15 minutes, no data loss.
+
+1. Keep the new web and employee API in `WRITE_MAINTENANCE`, then suspend them. The new worker was never started.
+2. If C10 ran: restore both Netlify sites to the recorded pre-cutover deploy IDs (`npx netlify-cli@27.16.2 api restoreSiteDeploy --data '{"site_id":"<id>","deploy_id":"<old>"}'`), then set `VITE_API_URL` back to the old hosts.
+3. Revert the `aire-services` and `cornerstone-tax` env vars, the Resend webhook URL and the Route 53 hosts.
+4. Unlock the old database, then end every session opened while it was locked. Those sessions, including idle PgBouncer server connections behind the `-pooler` endpoint, stay read-only otherwise:
+
+   ```bash
+   # The session must override the lock it is removing, or ALTER fails with
+   # "cannot execute ALTER DATABASE in a read-only transaction" (rehearsal finding).
+   PGOPTIONS='-c default_transaction_read_only=off' psql "$SRC_DIRECT_URL" -v ON_ERROR_STOP=1 \
+     -c "ALTER DATABASE <PROD_DB_NAME> RESET default_transaction_read_only" \
+     -c "select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and usename in (current_user, 'payroll_app')"
+   psql "$SRC_DIRECT_URL" -Atc "show default_transaction_read_only"   # off
+   ```
+5. Turn off maintenance mode on the old web and employee API (PATCH `enabled:false`), and remove `WRITE_MAINTENANCE` (Save and deploy). Resume the old worker. The resume is a deploy from `region-move/pinned`, set at C2, so it rebuilds the production SHA. Set its branch back to `main` after the window. then run `postcheck.sh` over the Singapore SSH address and the C1 probe. Re-enable the CloudWatch alarm actions if they were disabled.
+6. Record why it failed. The Oregon resources stay up for the next attempt.
+
+**R2 — after C13, first 72 hours:** emergency use only, and Leon decides. Prefer a forward fix: the Oregon stack has its own PITR and a Neon branch restore takes minutes. A true return to Singapore means rerunning §4.2 in reverse: freeze Oregon, then dump and restore into a **fresh** Singapore database, because the old one is missing every write since C13. It is not allowed once real tax-return data exists, because that would put the data back in Singapore.
+
+**Hard point of no return: decommission at D+14** (next paragraph). After that, Singapore no longer holds a copy.
+
+**Decommission at D+14** (Leon approves first): delete the old Render services and the Singapore Key Value. Delete Neon project `royal-haze-68941541` after a final Neon branch snapshot is no longer needed (see Q6). Delete the ap-southeast-1 GuardDuty plan and role. Empty and delete the four `ap-southeast-1` buckets; the Object Lock buckets need the retention to lapse, or an admin with `s3:BypassGovernanceRetention`. Delete the old R2 bucket. Run IAM stage 2 and delete the runner and the copy user. Remove the old hosts from the staging deny-lists and from the prep-PR host lists. Delete the `tmp/deploy/*.bak-<date>-singapore` copies; C15 already repointed the scripts. **Gate:** Live Tax Practice for Organization #1 must not activate until this decommission is done.
+
+---
+
+## 6. Cost delta
+
+Prices are list prices as I understand them; verify each on the vendor's pricing page at execution time.
+
+| Item | Today (Singapore) | After (Oregon) | Monthly delta | One-time |
+|---|---|---|---|---|
+| Render web Standard, worker Standard, employee API Starter | $25 + $25 + $7 | same plans, same prices | $0 | Overlap D-3 to C15: about 4 days × $57/mo ≈ **$8** |
+| Render Key Value (rate limit) | Free | **Starter $10/mo** (one Free instance per workspace, and Singapore's stays until D+14) | **+$10** | – |
+| Render staging pair (suspended when idle) | billed only while running | same | $0 | rehearsal hours ≈ $2 |
+| Render runner (Starter, D-3 to D+1) | – | $7/mo prorated | $0 | ≈ $2 |
+| Neon (same per-unit rates in every region; [neon.com/pricing](https://neon.com/pricing)) | 1 project | 1 project | $0 | Two projects for 14 days. Storage about 0.2 GB × $0.35 ≈ $0.10. After C15, confirm the old project's compute has autosuspend on, so it scales to zero during the hold. |
+| S3 Standard storage (< 2 GB across 4 buckets) | ~$0.025/GB-mo | ~$0.023/GB-mo | ≈ −$0.01 | duplicate storage for 30 days of retention: cents |
+| Inter-region transfer Singapore → Oregon (S3 + Neon dump, < 1 GB) | – | – | – | ≈ $0.10 |
+| GuardDuty Malware Protection (per GB scanned + per object; Tax volume is near zero before go-live) | ~$0 | ~$0 | $0 | – |
+| R2 (storage $0.015/GB-mo, no egress fees) | ~136 MiB | same | $0 | cents during overlap |
+| Netlify, Clerk, Resend, PostHog, Route 53 | unchanged | unchanged | $0 | – |
+| **Total** | | | **≈ +$10/month** | **< $25** |
+
+After D+14, the Oregon Key Value could drop to Free to save the $10. I don't recommend it: Free has no persistence and tight connection limits, and switching means another URL change.
+
+The real cost is people's time: about 1 day of preparation, half a day for the rehearsal and a 2-hour window for Leon plus a verifier.
+
+---
+
+## 7. Latency impact from Guam
+
+**Measured Dec 11, 2026** from Leon's Mac in Hagåtña over Starlink (AS14593), 5–6 samples each, using `curl -w` against AWS regional endpoints:
+
+| Path | Singapore (`ap-southeast-1`) | Oregon (`us-west-2`) |
+|---|---|---|
+| TCP connect, EC2 regional endpoint (≈ 1 round trip) | 74–99 ms | 193–326 ms |
+| HTTPS time to first byte, S3 regional endpoint | 236–439 ms | 630–902 ms |
+| Today's `cornerstone-payroll.onrender.com/up` TTFB (Cloudflare edge → Singapore origin) | 294–371 ms | – |
+| Staging `/up` TTFB, new connection, median of 15 (Dec 11 rehearsal) | 274 ms | 408 ms |
+| Staging request on a reused connection, `/up` (what a browser sees after the first call) | 121 ms | 251 ms |
+| Staging Rails app → Neon `select 1`, same region | – | 2.1 ms median |
+
+**Reasoned estimate for office fiber** (GTA, Docomo or IT&E), not measured:
+
+- Light in fiber covers about 200 km per ms, so each 1,000 km of cable adds about 10 ms to the round trip.
+- Guam to Singapore is about 4,700 km in a straight line and about 5,500–6,000 km by cable. Minimum RTT is about 55–60 ms; 70–110 ms is typical with routing.
+- Guam to Oregon goes through Hawaii, about 6,100 + 4,100 km ≈ 10,200 km. Minimum RTT is about 100 ms; 110–150 ms is typical.
+- Guam carriers often send Asian traffic through Japan or the US mainland, which shrinks the difference.
+
+Starlink appears to leave Guam through an Asian gateway, which is why Oregon looks much worse from this Mac than it is likely to look on office fiber.
+
+Per-page results from the rehearsal are in §10.3.
+
+**What users notice:** the app and database stay in the same region (Oregon to Oregon), so database query time does not change. Clerk and the Netlify CDN are global and also unchanged. Each API call gets slower by the extra user-to-origin round trip:
+
+- Office fiber: **+40–100 ms per request** (estimate).
+- Starlink: **+120–200 ms** (measured).
+- A screen that makes 3–5 sequential API calls loads about 0.2–0.5 s slower on fiber, or 0.4–1 s slower on Starlink.
+- Polling-based realtime is unaffected in practice.
+
+**Confirm during the rehearsal** from a Cornerstone office machine and from one phone on cellular:
+
+```bash
+for u in https://cornerstone-payroll.onrender.com/up https://<staging-usw host>/up; do for i in 1 2 3 4 5; do curl -s -o /dev/null -w "$u connect=%{time_connect} ttfb=%{time_starttransfer}\n" $u; done; done
+```
+
+---
+
+## 8. Risks and open questions
+
+### 8.1 Risks and mitigations
+
+| Risk | Mitigation |
+|---|---|
+| Staging deny-lists do not know the new production hosts, so a staging clone could reach new production | Prep PR updates `KNOWN_PRODUCTION_HOSTS`. Staging env `PRODUCTION_DATABASE_HOSTS` and `PRODUCTION_INTEGRATION_HOSTS` get the new hosts at D-10, **before** any staging service starts. |
+| `pg_dump` client older than server | Runner uses the `postgres:17` image. Step 0 prints the version. |
+| Owner role name differs, so `ALTER DEFAULT PRIVILEGES FOR ROLE` fails | Create the project with the same `role_name`. `--exit-on-error` stops at the first error. |
+| `payroll_app` missing during restore, so grants are dropped | Step 1 creates it first. The fingerprint `acl`/`defacl` lines prove the grants. |
+| Hidden writes after the dump (sign-in metadata, a stray connection) | C4 maintenance page plus C5 `default_transaction_read_only` and session termination. The fingerprint matches only if nothing changed. |
+| Two workers run recurring jobs at once, or Oregon jobs send emails, AIRE calls or R2 deletes before the point of no return | The old worker is suspended at C2. The new worker starts only at C13, the point of no return. |
+| Hard-coded hosts in code (`brand.rb`, CSP, finalize default) | Prep PR. |
+| Old tabs, the installed staff PWA and kiosk tablets keep calling the old API | The staff service worker is network-first for navigation (`web/public/sw.js`), so a reload fixes it. C15 suspends the old hosts so stale clients fail visibly instead of reading stale data. Message the kiosk sites. |
+| AIRE events rejected during the window | The AIRE outbox retries with backoff. C14 step 8 confirms it drained. |
+| Render's maintenance-mode API field name differs from the PATCH shown | Proven on Oregon staging Dec 11 (§10.1). The fallback is the dashboard toggle. |
+| A Render resume deploys a newer `main` than production (resume = new deploy from branch head) | All Oregon services and the old worker run from `region-move/pinned` at the production SHA (§2.1 note). C13 checks the deployed commit. |
+| Rails checks over SSH OOM-kill a 512 MB Starter service (seen on staging) | NEW_EMP checks run as a Render one-off job, or NEW_EMP is raised to Standard for the window (§3.2). |
+| R1 unlock fails because the unlocking session is itself read-only | R1 step 4 sets `PGOPTIONS='-c default_transaction_read_only=off'` (proven on staging). |
+| A new service deploys against an empty database (`db:safe_prepare` loads the schema, `pg_restore` then fails, and the RLS boot check fails) | Services are reserved suspended with no database env at D-14. The first deploy comes after the D-3 dry-run restore. At C6 they are suspended before the target is recreated. |
+| Fingerprint misses an RLS object in `rls_admin` (kill switch row or grant), so `payroll_app` cannot boot | The fingerprint covers `public` and `rls_admin`: schema ACLs, owners, function config and the owner's `rolbypassrls`. C8 also requires `isolated_runtime` ready. |
+| Pooled connections (PgBouncer) and prepared statements | `DB_PREPARED_STATEMENTS=false` is checked by the env script. The rehearsal runs Solid Cache, Queue and Cable against the Oregon `-pooler` endpoint. |
+| A Neon cold start on the first request after C13 | The copied `default_endpoint_settings` keep production's autosuspend. If production never suspends, the new endpoint is warm from the C6 restore onward. |
+| An outside party allowlists Render Singapore's outbound IPs | Asked at D-10. Oregon IPs are different; get any allowlist updated before the window. |
+| Alert storm during the window | Recipients are warned at D-2, or alarm actions are paused from C2 to C14. |
+| Netlify publish with a stale env | C10 checks the live bundle and the edge-function `production` context. |
+| R2 `wnam` is a location **hint**, not a guarantee | See Q2. |
+| The new Neon project starts with empty PITR history | It fills over 7 days. The old project (frozen) stays as the recovery point until D+14. Update the RECOVERY_DRILL target project before the Jan 5–9 drill. |
+| The Jan 5–9 recovery drill and the Feb tabletop reference Singapore | Update RECOVERY_DRILL.md and BACKUPS_AND_ALERTS.md in a follow-up docs PR right after cutover. |
+
+### 8.2 Guam mirror code (48 USC 1421i)
+
+Guam's income tax is a mirror of the US Internal Revenue Code. Under 48 USC 1421i(e), "United States" in the mirrored code can read as "Guam" when applied to Guam taxpayers and Guam returns. A strict reading could treat Guam-only return information under the Guam mirror of §7216 as allowed to stay "in Guam", not in "the United States". Counsel needs to answer this (`gate-p4-a1`). It does not block the move. Oregon hosting meets the federal rule for federal returns (Forms 941 and W-2 filed with the IRS/SSA, and federal individual returns), and is plainly better than Singapore under either reading. No major cloud provider offers a Guam region, so "keep it in Guam" is not a practical hosting option.
+
+### 8.3 Needs Leon
+
+| # | Question | Recommendation |
+|---|---|---|
+| Q1 | The legacy `cornerstone-tax` app keeps its database in Neon `ap-southeast-2` (Sydney), stores files in S3 bucket `cornerstone-accounting-documents` (`ap-southeast-2`) and runs on Render Singapore. Does it hold client tax documents or intake data? | If yes, it needs its own move plan (separate repo) before Tax season. Check what is in that bucket and database without opening any files. |
+| Q2 | R2 location hints are best-effort. Is "best-effort western US" enough for §7216, or must Payroll PDFs be in a guaranteed US region? | For this cutover, use R2 `wnam`, which needs no code change. If counsel wants a guarantee, move Payroll documents to S3 `us-west-2` in a follow-up. That needs a small code change because `r2_storage_service.rb` and `storage.yml` hard-code `region: auto`, and `StagingStoragePolicy` checks the endpoint. Decide before the rehearsal so documents move only once. |
+| Q3 | Which window? | A Saturday 18:00–20:00 ChST, at least 48 h before any payday, deposit or filing deadline, and after the rehearsal. |
+| Q4 | Custom API domains (for example `api.payroll.shimizu-technology.com`) instead of new `onrender.com` names? | Not for this cutover, because they add DNS and TLS steps to the window. Add them later so any future move is a DNS-only change. |
+| Q5 | The Resend sending region for `shimizu-technology.com` (check the dashboard). | If it is `ap-northeast-1`, plan a separate change to `us-east-1`. That requires deleting the domain, adding it back and updating DNS, which affects every Shimizu app that sends from it. |
+| Q6 | After D+14, keep an archive of the Singapore database? | No archive in Singapore. If wanted, keep a `pg_dump` in a locked `us-west-2` bucket, then delete the Neon project. |
+| Q7 | OpenRouter (AI) receives some data from the worker. | Not a hosting issue. Add it to the §7216 counsel packet as a possible disclosure. |
+| Q8 | AIRE's production database and app are also in Singapore. | AIRE is a different data owner and not tax data. Leave it as is and only repoint the URL (C11). |
+| Q9 | Approve the D+14 decommission and the gate that Tax Practice for Org #1 cannot activate until Singapore is empty. | Approve. |
+
+---
+
+## 9. Staging rehearsal (D-7)
+
+Move staging end to end with this same runbook, using staging's own resources. Staging is a production clone, so the rehearsal uses production-shaped data and its real size.
+
+1. **Database:** create a throwaway Neon project "Cornerstone Payroll staging rehearsal" in `aws-us-west-2` with the same owner role name. Bring up the runner. Run §3.1 with source = the staging branch's direct endpoint `ep-summer-bird-a13f6coa`, then §3.2 fingerprint → `FINGERPRINT_MATCH`.
+2. **Services:** create `cornerstone-payroll-staging-usw` and its worker in Oregon. Copy env from the suspended Singapore staging pair with the §2.3 staging overrides: `STAGING_DATABASE_HOSTS` and the URLs point at the rehearsal project; `PRODUCTION_DATABASE_HOSTS` and `PRODUCTION_INTEGRATION_HOSTS` include **both** old and new production hosts. Follow [STAGING_ENVIRONMENT.md](../STAGING_ENVIRONMENT.md): run `staging:clone:quarantine` and `staging:clone:verify` before any worker starts, with outbound containment on.
+3. **Run C2–C14 against staging,** with these substitutions:
+   - Old and new staging services in place of production.
+   - The staging Netlify site (`cornerstone-payroll-staging.netlify.app`) in place of the two production sites.
+   - `aire-services-staging` in place of AIRE.
+   - No Resend, Route 53 or GuardDuty steps; staging rejects the tax bucket variables by design.
+   Time every step.
+4. **S3/R2:** the real D-3 bulk copy and checksum and Object Lock checks rehearse §3.3 on production data, since a copy is safe to repeat and changes nothing at the source. Rehearse the R2 copy into a scratch `wnam` bucket only if Q2 is still open.
+5. **Latency:** run the §7 command from the Cornerstone office against the Oregon staging host.
+6. **Things to prove that the window relies on:**
+   - the runner image tools;
+   - the Render maintenance-mode PATCH, the suspend/resume calls and the `suspended` poll;
+   - the worker flow from D-3 and C13: hold-command build, then resume, start-command PATCH, cached redeploy and heartbeat, with timings;
+   - `copy_lifecycle.sh` against the real buckets;
+   - `postcheck_emp.sh` on the staging employee service, if one exists, or on NEW_EMP at D-3;
+   - the `pg_restore --exit-on-error` result on Neon (any `cloud_admin` object);
+   - the exact code returned by the employee-surface POST probe (C13);
+   - Solid Cache, Queue and Cable against the `-pooler` endpoint with `DB_PREPARED_STATEMENTS=false`;
+   - `SHOW timezone` = `UTC`;
+   - the D-1 pre-build assertions run against the staging site.
+7. **Clean up:** suspend the rehearsal staging services. Delete the rehearsal Neon project after cutover, when staging moves to a branch of the new production project.
+
+**What the rehearsal proves:**
+
+- The `postgres:17` runner can reach both regions.
+- The dump and restore keep RLS, policies, grants, default privileges, SECURITY DEFINER ownership, sequences, extensions and triggers. The fingerprint diff and `rls:status` show it.
+- Encrypted columns decrypt with the existing master key.
+- Rails boots in Oregon with `RLS_CONTEXT_GUARD_MODE=raise` against the copied database.
+- The staging deny-lists block the new production hosts.
+- The Render maintenance-mode API works, and so does the `WRITE_MAINTENANCE` flow on a fresh service.
+- The Netlify rebuild against a new API host works.
+- The real timing for §4.3 and real latency for §7.
+
+**What it does not prove:**
+
+- RLS and the isolated runtime. The staging clone has no `payroll_app` role, and `rls:status` there reports `phase: not_installed`, `enforced_tables: 0`. Only the D-3 production dry run (§3.1–3.2) proves that RLS, `payroll_app` grants and `isolated_runtime` survive the copy.
+- Production Clerk, because staging uses the development instance.
+- The production Netlify edge function context.
+- The Resend webhook, Route 53 checks and GuardDuty in `us-west-2` (C14 step 6 covers GuardDuty on the night).
+- AIRE production delivery.
+- The behavior of real staff tabs and kiosk tablets.
+
+C14 covers these on the night, and R1 is the safety net.
+
+---
+
+## 10. Staging rehearsal results (Dec 11–12, 2026)
+
+Run against the Oregon staging copy only: Neon `snowy-meadow-56858387` (`aws-us-west-2`, endpoint `ep-soft-dream-are1lh2g`), Render `cornerstone-payroll-staging-usw` (`srv-dcdnkua9lscs73fhs7u0`) and its worker (`srv-dcdnmgq9lscs73fi1e40`), and Netlify `cornerstone-payroll-staging-usw`. The database steps used that copy as the source and a scratch database, `rehearsal_target`, on the same endpoint as the target. The scratch database was deleted afterwards. No production service, bucket, DNS record or env var was read or written, and nothing connected to the production endpoint `ep-bold-lab`. The Singapore staging web was resumed twice, only for the speed measurements, then suspended again. Each resume ran its normal pre-deploy (`db:safe_prepare`, no pending migrations) against the Singapore staging branch (`ep-summer-bird`), which lives inside the production Neon project. No dump was taken from that branch, so the Singapore → Oregon copy time is still an estimate.
+
+### 10.1 Measured steps
+
+| Plan step | What ran | Time | Result |
+|---|---|---|---|
+| D-3 first deploy of current `main` on the Oregon copy | resume → deploy `919c53bc2`, pre-deploy migrations | 120 s (second try) | First try failed in pre-deploy: the copy needed `payroll_child_companies:backfill` before migration `20261126070000` (§10.4). |
+| §3.1 step 0 / 1b | host, database, user and timezone checks; `pg_db_role_setting` | seconds | No per-database or per-role settings. Timezone `GMT`. |
+| §3.1 recreate target | Neon `DELETE` + `POST` database, then poll operations | 2 s + 4 s | Works. Calls return before operations finish, so poll. |
+| §3.1 step 2 copy | `pg_dump -Fc \| pg_restore --exit-on-error` from the Oregon Render shell, 109 MB | 37 s | Stops on 2 `cloud_admin` DEFAULT ACL entries. With the TOC list: exit 0. |
+| §3.2 fingerprint | both sides, then `diff` | ≈ 5 s per side | 5 false ACL mismatches until `acldefault()` normalization; then `FINGERPRINT_MATCH` (2,217 lines, 344 tables). |
+| C2 `WRITE_MAINTENANCE` on | env PUT + deploy | 93–95 s to Live | POSTs return `503 write_maintenance` once the old instance drains, within about 30 s after Live. |
+| C4 Render maintenance mode | PATCH `maintenanceMode.enabled` true, then false | ≤ 1 s each | HTML 503 page on every path, API included. |
+| C5 lock / R1 unlock | `ALTER DATABASE … default_transaction_read_only`, on the scratch database | instant | Lock works and `pg_dump` still reads. **Unlock as first written fails**; fixed with `PGOPTIONS` (§5 R1). |
+| §3.1 suspend + poll | `/suspend`, poll `suspended` | ≤ 1 s | Works. |
+| D-3 worker hold build | hold start command, resume | 102 s to Live | Logged `Payroll worker held on revision a903e4b45…`. |
+| C13 worker start (as first written) | resume, PATCH command, deploy retry loop | 113 s to Live, 119 s to heartbeat | Worked, but created 5 deploys (§4.2 C13 explains). A single cached deploy is 37 s. |
+| C13 reopen | delete `WRITE_MAINTENANCE`, deploy | 100 s to first 401 | `/health/dependencies` `{"status":"ok"}` with the worker up. |
+| C10 frontend | `npm run build` with the new `VITE_API_URL`; D-1 assertions; Netlify publish; live bundle and CSP check | build 65 s, publish 70 s | All assertions `OK`. The staff build bakes the API host into JS, `_headers` and `_redirects`. |
+| Resume of a suspended service | Singapore staging web | 79 s | A resume is a new deploy from the branch head (`service_resumed`), not a restart. |
+
+### 10.2 Plan corrections (all applied above)
+
+1. **Resume deploys the branch head.** Pin every Oregon service, and the old worker from C2, to `region-move/pinned` (§2.1 note, C2, R1). `main` moved during the rehearsal (#1202 merged), and the resumed worker built the newer commit.
+2. **C13 worker start** rewritten: set the start command while suspended, then resume, for one deploy. Parse Render JSON with `strict=False`.
+3. **R1 unlock** needs `PGOPTIONS='-c default_transaction_read_only=off'`.
+4. **Restore** always uses the TOC list that drops Neon's two `cloud_admin` DEFAULT ACL entries. It is no longer a contingency.
+5. **Fingerprint** compares effective ACLs through `acldefault()` and checks UTC equivalence (Neon reports `GMT`).
+6. **Neon database API** calls need an operations poll before the next step.
+7. **NEW_EMP checks** must not run Rails over the 512 MB SSH shell: it OOM-killed the staging web. Use a one-off job, or raise NEW_EMP to Standard for the window.
+8. **Kiosk probe code** with writes open is `401 kiosk_device_unauthorized`, on the staff web. Confirm it on NEW_EMP at D-3.
+9. **Render command fields** live under `serviceDetails.envSpecificDetails`.
+10. **Render's runtime has pg 18.7 tools,** a fallback runner for the database copy; S3 and R2 still need the runner image.
+11. **Staging uses `staging:readiness`,** not `production:readiness`. Staging has no RLS, so the staging rehearsal can't prove RLS (§9).
+
+### 10.3 Perceived speed (Dec 12, from Leon's Mac)
+
+Setup: Oregon staging ran current `main` (`cb9e3306d`, which includes the speed work #1201–#1205 and #1212) with a matching Netlify build. Singapore staging ran its `staging-v2` build (`515ad6236`, about 3,000 commits older). Both used the same data. Each figure is the median of 8 interleaved runs. One run times each request wave in parallel on reused connections, the way the browser loads the page. The figures cover the API critical path after sign-in; the Netlify static shell is the same CDN for both.
+
+| Page | Singapore, old build (waves) | Oregon, `main` (waves) |
+|---|---|---|
+| Home `/app` | 2.0 s (3), of which the dashboard report is 1.6 s | 2.9 s (2), of which the dashboard report is 2.5 s |
+| Pay periods | 0.66 s (3) | 0.90 s (2) |
+| Pay run, committed | 1.9 s (5 + a JS chunk) | 1.4 s (3) |
+| Employee overview | 0.51 s (3) | 0.87 s (2) |
+
+What the numbers say:
+
+- **Network cost of Oregon:** about **+130–170 ms per sequential round trip** from Leon's Mac (`/up` on a reused connection: 121 ms vs 251 ms). The app reaches its database in 2 ms in Oregon, so queries do not get slower.
+- **#1212 cut a round trip from every page.** `main` now loads `/auth/me` and `/companies` together, then the page's own data. Home, Pay periods and the employee page pay the extra cost twice, about **+0.3 s**. The pay run pays it three times, about **+0.5 s**. Even so, the pay run on `main` from Oregon (1.4 s) is faster than the old build from Singapore (1.9 s).
+- **Most of the remaining Oregon-vs-Singapore gap on staging is server time, not distance.** Sequential requests with no other load: `employees/:id` 145 ms vs 37 ms, `pay_periods/:id` 173 ms vs 85 ms, `reports/dashboard` 3.3 s vs 1.4 s. These come from `main`'s code against the older build, on a 0.5-CPU Starter instance. Production runs `main` on Standard, so measure those three endpoints on production after the move, or on staging at the same build, before blaming the region.
+- **The biggest "feels slow" item is the Home dashboard report** (1.4–3.3 s of server time), whatever the region. Making it cheaper, or loading it after the rest of Home, would help more than the move costs.
+
+How to repeat this: mint a short-lived session for the staging tester through the Clerk **development** instance's backend API (`POST /v1/sessions`, then `POST /v1/sessions/{id}/tokens`), keep the token in a private file, time the page waves in §10.3 against both hosts, and read server time from the Render logs (`Completed … in Nms`). Revoke the session afterwards. Never paste the token or a sign-in ticket into a browser URL or a chat.
+
+### 10.4 Staging clone gaps found
+
+The Oregon copy was cloned from the Singapore staging branch, which was last refreshed on Oct 25, 2026. Production has since run one-off tasks that staging never got:
+
+- `payroll_child_companies:backfill`, needed before migration `20261126070000`. It ran on the Oregon copy during this rehearsal, as a temporary pre-deploy step that was then removed.
+- `employees:encrypt_contractor_eins` (230 rows on staging). It was not run, so `staging:readiness` fails only on `persisted encrypted data can be decrypted`.
+
+Refresh the staging clone from production (per `STAGING_ENVIRONMENT.md`) before the D-7 rehearsal, so staging runs the production SHA on production-shaped data.
+
+### 10.5 Go/no-go checklist for Leon
+
+Answer each before approving a date. Any "no" moves the date.
+
+| # | Check | Owner | Status Dec 12 |
+|---|---|---|---|
+| 1 | Speed work merged and deployed to production (#1201–#1205, #1212) | Lead | merged; measured on staging at `cb9e3306d` |
+| 2 | Q2 decided (R2 `wnam` or S3 for Payroll PDFs) and Q1 checked (legacy `cornerstone-tax` data) | Leon | open |
+| 3 | Prep PR merged: hosts, deny-lists, CSP, `region: oregon` (§4.1 D-14) | Lead | open |
+| 4 | Staging clone refreshed from production, and §9 rehearsal re-run end to end with §10 fixes | Lead | first partial run done (§10) |
+| 5 | Latency measured from the Cornerstone office and one phone (§7), with the per-page cost accepted (about +0.3–0.5 s per page from Leon's Mac) | Leon | Leon's Mac only |
+| 6 | Home dashboard report cost understood: fix before the move, or accept it | Leon | measured, not fixed |
+| 7 | D-3 dry run: production copy into Oregon, `FINGERPRINT_MATCH`, RLS `isolated_runtime` ready, cross-region copy time recorded (≤ 8 min, or §4.3 updated) | Lead | not started |
+| 8 | NEW_EMP checks proven without SSH Rails (one-off job or Standard plan) | Lead | not started |
+| 9 | `region-move/pinned` branch on the production SHA; all Oregon services on it | Lead | not started |
+| 10 | Verifier (Benjo or Mark) booked; staff, MoSa's, JMC and AIRE told; no payday, deposit or filing deadline within 48 h | Leon | open |
+| 11 | New paid resources approved: Oregon Key Value Starter (+$10/mo), four `us-west-2` buckets, GuardDuty plan, runner | Leon | open; none created |
+

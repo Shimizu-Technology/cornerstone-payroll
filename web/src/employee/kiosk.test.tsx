@@ -281,7 +281,8 @@ describe('KioskScreen', () => {
     await flush();
     expect(undoSpy).toHaveBeenCalledWith('kiosk_dev_fixture', 'kiosk_ses_ana', { actionKey: sentKey });
     expect(greeting('Ana C.')).toBeTruthy();
-    expect(screen.getByText('Undone.')).toBeTruthy();
+    expect(screen.getByText('Undone. Your clock-in was taken back.')).toBeTruthy();
+    expect(screen.getByText("You're still clocked out.")).toBeTruthy();
     expect(endSpy).not.toHaveBeenCalled();
 
     // Clock in again and let the 5-second auto-return clear to idle and end the session.

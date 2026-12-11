@@ -56,7 +56,7 @@ RSpec.describe "Employee link lifecycle", type: :request do
 
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.fetch("roles")).to eq("staff" => false, "client" => false, "employee_links_count" => 1, "tax_staff" => false,
-        "tax_workspace_active" => false)
+        "tax_workspace_active" => false, "tax_client_links_count" => 0)
       expect(pending_user.reload).to have_attributes(clerk_id: "user_riley", invitation_status: "accepted")
       expect(link.reload).to have_attributes(status: "active", invite_token_digest: nil, invite_code_digest: nil)
       expect(link.activated_at).to be_present

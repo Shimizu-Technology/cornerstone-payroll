@@ -307,3 +307,24 @@ class TaxPracticeLogPrivacy
 end
 
 Rails.application.config.middleware.insert_before Rails::Rack::Logger, TaxPracticeLogPrivacy
+
+# Public Website forms (#988) take visitor names, contact details, and free
+# text that may hold an SSN or bank number until WebsiteSensitivePatternRedactor
+# runs in the controller. Every string value on that endpoint, top-level,
+# nested, or in the query string, is masked in request logs.
+class WebsiteFormLogPrivacy
+  FILTERS = [ ->(_key, value) { value.replace("[FILTERED]") if value.is_a?(String) } ].freeze
+
+  def initialize(app)
+    @app = app
+  end
+
+  def call(env)
+    if WebsiteFormBodyLimit.form_path?(env)
+      env["action_dispatch.parameter_filter"] = Array(env["action_dispatch.parameter_filter"]) + FILTERS
+    end
+    @app.call(env)
+  end
+end
+
+Rails.application.config.middleware.insert_before Rails::Rack::Logger, WebsiteFormLogPrivacy

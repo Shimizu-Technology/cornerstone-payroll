@@ -1,3 +1,5 @@
+import { trackedFetch } from '@/lib/tracked-fetch';
+
 export const SUPPORT_HEADER = 'X-View-As-Grant';
 const STORAGE_KEY = 'payroll-support-view';
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -38,7 +40,7 @@ export function supportRequest(
   base: string, clerkToken: string | null, method: 'GET' | 'DELETE', signal?: AbortSignal,
 ): Promise<Response> {
   const url = new URL(base.replace(/\/$/, '') + '/auth/view_as', window.location.origin);
-  return fetch(url, {
+  return trackedFetch(url, {
     method, signal, cache: 'no-store', credentials: 'omit', redirect: 'error',
     headers: {
       [SUPPORT_HEADER]: supportToken ?? '',

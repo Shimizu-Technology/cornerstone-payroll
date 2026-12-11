@@ -5,7 +5,10 @@ require_relative "../db/migrate/support/isolated_tax_rls_runtime_functions"
 require_relative "../db/migrate/support/tax_audit_log_guards"
 require_relative "../db/migrate/support/tax_practice_access_guards"
 require_relative "../db/migrate/support/tax_client_master_guards"
+require_relative "../db/migrate/support/tax_client_portal_guards"
 require_relative "../db/migrate/support/tax_return_workflow_guards"
+require_relative "../db/migrate/support/tax_compliance_template_guards"
+require_relative "../db/migrate/support/website_module_guards"
 
 module RlsDatabase
   class InvalidRuntimeRoleError < RuntimeError; end
@@ -136,6 +139,7 @@ module RlsDatabase
       end
     end
     install_tax_policies!(connection)
+    install_website_policies!(connection)
   end
 
   # Reinstalls the registered Tax policies (always enabled and forced) on every
@@ -147,6 +151,19 @@ module RlsDatabase
       connection.transaction do
         connection.execute("SET LOCAL lock_timeout = '3s'")
         install_tax_policy!(connection, table)
+      end
+    end
+  end
+
+  # Reinstalls the registered dual-scope Website policies (always enabled and
+  # forced) on every Website table that exists, so a schema load restores them.
+  def self.install_website_policies!(connection)
+    RlsTables::RLS_WEBSITE_PROTECTED_TABLES.each do |table|
+      next unless connection.select_value("SELECT to_regclass(#{connection.quote(table)}) IS NOT NULL")
+
+      connection.transaction do
+        connection.execute("SET LOCAL lock_timeout = '3s'")
+        install_website_policy!(connection, table)
       end
     end
   end
@@ -344,9 +361,13 @@ module RlsDatabase
   # - tax_staff (staff: :all) or tax_staff_select (staff: :select): the
   #   organization under app.tax_scope = 'staff'.
   # - portal: { client_column:, visible_column: nil, condition: nil,
-  #   commands: [:select] }: tax_portal_select/insert/update for that
+  #   commands: [:select], insert_condition: nil, update_condition: nil,
+  #   organization_wide: false }: tax_portal_select/insert/update for that
   #   organization's client, and only rows where visible_column is true and
-  #   the trusted SQL condition holds.
+  #   the trusted SQL condition holds. insert_condition is added to the INSERT
+  #   check and update_condition to both UPDATE clauses. organization_wide: true
+  #   (no client_column) is for organization configuration a portal may read,
+  #   such as workflow stages.
   # - intake: { submission_column:, commands: [:select, :insert],
   #   insert_condition: nil, update_condition: nil }: tax_intake_select/insert/
   #   update for the one submission; the conditions are trusted SQL fragments
@@ -356,27 +377,42 @@ module RlsDatabase
     tax_isolation tax_system tax_staff tax_staff_select tax_portal_select tax_portal_insert tax_portal_update
     tax_intake_select tax_intake_insert tax_intake_update
   ].freeze
+  WEBSITE_POLICY_NAMES = %w[
+    website_isolation website_system website_org website_org_select website_company website_company_select
+    website_public_insert
+  ].freeze
   POLICY_COMMANDS = { "ALL" => "*", "SELECT" => "r", "INSERT" => "a", "UPDATE" => "w", "DELETE" => "d" }.freeze
-  ISOLATED_GUC_READERS = IsolatedTaxRlsRuntimeFunctions::GUC_READERS.keys.map { |name| "#{name}()" }.freeze
+  ISOLATED_GUC_READERS = (
+    IsolatedTaxRlsRuntimeFunctions::GUC_READERS.keys.map { |name| "#{name}()" } +
+    [ WebsiteModuleGuards::WEBSITE_COMPANY_ID_READER_SIGNATURE ]
+  ).freeze
   # Isolated SECURITY DEFINER function => provolatile. Phase 3 registers the
-  # portal and domain functions here.
+  # portal and Website domain/audit functions here.
   ISOLATED_SECURITY_DEFINER_FUNCTIONS = {
     IsolatedTaxRlsRuntimeFunctions::RUNTIME_STATE_SIGNATURE => "s",
     TaxAuditLogGuards::APPEND_SIGNATURE => "v",
     TaxPracticeAccessGuards::GRANT_LOOKUP_SIGNATURE => "s",
     TaxClientMasterGuards::EMAIL_MATCH_SIGNATURE => "s",
-    TaxClientMasterGuards::COMPANY_LINKS_SIGNATURE => "s"
+    TaxClientMasterGuards::COMPANY_LINKS_SIGNATURE => "s",
+    TaxComplianceTemplateGuards::REGION_POLICY_LOOKUP_SIGNATURE => "s",
+    TaxClientPortalGuards::LINKS_FOR_USER_SIGNATURE => "s",
+    TaxClientPortalGuards::INVITE_BY_DIGEST_SIGNATURE => "s",
+    WebsiteModuleGuards::APPEND_SIGNATURE => "v",
+    WebsiteModuleGuards::DOMAIN_RESOLVE_SIGNATURE => "s"
   }.freeze
   # Append-only isolated table => [trigger function, { trigger => tgtype }].
   ISOLATED_APPEND_ONLY_TRIGGERS = {
     TaxAuditLogGuards::TABLE => [ TaxAuditLogGuards::TRIGGER_FUNCTION_SIGNATURE, TaxAuditLogGuards::TRIGGERS ].freeze,
     TaxReturnWorkflowGuards::EVENTS_TABLE => [
       TaxReturnWorkflowGuards::APPEND_ONLY_FUNCTION_SIGNATURE, TaxReturnWorkflowGuards::APPEND_ONLY_TRIGGERS
+    ].freeze,
+    WebsiteModuleGuards::AUDIT_TABLE => [
+      WebsiteModuleGuards::AUDIT_TRIGGER_FUNCTION_SIGNATURE, WebsiteModuleGuards::AUDIT_TRIGGERS
     ].freeze
   }.freeze
   # Registered isolated tables payroll_app may only read; writes go through a
   # SECURITY DEFINER function.
-  ISOLATED_SELECT_ONLY_TABLES = %w[tax_audit_logs].freeze
+  ISOLATED_SELECT_ONLY_TABLES = %w[tax_audit_logs website_audit_logs].freeze
   # Registered isolated tables payroll_app may read and insert into, never
   # update, delete or truncate (#972).
   ISOLATED_INSERT_ONLY_TABLES = [ TaxReturnWorkflowGuards::EVENTS_TABLE ].freeze
@@ -446,14 +482,27 @@ module RlsDatabase
     policies << (staff == :all ? [ "tax_staff", "ALL", true, scoped.call("staff"), scoped.call("staff") ] :
       [ "tax_staff_select", "SELECT", true, scoped.call("staff"), nil ])
     if portal
-      portal = tax_context_options(portal, %i[client_column visible_column condition commands], required: :client_column)
-      read = "#{scoped.call('portal')} AND #{column.call(portal[:client_column])} = #{helper.call('app_try_tax_client_id')}"
+      organization_wide = portal.to_h.symbolize_keys[:organization_wide] == true
+      portal = tax_context_options(portal,
+        %i[client_column visible_column condition commands insert_condition update_condition organization_wide],
+        required: (:client_column unless organization_wide))
+      raise ArgumentError, "An organization_wide portal policy has no client_column" if organization_wide && portal[:client_column]
+      # An organization's shared, non-client rows (active stages, published
+      # templates) are read-only to every portal session.
+      if organization_wide && tax_commands(portal.fetch(:commands, [ :select ])) != [ :select ]
+        raise ArgumentError, "An organization_wide portal policy is read-only"
+      end
+
+      read = scoped.call("portal")
+      read += " AND #{column.call(portal[:client_column])} = #{helper.call('app_try_tax_client_id')}" unless organization_wide
       read += " AND #{column.call(portal[:visible_column])} = true" if portal[:visible_column]
       read += " AND (#{portal[:condition]})" if portal[:condition]
+      insert = portal[:insert_condition] ? "#{read} AND (#{portal[:insert_condition]})" : read
+      update = portal[:update_condition] ? "#{read} AND (#{portal[:update_condition]})" : read
       commands = tax_commands(portal.fetch(:commands, [ :select ]))
       policies << [ "tax_portal_select", "SELECT", true, read, nil ] if commands.include?(:select)
-      policies << [ "tax_portal_insert", "INSERT", true, nil, read ] if commands.include?(:insert)
-      policies << [ "tax_portal_update", "UPDATE", true, read, read ] if commands.include?(:update)
+      policies << [ "tax_portal_insert", "INSERT", true, nil, insert ] if commands.include?(:insert)
+      policies << [ "tax_portal_update", "UPDATE", true, update, update ] if commands.include?(:update)
     end
     if intake
       intake = tax_context_options(intake, %i[submission_column commands insert_condition update_condition], required: :submission_column)
@@ -472,7 +521,7 @@ module RlsDatabase
     options = options.to_h.symbolize_keys
     unknown = options.keys - allowed
     raise ArgumentError, "Unknown Tax policy options: #{unknown.join(', ')}" if unknown.any?
-    raise ArgumentError, "Tax policy option #{required} is required" if options[required].blank?
+    raise ArgumentError, "Tax policy option #{required} is required" if required && options[required].blank?
 
     options
   end
@@ -486,6 +535,63 @@ module RlsDatabase
     commands
   end
   private_class_method :tax_commands
+
+  def self.install_website_policy!(connection, table, **options)
+    options = RlsTables::RLS_WEBSITE_POLICY_OPTIONS.fetch(table, {}) if options.empty?
+    connection.execute(install_website_policy_sql(connection.select_value("SELECT current_schema()"), table, **options))
+  end
+
+  def self.install_website_policy_sql(schema, table, **options)
+    target = "#{PG::Connection.quote_ident(schema)}.#{PG::Connection.quote_ident(table)}"
+    statements = [
+      "ALTER TABLE #{target} ENABLE ROW LEVEL SECURITY",
+      "ALTER TABLE #{target} FORCE ROW LEVEL SECURITY"
+    ]
+    statements += WEBSITE_POLICY_NAMES.map { |name| "DROP POLICY IF EXISTS #{name} ON #{target}" }
+    statements += website_policies(schema, **options).map do |name, command, permissive, using, check|
+      [
+        "CREATE POLICY #{name} ON #{target} AS #{permissive ? 'PERMISSIVE' : 'RESTRICTIVE'} FOR #{command}",
+        ("USING (#{using})" if using), ("WITH CHECK (#{check})" if check)
+      ].compact.join(" ")
+    end
+    "#{statements.join(";\n")};"
+  end
+
+  def self.website_policy_signatures(**options)
+    website_policies("public", **options).map do |name, command, permissive|
+      "#{name}:#{POLICY_COMMANDS.fetch(command)}:#{permissive ? 'permissive' : 'restrictive'}"
+    end.sort
+  end
+
+  # [name, command, permissive, USING, WITH CHECK] for each dual-scope Website
+  # policy (#986). Never unlocks on Payroll's app.rls_mode = 'system', Tax's
+  # app.rls_mode = 'tax_system', or rls_admin.rls_kill_switch.
+  def self.website_policies(schema, scope_access: :all, public_write: false)
+    raise ArgumentError, "scope_access must be :all or :select" unless %i[all select].include?(scope_access)
+
+    helper = ->(name) { "#{PG::Connection.quote_ident(schema)}.#{name}()" }
+    system = "current_setting('app.rls_mode', true) = 'website_system' AND #{helper.call('app_try_website_scope')} = 'system'"
+    org = "company_id IS NULL AND organization_id = #{helper.call('app_try_organization_id')} " \
+      "AND #{helper.call('app_try_website_org_scope')} = 'true'"
+    company = "company_id = #{helper.call('app_try_website_company_id')} AND organization_id = #{helper.call('app_try_organization_id')} " \
+      "AND #{helper.call('app_try_website_company_scope')} = 'true'"
+    public_insert = "tenant_site_id = #{helper.call('app_try_website_public_site_id')}"
+    guards = [ system, org, company, (public_insert if public_write) ].compact.map { |part| "(#{part})" }.join(" OR ")
+
+    policies = [
+      [ "website_isolation", "ALL", false, guards, guards ],
+      [ "website_system", "ALL", true, system, system ]
+    ]
+    if scope_access == :all
+      policies << [ "website_org", "ALL", true, org, org ]
+      policies << [ "website_company", "ALL", true, company, company ]
+    else
+      policies << [ "website_org_select", "SELECT", true, org, nil ]
+      policies << [ "website_company_select", "SELECT", true, company, nil ]
+    end
+    policies << [ "website_public_insert", "INSERT", true, nil, public_insert ] if public_write
+    policies
+  end
 
   def self.isolated_tables
     (RlsTables::RLS_TAX_PROTECTED_TABLES + RlsTables::RLS_WEBSITE_PROTECTED_TABLES).uniq.sort
@@ -584,7 +690,7 @@ module RlsDatabase
     # runtime role, where it exists, may never write. SELECT is required only
     # where the runtime role is, so an owner-connected test database on a
     # cluster that already has payroll_app doesn't fail closed.
-    (ISOLATED_SELECT_ONLY_TABLES & RlsTables::RLS_TAX_PROTECTED_TABLES).each do |table|
+    (ISOLATED_SELECT_ONLY_TABLES & isolated_tables).each do |table|
       relation = "to_regclass(#{connection.quote(table)})"
       privileges = connection.select_one(<<~SQL)
         SELECT has_table_privilege('public', #{relation}, 'INSERT,UPDATE,DELETE,TRUNCATE') AS public_can_write,
@@ -599,7 +705,7 @@ module RlsDatabase
         failures << "payroll_app must hold SELECT only on #{table}"
       end
     end
-    (ISOLATED_INSERT_ONLY_TABLES & RlsTables::RLS_TAX_PROTECTED_TABLES).each do |table|
+    (ISOLATED_INSERT_ONLY_TABLES & isolated_tables).each do |table|
       relation = "to_regclass(#{connection.quote(table)})"
       privileges = connection.select_one(<<~SQL)
         SELECT has_table_privilege('public', #{relation}, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE') AS public_can_access,
@@ -622,7 +728,7 @@ module RlsDatabase
   # events, call the SECURITY INVOKER guard with a pinned search_path, and have
   # no column list, so a grant drift still can't change a row.
   def self.isolated_append_only_failures(connection)
-    ISOLATED_APPEND_ONLY_TRIGGERS.select { |table, _| RlsTables::RLS_TAX_PROTECTED_TABLES.include?(table) }
+    ISOLATED_APPEND_ONLY_TRIGGERS.select { |table, _| isolated_tables.include?(table) }
       .flat_map do |table, (function, triggers)|
         guard = "to_regprocedure(#{connection.quote(function)})"
         ready = connection.select_value(<<~SQL)

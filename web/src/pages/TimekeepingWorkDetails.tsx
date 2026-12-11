@@ -49,8 +49,9 @@ function LineSummary({ line }: { line: WorkDetailLine }) {
   );
 }
 
-function CorrectionForm({ item, catalog, rules, onDone, onConflict }: {
-  item: WorkDetailItem; catalog: WorkChoiceCatalog; rules: WorkRules; onDone: (message: string) => void; onConflict: () => void;
+function CorrectionForm({ item, catalog, rules, onDone, onConflict, conflictNotice, onClearConflict }: {
+  item: WorkDetailItem; catalog: WorkChoiceCatalog; rules: WorkRules; onDone: (message: string) => void; onConflict: (message: string) => void;
+  conflictNotice: string; onClearConflict: () => void;
 }) {
   async function save(body: CorrectionSubmit, confirmed: boolean) {
     const request = { ...body, expected_version: item.version, ...(confirmed ? { export_acknowledged: true } : {}) };
@@ -61,6 +62,7 @@ function CorrectionForm({ item, catalog, rules, onDone, onConflict }: {
   return (
     <WorkLinesCorrectionForm label={`Correct ${item.employee.name} on ${item.work_date}`} lines={item.lines} workDate={item.work_date}
       totalMinutes={item.total_minutes} catalog={catalog} rules={rules} save={save} onConflict={onConflict}
+      conflictNotice={conflictNotice} onClearConflict={onClearConflict}
       onDone={() => onDone(`Corrected ${item.employee.name}'s time for ${dayLabel(item.work_date)}.`)} />
   );
 }
@@ -69,6 +71,7 @@ function ItemRow({ item, catalog, rules, onChanged, onConflict, approve }: {
   item: WorkDetailItem; catalog: WorkChoiceCatalog | null; rules: WorkRules; onChanged: (message: string) => void; onConflict: () => void; approve?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [conflictNotice, setConflictNotice] = useState('');
   const [approving, setApproving] = useState(false);
   const [approveError, setApproveError] = useState('');
   const missing = item.lines.some((line) => line.missing.length > 0);
@@ -76,6 +79,8 @@ function ItemRow({ item, catalog, rules, onChanged, onConflict, approve }: {
   // Why Approve is off, said in words (a tooltip alone never reaches touch or screen readers).
   const approveWhy = blocked ? "This is your own time, so someone else has to approve it." : missing ? 'Correct the missing details first, then approve.' : '';
   const whyId = `why-${item.key.replace(/[^a-z0-9]/gi, '-')}`;
+  const itemId = item.kind === 'shift' ? (item.shift_id ?? item.key) : (item.work_log_id ?? item.key);
+  const formKey = `${item.kind}:${itemId}:${item.version}`;
 
   async function approveLog() {
     if (!item.work_log_id) return;
@@ -115,7 +120,7 @@ function ItemRow({ item, catalog, rules, onChanged, onConflict, approve }: {
             </Button>
           )}
           {catalog && (
-            <Button type="button" size="sm" variant="outline" onClick={() => setOpen((value) => !value)} aria-expanded={open} disabled={blocked}>
+            <Button type="button" size="sm" variant="outline" onClick={() => { setConflictNotice(''); setOpen((value) => !value); }} aria-expanded={open} disabled={blocked}>
               <Pencil aria-hidden="true" className="mr-1 size-4" />
               {open ? 'Close' : 'Correct'}
             </Button>
@@ -131,7 +136,16 @@ function ItemRow({ item, catalog, rules, onChanged, onConflict, approve }: {
         </div>
       )}
       {open && catalog && !blocked && (
-        <CorrectionForm item={item} catalog={catalog} rules={rules} onConflict={onConflict} onDone={(message) => { setOpen(false); onChanged(message); }} />
+        <CorrectionForm
+          key={formKey}
+          item={item}
+          catalog={catalog}
+          rules={rules}
+          conflictNotice={conflictNotice}
+          onClearConflict={() => setConflictNotice('')}
+          onConflict={(message) => { setConflictNotice(message); onConflict(); }}
+          onDone={(message) => { setConflictNotice(''); setOpen(false); onChanged(message); }}
+        />
       )}
     </li>
   );

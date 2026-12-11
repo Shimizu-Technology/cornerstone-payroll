@@ -15,6 +15,8 @@ const STANDALONE = new Set([
   // The time supervisor workspace (#874) is its own shell, outside Layout.
   '/src/pages/supervisor/SupervisorWorkspace.tsx',
   '/src/pages/tenant/TenantComingSoon.tsx',
+  // The curated public Website templates (#988) mount outside the signed-in app.
+  '/src/pages/website/PublicWebsitePreview.tsx',
 ]);
 
 function withoutComments(source: string): string {

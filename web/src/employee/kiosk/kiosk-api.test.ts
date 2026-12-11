@@ -58,4 +58,16 @@ describe('kiosk-api transport and error parsing', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     await assertion;
   });
+
+  it('sends sessions/end with keepalive so a page change cannot cancel it, and other calls without', async () => {
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response('{}', { status: 202, headers: { 'Content-Type': 'application/json' } })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await kioskApi.endSession('dev-tok', 'sess-tok');
+    await kioskApi.extendSession('dev-tok', 'sess-tok');
+
+    expect(fetchMock.mock.calls[0][0]).toMatch(/\/kiosk\/sessions\/end$/);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: 'POST', keepalive: true });
+    expect(fetchMock.mock.calls[1][1]).not.toHaveProperty('keepalive');
+  });
 });

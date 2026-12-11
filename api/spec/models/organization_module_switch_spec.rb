@@ -7,10 +7,11 @@ RSpec.describe OrganizationModuleSwitch, type: :model do
   let(:company) { create(:company, organization: organization) }
   let(:actor) { create(:user, organization: organization, company: company, role: :org_admin) }
 
-  it "defines the exact organization module switch keys, including the Tax Practice switches (#970)" do
+  it "defines the exact organization module switch keys, including the Tax Practice and Website switches (#970, #986)" do
     expect(described_class::KEYS).to eq(%w[
       org.firm_ops.enabled org.tax_staff_shared_login
       org.tax_practice.workspace org.tax_practice.client_portal org.tax_practice.public_intake
+      org.website.publishing
     ])
   end
 
