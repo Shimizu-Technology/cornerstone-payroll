@@ -32,7 +32,7 @@ afterEach(() => {
 
 describe('AccountSecurity', () => {
   it.each([
-    [false, false, false, 'Not set up yet', 'Set up text codes'],
+    [false, false, false, 'Not set up yet', 'Set up two-step sign-in'],
     [true, false, false, 'On', 'Save backup codes'],
     [true, true, false, 'On', 'Save backup codes'],
     [true, false, true, 'On', 'Add a passkey (optional)'],
@@ -62,7 +62,8 @@ describe('AccountSecurity', () => {
 
     const status = within(screen.getByRole('region', { name: 'Two-step sign-in' }));
     expect(status.getByText(expectedState)).toBeTruthy();
-    expect(status.getByText(textCodes ? 'Phone ending in 0219' : 'Not set up')).toBeTruthy();
+    expect(status.getByText('Text codes').nextElementSibling?.textContent).toBe(textCodes ? 'Phone ending in 0219' : 'Not set up');
+    expect(status.getByText('Authenticator app').nextElementSibling?.textContent).toBe('Not set up');
     expect(status.queryByText(/555555/)).toBeNull();
     expect(status.getByText(passkey ? 'Added' : 'Not added')).toBeTruthy();
     expect(status.getByText(backupCodes ? 'Created' : 'Not created')).toBeTruthy();
@@ -87,9 +88,8 @@ describe('AccountSecurity', () => {
 
     const status = within(screen.getByRole('region', { name: 'Two-step sign-in' }));
     expect(status.getByText('On')).toBeTruthy();
-    expect(status.getByText('Authenticator app')).toBeTruthy();
-    expect(status.getByText('Set up')).toBeTruthy();
-    expect(status.queryByText('Text codes')).toBeNull();
+    expect(status.getByText('Authenticator app').nextElementSibling?.textContent).toBe('Set up');
+    expect(status.getByText('Text codes').nextElementSibling?.textContent).toBe('Not set up');
     expect(status.getByRole('link', { name: nextStep })).toBeTruthy();
   });
 

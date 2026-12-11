@@ -272,7 +272,7 @@ describe('ClientEmployeeOverview', () => {
       fireEvent.click((await screen.findAllByRole('button', { name: 'Reply to Cornerstone' }))[0]);
       fireEvent.change(screen.getByRole('textbox', { name: 'Reply to Cornerstone' }), { target: { value: 'Confirmed.' } });
       fireEvent.click(screen.getByRole('button', { name: 'Send reply' }));
-      const dismiss = await screen.findByRole('button', { name: `Dismiss notification: ${toast}` });
+      const dismiss = await screen.findByRole('button', { name: 'Dismiss notification', description: toast });
       expect(apiMocks.appPost).toHaveBeenCalledWith(`/client/verification_items/${id}/respond`, { note: 'Confirmed.' });
       fireEvent.click(dismiss);
     }

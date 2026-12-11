@@ -9,10 +9,13 @@ module Timekeeping
   # (kiosk spec 6.2). PIN-only uniqueness is the system-assigned lookup digest
   # that PR B2 owns, and self-chosen PINs are refused in that mode; staff and
   # supervisors hand out system PINs there instead.
+  #
+  # Simple PINs (123456, 111111) are allowed when a person chooses one; the
+  # wrong-PIN lockout limits guessing. Generated PINs still skip them.
   module KioskPinPolicy
     RESET_PIN_LENGTH = 6
     # The most-guessed short PINs that are neither one digit repeated nor a
-    # straight run.
+    # straight run. Generated PINs avoid them.
     COMMON_PINS = %w[1212 1122 1313 2000 2580 0852 1004 6969 5683 121212 112233].to_set.freeze
 
     module_function
@@ -25,9 +28,6 @@ module Timekeeping
       unless confirmation.is_a?(String) && ActiveSupport::SecurityUtils.secure_compare(pin, confirmation)
         raise Kiosk::ValidationError.new("pin_confirmation_mismatch", "The two PINs don't match.")
       end
-      if weak?(pin)
-        raise Kiosk::ValidationError.new("weak_pin", "Choose a PIN that's harder to guess. Avoid repeated digits and counting up or down.")
-      end
 
       pin
     end
@@ -39,7 +39,9 @@ module Timekeeping
       raise Kiosk::ValidationError.new("pin_matches_worker_number", "Your PIN can't be the same as your worker number.")
     end
 
-    def weak?(pin)
+    # One digit repeated, a straight run up or down (wrapping 9 to 0), or a
+    # very common PIN. Only the generators use it.
+    def simple?(pin)
       digits = pin.chars.map(&:to_i)
       return true if digits.uniq.size == 1
       return true if digits.each_cons(2).all? { |a, b| b == (a + 1) % 10 }
@@ -48,12 +50,12 @@ module Timekeeping
       COMMON_PINS.include?(pin)
     end
 
-    # 6 random digits, redrawn while weak (spec 6.2) or equal to the worker's
-    # number, which a PIN may never be.
+    # 6 random digits, redrawn while simple or equal to the worker's number,
+    # which a PIN may never be.
     def generate_reset_pin(worker_code: nil)
       loop do
         pin = format("%0#{RESET_PIN_LENGTH}d", SecureRandom.random_number(10**RESET_PIN_LENGTH))
-        next if weak?(pin) || (worker_code.present? && pin == worker_code.to_s)
+        next if simple?(pin) || (worker_code.present? && pin == worker_code.to_s)
 
         return pin
       end

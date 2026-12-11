@@ -15,6 +15,15 @@ class PayrollInvitation
   PRIVILEGED_INVITATION_MESSAGE = "Only a super admin can invite, re-address or resend an Organization Admin or Super Admin."
   ACCEPTED_MESSAGE = "Clerk already accepted this invitation. Ask the recipient to sign in. If they still cannot sign in, an organization or platform admin can verify and bind their Clerk user ID."
 
+  # Where a Payroll invitation lands: sign-in, naming the invited login in the
+  # path (Clerk appends the ticket as a query), so the page can tell the
+  # invitee's own session from a different account's. Only a hint for the
+  # page: binding still checks the invitation's own metadata.
+  def self.landing_url(user)
+    frontend = ENV.fetch("FRONTEND_URL") { ENV.fetch("ALLOWED_ORIGINS", "http://localhost:5173").split(",").first.strip }
+    "#{frontend.chomp('/')}/login/invite/#{user.id}"
+  end
+
   def initialize(clerk: ClerkInvitationService.new)
     @clerk = clerk
   end
@@ -32,7 +41,7 @@ class PayrollInvitation
   # the locked row. The lock is held across that check, closing the previous
   # invitation and creating and saving the new one, so a concurrent role
   # change waits for this instead of landing between the check and Clerk.
-  def send_invite(user, redirect_url:, actor: nil, ignore_existing: false, metadata: {}, attributes: {}, &commit)
+  def send_invite(user, redirect_url:, actor: nil, ignore_existing: false, metadata: {}, attributes: {}, require_active: false, &commit)
     return { success: false, error: "Clerk API not configured", previous_invitation: :kept } unless @clerk.configured?
 
     invitation_id = email = nil
@@ -40,6 +49,9 @@ class PayrollInvitation
     # Drops unsaved changes, which with_lock refuses, as the caller's copy may hold.
     user.reload.with_lock(LOGIN_LOCK) do
       return invitation_changed.merge(previous_invitation: :kept) unless user.awaiting_clerk_binding?
+      if require_active && !user.active?
+        return { success: false, error: "Activate this account before sending an invitation.", previous_invitation: :kept }
+      end
 
       snapshot = user.attributes.slice(*INVITATION_FIELDS)
       unless StaffRolePolicy.privileged_role_write_allowed?(actor, snapshot.fetch("role"))
@@ -52,7 +64,11 @@ class PayrollInvitation
       demo_organization = DemoOutbound.demo_organization_for(user)
       if (demo_company || demo_organization) && !DemoOutbound.permit?(company: demo_company, organization: demo_organization,
           email: email, channel: "payroll_invitation", user: user)
-        return { success: false, error: Company::DEMO_RECIPIENT_REFUSED_MESSAGE, refused: :recipient_not_allowed }
+        return {
+          success: false,
+          error: DemoOutbound.refused_message(company: demo_company, organization: demo_organization),
+          refused: :recipient_not_allowed
+        }
       end
       if user.clerk_invitation_id.present?
         failure = close_previous_invitation(user.clerk_invitation_id)
@@ -233,7 +249,7 @@ class PayrollInvitation
     allowed = emails.all? do |email|
       email.present? && DemoOutbound.permit?(company: company, organization: organization, email: email, channel: channel, user: user)
     end
-    raise BindingRefused, Company::DEMO_RECIPIENT_REFUSED_MESSAGE unless allowed
+    raise BindingRefused, DemoOutbound.refused_message(company: company, organization: organization) unless allowed
   end
 
   def verified_primary_email(identity)

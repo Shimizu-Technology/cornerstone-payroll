@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { AlertTriangle, CalendarClock, CheckCircle2, Info } from 'lucide-react';
+import { useRunWithFeedback } from '@/components/ui/run-with-feedback';
+import { AlertTriangle, CalendarClock, Info } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
@@ -65,7 +66,8 @@ export function PayRunLoanScheduleCards({
   const [yearEndPayDate, setYearEndPayDate] = useState<string>(yearEndInfo?.scheduled_on ?? '');
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError, actionErrorAttempt] = useFeedbackState<string | null>(null);
-  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  // Successes go straight to the toast, so a repeated identical save confirms again.
+  const run = useRunWithFeedback();
 
   if (!loanSchedule) return null;
 
@@ -87,7 +89,6 @@ export function PayRunLoanScheduleCards({
 
   const openDecisionPrompt = (draft: PendingDecisionDraft) => {
     setActionError(null);
-    setActionSuccess(null);
     setRevokingDecisionId(null);
     setPendingDecision(draft);
     setDecisionReason('');
@@ -104,25 +105,27 @@ export function PayRunLoanScheduleCards({
     }
 
     setSubmitting(true);
-    try {
-      const res = await payPeriodsApi.createLoanScheduleDecision(
-        payPeriod.id,
-        {
-          decision: pendingDecision.decision,
-          reason: decisionReason.trim(),
-          ...(pendingDecision.covers?.length ? { covers: pendingDecision.covers } : {}),
-        },
-        effectiveCompanyId,
-      );
-      setPendingDecision(null);
-      setDecisionReason('');
-      setActionSuccess('Saved loan schedule decision. Recalculate this payroll to apply it.');
-      await onChanged?.(res.loan_schedule);
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Could not save loan schedule decision.');
-    } finally {
-      setSubmitting(false);
-    }
+    const decided = pendingDecision;
+    const outcome = await run(() => payPeriodsApi.createLoanScheduleDecision(
+      payPeriod.id,
+      {
+        decision: decided.decision,
+        reason: decisionReason.trim(),
+        ...(decided.covers?.length ? { covers: decided.covers } : {}),
+      },
+      effectiveCompanyId,
+    ), {
+      success: 'Saved loan schedule decision. Recalculate this payroll to apply it.',
+      error: 'Could not save loan schedule decision.',
+      silent: () => true,
+      refresh: async (res) => {
+        setPendingDecision(null);
+        setDecisionReason('');
+        await onChanged?.(res.loan_schedule);
+      },
+    });
+    if (!outcome.ok) setActionError(outcome.message);
+    setSubmitting(false);
   };
 
   const submitRevoke = async (event: React.FormEvent, decision: LoanScheduleDecisionRecord) => {
@@ -135,48 +138,47 @@ export function PayRunLoanScheduleCards({
     }
 
     setSubmitting(true);
-    try {
-      const res = await payPeriodsApi.revokeLoanScheduleDecision(
-        payPeriod.id,
-        decision.id,
-        revokeReason.trim(),
-        effectiveCompanyId,
-      );
-      setRevokingDecisionId(null);
-      setRevokeReason('');
-      setActionSuccess('Revoked loan schedule decision. Recalculate this payroll to update amounts.');
-      await onChanged?.(res.loan_schedule);
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Could not revoke loan schedule decision.');
-    } finally {
-      setSubmitting(false);
-    }
+    const outcome = await run(() => payPeriodsApi.revokeLoanScheduleDecision(
+      payPeriod.id,
+      decision.id,
+      revokeReason.trim(),
+      effectiveCompanyId,
+    ), {
+      success: 'Revoked loan schedule decision. Recalculate this payroll to update amounts.',
+      error: 'Could not revoke loan schedule decision.',
+      silent: () => true,
+      refresh: async (res) => {
+        setRevokingDecisionId(null);
+        setRevokeReason('');
+        await onChanged?.(res.loan_schedule);
+      },
+    });
+    if (!outcome.ok) setActionError(outcome.message);
+    setSubmitting(false);
   };
 
   const handleCreateYearEndDraft = async () => {
     if (!yearEndInfo || !selectedYearEndDate) return;
     setActionError(null);
-    setActionSuccess(null);
     setSubmitting(true);
-    try {
-      await payPeriodsApi.create(
-        {
-          start_date: yearEndInfo.period_start,
-          end_date: yearEndInfo.period_end,
-          pay_date: selectedYearEndDate,
-          run_purpose: 'regular',
-        },
-        true,
-        effectiveCompanyId,
-      );
-      const rangeText = formatLoanPeriodRange(yearEndInfo.period_start, yearEndInfo.period_end);
-      setActionSuccess(`Created the ${rangeText} draft payroll paid on ${formatLoanFullDate(selectedYearEndDate)}.`);
-      await onChanged?.();
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Could not create the draft payroll.');
-    } finally {
-      setSubmitting(false);
-    }
+    const rangeText = formatLoanPeriodRange(yearEndInfo.period_start, yearEndInfo.period_end);
+    const outcome = await run(() => payPeriodsApi.create(
+      {
+        start_date: yearEndInfo.period_start,
+        end_date: yearEndInfo.period_end,
+        pay_date: selectedYearEndDate,
+        run_purpose: 'regular',
+      },
+      true,
+      effectiveCompanyId,
+    ), {
+      success: `Created the ${rangeText} draft payroll paid on ${formatLoanFullDate(selectedYearEndDate)}.`,
+      error: 'Could not create the draft payroll.',
+      silent: () => true,
+      refresh: () => onChanged?.(),
+    });
+    if (!outcome.ok) setActionError(outcome.message);
+    setSubmitting(false);
   };
 
   const renderDecisionForm = (expectedKey: string) => {
@@ -511,14 +513,6 @@ export function PayRunLoanScheduleCards({
   return (
     <section aria-label="Scheduled loan deductions" className="space-y-3">
       {actionError && <ActionFeedback retryKey={actionErrorAttempt} tone="error" message={actionError} />}
-      {actionSuccess && (
-        <Alert tone="success">
-          <div className="flex items-center gap-2 text-sm text-success-900">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-success-700" aria-hidden="true" />
-            <span>{actionSuccess}</span>
-          </div>
-        </Alert>
-      )}
 
       {loanSchedule.correction_notice && (
         <Alert tone="warning">

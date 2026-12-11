@@ -68,7 +68,7 @@ module Timekeeping
           .where.not(employee_id: nil)
         subjects_scope = subjects_scope.where(employee_id: parsed_employee_id) if parsed_employee_id.present?
 
-        probed_pairs = TimekeepingShift.where(
+        probed_pairs = TimekeepingShift.not_undone.where(
           company_id: locked_company.id,
           clock_subject_id: subjects_scope.select(:id)
         ).overlapping_raw_or_effective_interval(window_start, window_end)

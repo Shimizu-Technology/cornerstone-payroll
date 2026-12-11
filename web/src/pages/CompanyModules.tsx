@@ -1,4 +1,5 @@
 import { isReverificationCancelledError } from '@clerk/react/errors';
+import { ActionFeedback } from '@/components/ui/action-feedback';
 import HrOffboardingOptions from '@/components/employees/HrOffboardingOptions';
 import { TimekeepingPolicySettingsCard } from '@/components/timekeeping/TimekeepingPolicySettingsCard';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -190,7 +191,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
           {status.practice_copy
             ? <p className="text-sm text-neutral-600">Modules are off in practice copies.</p>
             : <p className="text-sm text-neutral-600">{canManage && 'Changes take effect immediately. '}Times shown are Guam time.</p>}
-          {saved && <Alert tone="success" role="status">{saved}</Alert>}
+          {saved && <ActionFeedback tone="success" message={saved} />}
           {status.w4_readiness && <section aria-labelledby="w4-readiness-heading" className="rounded-md border border-neutral-200 p-4">
             <h3 id="w4-readiness-heading" className="font-medium">W-4 readiness</h3>
             <div className="mt-3 grid gap-4 lg:grid-cols-2">

@@ -27,6 +27,7 @@ RSpec.describe "Admin invitation delivery outcomes", type: :request do
       allow_any_instance_of(controller).to receive(:current_user).and_return(actor)
       allow_any_instance_of(controller).to receive(:current_user_id).and_return(actor.id)
     end
+    allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(true)
     allow_any_instance_of(ClerkInvitationService).to receive(:configured?).and_return(true)
     allow_any_instance_of(ClerkInvitationService).to receive(:create_invitation)
       .and_return(success: true, invitation_id: "inv_synthetic", url: "https://synthetic.clerk.accounts.dev/invite")

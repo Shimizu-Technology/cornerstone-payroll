@@ -2,6 +2,7 @@ import { W4ComparisonGrid } from '@/components/employees/W4WithholdingLetters';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
+import { PageContainer } from '@/components/layout/PageContainer';
 import { PdfPreviewProvider, useMountedPdfPreview } from '@/components/documents/PdfPreview';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -54,8 +55,9 @@ function Queue({ companyId }: { companyId: number }) {
   }, [companyId]);
 
   return (
-    <div className="space-y-5">
+    <div>
       <Header title="W-4s to review" description="Review received forms in apply-by order." />
+      <PageContainer className="space-y-5">
       <Link className="inline-block text-sm font-medium text-primary-700 underline" to={employeesPath(companyId)}>Back to Employees</Link>
       {error && <Alert tone="error">{error}</Alert>}
       {!rows && !error && <p role="status">Loading W-4 reviews…</p>}
@@ -76,6 +78,7 @@ function Queue({ companyId }: { companyId: number }) {
           </CardContent>
         </Card>
       ))}
+      </PageContainer>
     </div>
   );
 }
@@ -171,8 +174,9 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
       : review?.status === 'superseded' ? 'This W-4 was replaced by a newer submission.' : '';
 
   return (
-    <div className="space-y-5">
+    <div>
       <Header title={review?.employee_name || 'Review Form W-4'} description={review?.company_name} />
+      <PageContainer className="space-y-5">
       <Link className="inline-block text-sm font-medium text-primary-700 underline" to={w4ReviewsPath(companyId)}>Back to W-4 reviews</Link>
       {error && <Alert tone="error">{error}</Alert>}
       {!review && !error && <p role="status">Loading W-4 review…</p>}
@@ -283,6 +287,7 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
           )}
         </CardContent></Card>}
       </>}
+      </PageContainer>
     </div>
   );
 }

@@ -86,7 +86,7 @@ export function StaffEmployeeContactDetails(): ReactElement {
   return (
     <div>
       <Header
-        title="Contact Details"
+        title="Contact details"
         description="Set and update every employee's own email, mobile number, and mailing address in one place."
         actions={
           <Link

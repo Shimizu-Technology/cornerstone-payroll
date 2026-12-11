@@ -8,7 +8,7 @@ import type { TaxDocument } from '@/services/tax-practice';
 import { TaxDocumentVault } from './TaxDocumentVault';
 
 const mocks = vi.hoisted(() => ({
-  api: { listDocuments: vi.fn(), uploadDocument: vi.fn(), updateDocument: vi.fn(), documentDownloadUrl: vi.fn(), deleteDocument: vi.fn() },
+  api: { listDocuments: vi.fn(), uploadDocument: vi.fn(), updateDocument: vi.fn(), documentDownloadUrl: vi.fn(), rescanDocument: vi.fn(), deleteDocument: vi.fn() },
 }));
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks.api }));
 
@@ -75,6 +75,27 @@ describe('Tax Documents Vault', () => {
     expect(within(list).getByText('Scan failed')).toBeTruthy();
     expect(within(list).getByText(/opens once the malware scan finds it clean/)).toBeTruthy();
     expect(screen.getByRole('button', { name: /Check again/ })).toBeTruthy();
+    // Rescan appears only for failed (error) scans, never for pending, infected, or clean files.
+    const rescanButtons = within(list).getAllByRole('button', { name: /^Rescan$/ });
+    expect(rescanButtons).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /mark clean/i })).toBeNull();
+  });
+
+  it('queues a rescan for an errored file and explains when rescanning is unavailable', async () => {
+    mocks.api.listDocuments.mockResolvedValue({ documents: [
+      document({ id: 95, filename: 'failed.pdf', scan_status: 'error', downloadable: false }),
+    ], nextAfterId: null });
+    mocks.api.rescanDocument.mockRejectedValueOnce(new ApiError('Unavailable', 503, undefined, { code: 'tax_document_uploads_unavailable' }));
+    mocks.api.rescanDocument.mockResolvedValueOnce(document({ id: 95, filename: 'failed.pdf', scan_status: 'pending', downloadable: false }));
+
+    render(<TaxDocumentVault returnId={71} />);
+    await userEvent.click(await screen.findByRole('button', { name: /^Rescan$/ }));
+    expect(await screen.findByText(/Rescanning is paused because the virus scanner or document storage isn’t ready/)).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('button', { name: /^Rescan$/ }));
+    await waitFor(() => expect(mocks.api.rescanDocument).toHaveBeenCalledWith(71, 95));
+    expect(await screen.findByText('Checking for viruses')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Rescan$/ })).toBeNull();
   });
 
   it('downloads a clean file through a short-lived link', async () => {

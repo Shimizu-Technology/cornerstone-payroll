@@ -44,80 +44,95 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
     rescue StandardError
       raise if thread.alive?
     end
+  ensure
+    # Everything the example made is committed, so it's deleted here even when
+    # a thread failed. Another suite on the shared test database can take a
+    # table lock this needs first; the statements run as one transaction, so
+    # it rolls back whole and runs again rather than leave rows behind.
+    cleanup_attempts = 0
+    begin
+      ActiveRecord::Base.connection_pool.with_connection do |conn|
+        conn.execute(<<~SQL)
+          SET LOCAL lock_timeout = '5s';
+          SET LOCAL row_security = off;
+          ALTER TABLE timekeeping_kiosk_leaving_reports DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_kiosk_action_intent_reviews DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_kiosk_action_intents DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_shift_exceptions DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_clock_actions DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_punches DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_work_choice_records DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_breaks DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_shifts DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_kiosk_sessions DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_kiosk_lock_events DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_kiosk_settings DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_kiosk_worker_credentials DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_kiosk_devices DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_worker_assignment_sites DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_worker_assignment_categories DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_worker_assignments DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_clock_subjects DISABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_sites DISABLE TRIGGER ALL;
+          ALTER TABLE company_module_switches DISABLE TRIGGER ALL;
+          ALTER TABLE audit_logs DISABLE TRIGGER ALL;
+          DELETE FROM timekeeping_kiosk_leaving_reports WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_kiosk_action_intent_reviews WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_kiosk_action_intents WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_shift_exceptions WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_work_choice_records WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_clock_actions WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_punches WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_breaks WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_shifts WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_kiosk_sessions WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_kiosk_lock_events WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_kiosk_settings WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_kiosk_worker_credentials WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_kiosk_devices WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_worker_assignment_sites WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_worker_assignment_categories WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_worker_assignments WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_clock_subjects WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_sites WHERE company_id = #{company.id};
+          DELETE FROM audit_logs WHERE company_id = #{company.id};
+          DELETE FROM company_module_switches WHERE company_id = #{company.id};
+          DELETE FROM employee_compensation_changes WHERE company_id = #{company.id};
+          DELETE FROM employee_status_events WHERE company_id = #{company.id};
+          DELETE FROM employee_work_profiles WHERE company_id = #{company.id};
+          DELETE FROM employee_wage_rates WHERE company_id = #{company.id};
+          DELETE FROM employees WHERE company_id = #{company.id};
+          DELETE FROM users WHERE id = #{admin.id};
+          DELETE FROM companies WHERE id = #{company.id};
+          DELETE FROM organizations WHERE id = #{organization.id};
+          ALTER TABLE timekeeping_kiosk_leaving_reports ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_kiosk_action_intent_reviews ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_kiosk_action_intents ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_shift_exceptions ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_clock_actions ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_punches ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_work_choice_records ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_breaks ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_shifts ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_kiosk_sessions ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_kiosk_lock_events ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_kiosk_settings ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_kiosk_worker_credentials ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_kiosk_devices ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_worker_assignment_sites ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_worker_assignment_categories ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_worker_assignments ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_clock_subjects ENABLE TRIGGER ALL;
+          ALTER TABLE timekeeping_sites ENABLE TRIGGER ALL;
+          ALTER TABLE company_module_switches ENABLE TRIGGER ALL;
+          ALTER TABLE audit_logs ENABLE TRIGGER ALL;
+        SQL
+      end
+    rescue ActiveRecord::Deadlocked, ActiveRecord::LockWaitTimeout
+      cleanup_attempts += 1
+      raise if cleanup_attempts >= 5
 
-    ActiveRecord::Base.connection_pool.with_connection do |conn|
-      conn.execute(<<~SQL)
-        SET LOCAL lock_timeout = '5s';
-        SET LOCAL row_security = off;
-        ALTER TABLE timekeeping_kiosk_leaving_reports DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_kiosk_action_intent_reviews DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_kiosk_action_intents DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_shift_exceptions DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_clock_actions DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_punches DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_work_choice_records DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_shifts DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_kiosk_sessions DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_kiosk_lock_events DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_kiosk_settings DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_kiosk_worker_credentials DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_kiosk_devices DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_worker_assignment_sites DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_worker_assignment_categories DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_worker_assignments DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_clock_subjects DISABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_sites DISABLE TRIGGER ALL;
-        ALTER TABLE company_module_switches DISABLE TRIGGER ALL;
-        ALTER TABLE audit_logs DISABLE TRIGGER ALL;
-        DELETE FROM timekeeping_kiosk_leaving_reports WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_kiosk_action_intent_reviews WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_kiosk_action_intents WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_shift_exceptions WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_work_choice_records WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_clock_actions WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_punches WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_shifts WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_kiosk_sessions WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_kiosk_lock_events WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_kiosk_settings WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_kiosk_worker_credentials WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_kiosk_devices WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_worker_assignment_sites WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_worker_assignment_categories WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_worker_assignments WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_clock_subjects WHERE company_id = #{company.id};
-        DELETE FROM timekeeping_sites WHERE company_id = #{company.id};
-        DELETE FROM audit_logs WHERE company_id = #{company.id};
-        DELETE FROM company_module_switches WHERE company_id = #{company.id};
-        DELETE FROM employee_compensation_changes WHERE company_id = #{company.id};
-        DELETE FROM employee_status_events WHERE company_id = #{company.id};
-        DELETE FROM employee_work_profiles WHERE company_id = #{company.id};
-        DELETE FROM employee_wage_rates WHERE company_id = #{company.id};
-        DELETE FROM employees WHERE company_id = #{company.id};
-        DELETE FROM users WHERE id = #{admin.id};
-        DELETE FROM companies WHERE id = #{company.id};
-        DELETE FROM organizations WHERE id = #{organization.id};
-        ALTER TABLE timekeeping_kiosk_leaving_reports ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_kiosk_action_intent_reviews ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_kiosk_action_intents ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_shift_exceptions ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_clock_actions ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_punches ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_work_choice_records ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_shifts ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_kiosk_sessions ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_kiosk_lock_events ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_kiosk_settings ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_kiosk_worker_credentials ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_kiosk_devices ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_worker_assignment_sites ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_worker_assignment_categories ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_worker_assignments ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_clock_subjects ENABLE TRIGGER ALL;
-        ALTER TABLE timekeeping_sites ENABLE TRIGGER ALL;
-        ALTER TABLE company_module_switches ENABLE TRIGGER ALL;
-        ALTER TABLE audit_logs ENABLE TRIGGER ALL;
-      SQL
+      retry
     end
   end
 
@@ -832,6 +847,46 @@ RSpec.describe "Timekeeping::Kiosk revocation concurrency", type: :model do
       expect(outcome[:error]).to be_a(Timekeeping::Kiosk::UnauthorizedError)
       expect(outcome[:error].code).to eq("kiosk_session_expired")
       TenantScope.with_company(company.id) { expect(TimekeepingShift.find(shift_id).status).to eq("working") }
+    end
+
+    # Production, Dec 10: the tablet sends /actions/intent and the punch on the
+    # same tap. The notice locked the session row, then its intent insert's
+    # foreign key waited on the clock subject, which the punch held FOR UPDATE
+    # while it waited on the session row: a deadlock. The held session row
+    # forces that order every run: the notice queues on it first, the punch
+    # takes the subject and queues behind it.
+    it "settles an intent notice and the punch it names without a deadlock" do
+      ids = setup_signed_in_worker!
+      shift_id, break_id = TenantScope.with_company(company.id) do
+        kiosk.clock_in!(**punch_args(ids, "dl-in-1"))
+        brk = kiosk.start_break!(**punch_args(ids, "dl-bs-1"), break_type: "unpaid_meal").payload.fetch("break")
+        [ TimekeepingShift.where(company_id: company.id).active.pick(:id), brk.fetch("id") ]
+      end
+      session_id = TenantScope.with_company(company.id) { TimekeepingKioskSession.where(company_id: company.id).active.pick(:id) }
+      holder, release = hold_in_transaction { TimekeepingKioskSession.lock("FOR UPDATE").find(session_id) }
+
+      notice, notice_pid, notice_outcome = start_punch do
+        kiosk.record_action_intent!(company_id: company.id, device_id: ids[:device_id], device_token: ids[:device_token],
+          session_token: ids[:session_token], action_key: "dl-be-1", kind: "break_end_clock_out", elapsed_ms: 0)
+      end
+      wait_until_lock_blocked!(notice_pid)
+      punch, punch_pid, punch_outcome = start_punch do
+        kiosk.end_break!(**punch_args(ids, "dl-be-1"), shift_id: shift_id, break_id: break_id, clock_out: true)
+      end
+      wait_until_lock_blocked!(punch_pid)
+      release << :commit
+      join!(holder)
+      join!(notice)
+      join!(punch)
+
+      expect(notice_outcome[:error]).to be_nil
+      expect(punch_outcome[:error]).to be_nil
+      expect(punch_outcome[:result].status_code).to eq(200)
+      TenantScope.with_company(company.id) do
+        intent = TimekeepingKioskActionIntent.find_by!(company_id: company.id, action_key: "dl-be-1")
+        expect(intent).to have_attributes(created_by: "notice", outcome: "committed")
+        expect(TimekeepingShift.find(shift_id).status).to eq("completed")
+      end
     end
   end
 end

@@ -1005,15 +1005,26 @@ export type UserUpdatePayload = Partial<Pick<User, 'name' | 'role' | 'active'>> 
   };
 };
 
-function sendUserWriteWithToken(token: string, path: string, method: 'POST' | 'PATCH', body: object): Promise<Response> {
+function sendUserWriteWithToken(
+  token: string,
+  path: string,
+  method: 'POST' | 'PATCH' | 'DELETE',
+  body?: object
+): Promise<Response> {
   // A support view is read only, and this raw request skips the app's request wrapper.
   if (supportToken) return Promise.reject(new ApiError('This support session is view only.', 403));
+  const headers: Record<string, string> = {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
   return fetch(`${getApiBaseUrl()}${path}`, {
     method,
     cache: 'no-store',
     redirect: 'error',
-    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    headers,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
 }
 
@@ -1072,8 +1083,20 @@ export interface OrganizationAdminSummary {
   active: boolean;
   invitation_status?: string;
   invitation_pending?: boolean;
+  invite_email_status?: string | null;
+  invite_email_status_at?: string | null;
+  platform_owner?: boolean;
   last_login_at?: string | null;
 }
+
+export interface OrganizationAdminWriteResponse extends InvitationDeliveryResponse {
+  data: OrganizationAdminSummary;
+  warnings?: string[];
+}
+
+export type OrganizationAdminDeleteResponse =
+  | { removed_mode: 'deleted'; deleted_user_id: number }
+  | { removed_mode: 'deactivated'; data: OrganizationAdminSummary; message: string };
 
 export interface OrganizationCompanySummary {
   id: number;
@@ -1156,10 +1179,23 @@ export const organizationsApi = {
   update: (id: number, data: Partial<Pick<OrganizationSummary, 'name' | 'slug' | 'status' | 'client_limit' | 'unlimited_clients'>>) =>
     api.patch<{ data: OrganizationSummary }>(`/admin/organizations/${id}`, { organization: data }),
   createAdminUser: (id: number, data: { email: string; name?: string }) =>
-    api.post<InvitationDeliveryResponse & { data: OrganizationAdminSummary }>(
+    api.post<OrganizationAdminWriteResponse>(
       `/admin/organizations/${id}/admin_users`,
       { user: data }
     ),
+  createAdminUserWithToken: (token: string, organizationId: number, data: { email: string; name?: string }): Promise<Response> =>
+    sendUserWriteWithToken(token, `/admin/organizations/${organizationId}/admin_users`, 'POST', { user: data }),
+  updateAdminUserWithToken: (
+    token: string,
+    organizationId: number,
+    userId: number,
+    data: { name?: string; email?: string; active?: boolean }
+  ): Promise<Response> =>
+    sendUserWriteWithToken(token, `/admin/organizations/${organizationId}/admin_users/${userId}`, 'PATCH', { user: data }),
+  resendAdminInvitationWithToken: (token: string, organizationId: number, userId: number): Promise<Response> =>
+    sendUserWriteWithToken(token, `/admin/organizations/${organizationId}/admin_users/${userId}/resend_invitation`, 'POST', {}),
+  deleteAdminUserWithToken: (token: string, organizationId: number, userId: number): Promise<Response> =>
+    sendUserWriteWithToken(token, `/admin/organizations/${organizationId}/admin_users/${userId}`, 'DELETE'),
 };
 
 // Audit Logs (Admin API)
@@ -5094,6 +5130,8 @@ export interface CompanyFormData {
   active?: boolean;
   address_line1?: string;
   address_line2?: string;
+  ssa_address_line1?: string;
+  ssa_address_line2?: string;
   city?: string;
   state?: string;
   zip?: string;
