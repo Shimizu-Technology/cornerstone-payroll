@@ -1,4 +1,4 @@
-import { employeesApi, payPeriodsApi, prefetchReads } from '@/services/api';
+import { dropPrefetchedReads, employeesApi, payPeriodsApi, prefetchReads } from '@/services/api';
 import type { PayPeriod } from '@/types';
 
 // Opening a pay run used to wait for the run, then for the processing code,
@@ -26,13 +26,30 @@ export function prefetchPayRunWorksheet(payRunId: number): void {
   });
 }
 
-/** The reads that depend on the run's status: the comparison, corrective supplementals and commit receipt. */
-export function prefetchPayRunStatusReads(payRun: Pick<PayPeriod, 'id' | 'status' | 'cycle'>, companyId: number, worksheet: boolean): void {
+/**
+ * The reads that depend on the run's status, each only where its panel mounts:
+ * the commit receipt where the receipt card shows, and the comparison and
+ * corrective supplementals where the processing worksheet opens.
+ */
+export function prefetchPayRunStatusReads(
+  payRun: Pick<PayPeriod, 'id' | 'status' | 'cycle'>,
+  companyId: number,
+  mounts: { worksheet: boolean; receipt: boolean },
+): void {
   const regular = payRun.cycle !== 'supplemental';
   headStart(() => {
-    if (payRun.status === 'committed') void payPeriodsApi.receipt(payRun.id, companyId);
-    if (!worksheet || !regular) return;
+    if (mounts.receipt && payRun.status === 'committed') void payPeriodsApi.receipt(payRun.id, companyId);
+    if (!mounts.worksheet || !regular) return;
     if (['calculated', 'approved', 'committed'].includes(payRun.status)) void payPeriodsApi.comparison(payRun.id);
     if (payRun.status === 'committed') void payPeriodsApi.supplementalPayPeriods(payRun.id);
   });
+}
+
+/** For a run that turned out not to open the worksheet: nothing started for it may be served later. */
+export function forgetPayRunPrefetches(): void {
+  try {
+    dropPrefetchedReads();
+  } catch {
+    // Nothing was prefetched.
+  }
 }

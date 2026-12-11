@@ -46,7 +46,7 @@ import { countActivePayrollChecks, parsePayRunId } from '@/lib/pay-run-filters';
 import { payRunPaymentDisplay } from '@/lib/payroll-payment-label';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { checksApi, payPeriodsApi } from '@/services/api';
-import { prefetchPayRunStatusReads, prefetchPayRunWorksheet } from './pay-run/prefetchPayRun';
+import { forgetPayRunPrefetches, prefetchPayRunStatusReads, prefetchPayRunWorksheet } from './pay-run/prefetchPayRun';
 import type { PromotedPaymentPreview } from '@/services/api';
 import type { NonEmployeeCheck, PayPeriod, PayrollItem } from '@/types';
 
@@ -101,10 +101,12 @@ export function PayRunWorkspace(): ReactElement {
   const [processingRefreshToken, setProcessingRefreshToken] = useState(0);
   const routeKey = `${companyId}:${payRunId}`;
   const hasValidRouteIds = [companyId, payRunId].every((value) => Number.isInteger(value) && value > 0);
-  // Read-only workspaces never open the processing worksheet, so they skip its reads.
+  // Read-only workspaces never open the processing worksheet, and only test
+  // workspaces hold locked baseline runs, so neither starts the worksheet's reads early.
   const opensWorksheet = !(activeCompany?.id === companyId && !canWriteCompany(activeCompany));
-  const opensWorksheetRef = useRef(opensWorksheet);
-  useEffect(() => { opensWorksheetRef.current = opensWorksheet; }, [opensWorksheet]);
+  const prefetchScope = { opensWorksheet, testWorkspace: activeCompany?.id === companyId && activeCompany.test_workspace === true, activeTab };
+  const prefetchScopeRef = useRef(prefetchScope);
+  useEffect(() => { prefetchScopeRef.current = prefetchScope; });
 
 
   const load = useCallback(async (): Promise<void> => {
@@ -123,15 +125,20 @@ export function PayRunWorkspace(): ReactElement {
     setResolvedRouteKey(null);
     setError(null);
     setPayRun(null);
-    const worksheet = opensWorksheetRef.current;
-    if (worksheet) {
+    const scope = prefetchScopeRef.current;
+    if (scope.opensWorksheet && !scope.testWorkspace) {
       void loadPayPeriodDetail().catch(() => {});
       prefetchPayRunWorksheet(payRunId);
     }
     try {
       const response = await payPeriodsApi.get(payRunId, companyId);
       if (isCurrentRequest()) {
-        prefetchPayRunStatusReads(response.pay_period, companyId, worksheet && response.pay_period.test_workspace_role !== 'baseline');
+        const run = response.pay_period;
+        const worksheet = scope.opensWorksheet && run.test_workspace_role !== 'baseline' && run.status !== 'retired_history';
+        // A retired or baseline run never opens the worksheet: drop what was started for it.
+        if (!worksheet) forgetPayRunPrefetches();
+        // Writers keep the Payroll section mounted (hidden) on every tab; read-only views show the receipt only there.
+        prefetchPayRunStatusReads(run, companyId, { worksheet, receipt: worksheet || scope.activeTab === 'work' });
         setPayRun(response.pay_period);
         setResolvedRouteKey(routeKey);
       }

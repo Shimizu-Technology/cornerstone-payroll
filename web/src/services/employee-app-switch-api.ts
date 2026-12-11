@@ -1,4 +1,5 @@
 import { apiClient, getApiBaseUrl } from '@/services/api';
+import { trackedFetch } from '@/lib/tracked-fetch';
 
 export type CheckStatus = 'passed' | 'failed' | 'waived';
 
@@ -94,7 +95,7 @@ export const employeeAppSwitchApi = {
  * fresh second factor when the server needs one (turning on, early access).
  */
 export function switchRequest(companyId: number, method: 'PATCH' | 'PUT' | 'DELETE' | 'POST', suffix: string, body: unknown) {
-  return (token: string) => fetch(`${getApiBaseUrl()}${PATH}${suffix}`, {
+  return (token: string) => trackedFetch(`${getApiBaseUrl()}${PATH}${suffix}`, {
     method,
     cache: 'no-store',
     redirect: 'error',
