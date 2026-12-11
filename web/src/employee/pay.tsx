@@ -2,7 +2,7 @@
 // Desktop (1024px+): Pay is the list on the left and the stub on the right,
 // with Older and Newer. Phone: Pay opens directly on the full list by year,
 // with the latest stub on top; a stub opens as its own screen.
-import { useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Banknote, CalendarDays, ChevronLeft, ChevronRight, Download, FileText, House } from 'lucide-react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { formatDateRange } from '@/lib/display-date';
@@ -18,8 +18,6 @@ import {
 } from './format';
 import { today } from './config';
 import { Amount, HideAmountsToggle } from './HideAmounts';
-import { ClockHomeCard } from './clock';
-import { ScheduleHomeCard } from './schedule';
 import { JobLine } from './job';
 import { DeliveryHomeCards } from './paperless';
 import { Card, Chip, EmpButton, EmpButtonLink, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
@@ -305,6 +303,11 @@ function NextPayday(): ReactElement | null {
 }
 
 /** Desktop: latest pay and recent pay on the left, the year and questions on the right. Phone: one column. */
+// Only for employers with the phone clock: their code (and the clock screens it
+// links to) loads alongside Home's own reads instead of in everyone's first download.
+const ClockHomeCard = lazy(() => import('./clock').then((m) => ({ default: m.ClockHomeCard })));
+const ScheduleHomeCard = lazy(() => import('./schedule').then((m) => ({ default: m.ScheduleHomeCard })));
+
 export function HomeTab(): ReactElement {
   const { state: session } = useReadySession();
   const name = session.info.firstName;
@@ -314,8 +317,12 @@ export function HomeTab(): ReactElement {
       <JobLine />
       <FormerNotice />
       <NextPayday />
-      {session.info.features.phoneClock && <ClockHomeCard key={`clock:${session.link.id}`} />}
-      {session.info.features.phoneClock && <ScheduleHomeCard key={`schedule:${session.link.id}`} />}
+      {session.info.features.phoneClock && (
+        <Suspense fallback={null}>
+          <ClockHomeCard key={`clock:${session.link.id}`} />
+          <ScheduleHomeCard key={`schedule:${session.link.id}`} />
+        </Suspense>
+      )}
       {session.info.features.w4Drafts && <W4HomeTask key={session.link.id} initial={session.info.w4Task} />}
       <DeliveryHomeCards />
       {stubsOn ? <HomeWithPay /> : (
@@ -347,18 +354,27 @@ export function HomeTab(): ReactElement {
 }
 
 function W4HomeTask({ initial }: { initial: EmployeeContextInfo['w4Task'] }): ReactElement | null {
-  const { api, state: session, reportError } = useReadySession();
+  const { api, state: session, reportError, memory } = useReadySession();
   const linkId = session.link.id;
+  const info = session.info;
   const [task, setTask] = useState<EmployeeContextInfo['w4Task']>(initial);
 
   useEffect(() => {
+    // Home refreshes the task each time it opens (a W-4 sent meanwhile shows as
+    // submitted). The first Home after the session opened already has the
+    // context it just read, so it doesn't ask again.
+    const seenKey = `w4-task-context:${linkId}`;
+    if (memory.get(seenKey) !== info) {
+      memory.set(seenKey, info);
+      return undefined;
+    }
     const controller = new AbortController();
     void api.context(linkId, controller.signal).then(
       info => { if (!controller.signal.aborted) setTask(info.w4Task); },
       error => { if (!controller.signal.aborted && isSessionError(error)) reportError(error); },
     );
     return () => controller.abort();
-  }, [api, linkId, reportError]);
+  }, [api, linkId, reportError, memory, info]);
 
   if (!task) return null;
 

@@ -1018,6 +1018,12 @@ Rails.application.routes.draw do
         end
         get "timekeeping_practice_choices", to: "timekeeping_practice_choices#index"
         post "timekeeping_practice_choices/refresh", to: "timekeeping_practice_choices#refresh"
+        get "timekeeping_staff_time_history", to: "timekeeping_staff_time_history#show"
+        get "timekeeping_staff_time_history/entries/:source_entry_id", to: "timekeeping_staff_time_history#entry"
+        post "timekeeping_staff_time_history/imports", to: "timekeeping_staff_time_history#create_import"
+        post "timekeeping_staff_time_history/imports/:import_id/chunks", to: "timekeeping_staff_time_history#apply_chunk"
+        post "timekeeping_staff_time_history/imports/:import_id/stop", to: "timekeeping_staff_time_history#stop_import"
+        post "timekeeping_staff_time_history/items/:item_id/disposition", to: "timekeeping_staff_time_history#dispose_item"
         get "timekeeping_assignments", to: "timekeeping_assignments#index"
         get "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#show_worker"
         put "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#assign_worker"

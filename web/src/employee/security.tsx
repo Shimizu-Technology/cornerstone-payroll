@@ -8,7 +8,7 @@ import { useBrand, useEmployeeAuth } from './contexts';
 import { useDocumentTitle } from './hooks';
 import { EmpButtonLink } from './ui';
 
-export const SECURITY_PATH = '/security';
+export { SECURITY_PATH } from './routing';
 
 export function SecurityScreen(): ReactElement {
   useDocumentTitle('Sign-in & security');

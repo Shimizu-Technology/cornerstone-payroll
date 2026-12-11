@@ -182,6 +182,7 @@ describe('Similar timekeeping choice pages', () => {
     expect(clients.getAttribute('href')).toBe('/companies/7/timekeeping-practice-choices');
     expect(schedules.textContent).toContain('Sites and work categories for hourly staff');
     expect(clients.textContent).toContain('The practice’s clients, categories and tasks');
+    expect(screen.getByRole('link', { name: /Tax time history/ }).getAttribute('href')).toBe('/companies/7/timekeeping-staff-time-history');
   });
 
   it('links Staff hours for a demo client only, so live clients see no change while it ships dark', () => {
