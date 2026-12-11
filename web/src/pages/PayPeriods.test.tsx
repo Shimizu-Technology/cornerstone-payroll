@@ -187,6 +187,24 @@ describe('PayPeriods test workspaces', () => {
     expect(screen.queryByText(/recorded as previous-provider history/)).toBeNull();
   });
 
+  it('keeps the rows on screen, marked as updating, while a filter change loads', async () => {
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.payrollHistoryList.mockResolvedValueOnce(historyResponse([editablePeriod]));
+    let finish!: (value: unknown) => void;
+    apiMocks.payrollHistoryList.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    render(<MemoryRouter><PayPeriods /></MemoryRouter>);
+    const table = await screen.findByRole('table');
+
+    fireEvent.change(screen.getByLabelText('Sort direction'), { target: { value: 'asc' } });
+    await waitFor(() => expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('table')).toBe(table);
+    expect(table.closest('[aria-busy="true"]')).not.toBeNull();
+    expect(screen.getAllByText('Updating…').length).toBeGreaterThan(0);
+
+    await act(async () => finish(historyResponse([editablePeriod])));
+    await waitFor(() => expect(screen.getByRole('table').closest('[aria-busy="true"]')).toBeNull());
+  });
+
   it('keeps desktop row actions behind a labeled control', async () => {
     apiMocks.activeCompany = { id: 11 };
     apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([editablePeriod]));

@@ -11,6 +11,7 @@ import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, typ
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { AlertCircle, Ellipsis, LockKeyhole, Search } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
+import { ListRowsSkeleton, LoadingRegion, UpdatingIndicator } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
@@ -226,18 +227,12 @@ export function PayPeriods() {
   const [createError, setCreateError, createErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [editError, setEditError, editErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
 
+  // A filter, sort or page change keeps this client's rows on screen, marked as
+  // updating, until the new page arrives. A client switch still clears them.
   useLayoutEffect((): void => {
     payPeriodViewKeyRef.current = payPeriodViewKey;
     loadRequestIdRef.current += 1;
     setLoading(true);
-    setPayPeriods([]);
-    setStatusCounts({});
-    setTotalPages(0);
-    setYears([]);
-    setGoLiveGate(null);
-    setUnconfirmedChanges(null);
-    setHistoryAvailable(false);
-    setPayPeriodCompanyId(null);
   }, [payPeriodViewKey]);
 
   useLayoutEffect((): void => {
@@ -935,6 +930,7 @@ export function PayPeriods() {
   );
   const companyStatusCounts = payPeriodCompanyId === activeCompanyId ? statusCounts : {};
   const visiblePayPeriods = companyPayPeriods;
+  const refreshing = loading && visiblePayPeriods.length > 0;
   const recordDestination = (period: PayrollHistoryRecord, tab: PayRunWorkspaceTab): string => {
     if (period.record_type === 'imported' && activeCompanyId) {
       return importedPayRunPath(activeCompanyId, period.id, { returnTo });
@@ -1099,8 +1095,10 @@ export function PayPeriods() {
 
         {/* Pay Period Table */}
         <Card>
-          {loading ? (
-            <div className="p-8 text-center text-neutral-600">Loading...</div>
+          {loading && !refreshing ? (
+            <LoadingRegion label="Loading pay periods" className="px-4 py-1 sm:px-6">
+              <ListRowsSkeleton rows={5} />
+            </LoadingRegion>
           ) : visiblePayPeriods.length === 0 ? (
             <div className="p-8 text-center text-neutral-600">
               {searchTerm
@@ -1114,7 +1112,9 @@ export function PayPeriods() {
                     : 'No pay periods found. Create your first pay period to get started.'}
             </div>
           ) : (
-            <>
+            <div className="relative" aria-busy={refreshing || undefined}>
+              <UpdatingIndicator active={refreshing} className="pointer-events-none absolute right-3 top-2 z-10 rounded-full bg-white/90 px-2" />
+              <div className={`transition-opacity duration-150 motion-reduce:transition-none ${refreshing ? 'opacity-60' : ''}`}>
               <div className="space-y-3 p-3 sm:hidden">
                 {visiblePayPeriods.map((period) => (
                   <PayPeriodMobileCard
@@ -1280,7 +1280,8 @@ export function PayPeriods() {
                   </TableBody>
                 </Table>
               </div>
-            </>
+              </div>
+            </div>
           )}
         </Card>
 

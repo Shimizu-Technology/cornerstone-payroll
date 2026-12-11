@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { PageSkeleton } from '@/components/ui/skeleton';
 import { useSearchParams } from 'react-router';
 import { KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
 import { Button } from '@/components/ui/button';
@@ -280,11 +281,7 @@ export default function TimekeepingKiosks() {
   }, []);
 
   if (loading && !workspace) {
-    return (
-      <div className="p-6">
-        <p role="status" className="text-sm text-neutral-600">Loading site kiosks…</p>
-      </div>
-    );
+    return <PageSkeleton label="Loading site kiosks…" />;
   }
 
   if (!workspace) {

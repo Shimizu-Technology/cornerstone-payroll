@@ -26,6 +26,7 @@ import { PayrollCommitReceiptCard } from '@/components/payroll/PayrollCommitRece
 import type { PdfArtifact } from '@/components/documents/PdfPreview';
 import { WorkspaceTabs } from '@/components/records/WorkspaceTabs';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
+import { WorkspaceSkeleton } from '@/components/ui/skeleton';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -164,7 +165,7 @@ export function PayRunWorkspace(): ReactElement {
   const currentPath = currentAppPath(location.pathname, location.search);
 
   if (loading || resolvedRouteKey !== routeKey) {
-    return <WorkspaceLoader label="Loading pay-run workspace" />;
+    return <WorkspaceSkeleton label="Loading pay-run workspace" />;
   }
 
   if (!payRun || error) {
@@ -222,7 +223,7 @@ export function PayRunWorkspace(): ReactElement {
     </div>
   </div>;
 
-  return <Suspense fallback={<WorkspaceLoader label="Loading payroll processing tools" minHeightClassName="min-h-[24rem]" />}>
+  return <Suspense fallback={<WorkspaceSkeleton label="Loading payroll processing tools" />}>
     {payRun.prior_provider_history_available && <div className="px-4 pt-4 sm:px-6 lg:px-8"><PriorProviderHistoryNotice companyId={companyId} /></div>}
     <PayPeriodDetail key={`${companyId}:${payRunId}`} activeTab={activeTab} initialPayPeriod={payRun} onPayPeriodChange={handlePayRunChange} refreshToken={processingRefreshToken} navigation={navigation} checksContent={({ searchTerm, onChecksLoaded, refreshToken }) => <PayRunChecks readOnly={false} companyId={companyId} payRun={payRun} items={items} returnTo={currentPath} workspaceReturnTo={returnTo} onChanged={handleChecksChange} isRehearsal={isPracticeRehearsal} searchTerm={searchTerm} onChecksLoaded={onChecksLoaded} externalRefreshToken={refreshToken} showDraftPaymentControls={false} />} activityContent={activity} />
   </Suspense>;
