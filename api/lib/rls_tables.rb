@@ -95,7 +95,7 @@ module RlsTables
   ].freeze
 
   RLS_GLOBAL_TABLES = %w[
-    annual_retirement_limits annual_tax_configs delivery_disclosures email_provider_events
+    annual_retirement_limits annual_tax_configs certified_payroll_rule_sets delivery_disclosures email_provider_events
     employee_legal_texts employee_terms_versions filing_status_configs information_return_thresholds
     operational_queue_probes solid_queue_blocked_executions solid_queue_claimed_executions
     solid_queue_failed_executions solid_queue_jobs solid_queue_pauses solid_queue_processes

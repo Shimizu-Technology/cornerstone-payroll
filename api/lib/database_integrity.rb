@@ -34,6 +34,7 @@ require_relative "../db/migrate/support/tax_compliance_template_guards"
 require_relative "../db/migrate/support/tax_client_portal_guards"
 require_relative "../db/migrate/support/website_module_guards"
 require_relative "../db/migrate/support/tax_client_portal_core_guards"
+require_relative "../db/migrate/support/certified_payroll_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -167,7 +168,8 @@ module DatabaseIntegrity
       TaxComplianceTemplateGuards.schema_sql(schema) +
       TaxClientPortalGuards.schema_sql(schema) +
       WebsiteModuleGuards.schema_sql(schema) +
-      TaxClientPortalCoreGuards.schema_sql(schema)
+      TaxClientPortalCoreGuards.schema_sql(schema) +
+      CertifiedPayrollGuards.schema_sql
   end
 
   def self.normalize_trigger(definition, namespace)

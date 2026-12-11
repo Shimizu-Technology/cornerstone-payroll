@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_100050) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -458,6 +458,29 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100050) do
     t.index ["token_digest"], name: "index_cable_connection_tickets_on_token_digest", unique: true
     t.index ["user_id"], name: "index_cable_connection_tickets_on_user_id"
     t.check_constraint "session_ref_sha256 IS NULL OR session_ref_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "cable_connection_tickets_session_ref_check"
+  end
+
+  create_table "certified_payroll_rule_sets", force: :cascade do |t|
+    t.string "regime_key", limit: 40, null: false
+    t.integer "version", null: false
+    t.date "effective_from", null: false
+    t.date "effective_to"
+    t.jsonb "params", null: false
+    t.jsonb "source_citations", null: false
+    t.jsonb "review_refs", default: [], null: false
+    t.bigint "approved_by_id"
+    t.datetime "approved_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["regime_key", "version"], name: "idx_certified_payroll_rule_sets_regime_version", unique: true
+    t.check_constraint "NOT params ? 'minimum_wage'::text", name: "certified_payroll_rule_sets_no_minimum_wage"
+    t.check_constraint "effective_to IS NULL OR effective_to >= effective_from", name: "certified_payroll_rule_sets_effective_range"
+    t.check_constraint "jsonb_typeof(params) = 'object'::text", name: "certified_payroll_rule_sets_params_object"
+    t.check_constraint "jsonb_typeof(review_refs) = 'array'::text", name: "certified_payroll_rule_sets_review_refs_array"
+    t.check_constraint "jsonb_typeof(source_citations) = 'object'::text", name: "certified_payroll_rule_sets_citations_object"
+    t.check_constraint "regime_key::text = ANY (ARRAY['federal_dbra'::character varying, 'govguam_5gca_5801'::character varying, 'govguam_ch55'::character varying, 'guam_h2b_ccpwr'::character varying]::text[])", name: "certified_payroll_rule_sets_regime_key_check"
+    t.check_constraint "version > 0", name: "certified_payroll_rule_sets_version_positive"
+    t.exclusion_constraint "regime_key WITH =, daterange(effective_from, effective_to, '[]'::text) WITH &&", using: :gist, name: "certified_payroll_rule_sets_no_overlap"
   end
 
   create_table "check_events", force: :cascade do |t|
@@ -9782,6 +9805,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100050) do
   add_foreign_key "audit_logs", "users"
   add_foreign_key "cable_connection_tickets", "companies"
   add_foreign_key "cable_connection_tickets", "users"
+  add_foreign_key "certified_payroll_rule_sets", "users", column: "approved_by_id", on_delete: :restrict
   add_foreign_key "check_events", "payroll_items"
   add_foreign_key "check_events", "payroll_items", column: ["payroll_item_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_check_events_company_parent"
   add_foreign_key "check_events", "users", on_delete: :restrict
