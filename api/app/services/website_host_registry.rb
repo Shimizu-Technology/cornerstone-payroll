@@ -8,6 +8,10 @@ class WebsiteHostRegistry
   CUSTOM_HOSTNAME_PATTERN = /\A(?:(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?!xn--)[a-z]{2,63}\z/
   PRIVATE_HOST_SUFFIXES = %w[localhost local localdomain internal lan home.arpa].freeze
   MAX_HOSTNAME_LENGTH = 253
+  # Public Website forms (#988): anonymous, credential-free POSTs from a
+  # published site host or verified custom domain.
+  PUBLIC_FORMS_PATH = %r{\A/api/v1/public/website_forms/?\z}
+  PUBLIC_FORMS_METHODS = %w[POST OPTIONS].freeze
 
   class << self
     def base_domain(env: ENV)
@@ -105,6 +109,28 @@ class WebsiteHostRegistry
         template_key: row.fetch("template_key"),
         active_capabilities: JSON.parse(row.fetch("active_capabilities_json"))
       }
+    end
+
+    # The host of a browser Origin a public site would send: https, no path
+    # or credentials, and the deployment's HTTPS port. nil for anything else.
+    def origin_host(origin, env: ENV)
+      return nil unless origin.is_a?(String) && origin.length <= MAX_HOSTNAME_LENGTH + 16
+
+      uri = URI.parse(origin.strip)
+      return nil unless uri.is_a?(URI::HTTPS) && uri.userinfo.nil? && uri.host.present?
+      return nil unless [ "", "/" ].include?(uri.path) && uri.query.nil? && uri.fragment.nil?
+      return nil unless uri.port == LocalDeployment.https_port(env)
+
+      normalize_hostname(uri.host)
+    rescue URI::InvalidURIError, URI::InvalidComponentError
+      nil
+    end
+
+    # True when the Origin belongs to a published site or verified custom
+    # domain that can take public form posts right now.
+    def public_form_origin?(origin, env: ENV)
+      host = origin_host(origin, env: env)
+      host.present? && resolve(host, env: env)&.fetch(:active_capabilities)&.include?("public_forms") == true
     end
 
     private
