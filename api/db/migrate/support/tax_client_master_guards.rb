@@ -50,8 +50,8 @@ module TaxClientMasterGuards
     "#{table}_organization_pinned"
   end
 
-  def self.schema_sql(schema)
-    [ trigger_sql, email_match_sql(schema), company_links_sql(schema) ].join("\n")
+  def self.schema_sql(schema, include_website: false)
+    [ trigger_sql, email_match_sql(schema), company_links_sql(schema, include_website: include_website) ].join("\n")
   end
 
   def self.trigger_sql
@@ -137,7 +137,7 @@ module TaxClientMasterGuards
     SQL
   end
 
-  def self.company_links_sql(schema, include_website: true)
+  def self.company_links_sql(schema, include_website: false)
     target = PG::Connection.quote_ident(schema)
     signature = "#{target}.#{COMPANY_LINKS_SIGNATURE}"
     website_clause = if include_website

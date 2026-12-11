@@ -3,7 +3,7 @@
 require "rails_helper"
 
 RSpec.describe "Website publishing switches, per-scope domain limits, and page schema validation" do
-  let!(:organization) { create(:organization, name: "Cornerstone Firm", slug: "firm-#{SecureRandom.hex(3)}") }
+  let!(:organization) { create(:organization, name: "Harbor Advisory Firm", slug: "firm-#{SecureRandom.hex(3)}") }
   let!(:primary_company) { create(:company, organization: organization, name: "Firm Primary") }
   let!(:client_company) { create(:company, organization: organization, name: "Managed Employer") }
   let!(:practice_copy) do
@@ -225,11 +225,13 @@ RSpec.describe "Website publishing switches, per-scope domain limits, and page s
       expect(WebsitePageSchema.validate_sections(valid, template_key: "employer_business", page_key: "home"))
         .to include(a_string_including("business_tax_inquiry"))
 
-      # Rejects <script>, raw HTML tags, javascript: URLs, and inline event handlers.
+      # Rejects <script>, raw HTML tags, javascript: URLs, protocol-relative URLs, backslashes, and inline event handlers.
       [
         [ { "type" => "hero", "heading" => "<script>alert(1)</script>" } ],
         [ { "type" => "rich_text", "body" => "Hello <b>world</b>" } ],
         [ { "type" => "hero", "heading" => "Safe", "cta_url" => "javascript:alert(1)" } ],
+        [ { "type" => "hero", "heading" => "Safe", "cta_url" => "//evil.example/x" } ],
+        [ { "type" => "hero", "heading" => "Safe", "image_url" => "/\\evil" } ],
         [ { "type" => "rich_text", "body" => "Click here onload=alert(1)" } ],
         [ { "type" => "hero", "heading" => "Safe", "raw_html" => "<div>nope</div>" } ]
       ].each do |bad_sections|

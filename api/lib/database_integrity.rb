@@ -153,7 +153,7 @@ module DatabaseIntegrity
       IsolatedTaxRlsRuntimeFunctions.schema_sql(schema) +
       TaxAuditLogGuards.schema_sql(schema) +
       TaxPracticeAccessGuards.schema_sql(schema) +
-      TaxClientMasterGuards.schema_sql(schema) +
+      TaxClientMasterGuards.schema_sql(schema, include_website: true) +
       TaxReturnWorkflowGuards.schema_sql(schema) +
       TaxReturnDocumentGuards.schema_sql(schema) +
       TaxReturnConsentGuards.schema_sql(schema) +

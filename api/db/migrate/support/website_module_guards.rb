@@ -52,6 +52,10 @@ module WebsiteModuleGuards
   REQUIRED_PARAMETERS = 5
   APPEND_SIGNATURE = "#{APPEND_NAME}(#{APPEND_PARAMETERS.map(&:last).join(', ')})".freeze
 
+  WEBSITE_COMPANY_ID_READER_NAME = "app_try_website_company_id"
+  WEBSITE_COMPANY_ID_READER_SIGNATURE = "#{WEBSITE_COMPANY_ID_READER_NAME}()".freeze
+  BIGINT_PATTERN = "^[1-9][0-9]{0,17}$"
+
   DOMAIN_RESOLVE_NAME = "tenant_domain_resolve"
   DOMAIN_RESOLVE_SIGNATURE = "#{DOMAIN_RESOLVE_NAME}(text)".freeze
 
@@ -60,8 +64,19 @@ module WebsiteModuleGuards
     security_definer: true, config: [ "search_path=pg_catalog, pg_temp", "row_security=off" ]
   }.freeze
 
+  def self.guc_reader_sql
+    value = "pg_catalog.current_setting('app.website_company_id', true)"
+    <<~SQL
+      CREATE OR REPLACE FUNCTION #{WEBSITE_COMPANY_ID_READER_NAME}() RETURNS bigint
+      LANGUAGE sql STABLE PARALLEL SAFE AS $$
+        SELECT CASE WHEN #{value} OPERATOR(pg_catalog.~) '#{BIGINT_PATTERN}' THEN #{value}::bigint END
+      $$;
+    SQL
+  end
+
   def self.schema_sql(schema)
     [
+      guc_reader_sql,
       audit_triggers_and_grants_sql(schema),
       site_immutability_trigger_sql,
       append_function_sql(schema),
@@ -177,7 +192,8 @@ module WebsiteModuleGuards
         v_website_company_scope text := #{target}.app_try_website_company_scope();
         v_public_site_id bigint := #{target}.app_try_website_public_site_id();
         v_scope_organization_id bigint := #{target}.app_try_organization_id();
-        v_company_id bigint := #{target}.app_try_company_id();
+        v_payroll_company_id bigint := #{target}.app_try_company_id();
+        v_website_company_id bigint := #{target}.app_try_website_company_id();
         v_id bigint;
       BEGIN
         IF #{target}.app_try_tax_scope() IS NOT NULL OR #{target}.app_try_tax_client_id() IS NOT NULL
@@ -194,20 +210,22 @@ module WebsiteModuleGuards
         IF v_rls_mode = 'website_system' AND v_website_scope IS NOT DISTINCT FROM 'system' THEN
           NULL;
         ELSIF v_website_org_scope = 'true' THEN
-          IF v_rls_mode <> '' OR v_company_id IS NOT NULL OR v_scope_organization_id IS NULL
+          IF v_rls_mode <> '' OR v_payroll_company_id IS NOT NULL OR v_website_company_id IS NOT NULL
+            OR v_scope_organization_id IS NULL
             OR p_organization_id IS DISTINCT FROM v_scope_organization_id OR p_company_id IS NOT NULL THEN
             RAISE EXCEPTION 'website_audit_log_append can only write the active Website organization scope'
               USING ERRCODE = 'insufficient_privilege';
           END IF;
         ELSIF v_website_company_scope = 'true' THEN
-          IF v_rls_mode <> '' OR v_scope_organization_id IS NULL OR v_company_id IS NULL
+          IF v_rls_mode <> '' OR v_payroll_company_id IS NOT NULL
+            OR v_scope_organization_id IS NULL OR v_website_company_id IS NULL
             OR p_organization_id IS DISTINCT FROM v_scope_organization_id
-            OR p_company_id IS DISTINCT FROM v_company_id THEN
+            OR p_company_id IS DISTINCT FROM v_website_company_id THEN
             RAISE EXCEPTION 'website_audit_log_append can only write the active Website company scope'
               USING ERRCODE = 'insufficient_privilege';
           END IF;
         ELSIF v_public_site_id IS NOT NULL THEN
-          IF v_rls_mode <> '' OR NOT EXISTS (
+          IF v_rls_mode <> '' OR v_payroll_company_id IS NOT NULL OR NOT EXISTS (
             SELECT 1 FROM #{target}.tenant_sites s
             WHERE s.id = v_public_site_id
               AND s.organization_id = p_organization_id
@@ -216,7 +234,10 @@ module WebsiteModuleGuards
             RAISE EXCEPTION 'website_audit_log_append can only write the active public site scope'
               USING ERRCODE = 'insufficient_privilege';
           END IF;
-        ELSIF v_rls_mode = '' AND v_scope_organization_id IS NULL AND v_company_id IS NULL AND v_website_scope IS NULL THEN
+        -- Pre-scope denials/errors match tax_audit_log_append: callers before
+        -- entering a Website scope may record denied/error events only.
+        ELSIF v_rls_mode = '' AND v_scope_organization_id IS NULL AND v_payroll_company_id IS NULL
+          AND v_website_company_id IS NULL AND v_website_scope IS NULL THEN
           IF p_outcome IS DISTINCT FROM 'denied' AND p_outcome IS DISTINCT FROM 'error' THEN
             RAISE EXCEPTION 'website_audit_log_append records only denied or error outcomes before any scope'
               USING ERRCODE = 'insufficient_privilege';
@@ -358,6 +379,11 @@ module WebsiteModuleGuards
       END;
       $tenant_domain_resolve_grants$;
     SQL
+  end
+
+  def self.drop_guc_reader_sql(schema)
+    target = PG::Connection.quote_ident(schema)
+    "DROP FUNCTION IF EXISTS #{target}.#{WEBSITE_COMPANY_ID_READER_SIGNATURE};"
   end
 
   def self.drop_sql(schema)

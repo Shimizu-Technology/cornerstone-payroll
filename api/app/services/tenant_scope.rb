@@ -103,11 +103,10 @@ class TenantScope
   end
 
   # Website scopes (#986). Like Tax scopes, they always lease their settings
-  # whether or not RlsContextGuard is enabled and never consult the kill switch.
-  # with_website_org NEVER sets app.current_company_id so Payroll tables fail
-  # closed; with_website_company sets app.current_company_id + organization_id +
-  # app.website_company_scope = 'true' (and keeps app.rls_mode empty, with
-  # RlsContextGuard rejecting Payroll tables inside isolated scopes).
+  # whether or not RlsContextGuard is enabled, never consult the kill switch,
+  # and NEVER set app.current_company_id so every Payroll company-scoped and
+  # organization-scoped table fails closed at the database level inside every
+  # Website scope (company sites use the dedicated app.website_company_id GUC).
   def self.with_website_org(organization_id, &)
     settings = isolated_settings(
       organization_id: positive_id!(organization_id, "organization"),
@@ -119,8 +118,12 @@ class TenantScope
   def self.with_website_company(organization_id, company_id, &)
     org_id = positive_id!(organization_id, "organization")
     comp_id = positive_id!(company_id, "company")
-    settings = isolated_settings(organization_id: org_id, website_company_scope: "true")
-    enter_isolated("website_company", settings, company_id: comp_id, &)
+    settings = isolated_settings(
+      organization_id: org_id,
+      website_company_id: comp_id,
+      website_company_scope: "true"
+    )
+    enter_isolated("website_company", settings, &)
   end
 
   def self.with_website_public_write(tenant_site_id, &)
@@ -180,8 +183,8 @@ class TenantScope
   end
   private_class_method :enter
 
-  def self.enter_isolated(mode, settings, company_id: nil, rls_mode: "", link_id: nil)
-    context = Context.new(company_id, mode, settings, link_id)
+  def self.enter_isolated(mode, settings, rls_mode: "", link_id: nil)
+    context = Context.new(nil, mode, settings, link_id)
     if (active = current)
       same_scope = active.company_id == context.company_id && active.mode == context.mode &&
         active.isolated == context.isolated &&
@@ -193,7 +196,7 @@ class TenantScope
 
     ActiveRecord::Base.connection_pool.with_connection(prevent_permanent_checkout: true) do |connection|
       ActiveSupport::IsolatedExecutionState[STATE_KEY] = context
-      connection.with_tenant_settings(company_id, rls_mode, settings) { yield }
+      connection.with_tenant_settings(nil, rls_mode, settings) { yield }
     ensure
       ActiveSupport::IsolatedExecutionState.delete(STATE_KEY)
     end

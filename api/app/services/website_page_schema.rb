@@ -23,7 +23,7 @@ module WebsitePageSchema
   SECTION_ID_PATTERN = /\A[a-z0-9][a-z0-9_-]{0,79}\z/
   RAW_HTML_TAG_PATTERN = /<\s*\/?\s*[a-z!?][^>]*>/i
   DANGEROUS_TEXT_PATTERN = /<\s*script\b|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html|\bon[a-z]{2,}\s*=/i
-  RELATIVE_URL_PATTERN = %r{\A/[A-Za-z0-9\-._~/?#=&%]*\z}
+  RELATIVE_URL_PATTERN = %r{\A/(?!/)[A-Za-z0-9\-._~/?#=&%]*\z}
   HEX_COLOR_PATTERN = /\A#[0-9a-f]{6}\z/i
 
   SECTION_FIELDS = {

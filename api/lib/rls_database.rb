@@ -378,7 +378,10 @@ module RlsDatabase
     website_public_insert
   ].freeze
   POLICY_COMMANDS = { "ALL" => "*", "SELECT" => "r", "INSERT" => "a", "UPDATE" => "w", "DELETE" => "d" }.freeze
-  ISOLATED_GUC_READERS = IsolatedTaxRlsRuntimeFunctions::GUC_READERS.keys.map { |name| "#{name}()" }.freeze
+  ISOLATED_GUC_READERS = (
+    IsolatedTaxRlsRuntimeFunctions::GUC_READERS.keys.map { |name| "#{name}()" } +
+    [ WebsiteModuleGuards::WEBSITE_COMPANY_ID_READER_SIGNATURE ]
+  ).freeze
   # Isolated SECURITY DEFINER function => provolatile. Phase 3 registers the
   # portal and Website domain/audit functions here.
   ISOLATED_SECURITY_DEFINER_FUNCTIONS = {
@@ -553,7 +556,7 @@ module RlsDatabase
     system = "current_setting('app.rls_mode', true) = 'website_system' AND #{helper.call('app_try_website_scope')} = 'system'"
     org = "company_id IS NULL AND organization_id = #{helper.call('app_try_organization_id')} " \
       "AND #{helper.call('app_try_website_org_scope')} = 'true'"
-    company = "company_id = #{helper.call('app_try_company_id')} AND organization_id = #{helper.call('app_try_organization_id')} " \
+    company = "company_id = #{helper.call('app_try_website_company_id')} AND organization_id = #{helper.call('app_try_organization_id')} " \
       "AND #{helper.call('app_try_website_company_scope')} = 'true'"
     public_insert = "tenant_site_id = #{helper.call('app_try_website_public_site_id')}"
     guards = [ system, org, company, (public_insert if public_write) ].compact.map { |part| "(#{part})" }.join(" OR ")

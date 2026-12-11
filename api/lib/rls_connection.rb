@@ -14,7 +14,7 @@ module RlsConnection
   # so a Payroll scope can never inherit a Tax or Website scope's values.
   ISOLATED_SETTINGS = %w[
     app.current_organization_id app.tax_scope app.tax_client_id app.tax_intake_submission_id
-    app.website_scope app.website_org_scope app.website_company_scope app.website_public_site_id
+    app.website_scope app.website_org_scope app.website_company_scope app.website_company_id app.website_public_site_id
   ].freeze
   ALL_SETTINGS = ([ "app.current_company_id", "app.rls_mode" ] + ISOLATED_SETTINGS).freeze
   READ_ALL_SETTINGS = "SELECT #{ALL_SETTINGS.map { |name| "coalesce(current_setting('#{name}', true), '')" }.join(', ')}".freeze

@@ -29,7 +29,7 @@ module Api
             site = scoped_site
             pages = site ? site.pages.ordered.to_a : []
             domains = if site
-              TenantDomain.expire_stale_claims!(site: site)
+              TenantDomain.expire_stale_claims!(site: site) unless WriteMaintenance.enabled?
               site.domains.order(:id).to_a
             else
               []
@@ -149,7 +149,7 @@ module Api
             site = require_scoped_site!
             return unless site
 
-            TenantDomain.expire_stale_claims!(site: site)
+            TenantDomain.expire_stale_claims!(site: site) unless WriteMaintenance.enabled?
             domains = site.domains.order(:id).to_a
             render json: {
               custom_domain_limit: website_runtime_state.fetch(:custom_domain_limit),

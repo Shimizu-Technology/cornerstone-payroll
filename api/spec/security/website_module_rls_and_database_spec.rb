@@ -197,11 +197,21 @@ RSpec.describe "Universal Website module RLS and database guards", :rls do
     end
 
     TenantScope.with_website_company(org_a.id, company_a1.id) do
+      expect(connection.select_value("SELECT coalesce(current_setting('app.current_company_id', true), '')")).to eq("")
+      expect(connection.select_value("SELECT app_try_website_company_id()")).to eq(company_a1.id)
       expect(TenantSite.pluck(:id)).to eq([ sites[:company_a1].id ])
       expect(TenantSitePage.pluck(:tenant_site_id)).to eq([ sites[:company_a1].id ])
       expect(TenantDomain.pluck(:tenant_site_id)).to eq([ sites[:company_a1].id ])
       expect(WebsiteFormSubmission.pluck(:tenant_site_id)).to eq([ sites[:company_a1].id ])
       expect(WebsiteAuditLog.pluck(:action)).to eq([ "seed#company_a1" ])
+
+      # Payroll tables fail closed at the database level inside with_website_company
+      # (even when RlsContextGuard is disabled, PostgreSQL refuses because app.current_company_id is unset).
+      allow(RlsContextGuard).to receive(:enabled?).and_return(false)
+      refused(/RLS context missing/i) do
+        connection.select_value("SELECT count(*) FROM departments")
+      end
+      allow(RlsContextGuard).to receive(:enabled?).and_call_original
 
       # Cannot insert for another company or org scope.
       refused { TenantSite.create!(organization: org_a, company: company_a2, site_host_label: "other-co", template_key: "employer_business") }
@@ -477,10 +487,10 @@ RSpec.describe "Universal Website module RLS and database guards", :rls do
     seed_sites!
 
     TenantScope.as_system(reason: "Check company transfer blocker for company website") do
-      expect(connection.select_value("SELECT company_has_tax_or_website_links(#{company_a1.id})")).to be(true)
+      expect(connection.select_value("SELECT company_has_tax_or_website_links(#{company_a2.id})")).to be(true)
       expect(connection.select_value("SELECT company_has_tax_or_website_links(#{company_b1.id})")).to be(false)
 
-      transfer = OrganizationCompanyTransfer.new(company: company_a1)
+      transfer = OrganizationCompanyTransfer.new(company: company_a2)
       expect(transfer.preview.fetch(:blockers)).to include(
         "Company is linked from Tax Practice clients or a Website site; unlink or tear down first"
       )
@@ -492,7 +502,33 @@ RSpec.describe "Universal Website module RLS and database guards", :rls do
           actor: super_admin
         )
       }.to raise_error(OrganizationCompanyTransfer::Conflict, /Website site/)
-      expect(company_a1.reload.organization_id).to eq(org_a.id)
+      expect(company_a2.reload.organization_id).to eq(org_a.id)
     end
+
+    # Tearing down the company site unblocks transfer even though append-only website_audit_logs
+    # still retains historical rows referencing company_a2.
+    TenantScope.with_website_company(org_a.id, company_a2.id) do
+      TenantSite.update_all(published_release_id: nil)
+      WebsiteFormSubmission.delete_all
+      TenantDomain.delete_all
+      TenantSiteRelease.delete_all
+      TenantSitePage.delete_all
+      TenantSite.delete_all
+    end
+    TenantScope.as_system(reason: "Verify transfer succeeds after website teardown despite website_audit_logs") do
+      expect(connection.select_value("SELECT company_has_tax_or_website_links(#{company_a2.id})")).to be(false)
+      moved = OrganizationCompanyTransfer.new(company: company_a2).transfer!(
+        name: "Transferred Client Org",
+        slug: "transferred-client-#{SecureRandom.hex(3)}",
+        expected_source_organization_id: org_a.id,
+        actor: super_admin
+      )
+      expect(company_a2.reload.organization_id).to eq(moved.id)
+    end
+  end
+
+  it "keeps TaxClientMasterGuards.schema_sql backward-compatible for earlier migrations (defaults include_website: false)" do
+    expect(TaxClientMasterGuards.schema_sql("public")).not_to include("tenant_sites")
+    expect(TaxClientMasterGuards.schema_sql("public", include_website: true)).to include("tenant_sites")
   end
 end

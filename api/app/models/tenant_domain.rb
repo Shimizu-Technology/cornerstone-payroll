@@ -54,7 +54,8 @@ class TenantDomain < ApplicationRecord
   end
 
   def assign_claim_defaults
-    self.verification_token = "shimizu-verify-#{SecureRandom.hex(16)}" if verification_token.blank?
+    prefix = ENV.fetch("WEBSITE_DNS_VERIFY_PREFIX", "site-verify").to_s.strip.presence || "site-verify"
+    self.verification_token = "#{prefix}-#{SecureRandom.hex(16)}" if verification_token.blank?
     self.claim_expires_at ||= Time.current + DEFAULT_CLAIM_TTL if dns_status == "pending"
   end
 

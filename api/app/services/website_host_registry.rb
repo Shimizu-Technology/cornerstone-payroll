@@ -74,6 +74,8 @@ class WebsiteHostRegistry
       return nil if normalized.blank? || normalized.length > MAX_HOSTNAME_LENGTH
 
       domain = base_domain(env: env)
+      # Transaction-local set_config(..., true) stays scoped to the enclosing
+      # transaction/savepoint so SQL reads the env-configured base domain.
       row = ActiveRecord::Base.transaction(requires_new: true) do
         connection = ActiveRecord::Base.connection
         connection.select_value(

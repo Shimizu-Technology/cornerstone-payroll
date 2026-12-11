@@ -10982,7 +10982,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_235500) do
   add_foreign_key "wage_delivery_attestations", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"]
   add_foreign_key "wage_delivery_attestations", "users", column: "attested_by_id", on_delete: :restrict
   add_foreign_key "wage_delivery_attestations", "wage_delivery_attestations", column: ["superseded_by_id", "company_id"], primary_key: ["id", "company_id"], deferrable: :deferred
-  add_foreign_key "website_audit_logs", "companies", column: ["company_id", "organization_id"], primary_key: ["id", "organization_id"], name: "fk_website_audit_logs_company_org", on_delete: :restrict
   add_foreign_key "website_audit_logs", "organizations", on_delete: :restrict
   add_foreign_key "website_audit_logs", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "website_form_submissions", "organizations", on_delete: :restrict

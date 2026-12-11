@@ -253,9 +253,8 @@ class CreateUniversalWebsiteModuleTablesAndRls < ActiveRecord::Migration[8.1]
       name: "idx_website_audit_logs_org_category_created_at"
     add_index :website_audit_logs, %i[actor_user_id created_at], order: { created_at: :desc },
       name: "idx_website_audit_logs_actor_created_at"
-    add_foreign_key :website_audit_logs, :companies, column: %i[company_id organization_id], primary_key: %i[id organization_id],
-      name: "fk_website_audit_logs_company_org", on_delete: :restrict
 
+    execute WebsiteModuleGuards.guc_reader_sql
     WebsiteModuleGuards::TABLES.each { |table| RlsDatabase.install_website_policy!(connection, table) }
     execute WebsiteModuleGuards.schema_sql(current_schema)
     execute TaxClientMasterGuards.company_links_sql(current_schema, include_website: true)
@@ -295,6 +294,7 @@ class CreateUniversalWebsiteModuleTablesAndRls < ActiveRecord::Migration[8.1]
     drop_table :tenant_site_releases
     drop_table :tenant_site_pages
     drop_table :tenant_sites
+    execute WebsiteModuleGuards.drop_guc_reader_sql(current_schema)
   end
 
   private
