@@ -17,7 +17,7 @@ const assistedW4Route = isAssistedW4Path(window.location.pathname);
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Sentry.ErrorBoundary fallback={<AppErrorFallback />}>
+    <Sentry.ErrorBoundary fallback={({ error }) => <AppErrorFallback error={error} />}>
       <StagingContext />
       {tenantHost ? <TenantComingSoon host={tenantHost} /> : <App />}
     </Sentry.ErrorBoundary>
