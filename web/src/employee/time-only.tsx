@@ -9,6 +9,7 @@ import { useSignOut } from './hooks';
 import { BootScreen, ErrorState, NetworkErrorState, OfflineState, RateLimitedState, TwoStepScreen } from './StateScreens';
 import type { TimeOnlyEntry, TimeOnlyGrant, TimeOnlyState, WorkspaceDestinations } from './time-only-contracts';
 import { BrandMark, Card, DemoPill, EmpButton, Field, FormMessage, Page, Placeholder, SkeletonRows } from './ui';
+import { TimeOnlySummary } from './work-summary';
 
 /** Time entry for costing (p2.01): outside the employee link session, so a time-only contributor can open it. */
 export const TIME_ONLY_PATH = '/time';
@@ -383,6 +384,8 @@ export function TimeOnlyScreen(): ReactElement {
   const [state, setState] = useState<LoadState>({ status: 'loading' });
   const [saving, setSaving] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // Bumped per grant after each saved entry, so only that grant's work summary refreshes.
+  const [savedCounts, setSavedCounts] = useState<Record<string, number>>({});
   const retry = useCallback(() => setAttempt((count) => count + 1), []);
 
   useEffect(() => {
@@ -463,6 +466,7 @@ export function TimeOnlyScreen(): ReactElement {
   }, [problem, signOut]);
 
   const onSaved = useCallback((grantId: string, entry: TimeOnlyEntry) => {
+    setSavedCounts((counts) => ({ ...counts, [grantId]: (counts[grantId] ?? 0) + 1 }));
     setState((current) => (current.status === 'ready' && current.time.grant.id === grantId
       ? { ...current, time: { ...current.time, entries: [entry, ...current.time.entries.filter((row) => row.id !== entry.id)] } }
       : current));
@@ -545,6 +549,15 @@ export function TimeOnlyScreen(): ReactElement {
               <Card title="Submitted time">
                 <EntryList entries={state.time.entries} />
               </Card>
+              <section aria-labelledby="emp-time-summary-heading" className="space-y-4">
+                <h2 id="emp-time-summary-heading" className="emp-h2">Work summary</h2>
+                <TimeOnlySummary
+                  key={state.time.grant.id}
+                  api={api}
+                  grantId={state.time.grant.id}
+                  refreshKey={savedCounts[state.time.grant.id] ?? 0}
+                />
+              </section>
               <OtherViews destinations={state.destinations} />
             </>
           )}

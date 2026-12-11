@@ -1996,3 +1996,120 @@ select.emp-input {
   border-top: 0;
   padding-top: 0;
 }
+
+/* Work summary (p2.04): a pay period's hours by client, category and task. */
+.emp-summary-total {
+  margin: 0 0 4px;
+}
+
+.emp-summary-breakdown {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  margin: 0 0 16px;
+}
+
+.emp-summary-breakdown dt {
+  color: #475569;
+  font-size: 0.875rem;
+}
+
+.emp-summary-breakdown dd {
+  margin: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Two equal buttons on one row at every width (UI-01). */
+.emp-summary-downloads {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.emp-summary-downloads .emp-btn {
+  min-width: 0;
+  gap: 6px;
+  padding: 0 10px;
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+
+/* Reserved for a download problem, so the buttons never move (UI-07). */
+.emp-summary-feedback {
+  min-height: 3.5rem;
+  padding-top: 8px;
+}
+
+.emp-summary-clients {
+  display: flex;
+  flex-direction: column;
+}
+
+.emp-summary-client {
+  padding: 12px 0;
+  border-top: 1px solid #eef2f6;
+}
+
+.emp-summary-client:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.emp-summary-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.emp-summary-row-client {
+  font-weight: 700;
+}
+
+.emp-summary-row-category {
+  color: #334155;
+  font-weight: 600;
+}
+
+.emp-summary-category {
+  margin-top: 8px;
+  padding-left: 12px;
+  border-left: 2px solid #e2e8f0;
+}
+
+.emp-summary-task {
+  margin-top: 6px;
+  padding-left: 12px;
+}
+
+.emp-summary-hours {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.emp-summary-status {
+  margin: 2px 0 0;
+  color: #64748b;
+  font-size: 0.8125rem;
+}
+
+.emp-summary-tag {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.emp-summary-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 1.25rem;
+  list-style: disc;
+  color: #475569;
+  font-size: 0.875rem;
+}

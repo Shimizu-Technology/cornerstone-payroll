@@ -197,6 +197,7 @@ export const EMPLOYEE_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/go-paperless' },
   { path: '/clock' },
   { path: '/clock/work' },
+  { path: '/clock/summary' },
   { path: '/kiosk' },
   { path: '/schedule' },
 ];

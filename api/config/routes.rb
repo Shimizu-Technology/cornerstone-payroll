@@ -251,9 +251,15 @@ Rails.application.routes.draw do
         get :workspaces, to: "workspaces#show", format: false
         get :time_only, to: "time_only#show", format: false
         post "time_only/entries", to: "time_only#create_entry", format: false
+        get "time_only/summary", to: "time_only#summary", format: false
+        get "time_only/summary/csv", to: "time_only#summary_csv", format: false
+        get "time_only/summary/pdf", to: "time_only#summary_pdf", format: false
         get :work_lines, to: "work_lines#show", format: false
         post "work_lines/day_logs", to: "work_lines#create_day_log", format: false
         post "work_lines/splits", to: "work_lines#split_shift", format: false
+        get :work_summary, to: "work_summary#show", format: false
+        get "work_summary/csv", to: "work_summary#csv", format: false
+        get "work_summary/pdf", to: "work_summary#pdf", format: false
         get :schedule, to: "schedule#show", format: false
         get :kiosk_pin, to: "kiosk_pin#show", format: false
         patch :kiosk_pin, to: "kiosk_pin#update", format: false
