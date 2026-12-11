@@ -35,6 +35,7 @@ import {
   FileSpreadsheet,
   FileWarning,
   Fingerprint,
+  FolderClock,
   FolderOpen,
   HandCoins,
   History,
@@ -762,6 +763,21 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
     icon: ListTree,
     keywords: ['timekeeping', 'practice', 'clients', 'categories', 'tasks', 'choices'],
+  },
+  {
+    id: 'timekeeping-staff-time-history',
+    label: 'Tax time history',
+    hint: 'Imported Tax staff time and what didn’t reconcile',
+    description: 'Import and reconcile historical Cornerstone Tax staff time.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId
+        ? `/companies/${ctx.activeCompanyId}/timekeeping-staff-time-history`
+        : '/timekeeping-staff-time-history',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
+    icon: FolderClock,
+    keywords: ['timekeeping', 'tax', 'history', 'import', 'reconcile', 'staff time'],
   },
   {
     id: 'timekeeping-kiosks',

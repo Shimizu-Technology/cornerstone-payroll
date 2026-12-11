@@ -443,6 +443,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
           item('Staff hours', '/companies/7/timekeeping-hours-report', 'lucide-clock3'),
           item('Work schedules', '/companies/7/timekeeping-assignments', 'lucide-calendar-range'),
           item('Client & task choices', '/companies/7/timekeeping-practice-choices', 'lucide-list-tree'),
+          item('Tax time history', '/companies/7/timekeeping-staff-time-history', 'lucide-folder-clock'),
           item('Time-clock kiosks', '/companies/7/timekeeping-kiosks', 'lucide-tablet'),
           item('Hours exports', '/companies/7/timekeeping-review?tab=report', 'lucide-file-down'),
           item('Timekeeping activity', '/companies/7/timekeeping-activity-history', 'lucide-history'),
@@ -597,7 +598,7 @@ const BEFORE_PRIMARY_CLIENT = (portals: boolean): string[] => [
 const BEFORE_TOOLS_ADMIN = ['/tools/timecard-ocr', '/tools/transmittals', '/tools/finance', '/reports/client-profitability', '/tools/invoices', '/tools/expenses'];
 const BEFORE_TOOLS_NON_ADMIN = ['/tools/timecard-ocr', '/tools/transmittals'];
 const BEFORE_TIMEKEEPING_DEMO = [
-  '/companies/7/timekeeping-assignments', '/companies/7/timekeeping-practice-choices', '/companies/7/timekeeping-kiosks', '/companies/7/timekeeping-review', '/companies/7/timekeeping-work-details', '/companies/7/timekeeping-hours-report', '/companies/7/timekeeping-roles-access',
+  '/companies/7/timekeeping-assignments', '/companies/7/timekeeping-practice-choices', '/companies/7/timekeeping-staff-time-history', '/companies/7/timekeeping-kiosks', '/companies/7/timekeeping-review', '/companies/7/timekeeping-work-details', '/companies/7/timekeeping-hours-report', '/companies/7/timekeeping-roles-access',
   '/companies/7/timekeeping-location-rules', '/companies/7/timekeeping-workforce-exports', '/companies/7/timekeeping-activity-history',
 ];
 const BEFORE_SETTINGS = (role: TestRole, demo: boolean, portals: boolean): string[] => {
