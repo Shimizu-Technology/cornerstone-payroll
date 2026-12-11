@@ -94,17 +94,23 @@ module ClerkAuthenticatable
     end
 
     unless @current_user.payroll_access_allowed?
-      @current_user = nil
-      return render json: { error: "Account inactive" }, status: :unauthorized
+      if allow_tax_portal_only_auth_access? && @current_user.active? &&
+          TaxClientAccountLink.active_links_for_user(@current_user.id).any?
+        @tax_portal_only_auth_session = true
+      else
+        @current_user = nil
+        return render json: { error: "Account inactive" }, status: :unauthorized
+      end
     end
 
     # Sessions created at or before users.deactivated_at + skew allowance stay
     # refused for portal_employee, tax_only, tax_client, and time_supervisor
     # identities (M4-2, Tax staff #866, #874, #982), and for a demo's own client
     # logins, whose sessions end when their address leaves the demo's list (DemoAccess).
+    # Portal-origin and tax-portal-only sessions enforce SessionFence unconditionally (#983).
     # TaxStaffAccess::Verifier independently enforces SharedIdentity::SessionFence
     # for all granted staff roles on Tax verification.
-    if SharedIdentity::SessionFence.enforced_for?(@current_user) &&
+    if (portal_origin_token || @tax_portal_only_auth_session || SharedIdentity::SessionFence.enforced_for?(@current_user)) &&
         SharedIdentity::SessionFence.fenced?(@current_user, @clerk_token_payload)
       fenced_user = @current_user
       @current_user = nil
@@ -203,15 +209,29 @@ module ClerkAuthenticatable
     false
   end
 
-  # Only tax_client logins may present a Tax Client Portal origin token, and
-  # only for an organization whose branded portal host matches their scope.
-  # Phase 3 slice p3.02 will extend this helper to also permit an active
-  # TaxClientPortalLink for the portal host's organization.
+  def allow_tax_portal_only_auth_access?
+    false
+  end
+
+  def mfa_policy_surface
+    return :tax_portal if @tax_portal_only_auth_session
+    return :tax_portal if @clerk_token_payload && TaxPortalOriginRegistry.portal_origin?(@clerk_token_payload["azp"])
+
+    nil
+  end
+
+  # Permits a Tax Client Portal origin token for:
+  # 1. standalone tax_client logins belonging to that portal host's organization, OR
+  # 2. any active user (standalone tax_client or dual-role Payroll user) holding an
+  #    active TaxClientAccountLink in that portal host's organization (#983).
   def tax_portal_origin_permitted_for?(user, azp)
-    return false unless user.is_a?(User) && user.tax_client?
+    return false unless user.is_a?(User) && user.active?
 
     origin_org_id = TaxPortalOriginRegistry.enabled_origin_organization_id(azp)
-    origin_org_id.present? && origin_org_id == user.organization_id
+    return false unless origin_org_id.present?
+    return true if user.tax_client? && origin_org_id == user.organization_id
+
+    TaxClientAccountLink.active_link_for_user_in_organization?(user_id: user.id, organization_id: origin_org_id)
   end
 
   def allow_tax_client_route?

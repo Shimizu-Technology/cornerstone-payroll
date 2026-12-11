@@ -125,9 +125,10 @@ module RlsTables
   RLS_TAX_PROTECTED_TABLES = %w[
     practice_client_operation_assignments practice_daily_tasks practice_operation_cycles practice_operation_tasks
     practice_operation_template_tasks practice_operation_templates practice_service_tasks practice_service_types
-    tax_audit_logs tax_client_contacts tax_client_service_types tax_clients tax_compliance_templates tax_dependents tax_practice_notifications
-    tax_practice_settings tax_return_consents tax_return_documents tax_return_income_sources tax_return_workflow_events
-    tax_returns tax_transmittals tax_workflow_stages
+    tax_audit_logs tax_client_account_links tax_client_contacts tax_client_service_types tax_clients
+    tax_compliance_templates tax_dependents tax_practice_notifications tax_practice_settings tax_return_consents
+    tax_return_documents tax_return_income_sources tax_return_workflow_events tax_returns tax_transmittals
+    tax_workflow_stages
   ].freeze
   RLS_WEBSITE_PROTECTED_TABLES = [].freeze
 
@@ -138,6 +139,12 @@ module RlsTables
   RLS_TAX_POLICY_OPTIONS = {
     # Staff read their own organization's entries; tax_audit_log_append writes.
     "tax_audit_logs" => { staff: :select }.freeze,
+    # A portal session reads only active links belonging to its own client
+    # (never pending invitations with invite_token_digest/invited_email, and
+    # read-only until p3.03/p3.04 adds an acting-link DB fence; #983).
+    "tax_client_account_links" => {
+      portal: { client_column: "tax_client_id", condition: "status = 'active'", commands: [ :select ] }.freeze
+    }.freeze,
     # A portal session reads only its own client's documents that staff made
     # client_visible, that scanned clean and that aren't deleted (#973).
     "tax_return_documents" => {
