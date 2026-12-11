@@ -17,6 +17,8 @@ Rails.application.routes.draw do
     namespace :v1 do
       namespace :public do
         get :employee_terms, to: "employee_terms#show", format: false if employee_routes
+        get "employee_terms/:kind/:version_number", to: "employee_terms#document", format: false,
+            constraints: { kind: /terms|privacy/, version_number: /[1-9]\d{0,5}/ } if employee_routes
         get :tenant_branding, to: "tenant_branding#show", format: false
         get "tenant_branding/logo/:slug/:file", to: "tenant_branding#logo", format: false,
             constraints: { slug: /[a-z0-9-]+/, file: /[0-9a-f]{16}\.(?:png|webp)/ }
@@ -217,6 +219,7 @@ Rails.application.routes.draw do
         post "profile/email/confirm", to: "profile#confirm_email", format: false
         resources :emergency_contacts, only: %i[create update destroy], format: false
         resources :address_requests, only: %i[create update destroy], format: false
+        post :terms_acceptance, to: "terms_acceptances#create", format: false
         get :delivery_consents, to: "delivery_consents#show", format: false
         post :delivery_consents, to: "delivery_consents#create", format: false
         post "delivery_consents/withdraw", to: "delivery_consents#withdraw", format: false
@@ -688,6 +691,9 @@ Rails.application.routes.draw do
         get "activity", to: "activity#show"
         get "activity/deploy_readiness", to: "activity#deploy_readiness"
         resources :annual_retirement_limits, only: [ :index, :create, :update ]
+        resources :employee_legal_texts, only: %i[index create update destroy], format: false do
+          post :publish, on: :member
+        end
         get "record_activities/:record_type/:record_id", to: "record_activities#index"
         resources :prior_provider_histories, only: %i[index create] do
           post :preview, on: :collection

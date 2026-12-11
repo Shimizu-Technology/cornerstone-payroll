@@ -3,6 +3,9 @@
 # The Employee App Terms of Use and Privacy Notice versions (counsel tracker
 # item 1). Rows are immutable: counsel's approval inserts a new approved
 # version. The switch readiness check reads the current version's status.
+# Rows come from the employee_terms:publish task or from publishing an
+# EmployeeLegalText (EmployeeLegalTexts::Publish), whose published_at is the
+# effective date and may be in the future.
 class EmployeeTermsVersion < ApplicationRecord
   TITLE = "Employee App Terms"
   validates :text_digest, format: { with: /\A[0-9a-f]{64}\z/ }, allow_nil: true
@@ -21,9 +24,10 @@ class EmployeeTermsVersion < ApplicationRecord
     persisted?
   end
 
-  # The latest approved version, or the latest draft while counsel reviews.
-  def self.current
-    where(status: "approved").latest_first.first || where(status: "draft").latest_first.first
+  # The latest version in effect, approved or not: what employees are shown
+  # and asked to accept. Its status tells the switch whether review is done.
+  def self.current(at: Time.current)
+    where(published_at: ..at).latest_first.first
   end
 
   def approved?

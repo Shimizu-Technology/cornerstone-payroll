@@ -40,11 +40,10 @@ class DeliveryDisclosure < ApplicationRecord
     Digest::SHA256.hexdigest(text.to_s)
   end
 
-  # Prefer the latest published approved disclosure for a kind; fall back to
-  # the latest published draft disclosure while legal review is pending.
-  def self.current_for(kind)
-    scope = for_kind(kind).published
-    scope.approved.latest_first.first || scope.draft.latest_first.first
+  # The latest disclosure in effect for a kind, approved or not. Publishing an
+  # EmployeeLegalText may set a future published_at (its effective date).
+  def self.current_for(kind, at: Time.current)
+    for_kind(kind).where(published_at: ..at).latest_first.first
   end
 
   def approved?

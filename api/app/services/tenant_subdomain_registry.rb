@@ -7,7 +7,7 @@ class TenantSubdomainRegistry
   SLUG_PATTERN = /\A(?!xn--)[a-z0-9][a-z0-9-]{1,38}[a-z0-9]\z/
   RESERVED_SLUGS = %w[payroll api employee-api clerk clkmail accounts www staging mail admin app my status docs support tax aire aire-api plane shimizu].freeze
   BRANDING_PATH = %r{\A/api/v1/public/tenant_branding/?\z}
-  TERMS_PATH = %r{\A/api/v1/public/employee_terms/?\z}
+  TERMS_PATH = %r{\A/api/v1/public/employee_terms(?:/(?:terms|privacy)/[1-9]\d{0,5})?/?\z}
   TERMS_METHODS = %w[GET OPTIONS].freeze
   PORTAL_PATH = %r{\A/api/v1/(?:auth|employee|kiosk)/}
   BRANDING_METHODS = %w[GET HEAD OPTIONS].freeze

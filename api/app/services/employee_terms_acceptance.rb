@@ -1,0 +1,40 @@
+# frozen_string_literal: true
+
+# Whether a signed-in employee has agreed to the Employee App Terms and Privacy
+# Notice in effect now, and recording that they have. Sign-up, claim and
+# reactivation record acceptance in their own audit rows; after a new version
+# takes effect, the employee app asks once more at the next sign-in and this
+# records the answer as employee_links#terms_accepted. Every acceptance stays
+# in audit_logs: which version, when, and which login.
+module EmployeeTermsAcceptance
+  ACTION = "terms_accepted"
+  ACTIONS = EmployeeAppStatusReport::TERMS_ACTIONS
+
+  module_function
+
+  def accepted_version(link)
+    AuditLog.where(company_id: link.company_id, record_type: EmployeeLinks::AUDIT_RECORD_TYPE, record_id: link.id, action: ACTIONS)
+      .where("jsonb_exists(audit_logs.metadata, 'terms_version')")
+      .order(created_at: :desc, id: :desc).pick(Arel.sql("audit_logs.metadata ->> 'terms_version'"))
+  end
+
+  # nil when no terms are published yet, so nothing is asked.
+  def status(link)
+    terms = EmployeeTermsVersion.current
+    return nil unless terms
+
+    { version: terms.version, title: EmployeeTermsVersion::TITLE, terms_url: terms.terms_url,
+      privacy_url: terms.privacy_url, accepted: accepted_version(link) == terms.version }
+  end
+
+  # Returns :accepted, or :terms_updated when the version agreed to is no
+  # longer the one in effect.
+  def accept!(link, user:, version:, request:)
+    terms = EmployeeTermsVersion.current
+    return :terms_updated unless terms && version.is_a?(String) && version == terms.version
+    return :accepted if accepted_version(link) == terms.version
+
+    EmployeeLinks.audit!(link, ACTION, user: user, request: request, metadata: { terms_version: terms.version })
+    :accepted
+  end
+end
