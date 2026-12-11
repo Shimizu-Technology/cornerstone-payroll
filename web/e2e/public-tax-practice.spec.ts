@@ -261,7 +261,7 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/app');
       await expect(page).toHaveURL(/\/tax\/clients$/);
       await expect(page.getByRole('heading', { name: 'Tax clients' })).toBeVisible();
-      await expect(page.getByRole('link', { name: /Pay Periods|Employees/ })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: /Pay periods|Employees|Client overview/i })).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
       expect(await horizontalOverflow(page)).toBe(0);
     });

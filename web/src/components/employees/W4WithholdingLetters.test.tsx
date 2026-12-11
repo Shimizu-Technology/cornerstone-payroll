@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render as rtlRender, screen, within, type RenderOptions } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { W4WithholdingLetters } from './W4WithholdingLetters';
 import { withholdingLettersApi, type WithholdingLetter } from '@/services/w4-withholding-letters';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 vi.mock('@/services/w4-withholding-letters', () => ({
   withholdingLettersApi: { get: vi.fn(), create: vi.fn() },

@@ -146,7 +146,10 @@ Rails.application.routes.draw do
           resources :income_sources, controller: "tax_return_income_sources", only: %i[index create update destroy]
           # Private Tax Documents Vault (#973).
           resources :documents, controller: "tax_return_documents", only: %i[index show create update destroy] do
-            member { post :download_url }
+            member do
+              post :download_url
+              post :rescan
+            end
           end
           # §7216-safe Invoice Center link and one-click payment sync (#976).
           resource :invoice_link, controller: "tax_return_invoice_links", only: %i[show create destroy] do
@@ -237,6 +240,7 @@ Rails.application.routes.draw do
         get :schedule, to: "schedule#show", format: false
         get :kiosk_pin, to: "kiosk_pin#show", format: false
         patch :kiosk_pin, to: "kiosk_pin#update", format: false
+        post "kiosk_pin/generate", to: "kiosk_pin#generate", format: false
         resources :statements, only: [ :index, :show ], format: false do
           get :pdf, on: :member
         end
@@ -278,6 +282,7 @@ Rails.application.routes.draw do
         post "actions/intent", to: "kiosks#record_intent"
         post "actions/:action_key/cancel", to: "kiosks#cancel_intent", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
         post "actions/:action_key/failed", to: "kiosks#report_failed", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
+        post "actions/:action_key/undo", to: "kiosks#undo_action", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
       end if employee_routes
 
       # Company-scoped time supervisor workspace (#874): team review, the
@@ -629,6 +634,9 @@ Rails.application.routes.draw do
           end
           member do
             post "admin_users", to: "organizations#create_admin_user"
+            patch "admin_users/:user_id", to: "organizations#update_admin_user"
+            post "admin_users/:user_id/resend_invitation", to: "organizations#resend_admin_invitation"
+            delete "admin_users/:user_id", to: "organizations#destroy_admin_user"
           end
           resource :entitlements, only: [ :show, :update ], controller: "organizations/entitlements"
           resource :config_defaults, only: [ :show, :update ], controller: "organizations/config_defaults"
@@ -654,6 +662,9 @@ Rails.application.routes.draw do
         post "demo_access/:company_id/emails", to: "demo_access#create_email", constraints: { company_id: /\d+/ }
         delete "demo_access/:company_id/emails/:id", to: "demo_access#destroy_email", constraints: { company_id: /\d+/, id: /\d+/ }
         resources :users, only: [ :index, :show, :create, :update, :destroy ] do
+          collection do
+            post :lookup_phone_number
+          end
           member do
             post :activate
             post :deactivate
@@ -960,6 +971,7 @@ Rails.application.routes.draw do
         put "timekeeping_kiosks/settings", to: "timekeeping_kiosks#update_settings"
         post "timekeeping_kiosks/workers/pins/assign_all", to: "timekeeping_kiosks#assign_all_worker_pins"
         post "timekeeping_kiosks/workers/:employee_id/pin", to: "timekeeping_kiosks#assign_worker_pin"
+        post "timekeeping_kiosks/workers/:employee_id/pin/check", to: "timekeeping_kiosks#check_worker_pin"
         put "timekeeping_kiosks/workers/:employee_id/credential", to: "timekeeping_kiosks#configure_worker_credential"
         post "timekeeping_kiosks/workers/:employee_id/credential/disable", to: "timekeeping_kiosks#disable_worker_credential"
         post "timekeeping_kiosks/workers/:employee_id/credential/unlock", to: "timekeeping_kiosks#unlock_worker_credential"

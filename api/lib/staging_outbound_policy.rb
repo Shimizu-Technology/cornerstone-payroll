@@ -176,8 +176,17 @@ class StagingOutboundPolicy
       origins = env.fetch("CORS_ORIGINS", frontend).split(",").map(&:strip)
       raise ConfigurationError, "CORS_ORIGINS must contain only STAGING_FRONTEND_ORIGIN" unless origins == [ frontend ]
       raise ConfigurationError, "Staging requires STAGING_ACCESS_GATE_ASSERTED=true" unless env["STAGING_ACCESS_GATE_ASSERTED"] == "true"
-      %w[CST_INGEST_URL CST_API_TOKEN CST_SHARED_SECRET OPENROUTER_API_KEY WORKOS_API_KEY WORKOS_CLIENT_ID].each do |name|
+      %w[
+        CST_INGEST_URL CST_API_TOKEN CST_SHARED_SECRET OPENROUTER_API_KEY WORKOS_API_KEY WORKOS_CLIENT_ID
+        TAX_DOCUMENTS_BUCKET TAX_QUARANTINE_BUCKET TAX_STORAGE_ACCESS_KEY_ID TAX_STORAGE_SECRET_ACCESS_KEY TAX_STORAGE_ENDPOINT
+        TAX_BACKUP_S3_BUCKET TAX_BACKUP_S3_ACCESS_KEY_ID TAX_BACKUP_S3_SECRET_ACCESS_KEY TAX_BACKUP_S3_ENDPOINT
+        UPLOAD_SCAN_BUCKET UPLOAD_SCAN_ACCESS_KEY_ID UPLOAD_SCAN_SECRET_ACCESS_KEY UPLOAD_SCAN_ENDPOINT UPLOAD_SCAN_CLAMAV_HOST
+      ].each do |name|
         raise ConfigurationError, "Remove #{name} in staging" unless env[name].to_s.empty?
+      end
+      scanner = env["UPLOAD_SCANNER"].to_s.strip.downcase
+      unless scanner.empty? || scanner == "noop"
+        raise ConfigurationError, "Remove UPLOAD_SCANNER or set UPLOAD_SCANNER=noop in staging"
       end
       raise ConfigurationError, "Staging requires AUTH_ENABLED=true" unless env.fetch("AUTH_ENABLED", "true") == "true"
       raise ConfigurationError, "Remove R2_PUBLIC_URL in staging; use staging bucket presigning" unless env["R2_PUBLIC_URL"].to_s.empty?

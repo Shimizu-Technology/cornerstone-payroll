@@ -76,11 +76,11 @@ RSpec.describe DemoAccess, :portal_notifications do
       expect(DemoEmailApproval.where(company_id: demo.id).count).to eq(1)
     end
 
-    it "accepts only listed addresses while the switch is on" do
+    it "still approves a staff admin's invite even when the legacy switch is on" do
       described_class.set_only_listed!(company: demo, value: true, actor: admin)
 
-      expect { approve!(demo, "fresh@example.org") }.to raise_error(DemoAccess::NotApproved, DemoAccess::NOT_APPROVED_SENTENCE)
-      expect(DemoEmailApproval.where(company_id: demo.id)).to be_empty
+      expect(approve!(demo, "fresh@example.org")).to eq(:approved)
+      expect(DemoEmailApproval.where(company_id: demo.id, email: "fresh@example.org")).to exist
       expect(approve!(demo, server_email)).to eq(:listed)
     end
 
@@ -100,6 +100,57 @@ RSpec.describe DemoAccess, :portal_notifications do
     it "leaves live companies alone" do
       expect(approve!(live, "anyone@client.example")).to eq(:not_demo)
       expect(DemoEmailApproval.count).to eq(0)
+    end
+  end
+
+  describe ".authorize_organization_invite!" do
+    let(:demo_org) { create(:organization, demo: true, name: "Practice Demo Firm") }
+    let(:super_admin) { create(:user, organization: organization, company: live, role: "super_admin", name: "Super Admin") }
+    let(:demo_org_company) { create(:company, organization: demo_org, name: "Practice Demo Primary") }
+    let(:demo_org_admin) { create(:user, organization: demo_org, company: demo_org_company, role: "org_admin", name: "Demo Admin") }
+
+    it "approves a staff admin's typed address for a demo organization and audits it" do
+      expect(
+        described_class.authorize_organization_invite!(
+          organization: demo_org,
+          email: " <mailto:OrgAdmin+Demo@Example.org> ",
+          actor: super_admin,
+          source: "org_admin_invite"
+        )
+      ).to eq(:approved)
+
+      approval = DemoOrganizationEmailApproval.find_by!(organization_id: demo_org.id)
+      expect(approval).to have_attributes(email: "orgadmin+demo@example.org", source: "org_admin_invite", created_by_id: super_admin.id)
+      expect(DemoOutbound.organization_listed?(demo_org, "ORGADMIN+DEMO@example.org")).to be(true)
+      expect(DemoOutbound.organization_permit?(organization: demo_org, email: "orgadmin+demo@example.org", channel: "user_invite_email")).to be(true)
+      expect(DemoOutbound.organization_permit?(organization: demo_org, email: "untyped@example.org", channel: "user_invite_email")).to be(false)
+
+      log = AuditLog.find_by!(action: "demo_access#organization_email_approved", organization_id: demo_org.id)
+      expect(log).to have_attributes(user_id: super_admin.id, event_category: "security")
+      expect(log.metadata).to include("email" => "orgadmin+demo@example.org", "source" => "org_admin_invite")
+
+      expect(
+        described_class.authorize_organization_invite!(
+          organization: demo_org,
+          email: "orgadmin+demo@example.org",
+          actor: demo_org_admin,
+          source: "staff_invite"
+        )
+      ).to eq(:listed)
+      expect(DemoOrganizationEmailApproval.where(organization_id: demo_org.id).count).to eq(1)
+    end
+
+    it "refuses non-admins and admins from other organizations, and leaves live organizations alone" do
+      expect {
+        described_class.authorize_organization_invite!(organization: demo_org, email: "fresh@example.org", actor: accountant, source: "staff_invite")
+      }.to raise_error(DemoAccess::NotApproved)
+      expect {
+        described_class.authorize_organization_invite!(organization: demo_org, email: "fresh@example.org", actor: admin, source: "staff_invite")
+      }.to raise_error(DemoAccess::NotApproved)
+      expect(
+        described_class.authorize_organization_invite!(organization: organization, email: "anyone@live.example", actor: super_admin, source: "org_admin_invite")
+      ).to eq(:not_demo)
+      expect(DemoOrganizationEmailApproval.count).to eq(0)
     end
   end
 

@@ -422,6 +422,132 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
     end
   end
 
+  describe "POST workers/:employee_id/pin/check" do
+    let(:in_use) { { "available" => false, "code" => "pin_in_use", "error" => "That PIN is already in use at this company. Pick a different one." } }
+
+    def check_pin(employee, pin, user: admin)
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee.id}/pin/check", params: { pin: pin }.to_json,
+        headers: admin_headers(user)
+      response
+    end
+
+    def user_bucket(user = admin) = "kiosk-typed-pins/user/#{user.id}/company/#{company.id}"
+    def company_bucket = "kiosk-typed-pins/company/#{company.id}"
+
+    def stub_buckets(user: 1, company: 1)
+      allow(Rack::Attack.cache).to receive(:count).and_call_original
+      allow(Rack::Attack.cache).to receive(:count).with(user_bucket, 60).and_return(user)
+      allow(Rack::Attack.cache).to receive(:count).with(company_bucket, 60).and_return(company)
+    end
+
+    it "says why a typed PIN can't be used, allows simple PINs, and changes nothing" do
+      taken = assign_pin!(employee_a)
+      own = assign_pin!(employee_b)
+      audit_count = AuditLog.count
+
+      expect(check_pin(employee_a, "123456")).to have_http_status(:ok)
+      expect(response.parsed_body).to eq("available" => true)
+      expect(response.headers["Cache-Control"]).to include("no-store")
+      expect(request.filtered_parameters["pin"]).to eq("[FILTERED]")
+
+      check_pin(employee_b, taken)
+      expect(response.parsed_body).to eq(in_use)
+      # The worker's own PIN reads the same, so checking one PIN against each
+      # worker can't tell staff whose it is.
+      check_pin(employee_b, own)
+      expect(response.parsed_body).to eq(in_use)
+
+      TenantScope.with_company(company.id) { credential_for(employee_b).update!(worker_code: "619384") }
+      check_pin(employee_b, "619384")
+      expect(response.parsed_body).to include("available" => false, "code" => "pin_matches_worker_number")
+      # A worker without a credential is checked against the number they would get next.
+      check_pin(employee_other_site, "619385")
+      expect(response.parsed_body).to eq("available" => false, "code" => "pin_matches_worker_number",
+        "error" => "That PIN matches this worker's time clock number. Pick a different one.")
+      check_pin(employee_other_site, "619386")
+      expect(response.parsed_body).to eq("available" => true)
+
+      expect(AuditLog.count).to eq(audit_count)
+      expect(credential_for(employee_b).worker_code).to eq("619384")
+    end
+
+    it "refuses saving a typed PIN that is the worker's own current PIN, like any PIN in use" do
+      own = assign_pin!(employee_a)
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/pin", params: { mode: "custom", pin: own }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to eq(in_use.except("available"))
+    end
+
+    it "needs 6 digits, PIN only, kiosk rights and a worker in this company" do
+      expect(check_pin(employee_a, "12345")).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("code")).to eq("invalid_pin")
+
+      expect(check_pin(employee_a, "123456", user: viewer_user)).to have_http_status(:forbidden)
+
+      other_company = create(:company, organization: organization)
+      outsider = create(:employee, company: other_company, department: nil)
+      expect(check_pin(outsider, "123456")).to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("employee_not_found")
+
+      update_settings!(identification_mode: "worker_code_and_pin")
+      expect(check_pin(employee_a, "123456")).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("code")).to eq("pin_only_required")
+    end
+
+    it "limits checks and typed-PIN saves together, per administrator and per company" do
+      stub_buckets(user: 30, company: 60)
+      expect(check_pin(employee_a, "123456")).to have_http_status(:ok)
+
+      stub_buckets(user: 31)
+      expect(check_pin(employee_a, "123456")).to have_http_status(:too_many_requests)
+      expect(response.headers["Retry-After"]).to eq("60")
+      expect(response.parsed_body.fetch("code")).to eq("pin_check_rate_limited")
+
+      # A typed-PIN save draws from the same bucket, so it can't probe past the limit.
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/pin", params: { mode: "custom", pin: "123456" }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:too_many_requests)
+      expect(TenantScope.with_company(company.id) { TimekeepingKioskWorkerCredential.where(employee_id: employee_a.id).exists? })
+        .to be(false)
+
+      # The company ceiling holds across administrators.
+      stub_buckets(user: 2, company: 61)
+      expect(check_pin(employee_a, "123456")).to have_http_status(:too_many_requests)
+    end
+
+    it "doesn't count an administrator's throttled requests against the company" do
+      stub_buckets(user: 31)
+      expect(check_pin(employee_a, "123456")).to have_http_status(:too_many_requests)
+      expect(Rack::Attack.cache).not_to have_received(:count).with(company_bucket, 60)
+    end
+
+    it "never limits generated PINs or letting a worker set their own" do
+      stub_buckets(user: 99, company: 99)
+      expect(assign_pin!(employee_a)).to match(/\A\d{6}\z/)
+    end
+
+    it "records one security audit row for the first refusal in a minute, without the PIN" do
+      stub_buckets(user: 31)
+      check_pin(employee_a, "482917")
+      stub_buckets(user: 32)
+      check_pin(employee_a, "482917")
+      stub_buckets(user: 5, company: 61)
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_b.id}/pin", params: { mode: "custom", pin: "482917" }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:too_many_requests)
+
+      rows = audit_rows(Api::V1::Admin::TimekeepingKiosksController::TYPED_PIN_LIMITED_ACTION)
+      expect(rows.map { |row| [ row.event_category, row.user_id, row.record_type, row.record_id ] })
+        .to eq([ [ "security", admin.id, "Company", company.id ] ] * 2)
+      expect(rows.map(&:metadata)).to eq([
+        { "limit_scope" => "user", "limit_per_minute" => 30, "endpoint" => "check_worker_pin", "employee_id" => employee_a.id.to_s },
+        { "limit_scope" => "company", "limit_per_minute" => 60, "endpoint" => "assign_worker_pin", "employee_id" => employee_b.id.to_s }
+      ])
+      expect(rows.map(&:metadata).to_json).not_to include("482917")
+    end
+  end
+
   describe "PUT workers/:employee_id/credential" do
     it "refuses a manager-chosen PIN in PIN only" do
       put "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/credential",

@@ -200,7 +200,7 @@ module Timekeeping
       window_start, = Timekeeping::PolicyEvaluator.guam_day_bounds(range.begin - 2.days)
       _, window_end = Timekeeping::PolicyEvaluator.guam_day_bounds(range.end + 2.days)
 
-      candidate_shifts = TimekeepingShift.where(
+      candidate_shifts = TimekeepingShift.not_undone.where(
         company_id: company.id,
         clock_subject_id: subject.id
       ).overlapping_raw_or_effective_interval(window_start, window_end)
@@ -375,7 +375,7 @@ module Timekeeping
           next
         end
 
-        prior_shifts = TimekeepingShift.where(company_id: company.id, id: prior_shift_ids).order(:id).to_a
+        prior_shifts = TimekeepingShift.not_undone.where(company_id: company.id, id: prior_shift_ids).order(:id).to_a
         prior_in_scope = prior_shifts.length == prior_shift_ids.length && prior_shifts.all? do |prior_shift|
           group_id = group_id_by_shift_id.fetch(prior_shift.id) do
             Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: prior_shift, lock: "FOR SHARE")

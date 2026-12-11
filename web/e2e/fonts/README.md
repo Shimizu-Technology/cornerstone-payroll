@@ -1,8 +1,8 @@
-# Kiosk spec fonts
+# Offline Google Fonts for the e2e specs
 
-The kiosk specs serve the time clock's two Google Fonts families from these files
-(`kiosk-redesign-fixtures.ts`), so a run makes no internet calls and measures the same
-text on every machine. `fonts.css` is Google's stylesheet for
+The kiosk specs and the staff phone-layout checks serve the app's two Google Fonts
+families from these files (`helpers/google-fonts.ts`), so a run makes no internet calls
+and measures the same text on every machine. `fonts.css` is Google's stylesheet for
 `family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Source+Sans+3:wght@400;500;600;700`
 (Chrome user agent), cut to the latin and latin-ext subsets; the `.woff2` files are the
 four it names, with Google's file names.

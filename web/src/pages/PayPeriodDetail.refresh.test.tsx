@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as rtlRender, type RenderOptions, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useEffect, useLayoutEffect, useState, type ComponentProps, type ReactNode, type ReactElement } from 'react';
 import { Link, createMemoryRouter, RouterProvider, MemoryRouter, Route, Routes, useLocation, useNavigate, useParams } from 'react-router';
@@ -10,6 +10,8 @@ import { PayPeriodDetail as PayPeriodDetailPage } from './PayPeriodDetail';
 import { PayRunSteps } from './pay-periods/pay-run/PayRunWorkflowSteps';
 import { usePayRunController } from './pay-periods/pay-run/usePayRunController';
 import { payrollFinalRecordFixture, voidedFinalRecordFixture } from '@/components/payroll/PayrollFinalRecordPanel.fixtures';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 // Exercise moved controls through the same tab seam used by the workspace.
 // Tabs mount on first open, so open each once before starting on Payroll;
@@ -316,13 +318,15 @@ it.each(['reports', 'checks', 'activity'] as const)('retains %s navigation after
   render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
   await screen.findByRole('region', { name: 'Payroll entry for Ana Cruz' });
   await user.click(payRunButton('Calculate Payroll'));
-  await screen.findByText('Payroll calculated for 1 employee. Review the results before approval.');
-  await waitFor(() => expect(document.activeElement?.id).toBe('payroll-feedback'));
+  const toast = await screen.findByText('Payroll calculated for 1 employee. Review the results before approval.');
+  // A success confirms as a polite toast and leaves focus where the user is.
+  expect(toast.closest('[data-feedback-portal]')).toBeTruthy();
+  expect(document.getElementById('payroll-feedback')).toBeNull();
   await user.click(screen.getByRole('link', { name: `Go to ${tab}` }));
   expect(screen.getByLabelText('Current payroll path').textContent).toBe(`/companies/7/pay-runs/12/${tab}`);
 });
 
-it.each(['commit', 'rollback'] as const)('brings a new %s error from Reports to Payroll and focuses it', async (action): Promise<void> => {
+it.each(['commit', 'rollback'] as const)('reports a new %s error from Reports where the user acted', async (action): Promise<void> => {
   vi.clearAllMocks();
   const user = userEvent.setup();
   const reason = 'Correct fixture approval';
@@ -358,9 +362,9 @@ it.each(['commit', 'rollback'] as const)('brings a new %s error from Reports to 
         continue;
       }
       expect(apiAction).toHaveBeenLastCalledWith(12, reason);
-      await waitFor(() => expect(screen.getByLabelText('Current payroll path').textContent).toBe('/companies/7/pay-runs/12/work'));
-      expect(feedback.closest('details')?.id).toBe('payroll-commit');
-      await waitFor(() => expect(document.activeElement?.id).toBe('payroll-feedback'));
+      // A plain failure is an error toast on the tab in use; nothing to fix lives in the Payroll tab.
+      expect(feedback.closest('[data-feedback-portal] [role="alert"]')).toBeTruthy();
+      expect(screen.getByLabelText('Current payroll path').textContent).toBe('/companies/7/pay-runs/12/reports');
     }
   } finally { prompt.mockRestore(); }
 });
@@ -984,7 +988,8 @@ it('shows partial calculation failures by employee and keeps failed worksheet ho
   expect(link.getAttribute('href')).toContain('retirement_year=2026#retirement-year-evidence');
   const card = screen.getByRole('region', { name: 'Payroll entry for Ana Cruz' });
   expect((within(card).getByLabelText('Regular hours') as HTMLInputElement).value).toBe('8');
-  expect(payRunButton('Review affected employees')).toBeTruthy();
+  // The summary is the error toast; the list right below names who to fix.
+  expect(screen.getByText('Calculated 0 employees. 1 employee needs attention before approval.').closest('[data-feedback-portal]')).toBeTruthy();
 });
 
 

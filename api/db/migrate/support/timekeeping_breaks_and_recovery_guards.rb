@@ -5,13 +5,20 @@ module TimekeepingBreaksAndRecoveryGuards
   # arrive in 20261207120000 (p1.08 B3, spec 8.1 M4); the integrity snapshot
   # includes them. With kiosk columns a break's kiosk ids are frozen, and its
   # end channel is written once, on the active -> completed update.
-  def self.schema_sql(include_kiosk: false)
+  def self.schema_sql(include_kiosk: false, include_worker_undo: false)
     kiosk_identity_new = include_kiosk ? ",\n              NEW.kiosk_device_id, NEW.kiosk_session_id" : ""
     kiosk_identity_old = include_kiosk ? ",\n              OLD.kiosk_device_id, OLD.kiosk_session_id" : ""
     end_channel_guard = if include_kiosk
+      undo_clear_clause = if include_worker_undo
+        "             OR (OLD.status = 'completed' AND NEW.status = 'active' AND OLD.undo_reopened_at IS NULL AND NEW.undo_reopened_at IS NOT NULL AND NEW.end_capture_channel IS NULL)\n"
+      else
+        ""
+      end
       <<-SQL
           IF NEW.end_capture_channel IS DISTINCT FROM OLD.end_capture_channel
-             AND NOT (OLD.end_capture_channel IS NULL AND OLD.status = 'active' AND NEW.status = 'completed') THEN
+             AND NOT (
+               (OLD.end_capture_channel IS NULL AND OLD.status = 'active' AND NEW.status = 'completed')
+#{undo_clear_clause}             ) THEN
             RAISE EXCEPTION 'Timekeeping break end capture channel can only be set once, when the break ends'
               USING ERRCODE = 'check_violation';
           END IF;
@@ -20,6 +27,92 @@ module TimekeepingBreaksAndRecoveryGuards
     else
       ""
     end
+
+    shift_undone_break_check = if include_worker_undo
+      <<-SQL
+
+        IF NEW.status = 'undone' THEN
+          IF EXISTS (
+            SELECT 1
+            FROM timekeeping_breaks
+            WHERE company_id = NEW.company_id
+              AND shift_id = NEW.id
+              AND status <> 'undone'
+          ) THEN
+            RAISE EXCEPTION 'Cannot undo shift while a non-undone break exists'
+              USING ERRCODE = 'check_violation';
+          END IF;
+        END IF;
+      SQL
+    else
+      ""
+    end
+
+    completed_shift_break_filter = include_worker_undo ? "\n              AND status <> 'undone'" : ""
+
+    break_lifecycle_status_guards = if include_worker_undo
+      <<-SQL
+          IF OLD.status = 'undone' THEN
+            RAISE EXCEPTION 'Undone timekeeping breaks are immutable'
+              USING ERRCODE = 'check_violation';
+          END IF;
+
+          IF OLD.undo_reopened_at IS NOT NULL
+             AND (NEW.undo_reopened_at, NEW.undo_reopened_action_key)
+                 IS DISTINCT FROM (OLD.undo_reopened_at, OLD.undo_reopened_action_key) THEN
+            RAISE EXCEPTION 'Timekeeping break undo reopen metadata is written once'
+              USING ERRCODE = 'check_violation';
+          END IF;
+
+          IF OLD.status = 'completed' THEN
+            IF NOT (
+              NEW.status = 'active'
+              AND OLD.undo_reopened_at IS NULL
+              AND NEW.undo_reopened_at IS NOT NULL
+              AND NEW.undo_reopened_action_key IS NOT NULL
+              AND NEW.undo_reopened_at >= OLD.ended_at
+              AND NEW.undo_reopened_at <= OLD.ended_at + INTERVAL '30 seconds'
+              AND NEW.ended_at IS NULL
+              AND NEW.end_work_date IS NULL
+              AND NEW.duration_seconds IS NULL
+              AND NEW.end_action_key IS NULL
+              AND NEW.undone_at IS NULL
+              AND NEW.undone_action_key IS NULL
+            ) THEN
+              RAISE EXCEPTION 'Completed timekeeping breaks are immutable'
+                USING ERRCODE = 'check_violation';
+            END IF;
+          END IF;
+
+          IF OLD.status = 'active' THEN
+            IF NEW.status = 'undone' THEN
+              IF NEW.undone_at IS NULL
+                 OR NEW.undone_at < OLD.started_at
+                 OR NEW.undone_at > OLD.started_at + INTERVAL '30 seconds' THEN
+                RAISE EXCEPTION 'Active timekeeping breaks can only be undone within 30 seconds of start'
+                  USING ERRCODE = 'check_violation';
+              END IF;
+            ELSIF NEW.status <> 'completed' THEN
+              RAISE EXCEPTION 'Active timekeeping breaks can only transition to completed or undone'
+                USING ERRCODE = 'check_violation';
+            END IF;
+          END IF;
+      SQL
+    else
+      <<-SQL
+          IF OLD.status = 'completed' THEN
+            RAISE EXCEPTION 'Completed timekeeping breaks are immutable'
+              USING ERRCODE = 'check_violation';
+          END IF;
+
+          IF OLD.status = 'active' AND NEW.status <> 'completed' THEN
+            RAISE EXCEPTION 'Active timekeeping breaks can only transition to completed'
+              USING ERRCODE = 'check_violation';
+          END IF;
+      SQL
+    end
+
+    completed_shift_allowed_break = include_worker_undo ? "NOT IN ('completed', 'undone')" : "<> 'completed'"
 
     <<~SQL
       CREATE OR REPLACE FUNCTION protect_timekeeping_shift_entry_source() RETURNS trigger
@@ -54,13 +147,13 @@ module TimekeepingBreaksAndRecoveryGuards
               USING ERRCODE = 'check_violation';
           END IF;
         END IF;
-
+#{shift_undone_break_check}
         IF NEW.status = 'completed' THEN
           IF EXISTS (
             SELECT 1
             FROM timekeeping_breaks
             WHERE company_id = NEW.company_id
-              AND shift_id = NEW.id
+              AND shift_id = NEW.id#{completed_shift_break_filter}
               AND (
                 started_at < NEW.clocked_in_at
                 OR ended_at IS NULL
@@ -109,16 +202,7 @@ module TimekeepingBreaksAndRecoveryGuards
               USING ERRCODE = 'check_violation';
           END IF;
 
-#{end_channel_guard}          IF OLD.status = 'completed' THEN
-            RAISE EXCEPTION 'Completed timekeeping breaks are immutable'
-              USING ERRCODE = 'check_violation';
-          END IF;
-
-          IF OLD.status = 'active' AND NEW.status <> 'completed' THEN
-            RAISE EXCEPTION 'Active timekeeping breaks can only transition to completed'
-              USING ERRCODE = 'check_violation';
-          END IF;
-        END IF;
+#{end_channel_guard}#{break_lifecycle_status_guards}        END IF;
 
         SELECT status, clocked_in_at, clocked_out_at
           INTO shift_status, shift_in, shift_out
@@ -144,7 +228,7 @@ module TimekeepingBreaksAndRecoveryGuards
         END IF;
 
         IF shift_status = 'completed' THEN
-          IF NEW.status <> 'completed' THEN
+          IF NEW.status #{completed_shift_allowed_break} THEN
             RAISE EXCEPTION 'Completed shift cannot contain an active break'
               USING ERRCODE = 'check_violation';
           END IF;

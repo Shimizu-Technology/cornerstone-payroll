@@ -205,7 +205,7 @@ export function YearEnd(): ReactElement {
   return (
     <div>
       <Header
-        title="Year-End Filing"
+        title="Year-end filing"
         description={`Get every client's ${year} W-2GUs and 1099s ready. Work from the top: the clients with the most left to fix come first.`}
         contextLabel="Tax year"
         contextValue={String(year)}

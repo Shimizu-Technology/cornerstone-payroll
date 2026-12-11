@@ -38,6 +38,10 @@ RSpec.describe "Tax Documents Vault services" do
         .to include("must not share Payroll's")
       expect(described_class.configuration_failure(env: s3_env.merge("TAX_DOCUMENTS_BUCKET" => "payroll-backup-sg")))
         .to include("must not share Payroll's")
+      expect(described_class.configuration_failure(env: s3_env.merge("TAX_BACKUP_S3_BUCKET" => "tax-vault-us")))
+        .to include("must not share the Tax backup or malware scan bucket")
+      expect(described_class.configuration_failure(env: s3_env.merge("UPLOAD_SCAN_BUCKET" => "tax-quarantine-us")))
+        .to include("must not share the Tax backup or malware scan bucket")
       expect(described_class.configuration_failure(env: { "TAX_STORAGE_BACKEND" => "local", "DEPLOYMENT_ENV" => "staging" })).to be_nil
       expect { described_class.new(env: s3_env.except("TAX_DOCUMENTS_BUCKET")) }
         .to raise_error(described_class::ConfigurationError, /TAX_DOCUMENTS_BUCKET/)
@@ -122,6 +126,37 @@ RSpec.describe "Tax Documents Vault services" do
       expect(TaxDocumentScanner.readiness_failure).to be_nil
     end
 
+    it "configures GuardDuty or ClamAV from UPLOAD_SCANNER for Tax only, keeping Payroll Noop untouched and failing closed when invalid" do
+      TaxDocumentScanner.allow_noop = false
+      guardduty_env = {
+        "UPLOAD_SCANNER" => "guardduty",
+        "UPLOAD_SCAN_BUCKET" => "tax-scan-bucket",
+        "UPLOAD_SCAN_REGION" => "ap-southeast-1",
+        "UPLOAD_SCAN_ACCESS_KEY_ID" => "scan-key",
+        "UPLOAD_SCAN_SECRET_ACCESS_KEY" => "scan-secret"
+      }
+      TaxDocumentScanner.configure_from_env!(env: guardduty_env)
+      expect(TaxDocumentScanner.adapter).to be_a(ClientDocumentScanner::GuardDutyAdapter)
+      expect(ClientDocumentScanner.adapter).to be_a(ClientDocumentScanner::Noop)
+      expect(TaxDocumentScanner.readiness_failure(env: guardduty_env)).to be_nil
+
+      clamav_env = { "UPLOAD_SCANNER" => "clamav", "UPLOAD_SCAN_CLAMAV_HOST" => "clamav.internal" }
+      TaxDocumentScanner.configure_from_env!(env: clamav_env)
+      expect(TaxDocumentScanner.adapter).to be_a(ClientDocumentScanner::ClamAvAdapter)
+      expect(ClientDocumentScanner.adapter).to be_a(ClientDocumentScanner::Noop)
+      expect(TaxDocumentScanner.readiness_failure(env: clamav_env)).to be_nil
+
+      invalid_env = { "UPLOAD_SCANNER" => "guardduty" }
+      TaxDocumentScanner.configure_from_env!(env: invalid_env)
+      expect(TaxDocumentScanner.adapter).to be_nil
+      expect(TaxDocumentScanner.readiness_failure(env: invalid_env)).to include("UPLOAD_SCAN_BUCKET")
+
+      unknown_env = { "UPLOAD_SCANNER" => "mystery" }
+      TaxDocumentScanner.configure_from_env!(env: unknown_env)
+      expect(TaxDocumentScanner.adapter).to be_nil
+      expect(TaxDocumentScanner.readiness_failure(env: unknown_env)).to include("Unknown UPLOAD_SCANNER")
+    end
+
     it "never turns an unknown scanner result into clean" do
       TaxDocumentScanner.adapter = Class.new do
         def initial_status = "pending"
@@ -134,12 +169,12 @@ RSpec.describe "Tax Documents Vault services" do
   describe "Tax Practice switch readiness" do
     let(:memo) { { isolated_runtime: nil, org_admin_mfa: :enrolled } }
 
-    def check(key)
-      OrganizationModuleSwitchService.evaluate_readiness(organization, OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY, memo)
+    def check(key, org: organization, readiness_memo: memo)
+      OrganizationModuleSwitchService.evaluate_readiness(org, OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY, readiness_memo)
         .find { |readiness| readiness.key == key }
     end
 
-    it "blocks turning on Tax Practice without a real scanner or Tax storage, and leaves Payroll switches alone" do
+    it "blocks turning on Tax Practice on a live organization without a real scanner or Tax storage, and leaves Payroll switches alone" do
       expect(check("tax_malware_scanner_ready").status).to eq("passed")
       expect(check("tax_document_storage_ready").status).to eq("passed")
 
@@ -150,6 +185,33 @@ RSpec.describe "Tax Documents Vault services" do
 
       firm_ops = OrganizationModuleSwitchService.evaluate_readiness(organization, OrganizationModuleSwitch::FIRM_OPS_KEY, memo)
       expect(firm_ops.map(&:key)).not_to include("tax_malware_scanner_ready", "tax_document_storage_ready")
+    end
+
+    it "exempts immutable demo organizations from scanner and storage switch readiness with paused-upload detail while keeping isolation and MFA blocking" do
+      demo_org = create(:organization, demo: true)
+      TaxDocumentScanner.allow_noop = false
+      allow(TaxDocumentStorage).to receive(:configuration_failure).and_return("missing")
+
+      expect(check("tax_malware_scanner_ready", org: demo_org)).to have_attributes(
+        status: "passed",
+        blocking?: false,
+        detail: a_string_including("Demo organizations", "uploads stay paused")
+      )
+      expect(check("tax_document_storage_ready", org: demo_org)).to have_attributes(
+        status: "passed",
+        blocking?: false,
+        detail: a_string_including("Demo organizations", "uploads stay paused")
+      )
+
+      failing_memo = { isolated_runtime: RuntimeError.new("no"), org_admin_mfa: :not_enrolled }
+      expect(check("tax_isolation_ready", org: demo_org, readiness_memo: failing_memo)).to have_attributes(status: "failed", blocking?: true)
+      expect(check("org_admin_mfa_enrolled", org: demo_org, readiness_memo: failing_memo)).to have_attributes(status: "failed", blocking?: true)
+
+      # When a real scanner and storage are configured on a demo org, report the live-ready wording.
+      TaxDocumentScanner.adapter = real_scanner
+      allow(TaxDocumentStorage).to receive(:configuration_failure).and_return(nil)
+      expect(check("tax_malware_scanner_ready", org: demo_org).detail).to include("scanned for malware")
+      expect(check("tax_document_storage_ready", org: demo_org).detail).to include("private storage and quarantine")
     end
   end
 
@@ -235,6 +297,8 @@ RSpec.describe "Tax Documents Vault services" do
       expect(described_class.configuration_failure(env: backup_env.merge("TAX_DOCUMENTS_BUCKET" => "tax-backup-us")))
         .to eq("Tax document backup must use its own bucket")
       expect(described_class.configuration_failure(env: backup_env.merge("BACKUP_S3_BUCKET" => "tax-backup-us")))
+        .to eq("Tax document backup must use its own bucket")
+      expect(described_class.configuration_failure(env: backup_env.merge("UPLOAD_SCAN_BUCKET" => "tax-backup-us")))
         .to eq("Tax document backup must use its own bucket")
       expect(described_class.new(env: backup_env.merge("DEPLOYMENT_ENV" => "staging")).call)
         .to have_attributes(status: "skipped", reason: "contained_environment")

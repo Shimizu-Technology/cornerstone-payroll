@@ -60,9 +60,16 @@ RSpec.describe LocalDeployment do
     end
 
     it "refuses remote credentials" do
-      %w[RESEND_API_KEY R2_ACCESS_KEY_ID BACKUP_S3_ACCESS_KEY_ID OPENROUTER_API_KEY].each do |name|
+      %w[
+        RESEND_API_KEY R2_ACCESS_KEY_ID BACKUP_S3_ACCESS_KEY_ID OPENROUTER_API_KEY
+        TAX_DOCUMENTS_BUCKET TAX_STORAGE_ACCESS_KEY_ID TAX_BACKUP_S3_BUCKET TAX_BACKUP_S3_ACCESS_KEY_ID
+        UPLOAD_SCAN_BUCKET UPLOAD_SCAN_ACCESS_KEY_ID UPLOAD_SCAN_CLAMAV_HOST
+      ].each do |name|
         expect { described_class.validate!(env: local_env.merge(name => "x")) }.to raise_error(LocalDeployment::ConfigurationError, /Remove #{name}/)
       end
+      expect { described_class.validate!(env: local_env.merge("UPLOAD_SCANNER" => "guardduty")) }
+        .to raise_error(LocalDeployment::ConfigurationError, /UPLOAD_SCANNER/)
+      expect(described_class.validate!(env: local_env.merge("UPLOAD_SCANNER" => "noop"))).to be(true)
     end
 
     it "refuses a non-development Clerk instance" do

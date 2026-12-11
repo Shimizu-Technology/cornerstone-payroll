@@ -8,6 +8,7 @@ import { companiesApi } from '@/services/api';
 import { IssueList } from '@/components/year-end/StepCard';
 import type { YearEndChecklist, ActiveYearEndStep } from '@/lib/year-end';
 import { useStillMounted } from './useStillMounted';
+import { AddressChangeList, SSA_ADDRESS_WIDTH, SsaAddressForm } from './SsaFilingAddress';
 
 type EmployerStepData = ActiveYearEndStep<'employer'>;
 type Field = 'filing_contact_name' | 'ein' | 'address_line1' | 'address_line2' | 'city' | 'state' | 'zip' | 'phone' | 'email';
@@ -23,6 +24,48 @@ const LABELS: Record<Field, string> = {
   phone: 'Phone',
   email: 'Email',
 };
+
+/** The employer's e-file street lines next to the stored ones, with the Address for SSA filing form. */
+function EmployerSsaAddress({ checklist, step, onSaved }: {
+  checklist: YearEndChecklist;
+  step: EmployerStepData;
+  onSaved: (message: string) => Promise<void>;
+}): ReactElement | null {
+  const changes = step.data.efile_address_changes ?? [];
+  const tooLong = step.issues.some((issue) => issue.field === 'ssa_address');
+  const [editing, setEditing] = useState(tooLong);
+  const stillMounted = useStillMounted();
+  // A newly too-long address opens the form; one that now fits closes it.
+  useEffect(() => { setEditing(tooLong); }, [tooLong]);
+  if (!checklist.files_w2 || (changes.length === 0 && !tooLong)) return null;
+  const hasSsaAddress = Boolean(step.data.ssa_address_line1 || step.data.ssa_address_line2);
+
+  return (
+    <div className="space-y-2">
+      <h3 className="text-sm font-semibold text-neutral-900">Address lines for the SSA e-file</h3>
+      <p className="text-sm text-neutral-600">
+        The SSA e-file allows {SSA_ADDRESS_WIDTH} characters per address line, so longer lines are written with USPS abbreviations. Check them. Only the e-file changes.
+      </p>
+      {changes.length > 0 && <AddressChangeList changes={changes} />}
+      {!editing && !checklist.company.test_workspace && (
+        <Button size="sm" variant="outline" onClick={() => setEditing(true)}>{hasSsaAddress ? 'Change' : 'Add'} address for SSA filing</Button>
+      )}
+      {editing && !checklist.company.test_workspace && (
+        <SsaAddressForm
+          name={step.data.name}
+          initial={{ ssa_address_line1: step.data.ssa_address_line1 ?? null, ssa_address_line2: step.data.ssa_address_line2 ?? null }}
+          onCancel={tooLong ? undefined : () => setEditing(false)}
+          onSave={async (values) => {
+            await companiesApi.update(checklist.company.id, values, checklist.company.id);
+            if (!stillMounted()) return;
+            setEditing(false);
+            await onSaved('Saved the employer address for SSA filing.');
+          }}
+        />
+      )}
+    </div>
+  );
+}
 
 /** Shows only the missing groups as inputs; saving uses the client's own edit permissions. */
 export function EmployerStep({ checklist, step, onSaved }: {
@@ -75,7 +118,8 @@ export function EmployerStep({ checklist, step, onSaved }: {
       <div><dt className="text-xs font-semibold text-neutral-600">Contact</dt><dd className="text-neutral-950 [overflow-wrap:anywhere]">{[formatPhone(step.data.phone), step.data.email].filter(Boolean).join(' · ') || 'Missing'}</dd></div>
     </dl>
   );
-  if (fields.length === 0) return <>{summary}<IssueList issues={step.issues} />{checklist.files_w2 && <EmployerFilingSettings initialKind={step.data.kind_of_employer} companyId={checklist.company.id} onSaved={onSaved} />}</>;
+  const ssaAddress = <EmployerSsaAddress checklist={checklist} step={step} onSaved={onSaved} />;
+  if (fields.length === 0) return <>{summary}<IssueList issues={step.issues} />{ssaAddress}{checklist.files_w2 && <EmployerFilingSettings initialKind={step.data.kind_of_employer} companyId={checklist.company.id} onSaved={onSaved} />}</>;
 
   const editableFields = fields.filter((field) => editable?.includes(field));
   const lockedFields = editable ? fields.filter((field) => !editable.includes(field)) : [];
@@ -98,6 +142,7 @@ export function EmployerStep({ checklist, step, onSaved }: {
   return (
     <div className="space-y-4">
       <IssueList issues={step.issues} />
+      {ssaAddress}
       {checklist.files_w2 && <EmployerFilingSettings initialKind={step.data.kind_of_employer} companyId={checklist.company.id} onSaved={onSaved} />}
       {permissionError ? (
         <div role="alert" className="rounded-xl border border-danger-200 bg-danger-50/40 p-3">

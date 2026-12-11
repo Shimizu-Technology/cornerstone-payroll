@@ -48,7 +48,7 @@ module TaxStaffInviteWorkflow
 
     clerk_result = PayrollInvitation.new.send_invite(
       result.user,
-      redirect_url: invitation_redirect_url,
+      redirect_url: invitation_redirect_url(result.user),
       actor: current_user,
       ignore_existing: false
     )

@@ -50,7 +50,10 @@ class AddKioskToTimekeepingBreaks < ActiveRecord::Migration[8.1]
       "end_capture_channel IS NULL OR end_capture_channel IN ('phone', 'manual_recovery', 'kiosk')",
       name: :timekeeping_breaks_end_channel_check
 
-    execute TimekeepingBreaksAndRecoveryGuards.schema_sql(include_kiosk: true)
+    execute TimekeepingBreaksAndRecoveryGuards.schema_sql(
+      include_kiosk: true,
+      include_worker_undo: column_exists?(TABLE, :undone_at)
+    )
   end
 
   def down
@@ -58,7 +61,9 @@ class AddKioskToTimekeepingBreaks < ActiveRecord::Migration[8.1]
     execute "SET LOCAL row_security = off"
     TimekeepingKioskGuards.refuse_retained_kiosk_state!(connection)
 
-    execute TimekeepingBreaksAndRecoveryGuards.schema_sql
+    execute TimekeepingBreaksAndRecoveryGuards.schema_sql(
+      include_worker_undo: column_exists?(TABLE, :undone_at)
+    )
 
     remove_check_constraint TABLE, name: :timekeeping_breaks_end_channel_check
     remove_check_constraint TABLE, name: :timekeeping_breaks_actor_check

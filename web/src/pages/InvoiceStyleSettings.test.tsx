@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InvoiceStyleSettings, UNSAVED_STYLE_MESSAGE } from './InvoiceStyleSettings';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions): ReturnType<typeof rtlRender> => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 const state = vi.hoisted(() => ({
   readOnly: false,
@@ -28,7 +30,7 @@ const profile = {
   payment_instructions: 'Make checks payable to Marianas Bay CPA.', has_logo: false,
 };
 
-function renderPage() {
+function renderPage(): ReturnType<typeof rtlRender> {
   return render(
     <MemoryRouter initialEntries={['/tools/invoices/billing-profiles/7/style']}>
       <Routes><Route path="/tools/invoices/billing-profiles/:profileId/style" element={<InvoiceStyleSettings />} /></Routes>
@@ -102,6 +104,22 @@ describe('InvoiceStyleSettings', () => {
 
     await user.click(screen.getByRole('button', { name: 'Save style' }));
     await waitFor(() => expect(state.api.uploadLogo).toHaveBeenCalledWith(7, logo));
+  });
+
+  it('withdraws the logo file error once a valid logo is chosen', async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    URL.createObjectURL = vi.fn(() => 'blob:logo');
+    URL.revokeObjectURL = vi.fn();
+    const { container } = renderPage();
+    await screen.findByText('Upload logo');
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+
+    await user.upload(input, new File([new Uint8Array(1_048_577)], 'logo.jpg', { type: 'image/jpeg' }));
+    expect(await screen.findByText('Choose a PNG or JPEG logo that is 1 MB or smaller.')).toBeTruthy();
+
+    await user.upload(input, new File(['png'], 'logo.png', { type: 'image/png' }));
+    expect(await screen.findByAltText('New logo, not saved yet')).toBeTruthy();
+    expect(screen.queryByText('Choose a PNG or JPEG logo that is 1 MB or smaller.')).toBeNull();
   });
 
   it('discards a new logo without removing the saved one', async () => {
@@ -178,7 +196,7 @@ describe('InvoiceStyleSettings unsaved-changes guard', () => {
     vi.restoreAllMocks();
   });
 
-  function renderWithRouter() {
+  function renderWithRouter(): ReturnType<typeof createMemoryRouter> {
     const router = createMemoryRouter([
       { path: '/tools/invoices/assistant', element: <p>Billing profiles page</p> },
       { path: '/tools/invoices/billing-profiles/:profileId/style', element: <InvoiceStyleSettings /> },

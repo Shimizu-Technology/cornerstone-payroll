@@ -27,6 +27,11 @@ export const STRINGS = {
   'idle.renewSoon': "Manager: this time clock's setup ends {date}. Renew it in Payroll › Site kiosks.",
   'idle.renewUrgent.t': 'Manager: this time clock stops working on {date}.',
   'idle.renewUrgent.b': 'Renew it in Payroll › Site kiosks.',
+  'idle.switchDevice': 'Switch time clock',
+  'idle.switchTitle': 'Switch this time clock?',
+  'idle.switchBody': 'This browser stays connected to {name} until you finish pairing a new code. After switching, revoke {name} in Payroll › Site kiosks.',
+  'idle.switchConfirm': 'Enter pairing code',
+  'idle.switchCancel': 'Keep this time clock',
   'idle.failBanner': "A clock action at {time} couldn't be saved. If it was yours, tell your manager.",
   'idle.sendingBanner': 'A {action} from {time} is still sending. Sign in to check yours.',
   'idle.savedBanner': 'A {action} from {time} was saved.',
@@ -92,9 +97,15 @@ export const STRINGS = {
   'status.onDutyMeal': "You're on an on-duty meal",
   'status.since': 'since {time} · {dur}',
   'status.sinceDay': 'since {day} {time} · {dur}',
+  'summary.today': 'Today',
+  'summary.week': 'This week',
   'actions.clockIn': 'Clock in',
   'actions.clockOut': 'Clock out',
   'actions.startBreak': 'Start break',
+  'actions.startRestBreak': 'Start rest break',
+  'actions.startMealBreak': 'Start meal break',
+  'actions.restBreakSub': 'Paid break',
+  'actions.mealBreakSub': 'Paid if under 30 minutes or you do any work',
   'actions.endBreak': 'Back to work',
   'actions.endBreakSub': 'End my break',
   'actions.endBreakOut': 'Go home',
@@ -116,6 +127,8 @@ export const STRINGS = {
 
   // Notices (4.5, 4.7, 4.10, 4.15)
   'notice.canceled.t': 'Canceled. Nothing was saved.',
+  'notice.undone.t': 'Undone.',
+  'notice.undone.b': 'That action was undone. Your previous status is back.',
   'notice.statusChanged.b': "Your status just changed. Here's where you are now.",
   'notice.workListChanged.b': 'Your work list just changed. Please choose again.',
   'notice.generic.b': 'Something went wrong. Try again, or tell your manager.',
@@ -254,6 +267,12 @@ export const STRINGS = {
   'success.clears': 'This screen closes in {time}',
   'success.moreTime': 'More time added',
   'success.done': 'Done',
+  'success.undo': 'Undo',
+  'success.undoing': 'Undoing…',
+  'success.undoHint': 'Tapped the wrong button? Tap Undo now, or tell your manager later.',
+  'success.undoExpired': 'Too late to undo here. Tell your manager so they can fix it in Payroll.',
+  'success.undoFailed': "Couldn't undo right now. Try again, or tell your manager.",
+  'success.undoUnknown': "We don't know if the undo went through. Sign in again to check your status.",
   'success.fixLater': 'Tapped the wrong thing? Tell your manager. They can fix it in Payroll.',
   'success.forgotBreak': '{type}: paid for now. Your manager will check the time.',
   'success.longBreak': '{type}: {dur} · paid for now. Your manager will check it.',
@@ -373,6 +392,7 @@ export function isManagerKey(key: string): boolean {
   return key.startsWith('setup.')
     || key.startsWith('ready.')
     || key.startsWith('idle.renew')
+    || key.startsWith('idle.switch')
     || /^stop\.[A-Za-z]+\.mgr$/.test(key)
     || key === 'stop.forManagers'
     || key === 'stop.setupAgain';
