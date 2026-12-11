@@ -277,10 +277,16 @@ export function staffReportOnlyCsp({ apiOrigin: api, apiWsOrigin, clerkOrigin, p
 export const STAFF_ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable'
 const HASHED_ASSET = /-[A-Za-z0-9_-]{8}\.[A-Za-z0-9]+$/
 
-export function hashedStaffAssets(distDir) {
+// A file copied from public/assets/ keeps its own name, which can look hashed
+// (inter-semibold.woff2) without being immutable, so those never qualify.
+export function hashedStaffAssets(distDir, publicAssetsDir = path.join(webDir, 'public', 'assets')) {
   const assetsDir = path.join(distDir, 'assets')
   if (!existsSync(assetsDir)) return []
-  return readdirSync(assetsDir).filter((name) => HASHED_ASSET.test(name)).sort()
+  const copied = new Set(existsSync(publicAssetsDir) ? readdirSync(publicAssetsDir) : [])
+  return readdirSync(assetsDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && !copied.has(entry.name) && HASHED_ASSET.test(entry.name))
+    .map((entry) => entry.name)
+    .sort()
 }
 
 function staffAssetCacheRules(assetFiles) {

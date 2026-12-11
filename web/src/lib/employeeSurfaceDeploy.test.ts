@@ -12,6 +12,7 @@ import {
   clerkFrontendOrigin,
   contentSecurityPolicy,
   finalizeEmployeeDist,
+  hashedStaffAssets,
   main,
   posthogOrigins,
   renderHeaders,
@@ -324,6 +325,19 @@ describe('employee site deploy files', () => {
     // Netlify merges overlapping rules, so the catch-all must not set its own Cache-Control.
     expect(blocks.find((block) => block.startsWith('/*'))).not.toContain('Cache-Control');
     expect(read('public', '_headers')).not.toContain('Cache-Control');
+  });
+
+  it('only counts Vite-hashed build files as immutable, never maps, folders or files copied from public/assets', () => {
+    const dist = tempDir();
+    const publicAssets = tempDir();
+    mkdirSync(path.join(dist, 'assets', 'nested-abcdefgh.js'), { recursive: true });
+    const built = ['Home-Ab12_cD3.js', 'inter-Zx9Yw8Vu.woff2', 'hero-q1W2e3R4.webp'];
+    const notHashed = ['index-BATJMwIS.js.map', 'short-abc12.js', 'toolong-abcdefghij.js', 'nohash.js', 'inter-semibold.woff2'];
+    for (const file of [...built, ...notHashed]) writeFileSync(path.join(dist, 'assets', file), 'asset');
+    writeFileSync(path.join(publicAssets, 'inter-semibold.woff2'), 'font');
+    expect(hashedStaffAssets(dist, publicAssets)).toEqual([...built].sort());
+    expect(hashedStaffAssets(dist, path.join(publicAssets, 'missing'))).toEqual([...built, 'inter-semibold.woff2'].sort());
+    expect(existsSync(path.join(webDir, 'public', 'assets'))).toBe(false);
   });
 
   it('keeps the staff template when no external API origin is configured', () => {
