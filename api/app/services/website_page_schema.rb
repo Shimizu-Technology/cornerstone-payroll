@@ -13,6 +13,7 @@ module WebsitePageSchema
   FORM_KINDS = %w[contact interest business_tax_inquiry].freeze
 
   MAX_SECTIONS = 30
+  MAX_SECTIONS_BYTES = 200_000
   MAX_ITEMS_PER_SECTION = 24
   MAX_TITLE_LENGTH = 200
   MAX_TEXT_LENGTH = 4_000
@@ -86,7 +87,7 @@ module WebsitePageSchema
       return false if unsafe_text?(value)
       return true if RELATIVE_URL_PATTERN.match?(value)
 
-      TenantSubdomainRegistry.https_url(value).present?
+      valid_https_navigation_url?(value)
     end
 
     def valid_https_url?(value)
@@ -94,6 +95,31 @@ module WebsitePageSchema
       return false if unsafe_text?(value)
 
       TenantSubdomainRegistry.https_url(value).present?
+    end
+
+    def valid_https_navigation_url?(value)
+      uri = URI.parse(value)
+      return false unless uri.is_a?(URI::HTTPS) && uri.userinfo.nil? && uri.host.present?
+
+      base_url = URI::HTTPS.build(host: uri.host, port: uri.port, path: uri.path.presence || "/").to_s
+      TenantSubdomainRegistry.https_url(base_url).present?
+    rescue URI::InvalidURIError, URI::InvalidComponentError
+      false
+    end
+
+    def jsonb_text_bytesize(value)
+      case value
+      when Hash
+        return 2 if value.empty?
+
+        2 + value.sum { |k, v| k.to_s.to_json.bytesize + 2 + jsonb_text_bytesize(v) } + ((value.size - 1) * 2)
+      when Array
+        return 2 if value.empty?
+
+        2 + value.sum { |item| jsonb_text_bytesize(item) } + ((value.size - 1) * 2)
+      else
+        value.to_json.bytesize
+      end
     end
 
     def validate_text_field(value, field_name:, max_length:, allow_blank: true)
@@ -111,6 +137,9 @@ module WebsitePageSchema
     def validate_sections(sections, template_key: nil, page_key: nil)
       return [ "sections must be an array" ] unless sections.is_a?(Array)
       return [ "sections cannot have more than #{MAX_SECTIONS} items" ] if sections.length > MAX_SECTIONS
+      if jsonb_text_bytesize(sections) > MAX_SECTIONS_BYTES
+        return [ "sections exceed the maximum size of #{MAX_SECTIONS_BYTES} bytes" ]
+      end
 
       errors = []
       seen_ids = Set.new
@@ -148,7 +177,7 @@ module WebsitePageSchema
         end
 
         if type == "form_embed"
-          if raw["form_kind"].present? && !FORM_KINDS.include?(raw["form_kind"])
+          if !raw["form_kind"].nil? && !FORM_KINDS.include?(raw["form_kind"])
             errors << "#{prefix}.form_kind must be one of #{FORM_KINDS.join(', ')}"
           elsif raw["form_kind"] == "business_tax_inquiry" && template_key.present? && template_key != "accounting_tax_firm"
             errors << "#{prefix}.form_kind business_tax_inquiry is only available for accounting_tax_firm sites"

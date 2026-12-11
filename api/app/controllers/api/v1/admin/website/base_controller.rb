@@ -159,7 +159,7 @@ module Api
           end
 
           def create_domain
-            site = require_scoped_site!
+            site = require_site_for_domain_claim!
             return unless site
 
             hostname = params[:hostname]
@@ -336,6 +336,10 @@ module Api
           def positive_bigint_param(raw)
             value = raw.to_s
             value.to_i if value.match?(TenantScope::POSITIVE_ID) && value.to_i <= 2**63 - 1
+          end
+
+          def require_site_for_domain_claim!
+            require_scoped_site!
           end
 
           def require_scoped_site!

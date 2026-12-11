@@ -40,7 +40,10 @@ class WebsiteHostRegistry
       domain = base_domain(env: env)
       return nil unless domain
 
-      "#{normalized}.sites.#{domain}"
+      host = "#{normalized}.sites.#{domain}"
+      return nil if host.length > MAX_HOSTNAME_LENGTH
+
+      host
     end
 
     def default_origin(label, env: ENV)

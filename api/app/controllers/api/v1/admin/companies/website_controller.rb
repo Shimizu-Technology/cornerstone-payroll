@@ -13,7 +13,7 @@ module Api
           ALLOWED_ROLES = %w[super_admin org_admin admin client].freeze
 
           before_action :load_and_authorize_company!
-          around_action :with_website_scope
+          around_action :with_website_scope, except: :create_domain
 
           private
 
@@ -87,13 +87,16 @@ module Api
             TenantSite.for_company(@website_company.id).for_organization(@website_company.organization_id).first
           end
 
+          def require_site_for_domain_claim!
+            with_website_scope { require_scoped_site! }
+          end
+
           def claim_scoped_domain!(site:, hostname:)
             WebsiteDomainService.create_company_domain!(
               company: @website_company,
               site: site,
               hostname: hostname,
               actor: current_user,
-              state: @website_runtime_state,
               request_id: request.request_id
             )
           end

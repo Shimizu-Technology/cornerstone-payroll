@@ -71,26 +71,7 @@ class WebsiteDomainService
       raise PracticeCopyProhibited, "Practice copies cannot use Website features" if company.practice_copy?
 
       TenantScope.with_company(company.id) do
-        view = ActiveRecord::Base.uncached { PlatformEntitlements.for_company(company) }
-        entitled = view.entitled?("company.website")
-        permitted = view.permits?("company.website")
-        raw_limit = view.limits["custom_domain_limit"]
-        limit = if !permitted
-          0
-        elsif raw_limit.nil?
-          CompanyEntitlement::DEFAULT_CUSTOM_DOMAIN_LIMIT
-        else
-          raw_limit.to_i
-        end
-        publishing_on = ModuleSwitch.on?(company, ModuleSwitch::WEBSITE_PUBLISHING_KEY)
-
-        {
-          enforcement_mode: view.enforcement_mode,
-          entitled: entitled,
-          permitted: permitted,
-          publishing_on: publishing_on,
-          custom_domain_limit: limit
-        }
+        read_company_runtime_state_in_scope(company)
       end
     end
 
@@ -114,23 +95,38 @@ class WebsiteDomainService
       end
     end
 
-    def create_company_domain!(company:, site:, hostname:, actor:, state: nil, request_id: nil)
+    def create_company_domain!(company:, site:, hostname:, actor:, request_id: nil)
       raise PracticeCopyProhibited, "Practice copies cannot use Website features" if company.practice_copy?
 
-      company_state = state || company_runtime_state(company)
-      raise ModuleNotEntitled, "Company is not entitled to Website (company.website)." unless company_state.fetch(:permitted)
-
       normalized_host = WebsiteHostRegistry.normalize_hostname(hostname)
-      TenantScope.with_website_company(company.organization_id, company.id) do
-        ApplicationRecord.transaction do
+      ApplicationRecord.transaction do
+        company_state = nil
+        locked_org_id = nil
+        locked_company_id = nil
+
+        # Acquire canonical Organization (FOR SHARE) -> Company (FOR UPDATE) locks
+        # matching PlatformEntitlements::Updater#persist_company!, re-read live
+        # company entitlement state under lock, then exit Payroll scope so
+        # app.current_company_id is cleared before entering Website scope while
+        # retaining the transaction's row locks through domain insertion.
+        TenantScope.with_company(company.id) do
+          OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
           locked_company = Company.lock("FOR UPDATE").find(company.id)
           raise PracticeCopyProhibited, "Practice copies cannot use Website features" if locked_company.practice_copy?
           if locked_company.organization_id != company.organization_id
             raise Error, "Company organization changed while claiming custom domain"
           end
 
-          locked_site = TenantSite.for_company(locked_company.id)
-            .for_organization(locked_company.organization_id)
+          company_state = read_company_runtime_state_in_scope(locked_company)
+          raise ModuleNotEntitled, "Company is not entitled to Website (company.website)." unless company_state.fetch(:permitted)
+
+          locked_org_id = locked_company.organization_id
+          locked_company_id = locked_company.id
+        end
+
+        TenantScope.with_website_company(locked_org_id, locked_company_id) do
+          locked_site = TenantSite.for_company(locked_company_id)
+            .for_organization(locked_org_id)
             .lock("FOR UPDATE")
             .find(site.id)
           claim_domain_locked!(
@@ -171,6 +167,29 @@ class WebsiteDomainService
     end
 
     private
+
+    def read_company_runtime_state_in_scope(company)
+      view = ActiveRecord::Base.uncached { PlatformEntitlements.for_company(company) }
+      entitled = view.entitled?("company.website")
+      permitted = view.permits?("company.website")
+      raw_limit = view.limits["custom_domain_limit"]
+      limit = if !permitted
+        0
+      elsif raw_limit.nil?
+        CompanyEntitlement::DEFAULT_CUSTOM_DOMAIN_LIMIT
+      else
+        raw_limit.to_i
+      end
+      publishing_on = ModuleSwitch.on?(company, ModuleSwitch::WEBSITE_PUBLISHING_KEY)
+
+      {
+        enforcement_mode: view.enforcement_mode,
+        entitled: entitled,
+        permitted: permitted,
+        publishing_on: publishing_on,
+        custom_domain_limit: limit
+      }
+    end
 
     def claim_domain_locked!(site:, hostname:, limit:, actor:, request_id:)
       TenantDomain.expire_stale_claims!(site: site)

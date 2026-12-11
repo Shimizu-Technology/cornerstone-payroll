@@ -184,13 +184,50 @@ RSpec.describe "Website publishing switches, per-scope domain limits, and page s
         organization: organization, site: org_site, hostname: "locked-org.example.test", actor: org_admin
       )
 
-      company_lock_relation = double("CompanyLockRelation")
       allow(Company).to receive(:lock).with("FOR UPDATE").and_call_original
+      expect(OrganizationLock).to receive(:acquire!)
+        .with(organization.id, mode: "FOR SHARE")
+        .and_call_original
       WebsiteDomainService.create_company_domain!(
         company: client_company, site: company_site, hostname: "locked-co.example.test", actor: org_admin
       )
       expect(Company).to have_received(:lock).with("FOR UPDATE")
-      expect(company_lock_relation).not_to be_nil
+    end
+
+    it "re-reads updated company entitlement limit and revocation under lock when claiming a domain" do
+      # Start with limit 2 and claim 1 domain.
+      TenantScope.as_system(reason: "Set company limit 2") do
+        CompanyEntitlement.where(company: client_company).update_all(limits: { "custom_domain_limit" => 2 })
+      end
+
+      snapshot = WebsiteDomainService.company_runtime_state(client_company)
+      expect(snapshot.fetch(:custom_domain_limit)).to eq(2)
+
+      WebsiteDomainService.create_company_domain!(
+        company: client_company, site: company_site, hostname: "first-fresh.example.test", actor: org_admin
+      )
+
+      # Entitlement drops from 2 -> 1 after initial snapshot; service must re-read under lock and reject 2nd claim.
+      TenantScope.as_system(reason: "Lower company limit to 1") do
+        CompanyEntitlement.where(company: client_company).update_all(limits: { "custom_domain_limit" => 1 })
+      end
+
+      expect {
+        WebsiteDomainService.create_company_domain!(
+          company: client_company, site: company_site, hostname: "second-stale.example.test", actor: org_admin
+        )
+      }.to raise_error(WebsiteDomainService::DomainLimitExceeded)
+
+      # Entitlement revokes company.website under enforced mode; service must re-read under lock and refuse.
+      TenantScope.as_system(reason: "Revoke company.website under enforced mode") do
+        CompanyEntitlement.where(company: client_company).update_all(addon_module_keys: [], enforcement_mode: "enforced")
+      end
+
+      expect {
+        WebsiteDomainService.create_company_domain!(
+          company: client_company, site: company_site, hostname: "revoked-co.example.test", actor: org_admin
+        )
+      }.to raise_error(WebsiteDomainService::ModuleNotEntitled)
     end
   end
 
@@ -209,7 +246,7 @@ RSpec.describe "Website publishing switches, per-scope domain limits, and page s
           "type" => "service_cards",
           "heading" => "Services",
           "items" => [
-            { "title" => "Tax Prep", "description" => "Individual and business filings.", "cta_url" => "https://example.test/info" }
+            { "title" => "Tax Prep", "description" => "Individual and business filings.", "cta_url" => "https://example.test/info?topic=tax#rates" }
           ]
         },
         {
@@ -233,10 +270,48 @@ RSpec.describe "Website publishing switches, per-scope domain limits, and page s
         [ { "type" => "hero", "heading" => "Safe", "cta_url" => "//evil.example/x" } ],
         [ { "type" => "hero", "heading" => "Safe", "image_url" => "/\\evil" } ],
         [ { "type" => "rich_text", "body" => "Click here onload=alert(1)" } ],
-        [ { "type" => "hero", "heading" => "Safe", "raw_html" => "<div>nope</div>" } ]
+        [ { "type" => "hero", "heading" => "Safe", "raw_html" => "<div>nope</div>" } ],
+        [ { "type" => "form_embed", "form_kind" => false } ]
       ].each do |bad_sections|
         errors = WebsitePageSchema.validate_sections(bad_sections, template_key: "accounting_tax_firm")
         expect(errors).not_to be_empty, "expected errors for #{bad_sections.inspect}"
+      end
+
+      # Rejects aggregate serialized sections exceeding the 200,000-byte DB constraint before save.
+      oversized = Array.new(3) do |s_idx|
+        {
+          "type" => "faq_list",
+          "heading" => "FAQ #{s_idx}",
+          "items" => Array.new(24) { |q_idx| { "question" => "Question #{q_idx}", "answer" => "a" * 3_500 } }
+        }
+      end
+      expect(WebsitePageSchema.validate_sections(oversized, template_key: "accounting_tax_firm"))
+        .to include(a_string_including("200000 bytes"))
+
+      # Rejects default_host exceeding MAX_HOSTNAME_LENGTH (253 chars) to match resolve().
+      long_domain = "#{('a' * 63)}.#{('b' * 63)}.#{('c' * 63)}.#{('d' * 57)}"
+      expect(WebsiteHostRegistry.default_host("firm", env: { "TENANT_SITES_BASE_DOMAIN" => long_domain })).to be_nil
+
+      # Refuses destroying a TenantSite that has retained children, and refuses incompatible template changes.
+      TenantScope.with_website_org(organization.id) do
+        site = TenantSite.create!(
+          organization: organization,
+          site_host_label: "schema-check-firm",
+          template_key: "accounting_tax_firm"
+        )
+        site.pages.create!(
+          organization_id: organization.id,
+          page_key: "contact",
+          title: "Contact",
+          slug: "contact",
+          sections: [ { "type" => "form_embed", "form_kind" => "business_tax_inquiry", "heading" => "Business Tax Inquiry" } ]
+        )
+        expect(site.destroy).to be(false)
+        expect(site.errors.full_messages.join(" ")).to match(/dependent/i)
+
+        site.template_key = "employer_business"
+        expect(site).not_to be_valid
+        expect(site.errors[:template_key].join(" ")).to include("business_tax_inquiry")
       end
     end
   end

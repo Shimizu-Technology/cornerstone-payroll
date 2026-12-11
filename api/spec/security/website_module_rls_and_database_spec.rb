@@ -170,8 +170,11 @@ RSpec.describe "Universal Website module RLS and database guards", :rls do
         connection.execute("UPDATE rls_admin.rls_kill_switch SET bypass_enabled = true WHERE singleton")
       end
     end
+    RlsDatabase::SWITCH_CACHE.set(nil)
 
     TenantScope.with_company(company_a1.id) do
+      expect(connection.select_value("SELECT current_setting('app.rls_mode', true)")).to eq("system")
+      expect(connection.select_value("SELECT coalesce(current_setting('app.current_company_id', true), '')")).to eq("")
       expect(connection.select_value("SELECT count(*) FROM tenant_sites")).to eq(0)
     end
   end
@@ -484,7 +487,34 @@ RSpec.describe "Universal Website module RLS and database guards", :rls do
   end
 
   it "blocks OrganizationCompanyTransfer when company owns a company-scoped tenant_sites row" do
-    seed_sites!
+    enforce_as_runtime_role!
+    sites = seed_sites!
+
+    # Rejects appending a Website audit event where company_id does not belong to organization_id.
+    TenantScope.as_website_system(reason: "Verify cross-org company ownership check", actor: "spec", organization_id: org_a.id) do
+      expect {
+        WebsiteAuditLog.append!(
+          organization_id: org_a.id,
+          company_id: company_b1.id,
+          event_category: "mutation",
+          action: "cross_org_company#attempt",
+          outcome: "denied",
+          actor_type: "system"
+        )
+      }.to raise_error(ActiveRecord::StatementInvalid, /company to belong to p_organization_id/)
+    end
+
+    # Append a retained Website audit row specifically for company_a2 before teardown.
+    company_a2_audit_id = TenantScope.with_website_company(org_a.id, company_a2.id) do
+      WebsiteAuditLog.append!(
+        organization_id: org_a.id,
+        company_id: company_a2.id,
+        event_category: "mutation",
+        action: "seed#company_a2_retained",
+        outcome: "success",
+        actor_type: "system"
+      )
+    end
 
     TenantScope.as_system(reason: "Check company transfer blocker for company website") do
       expect(connection.select_value("SELECT company_has_tax_or_website_links(#{company_a2.id})")).to be(true)
@@ -505,16 +535,23 @@ RSpec.describe "Universal Website module RLS and database guards", :rls do
       expect(company_a2.reload.organization_id).to eq(org_a.id)
     end
 
-    # Tearing down the company site unblocks transfer even though append-only website_audit_logs
-    # still retains historical rows referencing company_a2.
+    # Tearing down only company_a2's site unblocks transfer even though append-only
+    # website_audit_logs retains historical rows referencing company_a2, while leaving
+    # sibling company_a1's site intact.
     TenantScope.with_website_company(org_a.id, company_a2.id) do
-      TenantSite.update_all(published_release_id: nil)
-      WebsiteFormSubmission.delete_all
-      TenantDomain.delete_all
-      TenantSiteRelease.delete_all
-      TenantSitePage.delete_all
-      TenantSite.delete_all
+      target_site_id = sites[:company_a2].id
+      TenantSite.where(id: target_site_id).update_all(published_release_id: nil)
+      WebsiteFormSubmission.where(tenant_site_id: target_site_id).delete_all
+      TenantDomain.where(tenant_site_id: target_site_id).delete_all
+      TenantSiteRelease.where(tenant_site_id: target_site_id).delete_all
+      TenantSitePage.where(tenant_site_id: target_site_id).delete_all
+      TenantSite.where(id: target_site_id).delete_all
     end
+
+    TenantScope.with_website_company(org_a.id, company_a1.id) do
+      expect(TenantSite.where(id: sites[:company_a1].id).exists?).to be(true)
+    end
+
     TenantScope.as_system(reason: "Verify transfer succeeds after website teardown despite website_audit_logs") do
       expect(connection.select_value("SELECT company_has_tax_or_website_links(#{company_a2.id})")).to be(false)
       moved = OrganizationCompanyTransfer.new(company: company_a2).transfer!(
@@ -524,6 +561,13 @@ RSpec.describe "Universal Website module RLS and database guards", :rls do
         actor: super_admin
       )
       expect(company_a2.reload.organization_id).to eq(moved.id)
+    end
+
+    TenantScope.as_website_system(reason: "Verify retained audit row remains in source org after transfer", actor: "spec", organization_id: org_a.id) do
+      retained = WebsiteAuditLog.find(company_a2_audit_id)
+      expect(retained.organization_id).to eq(org_a.id)
+      expect(retained.company_id).to eq(company_a2.id)
+      expect(retained.action).to eq("seed#company_a2_retained")
     end
   end
 

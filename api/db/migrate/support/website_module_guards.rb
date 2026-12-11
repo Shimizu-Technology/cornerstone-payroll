@@ -207,6 +207,14 @@ module WebsiteModuleGuards
             USING ERRCODE = 'check_violation';
         END IF;
 
+        IF p_company_id IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM #{target}.companies c
+          WHERE c.id = p_company_id AND c.organization_id = p_organization_id
+        ) THEN
+          RAISE EXCEPTION 'website_audit_log_append requires company to belong to p_organization_id'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
         IF v_rls_mode = 'website_system' AND v_website_scope IS NOT DISTINCT FROM 'system' THEN
           NULL;
         ELSIF v_website_org_scope = 'true' THEN

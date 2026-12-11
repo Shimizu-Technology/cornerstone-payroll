@@ -12,10 +12,10 @@ class TenantSite < ApplicationRecord
   belongs_to :company, optional: true
   belongs_to :published_release, class_name: "TenantSiteRelease", optional: true
 
-  has_many :pages, class_name: "TenantSitePage", dependent: :destroy
-  has_many :releases, class_name: "TenantSiteRelease", dependent: :destroy
-  has_many :domains, class_name: "TenantDomain", dependent: :destroy
-  has_many :form_submissions, class_name: "WebsiteFormSubmission", dependent: :destroy
+  has_many :pages, class_name: "TenantSitePage", dependent: :restrict_with_error
+  has_many :releases, class_name: "TenantSiteRelease", dependent: :restrict_with_error
+  has_many :domains, class_name: "TenantDomain", dependent: :restrict_with_error
+  has_many :form_submissions, class_name: "WebsiteFormSubmission", dependent: :restrict_with_error
 
   before_validation :normalize_fields
 
@@ -24,6 +24,7 @@ class TenantSite < ApplicationRecord
   validates :site_host_label, presence: true, uniqueness: { case_sensitive: false }
   validate :site_host_label_valid
   validate :site_host_label_immutable_after_publish, on: :update
+  validate :existing_pages_compatible_with_template, on: :update, if: :will_save_change_to_template_key?
   validate :scope_immutable, on: :update
   validate :company_scope_consistent
   validate :published_requires_first_published_at
@@ -69,6 +70,21 @@ class TenantSite < ApplicationRecord
     return unless first_published_at_in_database.present? && will_save_change_to_site_host_label?
 
     errors.add(:site_host_label, "cannot be changed after the site has been published")
+  end
+
+  def existing_pages_compatible_with_template
+    return unless TEMPLATES.include?(template_key)
+
+    pages.find_each do |page|
+      section_errors = WebsitePageSchema.validate_sections(
+        page.sections,
+        template_key: template_key,
+        page_key: page.page_key
+      )
+      next if section_errors.empty?
+
+      errors.add(:template_key, "is incompatible with page #{page.page_key}: #{section_errors.first}")
+    end
   end
 
   def scope_immutable
