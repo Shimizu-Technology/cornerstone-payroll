@@ -89,8 +89,10 @@ function startFeed(identity: string, role: string | undefined, companyId: number
     if (!live) scheduleRefresh();
   };
   feed.stop = () => {
+    // A second (queued) stop must not evict a newer feed for the same identity.
+    if (stopped) return;
     stopped = true;
-    feeds.delete(identity);
+    if (feeds.get(identity) === feed) feeds.delete(identity);
     unsubscribe?.();
     clearInterval(timer);
     clearTimeout(pendingRefresh);

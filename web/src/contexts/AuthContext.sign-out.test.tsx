@@ -5,7 +5,8 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest';
 import { hasDraft, writeDraft } from '@/components/client-portal/messageDrafts';
 import { readStoredAuthReturnPath, rememberAuthReturnPath } from '@/lib/auth-return-url';
-import { authApi } from '@/services/api';
+import { takeEarlyCompanyList } from '@/lib/company-list-bootstrap';
+import { authApi, companiesApi, type CompanyListResponse } from '@/services/api';
 
 type SignOutCallback = () => void | Promise<unknown>;
 
@@ -46,6 +47,9 @@ beforeEach(() => {
   clerk.signOut.mockReset();
   vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
   vi.stubEnv('VITE_AUTH_ENABLED', 'true');
+  // The client list starts beside /auth/me; nothing here may reach the network.
+  vi.spyOn(companiesApi, 'list').mockResolvedValue({ companies: [], current_company_id: 1 } as unknown as CompanyListResponse);
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
   vi.spyOn(authApi, 'me').mockResolvedValue({
     user: { id: 1, name: 'Payroll User', email: 'payroll@example.test', role: 'admin', organization_id: 1, company_id: 1, company_name: 'Payroll QA', home_company_id: 1, assigned_company_ids: [1], capabilities: [] },
   });
@@ -57,6 +61,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
 /** Stands in for Login: it remembers return_to, as the real page does. */
@@ -126,6 +131,22 @@ it('shows Signing out instead of routing to /login when Clerk reports signed out
   // No return_to for this page was remembered for the next person.
   expect(readStoredAuthReturnPath()).toBe('/app/payroll');
   expect(assign).not.toHaveBeenCalled();
+});
+
+it('drops the sign-in client list with the other caches when Clerk confirms', async () => {
+  clerk.signOut.mockImplementation(confirmSignOut);
+  const { assign } = await renderWorkspace();
+  expect(companiesApi.list).toHaveBeenCalledOnce();
+  // Confirmed for user 1 and never taken (no CompanyProvider here). It must be
+  // gone by the time the page changes, like every other per-account cache.
+  const listAtNavigation: unknown[] = [];
+  assign.mockImplementation(() => { listAtNavigation.push(takeEarlyCompanyList(1)); });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+
+  await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+  expect(listAtNavigation).toEqual([null]);
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it('clears everything, then opens /login itself, once Clerk confirms', async () => {

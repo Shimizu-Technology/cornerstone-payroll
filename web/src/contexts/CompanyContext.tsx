@@ -95,13 +95,27 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [fetched, setFetched] = useState(false);
   const mountedRef = useRef(true);
+  // Every load belongs to one generation. Signing out, another user, or a newer
+  // load starts a new one, and an older load's answer, fallback and retry are dropped.
+  const loadGenerationRef = useRef(0);
+  const retryTimerRef = useRef<number | undefined>(undefined);
+  const supersedeLoads = useCallback(() => {
+    loadGenerationRef.current += 1;
+    window.clearTimeout(retryTimerRef.current);
+    retryTimerRef.current = undefined;
+    return loadGenerationRef.current;
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
+    return () => {
+      mountedRef.current = false;
+      supersedeLoads();
+    };
+  }, [supersedeLoads]);
 
   const resetCompanyState = useCallback(() => {
+    supersedeLoads();
     companiesApi.clearActiveCompanyId();
     setCompanies([]);
     setBillingCompanyIds(null);
@@ -112,28 +126,35 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     setCanSwitchCompany(false);
     setFetched(false);
     setLoading(false);
-  }, []);
+  }, [supersedeLoads]);
 
   const loadCompanies = useCallback(async (earlyList: Promise<CompanyListResponse> | null) => {
+    const generation = supersedeLoads();
+    const current = () => mountedRef.current && loadGenerationRef.current === generation;
     try {
       // The sign-in read started beside /auth/me; if it failed, read again now as before.
-      const res = await (earlyList ? earlyList.catch(() => companiesApi.list()) : companiesApi.list());
-      if (!mountedRef.current) return;
+      const res = await (earlyList
+        ? earlyList.catch(() => (current() ? companiesApi.list() : Promise.reject(new Error('superseded'))))
+        : companiesApi.list());
+      if (!current()) return;
       applyCompanyResponse(res, setCompanies, setBillingCompanyIds, setCanManageClients, setCanViewClientManagement, setCanSwitchCompany, setActiveCompanyId, setFetched);
     } catch {
+      if (!current()) return;
       // Retry once after a short delay (handles race with auth/server startup)
-      setTimeout(async () => {
+      retryTimerRef.current = window.setTimeout(async () => {
+        retryTimerRef.current = undefined;
+        if (!current()) return;
         try {
           const res = await companiesApi.list();
-          if (!mountedRef.current) return;
+          if (!current()) return;
           applyCompanyResponse(res, setCompanies, setBillingCompanyIds, setCanManageClients, setCanViewClientManagement, setCanSwitchCompany, setActiveCompanyId, setFetched);
         } catch { /* give up */ }
-        if (mountedRef.current) setLoading(false);
+        if (current()) setLoading(false);
       }, 1500);
       return;
     }
     setLoading(false);
-  }, []);
+  }, [supersedeLoads]);
 
   const refreshCompanies = useCallback(() => loadCompanies(null), [loadCompanies]);
 
@@ -141,6 +162,9 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     if (authLoading) {
       return;
     }
+
+    // A different account (or none): nothing still loading for the last one may land.
+    supersedeLoads();
 
     if (!isAuthenticated || userId === null) {
       const resetTimer = window.setTimeout(() => {
@@ -157,7 +181,7 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     }, 0);
 
     return () => window.clearTimeout(initTimer);
-  }, [authLoading, isAuthenticated, userId, resetCompanyState]);
+  }, [authLoading, isAuthenticated, userId, resetCompanyState, supersedeLoads]);
 
   useEffect(() => {
     if (authLoading || !isAuthenticated || userId === null || fetched) return;

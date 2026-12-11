@@ -467,6 +467,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
       clearStoredAuthReturnPath();
       clearAllDrafts();
       clearClientBrandLogoCache();
+      dropEarlyCompanyList();
       resetAnalytics();
       authApi.logout();
       if (options?.onSignedOut) options.onSignedOut();
