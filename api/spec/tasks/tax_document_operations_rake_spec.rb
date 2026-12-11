@@ -118,6 +118,46 @@ RSpec.describe "Tax document operational verification rake tasks" do
       doc = TenantScope.with_tax_staff(demo_org.id) { TaxReturnDocument.find(payload.fetch("tax_return_document_id")) }
       expect(doc.deleted_at).to be_present
     end
+
+    it "cleans up scanner copy on timeout, deletes orphaned quarantine object if DB insert fails, and fails passed when cleanup deletion fails" do
+      # 1) Cleanup failure fails the smoke test
+      clean_scanner = instance_double("CleanScanner", initial_status: "pending")
+      allow(clean_scanner).to receive(:scan).and_return("clean")
+      allow(TaxDocumentScanner).to receive(:current_adapter).and_return(clean_scanner)
+      allow(TaxDocumentScanner).to receive(:readiness_failure).and_return(nil)
+      allow(TaxDocumentBackupService).to receive(:configuration_failure).and_return(nil)
+
+      storage = TaxDocumentStorage.new
+      allow(storage).to receive(:delete).and_raise(TaxDocumentStorage::StorageError, "AccessDenied")
+
+      result = TaxDocumentDemoSmokeTest.new(
+        organization_id: demo_org.id,
+        storage_factory: -> { storage },
+        check_readiness: false
+      ).call
+      expect(result[:cleaned_up]).to be(false)
+      expect(result[:passed]).to be(false)
+      expect(result[:error]).to eq("Smoke test cleanup failed")
+
+      # 2) Pending timeout invokes TaxDocumentScanner.cleanup and does not start another scan after deadline
+      pending_scanner = instance_double("PendingScanner", initial_status: "pending")
+      allow(pending_scanner).to receive(:scan).and_return("pending")
+      allow(pending_scanner).to receive(:cleanup).and_return(true)
+      allow(TaxDocumentScanner).to receive(:current_adapter).and_return(pending_scanner)
+      ticks = [ 0.0, 0.5, 2.0 ]
+
+      timeout_result = TaxDocumentDemoSmokeTest.new(
+        organization_id: demo_org.id,
+        timeout_seconds: 1,
+        poll_interval_seconds: 1,
+        sleeper: ->(_) { },
+        clock: -> { ticks.shift || 2.0 },
+        check_readiness: false
+      ).call
+      expect(timeout_result[:passed]).to be(false)
+      expect(pending_scanner).to have_received(:scan).once
+      expect(pending_scanner).to have_received(:cleanup).once
+    end
   end
 
   def capture_stdout

@@ -141,5 +141,21 @@ RSpec.describe TaxComplianceTemplate do
         expect(bad_draft.reload.status).to eq("draft")
       end
     end
+
+    it "requires statutory IRC §7216 and §6713 references, not incidental numeric substrings, on auxiliary_contractor_notice" do
+      invalid = described_class.new(
+        organization: organization,
+        template_key: "auxiliary_contractor_notice",
+        body_text: "Ticket 172160 and batch 167130 were processed."
+      )
+      expect(TaxComplianceTemplateLinter.validate(invalid)).to include(a_string_matching(/7216.*6713/))
+
+      valid = described_class.new(
+        organization: organization,
+        template_key: "auxiliary_contractor_notice",
+        body_text: "Work is subject to IRC §7216 and IRC §6713 restrictions."
+      )
+      expect(TaxComplianceTemplateLinter.validate(valid)).to be_empty
+    end
   end
 end

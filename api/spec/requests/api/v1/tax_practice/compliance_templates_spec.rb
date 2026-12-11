@@ -131,6 +131,17 @@ RSpec.describe "Api::V1::TaxPractice compliance templates", type: :request do
     expect(response).to have_http_status(:created)
     removable_id = response.parsed_body.dig("compliance_template", "id")
 
+    # Non-admin Tax staff see only active templates (never drafts or superseded) and cannot fetch drafts by ID
+    get path, headers: tax_sign_in(staff)
+    expect(response).to have_http_status(:ok), response.body
+    statuses = response.parsed_body.fetch("templates").map { |row| row.fetch("status") }
+    expect(statuses).to all(eq("active"))
+    expect(response.parsed_body.fetch("templates").map { |row| row.fetch("id") }).not_to include(removable_id, draft_id)
+
+    get "#{path}/#{removable_id}", headers: tax_sign_in(staff)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body.fetch("code")).to eq("tax_admin_required")
+
     delete "#{path}/#{removable_id}", headers: tax_sign_in(admin)
     expect(response).to have_http_status(:no_content)
   end

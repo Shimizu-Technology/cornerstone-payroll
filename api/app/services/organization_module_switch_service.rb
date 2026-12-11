@@ -516,10 +516,32 @@ module OrganizationModuleSwitchService
       elsif TenantScope.current.isolated?
         TaxPracticeSetting.current_for(organization)
       else
-        TaxPracticeSetting.new(organization_id: organization.id)
+        read_tax_practice_setting_in_isolated_thread(organization)
       end
     rescue ActiveRecord::StatementInvalid, RlsDatabase::IsolatedRuntimeNotReadyError
       TaxPracticeSetting.new(organization_id: organization.id)
+    end
+
+    # Guarded admin requests run inside a non-isolated Payroll system scope,
+    # which TenantScope forbids nesting an isolated Tax scope inside. Read the
+    # organization's saved TaxPracticeSetting on a separate connection/thread
+    # inside a supported Tax scope boundary so live compliance policy is read
+    # accurately without nesting or relaxing RLS isolation.
+    def read_tax_practice_setting_in_isolated_thread(organization)
+      result = nil
+      failure = nil
+      worker = Thread.new do
+        Thread.current.report_on_exception = false
+        result = TenantScope.with_tax_staff(organization.id) do
+          TaxPracticeSetting.current_for(organization)
+        end
+      rescue StandardError => error
+        failure = error
+      end
+      worker.join
+      raise failure if failure
+
+      result || TaxPracticeSetting.new(organization_id: organization.id)
     end
 
     def isolated_runtime_failure

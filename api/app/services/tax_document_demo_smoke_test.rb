@@ -26,6 +26,7 @@ class TaxDocumentDemoSmokeTest
     storage_factory: -> { TaxDocumentStorage.new },
     http_get: nil,
     sleeper: ->(seconds) { sleep(seconds) },
+    clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
     check_readiness: true
   )
     @raw_organization_id = organization_id
@@ -34,6 +35,7 @@ class TaxDocumentDemoSmokeTest
     @storage_factory = storage_factory
     @http_get = http_get || method(:default_http_get)
     @sleeper = sleeper
+    @clock = clock
     @check_readiness = check_readiness
   end
 
@@ -60,7 +62,7 @@ class TaxDocumentDemoSmokeTest
     checksum = Digest::SHA256.hexdigest(SYNTHETIC_PDF)
     document = nil
     scanned = nil
-    quarantine_key = nil
+    tracked_keys = []
     quarantine_signed_url_blocked = false
     payload = nil
 
@@ -68,7 +70,8 @@ class TaxDocumentDemoSmokeTest
       document, quarantine_key, quarantine_signed_url_blocked = create_quarantined_document!(
         organization: organization,
         storage: storage,
-        checksum: checksum
+        checksum: checksum,
+        tracked_keys: tracked_keys
       )
       if !quarantine_signed_url_blocked
         payload = failure_payload(
@@ -124,17 +127,24 @@ class TaxDocumentDemoSmokeTest
         quarantine_signed_url_blocked: quarantine_signed_url_blocked
       )
     ensure
-      cleaned = if document
+      keys_to_clean = (tracked_keys + [ scanned&.storage_key, document&.storage_key ]).compact.uniq
+      cleaned = if document || keys_to_clean.any?
         cleanup_document!(
           organization_id: organization.id,
-          document_id: document.id,
+          document_id: document&.id,
           storage: storage,
-          keys: [ scanned&.storage_key, document.storage_key, quarantine_key ].compact
+          keys: keys_to_clean
         )
       else
-        false
+        true
       end
-      payload[:cleaned_up] = cleaned if payload.is_a?(Hash)
+      if payload.is_a?(Hash)
+        payload[:cleaned_up] = cleaned
+        if !cleaned
+          payload[:passed] = false
+          payload[:error] ||= "Smoke test cleanup failed"
+        end
+      end
     end
 
     payload
@@ -160,7 +170,7 @@ class TaxDocumentDemoSmokeTest
     failures.join("; ")
   end
 
-  def create_quarantined_document!(organization:, storage:, checksum:)
+  def create_quarantined_document!(organization:, storage:, checksum:, tracked_keys:)
     TenantScope.with_tax_staff(organization.id) do
       client = TaxClient.for_organization(organization).find_or_create_by!(
         client_type: "individual",
@@ -185,6 +195,7 @@ class TaxDocumentDemoSmokeTest
         content_type: "application/pdf",
         checksum: checksum
       )
+      tracked_keys << quarantine_key
       document = TaxReturnDocument.create!(
         organization: organization,
         tax_client: client,
@@ -217,7 +228,7 @@ class TaxDocumentDemoSmokeTest
   end
 
   def poll_until_settled(document_id:, organization_id:)
-    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + @timeout_seconds
+    deadline = @clock.call + @timeout_seconds
     loop do
       ScanTaxReturnDocumentJob.perform_now(document_id, organization_id, attempt: 0)
       current = TenantScope.with_tax_staff(organization_id) do
@@ -225,10 +236,11 @@ class TaxDocumentDemoSmokeTest
       end
       return current if current.nil? || current.scan_status != "pending"
 
-      remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      remaining = deadline - @clock.call
       return current if remaining <= 0
 
       @sleeper.call([ @poll_interval_seconds, remaining ].min)
+      return current if @clock.call >= deadline
     end
   end
 
@@ -254,19 +266,27 @@ class TaxDocumentDemoSmokeTest
   end
 
   def cleanup_document!(organization_id:, document_id:, storage:, keys:)
-    TenantScope.with_tax_staff(organization_id) do
-      doc = TaxReturnDocument.for_organization(organization_id).find_by(id: document_id)
-      if doc && doc.deleted_at.nil?
-        keys |= [ doc.storage_key, doc.quarantine_key ].compact
-        doc.update!(deleted_at: Time.current, client_visible: false)
+    all_clean = true
+    doc_for_scanner_cleanup = nil
+    if document_id
+      TenantScope.with_tax_staff(organization_id) do
+        doc = TaxReturnDocument.for_organization(organization_id).find_by(id: document_id)
+        if doc
+          doc_for_scanner_cleanup = doc
+          keys |= [ doc.storage_key, doc.quarantine_key ].compact
+          doc.update!(deleted_at: Time.current, client_visible: false) if doc.deleted_at.nil?
+        end
       end
+    end
+    if doc_for_scanner_cleanup&.scan_status == "pending"
+      TaxDocumentScanner.cleanup(doc_for_scanner_cleanup)
     end
     keys.uniq.each do |key|
       storage.delete(key)
     rescue TaxDocumentStorage::StorageError, TaxDocumentStorage::InvalidKeyError
-      nil
+      all_clean = false
     end
-    true
+    all_clean
   rescue StandardError
     false
   end

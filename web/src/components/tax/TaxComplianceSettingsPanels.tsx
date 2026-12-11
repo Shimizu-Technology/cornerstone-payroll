@@ -121,13 +121,13 @@ export function CompliancePolicyForm({
 
   const runtime = settings.runtime_regions;
 
-  function saveInput(input: TaxPracticeSettingsInput): void {
+  function saveInput(input: TaxPracticeSettingsInput, { settleAll = true }: { settleAll?: boolean } = {}): void {
     void run(async () => {
       setFailures([]);
       setSaved(false);
       try {
         const next = await taxWorkApi.updateSettings(input);
-        settle();
+        if (settleAll) settle();
         onSaved(next);
         setSaved(true);
       } catch (error) {
@@ -179,22 +179,29 @@ export function CompliancePolicyForm({
       return;
     }
 
+    const nextNoticeVersion = draft.contractor_notice_version.trim() || null;
+    const noticeVersionChanged = nextNoticeVersion !== (settings.contractor_notice_version ?? null);
+
     saveInput({
       hosting_region_policy: draft.hosting_region_policy,
       ...regions,
       ...parsedNumbers,
       infected_file_policy: draft.infected_file_policy,
-      contractor_notice_version: draft.contractor_notice_version.trim() || null,
+      contractor_notice_version: nextNoticeVersion,
+      ...(noticeVersionChanged ? { contractor_notice_acknowledged_at: null } : {}),
     });
   }
 
   function acknowledgeContractorNotice(): void {
     const version = draft.contractor_notice_version.trim() || '2026.12.1';
     edit({ contractor_notice_version: version });
-    saveInput({
-      contractor_notice_version: version,
-      contractor_notice_acknowledged_at: new Date().toISOString(),
-    });
+    saveInput(
+      {
+        contractor_notice_version: version,
+        contractor_notice_acknowledged_at: new Date().toISOString(),
+      },
+      { settleAll: false },
+    );
   }
 
   return (
@@ -451,9 +458,9 @@ function suggestNextVersion(baseVersion: string, existingVersions: string[]): st
   const existing = new Set(existingVersions);
   const match = /^(.*?)(\d+)$/.exec(baseVersion.trim());
   if (match) {
-    let n = Number(match[2]) + 1;
-    while (existing.has(`${match[1]}${n}`)) n += 1;
-    return `${match[1]}${n}`;
+    let n = BigInt(match[2]) + 1n;
+    while (existing.has(`${match[1]}${n.toString()}`)) n += 1n;
+    return `${match[1]}${n.toString()}`;
   }
   let suffix = 2;
   while (existing.has(`${baseVersion}-v${suffix}`)) suffix += 1;

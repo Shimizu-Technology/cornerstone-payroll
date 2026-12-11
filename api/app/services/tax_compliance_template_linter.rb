@@ -177,6 +177,9 @@ module TaxComplianceTemplateLinter
     errors
   end
 
+  IRC_7216_REFERENCE = /\b(?:irc|internal\s+revenue\s+code|26\s+u\.?s\.?c\.?|section|sec\.?)\s*§?\s*7216\b|§\s*7216\b/i
+  IRC_6713_REFERENCE = /\b(?:irc|internal\s+revenue\s+code|26\s+u\.?s\.?c\.?|section|sec\.?)\s*§?\s*6713\b|§\s*6713\b/i
+
   def validate_notice(template_key, text)
     errors = []
     case template_key
@@ -185,7 +188,7 @@ module TaxComplianceTemplateLinter
         errors << "must not bundle IRS §7216 consent form language into the public intake notice (Rev. Proc. 2013-14 §5.01)"
       end
     when "auxiliary_contractor_notice"
-      unless text.include?("7216") && text.include?("6713")
+      unless IRC_7216_REFERENCE.match?(text) && IRC_6713_REFERENCE.match?(text)
         errors << "must reference both IRC §7216 and IRC §6713 as required by 26 CFR §301.7216-2(d)(2)"
       end
     end

@@ -46,8 +46,8 @@ class AddTaxComplianceTemplatesAndPolicySettings < ActiveRecord::Migration[8.1]
 
       t.check_constraint "template_key IN (#{quoted(TEMPLATE_KEYS)})", name: "#{TABLE}_template_key_check"
       t.check_constraint <<~SQL.squish, name: "#{TABLE}_consent_kind_check"
-        (template_key IN (#{quoted(USE_KEYS)}) AND consent_kind = 'use')
-        OR (template_key IN (#{quoted(DISCLOSURE_KEYS)}) AND consent_kind = 'disclosure')
+        (template_key IN (#{quoted(USE_KEYS)}) AND consent_kind IS NOT NULL AND consent_kind = 'use')
+        OR (template_key IN (#{quoted(DISCLOSURE_KEYS)}) AND consent_kind IS NOT NULL AND consent_kind = 'disclosure')
         OR (template_key IN (#{quoted(NOTICE_KEYS)}) AND consent_kind IS NULL)
       SQL
       t.check_constraint "char_length(btrim(version)) BETWEEN 1 AND 50", name: "#{TABLE}_version_check"
@@ -56,7 +56,7 @@ class AddTaxComplianceTemplatesAndPolicySettings < ActiveRecord::Migration[8.1]
       t.check_constraint "char_length(btrim(body_text)) BETWEEN 1 AND 50000", name: "#{TABLE}_body_text_check"
       t.check_constraint "body_sha256 ~ '^[0-9a-f]{64}$'", name: "#{TABLE}_body_sha256_check"
       t.check_constraint <<~SQL.squish, name: "#{TABLE}_default_expiry_days_check"
-        (consent_kind IS NOT NULL AND default_expiry_days BETWEEN 1 AND 1095)
+        (consent_kind IS NOT NULL AND default_expiry_days IS NOT NULL AND default_expiry_days BETWEEN 1 AND 1095)
         OR (consent_kind IS NULL AND default_expiry_days IS NULL)
       SQL
       t.check_constraint "change_note IS NULL OR char_length(change_note) <= 500", name: "#{TABLE}_change_note_length"

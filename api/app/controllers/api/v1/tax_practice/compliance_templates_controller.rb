@@ -24,6 +24,7 @@ module Api
           keys = key_filter ? [ key_filter ] : TaxComplianceTemplate::TEMPLATE_KEYS
           records = TaxComplianceTemplate.for_organization(tax_organization)
           records = records.where(template_key: key_filter) if key_filter
+          records = records.where(status: "active") unless current_tax_grant&.admin?
           all_records = records.ordered.to_a
           active_by_key = all_records.select(&:active?).index_by(&:template_key)
 
@@ -53,6 +54,9 @@ module Api
 
           template = find_tax_record!(TaxComplianceTemplate, params[:id])
           return unless template
+          unless current_tax_grant&.admin? || template.active?
+            return render_tax_denied(:forbidden, reason: "Only Tax Practice admins can read draft or superseded compliance templates", code: "tax_admin_required")
+          end
 
           tax_audit("read", resource: template, metadata: { template_key: template.template_key, status: template.status })
           render json: { compliance_template: serialize(template) }
@@ -101,10 +105,11 @@ module Api
           return unless template
           return render_immutable!(template, "Only draft compliance templates can be edited. Create a new version instead.") unless template.draft?
 
+          immutable = false
           changed = TaxComplianceTemplate.transaction do
             template.lock!
             unless template.draft?
-              render_immutable!(template, "Only draft compliance templates can be edited. Create a new version instead.")
+              immutable = true
               raise ActiveRecord::Rollback
             end
 
@@ -120,7 +125,9 @@ module Api
               })
             true
           end
-          return if performed?
+          if immutable
+            return render_immutable!(template, "Only draft compliance templates can be edited. Create a new version instead.")
+          end
 
           unless changed
             tax_audit("read", resource: template, metadata: { unchanged: true })
@@ -163,10 +170,11 @@ module Api
           return unless template
           return render_immutable!(template, "Published or superseded compliance templates cannot be deleted.") unless template.draft?
 
+          immutable = false
           TaxComplianceTemplate.transaction do
             template.lock!
             unless template.draft?
-              render_immutable!(template, "Published or superseded compliance templates cannot be deleted.")
+              immutable = true
               raise ActiveRecord::Rollback
             end
 
@@ -174,7 +182,9 @@ module Api
             template.destroy!
             record_tax_audit!("mutation", resource_type: "TaxComplianceTemplate", resource_id: template.id, metadata: metadata)
           end
-          return if performed?
+          if immutable
+            return render_immutable!(template, "Published or superseded compliance templates cannot be deleted.")
+          end
 
           head :no_content
         end

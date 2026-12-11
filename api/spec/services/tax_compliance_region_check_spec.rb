@@ -89,7 +89,9 @@ RSpec.describe TaxComplianceRegionCheck do
     end
 
     around do |example|
-      saved = %w[TAX_STORAGE_REGION TAX_BACKUP_S3_REGION UPLOAD_SCAN_REGION TAX_DATABASE_REGION RENDER_REGION].index_with { |k| ENV[k] }
+      keys = %w[TAX_STORAGE_REGION TAX_BACKUP_S3_REGION UPLOAD_SCAN_REGION TAX_DATABASE_REGION RENDER_REGION]
+      saved = keys.index_with { |k| ENV[k] }
+      keys.each { |k| ENV.delete(k) }
       example.run
     ensure
       saved.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
@@ -120,7 +122,56 @@ RSpec.describe TaxComplianceRegionCheck do
       ENV["TAX_STORAGE_REGION"] = "us-west-2"
       ENV["TAX_BACKUP_S3_REGION"] = "us-west-2"
       ENV["UPLOAD_SCAN_REGION"] = "us-west-2"
+      ENV["TAX_DATABASE_REGION"] = "aws-us-west-2"
       expect(region_check(live_org)).to have_attributes(status: "passed", blocking?: false)
+    end
+  end
+
+  describe "OrganizationModuleSwitchService inside guarded Payroll system scope", :no_transaction do
+    self.use_transactional_tests = false
+
+    before do
+      allow(OrganizationAdminMfaEnrollment).to receive(:status).and_return(:enrolled)
+      RlsDatabase.reset_isolated_runtime_cache!
+    end
+
+    around do |example|
+      keys = %w[TAX_STORAGE_REGION TAX_BACKUP_S3_REGION UPLOAD_SCAN_REGION TAX_DATABASE_REGION RENDER_REGION]
+      saved = keys.index_with { |k| ENV[k] }
+      keys.each { |k| ENV.delete(k) }
+      example.run
+    ensure
+      saved.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
+    end
+
+    it "reads saved TaxPracticeSetting on a separate Tax scope boundary while inside TenantScope.as_system" do
+      org = create(:organization, demo: false, slug: "region-check-system-#{SecureRandom.hex(6)}")
+      TenantScope.with_tax_staff(org.id) do
+        TaxPracticeSetting.create!(organization: org, hosting_region_policy: "us_preferred_interim_apac")
+      end
+
+      ENV["TAX_STORAGE_REGION"] = "ap-southeast-1"
+      ENV["TAX_BACKUP_S3_REGION"] = "ap-southeast-1"
+      ENV["UPLOAD_SCAN_REGION"] = "ap-southeast-1"
+      ENV["TAX_DATABASE_REGION"] = "aws-ap-southeast-1"
+
+      check = TenantScope.as_system(reason: "Verify module switches readiness inside guarded admin scope") do
+        OrganizationModuleSwitchService
+          .evaluate_readiness(org, OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY)
+          .find { |item| item.key == "tax_hosting_region_ready" }
+      end
+
+      expect(check).to have_attributes(status: "passed", blocking?: false)
+    ensure
+      if org
+        TenantScope.with_tax_staff(org.id) { TaxPracticeSetting.for_organization(org).delete_all }
+        TenantScope.as_system(reason: "Clean up non-transactional spec organization") do
+          FinanceBook.where(organization_id: org.id).delete_all
+          OrganizationEntitlement.where(organization_id: org.id).delete_all
+          OrganizationSubscription.where(organization_id: org.id).delete_all if defined?(OrganizationSubscription)
+          org.delete
+        end
+      end
     end
   end
 end
