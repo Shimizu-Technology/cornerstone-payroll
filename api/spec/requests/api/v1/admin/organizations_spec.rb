@@ -542,9 +542,23 @@ RSpec.describe "Api::V1::Admin::Organizations", type: :request do
       allow_any_instance_of(Api::V1::Admin::OrganizationsController)
         .to receive(:invite_user)
         .and_return({ success: false, error: "Clerk API not configured" })
+      allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(true)
     end
 
-    it "creates an additional org admin in the target organization's primary company" do
+    it "requires a fresh second factor before adding an org admin" do
+      allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(false)
+      allow(MfaPolicy).to receive(:second_factor_enrolled?).and_return(true)
+      platform_org.update!(primary_company: platform_company)
+
+      post "/api/v1/admin/organizations/#{platform_org.id}/admin_users",
+        params: { user: { email: "needs-mfa@example.com", name: "Needs MFA" } }, as: :json
+
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.dig("clerk_error", "metadata", "reverification", "level")).to eq("second_factor")
+      expect(User.where(email: "needs-mfa@example.com")).to be_empty
+    end
+
+    it "creates an additional org admin in the target organization's primary company and audits it" do
       secondary_company = create(:company, organization: platform_org, name: "Secondary Client")
       platform_org.update!(primary_company: secondary_company)
 
@@ -565,6 +579,10 @@ RSpec.describe "Api::V1::Admin::Organizations", type: :request do
         company_id: secondary_company.id,
         role: "org_admin"
       )
+      audit = TenantScope.as_system(reason: "Read org admin audit") do
+        AuditLog.find_by!(action: "organizations#admin_user_created", record_id: created.id)
+      end
+      expect(audit).to have_attributes(organization_id: platform_org.id, event_category: "security")
     end
 
     it "returns created when the post-commit invitation metadata save fails" do
@@ -590,6 +608,330 @@ RSpec.describe "Api::V1::Admin::Organizations", type: :request do
         "invitation_sent" => false,
         "invitation_error" => include("Clerk invitation id could not be saved")
       )
+    end
+  end
+
+  describe "Organization admin management (update, resend, remove)" do
+    let!(:managed_org) { create(:organization, name: "Managed Firm") }
+    let!(:managed_company) { create(:company, organization: managed_org, name: "Managed HQ") }
+    let!(:first_admin) do
+      create(
+        :user,
+        organization: managed_org,
+        company: managed_company,
+        role: "org_admin",
+        email: "first-managed@example.com",
+        name: "First Managed",
+        clerk_id: "pending_#{SecureRandom.uuid}",
+        invitation_status: "pending",
+        invite_email_status: "failed"
+      )
+    end
+
+    before do
+      managed_org.update!(primary_company: managed_company)
+      allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(true)
+    end
+
+    it "edits an org admin name and pending email, re-invites, and refuses email edits after acceptance" do
+      allow_any_instance_of(Api::V1::Admin::OrganizationsController)
+        .to receive(:invite_user)
+        .and_return({ success: true, invitation_id: "inv_new_1", url: "https://clerk.example/accept/new" })
+      allow(UserInviteEmailService).to receive(:configured?).and_return(true)
+      allow(SendUserInviteEmailJob).to receive(:perform_later).and_return(true)
+
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}",
+        params: { user: { name: "Updated Managed", email: "updated-managed@example.com" } }, as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(first_admin.reload).to have_attributes(name: "Updated Managed", email: "updated-managed@example.com")
+      expect(response.parsed_body["invitation_delivery_status"]).to eq("queued")
+
+      first_admin.update!(clerk_id: "user_accepted_123", invitation_status: "accepted")
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}",
+        params: { user: { email: "too-late@example.com" } }, as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("email_locked_after_acceptance")
+      expect(first_admin.reload.email).to eq("updated-managed@example.com")
+    end
+
+    it "blocks removing or deactivating the last active organization admin, and allows removing when another active admin exists" do
+      delete "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}", as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("last_active_admin")
+
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}",
+        params: { user: { active: false } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("last_active_admin")
+
+      second_admin = create(
+        :user,
+        organization: managed_org,
+        company: managed_company,
+        role: "org_admin",
+        email: "second-managed@example.com",
+        name: "Second Managed"
+      )
+
+      delete "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}", as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("removed_mode" => "deleted", "deleted_user_id" => first_admin.id)
+      expect(User.exists?(first_admin.id)).to be(false)
+      expect(User.exists?(second_admin.id)).to be(true)
+
+      audit = TenantScope.as_system(reason: "Read org admin delete audit") do
+        AuditLog.find_by!(action: "organizations#admin_user_deleted", record_id: first_admin.id)
+      end
+      expect(audit).to have_attributes(organization_id: managed_org.id, event_category: "security")
+    end
+
+    it "resends a pending org admin invitation and records a security audit" do
+      allow_any_instance_of(Api::V1::Admin::OrganizationsController)
+        .to receive(:invite_user)
+        .and_return({ success: true, invitation_id: "inv_resent_1", url: "https://clerk.example/accept/resent" })
+      allow(UserInviteEmailService).to receive(:configured?).and_return(true)
+      allow(SendUserInviteEmailJob).to receive(:perform_later).and_return(true)
+
+      post "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}/resend_invitation", as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["invitation_delivery_status"]).to eq("queued")
+      audit = TenantScope.as_system(reason: "Read resend audit") do
+        AuditLog.find_by!(action: "organizations#admin_user_invitation_resent", record_id: first_admin.id)
+      end
+      expect(audit).to have_attributes(organization_id: managed_org.id, event_category: "security")
+    end
+
+    it "lands a resent org admin invitation on that admin's own invite page" do
+      redirect_urls = []
+      allow_any_instance_of(PayrollInvitation).to receive(:send_invite) do |_invitation, user, redirect_url:, **|
+        redirect_urls << [ user.id, redirect_url ]
+        { success: true, invitation_id: "inv_resent_2", url: "https://clerk.example/accept/resent" }
+      end
+      allow(UserInviteEmailService).to receive(:configured?).and_return(true)
+      allow(SendUserInviteEmailJob).to receive(:perform_later).and_return(true)
+
+      post "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}/resend_invitation", as: :json
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(redirect_urls.map(&:first)).to eq([ first_admin.id ])
+      expect(redirect_urls.first.last).to end_with("/login/invite/#{first_admin.id}")
+    end
+
+    it "requires a fresh second factor for update, resend, and remove" do
+      allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(false)
+      allow(MfaPolicy).to receive(:second_factor_enrolled?).and_return(true)
+
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}",
+        params: { user: { name: "Blocked" } }, as: :json
+      expect(response).to have_http_status(:forbidden)
+
+      post "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}/resend_invitation", as: :json
+      expect(response).to have_http_status(:forbidden)
+
+      delete "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}", as: :json
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "protects platform owners, blocks self-deactivation/removal, and isolates cross-org admin URLs" do
+      other_org = create(:organization, name: "Other Org")
+      other_company = create(:company, organization: other_org, name: "Other HQ")
+      other_admin = create(:user, organization: other_org, company: other_company, role: "org_admin", email: "other-org@example.com")
+      # Cross-organization URL returns 404 on every org-admin mutation.
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{other_admin.id}", params: { user: { name: "Wrong Org" } }, as: :json
+      expect(response).to have_http_status(:not_found)
+      post "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{other_admin.id}/resend_invitation", as: :json
+      expect(response).to have_http_status(:not_found)
+      delete "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{other_admin.id}", as: :json
+      expect(response).to have_http_status(:not_found)
+
+      # Platform owner cannot be edited or removed.
+      allow_any_instance_of(User).to receive(:platform_owner?).and_wrap_original do |orig, *args|
+        orig.receiver.id == first_admin.id ? true : orig.call(*args)
+      end
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}", params: { user: { name: "Blocked" } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("platform_owner_protected")
+      delete "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}", as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("platform_owner_protected")
+
+      # Self-deactivation and self-removal are refused.
+      allow_any_instance_of(User).to receive(:platform_owner?).and_return(false)
+      allow_any_instance_of(Api::V1::Admin::OrganizationsController).to receive(:current_user_id).and_return(first_admin.id)
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}", params: { user: { active: false } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("self_deactivation")
+      delete "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}", as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("self_removal")
+    end
+
+    it "protects the last active accepted admin, rejects non-boolean active, and fences sessions/revokes invites on deactivation" do
+      accepted_admin = create(
+        :user,
+        organization: managed_org,
+        company: managed_company,
+        role: "org_admin",
+        email: "accepted-managed@example.com",
+        name: "Accepted Managed",
+        clerk_id: "user_accepted_only",
+        invitation_status: "accepted"
+      )
+      # Non-boolean active value is rejected.
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{accepted_admin.id}",
+        params: { user: { active: "" } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("invalid_active_value")
+
+      # Cannot deactivate the only accepted active admin when the only peer is still pending.
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{accepted_admin.id}",
+        params: { user: { active: false } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("last_active_admin")
+
+      # Deactivating the pending peer fences sessions and revokes its pending Clerk invitation.
+      first_admin.update!(clerk_invitation_id: "inv_pending_revoke")
+      clerk_double = instance_double(ClerkInvitationService, configured?: true)
+      allow(ClerkInvitationService).to receive(:new).and_return(clerk_double)
+      expect(clerk_double).to receive(:revoke_invitation).with("inv_pending_revoke", email: first_admin.email).and_return({ success: true })
+      expect(PayrollAccess::RevocationDispatcher).to receive(:call).with(first_admin)
+      expect(RevokeEmployeeSessionsJob).to receive(:perform_later).with(first_admin.id, kind_of(String))
+
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}",
+        params: { user: { active: false } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(first_admin.reload).to have_attributes(active: false, deactivation_reason: "deactivated")
+      expect(first_admin.deactivated_at).to be_present
+
+      # Combined reactivation + email change is rejected so reactivation stays atomic.
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}",
+        params: { user: { active: true, email: "reactivate-swap@example.com" } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("admin_inactive")
+    end
+
+    it "replaces an open pending Clerk invitation on email edit and refuses when already accepted in Clerk" do
+      first_admin.update!(clerk_invitation_id: "inv_open_1")
+      allow_any_instance_of(Api::V1::Admin::OrganizationsController)
+        .to receive(:invite_user)
+        .and_return({ success: false, error: PayrollInvitation::ACCEPTED_MESSAGE, previous_invitation: :accepted })
+
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}",
+        params: { user: { email: "replaced@example.com" } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("invitation_already_accepted")
+      expect(first_admin.reload.email).to eq("first-managed@example.com")
+
+      allow_any_instance_of(Api::V1::Admin::OrganizationsController)
+        .to receive(:invite_user) do |_, target, **opts|
+          target.update!(opts[:attributes].merge(clerk_invitation_id: "inv_open_2"))
+          { success: true, invitation_id: "inv_open_2", url: "https://clerk.example/accept/open2" }
+        end
+      allow(UserInviteEmailService).to receive(:configured?).and_return(true)
+      allow(SendUserInviteEmailJob).to receive(:perform_later).and_return(true)
+
+      patch "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}",
+        params: { user: { email: "replaced@example.com", name: "Replaced Managed" } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(first_admin.reload).to have_attributes(email: "replaced@example.com", name: "Replaced Managed", clerk_invitation_id: "inv_open_2")
+      expect(response.parsed_body["invitation_delivery_status"]).to eq("queued")
+    end
+
+    it "falls back to deactivating when an org admin has retained history on DELETE" do
+      create(
+        :user,
+        organization: managed_org,
+        company: managed_company,
+        role: "org_admin",
+        email: "peer-retained@example.com",
+        name: "Peer Retained"
+      )
+      allow_any_instance_of(User).to receive(:destroy!).and_raise(ActiveRecord::InvalidForeignKey.new("retained history"))
+      expect(PayrollAccess::RevocationDispatcher).to receive(:call).with(first_admin)
+      expect(RevokeEmployeeSessionsJob).to receive(:perform_later).with(first_admin.id, kind_of(String))
+
+      delete "/api/v1/admin/organizations/#{managed_org.id}/admin_users/#{first_admin.id}", as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("removed_mode" => "deactivated")
+      expect(first_admin.reload).to have_attributes(active: false, deactivation_reason: "deactivated")
+      audit = TenantScope.as_system(reason: "Read fallback deactivate audit") do
+        AuditLog.find_by!(action: "organizations#admin_user_deactivated", record_id: first_admin.id)
+      end
+      expect(audit.metadata).to include("reason" => "retained_history")
+    end
+
+    it "revokes stale demo organization email approvals when a pending email changes or an admin is deleted" do
+      demo_org = create(:organization, demo: true, name: "Cleanup Demo Firm")
+      demo_company = create(:company, organization: demo_org, name: "Cleanup Demo HQ")
+      demo_org.update!(primary_company: demo_company)
+      first_demo = create(
+        :user,
+        organization: demo_org,
+        company: demo_company,
+        role: "org_admin",
+        email: "old-demo-admin@example.com",
+        clerk_id: "pending_#{SecureRandom.uuid}",
+        invitation_status: "pending"
+      )
+      second_demo = create(
+        :user,
+        organization: demo_org,
+        company: demo_company,
+        role: "org_admin",
+        email: "keep-demo-admin@example.com"
+      )
+      DemoAccess.authorize_organization_invite!(organization: demo_org, email: first_demo.email, actor: super_admin)
+      DemoAccess.authorize_organization_invite!(organization: demo_org, email: second_demo.email, actor: super_admin)
+      allow_any_instance_of(Api::V1::Admin::OrganizationsController)
+        .to receive(:invite_user)
+        .and_return({ success: false, error: "Clerk API not configured" })
+
+      patch "/api/v1/admin/organizations/#{demo_org.id}/admin_users/#{first_demo.id}",
+        params: { user: { email: "new-demo-admin@example.com" } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(DemoOutbound.organization_listed?(demo_org, "old-demo-admin@example.com")).to be(false)
+      expect(DemoOutbound.organization_listed?(demo_org, "new-demo-admin@example.com")).to be(true)
+
+      delete "/api/v1/admin/organizations/#{demo_org.id}/admin_users/#{first_demo.id}", as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(DemoOutbound.organization_listed?(demo_org, "new-demo-admin@example.com")).to be(false)
+      expect(DemoOutbound.organization_listed?(demo_org, "keep-demo-admin@example.com")).to be(true)
+    end
+
+    it "revokes the newly approved demo organization email when Clerk invitation replacement fails" do
+      demo_org = create(:organization, demo: true, name: "Failed Replace Demo")
+      demo_company = create(:company, organization: demo_org, name: "Failed Replace HQ")
+      demo_org.update!(primary_company: demo_company)
+      pending_demo = create(
+        :user,
+        organization: demo_org,
+        company: demo_company,
+        role: "org_admin",
+        email: "stay-demo-admin@example.com",
+        clerk_id: "pending_#{SecureRandom.uuid}",
+        clerk_invitation_id: "inv_demo_stay",
+        invitation_status: "pending"
+      )
+      DemoAccess.authorize_organization_invite!(organization: demo_org, email: pending_demo.email, actor: super_admin)
+      allow_any_instance_of(Api::V1::Admin::OrganizationsController)
+        .to receive(:invite_user)
+        .and_return({ success: false, error: "Clerk rejected replacement" })
+
+      patch "/api/v1/admin/organizations/#{demo_org.id}/admin_users/#{pending_demo.id}",
+        params: { user: { email: "aborted-demo-admin@example.com" } }, as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(DemoOutbound.organization_listed?(demo_org, "aborted-demo-admin@example.com")).to be(false)
+      expect(DemoOutbound.organization_listed?(demo_org, "stay-demo-admin@example.com")).to be(true)
+    end
+
+    it "returns 422 cleanly when admin email is an empty mailto link" do
+      post "/api/v1/admin/organizations/#{managed_org.id}/admin_users",
+        params: { user: { email: "mailto:" } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
     end
   end
 end

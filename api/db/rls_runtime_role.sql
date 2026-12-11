@@ -17,6 +17,8 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO payroll_app;
 GRANT EXECUTE ON FUNCTION payroll_employee_login_link_decision(bigint, bigint, bigint[]) TO payroll_app;
 -- Settings → Demo access: whether one demo company lists one address (a boolean, never rows).
 GRANT EXECUTE ON FUNCTION payroll_demo_email_approved(bigint, text) TO payroll_app;
+-- Demo organizations: whether one demo organization lists one address (a boolean, never rows).
+GRANT EXECUTE ON FUNCTION payroll_demo_organization_email_approved(bigint, text) TO payroll_app;
 -- Narrowly scoped organization-transfer rehome (atomically moves companies.organization_id,
 -- rehomes only organization_id on that company's audit_logs, and appends audit_logs#rehomed).
 GRANT EXECUTE ON FUNCTION rehome_company_audit_logs(bigint, bigint, bigint) TO payroll_app;

@@ -80,4 +80,37 @@ RSpec.describe "Demo access RLS isolation", :rls, type: :model do
     # Demo B's switch is off, but demo A's scope can't read it.
     TenantScope.with_company(demo_a.id) { expect(DemoAccess.only_listed?(demo_b)).to be(true) }
   end
+
+  it "enforces org-scoped RLS on demo_organization_email_approvals and scopes its lookup function" do
+    expect(RlsTables::RLS_PROTECTED_TABLES).to include("demo_organization_email_approvals")
+    expect(RlsTables::RLS_ORG_PROTECTED_TABLES).to include("demo_organization_email_approvals")
+    expect(connection.select_value("SELECT relforcerowsecurity FROM pg_class WHERE oid = 'demo_organization_email_approvals'::regclass")).to be(true)
+
+    demo_org = create(:organization, demo: true, name: "Isolated Demo Org")
+    demo_org_company = create(:company, organization: demo_org, name: "Isolated Demo Primary")
+    TenantScope.as_system(reason: "Spec fixture") do
+      DemoOrganizationEmailApproval.create!(organization: demo_org, email: "org-admin@example.org", source: "org_admin_invite")
+    end
+
+    # Another organization's company scope cannot read rows or probe the lookup function.
+    TenantScope.with_company(demo_a.id) do
+      expect(DemoOrganizationEmailApproval.all).to be_empty
+      expect(DemoOrganizationEmailApproval.approved?(organization_id: demo_org.id, email: "org-admin@example.org")).to be(false)
+    end
+
+    # The demo organization's own company scope and unscoped sign-in checks both see the approval.
+    TenantScope.with_company(demo_org_company.id) do
+      expect(DemoOrganizationEmailApproval.pluck(:email)).to eq([ "org-admin@example.org" ])
+      expect(DemoOrganizationEmailApproval.approved?(organization_id: demo_org.id, email: "ORG-ADMIN@example.org")).to be(true)
+    end
+    # Inside an isolated Tax Practice scope, the lookup answers only for that scope's own organization.
+    TenantScope.with_tax_staff(organization.id) do
+      expect(DemoOrganizationEmailApproval.approved?(organization_id: demo_org.id, email: "org-admin@example.org")).to be(false)
+    end
+    TenantScope.with_tax_staff(demo_org.id) do
+      expect(DemoOrganizationEmailApproval.approved?(organization_id: demo_org.id, email: "org-admin@example.org")).to be(true)
+    end
+    expect(DemoOrganizationEmailApproval.approved?(organization_id: demo_org.id, email: "org-admin@example.org")).to be(true)
+    expect { DemoOrganizationEmailApproval.limit(1).load }.to raise_error(TenantScope::MissingContextError, /demo_organization_email_approvals/)
+  end
 end

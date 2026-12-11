@@ -167,7 +167,7 @@ describe('pay schedule effective configuration access', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(mocks.get).toHaveBeenCalledTimes(1);
     expect(mocks.update).not.toHaveBeenCalled();
-    expect(screen.getByRole('heading', { name: 'Pay Schedule & Workweek' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Pay schedule & workweek' })).toBeTruthy();
   });
 
   it('renders only a plain read-only summary, history notice when relevant, and payday calendar for ordinary staff without configuration capability', async () => {
@@ -383,8 +383,11 @@ describe('pay schedule effective configuration access', () => {
   ])('keeps existing validation for $label', async ({ field, value, message }) => {
     await openPage();
     change(field, value);
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm & save schedule' }));
-    expect(screen.getByText(message)).toBeTruthy();
+    // Save stays disabled until the effective-date baseline loads; clicking earlier does nothing.
+    const save = screen.getByRole('button', { name: 'Confirm & save schedule' });
+    await waitFor(() => expect(save.matches(':disabled')).toBe(false));
+    fireEvent.click(save);
+    expect(await screen.findByText(message)).toBeTruthy();
     expect(mocks.update).not.toHaveBeenCalled();
   });
 });

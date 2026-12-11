@@ -200,6 +200,27 @@ RSpec.describe PayrollImport::LoanReconciliation do
     expect(result[:matches]).to contain_exactly(include(employee_loan_id: loan.id, amount: 25.to_d))
   end
 
+  # Issue #1119 (R2-B5): $0 due is not a final payment capped to $0.00.
+  it "rejects an installment amount on a payday before the loan's first deduction" do
+    loan = installment_loan(balance: 125, payment: 50)
+    loan.update!(first_deduction_date: pay_date + 14)
+
+    result = described_class.new(
+      employee: employee,
+      pay_date: pay_date,
+      source_row: {
+        loan_deduction: 50,
+        installment_beginning_balance: 125,
+        installment_payment: 50,
+        installment_estimated_ending_balance: 75
+      }
+    ).call
+
+    expect(result[:warnings]).not_to include(/capped/)
+    expect(result[:errors]).to include("Installment employee loan is $0.00 for this payday, but the workbook says $50.00. Update the named schedule in Cornerstone or correct the workbook.")
+    expect(result[:matches]).to be_empty
+  end
+
   it "accepts an advance only after the verified ledger balance already includes it" do
     installment_loan(balance: 125, payment: 50)
 

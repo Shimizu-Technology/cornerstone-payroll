@@ -152,7 +152,7 @@ function ConnectionForCompany({ companyId, companyName, requestedSourceId, retur
     } finally { if (current === generation.current) setBusy(false); }
   };
   return <div>
-    <Header title="My time tracking connection" description={`Personal payroll access for ${companyName}`} />
+    <Header title="My time-clock login" description={`Personal payroll access for ${companyName}`} />
     <div className="mx-auto max-w-3xl space-y-5 p-4 sm:p-6 lg:p-8">
       <Link to={returnTo} className="inline-flex min-h-11 items-center gap-2 font-medium text-primary-800"><ArrowLeft className="h-4 w-4" />Return to payroll</Link>
       <Card><CardContent className="space-y-5 py-6">

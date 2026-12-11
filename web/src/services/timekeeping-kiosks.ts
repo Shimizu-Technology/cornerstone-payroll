@@ -73,6 +73,7 @@ export interface AdminKioskCredential {
   // From PIN only (PR B2); absent on older servers.
   pin_assigned?: boolean;
   code_typable?: boolean;
+  pin_self_set_pending?: boolean;
 }
 
 export interface AdminKioskWorkerRow {
@@ -86,6 +87,8 @@ export interface AdminKioskWorkerRow {
 export interface TimekeepingKiosksWorkspace {
   company_id: number;
   module_open: boolean;
+  /** Company-scoped employee-surface `/kiosk` URL, when configured. */
+  kiosk_url?: string | null;
   sites: KioskSiteSummary[];
   devices: AdminKioskDevice[];
   workers: AdminKioskWorkerRow[];
@@ -119,6 +122,17 @@ export interface KioskPinSlip {
   credential_id?: string;
   pin: string;
 }
+
+export type KioskPinMode = 'generate' | 'custom' | 'worker_self_set';
+export interface AssignWorkerPinResponse {
+  pin: string | null;
+  mode?: KioskPinMode;
+  credential: AdminKioskCredential & { pin_self_set_pending?: boolean };
+}
+
+export type CheckWorkerPinResponse =
+  | { available: true }
+  | { available: false; code: string; error: string };
 
 export interface AssignAllPinsResponse {
   pins: KioskPinSlip[];
@@ -160,8 +174,11 @@ export const timekeepingKiosksApi = {
   createDevice: (payload: { site_id: string; name: string }) =>
     api.post<CreateKioskDeviceResponse>('/admin/timekeeping_kiosks', payload),
 
-  revokeDevice: (deviceId: string, reason?: string) =>
-    api.post<{ device: AdminKioskDevice }>(`/admin/timekeeping_kiosks/${deviceId}/revoke`, reason ? { reason } : {}),
+  revokeDevice: (deviceId: string, reason?: string, options?: { pendingOnly?: boolean }) =>
+    api.post<{ device: AdminKioskDevice }>(`/admin/timekeeping_kiosks/${deviceId}/revoke`, {
+      ...(reason ? { reason } : {}),
+      ...(options?.pendingOnly ? { pending_only: true } : {}),
+    }),
 
   configureWorkerCredential: (employeeId: string, payload: { worker_code: string; pin: string }) =>
     api.put<{ credential: AdminKioskCredential }>(`/admin/timekeeping_kiosks/workers/${employeeId}/credential`, payload),
@@ -172,8 +189,12 @@ export const timekeepingKiosksApi = {
   updateSettings: (payload: { identification_mode?: KioskIdentificationMode; break_types?: KioskBreakType[] }) =>
     api.put<UpdateKioskSettingsResponse>('/admin/timekeeping_kiosks/settings', payload),
 
-  assignWorkerPin: (employeeId: string) =>
-    api.post<{ pin: string; credential: AdminKioskCredential }>(`/admin/timekeeping_kiosks/workers/${employeeId}/pin`, {}),
+  assignWorkerPin: (employeeId: string, payload: { mode?: KioskPinMode; pin?: string; worker_code?: string } = {}) =>
+    api.post<AssignWorkerPinResponse>(`/admin/timekeeping_kiosks/workers/${employeeId}/pin`, payload),
+
+  // Whether a typed PIN can go to this worker (PIN only). The save checks again.
+  checkWorkerPin: (employeeId: string, pin: string) =>
+    api.post<CheckWorkerPinResponse>(`/admin/timekeeping_kiosks/workers/${employeeId}/pin/check`, { pin }),
 
   // By default only workers with a missing or duplicate PIN get one; rotating
   // every valid PIN needs confirm "ROTATE <n>".

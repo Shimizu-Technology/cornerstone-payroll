@@ -207,6 +207,8 @@ test.describe('app shell on an iPhone', () => {
     await page.goto(`${employeeBaseUrl}/my-info?${tenantQuery}`);
     await expect(page.getByRole('heading', { level: 1, name: 'My info' })).toBeVisible();
     const main = page.locator('#emp-main');
+    // The heading shows while the cards are still loading, when the page is shorter than the screen.
+    await expect(main.locator('[aria-busy="true"]')).toHaveCount(0);
     await expectDocumentScrolls(page, main);
     await expectLastControlReachable(page, main);
     await expect(page.getByRole('navigation', { name: 'Main' })).toBeInViewport();

@@ -12,6 +12,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Link, useSearchParams } from 'react-router';
 import {
   AlertTriangle,
@@ -110,6 +111,7 @@ export function EmployeeContactDetails({
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, isClient } = useAuth();
   const { activeCompanyId, activeCompany } = useCompany();
+  const { notify } = useFeedback();
   const companyId = activeCompanyId ?? user?.company_id ?? DEV_COMPANY_ID;
   const canEdit = isClient ? canWriteClientEmployeeProfile(activeCompany) : canWriteCompany(activeCompany);
 
@@ -409,6 +411,8 @@ export function EmployeeContactDetails({
       const updated = toContactRecord(response.data);
       const warnings = response.contact_warnings ?? [];
       const changeRequest = 'change_request' in response ? response.change_request : null;
+      const savedName = `${updated.first_name} ${updated.last_name}`.trim() || 'this employee';
+      notify({ tone: 'success', message: changeRequest ? `Address change for ${savedName} sent for review.` : `Contact details saved for ${savedName}.` });
 
       setEmployees((prev) => prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
       setDrafts((prev) => {
@@ -465,6 +469,8 @@ export function EmployeeContactDetails({
       }
 
       const parsed = extractContactValidation(caught);
+      // Field problems stay beside their fields; the toast says the save did not go through.
+      notify({ tone: 'error', message: parsed.message || 'Contact details were not saved. Try again.' });
       setRowStates((prev) => ({
         ...prev,
         [employee.id]: {
@@ -758,7 +764,7 @@ export function EmployeeContactDetails({
                                   Edit
                                 </Button>
                                 {state.saved && (
-                                  <span role="status" className="inline-flex items-center gap-1 text-xs font-semibold text-success-700">
+                                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-success-700">
                                     <ContactSaveResult request={state.submittedRequest} />
                                   </span>
                                 )}
@@ -791,7 +797,7 @@ export function EmployeeContactDetails({
                     <div className="flex items-start justify-between gap-4">
                       <EmployeeNameBlock employee={employee} />
                       {state.saved && !open && (
-                        <span role="status" className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-success-700">
+                        <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-success-700">
                           <ContactSaveResult request={state.submittedRequest} />
                         </span>
                       )}

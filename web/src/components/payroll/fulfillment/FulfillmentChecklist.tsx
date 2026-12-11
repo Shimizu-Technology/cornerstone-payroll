@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactElement, type React
 import { useNavigate } from 'react-router';
 import { AlertTriangle, CalendarClock, CheckCircle2, Download, ExternalLink, FileText, Link2, Lock, Upload } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
@@ -106,7 +107,19 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
   const [unavailable, setUnavailable] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<Feedback>(null);
+  // Step results are toasts, like every other save, so nothing here moves (UI-07).
+  const { notify, dismiss } = useFeedback();
+  // A new attempt withdraws the last error; the new result replaces it.
+  const lastError = useRef<string | null>(null);
+  const setFeedback = useCallback((feedback: Feedback): void => {
+    if (!feedback) {
+      if (lastError.current) dismiss({ tone: 'error', message: lastError.current });
+      lastError.current = null;
+      return;
+    }
+    lastError.current = feedback.tone === 'error' ? feedback.message : null;
+    notify(feedback);
+  }, [dismiss, notify]);
   const request = useRef(0);
   const hasView = useRef(false);
   const navigate = useNavigate();
@@ -232,11 +245,6 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
         </div>
       )}
 
-      {/* Reserved status height so feedback never moves the controls (UI-07). */}
-      <p role="status" aria-live="polite" data-testid="fulfillment-feedback"
-        className={cn('min-h-6 text-sm [overflow-wrap:anywhere]', feedback?.tone === 'error' ? 'text-danger-800' : 'text-success-800')}>
-        {feedback?.message ?? ''}
-      </p>
 
       {view.steps.length === 0 ? (
         <div className="rounded-xl border border-neutral-200 bg-white p-4">

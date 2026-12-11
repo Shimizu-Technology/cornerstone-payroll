@@ -7,12 +7,13 @@ module Api
         include RecentVerification
 
         STAFF_EDITABLE_COMPANY_FIELDS = %i[
-          address_line1 address_line2 city state zip phone email filing_contact_name
+          address_line1 address_line2 ssa_address_line1 ssa_address_line2 city state zip phone email filing_contact_name
         ].freeze
         PAYROLL_FILE_FORMAT_FIELDS = %i[payroll_intake_source_types payroll_intake_primary_portal_source].freeze
         ADMIN_EDITABLE_COMPANY_FIELDS = (
           %i[
-            filing_contact_name kind_of_employer employment_code establishment_number name ein pay_frequency active address_line1 address_line2 city state zip
+            filing_contact_name kind_of_employer employment_code establishment_number name ein pay_frequency active address_line1 address_line2
+            ssa_address_line1 ssa_address_line2 city state zip
             phone email bank_name bank_address check_stock_type check_offset_x check_offset_y
             next_check_number simple_payroll_register_enabled historical_payroll_enabled
             client_payroll_approval_required
@@ -556,7 +557,7 @@ module Api
           params.require(:company).permit(
             :filing_contact_name, :kind_of_employer, :employment_code, :establishment_number,
             :name, :ein, :pay_frequency, :active,
-            :address_line1, :address_line2, :city, :state, :zip,
+            :address_line1, :address_line2, :ssa_address_line1, :ssa_address_line2, :city, :state, :zip,
             :phone, :email,
             :bank_name, :bank_address,
             :check_stock_type, :check_offset_x, :check_offset_y,
@@ -634,6 +635,8 @@ module Api
               payroll_intake_primary_portal_source: company.payroll_intake_primary_portal_source,
               address_line1: company.address_line1,
               address_line2: company.address_line2,
+              ssa_address_line1: company.ssa_address_line1,
+              ssa_address_line2: company.ssa_address_line2,
               city: company.city,
               state: company.state,
               zip: company.zip,

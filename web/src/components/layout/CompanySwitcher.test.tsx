@@ -63,6 +63,35 @@ describe('CompanySwitcher', () => {
     });
   });
 
+  it('labels the switcher Working on and narrows the list with its own Search clients box', async () => {
+    const switchCompany = vi.fn();
+    companyContext.mockReturnValue({ ...companyContext(), switchCompany });
+    render(
+      <MemoryRouter>
+        <CompanySwitcher />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText('Working on')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Production Alpha/i }));
+    const search = screen.getByRole('searchbox', { name: 'Search clients' });
+    expect(search.getAttribute('placeholder')).toBe('Search clients…');
+
+    const user = userEvent.setup();
+    await user.type(search, 'training');
+    expect(screen.queryByRole('button', { name: 'Production Alpha' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Alpha Training' })).toBeTruthy();
+
+    await user.clear(search);
+    await user.type(search, 'nothing like this');
+    expect(screen.getByText('No clients match “nothing like this”.')).toBeTruthy();
+
+    // Enter picks the first match.
+    await user.clear(search);
+    await user.type(search, 'training{Enter}');
+    expect(switchCompany).toHaveBeenCalledWith(2);
+  });
+
   it('separates production clients from test workspaces and labels their purpose', () => {
     render(
       <MemoryRouter>
@@ -154,7 +183,7 @@ describe('CompanySwitcher', () => {
     ];
     companyContext.mockReturnValue({ ...context, companies, activeCompany: companies[1] });
     render(<MemoryRouter><CompanySwitcher /></MemoryRouter>);
-    const trigger = screen.getByRole('button', { name: 'Payroll client: MOSA’S HOTBOX, INC. · Client #6' });
+    const trigger = screen.getByRole('button', { name: 'Working on: MOSA’S HOTBOX, INC. · Client #6' });
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     await user.click(trigger);
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
@@ -178,7 +207,7 @@ describe('CompanySwitcher', () => {
     const renamed = { ...second, name: "MoSa's Hotbox, Inc." };
     companyContext.mockReturnValue({ ...context, companies: [first, renamed], activeCompany: renamed });
     rendered.rerender(<MemoryRouter><CompanySwitcher /></MemoryRouter>);
-    const trigger = screen.getByRole('button', { name: "Payroll client: MoSa's Hotbox, Inc. · Client #6" });
+    const trigger = screen.getByRole('button', { name: "Working on: MoSa's Hotbox, Inc. · Client #6" });
     trigger.focus();
     await user.keyboard('{Enter}');
     const firstOption = screen.getByRole('button', { name: "MoSa's Hotbox Inc. · Client #4" });

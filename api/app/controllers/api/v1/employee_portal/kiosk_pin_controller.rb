@@ -12,8 +12,8 @@ module Api
         include RecentVerification
 
         before_action :require_kiosk_pin_access!
-        before_action :require_active_clock_worker!, only: :update
-        before_action :require_recent_verification!, only: :update
+        before_action :require_active_clock_worker!, only: %i[update generate]
+        before_action :require_recent_verification!, only: %i[update generate]
 
         rescue_from Timekeeping::Kiosk::Error, with: :render_pin_error
         rescue_from Timekeeping::PhoneClock::SessionFencedError, with: :render_session_fenced
@@ -38,6 +38,17 @@ module Api
               verified_assisted_fence_generation: @verified_assisted_fence_generation
             )
           }
+        end
+
+        def generate
+          skip_default_audit_log!
+          render json: service.generate_own_pin!(
+            link: @employee_link,
+            user: current_user,
+            impersonated: impersonated_session?,
+            verified_session: verified_employee_session,
+            verified_assisted_fence_generation: @verified_assisted_fence_generation
+          )
         end
 
         private

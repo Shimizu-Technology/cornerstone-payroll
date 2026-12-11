@@ -1,4 +1,5 @@
 import { Component, useEffect, useId, useState, type ReactNode } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Link } from 'react-router';
 import { Ban, CheckCircle2, Circle, Info } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -144,7 +145,7 @@ function ChecklistRow({ item, canOperate, companyId, payPeriodId, onSaved }: {
   const [completing, setCompleting] = useState(false);
   const [notes, setNotes] = useState(item.proof_notes ?? '');
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string>();
+  const { notify } = useFeedback();
   const notesId = useId();
   const headingId = useId();
   const status = STATUS[item.status];
@@ -154,14 +155,14 @@ function ChecklistRow({ item, canOperate, companyId, payPeriodId, onSaved }: {
   async function send(next: 'completed' | 'pending') {
     if (saving) return;
     setSaving(true);
-    setError(undefined);
     try {
       const { item: updated } = await closeoutChecklistsApi.updateRunItem(companyId, payPeriodId, item.id,
         next === 'completed' ? { status: 'completed', proof_notes: notes.trim() || null } : { status: 'pending' });
       setCompleting(false);
       onSaved(updated);
+      notify({ tone: 'success', message: next === 'completed' ? `Marked done: ${item.label}` : `Reopened: ${item.label}` });
     } catch (problem) {
-      setError(saveError(problem));
+      notify({ tone: 'error', message: saveError(problem) });
     } finally {
       setSaving(false);
     }
@@ -202,7 +203,7 @@ function ChecklistRow({ item, canOperate, companyId, payPeriodId, onSaved }: {
           <div className="flex flex-none">
             {item.status === 'pending'
               ? <Button type="button" variant="outline" size="sm" className="w-full sm:w-28" aria-expanded={completing} disabled={saving}
-                aria-label={completing ? `Cancel marking ${item.label} done` : `Mark ${item.label} done`} onClick={() => { setCompleting(!completing); setError(undefined); }}>
+                aria-label={completing ? `Cancel marking ${item.label} done` : `Mark ${item.label} done`} onClick={() => { setCompleting(!completing); }}>
                 {completing ? 'Cancel' : 'Mark done'}
               </Button>
               : <Button type="button" variant="outline" size="sm" className="w-full sm:w-28" loading={saving} loadingLabel="Saving…"
@@ -219,7 +220,6 @@ function ChecklistRow({ item, canOperate, companyId, payPeriodId, onSaved }: {
           {needsNotes && <p className="text-sm text-neutral-700">This item needs proof: describe the confirmation before marking it done.</p>}
         </div>
       )}
-      {error && <Alert tone="error" role="alert">{error}</Alert>}
     </li>
   );
 }

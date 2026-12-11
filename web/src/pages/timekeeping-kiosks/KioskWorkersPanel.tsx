@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import {
   timekeepingKiosksApi,
   type AdminKioskWorkerRow,
+  type KioskPinMode,
   type KioskPinSlip,
   type TimekeepingKiosksWorkspace,
 } from '@/services/timekeeping-kiosks';
@@ -23,9 +24,11 @@ import {
   pinsMayHaveChanged,
   pinOnlyLimit,
   pinOnlyWarningAt,
+  staffPinProblemText,
   suggestWorkerCode,
   type KioskNotify,
 } from './kiosk-admin';
+import { useStaffPinCheck } from './useStaffPinCheck';
 
 interface KioskWorkersPanelProps {
   workspace: TimekeepingKiosksWorkspace;
@@ -41,8 +44,9 @@ type RowProblem = { employeeId: string; kind: 'size_limit' | 'error'; text: stri
 
 function pinStatus(worker: AdminKioskWorkerRow): string {
   const credential = worker.credential;
-  if (!credential) return 'No PIN yet';
+  if (!credential) return 'Needs a PIN';
   if (credential.status === 'disabled') return 'Disabled';
+  if (credential.pin_self_set_pending) return 'Waiting for worker to set PIN';
   return credential.pin_assigned === false ? 'Needs a PIN' : 'PIN set';
 }
 
@@ -55,6 +59,8 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
   // One per row, so tapping another row never collapses an alert above it (UI-07).
   const [problems, setProblems] = useState<Record<string, RowProblem>>({});
   const [resetTarget, setResetTarget] = useState<AdminKioskWorkerRow | null>(null);
+  const [pinMode, setPinMode] = useState<KioskPinMode>('generate');
+  const [customPin, setCustomPin] = useState('');
   const [switching, setSwitching] = useState(false);
 
   const [givingPins, setGivingPins] = useState(false);
@@ -66,6 +72,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
   // State can lag a second Enter, so these refs are the real in-flight guards.
   const rotatingRef = useRef(false);
   const savingWorkerRef = useRef(false);
+  const assigningPinRef = useRef(false);
 
   const [editingWorkerId, setEditingWorkerId] = useState<string | null>(null);
   const [workerCode, setWorkerCode] = useState('');
@@ -74,12 +81,18 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
   const [editorError, setEditorError] = useState('');
 
   const digits = pinLength(workspace);
+  const pinCheck = useStaffPinCheck(resetTarget && pinMode === 'custom' ? resetTarget.employee_id : null, customPin, digits);
+  const customPinBlocked = pinMode === 'custom'
+    && (customPin.length !== digits || pinCheck.check.state === 'checking' || pinCheck.check.state === 'problem');
   const active = activeCredentialCount(workspace);
   const limit = pinOnlyLimit(workspace);
   const nearLimit = active >= pinOnlyWarningAt(workspace);
-  const needingPin = workspace.workers.filter((worker) => worker.credential?.status === 'active' && worker.credential.pin_assigned === false).length;
-  // The server counts duplicates too; it corrects this number if it differs.
-  const validPinEstimate = workspace.workers.filter((worker) => worker.credential?.status === 'active' && worker.credential.pin_assigned !== false).length;
+  const needingPin = workspace.workers.filter((worker) => worker.status === 'active'
+    && (!worker.credential || worker.credential.status !== 'active' || worker.credential.pin_assigned === false)).length;
+  // Pending self-set credentials are excluded from rotation on the server; it corrects this number if it differs.
+  const validPinEstimate = workspace.workers.filter((worker) => worker.credential?.status === 'active'
+    && worker.credential.pin_assigned !== false
+    && !worker.credential.pin_self_set_pending).length;
 
   function setRowProblem(employeeId: string, next: RowProblem | null) {
     setProblems((current) => {
@@ -89,20 +102,35 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
     });
   }
 
-  async function assignPin(worker: AdminKioskWorkerRow) {
+  async function assignPin(worker: AdminKioskWorkerRow, mode: KioskPinMode = pinMode, pin?: string) {
+    if (assigningPinRef.current) return;
+    assigningPinRef.current = true;
     setBusy({ employeeId: worker.employee_id, action: 'pin' });
     setRowProblem(worker.employee_id, null);
     try {
-      const res = await timekeepingKiosksApi.assignWorkerPin(worker.employee_id);
-      showSlips([{
+      const res = await timekeepingKiosksApi.assignWorkerPin(worker.employee_id, { mode, ...(pin ? { pin } : {}) });
+      if (res.pin) showSlips([{
         employee_id: worker.employee_id,
         full_name: worker.full_name,
-        worker_code: res.credential?.worker_code ?? null,
+        worker_code: pinOnly ? null : (res.credential?.worker_code ?? null),
         credential_id: res.credential?.id,
         pin: res.pin,
       }]);
+      notify('success', mode === 'worker_self_set'
+        ? `${worker.full_name} can now set their PIN in the employee app.`
+        : mode === 'generate' ? `PIN saved for ${worker.full_name}. Hand them the slip.` : `PIN saved for ${worker.full_name}.`);
+      setCustomPin('');
+      setResetTarget(null);
       await reload();
     } catch (err) {
+      // A typed PIN the server refused stays in the dialog with the reason, and Save stays off until it changes.
+      const pinProblem = mode === 'custom' ? staffPinProblemText(apiErrorCode(err)) : null;
+      if (pinProblem) {
+        if (pin) pinCheck.refuse(worker.employee_id, pin, pinProblem);
+        return;
+      }
+      setCustomPin('');
+      setResetTarget(null);
       if (apiErrorCode(err) === 'pin_only_size_limit') {
         const max = apiErrorNumber(err, 'limit') ?? limit;
         setRowProblem(worker.employee_id, {
@@ -114,10 +142,12 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
         setRowProblem(worker.employee_id, { employeeId: worker.employee_id, kind: 'error', text: 'Couldn’t confirm the result. This PIN may already have changed. Check the list before trying again.' });
         void reload();
       } else {
-        setRowProblem(worker.employee_id, { employeeId: worker.employee_id, kind: 'error', text: errorText(err, 'Unable to give this worker a PIN.') });
+        const text = apiErrorCode(err) === 'employee_portal_required' ? 'This worker needs an active employee portal account before they can set their own PIN. Generate or type a PIN instead.' : errorText(err, 'Unable to give this worker a PIN.');
+        setRowProblem(worker.employee_id, { employeeId: worker.employee_id, kind: 'error', text });
         if (isConflict(err)) void reload();
       }
     } finally {
+      assigningPinRef.current = false;
       setBusy(null);
     }
   }
@@ -142,6 +172,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
       setRowProblem(worker.employee_id, { employeeId: worker.employee_id, kind: 'error', text: errorText(err, 'Unable to unlock this worker number.') });
       if (isConflict(err)) void reload();
     } finally {
+      assigningPinRef.current = false;
       setBusy(null);
     }
   }
@@ -157,6 +188,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
       setRowProblem(worker.employee_id, { employeeId: worker.employee_id, kind: 'error', text: errorText(err, 'Unable to disable worker kiosk credential.') });
       if (isConflict(err)) void reload();
     } finally {
+      assigningPinRef.current = false;
       setBusy(null);
     }
   }
@@ -185,8 +217,10 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
     try {
       const res = await timekeepingKiosksApi.assignAllWorkerPins({ rotate_valid: true, confirm: rotateInput });
       setRotateOpen(false);
-      if (res.pins.length > 0) showSlips(res.pins);
-      else notify('info', 'No worker had a PIN to change.');
+      if (res.pins.length > 0) {
+        showSlips(res.pins);
+        notify('success', `Changed ${res.pins.length} ${res.pins.length === 1 ? 'PIN' : 'PINs'}. Hand out the new slips.`);
+      } else notify('info', 'No worker had a PIN to change.');
       await reload();
     } catch (err) {
       const serverCount = apiErrorNumber(err, 'valid_pin_count');
@@ -248,7 +282,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
       <h2 id="kiosk-workers-heading" className="text-lg font-semibold text-neutral-900">Workers</h2>
       <p className="mt-1 text-sm text-neutral-600">
         {pinOnly
-          ? `Workers sign in with the ${digits}-digit PIN that Payroll gives them. Workers must also be assigned to the time clock’s site.`
+          ? `Workers sign in with their ${digits}-digit PIN. You can generate one, type one, or let them set their own in the employee app. Workers must also be assigned to the time clock’s site.`
           : 'Workers sign in with their worker number, then their PIN. Use numbers only, so the number can be typed on the keypad. Workers must also be assigned to the time clock’s site.'}
       </p>
 
@@ -287,7 +321,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                 {/* Sticky header and first column (UI-03). */}
                 <th scope="col" className="sticky left-0 top-0 z-20 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Worker</th>
                 <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Sites</th>
-                <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Worker number</th>
+                {!pinOnly && <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Worker number</th>}
                 <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Sign-in</th>
                 <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Actions</th>
               </tr>
@@ -307,7 +341,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                       <td className="border-b border-neutral-100 px-3 py-3 text-neutral-700">
                         {worker.assigned_sites.length > 0 ? worker.assigned_sites.map((s) => s.name).join(', ') : 'None assigned'}
                       </td>
-                      <td className="max-w-xs border-b border-neutral-100 px-3 py-3 text-neutral-700">
+                      {!pinOnly && <td className="max-w-xs border-b border-neutral-100 px-3 py-3 text-neutral-700">
                         <span className="font-mono">{credential?.worker_code ?? '—'}</span>
                         {credential && !isCodeTypable(credential) && (
                           <p className="mt-1 flex items-start gap-1.5 text-xs text-amber-800">
@@ -315,7 +349,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                             {LETTER_CODE_WARNING}
                           </p>
                         )}
-                      </td>
+                      </td>}
                       <td className="border-b border-neutral-100 px-3 py-3 text-neutral-700">
                         <p>{pinOnly ? pinStatus(worker) : credential ? (credential.status === 'active' ? 'Active' : 'Disabled') : 'Not configured'}</p>
                         {locked && credential?.locked_until && (
@@ -332,7 +366,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                               disabled={busy !== null}
                               loading={rowBusy === 'pin'}
                               loadingLabel="Working…"
-                              onClick={() => { if (hasPin) setResetTarget(worker); else void assignPin(worker); }}
+                              onClick={() => { setPinMode('generate'); setCustomPin(''); setResetTarget(worker); }}
                             >
                               {hasPin ? 'Reset PIN' : 'Assign PIN'}
                             </Button>
@@ -385,7 +419,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                     </tr>
                     {rowProblem?.kind === 'size_limit' && (
                       <tr>
-                        <td colSpan={5} className="border-b border-neutral-100 px-3 pb-3">
+                      <td colSpan={pinOnly ? 4 : 5} className="border-b border-neutral-100 px-3 pb-3">
                           <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
                             <p>{rowProblem.text}</p>
                             <Button type="button" size="sm" className="mt-2" onClick={() => { void handleSwitch(); }} loading={switching} loadingLabel="Switching…">
@@ -397,7 +431,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                     )}
                     {moduleOpen && !pinOnly && editingWorkerId === worker.employee_id && (
                       <tr>
-                        <td colSpan={5} className="border-b border-neutral-100 px-3 pb-3">
+                        <td colSpan={pinOnly ? 4 : 5} className="border-b border-neutral-100 px-3 pb-3">
                           <form
                             onSubmit={(e) => { void handleSaveWorkerCredential(e); }}
                             className="grid gap-3 rounded-lg bg-neutral-50 p-3 sm:grid-cols-3"
@@ -471,26 +505,64 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
         </div>
       )}
 
-      <Dialog open={resetTarget !== null} onOpenChange={(next) => { if (!next) setResetTarget(null); }}>
+      <Dialog open={resetTarget !== null} onOpenChange={(next) => { if (!next) { setResetTarget(null); setCustomPin(''); } }}>
         <DialogContent className="w-full max-w-md">
           <DialogHeader>
-            <DialogTitle>Reset {resetTarget?.full_name}’s PIN?</DialogTitle>
+            <DialogTitle>{resetTarget?.credential ? 'Change' : 'Set'} {resetTarget?.full_name}’s time clock PIN</DialogTitle>
             <DialogDescription>
-              Their current PIN stops working right away, and anyone signed in on a time clock as them is signed out. You’ll get a new PIN slip to hand to them.
+              Choose how this worker gets a PIN. Generated and typed PINs are shown once.
             </DialogDescription>
           </DialogHeader>
+          <fieldset className="space-y-2" disabled={busy !== null}>
+            {([
+              ['worker_self_set', 'Let them set it in the app'],
+              ['custom', "I'll type one"],
+              ['generate', 'Generate one'],
+            ] as Array<[KioskPinMode, string]>).map(([value, label]) => (
+              <label key={value} className="flex min-h-11 items-center gap-2 rounded-lg border p-3 text-sm">
+                <input type="radio" name="worker-pin-mode" checked={pinMode === value} onChange={() => setPinMode(value)} />{label}
+              </label>
+            ))}
+          </fieldset>
+          {pinMode === 'custom' && (
+            <div>
+              <label htmlFor="worker-custom-pin" className="text-sm font-medium">{digits}-digit PIN</label>
+              <input
+                id="worker-custom-pin"
+                inputMode="numeric"
+                maxLength={digits}
+                value={customPin}
+                onChange={(event) => setCustomPin(event.target.value.replace(/\D/g, '').slice(0, digits))}
+                readOnly={busy !== null}
+                autoComplete="off"
+                aria-describedby="worker-custom-pin-status"
+                aria-invalid={pinCheck.check.state === 'problem' || undefined}
+                className="mt-1 w-full rounded-md border px-3 py-2 font-mono"
+              />
+              {/* Two lines reserved: the longest reason wraps to two at 390px, so it never moves the buttons (UI-07). */}
+              <p
+                id="worker-custom-pin-status"
+                role="status"
+                aria-live="polite"
+                data-testid="worker-custom-pin-status"
+                className={`mt-1 min-h-10 text-xs ${pinCheck.check.state === 'problem' ? 'text-red-700' : 'text-neutral-600'}`}
+              >
+                {pinCheck.check.state === 'problem' ? pinCheck.check.message : pinCheck.check.state === 'checking' ? 'Checking that PIN…' : ''}
+              </p>
+            </div>
+          )}
           <DialogFooter className="gap-2">
-            <Button type="button" variant="outline" onClick={() => setResetTarget(null)}>Cancel</Button>
+            <Button type="button" variant="outline" disabled={busy !== null} onClick={() => { setResetTarget(null); setCustomPin(''); }}>Cancel</Button>
             <Button
               type="button"
-              variant="danger"
+              loading={busy?.action === 'pin'}
+              disabled={busy !== null || customPinBlocked}
               onClick={() => {
                 const target = resetTarget;
-                setResetTarget(null);
-                if (target) void assignPin(target);
+                if (target) void assignPin(target, pinMode, pinMode === 'custom' ? customPin : undefined);
               }}
             >
-              Reset PIN
+              {pinMode === 'worker_self_set' ? 'Ask worker to set PIN' : pinMode === 'custom' ? 'Save PIN' : 'Generate PIN'}
             </Button>
           </DialogFooter>
         </DialogContent>

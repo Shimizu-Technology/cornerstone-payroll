@@ -241,7 +241,7 @@ function ClientPayrollFields({ companyId, companyName, selectedFieldId }: { comp
   return (
     <div>
       <Header
-        title="Client-wide payroll fields"
+        title="Pay items & deductions"
         description={`Reusable additions, deductions, and employer contributions for ${companyName}.`}
       />
 

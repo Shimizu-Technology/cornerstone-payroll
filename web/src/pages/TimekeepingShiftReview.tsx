@@ -766,8 +766,8 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
 
   if (switchedOff) {
     return (
-      <div className="space-y-4">
-        <h1 className="text-2xl font-semibold">Shift review &amp; corrections</h1>
+      <div className={canAttest ? 'space-y-4 p-4 sm:p-6 lg:p-8' : 'space-y-4'}>
+        <h1 className="text-2xl font-semibold">Review shifts</h1>
         <Alert tone="warning">
           {audience === 'supervisor'
             ? 'Team time review is not switched on for this company yet.'
@@ -779,8 +779,8 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
 
   if (unauthorizedMessage) {
     return (
-      <div className="space-y-4">
-        <h1 className="text-2xl font-semibold">Shift review &amp; corrections</h1>
+      <div className={canAttest ? 'space-y-4 p-4 sm:p-6 lg:p-8' : 'space-y-4'}>
+        <h1 className="text-2xl font-semibold">Review shifts</h1>
         <Alert tone="error">
           {unauthorizedMessage}
         </Alert>
@@ -789,10 +789,10 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
   }
 
   return (
-    <div className="space-y-6">
+    <div className={canAttest ? 'space-y-6 p-4 sm:p-6 lg:p-8' : 'space-y-6'}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">Shift review &amp; corrections</h1>
+          <h1 className="text-2xl font-semibold">Review shifts</h1>
           <p className="text-sm text-muted-foreground">
             Review assigned workers&apos; shifts and exceptions in Pacific/Guam time. Original punches and prior decisions are preserved append-only.
           </p>

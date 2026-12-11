@@ -1,19 +1,23 @@
 # frozen_string_literal: true
 
-# Settings → Demo access: which addresses each demo company accepts for its
-# client and employee-app logins and its outbound email.
+# Settings → Demo access: which addresses each demo company (and each
+# immutable demo organization) accepts for its logins and outbound email.
 #
 # An address is listed for a demo when it's in DEMO_EMAIL_ALLOWLIST (set on
 # the server, every demo) or on that demo's own list. A staff admin who can
-# manage users approves an address by typing it into a client portal invite
-# (User Management), unless the demo's "Only allow listed addresses" switch
-# is on. Nothing else approves: an employee app invite goes to the address on
-# the employee record, so it needs a listed address, whoever sends it, and a
-# client manager in a demo client portal can use listed addresses only.
+# manage users automatically approves any address they type into an invite:
+# staff invites (org admin on org create, Add Admin, edit pending org admin
+# email, resend invite, staff/tax_only invite) approve at the demo organization
+# level, while client portal and time supervisor invites approve strictly for
+# each selected demo company. Nothing else approves: automatic outbound to
+# untyped addresses (employee-record addresses, reminders, background
+# notifications) and non-admin or client-portal-initiated invites stay blocked
+# unless the address is already listed.
 #
-# Each demo keeps its list and switch by company_id, so both move with the
-# company when OrganizationCompanyTransfer moves it to another organization.
-# Live companies are never affected.
+# Each demo company keeps its list by company_id, so it moves with the company
+# when OrganizationCompanyTransfer moves it to another organization. Each demo
+# organization keeps its list by organization_id. Live companies and live
+# organizations are never affected.
 module DemoAccess
   NOT_APPROVED_MESSAGE = "isn't approved for this demo. Ask an admin to add this email under Settings → Demo access, or use an approved demo address."
   NOT_APPROVED_SENTENCE = "This email #{NOT_APPROVED_MESSAGE}".freeze
@@ -50,10 +54,18 @@ module DemoAccess
       actor.can_access_company?(company.id)
   end
 
-  # Called by an invite before it creates a login or sends anything. A
-  # listed address passes. Otherwise a staff admin's invite approves it while
-  # the switch is off; anything else raises NotApproved. Returns :not_demo,
-  # :listed or :approved.
+  # A staff admin who can manage users for this demo organization.
+  def organization_approver?(actor, organization)
+    actor.present? && organization&.demo? && actor.staff_member? && actor.payroll_access_allowed? &&
+      StaffRolePolicy.allowed?(actor, :manage_organization) &&
+      (actor.super_admin? || actor.organization_id == organization.id)
+  end
+
+  # Called by a staff-typed invite before it creates a login or sends anything
+  # for a demo company. A listed address passes; otherwise a staff admin's
+  # invite always approves the address for this demo (regardless of the legacy
+  # only_listed_addresses switch), while non-admins still raise NotApproved.
+  # Returns :not_demo, :listed or :approved.
   def authorize_invite!(company:, email:, actor:, source:)
     email = EmailInput.clean(email)
     return :not_demo unless company&.demo?
@@ -62,13 +74,76 @@ module DemoAccess
 
     in_company_scope(company) do
       ApplicationRecord.transaction(requires_new: true) do
-        setting = lock_setting!(company)
-        raise NotApproved if setting.only_listed_addresses
+        lock_setting!(company)
         next :listed if DemoEmailApproval.exists?(company_id: company.id, email: DemoOutbound.normalize(email))
 
         approval = DemoEmailApproval.create!(company: company, email: email, source: source, created_by: actor)
         audit!(company, actor, "demo_access#email_approved", approval, email: approval.email, source: source)
         :approved
+      rescue ActiveRecord::RecordInvalid => error
+        raise unless error.record.errors.of_kind?(:email, :taken)
+
+        :listed
+      end
+    rescue ActiveRecord::RecordNotUnique
+      :listed
+    end
+  end
+
+  # Called by a staff-typed invite (org create, Add Admin, pending admin email
+  # edit, resend invite, staff/tax_only invite) for an immutable demo
+  # organization. Auto-approves the address for that demo organization and
+  # audits the approval. Non-admins raise NotApproved.
+  def authorize_organization_invite!(organization:, email:, actor:, source: "org_admin_invite")
+    email = EmailInput.clean(email)
+    return :not_demo unless organization&.demo?
+    return :listed if DemoOutbound.organization_listed?(organization, email)
+    raise NotApproved unless organization_approver?(actor, organization)
+
+    in_organization_scope(organization) do
+      ApplicationRecord.transaction(requires_new: true) do
+        OrganizationLock.acquire!(organization.id, mode: "FOR KEY SHARE")
+        normalized = DemoOutbound.normalize(email)
+        next :listed if DemoOrganizationEmailApproval.exists?(organization_id: organization.id, email: normalized)
+
+        approval = DemoOrganizationEmailApproval.create!(
+          organization: organization,
+          email: email,
+          source: source,
+          created_by: actor
+        )
+        audit_organization!(organization, actor, "demo_access#organization_email_approved", approval,
+          email: approval.email, source: source)
+        :approved
+      rescue ActiveRecord::RecordInvalid => error
+        raise unless error.record.errors.of_kind?(:email, :taken)
+
+        :listed
+      end
+    rescue ActiveRecord::RecordNotUnique
+      :listed
+    end
+  end
+
+  # Revokes a demo organization's approved email when an org admin's pending
+  # email is changed or an org admin is deleted, provided no other active or
+  # pending staff login in that demo organization still uses that address.
+  def revoke_organization_email_if_unused!(organization:, email:, actor:)
+    normalized = DemoOutbound.normalize(EmailInput.clean(email))
+    return nil unless organization&.demo? && normalized.present?
+
+    in_organization_scope(organization) do
+      ApplicationRecord.transaction(requires_new: true) do
+        OrganizationLock.acquire!(organization.id, mode: "FOR KEY SHARE")
+        next nil if User.where(organization_id: organization.id).where("LOWER(email) = ?", normalized).exists?
+
+        approval = DemoOrganizationEmailApproval.find_by(organization_id: organization.id, email: normalized)
+        next nil unless approval
+
+        approval.destroy!
+        audit_organization!(organization, actor, "demo_access#organization_email_removed", approval,
+          email: approval.email, source: approval.source, reason: "no_remaining_user")
+        approval
       end
     end
   end
@@ -227,6 +302,12 @@ module DemoAccess
       metadata: metadata.merge(company_id: company.id), event_category: "security")
   end
 
+  def audit_organization!(organization, actor, action, record, **metadata)
+    AuditLog.record!(user: actor, organization_id: organization.id, company_id: nil,
+      action: action, record_type: record.class.name, record_id: record.id, subject_name: organization.name,
+      metadata: metadata.merge(organization_id: organization.id), event_category: "security")
+  end
+
   # Runs in the demo's own tenant scope, or the active one when it's that
   # demo or the system. Any other company's scope can't read these rows, so
   # it refuses rather than guess.
@@ -236,5 +317,16 @@ module DemoAccess
     return yield if context.mode == "system" || context.company_id == company.id.to_s
 
     raise Error, "Demo access can't be checked from another client. Switch to the demo and try again."
+  end
+
+  def in_organization_scope(organization, &)
+    context = TenantScope.current
+    return TenantScope.as_system(reason: "Manage demo organization approved email list", &) if context.nil?
+    return yield if context.mode == "system"
+
+    scoped_org_id = Company.where(id: context.company_id).pick(:organization_id) if context.company_id.present?
+    return yield if scoped_org_id == organization.id
+
+    raise Error, "Demo access can't be checked from another organization."
   end
 end

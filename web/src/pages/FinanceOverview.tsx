@@ -48,7 +48,7 @@ export function FinanceOverview() {
   }, [activeBook.id, refresh, setError]);
 
   return <div className="min-h-screen bg-[#f8f7f4]">
-    <Header title="Finance Overview" description="Invoices owed to you and expenses you owe, together in one financial book."
+    <Header title="Finances overview" description="Invoices owed to you and expenses you owe, together in one financial book."
       contextLabel="Financial book" contextValue={activeBook.name}
       actions={<Button variant="outline" onClick={() => setRefresh((value) => value + 1)} disabled={loading}><RefreshCw className="mr-2 h-4 w-4" />Refresh</Button>} />
     <div className="mx-auto max-w-[1500px] space-y-6 px-4 py-6 sm:px-6 lg:px-8">

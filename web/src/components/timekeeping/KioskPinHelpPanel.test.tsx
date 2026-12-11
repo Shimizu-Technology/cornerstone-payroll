@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import type { KioskPinHelp, KioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { KioskLockedBanner, KioskPinHelpPanel } from './KioskPinHelpPanel';
 
 // Fictional workers.
@@ -33,6 +34,18 @@ function fakeApi(data: KioskPinHelp): KioskPinHelpApi {
 afterEach(cleanup);
 
 describe('KioskPinHelpPanel', () => {
+  it('reports an unlock failure and a successful unlock as toasts for a time supervisor', async () => {
+    const api = fakeApi(help());
+    vi.mocked(api.unlock)
+      .mockRejectedValueOnce(new ApiError('The server is busy. Try again.', 503))
+      .mockResolvedValueOnce({ worker: { employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: null } });
+    render(<FeedbackProvider><KioskPinHelpPanel helpApi={api} audience="supervisor" /></FeedbackProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: "Unlock Kai Reyes's number" }));
+    await waitFor(() => expect(document.querySelector('[data-feedback-portal] [role="alert"]')?.textContent).toContain('The server is busy. Try again.'));
+    fireEvent.click(await screen.findByRole('button', { name: "Unlock Kai Reyes's number" }));
+    await waitFor(() => expect(document.querySelector('[data-feedback-portal] [role="status"]')?.textContent).toContain("Kai Reyes's number is unlocked."));
+  });
+
   it('alerts staff to locked workers and lists each worker with its state', async () => {
     render(<KioskPinHelpPanel helpApi={fakeApi(help())} audience="staff" />);
     const alert = await screen.findByRole('alert');
@@ -71,16 +84,50 @@ describe('KioskPinHelpPanel', () => {
     });
     render(<KioskPinHelpPanel helpApi={api} audience="supervisor" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Give Kai Reyes a new PIN' }));
-    expect(screen.getByText('Give Kai Reyes a new PIN?')).toBeTruthy();
+    expect(screen.getByText('Choose a time clock PIN for Kai Reyes')).toBeTruthy();
     expect(api.reset).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Give new PIN' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate PIN' }));
     expect(await screen.findByText('New time clock PIN for Kai Reyes')).toBeTruthy();
     expect(screen.getByText('902 451')).toBeTruthy();
-    expect(api.reset).toHaveBeenCalledWith('7');
+    expect(api.reset).toHaveBeenCalledWith('7', { mode: 'generate' });
 
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(screen.queryByText('902 451')).toBeNull());
+  });
+
+  it('clears an earlier failure when a reset issues a PIN, and never toasts the PIN', async () => {
+    const api = fakeApi(help());
+    vi.mocked(api.unlock).mockRejectedValueOnce(new ApiError('The server is busy. Try again.', 503));
+    vi.mocked(api.reset).mockResolvedValue({
+      pin: '902451',
+      worker: { employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: null },
+    });
+    render(<FeedbackProvider><KioskPinHelpPanel helpApi={api} audience="supervisor" /></FeedbackProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: "Unlock Kai Reyes's number" }));
+    await waitFor(() => expect(document.querySelector('[data-feedback-portal] [role="alert"]')?.textContent).toContain('The server is busy. Try again.'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Give Kai Reyes a new PIN' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate PIN' }));
+    expect(await screen.findByText('902 451')).toBeTruthy();
+    await waitFor(() => expect(document.querySelector('[data-feedback-portal] [role="alert"]')).toBeNull());
+    expect(document.querySelector('[data-feedback-portal]')?.textContent).not.toContain('902');
+  });
+
+  it('says a worker can now set their own PIN when the reset asks them to', async () => {
+    const api = fakeApi(help());
+    vi.mocked(api.reset).mockResolvedValue({
+      pin: null,
+      mode: 'worker_self_set',
+      worker: { employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: null, pin_self_set_pending: true },
+    });
+    render(<FeedbackProvider><KioskPinHelpPanel helpApi={api} audience="staff" /></FeedbackProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Give Kai Reyes a new PIN' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Let them set it in the app' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ask worker to set PIN' }));
+    await waitFor(() => expect(document.querySelector('[data-feedback-portal] [role="status"]')?.textContent).toContain('Kai Reyes can now set their PIN in the employee app.'));
+    expect(screen.queryByText('New time clock PIN for Kai Reyes')).toBeNull();
+    expect(document.querySelector('[data-feedback-portal]')?.textContent).not.toContain('has a new PIN');
   });
 
   it('keeps the one-time PIN open on Escape and backdrop click until Done', async () => {
@@ -91,7 +138,7 @@ describe('KioskPinHelpPanel', () => {
     });
     render(<KioskPinHelpPanel helpApi={api} audience="staff" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Give Kai Reyes a new PIN' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Give new PIN' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate PIN' }));
     expect(await screen.findByText('902 451')).toBeTruthy();
 
     fireEvent.keyDown(document, { key: 'Escape' });
@@ -115,7 +162,7 @@ describe('KioskPinHelpPanel', () => {
       expect(screen.queryByText(/Site kiosks/)).toBeNull();
       expect(screen.queryByText(/Number/)).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Give Ana Cruz a new PIN' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Give new PIN' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Generate PIN' }));
       expect(await screen.findByText('902 451')).toBeTruthy();
       expect(screen.queryByText(/Worker number/)).toBeNull();
       expect(screen.getByText(/They type just this PIN at the time clock/)).toBeTruthy();

@@ -415,6 +415,25 @@ RSpec.describe PayPeriodCorrectionService do
         expect(correction_run.payroll_items.first.employee_id).to eq(employee.id)
       end
 
+      # Issue #1119: the floor-cut record is calculation output; the draft
+      # recalculates, so it must not show the source's "pay was too low".
+      it "does not copy the source's floor-cut loan record into the draft" do
+        capped = { "123" => { "requested" => "50.0", "reason" => PayrollItem::NET_PAY_FLOOR_REASON } }
+        voided_period.payroll_items.first.update_columns(
+          custom_columns_data: { "requested_loan_deduction" => "0.0", PayrollItem::FLOOR_CAPPED_LOANS_KEY => capped }
+        )
+
+        correction_run = PayPeriodCorrectionService.create_correction_run!(
+          source_pay_period: voided_period,
+          actor:             actor,
+          reason:            "Copy test"
+        )
+
+        copied = correction_run.payroll_items.sole
+        expect(copied.custom_columns_data).to eq("requested_loan_deduction" => "0.0")
+        expect(copied.floor_capped_loan_payments).to be_empty
+      end
+
       it "copies items even when the source check was voided" do
         voided_period.payroll_items.first.update!(
           voided: true,

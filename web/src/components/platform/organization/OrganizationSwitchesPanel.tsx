@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { ActionFeedback } from '@/components/ui/action-feedback';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { CheckCircle2, CircleAlert, Info, ShieldCheck } from 'lucide-react';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
@@ -273,7 +274,7 @@ function SwitchCard({ item, canManage, open, saving, failure, saved, onToggle, o
           </div>
 
           {/* In the card, under its button: confirming a change never moves the button just pressed (UI-07). */}
-          {saved && <Alert tone="success" role="status">{saved}</Alert>}
+          {saved && <ActionFeedback tone="success" message={saved} />}
 
           <div>
             <h4 className="text-sm font-semibold text-neutral-900">Readiness checks</h4>

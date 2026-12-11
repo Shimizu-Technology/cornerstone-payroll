@@ -5,6 +5,7 @@ import { LocationRulesSummary } from '@/components/timekeeping/LocationRulesSumm
 import { RolesAccessGuidePanel } from '@/components/timekeeping/RolesAccessGuidePanel';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { useAuth } from '@/contexts/AuthContext';
 import TimekeepingActivityHistory from '@/pages/TimekeepingActivityHistory';
 import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
@@ -159,79 +160,85 @@ export default function SupervisorWorkspace(): ReactElement {
     }
   };
 
+  // Toasts belong to the login and the selected company: a company switch
+  // clears them, while moving between pages of one company keeps a success.
+  const feedbackScope = `${user?.id ?? 'signed-out'}:supervisor:${companyId ?? 'none'}`;
+
   return (
-    <div className="min-h-dvh bg-neutral-50">
-      <header className="border-b border-neutral-200 bg-white">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="min-w-0">
-            <p className="text-base font-semibold text-neutral-950">Team time</p>
-            <p className="truncate text-sm text-neutral-600">{company ? company.name : user?.name}</p>
+    <FeedbackProvider scopeKey={feedbackScope}>
+      <div className="min-h-dvh bg-neutral-50">
+        <header className="border-b border-neutral-200 bg-white">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+            <div className="min-w-0">
+              <p className="text-base font-semibold text-neutral-950">Team time</p>
+              <p className="truncate text-sm text-neutral-600">{company ? company.name : user?.name}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {employeeViews.map((view) => (
+                <a key={view.company_id} href={view.url} className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold text-primary-700 underline underline-offset-4">
+                  {employeeViews.length > 1 ? `My employee view · ${view.company_name}` : 'My employee view'}
+                </a>
+              ))}
+              <Button type="button" variant="outline" size="sm" loading={signingOut} onClick={() => { void leave(); }}>Sign out</Button>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {employeeViews.map((view) => (
-              <a key={view.company_id} href={view.url} className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold text-primary-700 underline underline-offset-4">
-                {employeeViews.length > 1 ? `My employee view · ${view.company_name}` : 'My employee view'}
-              </a>
-            ))}
-            <Button type="button" variant="outline" size="sm" loading={signingOut} onClick={() => { void leave(); }}>Sign out</Button>
-          </div>
-        </div>
-        {hasCompanies && (
-          <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 pb-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-            <nav aria-label="Supervisor" data-scroll-row className="-mx-1 flex min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap px-1">
-              <NavLink to="/supervisor" end className={navLinkClass}>Review shifts</NavLink>
-              <NavLink to="/supervisor/hours" className={navLinkClass}>Team hours</NavLink>
-              <NavLink to="/supervisor/activity" className={navLinkClass}>Activity</NavLink>
-              <NavLink to={KIOSK_PINS_PATH} className={navLinkClass}>Time clock PINs</NavLink>
-              <NavLink to="/supervisor/roles-access" className={navLinkClass}>Roles &amp; access</NavLink>
-              <NavLink to="/supervisor/location-rules" className={navLinkClass}>Location rules</NavLink>
-            </nav>
-            {context.companies.length > 1 && (
-              <label className="flex shrink-0 items-center gap-2 text-sm text-neutral-700">
-                Company
-                <select
-                  className="min-h-11 max-w-[14rem] rounded-lg border border-neutral-300 bg-white px-2 text-sm"
-                  value={companyId ?? ''}
-                  onChange={(event) => selectCompany(Number(event.target.value))}
-                >
-                  {context.companies.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-                </select>
-              </label>
-            )}
-          </div>
-        )}
-      </header>
-      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
-        {signOutFailed && <Alert tone="error" className="mb-4">Signing out did not finish. Try again.</Alert>}
-        {loadFailed && <Alert tone="error">Your supervisor workspace did not load. Refresh the page to try again.</Alert>}
-        {!context && !loadFailed && <p role="status" className="text-sm text-neutral-600">Loading…</p>}
-        {context && context.companies.length === 0 && (
-          <Alert tone="info">No company has team time review switched on for you yet. Your firm administrator turns it on.</Alert>
-        )}
-        {context && companyId !== null && pathname !== KIOSK_PINS_PATH && (
-          <KioskLockedBanner key={companyId} helpApi={supervisorKioskPinHelpApi} to={KIOSK_PINS_PATH} />
-        )}
-        {context && companyId !== null && (
-          <Routes>
-            <Route
-              path="/supervisor"
-              element={<TimekeepingShiftReview key={companyId} audience="supervisor" reviewsApi={supervisorTimekeepingReviewsApi} />}
-            />
-            <Route
-              path="/supervisor/hours"
-              element={<TimekeepingWorkforceExports key={companyId} audience="supervisor" exportsApi={supervisorWorkforceExportsApi} />}
-            />
-            <Route
-              path="/supervisor/activity"
-              element={<TimekeepingActivityHistory key={companyId} audience="supervisor" historyApi={supervisorActivityHistoryApi} />}
-            />
-            <Route path={KIOSK_PINS_PATH} element={<SupervisorKioskPins key={companyId} />} />
-            <Route path="/supervisor/roles-access" element={<SupervisorRolesAccess key={companyId} />} />
-            <Route path="/supervisor/location-rules" element={<SupervisorLocationRules key={companyId} />} />
-            <Route path="*" element={<Navigate to="/supervisor" replace />} />
-          </Routes>
-        )}
-      </main>
-    </div>
+          {hasCompanies && (
+            <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 pb-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+              <nav aria-label="Supervisor" data-scroll-row className="-mx-1 flex min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap px-1">
+                <NavLink to="/supervisor" end className={navLinkClass}>Review shifts</NavLink>
+                <NavLink to="/supervisor/hours" className={navLinkClass}>Team hours</NavLink>
+                <NavLink to="/supervisor/activity" className={navLinkClass}>Activity</NavLink>
+                <NavLink to={KIOSK_PINS_PATH} className={navLinkClass}>Time clock PINs</NavLink>
+                <NavLink to="/supervisor/roles-access" className={navLinkClass}>Roles &amp; access</NavLink>
+                <NavLink to="/supervisor/location-rules" className={navLinkClass}>Location rules</NavLink>
+              </nav>
+              {context.companies.length > 1 && (
+                <label className="flex shrink-0 items-center gap-2 text-sm text-neutral-700">
+                  Company
+                  <select
+                    className="min-h-11 max-w-[14rem] rounded-lg border border-neutral-300 bg-white px-2 text-sm"
+                    value={companyId ?? ''}
+                    onChange={(event) => selectCompany(Number(event.target.value))}
+                  >
+                    {context.companies.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                  </select>
+                </label>
+              )}
+            </div>
+          )}
+        </header>
+        <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
+          {signOutFailed && <Alert tone="error" className="mb-4">Signing out did not finish. Try again.</Alert>}
+          {loadFailed && <Alert tone="error">Your supervisor workspace did not load. Refresh the page to try again.</Alert>}
+          {!context && !loadFailed && <p role="status" className="text-sm text-neutral-600">Loading…</p>}
+          {context && context.companies.length === 0 && (
+            <Alert tone="info">No company has team time review switched on for you yet. Your firm administrator turns it on.</Alert>
+          )}
+          {context && companyId !== null && pathname !== KIOSK_PINS_PATH && (
+            <KioskLockedBanner key={companyId} helpApi={supervisorKioskPinHelpApi} to={KIOSK_PINS_PATH} />
+          )}
+          {context && companyId !== null && (
+            <Routes>
+              <Route
+                path="/supervisor"
+                element={<TimekeepingShiftReview key={companyId} audience="supervisor" reviewsApi={supervisorTimekeepingReviewsApi} />}
+              />
+              <Route
+                path="/supervisor/hours"
+                element={<TimekeepingWorkforceExports key={companyId} audience="supervisor" exportsApi={supervisorWorkforceExportsApi} />}
+              />
+              <Route
+                path="/supervisor/activity"
+                element={<TimekeepingActivityHistory key={companyId} audience="supervisor" historyApi={supervisorActivityHistoryApi} />}
+              />
+              <Route path={KIOSK_PINS_PATH} element={<SupervisorKioskPins key={companyId} />} />
+              <Route path="/supervisor/roles-access" element={<SupervisorRolesAccess key={companyId} />} />
+              <Route path="/supervisor/location-rules" element={<SupervisorLocationRules key={companyId} />} />
+              <Route path="*" element={<Navigate to="/supervisor" replace />} />
+            </Routes>
+          )}
+        </main>
+      </div>
+    </FeedbackProvider>
   );
 }
