@@ -46,10 +46,12 @@ import { countActivePayrollChecks, parsePayRunId } from '@/lib/pay-run-filters';
 import { payRunPaymentDisplay } from '@/lib/payroll-payment-label';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { checksApi, payPeriodsApi } from '@/services/api';
+import { prefetchPayRunStatusReads, prefetchPayRunWorksheet } from './pay-run/prefetchPayRun';
 import type { PromotedPaymentPreview } from '@/services/api';
 import type { NonEmployeeCheck, PayPeriod, PayrollItem } from '@/types';
 
-const PayPeriodDetail = lazy(() => import('@/pages/PayPeriodDetail').then((module) => ({ default: module.PayPeriodDetail })));
+const loadPayPeriodDetail = () => import('@/pages/PayPeriodDetail');
+const PayPeriodDetail = lazy(() => loadPayPeriodDetail().then((module) => ({ default: module.PayPeriodDetail })));
 // Checks, Reports and Activity panels load only when their tab is opened.
 const PayrollPreviewCard = lazy(() => import('@/components/payroll/PayrollPreviewCard').then((module) => ({ default: module.PayrollPreviewCard })));
 const ReportsDownloadPanel = lazy(() => import('@/components/reports/ReportsDownloadPanel').then((module) => ({ default: module.ReportsDownloadPanel })));
@@ -99,6 +101,10 @@ export function PayRunWorkspace(): ReactElement {
   const [processingRefreshToken, setProcessingRefreshToken] = useState(0);
   const routeKey = `${companyId}:${payRunId}`;
   const hasValidRouteIds = [companyId, payRunId].every((value) => Number.isInteger(value) && value > 0);
+  // Read-only workspaces never open the processing worksheet, so they skip its reads.
+  const opensWorksheet = !(activeCompany?.id === companyId && !canWriteCompany(activeCompany));
+  const opensWorksheetRef = useRef(opensWorksheet);
+  useEffect(() => { opensWorksheetRef.current = opensWorksheet; }, [opensWorksheet]);
 
 
   const load = useCallback(async (): Promise<void> => {
@@ -117,9 +123,15 @@ export function PayRunWorkspace(): ReactElement {
     setResolvedRouteKey(null);
     setError(null);
     setPayRun(null);
+    const worksheet = opensWorksheetRef.current;
+    if (worksheet) {
+      void loadPayPeriodDetail().catch(() => {});
+      prefetchPayRunWorksheet(payRunId);
+    }
     try {
       const response = await payPeriodsApi.get(payRunId, companyId);
       if (isCurrentRequest()) {
+        prefetchPayRunStatusReads(response.pay_period, companyId, worksheet && response.pay_period.test_workspace_role !== 'baseline');
         setPayRun(response.pay_period);
         setResolvedRouteKey(routeKey);
       }

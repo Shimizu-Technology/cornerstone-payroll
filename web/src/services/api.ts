@@ -174,7 +174,17 @@ function worksheetDraftPromptCode(payload: Record<string, unknown>, method?: str
     || (payload.code === 'worksheet_draft_pending' && (method || '').toUpperCase() === 'DELETE');
 }
 
+// A prefetched read is handed to the first identical read that follows within
+// this window. Each round trip to the API costs 100-200 ms from Guam, so a
+// screen that knows what it will ask for next can ask at the same time.
+export const PREFETCH_TTL_MS = 10_000;
+const prefetchedReads = new Map<string, { promise: Promise<unknown>; expiresAt: number }>();
+// Posts that only keep the session alive change no records, and they fire on
+// every navigation, so they keep prefetched reads.
+const SESSION_ONLY_WRITE = /\/(cable_ticket|activity\/heartbeat)(\?|$)/;
+
 async function fetchWithFeedback(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  if (!isReadOnlyRequest(init) && !SESSION_ONLY_WRITE.test(String(input))) prefetchedReads.clear();
   if (supportToken) {
     if (!isReadOnlyRequest(init)) throw new ApiError('This support session is view only.', 403);
 
@@ -230,13 +240,39 @@ class ApiClient {
   private activeCompanyId: number | null = null;
   private activeOrganizationId: number | null = null;
   private activeFinanceBookId: number | null = null;
+  private prefetchDepth = 0;
 
   constructor(baseUrl: string) {
     this.baseUrl = baseUrl;
   }
 
   setAuthToken(token: string | null) {
+    if (token === null) prefetchedReads.clear();
     this.authToken = token;
+  }
+
+  /**
+   * Starts the GET reads that `reads` makes without waiting for them. The next
+   * identical GET (same URL, client and finance scope) within PREFETCH_TTL_MS
+   * receives that response once; any later read asks the server again. Any
+   * write clears every prefetched read so nothing saved before it is reused.
+   */
+  prefetch(reads: () => unknown): void {
+    this.prefetchDepth += 1;
+    try {
+      const pending = reads();
+      if (pending instanceof Promise) pending.catch(() => {});
+    } catch {
+      // A prefetch is only a head start; the screen's own read reports errors.
+    } finally {
+      this.prefetchDepth -= 1;
+    }
+  }
+
+  private prefetchKey(endpoint: string, params: Record<string, string | number | boolean | undefined> | undefined, options: Pick<RequestOptions, 'companyId' | 'signal' | 'authToken' | 'financeBookId'>): string | null {
+    if (options.signal || options.authToken !== undefined || options.financeBookId !== undefined) return null;
+    const companyId = options.companyId === undefined ? this.activeCompanyId : options.companyId;
+    return JSON.stringify([companyId, this.financeHeaders(endpoint), this.buildUrl(endpoint, params)]);
   }
 
   setAuthTokenProvider(provider: (() => Promise<string | null>) | null) {
@@ -388,11 +424,31 @@ class ApiClient {
     return response.json();
   }
 
-  async get<T>(
+  // Not async: a prefetch must hand back the very promise it stored, so the
+  // caller's discarded copy carries the same catch handler.
+  get<T>(
     endpoint: string,
     params?: Record<string, string | number | boolean | undefined>,
     options: Pick<RequestOptions, 'companyId' | 'signal' | 'notifyMaintenance' | 'authToken' | 'financeBookId'> = {},
   ): Promise<T> {
+    let key: string | null = null;
+    try {
+      key = this.prefetchKey(endpoint, params, options);
+    } catch {
+      // An unbuildable URL is reported by the read itself.
+    }
+    const entry = key ? prefetchedReads.get(key) : undefined;
+    if (key && this.prefetchDepth > 0) {
+      if (entry && entry.expiresAt > Date.now()) return entry.promise as Promise<T>;
+      const promise = this.request<T>(endpoint, { method: 'GET', params, ...options });
+      promise.catch(() => {});
+      prefetchedReads.set(key, { promise, expiresAt: Date.now() + PREFETCH_TTL_MS });
+      return promise;
+    }
+    if (key && entry) {
+      prefetchedReads.delete(key);
+      if (entry.expiresAt > Date.now()) return entry.promise as Promise<T>;
+    }
     return this.request<T>(endpoint, { method: 'GET', params, ...options });
   }
 
@@ -601,6 +657,7 @@ export const setAuthTokenProvider = (provider: (() => Promise<string | null>) | 
   api.setAuthTokenProvider(provider);
 export const getAuthToken = () => api.getResolvedAuthToken();
 export const getActiveCompanyId = () => api.getActiveCompanyId();
+export const prefetchReads = (reads: () => unknown) => api.prefetch(reads);
 export const setActiveFinanceBookId = (financeBookId: number | null) => api.setActiveFinanceBookId(financeBookId);
 export const getApiBaseUrl = () => API_BASE_URL;
 
