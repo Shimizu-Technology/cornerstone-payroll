@@ -12,7 +12,8 @@
 //    every screen's primary action is checked by name;
 // 4. no text or control is cut off by a box around it (the clock under the header);
 // 5. every button meets the minimum height for its size (smallest control, keypad key, job tile),
-//    and on a sideways phone no break button is taller than Clock out above it;
+//    and on compact landscape screens (<= 600 px tall, including sideways phones and 900×540)
+//    no break button is taller than Clock out above it;
 // 6. every visible text node is 16 px or larger;
 // 7. no button or heading text overflows its box (measured on the text itself, so the
 //    hit-area ::after is left out);
@@ -289,7 +290,8 @@ async function layoutFindings(page: Page, opts: { mayScroll: boolean; sideways: 
       }
     }
 
-    // 5. On a sideways phone no break button is taller than Clock out, the primary above it.
+    // 5. On compact landscape screens (<= 600 px tall, including sideways phones and 900×540),
+    // no break button is taller than Clock out, the primary above it.
     const clockOut = document.querySelector<HTMLElement>('[data-kiosk-action="clockOut"]');
     if (sideways && clockOut && visible(clockOut)) {
       for (const brk of Array.from(document.querySelectorAll<HTMLElement>('[data-kiosk-break-type]')).filter(visible)) {
@@ -374,7 +376,7 @@ for (const { vp, text } of CONFIGS) {
 
           const findings = (await layoutFindings(page, {
             mayScroll: mayScroll(vp, text),
-            sideways: !vp.tablet && vp.width > vp.height,
+            sideways: vp.width > vp.height && vp.height <= 600,
             primary: s.primary,
             min: MINIMUMS[vp.name],
           })).map((f) => `${s.name} | ${f}`);

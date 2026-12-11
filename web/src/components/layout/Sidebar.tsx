@@ -1,7 +1,7 @@
 import { usePortalCounts } from '@/hooks/usePortalCounts';
 import { createPortal } from 'react-dom';
 import { useEffect, useId, useRef, useState } from 'react';
-import { NavLink, useLocation, useNavigate } from 'react-router';
+import { NavLink, useLocation } from 'react-router';
 import {
   ChevronDown,
   Search,
@@ -19,6 +19,7 @@ import { useRemittanceQueueAvailability } from '@/hooks/useRemittanceQueueAvaila
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
+import { useSignOutToLogin } from '@/hooks/useSignOutToLogin';
 import { CompanySwitcher } from './CompanySwitcher';
 import { OrganizationSwitcher } from './OrganizationSwitcher';
 import { roleLabel } from '@/lib/role-labels';
@@ -296,9 +297,8 @@ function NavGroup({
 
 export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette, w2cCorrectionsAvailable: w2cCorrectionsAvailableProp, accountingHandoffAvailable: accountingHandoffAvailableProp, remittanceQueueAvailable: remittanceQueueAvailableProp }: SidebarProps) {
   const counts = usePortalCounts();
-  const { user, isAccountant, hasCapability, signOut } = useAuth();
+  const { user, isAccountant, hasCapability } = useAuth();
   const { activeCompany, activeCompanyId, activeOrganizationId, canViewClientManagement, companies } = useCompany();
-  const navigate = useNavigate();
   const location = useLocation();
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
@@ -373,11 +373,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     return () => window.removeEventListener('pointerdown', handlePointerDown);
   }, [userMenuOpen]);
 
-  const handleSignOut = async () => {
-    await signOut();
-    setUserMenuOpen(false);
-    navigate('/login', { replace: true });
-  };
+  const handleSignOut = useSignOutToLogin();
 
   const renderGroup = (group: VisibleNavigationGroup, headingStyle: 'section' | 'client'): React.ReactNode => {
     const items = toNavItems(group, navContext);

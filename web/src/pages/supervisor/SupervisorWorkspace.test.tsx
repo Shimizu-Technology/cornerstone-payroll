@@ -166,22 +166,16 @@ describe('SupervisorWorkspace', () => {
     await waitFor(() => expect(screen.getAllByRole('link', { name: /My employee view/ })[0].getAttribute('href')).toBe('https://second.example.test'));
   });
 
-  it('shows a failed sign-out and leaves the button ready to retry', async () => {
+  it('signs out through the shared Signing out screen and a fresh /login page', async () => {
     vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
       user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
       companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true }], employee_app_url: null,
     });
-    signOut.mockRejectedValueOnce(new Error('network'));
+    signOut.mockResolvedValueOnce(undefined);
     renderAt('/supervisor');
     await screen.findByText('Review page for supervisor');
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-    expect((await screen.findByRole('alert')).textContent).toContain('Signing out did not finish');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Sign out' }).hasAttribute('disabled')).toBe(false));
-
-    signOut.mockResolvedValueOnce(undefined);
-    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-    expect(signOut).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(signOut).toHaveBeenCalledWith({ redirectUrl: '/login', showSigningOut: true }));
   });
   it('shows the company site location rules read only', async () => {
     vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({

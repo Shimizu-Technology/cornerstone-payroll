@@ -60,9 +60,9 @@ Sign-up and claim use the current server-published Terms. Publish each immutable
 The employee site's Netlify rules serve the versioned HTML directly at `/terms` and `/privacy`. Publish root-relative versioned URLs so every client subdomain resolves them on its own employee host and recorded versions keep pointing to the same bytes after the friendly routes change. These paths pass `safeDocumentUrl`. After deploying the employee site, verify that the SHA-256 of the versioned Terms response matches the checked-in Terms HTML. From `api/` in the matching checkout, publish the draft:
 
 ```bash
-VERSION=2026-12-01-draft STATUS=draft TERMS_URL=/legal/employee-terms-2026-12-01-draft.html \
-  PRIVACY_URL=/legal/employee-privacy-2026-12-01-draft.html \
-  TERMS_FILE=../web/deploy/employee/legal/employee-terms-2026-12-01-draft.html \
+VERSION=2026-12-11 STATUS=approved TERMS_URL=/legal/employee-terms-2026-12-11.html \
+  PRIVACY_URL=/legal/employee-privacy-2026-12-11.html \
+  TERMS_FILE=../web/deploy/employee/legal/employee-terms-2026-12-11.html \
   bin/rails employee_terms:publish
 ```
 
