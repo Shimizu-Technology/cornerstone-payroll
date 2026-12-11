@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { Link, Navigate, Outlet, useLocation } from 'react-router';
 import {
-  ArrowLeft, CalendarCheck, ClipboardList, FileSpreadsheet, FileStack, Home, Landmark, ListOrdered, LogOut, ScrollText, Send, Settings2, SlidersHorizontal, Tags,
+  ArrowLeft, CalendarCheck, ClipboardList, Clock, FileSpreadsheet, FileStack, Home, Landmark, ListOrdered, LogOut, ScrollText, Send, Settings2, SlidersHorizontal, Tags,
   Users,
 } from 'lucide-react';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
@@ -27,6 +27,16 @@ const ADMIN_SETTINGS_PATHS = [
   TAX_IMPORT_PATH,
   TAX_AUDIT_LOG_PATH,
 ];
+
+function safeHttpUrl(value: string | null | undefined): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value, window.location.origin);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Logins that never hold a Tax staff grant; they go back to their own workspace. */
 const NON_STAFF_ROLES = new Set(['client', 'employee', 'portal_employee']);
@@ -95,20 +105,23 @@ export function TaxPracticeShell(): ReactElement {
     { id: 'home', label: 'Home', href: TAX_HOME_PATH, icon: Home, end: true },
     { id: 'clients', label: 'Clients', href: TAX_CLIENTS_PATH, icon: Users },
     { id: 'returns', label: 'Returns', href: TAX_RETURNS_PATH, icon: FileStack },
-    { id: 'daily-tasks', label: 'Daily tasks', mobileLabel: 'Daily', href: TAX_DAILY_TASKS_PATH, icon: CalendarCheck },
-    { id: 'operations', label: 'Recurring work', mobileLabel: 'Recurring', href: TAX_OPERATIONS_PATH, icon: ClipboardList },
+    { id: 'daily-tasks', label: 'Daily tasks', href: TAX_DAILY_TASKS_PATH, icon: CalendarCheck },
+    { id: 'operations', label: 'Recurring work', href: TAX_OPERATIONS_PATH, icon: ClipboardList },
     { id: 'transmittals', label: 'Transmittals', href: TAX_TRANSMITTALS_PATH, icon: Send },
     ...(isAdmin ? [
       { id: 'settings', label: 'Settings', href: TAX_SETTINGS_PATH, icon: SlidersHorizontal, matchPaths: ADMIN_SETTINGS_PATHS },
     ] : []),
   ];
   const settingsSubTabs: WorkspaceTab[] = [
-    { id: 'practice-settings', label: 'Practice settings', mobileLabel: 'Practice', href: TAX_SETTINGS_PATH, icon: SlidersHorizontal },
-    { id: 'stages', label: 'Workflow stages', mobileLabel: 'Stages', href: TAX_STAGES_PATH, icon: ListOrdered },
-    { id: 'service-types', label: 'Service types', mobileLabel: 'Services', href: TAX_SERVICE_TYPES_PATH, icon: Tags },
-    { id: 'import', label: 'Import clients', mobileLabel: 'Import', href: TAX_IMPORT_PATH, icon: FileSpreadsheet },
+    { id: 'practice-settings', label: 'Practice settings', href: TAX_SETTINGS_PATH, icon: SlidersHorizontal },
+    { id: 'stages', label: 'Workflow stages', href: TAX_STAGES_PATH, icon: ListOrdered },
+    { id: 'service-types', label: 'Service types', href: TAX_SERVICE_TYPES_PATH, icon: Tags },
+    { id: 'import', label: 'Import clients', href: TAX_IMPORT_PATH, icon: FileSpreadsheet },
     { id: 'audit-log', label: 'Audit log', href: TAX_AUDIT_LOG_PATH, icon: ScrollText },
   ];
+  // Only a link the server hands out (/auth/me); nothing shows until then.
+  const timeEntryUrl = safeHttpUrl(user?.time_entry_url) ?? safeHttpUrl(user?.employee_app_url);
+  const signedInAs = user?.name ? `${user.name} · ${isAdmin ? 'Tax admin' : 'Tax staff'}` : null;
   const onSettingsRoute = ADMIN_SETTINGS_PATHS.some((prefix) => location.pathname === prefix || location.pathname.startsWith(`${prefix}/`));
 
   return (
@@ -125,9 +138,19 @@ export function TaxPracticeShell(): ReactElement {
                 <span className="truncate">{context?.organization_name ?? user?.organization_name ?? ''}</span>
                 {context?.demo && <DemoBadge />}
               </span>
+              {context && signedInAs && (
+                <span className="block truncate text-xs text-neutral-600" data-testid="tax-signed-in-as">
+                  <span className="sr-only">Signed in as </span>{signedInAs}
+                </span>
+              )}
             </span>
           </Link>
           <nav aria-label="Leave Tax Practice" className="flex shrink-0 items-center gap-1">
+            {context && timeEntryUrl && (
+              <a href={timeEntryUrl} className={topLinkClass} aria-label="Log my time">
+                <Clock aria-hidden="true" className="h-4 w-4" /><span className="hidden sm:inline">Log my time</span>
+              </a>
+            )}
             {canOpenSetup && (
               <Link to={taxSetupPath()} className={topLinkClass} aria-label="Tax Practice setup">
                 <Settings2 aria-hidden="true" className="h-4 w-4" /><span className="hidden sm:inline">Setup</span>

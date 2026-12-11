@@ -1,20 +1,23 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router';
-import { ArrowLeft, Banknote, FileSignature, FileText, FolderLock, History, Pencil, Wallet } from 'lucide-react';
+import { ArrowLeft, Banknote, FileSignature, FileText, FolderLock, History, Pencil, UserCheck, UserRound, Wallet } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
-import { WorkspaceTabs, type WorkspaceTab } from '@/components/records/WorkspaceTabs';
+import type { WorkspaceTab } from '@/components/records/WorkspaceTabs';
+import { HandOverDocumentsLink } from '@/components/tax/HandOverDocumentsLink';
 import { TaxConsentManager } from '@/components/tax/TaxConsentManager';
 import { TaxDocumentVault } from '@/components/tax/TaxDocumentVault';
 import { TaxInvoiceLinkPanel } from '@/components/tax/TaxInvoiceLinkPanel';
 import { TaxNoticeRoutingCue } from '@/components/tax/TaxNoticeRoutingCue';
+import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxReturnFees } from '@/components/tax/TaxReturnFees';
 import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
 import { TaxReturnHistory } from '@/components/tax/TaxReturnHistory';
 import { TaxReturnIncomeSources } from '@/components/tax/TaxReturnIncomeSources';
+import { TaxTabStrip } from '@/components/tax/TaxTabStrip';
 import { TaxReturnFacts, TaxReturnFilingPanel, TaxReturnOutcomePanel, TaxReturnStagePanel } from '@/components/tax/TaxReturnOverview';
 import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
 import {
@@ -104,10 +107,10 @@ export function TaxReturnDetail(): ReactElement {
   const isNotice = taxReturn.return_type === 'notice';
   const tabs: WorkspaceTab[] = [
     { id: 'overview', label: 'Overview', href: taxReturnPath(taxReturn.id), icon: FileText, end: true },
-    { id: 'income', label: 'Income sources', mobileLabel: 'Income', href: taxReturnPath(taxReturn.id, 'income'), icon: Banknote, count: taxReturn.income_sources.length },
-    { id: 'fees', label: 'Fees and payments', mobileLabel: 'Fees', href: taxReturnPath(taxReturn.id, 'fees'), icon: Wallet },
+    { id: 'income', label: 'Income sources', href: taxReturnPath(taxReturn.id, 'income'), icon: Banknote, count: taxReturn.income_sources.length },
+    { id: 'fees', label: 'Fees and payments', href: taxReturnPath(taxReturn.id, 'fees'), icon: Wallet },
     { id: 'documents', label: 'Documents', href: taxReturnPath(taxReturn.id, 'documents'), icon: FolderLock },
-    { id: 'consents', label: 'Client consents', mobileLabel: 'Consents', href: taxReturnPath(taxReturn.id, 'consents'), icon: FileSignature },
+    { id: 'consents', label: 'Client consents', href: taxReturnPath(taxReturn.id, 'consents'), icon: FileSignature },
     { id: 'history', label: 'History', href: taxReturnPath(taxReturn.id, 'history'), icon: History },
   ];
   const title = `${taxReturn.tax_year} ${RETURN_TYPE_LABELS[taxReturn.return_type] ?? 'return'}${taxReturn.form_type && taxReturn.form_type !== 'general' ? ` · Form ${taxReturn.form_type}` : ''}`;
@@ -133,20 +136,39 @@ export function TaxReturnDetail(): ReactElement {
           </div>
           <p className="mt-2 text-sm text-neutral-700">Due {guamDueLabel(taxReturn.due_on)} · All dates and times are Guam time.</p>
         </div>
-        <Button type="button" variant="outline" onClick={() => setParams({ edit: '1' })}>
-          <Pencil aria-hidden="true" className="mr-2 h-4 w-4" />Edit details
-        </Button>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <HandOverDocumentsLink clientId={taxReturn.tax_client_id} returnId={taxReturn.id} />
+          <Button type="button" variant="outline" onClick={() => setParams({ edit: '1' })}>
+            <Pencil aria-hidden="true" className="mr-2 h-4 w-4" />Edit details
+          </Button>
+        </div>
       </div>
+
+      <dl aria-label="Return team" data-testid="return-team-strip" className="grid grid-cols-2 gap-2 rounded-2xl border border-neutral-200 bg-white p-3 sm:flex sm:gap-8 sm:px-5">
+        <div className="flex min-w-0 items-center gap-2">
+          <UserRound aria-hidden="true" className="h-4 w-4 shrink-0 text-neutral-500" />
+          <div className="min-w-0">
+            <dt className="text-xs font-semibold text-neutral-600">Preparer</dt>
+            <dd className="truncate text-sm font-bold text-neutral-950">{taxReturn.assigned_to?.name ?? 'Nobody yet'}</dd>
+          </div>
+        </div>
+        <div className="flex min-w-0 items-center gap-2">
+          <UserCheck aria-hidden="true" className="h-4 w-4 shrink-0 text-neutral-500" />
+          <div className="min-w-0">
+            <dt className="text-xs font-semibold text-neutral-600">Reviewer</dt>
+            <dd className="truncate text-sm font-bold text-neutral-950">{taxReturn.reviewed_by?.name ?? 'Nobody yet'}</dd>
+          </div>
+        </div>
+      </dl>
 
       {isNotice && <TaxNoticeRoutingCue routing={taxReturn.notice_routing} where="page" />}
       {notice && <Alert tone="success" role="status">{notice}</Alert>}
       {loadError && <Alert tone="error">The latest changes couldn’t be loaded. What you see may be out of date.</Alert>}
 
-      <div className="-mx-4 sm:mx-0 sm:overflow-hidden sm:rounded-2xl sm:border sm:border-neutral-200">
-        <WorkspaceTabs label="Return sections" tabs={tabs} />
-      </div>
+      <TaxTabStrip label="Return sections" tabs={tabs} />
 
       {/* Every panel is keyed by the return, so nothing from the last return carries over. */}
+      <TaxPanelErrorBoundary resetKey={`${taxReturn.id}:${tab}`} onRetry={reload}>
       {tab === 'overview' && (
         <div key={taxReturn.id} className="space-y-5">
           <TaxReturnStagePanel
@@ -187,6 +209,7 @@ export function TaxReturnDetail(): ReactElement {
         <TaxConsentManager key={taxReturn.id} clientId={taxReturn.tax_client_id} returnId={taxReturn.id} returnYear={taxReturn.tax_year} />
       )}
       {tab === 'history' && <TaxReturnHistory key={`${taxReturn.id}:${taxReturn.updated_at ?? ''}`} returnId={taxReturn.id} />}
+      </TaxPanelErrorBoundary>
 
       <TaxReturnFormDialog
         open={editing}

@@ -1,19 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
-import { Download, Eye, EyeOff, FileUp, RefreshCw, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
+import { Download, Eye, EyeOff, FileSearch, FileUp, RefreshCw, ShieldAlert, ShieldCheck, Trash2, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
-import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import {
   DOCUMENT_CATEGORY_LABELS, errorCode, formatFileSize, SCAN_STATUS_LABELS, TAX_DOCUMENT_MAX_BYTES, validationMessage,
 } from '@/lib/tax-practice';
-import { formatGuamDate } from '@/lib/utils';
+import { cn, formatGuamDate } from '@/lib/utils';
 import { ApiError } from '@/services/api';
 import { taxPracticeApi, type TaxDocument, type TaxDocumentCategory } from '@/services/tax-practice';
-import { CheckboxRow, ConfirmDialog } from './TaxFormParts';
+import { CheckboxRow, ConfirmDialog, TaxDialog } from './TaxFormParts';
 import { useSingleFlight } from './useSingleFlight';
 
 const CATEGORIES = Object.keys(DOCUMENT_CATEGORY_LABELS) as TaxDocumentCategory[];
@@ -34,77 +33,181 @@ function uploadProblem(error: unknown): string {
   return `${validationMessage(error, 'The file couldn’t be uploaded.')} Nothing was uploaded.`;
 }
 
+/** At most this many files go up in one batch. */
+const MAX_BATCH = 20;
+
+type QueueStatus = 'queued' | 'uploading' | 'done' | 'failed';
+interface QueuedFile { key: string; file: File; category: TaxDocumentCategory; status: QueueStatus; problem?: string }
+
+const QUEUE_STATUS_LABELS: Record<QueueStatus, string> = {
+  queued: 'Ready to upload', uploading: 'Uploading…', done: 'Uploaded', failed: 'Not uploaded',
+};
+
+/** A best guess at the category from the file name, so most files need no change. */
+function guessCategory(name: string): TaxDocumentCategory {
+  const lower = name.toLowerCase();
+  if (/(^|[^a-z0-9])w-?2([^0-9]|$)/.test(lower)) return 'w2';
+  if (lower.includes('1099')) return '1099';
+  return 'other';
+}
+
 interface UploadFormProps {
   returnId: number;
-  onUploaded: (document: TaxDocument) => void;
+  /** Called once a batch finishes, with every file that went up. */
+  onUploaded: (documents: TaxDocument[]) => void;
 }
 
 function UploadForm({ returnId, onUploaded }: UploadFormProps): ReactElement {
-  const [file, setFile] = useState<File | null>(null);
-  const [category, setCategory] = useState<TaxDocumentCategory>('other');
+  const [queue, setQueue] = useState<QueuedFile[]>([]);
   const [description, setDescription] = useState('');
   const [clientVisible, setClientVisible] = useState(false);
   const [problem, setProblem] = useState<string>();
+  const [dragging, setDragging] = useState(false);
   const [busy, run] = useSingleFlight();
   const inputRef = useRef<HTMLInputElement>(null);
+  const keySeed = useRef(0);
 
-  function choose(next: File | null): void {
+  function add(files: File[]): void {
     setProblem(undefined);
-    if (next && next.size > TAX_DOCUMENT_MAX_BYTES) {
-      setFile(null);
-      if (inputRef.current) inputRef.current.value = '';
-      setProblem(`${next.name} is ${formatFileSize(next.size)}. Files can be up to 50 MB. Choose a smaller file or split it.`);
-      return;
+    const refused: string[] = [];
+    const accepted: QueuedFile[] = [];
+    for (const file of files) {
+      if (file.size > TAX_DOCUMENT_MAX_BYTES) {
+        refused.push(`${file.name} is ${formatFileSize(file.size)}. Files can be up to 50 MB. Choose a smaller file or split it.`);
+      } else if (file.size === 0) {
+        refused.push(`${file.name} is empty. Choose the file again.`);
+      } else {
+        keySeed.current += 1;
+        accepted.push({ key: `f${keySeed.current}`, file, category: guessCategory(file.name), status: 'queued' });
+      }
     }
-    if (next && next.size === 0) {
-      setFile(null);
-      if (inputRef.current) inputRef.current.value = '';
-      setProblem(`${next.name} is empty. Choose the file again.`);
-      return;
-    }
-    setFile(next);
+    setQueue((current) => {
+      const waiting = current.filter((item) => item.status !== 'done');
+      const room = Math.max(0, MAX_BATCH - waiting.length);
+      if (accepted.length > room) refused.push(`Up to ${MAX_BATCH} files go up at a time. Upload these first, then add the rest.`);
+      return [...waiting, ...accepted.slice(0, room)];
+    });
+    if (refused.length) setProblem(refused.join(' '));
+    if (inputRef.current) inputRef.current.value = '';
   }
+
+  const patch = (key: string, changes: Partial<QueuedFile>) =>
+    setQueue((current) => current.map((item) => (item.key === key ? { ...item, ...changes } : item)));
 
   function submit(event: FormEvent): void {
     event.preventDefault();
-    if (!file) {
+    const pending = queue.filter((item) => item.status === 'queued' || item.status === 'failed');
+    if (pending.length === 0) {
       setProblem('Choose a file to upload.');
       return;
     }
     void run(async () => {
-      try {
-        const document = await taxPracticeApi.uploadDocument(returnId, file, { category, description: description.trim() || undefined, client_visible: clientVisible });
-        onUploaded(document);
-        setFile(null);
-        setDescription('');
-        setClientVisible(false);
-        if (inputRef.current) inputRef.current.value = '';
-      } catch (error) {
-        setProblem(uploadProblem(error));
+      setProblem(undefined);
+      const uploaded: TaxDocument[] = [];
+      // One at a time, so each file shows where it stands and one failure never stops the rest.
+      for (const item of pending) {
+        patch(item.key, { status: 'uploading', problem: undefined });
+        try {
+          const document = await taxPracticeApi.uploadDocument(returnId, item.file, {
+            category: item.category, description: description.trim() || undefined, client_visible: clientVisible,
+          });
+          uploaded.push(document);
+          patch(item.key, { status: 'done' });
+        } catch (error) {
+          patch(item.key, { status: 'failed', problem: uploadProblem(error) });
+        }
+      }
+      if (uploaded.length > 0) {
+        onUploaded(uploaded);
+        setQueue((current) => current.filter((item) => item.status !== 'done'));
+        if (uploaded.length === pending.length) {
+          setDescription('');
+          setClientVisible(false);
+        }
       }
     });
   }
 
+  const waiting = queue.filter((item) => item.status !== 'done');
   const inputId = `tax-document-file-${returnId}`;
+  const uploadLabel = waiting.length > 1 ? `Upload ${waiting.length} files` : 'Upload';
   return (
-    <form noValidate onSubmit={submit} className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-4" aria-label="Upload a document">
-      <div className="space-y-1.5">
-        <label htmlFor={inputId} className={FIELD_LABEL}>Choose a file</label>
+    <form noValidate onSubmit={submit} className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-4" aria-label="Upload documents">
+      <div
+        data-testid="tax-document-dropzone"
+        onDragEnter={(event) => { event.preventDefault(); setDragging(true); }}
+        onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; setDragging(true); }}
+        onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDragging(false);
+          if (!busy) add(Array.from(event.dataTransfer.files ?? []));
+        }}
+        className={cn(
+          'flex flex-col items-center gap-3 rounded-xl border-2 border-dashed px-4 py-6 text-center transition-colors',
+          dragging ? 'border-primary-400 bg-primary-50/70' : 'border-neutral-300 bg-neutral-50/60',
+        )}
+      >
+        <FileUp aria-hidden="true" className="h-6 w-6 text-neutral-500" />
+        <p className="text-sm font-semibold text-neutral-800">Drag files here, or</p>
         <input
           ref={inputRef}
           id={inputId}
           type="file"
-          className="block min-h-11 w-full max-w-full rounded-xl border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-800 file:mr-3 file:min-h-9 file:rounded-full file:border-0 file:bg-primary-50 file:px-4 file:text-sm file:font-semibold file:text-primary-800"
-          onChange={(event) => choose(event.target.files?.[0] ?? null)}
+          multiple
+          className="sr-only"
+          disabled={busy}
+          onChange={(event) => add(Array.from(event.target.files ?? []))}
         />
-        <p className="text-xs text-neutral-600">Up to 50 MB. Every file is checked for viruses before anyone can open it.</p>
+        <label
+          htmlFor={inputId}
+          className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-full bg-primary-700 px-4 text-sm font-semibold text-white hover:bg-primary-800 focus-within:ring-2 focus-within:ring-primary-300 sm:min-h-10 [input:focus-visible+&]:ring-2 [input:focus-visible+&]:ring-primary-300 [input:focus-visible+&]:ring-offset-2"
+        >
+          Choose files
+        </label>
+        <p className="text-xs text-neutral-600">PDFs, images or office documents, up to 50 MB each. Every file is checked for viruses before anyone can open it.</p>
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Select label="What is it?" value={category} onChange={(event) => setCategory(event.target.value as TaxDocumentCategory)}>
-          {CATEGORIES.map((value) => <option key={value} value={value}>{DOCUMENT_CATEGORY_LABELS[value]}</option>)}
-        </Select>
-        <Input label="Description (optional)" autoComplete="off" value={description} onChange={(event) => setDescription(event.target.value)} />
-      </div>
+
+      {waiting.length > 0 && (
+        <ul aria-label="Files to upload" className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
+          {waiting.map((item) => (
+            <li key={item.key} className="space-y-2 px-3 py-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="break-all text-sm font-semibold text-neutral-950">{item.file.name}</p>
+                  <p className="text-xs text-neutral-600">
+                    {formatFileSize(item.file.size)} · <span data-testid="queue-status" className={item.status === 'failed' ? 'font-semibold text-danger-700' : undefined}>{QUEUE_STATUS_LABELS[item.status]}</span>
+                  </p>
+                </div>
+                {item.status !== 'uploading' && (
+                  <button
+                    type="button"
+                    className={iconButton}
+                    disabled={busy}
+                    aria-label={`Remove ${item.file.name} from the upload`}
+                    onClick={() => setQueue((current) => current.filter((entry) => entry.key !== item.key))}
+                  >
+                    <X aria-hidden="true" className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+              <div className="sm:w-64">
+                <Select
+                  label={`What is ${item.file.name}?`}
+                  value={item.category}
+                  disabled={busy}
+                  onChange={(event) => patch(item.key, { category: event.target.value as TaxDocumentCategory })}
+                >
+                  {CATEGORIES.map((value) => <option key={value} value={value}>{DOCUMENT_CATEGORY_LABELS[value]}</option>)}
+                </Select>
+              </div>
+              {item.problem && <Alert tone="error">{item.problem}</Alert>}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <Input label="Description (optional)" helperText={waiting.length > 1 ? 'Added to every file in this upload.' : undefined} autoComplete="off" value={description} onChange={(event) => setDescription(event.target.value)} />
       <CheckboxRow
         label="Show to the client in their portal"
         hint="Off unless you turn it on, so drafts and internal files stay private."
@@ -112,7 +215,7 @@ function UploadForm({ returnId, onUploaded }: UploadFormProps): ReactElement {
         onChange={setClientVisible}
       />
       {problem && <Alert tone="error">{problem}</Alert>}
-      <Button type="submit" loading={busy}><FileUp aria-hidden="true" className="mr-2 h-4 w-4" />Upload</Button>
+      <Button type="submit" loading={busy}><FileUp aria-hidden="true" className="mr-2 h-4 w-4" />{uploadLabel}</Button>
     </form>
   );
 }
@@ -127,6 +230,98 @@ function ScanBadge({ document }: { document: TaxDocument }): ReactElement {
   );
 }
 
+/** Only clean PDFs and ordinary images open in the preview; everything else downloads. */
+const PREVIEWABLE_TYPES = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+function canPreviewDocument(document: TaxDocument): boolean {
+  return document.scan_status === 'clean' && document.downloadable && PREVIEWABLE_TYPES.has(document.content_type);
+}
+
+interface PreviewState { document: TaxDocument; src?: string; problem?: string }
+
+/**
+ * Shows a clean PDF or image in a vertical-only dialog. The file is fetched
+ * through the same clean-only link as Download (asked for "inline") and shown
+ * from a blob URL, revoked when the dialog closes or the page leaves. Where
+ * storage won't hand the file to the page directly, the short-lived inline
+ * link itself is shown.
+ */
+function DocumentPreviewDialog({ returnId, document, onClose, onBlocked }: {
+  returnId: number;
+  document: TaxDocument | null;
+  onClose: () => void;
+  onBlocked: (document: TaxDocument, scanStatus: TaxDocument['scan_status']) => void;
+}): ReactElement {
+  const [preview, setPreview] = useState<PreviewState>();
+
+  useEffect(() => {
+    if (!document) {
+      setPreview(undefined);
+      return undefined;
+    }
+    if (!canPreviewDocument(document)) {
+      setPreview({ document, problem: 'Only a PDF or image that passed the virus check can be previewed.' });
+      return undefined;
+    }
+    const controller = new AbortController();
+    let blobUrl: string | undefined;
+    setPreview({ document });
+    void (async () => {
+      try {
+        const link = await taxPracticeApi.documentDownloadUrl(returnId, document.id, 'inline');
+        if (controller.signal.aborted) return;
+        let src = link.url;
+        try {
+          const response = await fetch(link.url, { signal: controller.signal, credentials: 'omit' });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const blob = await response.blob();
+          if (controller.signal.aborted) return;
+          blobUrl = URL.createObjectURL(new Blob([blob], { type: document.content_type }));
+          src = blobUrl;
+        } catch {
+          if (controller.signal.aborted) return;
+        }
+        setPreview({ document, src });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (errorCode(error) === 'tax_document_not_clean') {
+          const status = (error as ApiError).data as { scan_status?: TaxDocument['scan_status'] } | undefined;
+          if (status?.scan_status) onBlocked(document, status.scan_status);
+          setPreview({ document, problem: 'This file can’t be opened until the virus check finds it clean.' });
+        } else {
+          setPreview({ document, problem: 'The preview couldn’t load. Check your connection and try again, or download the file.' });
+        }
+      }
+    })();
+    return () => {
+      controller.abort();
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+    };
+  }, [document, returnId, onBlocked]);
+
+  const isImage = document?.content_type.startsWith('image/');
+  return (
+    <TaxDialog
+      open={document !== null}
+      onOpenChange={(next) => { if (!next) onClose(); }}
+      wide
+      title={document ? `Preview ${document.filename}` : 'Preview'}
+      description={document ? `${DOCUMENT_CATEGORY_LABELS[document.category] ?? 'Document'} · ${formatFileSize(document.byte_size)}` : undefined}
+      footer={<Button type="button" variant="ghost" onClick={onClose}>Close</Button>}
+    >
+      {preview?.problem ? (
+        <Alert tone="error">{preview.problem}</Alert>
+      ) : !preview?.src ? (
+        <WorkspaceLoader label="Loading preview" minHeightClassName="min-h-40" />
+      ) : isImage ? (
+        <img src={preview.src} alt={preview.document.filename} className="mx-auto h-auto max-w-full rounded-lg" />
+      ) : (
+        <iframe src={preview.src} title={`Preview of ${preview.document.filename}`} className="h-[70dvh] w-full rounded-lg border border-neutral-200" />
+      )}
+    </TaxDialog>
+  );
+}
+
 const iconButton = 'inline-flex h-11 w-11 items-center justify-center rounded-full text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 disabled:pointer-events-none disabled:opacity-40 sm:h-10 sm:w-10 sm:pointer-coarse:h-11 sm:pointer-coarse:w-11';
 
 interface DocumentRowProps {
@@ -134,9 +329,10 @@ interface DocumentRowProps {
   document: TaxDocument;
   onChange: (document: TaxDocument) => void;
   onDelete: (document: TaxDocument) => void;
+  onPreview: (document: TaxDocument) => void;
 }
 
-function DocumentRow({ returnId, document, onChange, onDelete }: DocumentRowProps): ReactElement {
+function DocumentRow({ returnId, document, onChange, onDelete, onPreview }: DocumentRowProps): ReactElement {
   const [busy, run] = useSingleFlight();
   const [problem, setProblem] = useState<string>();
   const scan = SCAN_STATUS_LABELS[document.scan_status] ?? SCAN_STATUS_LABELS.pending;
@@ -197,7 +393,7 @@ function DocumentRow({ returnId, document, onChange, onDelete }: DocumentRowProp
   }
 
   return (
-    <li className="space-y-2 px-4 py-3">
+    <li id={`tax-document-row-${document.id}`} className="scroll-mt-24 space-y-2 px-4 py-3">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <p className="break-all font-semibold text-neutral-950">{document.filename}</p>
@@ -216,6 +412,11 @@ function DocumentRow({ returnId, document, onChange, onDelete }: DocumentRowProp
           {document.scan_status === 'error' && (
             <Button type="button" variant="outline" disabled={busy} onClick={rescan}>
               <RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Check again
+            </Button>
+          )}
+          {canPreviewDocument(document) && (
+            <Button type="button" variant="outline" disabled={busy} onClick={() => onPreview(document)} aria-label={`Preview ${document.filename}`}>
+              <FileSearch aria-hidden="true" className="mr-2 h-4 w-4" />Preview
             </Button>
           )}
           <Button type="button" variant="outline" disabled={!document.downloadable || busy} onClick={download} aria-describedby={document.downloadable ? undefined : `tax-document-scan-${document.id}`}>
@@ -262,6 +463,20 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
   const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string }>();
   const [busy, run] = useSingleFlight();
   const generation = useRef(0);
+  const [previewing, setPreviewing] = useState<TaxDocument | null>(null);
+  const [scrollToId, setScrollToId] = useState<number>();
+
+  // After an upload, bring the newest file's row into view (on a phone it is below the form).
+  useEffect(() => {
+    if (!scrollToId) return;
+    const row = globalThis.document.getElementById(`tax-document-row-${scrollToId}`);
+    if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setScrollToId(undefined);
+  }, [scrollToId, documents]);
+
+  const blockPreview = useCallback((document: TaxDocument, scanStatus: TaxDocument['scan_status']) => {
+    setDocuments((current) => current?.map((item) => (item.id === document.id ? { ...item, scan_status: scanStatus, downloadable: false } : item)));
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -329,9 +544,15 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
           This return’s private document vault. Files open only after the virus scan finds them clean, and stay staff-only unless you show them to the client.
         </p>
       </div>
-      <UploadForm returnId={returnId} onUploaded={(document) => {
-        setDocuments((current) => mergeDocuments(current, [document]));
-        setNotice({ tone: 'success', text: `${document.filename} was uploaded. It can be opened once the virus scan finds it clean.` });
+      <UploadForm returnId={returnId} onUploaded={(uploaded) => {
+        setDocuments((current) => mergeDocuments(current, uploaded));
+        setNotice({
+          tone: 'success',
+          text: uploaded.length === 1
+            ? `${uploaded[0].filename} was uploaded. It can be opened once the virus check finds it clean.`
+            : `${uploaded.length} files were uploaded. Each can be opened once the virus check finds it clean.`,
+        });
+        setScrollToId(uploaded[uploaded.length - 1]?.id);
       }} />
       <div aria-live="polite">{notice && <Alert tone={notice.tone}>{notice.text}</Alert>}</div>
       {loadError ? (
@@ -361,6 +582,7 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
                 document={document}
                 onChange={replace}
                 onDelete={(item) => { setDeleteProblem(undefined); setNotice(undefined); setDeleting(item); }}
+                onPreview={setPreviewing}
               />
             ))}
           </ul>
@@ -369,6 +591,8 @@ export function TaxDocumentVault({ returnId }: { returnId: number }): ReactEleme
           )}
         </>
       )}
+
+      <DocumentPreviewDialog returnId={returnId} document={previewing} onClose={() => setPreviewing(null)} onBlocked={blockPreview} />
 
       <ConfirmDialog
         open={deleting !== null}

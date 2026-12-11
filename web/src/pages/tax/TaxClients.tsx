@@ -5,11 +5,12 @@ import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { TaxClientFormDialog } from '@/components/tax/TaxClientFormDialog';
-import { Segmented } from '@/components/tax/TaxFormParts';
+import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
 import {
   CLIENT_TYPE_LABELS, clientListReturnKey, FILING_STATUS_LABELS, isReturnLate, taxClientPath, taxReturnPath,
 } from '@/lib/tax-practice';
@@ -23,6 +24,9 @@ import {
 const PER_PAGE = 50;
 
 type TypeFilter = TaxClientType | 'all';
+const STATUS_CHOICES: { value: TaxArchiveFilter; label: string }[] = [
+  { value: 'active', label: 'Active' }, { value: 'archived', label: 'Archived' }, { value: 'all', label: 'Everyone' },
+];
 
 function readType(value: string | null): TypeFilter {
   return value === 'individual' || value === 'business' ? value : 'all';
@@ -178,25 +182,33 @@ export function TaxClients(): ReactElement {
             onChange={(event) => setSearchText(event.target.value)}
           />
         </div>
-        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:gap-6">
-          <Segmented<TypeFilter>
-            label="Client type"
-            value={type}
-            options={[{ value: 'all', label: 'All types' }, { value: 'individual', label: 'Individuals' }, { value: 'business', label: 'Businesses' }]}
-            onChange={(value) => setParam({ type: value === 'all' ? null : value, page: null })}
-          />
-          <Segmented<TaxArchiveFilter>
-            label="Status"
-            value={status}
-            options={[{ value: 'active', label: 'Active' }, { value: 'archived', label: 'Archived' }, { value: 'all', label: 'Everyone' }]}
-            onChange={(value) => setParam({ status: value === 'active' ? null : value, page: null })}
-          />
-          {filtered && (
-            <Button type="button" variant="ghost" onClick={clearFilters} className="self-start sm:self-end">
-              <X aria-hidden="true" className="mr-1.5 h-4 w-4" />Clear filters
-            </Button>
+        <FilterChipRow
+          ariaLabel="Which clients"
+          activeMoreCount={type === 'all' ? 0 : 1}
+          moreFilters={(
+            <div className="sm:w-48">
+              <Select label="Client type" value={type} onChange={(event) => setParam({ type: event.target.value === 'all' ? null : event.target.value, page: null })}>
+                <option value="all">All types</option>
+                <option value="individual">Individuals</option>
+                <option value="business">Businesses</option>
+              </Select>
+            </div>
           )}
-        </div>
+        >
+          {STATUS_CHOICES.map((choice) => (
+            <FilterChip
+              key={choice.value}
+              label={choice.label}
+              active={status === choice.value}
+              onClick={() => setParam({ status: choice.value === 'active' ? null : choice.value, page: null })}
+            />
+          ))}
+          {filtered && (
+            <button type="button" onClick={clearFilters} className="inline-flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 text-sm font-semibold text-neutral-700 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-10">
+              <X aria-hidden="true" className="h-4 w-4" />Clear filters
+            </button>
+          )}
+        </FilterChipRow>
       </div>
 
       <div aria-live="polite" className="sr-only">{!loading && result ? `${result.total} clients` : ''}</div>

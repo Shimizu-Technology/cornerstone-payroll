@@ -9,7 +9,10 @@ import { TaxAdminRoute, TaxPracticeShell } from './TaxPracticeShell';
 
 const mocks = vi.hoisted(() => ({
   context: vi.fn(),
-  user: { id: 3, role: 'org_admin', organization_name: 'Example Firm', tax_staff: true, tax_workspace_active: true, tax_staff_entrance_url: null as string | null },
+  user: {
+    id: 3, name: 'Avery Demo', role: 'org_admin', organization_name: 'Example Firm', tax_staff: true, tax_workspace_active: true,
+    tax_staff_entrance_url: null as string | null, employee_app_url: null as string | null, time_entry_url: null as string | null,
+  },
   refreshUser: vi.fn(),
   support: null as string | null,
   leaveSupportView: vi.fn(),
@@ -52,7 +55,10 @@ const refusal = (code: string, status = 403) => new ApiError('Refused', status, 
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.support = null;
-  mocks.user = { id: 3, role: 'org_admin', organization_name: 'Example Firm', tax_staff: true, tax_workspace_active: true, tax_staff_entrance_url: null };
+  mocks.user = {
+    id: 3, name: 'Avery Demo', role: 'org_admin', organization_name: 'Example Firm', tax_staff: true, tax_workspace_active: true,
+    tax_staff_entrance_url: null, employee_app_url: null, time_entry_url: null,
+  };
   mocks.refreshUser.mockResolvedValue(undefined);
   mocks.context.mockResolvedValue(granted);
 });
@@ -78,6 +84,37 @@ describe('Tax Practice shell access', () => {
     }
     expect(screen.getByText('Demo')).toBeTruthy();
     expect(screen.getByRole('link', { name: /Payroll/ }).getAttribute('href')).toBe('/app');
+  });
+
+  it('shows who is signed in with a plain role, for admins and for tax_only staff', async () => {
+    renderShell();
+    expect(await screen.findByText('Client list')).toBeTruthy();
+    expect(screen.getByTestId('tax-signed-in-as').textContent).toBe('Signed in as Avery Demo · Tax admin');
+    cleanup();
+
+    mocks.user = { ...mocks.user, name: 'Morgan Demo', role: 'tax_only' };
+    mocks.context.mockResolvedValue({ ...granted, tax_role: 'employee' });
+    renderShell();
+    expect(await screen.findByText('Client list')).toBeTruthy();
+    expect(screen.getByTestId('tax-signed-in-as').textContent).toBe('Signed in as Morgan Demo · Tax staff');
+  });
+
+  it('offers Log my time only when the account has a time link, and never an unsafe one', async () => {
+    renderShell();
+    expect(await screen.findByText('Client list')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Log my time' })).toBeNull();
+    cleanup();
+
+    mocks.user = { ...mocks.user, time_entry_url: 'javascript:alert(1)' };
+    renderShell();
+    expect(await screen.findByText('Client list')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Log my time' })).toBeNull();
+    cleanup();
+
+    mocks.user = { ...mocks.user, time_entry_url: 'https://time.example.test/clock' };
+    renderShell();
+    expect(await screen.findByText('Client list')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Log my time' }).getAttribute('href')).toBe('https://time.example.test/clock');
   });
 
   it('hides Settings from Tax staff and explains admin-only pages instead of showing them', async () => {

@@ -325,7 +325,8 @@ export interface TransmittalInput {
 
 export interface TransmittalFilters {
   q?: string;
-  status?: TransmittalStatus;
+  /** "open" lists drafts and sent transmittals (everything not yet acknowledged). */
+  status?: TransmittalStatus | 'open';
   tax_client_id?: number;
   tax_return_id?: number;
   page?: number;

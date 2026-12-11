@@ -362,16 +362,16 @@ for (const viewport of VIEWPORTS) {
 
       const tasks = page.getByRole('list', { name: 'Checklist tasks' });
       const filing = tasks.locator('li').filter({ hasText: 'File the GRT return' });
-      await expect(filing.getByRole('button', { name: 'Complete' })).toBeDisabled();
+      await expect(filing.getByRole('option', { name: 'Done (finish earlier steps first)' })).toBeDisabled();
       await expect(filing.getByText('Finish Reconcile bank accounts first; then this task can be completed.')).toBeVisible();
-      await tasks.locator('li').filter({ hasText: 'Reconcile bank accounts' }).first().getByRole('button', { name: 'Complete' }).click();
+      await page.getByLabel('Status of Reconcile bank accounts').selectOption('done');
       await expectFooterOnScreen(page, 'Complete Reconcile bank accounts', 'Mark complete', viewport.height);
       const proof = page.getByRole('dialog', { name: 'Complete Reconcile bank accounts' });
       await proof.getByLabel('Proof note').fill('December statement reconciled');
       await proof.getByLabel('Link to the proof (optional)').fill('https://example.test/proof/december');
       await proof.getByRole('button', { name: 'Mark complete' }).click();
       await expect(page.getByText('Proof: December statement reconciled')).toBeVisible();
-      await expect(filing.getByRole('button', { name: 'Complete' })).toBeEnabled();
+      await expect(filing.getByRole('option', { name: 'Done (mark complete)' })).toBeEnabled();
       expect(state.cycleTasks[0]).toMatchObject({ status: 'done', evidence_note: 'December statement reconciled', proof_url: 'https://example.test/proof/december' });
       expect(await horizontalOverflow(page)).toBe(0);
       if (phone) expect(await smallTargets(page, 'main button:not([disabled]), main [role="radio"], main a[href]')).toEqual([]);
@@ -454,11 +454,11 @@ for (const viewport of VIEWPORTS) {
         await expect(page.getByRole('columnheader', { name: 'When', exact: true })).toBeVisible();
         await expectStickyTable(page, 'Audit entries');
       }
-      await page.getByRole('radio', { name: 'Refused attempts' }).click();
+      await page.getByRole('button', { name: 'Refused attempts' }).click();
       await expect(page).toHaveURL(/outcome=denied/);
       const entries = phone ? page.getByRole('list', { name: 'Audit entries' }) : page.getByRole('table', { name: 'Audit entries' });
       await expect(entries.getByText('Tax admin role required')).toBeVisible();
-      await expect(entries.getByText('Transmittals · pdf')).toHaveCount(0);
+      await expect(entries.getByText('Downloaded transmittal PDF')).toHaveCount(0);
       expect(state.requests.some((entry) => entry.startsWith('GET /tax_practice/audit_logs?') && entry.includes('outcome=denied'))).toBe(true);
 
       const downloadPromise = page.waitForEvent('download');
