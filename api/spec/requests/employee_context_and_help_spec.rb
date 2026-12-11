@@ -48,7 +48,10 @@ RSpec.describe "Employee context and help", type: :request do
     it "returns the employee's first name, link status, switches and no unsettled payday" do
       expect(context).to eq(
         "first_name" => "Jordan", "status" => "active", "former_access_until" => nil, "next_payday" => nil,
-        "w2_delivery" => nil, "demo" => false, "features" => { "stubs" => true, "tax_forms" => false, "profile_requests" => false, "delivery_consent" => false }
+        "w2_delivery" => nil, "demo" => false, "features" => { "stubs" => true, "tax_forms" => false, "profile_requests" => false, "delivery_consent" => false },
+        # No acceptance recorded for this link yet, so the app asks.
+        "terms" => { "version" => EmployeeLinkHelpers::TEST_TERMS_VERSION, "title" => "Employee App Terms",
+          "terms_url" => "/terms", "privacy_url" => "/privacy", "accepted" => false }
       )
       expect(response.headers["Cache-Control"]).to eq("no-store")
     end
