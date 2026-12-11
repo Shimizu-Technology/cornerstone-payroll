@@ -27,11 +27,14 @@ afterEach(cleanup);
 describe('Tax Practice settings', () => {
   it('keeps the other sections usable when one section fails to draw', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    render(<TaxPracticeSettings />);
-    expect(await screen.findByRole('heading', { name: 'Transmittals and PDFs' })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Compliance policy' })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: /Notifications/ })).toBeTruthy();
-    expect(screen.getAllByRole('heading', { name: 'This section ran into a problem. Nothing was lost.' })).toHaveLength(1);
-    consoleError.mockRestore();
+    try {
+      render(<TaxPracticeSettings />);
+      expect(await screen.findByRole('heading', { name: 'Transmittals and PDFs' })).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'Compliance policy' })).toBeTruthy();
+      expect(screen.getByRole('heading', { name: /Notifications/ })).toBeTruthy();
+      expect(screen.getAllByRole('heading', { name: 'This section ran into a problem. Nothing was lost.' })).toHaveLength(1);
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 });

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -373,8 +373,69 @@ describe('Returns pipeline', () => {
     const cards = await screen.findByRole('list', { name: 'Returns' });
     const people = within(cards).getAllByTestId('return-card-people').map((line) => line.textContent);
     expect(people).toEqual([
-      'Preparer: Example Preparer·Reviewer: Example Checker',
-      'Preparer: Nobody yet·Reviewer: Nobody yet',
+      'Preparer: Example Preparer · Reviewer: Example Checker',
+      'Preparer: Nobody yet · Reviewer: Nobody yet',
     ]);
+  });
+
+  it('keeps the move when the reviewer can’t be saved, and links to the return to pick one', async () => {
+    mocks.api.listStaffMembers.mockResolvedValue([{ id: 4, name: 'Example Checker' }]);
+    mocks.api.transitionReturn.mockResolvedValue({ ...summary(), stage: { id: 2, name: 'In Review', color: null, is_terminal: false } });
+    mocks.api.updateReturn.mockRejectedValue(new ApiError('Reviewer is not on the Tax team', 422));
+
+    renderList();
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    const stageSelect = within(table).getByLabelText('Stage for Sample Taxpayer 2026') as HTMLSelectElement;
+    await userEvent.selectOptions(stageSelect, '2');
+    const dialog = await screen.findByRole('dialog', { name: 'Who should review this return?' });
+    await waitFor(() => expect(within(dialog).getByRole('option', { name: 'Example Checker' })).toBeTruthy());
+    await userEvent.selectOptions(within(dialog).getByLabelText('Reviewer (optional)'), '4');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send to In Review' }));
+
+    expect(await screen.findByText(/Sample Taxpayer moved to In Review, but the reviewer couldn’t be assigned/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open return' }).getAttribute('href')).toBe('/tax/returns/71');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(stageSelect.value).toBe('2');
+    expect(within(table).queryByRole('cell', { name: 'Example Checker' })).toBeNull();
+  });
+
+  it('uses the practice’s own name for its In Review stage in the prompt and the message', async () => {
+    mocks.api.listWorkflowStages.mockResolvedValue([
+      { id: 1, name: 'In Preparation', slug: 'in_preparation', description: null, color: null, position: 0, notify_client: false, is_active: true, requires_signature_before_entry: false, requests_signature_on_entry: false, is_terminal: false, portal_action_kind: 'none', platform_default_key: null },
+      { id: 2, name: 'Partner QA', slug: 'partner_qa', description: null, color: null, position: 10, notify_client: false, is_active: true, requires_signature_before_entry: false, requests_signature_on_entry: false, is_terminal: false, portal_action_kind: 'none', platform_default_key: 'in_review' },
+    ]);
+    mocks.api.listStaffMembers.mockResolvedValue([{ id: 4, name: 'Example Checker' }]);
+    mocks.api.transitionReturn.mockResolvedValue({ ...summary(), stage: { id: 2, name: 'Partner QA', color: null, is_terminal: false } });
+    mocks.api.updateReturn.mockResolvedValue({ ...summary(), stage: { id: 2, name: 'Partner QA', color: null, is_terminal: false }, reviewed_by: { id: 4, name: 'Example Checker' } });
+
+    renderList();
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    await userEvent.selectOptions(within(table).getByLabelText('Stage for Sample Taxpayer 2026'), '2');
+    const dialog = await screen.findByRole('dialog', { name: 'Who should review this return?' });
+    expect(within(dialog).getByText(/is moving to Partner QA\./)).toBeTruthy();
+    await waitFor(() => expect(within(dialog).getByRole('option', { name: 'Example Checker' })).toBeTruthy());
+    await userEvent.selectOptions(within(dialog).getByLabelText('Reviewer (optional)'), '4');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Send to Partner QA' }));
+
+    expect(await screen.findByText('Sent Sample Taxpayer to Partner QA for Example Checker.')).toBeTruthy();
+    expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 2);
+  });
+
+  it('sends a return to review once even when Send is tapped twice quickly', async () => {
+    let finishMove: (value: unknown) => void = () => undefined;
+    mocks.api.transitionReturn.mockImplementation(() => new Promise((resolve) => { finishMove = resolve; }));
+
+    renderList();
+    const table = await screen.findByRole('table', { name: 'Returns' });
+    await userEvent.selectOptions(within(table).getByLabelText('Stage for Sample Taxpayer 2026'), '2');
+    const send = within(await screen.findByRole('dialog')).getByRole('button', { name: 'Send to In Review' });
+    act(() => {
+      send.click();
+      send.click();
+    });
+    finishMove({ ...summary(), stage: { id: 2, name: 'In Review', color: null, is_terminal: false } });
+
+    expect(await screen.findByText('Sample Taxpayer moved to In Review.')).toBeTruthy();
+    expect(mocks.api.transitionReturn).toHaveBeenCalledTimes(1);
   });
 });

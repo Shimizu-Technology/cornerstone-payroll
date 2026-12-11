@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { AlertTriangle, ChevronLeft, ChevronRight, ClipboardCheck, FilePlus2, Mail, Search, Settings2, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -125,6 +125,8 @@ export function TaxReturns(): ReactElement {
   const [stages, setStages] = useState<TaxWorkflowStage[]>([]);
   const [clientName, setClientName] = useState<{ id: number; name: string }>();
   const [savingRowId, setSavingRowId] = useState<number | null>(null);
+  // Set before any await, so a double tap can't start a second save before the re-render.
+  const savingRef = useRef(false);
   const [inlineError, setInlineError] = useState<{ message: string; returnId?: number }>();
   const [inlineNotice, setInlineNotice] = useState<string>();
   const [reviewPrompt, setReviewPrompt] = useState<{ item: TaxReturnSummary; stage: TaxWorkflowStage; open: boolean }>();
@@ -298,7 +300,7 @@ export function TaxReturns(): ReactElement {
 
   async function handleInlineStageChange(item: TaxReturnSummary, nextStageValue: string): Promise<void> {
     const nextStageId = Number(nextStageValue);
-    if (!nextStageId || nextStageId === item.stage?.id || savingRowId !== null) return;
+    if (!nextStageId || nextStageId === item.stage?.id || savingRef.current) return;
     const targetStage = stages.find((stage) => stage.id === nextStageId);
     // Same as Send for review on the return: with no reviewer yet, ask who first.
     if (targetStage && isInReviewStage(targetStage) && !item.reviewed_by?.id) {
@@ -315,12 +317,14 @@ export function TaxReturns(): ReactElement {
   const closeReviewPrompt = () => setReviewPrompt((current) => (current ? { ...current, open: false } : current));
 
   async function confirmReviewPrompt(): Promise<void> {
-    if (!reviewPrompt?.open) return;
+    if (!reviewPrompt?.open || savingRef.current) return;
     await moveReturn(reviewPrompt.item, reviewPrompt.stage.id, reviewPrompt.stage, promptReviewerId ? Number(promptReviewerId) : null);
     closeReviewPrompt();
   }
 
   async function moveReturn(item: TaxReturnSummary, nextStageId: number, targetStage?: TaxWorkflowStage, reviewerId: number | null = null): Promise<void> {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSavingRowId(item.id);
     setInlineError(undefined);
     setInlineNotice(undefined);
@@ -381,13 +385,15 @@ export function TaxReturns(): ReactElement {
         });
       }
     } finally {
+      savingRef.current = false;
       setSavingRowId(null);
     }
   }
 
   async function handleInlinePreparerChange(item: TaxReturnSummary, nextValue: string): Promise<void> {
     const nextId = nextValue ? Number(nextValue) : null;
-    if (nextId === (item.assigned_to?.id ?? null) || savingRowId !== null) return;
+    if (nextId === (item.assigned_to?.id ?? null) || savingRef.current) return;
+    savingRef.current = true;
     setSavingRowId(item.id);
     setInlineError(undefined);
     setInlineNotice(undefined);
@@ -408,6 +414,7 @@ export function TaxReturns(): ReactElement {
         message: `${validationMessage(error, 'Preparer couldn’t be updated.')} Nothing was changed.`,
       });
     } finally {
+      savingRef.current = false;
       setSavingRowId(null);
     }
   }
@@ -658,7 +665,7 @@ export function TaxReturns(): ReactElement {
                     </span>
                     <span className="mt-2 flex flex-wrap gap-x-1.5 text-sm text-neutral-600" data-testid="return-card-people">
                       <span className="min-w-0 wrap-anywhere">Preparer: <span className="font-medium text-neutral-800">{item.assigned_to?.name ?? 'Nobody yet'}</span></span>
-                      <span aria-hidden="true">·</span>
+                      {' '}<span aria-hidden="true">·</span>{' '}
                       <span className="min-w-0 wrap-anywhere">Reviewer: <span className="font-medium text-neutral-800">{item.reviewed_by?.name ?? 'Nobody yet'}</span></span>
                     </span>
                     <span className="mt-2 flex flex-wrap gap-1.5">

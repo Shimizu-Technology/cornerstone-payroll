@@ -301,13 +301,16 @@ describe('Client sections', () => {
 
   it('draws the Overview without a duplicate React key warning', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    mocks.api.listClientReturns.mockResolvedValue({ returns: [], meta: { total: 0 } });
-    renderDetail('/tax/clients/5');
-    await screen.findByRole('heading', { name: 'Latest return' });
-    await screen.findByRole('heading', { name: 'Details' });
-    const keyWarnings = consoleError.mock.calls.filter((call) => call.map(String).join(' ').includes('same key'));
-    consoleError.mockRestore();
-    expect(keyWarnings).toEqual([]);
+    try {
+      mocks.api.listClientReturns.mockResolvedValue({ returns: [], meta: { total: 0 } });
+      renderDetail('/tax/clients/5');
+      await screen.findByRole('heading', { name: 'Latest return' });
+      await screen.findByRole('heading', { name: 'Details' });
+      const keyWarnings = consoleError.mock.calls.filter((call) => call.map(String).join(' ').includes('same key'));
+      expect(keyWarnings).toEqual([]);
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it('manages client consents on their own tab with §7216 explained inside', async () => {

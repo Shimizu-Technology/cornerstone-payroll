@@ -200,16 +200,19 @@ describe('Tax Practice shell access', () => {
 
   it('keeps the header and tabs when a page fails to draw, and clears the problem on another tab', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    renderShell('/tax/broken');
-    expect(await screen.findByRole('heading', { name: 'This page ran into a problem. Nothing was lost.' })).toBeTruthy();
-    const nav = screen.getByRole('navigation', { name: 'Tax Practice' });
-    expect(nav.textContent).toContain('Clients');
-    expect(screen.getByRole('link', { name: /Payroll/ })).toBeTruthy();
+    try {
+      renderShell('/tax/broken');
+      expect(await screen.findByRole('heading', { name: 'This page ran into a problem. Nothing was lost.' })).toBeTruthy();
+      const nav = screen.getByRole('navigation', { name: 'Tax Practice' });
+      expect(nav.textContent).toContain('Clients');
+      expect(screen.getByRole('link', { name: /Payroll/ })).toBeTruthy();
 
-    await userEvent.click(screen.getByRole('link', { name: 'Clients' }));
-    expect(await screen.findByText('Client list')).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: 'This page ran into a problem. Nothing was lost.' })).toBeNull();
-    consoleError.mockRestore();
+      await userEvent.click(screen.getByRole('link', { name: 'Clients' }));
+      expect(await screen.findByText('Client list')).toBeTruthy();
+      expect(screen.queryByRole('heading', { name: 'This page ran into a problem. Nothing was lost.' })).toBeNull();
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it('sends client portal logins back to their own workspace without asking Tax', async () => {
