@@ -12,6 +12,7 @@ import { TaxReturnDetail } from './TaxReturnDetail';
 const mocks = vi.hoisted(() => ({
   api: {
     getReturn: vi.fn(), updateReturn: vi.fn(), transitionReturn: vi.fn(), listWorkflowStages: vi.fn(), listReturnEvents: vi.fn(),
+    listReturns: vi.fn(),
     createIncomeSource: vi.fn(), updateIncomeSource: vi.fn(), deleteIncomeSource: vi.fn(), listDocuments: vi.fn(),
     listConsents: vi.fn(), getInvoiceLink: vi.fn(), syncInvoicePayment: vi.fn(), listClients: vi.fn(),
   },
@@ -27,7 +28,11 @@ const stage = (overrides: Partial<TaxWorkflowStage>): TaxWorkflowStage => ({
   is_active: true, requires_signature_before_entry: false, requests_signature_on_entry: false, is_terminal: false,
   portal_action_kind: 'none', platform_default_key: 'in_preparation', ...overrides,
 });
-const STAGES = [stage({}), stage({ id: 2, name: 'Ready to File', slug: 'ready_to_file_renamed', position: 10, requires_signature_before_entry: true })];
+const STAGES = [
+  stage({}),
+  stage({ id: 2, name: 'Ready to File', slug: 'ready_to_file_renamed', position: 10, requires_signature_before_entry: true }),
+  stage({ id: 3, name: 'In Review', slug: 'in_review', position: 5, platform_default_key: 'in_review' }),
+];
 
 function record(overrides: Partial<TaxReturnRecord> = {}): TaxReturnRecord {
   return {
@@ -69,6 +74,14 @@ beforeEach(() => {
   mocks.user.capabilities = [];
   mocks.api.getReturn.mockResolvedValue(record());
   mocks.api.listWorkflowStages.mockResolvedValue(STAGES);
+  mocks.api.listReturns.mockResolvedValue({
+    items: [
+      { id: 99, tax_client_id: 5, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'guam', due_on: null, stage: null, filed_at: null, assigned_to: { id: 3, name: 'Example Preparer' }, reviewed_by: { id: 9, name: 'Sample Checker' } },
+    ],
+    page: 1,
+    perPage: 100,
+    total: 1,
+  });
 });
 afterEach(cleanup);
 
@@ -132,10 +145,90 @@ describe('Notice Responses', () => {
 });
 
 describe('Return page', () => {
-  it('labels the due date as Guam time and links back to the client', async () => {
+  it('shows the due date in Guam time without ChST jargon and links back to the client', async () => {
     renderDetail();
-    expect(await screen.findByText('Due Apr 15, 2027 (Guam, ChST)')).toBeTruthy();
+    expect(await screen.findByText(/Due Apr 15, 2027 · All dates and times are Guam time\./)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Sample Taxpayer' }).getAttribute('href')).toBe('/tax/clients/5/returns');
+    expect(screen.getByRole('navigation', { name: 'Return sections' }).textContent).toContain('Client consents');
+  });
+
+  it('lets staff edit Preparer, Reviewer and team notes right in place and send for review in one step', async () => {
+    mocks.api.updateReturn
+      .mockResolvedValueOnce(record({ assigned_to: { id: 3, name: 'Example Preparer' } }))
+      .mockResolvedValueOnce(record({ assigned_to: { id: 3, name: 'Example Preparer' }, reviewed_by: { id: 3, name: 'Example Preparer' } }))
+      .mockResolvedValueOnce(record({ assigned_to: { id: 3, name: 'Example Preparer' }, reviewed_by: { id: 3, name: 'Example Preparer' }, notes: 'Check Schedule B' }));
+    mocks.api.transitionReturn.mockResolvedValueOnce(record({
+      stage: { id: 3, name: 'In Review', slug: 'in_review', color: null, is_terminal: false },
+      reviewed_by: { id: 3, name: 'Example Preparer' },
+    }));
+
+    renderDetail();
+    await screen.findByRole('heading', { name: 'Details & team' });
+
+    await userEvent.selectOptions(screen.getByLabelText('Preparer'), '3');
+    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { assigned_to_id: 3 }));
+    expect(await screen.findByText('Preparer updated.')).toBeTruthy();
+
+    await userEvent.selectOptions(screen.getByLabelText('Reviewer'), '3');
+    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { reviewed_by_id: 3 }));
+    expect(await screen.findByText('Reviewer updated.')).toBeTruthy();
+
+    await userEvent.type(screen.getByLabelText('Notes for your team'), 'Check Schedule B');
+    await userEvent.click(screen.getByRole('button', { name: 'Save notes' }));
+    await waitFor(() => expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { notes: 'Check Schedule B' }));
+
+    await userEvent.click(screen.getByRole('button', { name: /Send for review/ }));
+    await waitFor(() => expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 3));
+    expect(await screen.findByText(/Sent to In Review for Example Preparer/)).toBeTruthy();
+  });
+
+  it('lets a preparer pick another staff reviewer when sending for review and moves the stage before assigning', async () => {
+    const callOrder: string[] = [];
+    mocks.api.transitionReturn.mockImplementationOnce(async () => {
+      callOrder.push('transition');
+      return record({ stage: { id: 3, name: 'In Review', slug: 'in_review', color: null, is_terminal: false } });
+    });
+    mocks.api.updateReturn.mockImplementationOnce(async () => {
+      callOrder.push('assign');
+      return record({
+        stage: { id: 3, name: 'In Review', slug: 'in_review', color: null, is_terminal: false },
+        reviewed_by: { id: 9, name: 'Sample Checker' },
+      });
+    });
+
+    renderDetail();
+    await screen.findByRole('heading', { name: 'Details & team' });
+
+    // Colleague appears in Details & team Reviewer picker
+    const detailsReviewer = screen.getByLabelText('Reviewer');
+    await waitFor(() => expect(within(detailsReviewer).getByRole('option', { name: 'Sample Checker' })).toBeTruthy());
+
+    // Clicking Send for review without a reviewer opens the hand-off picker with Sample Checker available
+    await userEvent.click(screen.getByRole('button', { name: /Send for review/ }));
+    const handoffReviewer = await screen.findByLabelText('Reviewer for this hand-off');
+    expect(within(handoffReviewer).getByRole('option', { name: 'Sample Checker' })).toBeTruthy();
+    await userEvent.selectOptions(handoffReviewer, '9');
+    await userEvent.click(screen.getByRole('button', { name: /Confirm & send for review/ }));
+
+    await waitFor(() => expect(screen.getByText('Sent to In Review for Sample Checker.')).toBeTruthy());
+    expect(callOrder).toEqual(['transition', 'assign']);
+    expect(mocks.api.transitionReturn).toHaveBeenCalledWith(71, 3);
+    expect(mocks.api.updateReturn).toHaveBeenCalledWith(71, { reviewed_by_id: 9 });
+  });
+
+  it('does not assign a reviewer when Send for review stage move is refused', async () => {
+    mocks.api.transitionReturn.mockRejectedValueOnce(new ApiError('Signature required', 422, undefined, { code: 'signature_required_before_filing' }));
+
+    renderDetail();
+    await screen.findByRole('heading', { name: 'Details & team' });
+    await userEvent.click(screen.getByRole('button', { name: /Send for review/ }));
+    const handoffReviewer = await screen.findByLabelText('Reviewer for this hand-off');
+    await waitFor(() => expect(within(handoffReviewer).getByRole('option', { name: 'Sample Checker' })).toBeTruthy());
+    await userEvent.selectOptions(handoffReviewer, '9');
+    await userEvent.click(screen.getByRole('button', { name: /Confirm & send for review/ }));
+
+    expect(await screen.findByText('The taxpayer’s signature comes first.')).toBeTruthy();
+    expect(mocks.api.updateReturn).not.toHaveBeenCalled();
   });
 
   it('returns to the list with the same filters it was opened from', async () => {
@@ -249,7 +342,8 @@ describe('Return page', () => {
     renderDetail('/tax/returns/71/history');
     expect(await screen.findByText('Stage changed to In Preparation')).toBeTruthy();
     expect(screen.getByText(/can’t be edited or deleted/)).toBeTruthy();
-    expect(screen.getByText(/ChST · Example Preparer/)).toBeTruthy();
+    expect(screen.getByText(/Example Preparer/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain('ChST');
   });
 
   it('hides Invoice Center linking from an organization without Firm Operations and sends no request', async () => {
@@ -259,3 +353,30 @@ describe('Return page', () => {
     expect(mocks.api.getInvoiceLink).not.toHaveBeenCalled();
   });
 });
+
+describe('Return page top strip', () => {
+  it('shows who prepares and who reviews above the tabs, with a Hand over documents shortcut', async () => {
+    mocks.api.getReturn.mockResolvedValue(record({ assigned_to: { id: 3, name: 'Example Preparer' }, reviewed_by: { id: 9, name: 'Sample Checker' } }));
+    renderDetail();
+    const team = await screen.findByTestId('return-team-strip');
+    expect(within(team).getByText('Preparer')).toBeTruthy();
+    expect(within(team).getByText('Example Preparer')).toBeTruthy();
+    expect(within(team).getByText('Reviewer')).toBeTruthy();
+    expect(within(team).getByText('Sample Checker')).toBeTruthy();
+    const tabs = screen.getByRole('navigation', { name: 'Return sections' });
+    expect(team.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Hand over documents/ }).getAttribute('href')).toBe('/tax/transmittals?new=1&client=5&return=71');
+  });
+
+  it('says Nobody yet when no one is assigned, and keeps the same tab names on every screen size', async () => {
+    renderDetail();
+    const team = await screen.findByTestId('return-team-strip');
+    expect(within(team).getAllByText('Nobody yet')).toHaveLength(2);
+    const tabs = screen.getByRole('navigation', { name: 'Return sections' });
+    for (const label of ['Overview', 'Income sources', 'Fees and payments', 'Documents', 'Client consents', 'History']) {
+      expect(within(tabs).getByRole('link', { name: label })).toBeTruthy();
+    }
+    expect(tabs.querySelector('.sm\\:hidden')).toBeNull();
+  });
+});
+

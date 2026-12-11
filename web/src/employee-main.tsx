@@ -18,7 +18,7 @@ initSentry();
 // gated by VITE_PUBLIC_POSTHOG_ENABLED, and stays off in staging and support sessions.
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Sentry.ErrorBoundary fallback={<AppErrorFallback />}>
+    <Sentry.ErrorBoundary fallback={({ error }) => <AppErrorFallback error={error} />}>
       <StagingContext />
       {supportToken ? <App /> : (
         <PostHogProvider surface="employee">

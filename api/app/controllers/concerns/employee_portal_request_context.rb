@@ -33,10 +33,20 @@ module EmployeePortalRequestContext
     return unless token
 
     @clerk_token_payload = ClerkTokenVerifier.new.verify(token)
+    if @clerk_token_payload && TaxPortalOriginRegistry.portal_origin?(@clerk_token_payload["azp"])
+      @tax_portal_origin_forbidden = true
+      return
+    end
+
     subject = @clerk_token_payload&.fetch("sub", nil)
     return unless subject.is_a?(String) && subject.present? && !subject.start_with?("pending_")
 
     user = User.find_by(clerk_id: subject)
+    if user&.tax_client?
+      @tax_client_forbidden = true
+      @tax_client_denied_user = user
+      return
+    end
     return unless user && StagingOutboundPolicy.tester?(user_id: user.id, email: user.email, id: subject)
     # Refuse Clerk-impersonated (act claim) sessions across all Employee Portal
     # routes for tax_only logins (parity with Tax Practice and /auth/me).
@@ -69,6 +79,14 @@ module EmployeePortalRequestContext
   # session predates the login's closure: the person must sign in again.
   def employee_session_fenced?
     @employee_session_fenced == true
+  end
+
+  def tax_portal_origin_forbidden?
+    @tax_portal_origin_forbidden == true
+  end
+
+  def tax_client_forbidden?
+    @tax_client_forbidden == true
   end
 
   def reactivating_login?(user)

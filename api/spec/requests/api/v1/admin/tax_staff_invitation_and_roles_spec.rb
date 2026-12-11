@@ -443,7 +443,7 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
         invite_nonce_digest: nil
       )
       expect(response.parsed_body["roles"]).to eq("staff" => false, "client" => false, "employee_links_count" => 0, "tax_staff" => true,
-        "tax_workspace_active" => false)
+        "tax_workspace_active" => false, "tax_client_links_count" => 0)
       expect(response.parsed_body.dig("user", "tax_staff_entrance_url")).to eq("#{tax_origin}/staff/sign-in")
       expect(response.parsed_body).to include("mfa_required" => true, "mfa_verified" => true)
 

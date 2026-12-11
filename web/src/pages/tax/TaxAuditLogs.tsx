@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { useSearchParams } from 'react-router';
 import { Download, FileJson, Search, ShieldAlert, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -8,9 +8,11 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { DetailItem, Segmented, TaxDialog } from '@/components/tax/TaxFormParts';
+import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
+import { DetailItem, TaxDialog } from '@/components/tax/TaxFormParts';
 import { useSingleFlight } from '@/components/tax/useSingleFlight';
 import { saveBlob } from '@/lib/save-blob';
+import { describeTaxAuditAction, TAX_AUDIT_AREAS } from '@/lib/tax-audit-copy';
 import {
   AUDIT_CATEGORY_LABELS, AUDIT_OUTCOME_LABELS, errorCode, featureUnavailable, guamDateTime, validDay, validationMessage,
 } from '@/lib/tax-practice';
@@ -18,7 +20,9 @@ import { ApiError } from '@/services/api';
 import { taxWorkApi, type TaxAuditCategory, type TaxAuditEntry, type TaxAuditFilters, type TaxAuditOutcome } from '@/services/tax-practice-work';
 
 const CATEGORIES = Object.keys(AUDIT_CATEGORY_LABELS) as TaxAuditCategory[];
-type OutcomeChoice = 'all' | TaxAuditOutcome;
+const OUTCOME_CHOICES: { value: TaxAuditOutcome | null; label: string }[] = [
+  { value: null, label: 'Everything' }, { value: 'denied', label: 'Refused attempts' }, { value: 'error', label: 'Failures' }, { value: 'success', label: 'Allowed' },
+];
 const OUTCOME_VARIANT: Record<TaxAuditOutcome, 'success' | 'danger' | 'warning'> = { success: 'success', denied: 'danger', error: 'warning' };
 
 function positiveId(value: string | null): number | undefined {
@@ -26,13 +30,7 @@ function positiveId(value: string | null): number | undefined {
   return Number.isSafeInteger(id) && id > 0 ? id : undefined;
 }
 
-/** "api/v1/tax_practice/clients#show" as "Clients · show". */
-function actionLabel(action: string): string {
-  const [path, verb] = action.split('#');
-  const last = path.split('/').filter(Boolean).pop() ?? path;
-  const noun = last.replace(/_/g, ' ');
-  return `${noun.charAt(0).toUpperCase()}${noun.slice(1)}${verb ? ` · ${verb.replace(/_/g, ' ')}` : ''}`;
-}
+const actionLabel = describeTaxAuditAction;
 
 const actorLabel = (entry: TaxAuditEntry) =>
   entry.actor_name ?? (entry.actor_user_id ? `User #${entry.actor_user_id}` : entry.actor_type === 'system' ? 'System' : 'Not signed in');
@@ -67,7 +65,7 @@ export function TaxAuditLogs(): ReactElement {
   const action = params.get('action') ?? '';
   const actor = positiveId(params.get('actor'));
   const client = positiveId(params.get('client'));
-  const [actionText, setActionText] = useState(action);
+  const [searchText, setSearchText] = useState('');
   const [entries, setEntries] = useState<TaxAuditEntry[]>();
   const [cursor, setCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
@@ -96,13 +94,6 @@ export function TaxAuditLogs(): ReactElement {
     }, { replace: true });
   }, [setParams]);
 
-  useEffect(() => { setActionText(action); }, [action]);
-  useEffect(() => {
-    const value = actionText.trim();
-    if (value === action) return;
-    const timer = globalThis.setTimeout(() => setParam({ action: value || null }), 400);
-    return () => globalThis.clearTimeout(timer);
-  }, [actionText, action, setParam]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -128,7 +119,7 @@ export function TaxAuditLogs(): ReactElement {
         }
         setEntries(undefined);
         setLoadError(errorCode(error) === 'invalid_filter'
-          ? 'One of the filters isn’t valid. The action filter takes letters, digits and / # _ . - only, and the date range is up to a year.'
+          ? 'One of the filters isn’t valid. Check the dates; the range can be up to a year.'
           : errorCode(error) === 'tax_audit_unavailable'
             ? 'The audit log can’t be read right now because reading it couldn’t be recorded. Try again shortly.'
             : 'The audit log couldn’t be loaded. Check your connection and try again.');
@@ -176,8 +167,16 @@ export function TaxAuditLogs(): ReactElement {
     });
   }
 
-  const filtered = Boolean(outcome || category || from || to || action || actor || client);
-  const clearFilters = () => { setActionText(''); setParams(new URLSearchParams(), { replace: true }); };
+  const search = searchText.trim().toLowerCase();
+  const filtered = Boolean(outcome || category || from || to || action || actor || client || search);
+  const activeMoreCount = [category, action, from, to].filter(Boolean).length;
+  const clearFilters = () => { setSearchText(''); setParams(new URLSearchParams(), { replace: true }); };
+  // The search narrows the entries already loaded, by who, what (in plain words) and which client.
+  const shownEntries = useMemo(() => (search && entries
+    ? entries.filter((entry) => [actorLabel(entry), actionLabel(entry.action), entry.tax_client_name ?? '', entry.reason ?? '']
+      .some((text) => text.toLowerCase().includes(search)))
+    : entries), [entries, search]);
+  const customArea = action && !TAX_AUDIT_AREAS.some((area) => area.prefix === action) ? action : undefined;
 
   if (unavailable) {
     return (
@@ -196,7 +195,7 @@ export function TaxAuditLogs(): ReactElement {
         <div>
           <h1 className="font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950 sm:text-3xl">Tax audit log</h1>
           <p className="mt-1.5 max-w-2xl text-sm leading-6 text-neutral-600">
-            Every view, download, change and refused attempt in Tax Practice, kept apart from Payroll’s log. Times are Guam (ChST). Only Tax admins see this page.
+            Every view, download, change and refused attempt in Tax Practice, kept apart from Payroll’s log. All dates and times are Guam time. Only Tax admins see this page.
           </p>
         </div>
         <div className="flex flex-col gap-2 sm:flex-row">
@@ -210,30 +209,48 @@ export function TaxAuditLogs(): ReactElement {
       </div>
 
       <div className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-3 sm:p-4">
-        <Segmented<OutcomeChoice>
-          label="Outcome"
-          value={outcome ?? 'all'}
-          options={[{ value: 'all', label: 'Everything' }, { value: 'denied', label: 'Refused attempts' }, { value: 'error', label: 'Failures' }, { value: 'success', label: 'Allowed' }]}
-          onChange={(value) => setParam({ outcome: value === 'all' ? null : value })}
-        />
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <Select label="Kind" value={category ?? ''} onChange={(event) => setParam({ category: event.target.value || null })}>
-            <option value="">Every kind</option>
-            {CATEGORIES.map((value) => <option key={value} value={value}>{AUDIT_CATEGORY_LABELS[value]}</option>)}
-          </Select>
-          <div className="relative col-span-2 lg:col-span-1">
-            <Input label="Action starts with" placeholder="api/v1/tax_practice/clients" value={actionText} onChange={(event) => setActionText(event.target.value)} />
-            <Search aria-hidden="true" className="pointer-events-none absolute bottom-3.5 right-3.5 h-4 w-4 text-neutral-400" />
-          </div>
-          <Input label="From (Guam, ChST)" type="date" value={from ?? ''} onChange={(event) => setParam({ from: event.target.value || null })} />
-          <Input label="To (Guam, ChST)" type="date" value={to ?? ''} onChange={(event) => setParam({ to: event.target.value || null })} />
+        <div className="relative min-w-0">
+          <Search aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+          <Input aria-label="Search the audit log" type="search" placeholder="Search by person, action, or client" className="pl-10" value={searchText} onChange={(event) => setSearchText(event.target.value)} />
         </div>
-        {(actor || client || filtered) && (
-          <div className="flex flex-wrap items-center gap-2 text-sm text-neutral-700">
-            {actor && <span>One person’s activity.</span>}
-            {client && <span>One client’s records.</span>}
-            {filtered && <Button type="button" variant="ghost" onClick={clearFilters}><X aria-hidden="true" className="mr-1.5 h-4 w-4" />Clear filters</Button>}
-          </div>
+        <FilterChipRow
+          ariaLabel="Outcome"
+          activeMoreCount={activeMoreCount}
+          moreFilters={(
+            <>
+              <div className="sm:w-48">
+                <Select label="Kind" value={category ?? ''} onChange={(event) => setParam({ category: event.target.value || null })}>
+                  <option value="">Every kind</option>
+                  {CATEGORIES.map((value) => <option key={value} value={value}>{AUDIT_CATEGORY_LABELS[value]}</option>)}
+                </Select>
+              </div>
+              <div className="sm:w-56">
+                <Select label="Part of Tax Practice" value={action} onChange={(event) => setParam({ action: event.target.value || null })}>
+                  <option value="">Everywhere</option>
+                  {TAX_AUDIT_AREAS.map((area) => <option key={area.prefix} value={area.prefix}>{area.label}</option>)}
+                  {customArea && <option value={customArea}>{describeTaxAuditAction(customArea)}</option>}
+                </Select>
+              </div>
+              <div className="sm:w-44"><Input label="From" type="date" value={from ?? ''} onChange={(event) => setParam({ from: event.target.value || null })} /></div>
+              <div className="sm:w-44"><Input label="To" type="date" value={to ?? ''} onChange={(event) => setParam({ to: event.target.value || null })} /></div>
+            </>
+          )}
+        >
+          {OUTCOME_CHOICES.map((choice) => (
+            <FilterChip key={choice.label} label={choice.label} active={(outcome ?? null) === choice.value} onClick={() => setParam({ outcome: choice.value })} />
+          ))}
+          {filtered && (
+            <button type="button" onClick={clearFilters} className="inline-flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-3 text-sm font-semibold text-neutral-700 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-10">
+              <X aria-hidden="true" className="h-4 w-4" />Clear filters
+            </button>
+          )}
+        </FilterChipRow>
+        {(actor || client || search) && (
+          <p className="text-sm text-neutral-700">
+            {actor && 'One person’s activity. '}
+            {client && 'One client’s records. '}
+            {search && 'The search looks through the entries loaded below; use Load more to search further back.'}
+          </p>
         )}
       </div>
 
@@ -249,15 +266,16 @@ export function TaxAuditLogs(): ReactElement {
         <div className="space-y-2" role="status" aria-label="Loading the audit log">
           {[0, 1, 2, 3].map((row) => <Skeleton key={row} className="h-12 w-full rounded-xl" />)}
         </div>
-      ) : entries && entries.length === 0 ? (
+      ) : shownEntries && shownEntries.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-neutral-300 bg-white px-5 py-10 text-center">
           <h2 className="text-base font-bold text-neutral-950">No entries match</h2>
-          <p className="mt-1 text-sm text-neutral-600">Try a wider date range or fewer filters.</p>
+          <p className="mt-1 text-sm text-neutral-600">{search && hasMore ? 'Nothing loaded so far matches. Load more to search further back, or change the search.' : 'Try a wider date range or fewer filters.'}</p>
+          {search && hasMore && <Button type="button" variant="outline" className="mt-3" loading={loadingMore} onClick={more}>Load more</Button>}
         </div>
-      ) : entries ? (
+      ) : entries && shownEntries ? (
         <div aria-busy={loading || undefined} className={loading ? 'opacity-60' : undefined}>
           <ul aria-label="Audit entries" className="space-y-2 sm:hidden">
-            {entries.map((entry) => (
+            {shownEntries.map((entry) => (
               <li key={entry.id}>
                 <button type="button" onClick={() => setSelected(entry)} className="block w-full rounded-2xl border border-neutral-200 bg-white p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
                   <span className="flex items-start justify-between gap-3">
@@ -265,7 +283,7 @@ export function TaxAuditLogs(): ReactElement {
                       <span className="block break-words font-semibold text-neutral-950">{actionLabel(entry.action)}</span>
                       <span className="block truncate text-sm text-neutral-700">{actorLabel(entry)}</span>
                     </span>
-                    <Badge variant={OUTCOME_VARIANT[entry.outcome]}>{AUDIT_OUTCOME_LABELS[entry.outcome]}</Badge>
+                    <Badge variant={OUTCOME_VARIANT[entry.outcome]}>{AUDIT_OUTCOME_LABELS[entry.outcome] ?? entry.outcome}</Badge>
                   </span>
                   <span className="mt-1 block text-sm text-neutral-600">{guamDateTime(entry.occurred_at)}</span>
                   {entry.reason && <span className="mt-1 block break-words text-sm text-neutral-600">{entry.reason}</span>}
@@ -277,7 +295,7 @@ export function TaxAuditLogs(): ReactElement {
             <Table stickyHeader containerClassName="max-h-[calc(100dvh-24rem)] min-h-64" aria-label="Audit entries">
               <TableHeader>
                 <TableRow>
-                  <TableHead stickyLeft className="z-30 min-w-52 bg-neutral-50">When (Guam, ChST)</TableHead>
+                  <TableHead stickyLeft className="z-30 min-w-52 bg-neutral-50">When</TableHead>
                   <TableHead className="bg-neutral-50">Who</TableHead>
                   <TableHead className="bg-neutral-50">What</TableHead>
                   <TableHead className="bg-neutral-50">Outcome</TableHead>
@@ -286,11 +304,11 @@ export function TaxAuditLogs(): ReactElement {
                 </TableRow>
               </TableHeader>
               <TableBody className="bg-white">
-                {entries.map((entry) => (
+                {shownEntries.map((entry) => (
                   <TableRow key={entry.id} className="bg-white">
                     <TableCell stickyLeft className="bg-white py-2">
                       <button type="button" onClick={() => setSelected(entry)} className="min-h-10 whitespace-nowrap text-left font-semibold text-primary-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
-                        {guamDateTime(entry.occurred_at).replace(' ChST', '')}
+                        {guamDateTime(entry.occurred_at)}
                       </button>
                     </TableCell>
                     <TableCell className="py-2">
@@ -303,7 +321,7 @@ export function TaxAuditLogs(): ReactElement {
                       <span className="block text-xs text-neutral-500">{AUDIT_CATEGORY_LABELS[entry.event_category] ?? entry.event_category}</span>
                     </TableCell>
                     <TableCell className="py-2">
-                      <Badge variant={OUTCOME_VARIANT[entry.outcome]}>{AUDIT_OUTCOME_LABELS[entry.outcome]}{entry.http_status ? ` · ${entry.http_status}` : ''}</Badge>
+                      <Badge variant={OUTCOME_VARIANT[entry.outcome]}>{AUDIT_OUTCOME_LABELS[entry.outcome] ?? entry.outcome}</Badge>
                     </TableCell>
                     <TableCell className="py-2">
                       {entry.tax_client_id ? (
@@ -317,7 +335,7 @@ export function TaxAuditLogs(): ReactElement {
             </Table>
           </div>
           <div className="mt-3 flex items-center justify-between gap-3 text-sm text-neutral-600">
-            <span>{entries.length} entr{entries.length === 1 ? 'y' : 'ies'} shown, newest first.</span>
+            <span>{shownEntries.length} entr{shownEntries.length === 1 ? 'y' : 'ies'} shown, newest first.</span>
             {hasMore && <Button type="button" variant="outline" loading={loadingMore} disabled={loading} onClick={more}>Load more</Button>}
           </div>
         </div>
@@ -343,7 +361,7 @@ export function TaxAuditLogs(): ReactElement {
               <DetailItem label="Who" value={actorLabel(selected)} />
               <DetailItem label="Kind" value={AUDIT_CATEGORY_LABELS[selected.event_category] ?? selected.event_category} />
               <DetailItem label="Outcome" value={`${AUDIT_OUTCOME_LABELS[selected.outcome]}${selected.http_status ? ` (${selected.http_status})` : ''}`} />
-              <DetailItem label="Action" value={<code className="break-all text-xs">{selected.action}</code>} />
+              <DetailItem label="Technical action" value={<code className="break-all text-xs">{selected.action}</code>} />
               <DetailItem label="Record" value={selected.resource_type ? `${selected.resource_type}${selected.resource_id ? ` #${selected.resource_id}` : ''}` : 'None'} />
               <DetailItem label="Client" value={selected.tax_client_name ?? (selected.tax_client_id ? `Client #${selected.tax_client_id}` : 'None')} />
               <DetailItem label="IP address" value={selected.ip_address ?? 'Not recorded'} />

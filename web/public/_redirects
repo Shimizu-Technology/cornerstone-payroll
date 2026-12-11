@@ -11,5 +11,9 @@ https://cornerstone-payroll.netlify.app/*  https://payroll.shimizu-technology.co
 /sw.js            /sw.js            200
 /offline.html     /offline.html     200
 
+# A missing build file (a chunk from an earlier deploy) is a real 404, not the
+# app shell, so the page reloads into the new build instead of parsing HTML as JS.
+/assets/*  /404.html  404
+
 # SPA fallback
 /*    /index.html   200

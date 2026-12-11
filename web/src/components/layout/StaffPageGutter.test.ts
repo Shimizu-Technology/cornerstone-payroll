@@ -36,7 +36,7 @@ function resolveRouteFiles(): {
       }
     }
   }
-  for (const m of APP_TSX.matchAll(/const\s+(\w+)\s*=\s*lazy\(\(\)\s*=>\s*import\(['"](@\/[^'"]+)['"]\)/g)) {
+  for (const m of APP_TSX.matchAll(/const\s+(\w+)\s*=\s*lazy(?:Page)?\(\(\)\s*=>\s*import\(['"](@\/[^'"]+)['"]\)/g)) {
     imports.set(m[1], m[2].replace('@/', ''));
   }
 

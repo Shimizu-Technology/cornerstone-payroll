@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { saveBlob } from '@/lib/save-blob';
 import {
   ACCESS_ERROR_CODES,
@@ -29,6 +30,7 @@ import {
 
 const MAX_RANGE_DAYS = 92;
 const SEARCH_DELAY_MS = 350;
+const ACTIVITY_HISTORY_POLL_MS = 30_000;
 
 type LoadState =
   | { status: 'loading' }
@@ -78,6 +80,7 @@ function ActivityHistoryPage({
   // Reserved line beside the download button, so feedback never moves it (UI-07).
   const [exportStatus, setExportStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
   const loadSeq = useRef(0);
+  const hasLoadedMoreRef = useRef(false);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSearch(searchInput.trim()), SEARCH_DELAY_MS);
@@ -99,12 +102,14 @@ function ActivityHistoryPage({
     if (invalidRange) {
       // Drop anything still in flight for dates that are no longer asked for.
       loadSeq.current += 1;
+      hasLoadedMoreRef.current = false;
       setRefreshing(false);
       setLoadingMore(false);
       setNextCursor(null);
       return;
     }
     const seq = ++loadSeq.current;
+    hasLoadedMoreRef.current = false;
     setState((current) => (current.status === 'ready' ? current : { status: 'loading' }));
     setRefreshing(true);
     // A load-more for the previous filters can no longer land, so it can no longer be "loading".
@@ -142,6 +147,7 @@ function ActivityHistoryPage({
     try {
       const page = await historyApi.list(filters, nextCursor);
       if (seq !== loadSeq.current) return;
+      hasLoadedMoreRef.current = true;
       setEvents((current) => [...current, ...page.events]);
       setNextCursor(page.pagination.next_cursor);
     } catch (error) {
@@ -150,6 +156,32 @@ function ActivityHistoryPage({
       if (seq === loadSeq.current) setLoadingMore(false);
     }
   };
+
+  const filtersResetKey = JSON.stringify(filters);
+  useLiveRefresh({
+    intervalMs: ACTIVITY_HISTORY_POLL_MS,
+    enabled: state.status === 'ready' && !invalidRange,
+    paused: refreshing || loadingMore || exporting || searchInput.trim() !== search,
+    resetKey: filtersResetKey,
+    onRefresh: async (signal) => {
+      const seq = loadSeq.current;
+      const page = await historyApi.list(filters);
+      if (signal.aborted || seq !== loadSeq.current) return;
+      if (page.filters) {
+        setOptions(page.filters);
+      }
+      if (hasLoadedMoreRef.current) {
+        setEvents((current) => {
+          const incomingIds = new Set(page.events.map((item) => item.id));
+          const older = current.filter((item) => !incomingIds.has(item.id));
+          return [...page.events, ...older];
+        });
+      } else {
+        setEvents(page.events);
+        setNextCursor(page.pagination.next_cursor);
+      }
+    },
+  });
 
   const exportCsv = async (): Promise<void> => {
     setExporting(true);

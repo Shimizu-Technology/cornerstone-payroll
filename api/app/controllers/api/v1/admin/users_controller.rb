@@ -1157,9 +1157,10 @@ module Api
         end
 
         def manageable_users
-          return User.all if current_user&.super_admin?
+          scope = User.where.not(role: User.roles.fetch("tax_client"))
+          return scope if current_user&.super_admin?
 
-          User.where(organization_id: current_user&.organization_id).where.not(role: User.roles.fetch("super_admin"))
+          scope.where(organization_id: current_user&.organization_id).where.not(role: User.roles.fetch("super_admin"))
         end
 
         def active_peer_admins(user)

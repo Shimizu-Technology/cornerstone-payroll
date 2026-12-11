@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react';
 import { KeyRound, LockOpen, RefreshCw, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -38,6 +38,7 @@ interface KioskWorkersPanelProps {
   // Gives new PINs to workers with a missing or duplicate one and shows the slips.
   givePins: () => Promise<boolean>;
   switchToWorkerCode: () => Promise<boolean>;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 type RowProblem = { employeeId: string; kind: 'size_limit' | 'error'; text: string };
@@ -50,7 +51,7 @@ function pinStatus(worker: AdminKioskWorkerRow): string {
   return credential.pin_assigned === false ? 'Needs a PIN' : 'PIN set';
 }
 
-export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePins, switchToWorkerCode }: KioskWorkersPanelProps) {
+export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePins, switchToWorkerCode, onBusyChange }: KioskWorkersPanelProps) {
   const moduleOpen = workspace.module_open;
   const pinOnly = workspace.settings?.identification_mode === 'pin_only';
   const now = new Date();
@@ -79,6 +80,24 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
   const [workerPin, setWorkerPin] = useState('');
   const [savingWorker, setSavingWorker] = useState(false);
   const [editorError, setEditorError] = useState('');
+
+  const isPanelBusy =
+    resetTarget !== null
+    || rotateOpen
+    || editingWorkerId !== null
+    || busy !== null
+    || switching
+    || givingPins
+    || rotating
+    || savingWorker;
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+  useEffect(() => {
+    onBusyChangeRef.current?.(isPanelBusy);
+  }, [isPanelBusy]);
+  useEffect(() => () => {
+    onBusyChangeRef.current?.(false);
+  }, []);
 
   const digits = pinLength(workspace);
   const pinCheck = useStaffPinCheck(resetTarget && pinMode === 'custom' ? resetTarget.employee_id : null, customPin, digits);

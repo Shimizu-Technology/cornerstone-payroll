@@ -348,6 +348,10 @@ class Rack::Attack
         headers["access-control-allow-credentials"] = "true"
         headers["access-control-expose-headers"] = PayrollCors::EXPOSED_HEADERS.join(", ")
       end
+    elsif TaxPortalOriginRegistry.portal_origin?(origin) && PayrollCors.tax_portal_origin_allowed?(origin, request.env)
+      headers["access-control-allow-origin"] = origin
+      headers["access-control-allow-credentials"] = "true"
+      headers["access-control-expose-headers"] = PayrollCors::EXPOSED_HEADERS.join(", ")
     end
 
     headers

@@ -303,7 +303,7 @@ RSpec.describe ProductionReadiness do
     report = with_sample_token { readiness.run(live: true) }
 
     expect(report).to be_passed
-    expect(report.checks.length).to eq(39)
+    expect(report.checks.length).to eq(40)
     expect(cache.values).to be_empty
     expect(cache.deleted.length).to eq(1)
     expect(storage.objects).to be_empty
@@ -476,7 +476,7 @@ RSpec.describe ProductionReadiness do
     report = readiness.run(live: false)
 
     expect(report).to be_passed
-    expect(report.checks.length).to eq(26)
+    expect(report.checks.length).to eq(27)
   end
 
   it "warns when a process runs the RLS guard in raise mode on the default process role" do
@@ -1041,22 +1041,23 @@ RSpec.describe ProductionReadiness do
     let(:tax_env) do
       {
         "TAX_DOCUMENTS_BUCKET" => "cornerstone-tax-documents-prod",
-        "TAX_STORAGE_REGION" => "ap-southeast-1",
+        "TAX_STORAGE_REGION" => "us-west-2",
         "TAX_STORAGE_ACCESS_KEY_ID" => "tax-storage-key",
         "TAX_STORAGE_SECRET_ACCESS_KEY" => "tax-storage-secret",
         "TAX_BACKUP_S3_BUCKET" => "cornerstone-tax-backups-prod",
-        "TAX_BACKUP_S3_REGION" => "ap-southeast-1",
+        "TAX_BACKUP_S3_REGION" => "us-west-2",
         "TAX_BACKUP_S3_ACCESS_KEY_ID" => "tax-backup-key",
         "TAX_BACKUP_S3_SECRET_ACCESS_KEY" => "tax-backup-secret",
         "UPLOAD_SCANNER" => "guardduty",
         "UPLOAD_SCAN_BUCKET" => "cornerstone-tax-upload-scan-prod",
-        "UPLOAD_SCAN_REGION" => "ap-southeast-1",
+        "UPLOAD_SCAN_REGION" => "us-west-2",
         "UPLOAD_SCAN_ACCESS_KEY_ID" => "tax-scan-key",
-        "UPLOAD_SCAN_SECRET_ACCESS_KEY" => "tax-scan-secret"
+        "UPLOAD_SCAN_SECRET_ACCESS_KEY" => "tax-scan-secret",
+        "TAX_DATABASE_REGION" => "aws-us-west-2"
       }
     end
 
-    def run_tax_readiness(custom_env: env, live_tax_active: false)
+    def run_tax_readiness(custom_env: env, live_tax_active: false, live_tax_region_settings: [])
       described_class.new(
         env: custom_env,
         environment: environment,
@@ -1077,6 +1078,7 @@ RSpec.describe ProductionReadiness do
         tax_year_readiness: -> { { warnings: [] } },
         kiosk_lookup_key_versions: -> { [] },
         live_tax_practice_active: -> { live_tax_active },
+        live_tax_region_settings: -> { live_tax_region_settings },
         http_get: http_get
       ).run(live: false)
     end
@@ -1117,6 +1119,34 @@ RSpec.describe ProductionReadiness do
     it "skips Tax document configuration checks on employee_web processes" do
       report = run_tax_readiness(custom_env: env.merge("APP_PROCESS_ROLE" => ProcessRole::EMPLOYEE_WEB), live_tax_active: true)
       expect(report.checks.map(&:name)).not_to include(*tax_check_names)
+    end
+
+    it "treats non-US Tax regions as an advisory warning while no live Tax org is active, and fails closed when a live us_only org is active" do
+      apac_env = tax_env.merge(
+        "TAX_STORAGE_REGION" => "ap-southeast-1",
+        "TAX_BACKUP_S3_REGION" => "ap-southeast-1",
+        "UPLOAD_SCAN_REGION" => "ap-southeast-1"
+      )
+
+      advisory_report = run_tax_readiness(custom_env: env.merge(apac_env), live_tax_active: false)
+      expect(advisory_report.passed?).to be(true)
+      expect(advisory_report.warnings.map(&:name)).to include("Tax hosting regions match compliance policy")
+
+      blocking_report = run_tax_readiness(custom_env: env.merge(apac_env), live_tax_active: true)
+      expect(blocking_report.passed?).to be(false)
+      expect(blocking_report.failures.map(&:name)).to include("Tax hosting regions match compliance policy")
+
+      without_db_report = run_tax_readiness(custom_env: env.merge(tax_env.except("TAX_DATABASE_REGION")), live_tax_active: true)
+      expect(without_db_report.passed?).to be(false)
+      expect(without_db_report.failures.map(&:name)).to include("Tax hosting regions match compliance policy")
+
+      interim_setting = TaxPracticeSetting.new(hosting_region_policy: "us_preferred_interim_apac")
+      interim_report = run_tax_readiness(
+        custom_env: env.merge(apac_env),
+        live_tax_active: true,
+        live_tax_region_settings: [ interim_setting ]
+      )
+      expect(interim_report.passed?).to be(true)
     end
   end
 end

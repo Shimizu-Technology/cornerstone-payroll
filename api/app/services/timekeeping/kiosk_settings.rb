@@ -12,7 +12,7 @@ module Timekeeping
     WORKER_PIN_MAX = 8
     WORKER_CODE_MAX = 24
 
-    Value = Data.define(:identification_mode, :pin_length, :break_types, :persisted) do
+    Value = Data.define(:identification_mode, :pin_length, :break_types, :pairing_duration_days, :persisted) do
       def pin_only?
         identification_mode == "pin_only"
       end
@@ -43,13 +43,19 @@ module Timekeeping
         identification_mode: default_mode(company.id),
         pin_length: TimekeepingKioskSetting::PIN_LENGTH,
         break_types: TimekeepingKioskSetting::BREAK_TYPES.dup,
+        pairing_duration_days: TimekeepingKioskSetting::DEFAULT_PAIRING_DURATION_DAYS,
         persisted: false
       )
     end
 
     def value_of(row)
-      Value.new(identification_mode: row.identification_mode, pin_length: row.pin_length, break_types: row.break_types,
-        persisted: true)
+      Value.new(
+        identification_mode: row.identification_mode,
+        pin_length: row.pin_length,
+        break_types: row.break_types,
+        pairing_duration_days: row.pairing_duration_days,
+        persisted: true
+      )
     end
 
     def default_mode(company_id)

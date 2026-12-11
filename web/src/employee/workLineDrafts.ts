@@ -10,6 +10,8 @@ export interface DayDraft {
   lines: WorkLineDraft[];
   /** Reused when a lost response is retried, so the API saves the log once. */
   actionKey: string | null;
+  /** True after an uncertain failure (offline/network/5xx/rate-limit) until retried or explicitly discarded. */
+  unconfirmed?: boolean;
 }
 
 export interface SplitDraft {
@@ -65,8 +67,14 @@ export function readWorkLineDrafts(linkId: string): WorkLineDrafts {
     const raw = storage()?.getItem(`${PREFIX}${linkId}`);
     if (!raw) return EMPTY;
     const parsed = JSON.parse(raw) as { day?: Record<string, unknown> | null; splits?: Record<string, Record<string, unknown>> };
+    const dayKey = parsed.day && typeof parsed.day === 'object' ? actionKey(parsed.day.actionKey) : null;
     const day = parsed.day && typeof parsed.day === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(text(parsed.day.workDate))
-      ? { workDate: text(parsed.day.workDate), lines: parseLines(parsed.day.lines), actionKey: actionKey(parsed.day.actionKey) }
+      ? {
+          workDate: text(parsed.day.workDate),
+          lines: parseLines(parsed.day.lines),
+          actionKey: dayKey,
+          ...(dayKey && parsed.day.unconfirmed === true ? { unconfirmed: true } : {}),
+        }
       : null;
     const splits: Record<string, SplitDraft> = {};
     Object.entries(parsed.splits && typeof parsed.splits === 'object' ? parsed.splits : {}).forEach(([shiftId, draft]) => {

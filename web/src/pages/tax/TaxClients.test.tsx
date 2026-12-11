@@ -9,7 +9,7 @@ import { clientListReturnKey, clientListReturnPath, newClientDraftKey } from '@/
 import type { TaxClientSummary } from '@/services/tax-practice';
 import { TaxClients } from './TaxClients';
 
-const mocks = vi.hoisted(() => ({ listClients: vi.fn(), createClient: vi.fn() }));
+const mocks = vi.hoisted(() => ({ listClients: vi.fn(), createClient: vi.fn(), listReturns: vi.fn() }));
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks }));
 
 const context = { organization_id: 1, organization_name: 'Example Firm', demo: true, user_id: 3, grant_id: 4, tax_role: 'admin' as const };
@@ -42,6 +42,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   sessionStorage.clear();
   mocks.listClients.mockResolvedValue({ items: [client(), client({ id: 12, client_type: 'business', display_name: 'Example Trading LLC', business_name: 'Example Trading LLC', first_name: null, last_name: null, filing_status: null })], page: 1, perPage: 50, total: 2 });
+  mocks.listReturns.mockResolvedValue({ items: [], page: 1, perPage: 100, total: 0 });
 });
 afterEach(cleanup);
 
@@ -52,8 +53,10 @@ describe('Tax client list', () => {
     expect(mocks.listClients).toHaveBeenCalledWith(
       { q: 'sample', client_type: 'business', archived: 'archived', page: 2, per_page: 50 }, expect.any(AbortSignal));
     expect((screen.getByRole('searchbox', { name: 'Search clients' }) as HTMLInputElement).value).toBe('sample');
-    expect(screen.getByRole('radio', { name: 'Businesses' }).getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByRole('radio', { name: 'Archived' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Archived' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByLabelText('1 active')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: /More filters/ }));
+    expect((screen.getByLabelText('Client type') as HTMLSelectElement).value).toBe('business');
     expect(sessionStorage.getItem(clientListReturnKey(context))).toBe('?q=sample&type=business&status=archived&page=2');
     expect(clientListReturnPath(context)).toBe('/tax/clients?q=sample&type=business&status=archived&page=2');
   });
@@ -64,7 +67,8 @@ describe('Tax client list', () => {
     try {
       renderList('/tax/clients?page=3');
       await screen.findAllByText('Sample Taxpayer');
-      await user.click(screen.getByRole('radio', { name: 'Individuals' }));
+      await user.click(screen.getByRole('button', { name: /More filters/ }));
+      await user.selectOptions(screen.getByLabelText('Client type'), 'individual');
       await waitFor(() => {
         expect(screen.getByTestId('where').textContent).toBe('/tax/clients?type=individual');
         expect(mocks.listClients).toHaveBeenLastCalledWith(expect.objectContaining({ q: '', client_type: 'individual', page: 1 }), expect.any(AbortSignal));
@@ -82,10 +86,30 @@ describe('Tax client list', () => {
     }
   });
 
-  it('links each client to its own page and shows plain status labels', async () => {
+  it('links each client to its own page, uses the updated search placeholder, and shows the Latest return stage badge across pages', async () => {
     mocks.listClients.mockResolvedValue({ items: [client({ archived: true }), client({ id: 13, display_name: 'Internal firm work', internal: true, client_type: 'business' })], page: 1, perPage: 50, total: 2 });
+    mocks.listReturns.mockImplementation(({ page }: { page?: number }) => Promise.resolve(
+      page === 2
+        ? {
+          items: [{
+            id: 71, tax_client_id: 11, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'guam',
+            due_on: '2027-04-15', stage: { id: 2, name: 'In Review', color: null, is_terminal: false }, filed_at: null,
+          }],
+          page: 2, perPage: 100, total: 101,
+        }
+        : {
+          items: Array.from({ length: 100 }, (_, index) => ({
+            id: 500 + index, tax_client_id: 900 + index, tax_year: 2026, return_type: 'individual', form_type: '1040', jurisdiction: 'guam',
+            due_on: '2027-04-15', stage: { id: 1, name: 'In Preparation', color: null, is_terminal: false }, filed_at: null,
+          })),
+          page: 1, perPage: 100, total: 101,
+        },
+    ));
     renderList();
+    expect(screen.getByPlaceholderText('Search by name, business, email or phone')).toBeTruthy();
     const table = await screen.findByRole('table', { name: 'Tax clients' });
+    expect(within(table).getByRole('columnheader', { name: 'Latest return' })).toBeTruthy();
+    expect(await within(table).findByText('In Review')).toBeTruthy();
     expect(within(table).getByRole('link', { name: /Sample Taxpayer/ }).getAttribute('href')).toBe('/tax/clients/11');
     expect(within(table).getByText('Archived')).toBeTruthy();
     expect(within(table).getByText('Firm’s own work')).toBeTruthy();

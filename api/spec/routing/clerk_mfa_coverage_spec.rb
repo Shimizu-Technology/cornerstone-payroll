@@ -50,12 +50,14 @@ RSpec.describe "Clerk MFA route coverage" do
       "/api/v1/employee/context(.:format)", "/api/v1/employee/links", "/api/v1/employee/links/claim",
       "/api/v1/employee/links/reactivate", "/api/v1/employee/help", "/api/v1/employee/statements",
       "/api/v1/employee/statements/:id", "/api/v1/employee/statements/:id/pdf",
-      "/api/v1/employee/tax_forms", "/api/v1/employee/tax_forms/:id", "/api/v1/employee/tax_forms/:id/pdf"
+      "/api/v1/employee/tax_forms", "/api/v1/employee/tax_forms/:id", "/api/v1/employee/tax_forms/:id/pdf",
+      "/api/v1/tax_portal/context", "/api/v1/tax_portal/invitations/redeem"
     )
   end
 
-  it "never lets Tax Practice disable Clerk authentication" do
+  it "never lets Tax Practice or Website admin disable Clerk authentication" do
     expect(Api::V1::TaxPractice::BaseController.new.send(:auth_disabled?)).to be(false)
+    expect(Api::V1::Admin::Website::BaseController.new.send(:auth_disabled?)).to be(false)
   end
 
   [
@@ -78,14 +80,23 @@ RSpec.describe "Clerk MFA route coverage" do
 
   def mfa_coverage_errors(controller)
     employee_portal = controller <= Api::V1::EmployeePortal::BaseController
-    # Tax Practice (#970) never runs ApplicationController's Payroll context,
-    # so its base owns the shared Clerk callbacks and has no auth bypass.
+    # Tax Client Portal (#983) uses its own independent Clerk verifier and
+    # mandatory MfaEnforceable callback with no auth_disabled? bypass.
+    tax_portal = controller <= Api::V1::TaxPortal::BaseController
+    # Tax Practice (#970) and Website Admin (#986) never run ApplicationController's
+    # Payroll context, so each base owns the shared Clerk callbacks and has no auth bypass.
     tax_practice = controller <= Api::V1::TaxPractice::BaseController
+    website_admin = controller <= Api::V1::Admin::Website::BaseController
     base = if employee_portal then Api::V1::EmployeePortal::BaseController
+    elsif tax_portal then Api::V1::TaxPortal::BaseController
     elsif tax_practice then Api::V1::TaxPractice::BaseController
+    elsif website_admin then Api::V1::Admin::Website::BaseController
     else ApplicationController
     end
-    authentication = employee_portal ? :authenticate_employee_user! : :authenticate_user!
+    authentication = if employee_portal then :authenticate_employee_user!
+    elsif tax_portal then :authenticate_portal_user!
+    else :authenticate_user!
+    end
     methods = [ authentication, :enforce_mfa! ]
     filters = controller._process_action_callbacks.select { |callback| callback.kind == :before }
     base_filters = base._process_action_callbacks.select { |callback| callback.kind == :before }
@@ -94,7 +105,7 @@ RSpec.describe "Clerk MFA route coverage" do
       expected = base_filters.find { |callback| callback.filter == method }
       # Rails clones a callback when a subclass conditionally skips it. The
       # sole permitted condition is the existing development Clerk bypass.
-      allowed_unless = employee_portal ? [] : [ :auth_disabled? ]
+      allowed_unless = (employee_portal || tax_portal) ? [] : [ :auth_disabled? ]
       unless actual && actual.equal?(expected) &&
           actual.instance_variable_get(:@if).empty? && actual.instance_variable_get(:@unless) == allowed_unless
         "#{method} must use the shared callback without additional conditions"
@@ -106,11 +117,19 @@ RSpec.describe "Clerk MFA route coverage" do
     end
 
     owners = {
-      authentication => employee_portal ? base : ClerkAuthenticatable,
+      authentication => (employee_portal || tax_portal) ? base : ClerkAuthenticatable,
       enforce_mfa!: MfaEnforceable,
       render_mfa_required: controller <= Api::V1::AuthController ? Api::V1::AuthController : MfaEnforceable
     }
-    owners[:auth_disabled?] = tax_practice ? Api::V1::TaxPractice::BaseController : ApplicationController unless employee_portal
+    unless employee_portal || tax_portal
+      owners[:auth_disabled?] = if tax_practice
+        Api::V1::TaxPractice::BaseController
+      elsif website_admin
+        Api::V1::Admin::Website::BaseController
+      else
+        ApplicationController
+      end
+    end
     owners.each do |method, owner|
       errors << "#{method} must be owned by #{owner}" unless controller.instance_method(method).owner == owner
     end

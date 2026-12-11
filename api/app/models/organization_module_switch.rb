@@ -8,7 +8,8 @@ class OrganizationModuleSwitch < ApplicationRecord
   TAX_PRACTICE_CLIENT_PORTAL_KEY = "org.tax_practice.client_portal"
   TAX_PRACTICE_PUBLIC_INTAKE_KEY = "org.tax_practice.public_intake"
   TAX_PRACTICE_KEYS = [ TAX_PRACTICE_WORKSPACE_KEY, TAX_PRACTICE_CLIENT_PORTAL_KEY, TAX_PRACTICE_PUBLIC_INTAKE_KEY ].freeze
-  KEYS = [ FIRM_OPS_KEY, TAX_STAFF_SHARED_LOGIN_KEY, *TAX_PRACTICE_KEYS ].freeze
+  WEBSITE_PUBLISHING_KEY = "org.website.publishing"
+  KEYS = [ FIRM_OPS_KEY, TAX_STAFF_SHARED_LOGIN_KEY, *TAX_PRACTICE_KEYS, WEBSITE_PUBLISHING_KEY ].freeze
   REASON_MAX_LENGTH = 500
   CLOSING_ATTRIBUTES = %w[turned_off_at turned_off_by_id off_reason updated_at].freeze
 
@@ -24,6 +25,7 @@ class OrganizationModuleSwitch < ApplicationRecord
   validate :history_unchanged, on: :update
 
   before_destroy :prevent_destroy
+  after_commit { TaxPortalOriginRegistry.invalidate! if key == TAX_PRACTICE_CLIENT_PORTAL_KEY }
 
   scope :open, -> { where(turned_off_at: nil) }
   scope :for_key, ->(key) { where(key: key) }
