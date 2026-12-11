@@ -36,7 +36,8 @@ RSpec.describe "Tax compliance templates & policy settings database guards", :rl
       "enabled" => true,
       "forced" => true,
       "policy" => true,
-      "policies" => %w[tax_isolation:*:restrictive tax_staff:*:permissive tax_system:*:permissive]
+      # A portal session reads its organization's non-draft templates (p3.04, #985).
+      "policies" => %w[tax_isolation:*:restrictive tax_portal_select:r:permissive tax_staff:*:permissive tax_system:*:permissive]
     )
     expect(RlsDatabase.isolated_function_status(connection).fetch(TaxComplianceTemplateGuards::REGION_POLICY_LOOKUP_SIGNATURE)).to include(
       "installed" => true, "security_definer" => true, "volatility" => "s", "search_path_pinned" => true,

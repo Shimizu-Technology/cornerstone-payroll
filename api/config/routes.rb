@@ -228,6 +228,7 @@ Rails.application.routes.draw do
         # §7216 consents and account links under acting-link authority (#985).
         resources :consents, only: %i[index show] do
           member do
+            get :download
             post :sign
             post :revoke
           end

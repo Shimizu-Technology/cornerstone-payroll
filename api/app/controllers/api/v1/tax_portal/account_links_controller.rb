@@ -5,37 +5,44 @@ module Api
     module TaxPortal
       # Account links on the acting link's taxpayer profile (#985, p3.04).
       #
-      # - Every active link lists the profile's invited, active and revoked
-      #   links (masked emails, never invite_token_digest) with
-      #   can_manage_links and a per-link can_revoke.
-      # - Revoking follows TaxPortal::ActingLinkAuthority: the taxpayer's self
-      #   link, or an entity officer of a business client, revokes non-self
-      #   links. form_8821 and sec_7216_disclosure_consent links get a logged
-      #   403 portal_view_only_link, other bases 403
-      #   portal_authority_insufficient, and a self link (the acting one
-      #   included) 403 portal_self_link_admin_only, so a taxpayer never locks
-      #   themselves out; a Tax admin revokes it from Staff Portal Access.
+      # - A link that manages links (TaxPortal::ActingLinkAuthority: the
+      #   taxpayer's self link, or an entity officer of a business client)
+      #   lists the profile's invited, active and revoked links (masked
+      #   emails, never invite_token_digest) and revokes non-self links other
+      #   than its own. Every other link sees only itself.
+      # - Refusals are logged 403s: portal_view_only_link (form_8821,
+      #   sec_7216_disclosure_consent), portal_authority_insufficient,
+      #   portal_self_link_admin_only, portal_own_link_admin_only. A Tax admin
+      #   revokes those from Staff Portal Access.
       #
-      # The portal scope holds SELECT only on account links (so a compromised
-      # portal request can't activate a pending link), so the action runs as
-      # the Tax system scope pinned to the link's organization and client
-      # (ActingLinkAuthority.within), after the acting link and its authority
-      # are checked, and the revocation is audited in its transaction.
+      # The portal scope holds SELECT on active links only, so a compromised
+      # portal request can never activate a pending link. The authority check
+      # runs in the portal scope; only an allowed listing or revocation then
+      # runs in the Tax system scope, pinned to the link's organization and
+      # client (TaxPortalLinkSystemStep), and a revocation is audited in its
+      # transaction.
       class AccountLinksController < BaseController
+        include TaxPortalLinkSystemStep
+
         before_action :load_acting_profile
 
         # GET /api/v1/tax_portal/account_links
         def index
-          links = TaxClientAccountLink.uncached do
-            ::TaxPortal::LinkManagementService.links_for(current_portal_link).order(:id)
-              .limit(::TaxPortal::LinkManagementService::MAX_LINKS).to_a
+          unless @authority.manage_links_decision.allowed?
+            own = TaxClientAccountLink.uncached { profile_links.find_by(id: current_portal_link.id) }
+            tax_audit("read", resource_type: "TaxClientAccountLink", metadata: { result_count: own ? 1 : 0,
+              link_id: current_portal_link.id, own_link_only: true })
+            return render json: { can_manage_links: false, links: [ own ].compact.map { |link| link_summary(link) } }
           end
-          tax_audit("read", resource_type: "TaxClientAccountLink", metadata: { result_count: links.size,
-            link_id: current_portal_link.id })
-          render json: {
-            can_manage_links: @authority.manage_links_decision.allowed?,
-            links: links.map { |link| link_summary(link) }
-          }
+
+          after_portal_scope do
+            links = TaxClientAccountLink.uncached do
+              profile_links.order(:id).limit(::TaxPortal::LinkManagementService::MAX_LINKS).to_a
+            end
+            record_tax_audit!("read", resource_type: "TaxClientAccountLink", metadata: { result_count: links.size,
+              link_id: current_portal_link.id })
+            render json: { can_manage_links: true, links: links.map { |link| link_summary(link) } }
+          end
         end
 
         # POST /api/v1/tax_portal/account_links/:id/revoke { reason (optional) }
@@ -45,19 +52,35 @@ module Api
           decision = @authority.manage_links_decision
           return deny(decision) unless decision.allowed?
 
-          target_id = portal_record_id(params[:id])
-          target = target_id && TaxClientAccountLink.uncached do
-            ::TaxPortal::LinkManagementService.links_for(current_portal_link).find_by(id: target_id)
+          reason = params[:reason]
+          unless reason.nil? || (reason.is_a?(String) && reason.strip.length <= 500)
+            return refuse(:unprocessable_content, nil, code: "portal_link_invalid", error: "reason must be text up to 500 characters")
           end
+
+          target_id = portal_record_id(params[:id])
+          after_portal_scope { revoke_link(target_id, reason) }
+        end
+
+        private
+
+        def load_acting_profile
+          @tax_client = TaxClient.find_by(id: current_portal_link.tax_client_id,
+            organization_id: current_portal_link.organization_id, archived_at: nil, system_kind: nil)
+          return render_tax_denied(:not_found, reason: "Tax client profile not found") unless @tax_client
+
+          @authority = ::TaxPortal::ActingLinkAuthority.new(link: current_portal_link, tax_client: @tax_client)
+        end
+
+        def profile_links
+          ::TaxPortal::LinkManagementService.links_for(current_portal_link)
+        end
+
+        def revoke_link(target_id, reason)
+          target = target_id && TaxClientAccountLink.uncached { profile_links.find_by(id: target_id) }
           return render_tax_denied(:not_found, reason: "Account link not found for this profile") unless target
 
           decision = @authority.link_revocation_decision(target)
           return deny(decision, target) unless decision.allowed?
-
-          reason = params[:reason]
-          unless reason.nil? || (reason.is_a?(String) && reason.strip.length <= 500)
-            return refuse(:unprocessable_content, target, code: "portal_link_invalid", error: "reason must be text up to 500 characters")
-          end
 
           TaxClientAccountLink.transaction do
             target.lock!
@@ -74,20 +97,6 @@ module Api
           render json: { link: link_summary(target) }
         rescue ActiveRecord::RecordInvalid
           refuse(:unprocessable_content, target, code: "portal_link_invalid", error: "Validation failed")
-        end
-
-        private
-
-        def with_tax_portal_scope(&)
-          ::TaxPortal::ActingLinkAuthority.within(current_portal_link, action: tax_audit_action, &)
-        end
-
-        def load_acting_profile
-          @tax_client = TaxClient.find_by(id: current_portal_link.tax_client_id,
-            organization_id: current_portal_link.organization_id, archived_at: nil, system_kind: nil)
-          return render_tax_denied(:not_found, reason: "Tax client profile not found") unless @tax_client
-
-          @authority = ::TaxPortal::ActingLinkAuthority.new(link: current_portal_link, tax_client: @tax_client)
         end
 
         def link_summary(link)
@@ -109,8 +118,9 @@ module Api
         end
 
         def refuse(status, target, code:, error:)
+          attributes = target ? { resource: target } : { resource_type: "TaxClientAccountLink" }
           record_tax_audit!("mutation", outcome: "denied", http_status: Rack::Utils.status_code(status), reason: error,
-            resource: target, metadata: { code: code, link_id: current_portal_link.id })
+            **attributes, metadata: { code: code, link_id: current_portal_link.id })
           render json: { error: error, code: code }, status: status
         end
       end

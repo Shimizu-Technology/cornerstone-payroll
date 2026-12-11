@@ -9,18 +9,19 @@ module TaxPortal
   # there is no unsigned state. Signing in the portal therefore records a new
   # portal_esign consent from a consent form: the firm's published Rev. Proc.
   # 2013-14 template for that purpose (or the built-in default), rendered on
-  # the server with values the server can reproduce from the stored row. The
-  # row keeps the template version and the SHA-256 of the exact signed text,
-  # so the verbatim text is rendered again on read and returned only when its
-  # hash still matches.
+  # the server only from values the stored row keeps. The row keeps the
+  # template version, the exact signed text (rendered_disclosure_text) and
+  # its SHA-256, which the database checks, so a later firm or client rename
+  # never changes the taxpayer's signed copy.
   #
   # Portal-signable forms in v1:
   # - payroll_entity_link (Use, whole client): business clients only, the only
   #   clients that link to a Payroll company.
   # - portal_third_party_access (Disclosure): the taxpayer names the person who
   #   gets view-and-download portal access.
-  # advisory_cross_service and third_party_disclosure need a service list or a
-  # purpose the firm writes, so staff keep recording them offline.
+  # A portal consent covers the whole client or one tax year. A single-return
+  # consent, advisory_cross_service and third_party_disclosure (which need a
+  # service list or purpose the firm writes) stay staff-recorded.
   module ConsentService
     PORTAL_SIGNABLE_PURPOSES = %w[payroll_entity_link portal_third_party_access].freeze
     BUSINESS_ONLY_PURPOSES = %w[payroll_entity_link].freeze
@@ -34,8 +35,8 @@ module TaxPortal
 
     module_function
 
-    # The client's consents, pinned to the acting link's organization and
-    # client (the Tax system scope sees every organization).
+    # The client's consents. Row level security already limits a portal
+    # session to its own client; the pins keep the query honest anywhere.
     def consents_for(link)
       TaxReturnConsent.where(organization_id: link.organization_id, tax_client_id: link.tax_client_id)
     end
@@ -45,11 +46,18 @@ module TaxPortal
         (!BUSINESS_ONLY_PURPOSES.include?(purpose_key) || tax_client.client_type == "business")
     end
 
+    def client_wide?(purpose_key)
+      TaxReturnConsent::CLIENT_WIDE_PURPOSES.include?(purpose_key)
+    end
+
     def template_for(organization, purpose_key)
       TaxComplianceTemplate.effective_for(organization: organization, template_key: purpose_key)
     end
 
-    # The forms this client may sign, each with a preview of its text.
+    # The forms this client may sign, each with a preview of its text and the
+    # version and body digest a signature must echo back. scope: client (the
+    # form always covers the whole client), year (a tax year is required) or
+    # client_or_year.
     def forms(organization:, tax_client:, authority:, at: Time.current)
       PORTAL_SIGNABLE_PURPOSES.filter_map do |purpose|
         next unless signable?(purpose, tax_client)
@@ -59,13 +67,16 @@ module TaxPortal
           granted_at: at, expires_at: expires_at_for(template, at), recipient_name: PREVIEW_RECIPIENT, preview: true)
         next if preview.nil?
 
+        whole_client = client_wide?(purpose)
+        year_only = !whole_client && !authority.consent_decision(client_wide: true).allowed?
         {
           id: purpose, purpose_key: purpose, consent_kind: template.consent_kind, title: template.title,
-          disclosure_version: template.version, default_expiry_days: template.default_expiry_days,
-          scope: TaxReturnConsent::CLIENT_WIDE_PURPOSES.include?(purpose) ? "client" : "client_year_or_return",
+          disclosure_version: template.version, template_sha256: template.body_sha256,
+          default_expiry_days: template.default_expiry_days,
+          scope: whole_client ? "client" : (year_only ? "year" : "client_or_year"),
           recipient_required: template.consent_kind == "disclosure",
           preview_text: preview,
-          can_sign: authority.consent_decision(client_wide: TaxReturnConsent::CLIENT_WIDE_PURPOSES.include?(purpose)).allowed?
+          can_sign: authority.consent_decision(client_wide: whole_client).allowed?
         }
       end
     end
@@ -77,11 +88,11 @@ module TaxPortal
     # The template's text with every placeholder filled, or nil when the
     # template uses one the portal can't fill (a firm's custom field).
     def render(template, organization:, tax_client:, signer_name:, granted_at:, expires_at:, recipient_name: nil,
-               tax_year: nil, tax_return: nil, preview: false)
+               tax_year: nil, preview: false)
       values = {
         "firm_name" => organization.name,
         "taxpayer_name" => taxpayer_name(tax_client),
-        "tax_scope" => tax_scope(tax_year: tax_year, tax_return: tax_return),
+        "tax_scope" => tax_year ? "your tax returns for tax year #{tax_year}" : "all tax years in your client profile",
         "specific_information" => PORTAL_SPECIFIC_INFORMATION.gsub("{{firm_name}}", organization.name.to_s),
         "recipient_name" => recipient_name,
         "duration_text" => "This consent expires on #{long_date(expires_at)}.",
@@ -95,30 +106,37 @@ module TaxPortal
       text.match?(PLACEHOLDER) ? nil : TaxComplianceTemplate.canonical_body(text)
     end
 
-    # The verbatim signed text of a portal e-signed consent, rendered again
-    # from its stored terms, and whether its SHA-256 still matches. A staff
-    # consent was signed on paper; its signed copy is the evidence document.
+    # The verbatim signed text of a portal e-signed consent and whether its
+    # SHA-256 matches: the stored copy, or for a consent signed before copies
+    # were stored, the text rendered again from its terms (the organization's
+    # non-draft template of that version, then the built-in default of that
+    # version, since a firm may reuse its number). A staff consent was signed
+    # on paper; its signed copy is the evidence document.
     def signed_text(consent, organization:, tax_client:)
       return [ nil, false ] unless consent.signature_method == "portal_esign"
 
-      template = TaxComplianceTemplate.for_organization(organization)
-        .where(template_key: consent.purpose_key, version: consent.disclosure_version).where.not(status: "draft").first
-      if template.nil? && consent.disclosure_version == TaxComplianceTemplate::DEFAULT_VERSION
-        template = TaxComplianceTemplate.builtin_default_for(organization: organization, template_key: consent.purpose_key)
-      end
-      return [ nil, false ] unless template
+      stored = consent.rendered_disclosure_text
+      return [ stored, true ] if stored && Digest::SHA256.hexdigest(stored) == consent.disclosure_text_sha256
+      return [ nil, false ] unless consent.tax_return_id.nil?
 
-      text = render(template, organization: organization, tax_client: tax_client, signer_name: consent.signer_name,
-        granted_at: consent.granted_at, expires_at: consent.expires_at, recipient_name: consent.recipient_name,
-        tax_year: consent.tax_year, tax_return: consent.tax_return)
-      verified = text.present? && TaxComplianceTemplate.canonical_sha256(text) == consent.disclosure_text_sha256
-      verified ? [ text, true ] : [ nil, false ]
+      candidates = TaxComplianceTemplate.for_organization(organization)
+        .where(template_key: consent.purpose_key, version: consent.disclosure_version).where.not(status: "draft").to_a
+      if consent.disclosure_version == TaxComplianceTemplate::DEFAULT_VERSION
+        candidates << TaxComplianceTemplate.builtin_default_for(organization: organization, template_key: consent.purpose_key)
+      end
+      candidates.each do |template|
+        text = render(template, organization: organization, tax_client: tax_client, signer_name: consent.signer_name,
+          granted_at: consent.granted_at, expires_at: consent.expires_at, recipient_name: consent.recipient_name,
+          tax_year: consent.tax_year)
+        return [ text, true ] if text && TaxComplianceTemplate.canonical_sha256(text) == consent.disclosure_text_sha256
+      end
+      [ nil, false ]
     end
 
     # An unrevoked, unexpired consent with the same terms: signing again would
     # only duplicate it.
-    def duplicate_active?(link, purpose_key:, tax_year:, tax_return_id:, recipient_name:, at: Time.current)
-      scope = consents_for(link).active_at(at).where(purpose_key: purpose_key, tax_year: tax_year, tax_return_id: tax_return_id)
+    def duplicate_active?(link, purpose_key:, tax_year:, recipient_name:, at: Time.current)
+      scope = consents_for(link).active_at(at).where(purpose_key: purpose_key, tax_year: tax_year, tax_return_id: nil)
       scope = scope.where("lower(recipient_name) = ?", recipient_name.downcase) if recipient_name
       TaxReturnConsent.uncached { scope.exists? }
     end
@@ -141,16 +159,6 @@ module TaxPortal
       return tax_client.business_name.to_s if tax_client.client_type == "business" && tax_client.business_name.present?
 
       [ tax_client.first_name, tax_client.last_name ].compact_blank.join(" ")
-    end
-
-    def tax_scope(tax_year:, tax_return:)
-      if tax_return
-        "your tax return for tax year #{tax_return.tax_year}"
-      elsif tax_year
-        "your tax returns for tax year #{tax_year}"
-      else
-        "all tax years in your client profile"
-      end
     end
 
     def long_date(time)

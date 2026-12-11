@@ -169,6 +169,17 @@ module RlsTables
     "tax_workflow_stages" => {
       portal: { organization_wide: true, condition: "is_active = true" }.freeze
     }.freeze,
+    # A portal session reads its own client's §7216 consents, records the
+    # taxpayer's e-signed ones and revokes them; TaxReturnConsentGuards keeps
+    # terms immutable and revocation one-way (#985).
+    "tax_return_consents" => {
+      portal: { client_column: "tax_client_id", commands: %i[select insert update] }.freeze
+    }.freeze,
+    # A portal session reads its organization's published and superseded
+    # consent templates, never drafts (#985).
+    "tax_compliance_templates" => {
+      portal: { organization_wide: true, condition: "status <> 'draft'" }.freeze
+    }.freeze,
     # A portal session reads only its own client's undeleted, client_visible
     # documents on a published (portal_visible) return that scanned clean,
     # plus its own portal uploads in any scan state (downloads still require

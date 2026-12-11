@@ -8,30 +8,36 @@ module Api
       # - Every active link views and downloads the profile's consents; the
       #   response says per consent and per form what this link may do.
       # - Signing and revoking follow TaxPortal::ActingLinkAuthority; a refusal
-      #   is a logged 403 portal_authority_insufficient.
+      #   is a logged 403 (portal_view_only_link or portal_authority_insufficient).
       # - Signing records a new portal_esign consent from a consent form (see
       #   TaxPortal::ConsentService): POST /consents/:id/sign takes the form's
-      #   id (its purpose key) from consent_forms. A recorded consent is already
-      #   signed, so its numeric id there is a logged 409.
+      #   id (its purpose key) from consent_forms and must echo its
+      #   disclosure_version and template_sha256. A recorded consent is
+      #   already signed, so its numeric id there is a logged 409.
       # - Revoking a portal_third_party_access consent also revokes the links
-      #   it authorized, in the same transaction.
+      #   it authorized. tax_portal_links_for_user already stops resolving
+      #   them the moment the consent is revoked; marking the rows revoked runs
+      #   after the portal scope (TaxPortalLinkSystemStep), since the portal
+      #   scope can't write account links.
       #
-      # The portal scope can't read consents, so the action runs as the Tax
-      # system scope pinned to the link's organization and client
-      # (ActingLinkAuthority.within). Audit entries hold IDs, kinds and
-      # purposes, never signer or recipient names.
+      # Everything else runs in TenantScope.with_tax_portal under row level
+      # security, where TaxReturnConsentGuards' portal e-sign rule applies.
+      # Audit entries hold IDs, kinds and purposes, never signer or recipient
+      # names.
       class ConsentsController < BaseController
+        include TaxPortalLinkSystemStep
+
         MAX_CONSENTS = 200
         DEPENDENT_LINK_REASON = "The §7216 consent that authorized this link was revoked"
 
         before_action :load_acting_profile
-        before_action :set_consent, only: %i[show revoke]
+        before_action :set_consent, only: %i[show download revoke]
 
         # GET /api/v1/tax_portal/consents
         def index
           now = Time.current
           consents = TaxReturnConsent.uncached do
-            consent_scope.order(granted_at: :desc, id: :desc).limit(MAX_CONSENTS).includes(:tax_return).to_a
+            consent_scope.order(granted_at: :desc, id: :desc).limit(MAX_CONSENTS).to_a
           end
           forms = ::TaxPortal::ConsentService.forms(organization: portal_organization, tax_client: @tax_client,
             authority: @authority, at: now)
@@ -40,34 +46,68 @@ module Api
         end
 
         # GET /api/v1/tax_portal/consents/:id
-        # The verbatim signed text of a portal e-signed consent (rendered again
-        # and returned only while its SHA-256 matches), or the id of a staff
+        # With the verbatim signed text of a portal e-signed consent (rendered
+        # again, returned only while its SHA-256 matches), or the id of a staff
         # consent's signed copy when it's visible in the portal.
         def show
-          text, verified = ::TaxPortal::ConsentService.signed_text(@consent, organization: portal_organization,
-            tax_client: @tax_client)
-          tax_audit("download", resource: @consent, metadata: audit_terms(@consent).merge(text_verified: verified))
+          text, verified = signed_text(@consent)
+          tax_audit("read", resource: @consent, metadata: audit_terms(@consent).merge(text_verified: verified))
           render json: { consent: summary(@consent).merge(disclosure_text: text, disclosure_text_verified: verified,
-            signed_document_id: signed_document_id(@consent)) }
+            signed_document_id: signed_document&.id) }
+        end
+
+        # GET /api/v1/tax_portal/consents/:id/download
+        # A portal e-signed consent's verified text as a text attachment, or a
+        # short-lived signed link to a staff consent's clean, portal-visible
+        # signed copy. Otherwise a logged 404.
+        def download
+          text, verified = signed_text(@consent)
+          if verified
+            tax_audit("download", resource: @consent, metadata: audit_terms(@consent).merge(format: "text"))
+            return send_data text, filename: "section-7216-consent-#{@consent.id}.txt", type: "text/plain; charset=utf-8",
+              disposition: "attachment"
+          end
+
+          document = signed_document
+          return render_tax_denied(:not_found, reason: "No downloadable copy of this consent", resource: @consent) unless document
+
+          url = begin
+            TaxDocumentStorage.new.signed_url(document.storage_key, organization_id: current_portal_link.organization_id,
+              filename: document.filename, content_type: document.content_type, disposition: "attachment")
+          rescue TaxDocumentStorage::ConfigurationError, TaxDocumentStorage::InvalidKeyError
+            return render json: { error: "Tax document storage is unavailable. Try again shortly.",
+              code: "tax_document_storage_unavailable" }, status: :service_unavailable
+          end
+          ttl = TaxDocumentStorage::URL_TTL.to_i
+          tax_audit("download", resource: @consent, metadata: audit_terms(@consent).merge(format: "signed_document",
+            tax_return_document_id: document.id, expires_in: ttl))
+          render json: { url: url, disposition: "attachment", expires_in: ttl, expires_at: ttl.seconds.from_now.iso8601 }
         end
 
         # POST /api/v1/tax_portal/consents/:id/sign
         # { typed_signature_name, affirmative_consent: true, disclosure_version,
-        #   tax_year | tax_return_id (not for a whole-client form),
-        #   recipient_name (Disclosure forms only) }
+        #   template_sha256, tax_year (not for a whole-client form; required for
+        #   a joint return spouse), recipient_name (Disclosure forms only) }
         def sign
           purpose = params[:id].to_s
           return refuse_unknown_form(purpose) unless ::TaxPortal::ConsentService::PORTAL_SIGNABLE_PURPOSES.include?(purpose)
+
+          # A link that can sign nothing is refused before anything about the
+          # form or the request is looked at.
+          decision = @authority.consent_decision(client_wide: false)
+          return deny_authority(decision, purpose_key: purpose) unless decision.allowed?
           unless ::TaxPortal::ConsentService.signable?(purpose, @tax_client)
             return refuse(:unprocessable_content, code: "tax_consent_form_unavailable",
               error: "This consent form isn't available for this profile", purpose_key: purpose)
           end
 
-          client_wide = TaxReturnConsent::CLIENT_WIDE_PURPOSES.include?(purpose)
-          tax_year, tax_return, scope_error = signing_scope(client_wide)
-          return refuse(:unprocessable_content, code: "tax_consent_invalid", error: scope_error[1], fields: [ scope_error[0] ], purpose_key: purpose) if scope_error
+          tax_year, scope_error = signing_year(::TaxPortal::ConsentService.client_wide?(purpose))
+          if scope_error
+            return refuse(:unprocessable_content, code: "tax_consent_invalid", error: scope_error[1], fields: [ scope_error[0] ],
+              purpose_key: purpose)
+          end
 
-          decision = @authority.consent_decision(client_wide: tax_year.nil? && tax_return.nil?)
+          decision = @authority.consent_decision(client_wide: tax_year.nil?)
           return deny_authority(decision, purpose_key: purpose) unless decision.allowed?
 
           signer_name = bounded_text(params[:typed_signature_name])
@@ -81,7 +121,7 @@ module Api
           end
 
           template = ::TaxPortal::ConsentService.template_for(portal_organization, purpose)
-          if params[:disclosure_version].to_s != template.version
+          unless params[:disclosure_version].to_s == template.version && params[:template_sha256].to_s.downcase == template.body_sha256
             return refuse(:conflict, code: "tax_consent_form_changed",
               error: "This consent form changed since it was shown. Review the current form and sign again.", purpose_key: purpose)
           end
@@ -103,7 +143,7 @@ module Api
           TaxReturnConsent.transaction do
             ::TaxPortal::ConsentService.lock_signing!(current_portal_link, purpose)
             if ::TaxPortal::ConsentService.duplicate_active?(current_portal_link, purpose_key: purpose, tax_year: tax_year,
-                tax_return_id: tax_return&.id, recipient_name: recipient_name)
+                recipient_name: recipient_name)
               refuse(:conflict, code: "tax_consent_already_active",
                 error: "An active consent with these terms is already on file", purpose_key: purpose)
               next
@@ -113,7 +153,7 @@ module Api
             expires_at = ::TaxPortal::ConsentService.expires_at_for(template, now)
             text = ::TaxPortal::ConsentService.render(template, organization: portal_organization, tax_client: @tax_client,
               signer_name: signer_name, granted_at: now, expires_at: expires_at, recipient_name: recipient_name,
-              tax_year: tax_year, tax_return: tax_return)
+              tax_year: tax_year)
             unless text
               refuse(:unprocessable_content, code: "tax_consent_form_unavailable",
                 error: "This consent form needs details only the firm can fill in; ask the firm for it", purpose_key: purpose)
@@ -121,9 +161,10 @@ module Api
             end
 
             consent = TaxReturnConsent.new(
-              organization_id: current_portal_link.organization_id, tax_client: @tax_client, tax_return: tax_return,
-              tax_year: tax_year, consent_kind: template.consent_kind, purpose_key: purpose, recipient_name: recipient_name,
+              organization_id: current_portal_link.organization_id, tax_client: @tax_client, tax_year: tax_year,
+              consent_kind: template.consent_kind, purpose_key: purpose, recipient_name: recipient_name,
               disclosure_version: template.version, disclosure_text_sha256: TaxComplianceTemplate.canonical_sha256(text),
+              rendered_disclosure_text: text,
               signature_method: "portal_esign", signer_name: signer_name, signer_user_id: current_user.id,
               signer_ip_hash: ::TaxPortal::ConsentService.signer_ip_hash(request.remote_ip),
               signer_user_agent: request.user_agent.to_s.first(500).presence || "unknown",
@@ -155,7 +196,6 @@ module Api
               fields: %w[revocation_reason], resource: @consent)
           end
 
-          revoked_link_ids = []
           TaxReturnConsent.transaction do
             @consent.lock!
             if @consent.revoked?
@@ -164,22 +204,21 @@ module Api
             end
 
             @consent.revoke!(actor: current_user, reason: reason)
-            revoked_link_ids = revoke_dependent_links!(@consent)
-            record_tax_audit!("mutation", resource: @consent, metadata: audit_terms(@consent).merge(revoked: true,
-              revoked_link_ids: revoked_link_ids.presence).compact)
+            record_tax_audit!("mutation", resource: @consent, metadata: audit_terms(@consent).merge(revoked: true))
           end
           return if performed?
 
-          render json: { consent: summary(@consent), revoked_link_ids: revoked_link_ids }
+          revoked = summary(@consent)
+          return render json: { consent: revoked, revoked_link_ids: [] } unless @consent.purpose_key == "portal_third_party_access"
+
+          after_portal_scope do
+            render json: { consent: revoked, revoked_link_ids: revoke_dependent_links!(@consent) }
+          end
         end
 
         private
 
         attr_reader :authority
-
-        def with_tax_portal_scope(&)
-          ::TaxPortal::ActingLinkAuthority.within(current_portal_link, action: tax_audit_action, &)
-        end
 
         def load_acting_profile
           @tax_client = TaxClient.find_by(id: current_portal_link.tax_client_id,
@@ -201,35 +240,39 @@ module Api
           render_tax_denied(:not_found, reason: "Consent not found for this profile")
         end
 
-        # [tax_year, tax_return, nil] or [nil, nil, [field, message]].
-        def signing_scope(client_wide)
-          year_param = params[:tax_year].presence
-          return_param = params[:tax_return_id].presence
-          if client_wide && (year_param || return_param)
-            return [ nil, nil, [ "tax_year", "This consent covers the whole profile, not one year or return" ] ]
-          end
-          return [ nil, nil, [ "tax_year", "Choose a tax year or a return, not both" ] ] if year_param && return_param
-
-          if return_param
-            id = portal_record_id(return_param)
-            tax_return = id && TaxReturn.find_by(id: id, organization_id: current_portal_link.organization_id,
-              tax_client_id: current_portal_link.tax_client_id, portal_visible: true)
-            return tax_return ? [ nil, tax_return, nil ] : [ nil, nil, [ "tax_return_id", "The return must be one in your portal" ] ]
-          end
-          if year_param
-            year = year_param.to_s.match?(/\A\d{4}\z/) ? year_param.to_i : nil
-            return year&.between?(1990, 2100) ? [ year, nil, nil ] : [ nil, nil, [ "tax_year", "tax_year must be a four-digit year" ] ]
-          end
-          [ nil, nil, nil ]
+        def signed_text(consent)
+          ::TaxPortal::ConsentService.signed_text(consent, organization: portal_organization, tax_client: @tax_client)
         end
 
-        # Revoking the consent ends the view-only access it authorized.
+        # [tax_year, nil] or [nil, [field, message]]. A portal consent covers
+        # the whole client or one tax year, never a single return.
+        def signing_year(client_wide)
+          if params[:tax_return_id].present?
+            return [ nil, [ "tax_return_id", "A portal consent covers a tax year; ask the firm for a single-return consent" ] ]
+          end
+
+          value = params[:tax_year].presence
+          return [ nil, nil ] if value.nil?
+          return [ nil, [ "tax_year", "This consent covers the whole profile, not one year" ] ] if client_wide
+
+          year = value.to_s.match?(/\A\d{4}\z/) ? value.to_i : nil
+          year&.between?(1990, 2100) ? [ year, nil ] : [ nil, [ "tax_year", "tax_year must be a four-digit year" ] ]
+        end
+
+        # Runs in the Tax system scope, after the consent's revocation committed
+        # in the portal scope; audited in its own transaction.
         def revoke_dependent_links!(consent)
-          links = TaxClientAccountLink.where(organization_id: consent.organization_id, tax_client_id: consent.tax_client_id,
-            tax_return_consent_id: consent.id, authorization_basis: "sec_7216_disclosure_consent")
-            .where.not(status: "revoked").lock("FOR UPDATE").order(:id).to_a
-          links.each { |link| link.revoke!(actor: current_user, reason: DEPENDENT_LINK_REASON) }
-          links.map(&:id)
+          TaxClientAccountLink.transaction do
+            links = TaxClientAccountLink.where(organization_id: consent.organization_id, tax_client_id: consent.tax_client_id,
+              tax_return_consent_id: consent.id, authorization_basis: "sec_7216_disclosure_consent")
+              .where.not(status: "revoked").lock("FOR UPDATE").order(:id).to_a
+            links.each do |link|
+              link.revoke!(actor: current_user, reason: DEPENDENT_LINK_REASON)
+              record_tax_audit!("mutation", resource: link, metadata: { revoked: true, tax_return_consent_id: consent.id,
+                link_id: current_portal_link.id, cause: "consent_revoked" })
+            end
+            links.map(&:id)
+          end
         end
 
         def summary(consent, at: Time.current)
@@ -248,11 +291,13 @@ module Api
           }
         end
 
-        def signed_document_id(consent)
-          return nil unless consent.signature_evidence_document_id
+        # A staff consent's signed copy when it's clean and visible in the
+        # portal (row level security adds the same rule).
+        def signed_document
+          return nil unless @consent.signature_evidence_document_id
 
-          TaxReturnDocument.where(organization_id: consent.organization_id, tax_client_id: consent.tax_client_id,
-            id: consent.signature_evidence_document_id).portal_visible.pick(:id)
+          TaxReturnDocument.where(organization_id: @consent.organization_id, tax_client_id: @consent.tax_client_id,
+            id: @consent.signature_evidence_document_id).portal_visible.first
         end
 
         def bounded_text(value)

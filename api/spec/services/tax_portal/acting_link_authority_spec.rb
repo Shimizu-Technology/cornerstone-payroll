@@ -32,11 +32,12 @@ RSpec.describe TaxPortal::ActingLinkAuthority do
 
   it "lets self sign or revoke every consent and refuses every view-only or representative basis" do
     expect(consent("self", individual, client_wide: true)).to be_allowed
-    %w[form_8821 sec_7216_disclosure_consent form_2848_poa].each do |basis|
+    { "form_8821" => "portal_view_only_link", "sec_7216_disclosure_consent" => "portal_view_only_link",
+      "form_2848_poa" => "portal_authority_insufficient" }.each do |basis, code|
       [ true, false ].each do |client_wide|
         decision = consent(basis, joint, client_wide: client_wide)
         expect(decision).not_to be_allowed
-        expect(decision.code).to eq("portal_authority_insufficient")
+        expect(decision.code).to eq(code)
       end
     end
   end
@@ -68,6 +69,8 @@ RSpec.describe TaxPortal::ActingLinkAuthority do
     expect(authority("self", individual).link_revocation_decision(self_target).code).to eq("portal_self_link_admin_only")
     expect(authority("entity_officer", business).link_revocation_decision(self_target).code).to eq("portal_self_link_admin_only")
     expect(authority("self", individual).link_revocation_decision(other_target)).to be_allowed
+    expect(authority("entity_officer", business).link_revocation_decision(link(id: 1, relationship: "business_owner",
+      authorization_basis: "entity_officer")).code).to eq("portal_own_link_admin_only")
   end
 end
 

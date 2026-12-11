@@ -85,9 +85,13 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
     TaxComplianceTemplate::DEFAULTS.fetch(purpose).fetch(:version)
   end
 
+  def current_digest(purpose)
+    TaxComplianceTemplate::DEFAULTS.fetch(purpose).fetch(:body_sha256)
+  end
+
   def sign!(user, purpose: "portal_third_party_access", **body)
     payload = { typed_signature_name: "Primary Taxpayer", affirmative_consent: true, disclosure_version: current_version(purpose),
-                recipient_name: "Authorized Helper", tax_year: 2026 }.merge(body).compact
+                template_sha256: current_digest(purpose), recipient_name: "Authorized Helper", tax_year: 2026 }.merge(body).compact
     post "/api/v1/tax_portal/consents/#{purpose}/sign", params: payload, headers: headers_for(user), as: :json
   end
 
@@ -127,8 +131,9 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
       expect(body.fetch("consents").first).not_to have_key("signer_ip_hash")
       forms = body.fetch("consent_forms")
       expect(forms.pluck("id")).to eq([ "portal_third_party_access" ])
-      expect(forms.first).to include("can_sign" => true, "recipient_required" => true,
-        "disclosure_version" => current_version("portal_third_party_access"))
+      expect(forms.first).to include("can_sign" => true, "recipient_required" => true, "scope" => "client_or_year",
+        "disclosure_version" => current_version("portal_third_party_access"),
+        "template_sha256" => current_digest("portal_third_party_access"))
       expect(forms.first.fetch("preview_text")).to include("Harbor Tax Services", "Primary Taxpayer", "1-800-366-4484")
       expect(forms.first.fetch("preview_text")).not_to match(/\{\{/)
 
@@ -146,7 +151,9 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
 
       expect(entries("api/v1/tax_portal/consents#index").last).to have_attributes(outcome: "success", actor_type: "tax_client",
         actor_user_id: taxpayer.id, organization_id: org.id, tax_client_id: client.id)
-      expect(entries("api/v1/tax_portal/consents#show").map(&:outcome)).to eq(%w[success denied])
+      expect(entries("api/v1/tax_portal/consents#show").map { |entry| [ entry.event_category, entry.outcome ] })
+        .to eq([ %w[read success], %w[security denied] ])
+      expect(tax_audit_entries.map(&:event_category)).not_to include("system_scope")
     end
 
     it "records a portal e-signed consent with typed name, time, IP hash and user agent, then returns its verbatim text" do
@@ -168,6 +175,20 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
 
       get "/api/v1/tax_portal/consents/#{consent.id}", headers: headers_for(taxpayer)
       expect(response.parsed_body.fetch("consent")).to include("disclosure_text" => text, "disclosure_text_verified" => true)
+
+      get "/api/v1/tax_portal/consents/#{consent.id}/download", headers: headers_for(taxpayer)
+      expect(response).to have_http_status(:ok)
+      expect(response.headers["Content-Disposition"]).to include("attachment", "section-7216-consent-#{consent.id}.txt")
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
+      expect(response.body).to eq(text)
+      expect(consent.rendered_disclosure_text).to eq(text)
+
+      # A firm or client rename never changes the signed copy.
+      org.update!(name: "Renamed Tax Firm")
+      as_tax_staff(org) { client.update!(first_name: "Renamed") }
+      get "/api/v1/tax_portal/consents/#{consent.id}/download", headers: headers_for(taxpayer)
+      expect(response.body).to eq(text)
+      expect(entries("api/v1/tax_portal/consents#download").last).to have_attributes(event_category: "download", outcome: "success")
 
       audit = entries("api/v1/tax_portal/consents#sign").last
       expect(audit).to have_attributes(outcome: "success", event_category: "mutation", resource_id: consent.id.to_s)
@@ -201,6 +222,10 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
       sign!(taxpayer, tax_year: 2024, disclosure_version: "1999.1")
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["code"]).to eq("tax_consent_form_changed")
+      sign!(taxpayer, tax_year: 2024, template_sha256: "0" * 64)
+      expect(response.parsed_body["code"]).to eq("tax_consent_form_changed")
+      sign!(taxpayer, tax_year: nil, tax_return_id: tax_return.id)
+      expect(response.parsed_body["code"]).to eq("tax_consent_invalid")
       sign!(taxpayer, tax_year: 2024, recipient_name: nil)
       expect(response.parsed_body["code"]).to eq("tax_consent_invalid")
       sign!(taxpayer, purpose: "payroll_entity_link", tax_year: nil, recipient_name: nil)
@@ -210,7 +235,7 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
       expect(response).to have_http_status(:not_found)
 
       expect(TenantScope.as_tax_system(reason: "Count", actor: "spec") { TaxReturnConsent.where(tax_client_id: client.id).count }).to eq(2)
-      expect(entries("api/v1/tax_portal/consents#sign").map(&:outcome).tally).to eq("success" => 1, "denied" => 9)
+      expect(entries("api/v1/tax_portal/consents#sign").map(&:outcome).tally).to eq("success" => 1, "denied" => 11)
     end
 
     it "refuses view-only and unauthorized links on signing and revoking with a logged 403, while letting them view" do
@@ -222,6 +247,11 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
           basis: "sec_7216_disclosure_consent", consent: consent)
       }
 
+      codes = { "form_8821" => "portal_view_only_link", "form_2848_poa" => "portal_authority_insufficient",
+                "sec_7216_disclosure_consent" => "portal_view_only_link" }
+      TenantScope.as_tax_system(reason: "Publish spec evidence to the portal", actor: "spec") do
+        TaxReturnDocument.where(id: evidence.id).update_all(client_visible: true)
+      end
       viewers.each do |basis, link|
         user = User.find(link.user_id)
         get "/api/v1/tax_portal/consents", headers: headers_for(user)
@@ -229,13 +259,18 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
         expect(response.parsed_body.fetch("consents").first).to include("can_revoke" => false)
         expect(response.parsed_body.fetch("consent_forms").pluck("can_sign")).to all(be(false))
 
-        sign!(user)
+        # Refused before the form or body is looked at.
+        post "/api/v1/tax_portal/consents/portal_third_party_access/sign", params: {}, headers: headers_for(user), as: :json
         expect(response).to have_http_status(:forbidden), basis
-        expect(response.parsed_body["code"]).to eq("portal_authority_insufficient")
+        expect(response.parsed_body["code"]).to eq(codes.fetch(basis))
 
         post "/api/v1/tax_portal/consents/#{consent.id}/revoke", headers: headers_for(user), as: :json
         expect(response).to have_http_status(:forbidden), basis
-        expect(response.parsed_body["code"]).to eq("portal_authority_insufficient")
+        expect(response.parsed_body["code"]).to eq(codes.fetch(basis))
+
+        get "/api/v1/tax_portal/consents/#{consent.id}/download", headers: headers_for(user)
+        expect(response).to have_http_status(:ok), basis
+        expect(response.parsed_body.fetch("url")).to be_present
       end
 
       expect(reloaded(consent).revoked_at).to be_nil
@@ -255,7 +290,10 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
       post "/api/v1/tax_portal/consents/#{client_wide.id}/revoke", headers: headers_for(spouse), as: :json
       expect(response).to have_http_status(:forbidden)
 
-      sign!(spouse, tax_year: nil, tax_return_id: tax_return.id, typed_signature_name: "Spouse Taxpayer")
+      get "/api/v1/tax_portal/consents", headers: headers_for(spouse)
+      expect(response.parsed_body.fetch("consent_forms").first).to include("scope" => "year", "can_sign" => true)
+
+      sign!(spouse, tax_year: 2026, typed_signature_name: "Spouse Taxpayer")
       expect(response).to have_http_status(:created), response.body
       joint = response.parsed_body.dig("consent", "id")
       post "/api/v1/tax_portal/consents/#{joint}/revoke", params: { reason: "Changed my mind" }, headers: headers_for(spouse), as: :json
@@ -263,7 +301,7 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
       expect(response.parsed_body.dig("consent", "status")).to eq("revoked")
 
       as_tax_staff(org) { client.update!(filing_status: "married_filing_separately") }
-      sign!(spouse, tax_year: 2026, typed_signature_name: "Spouse Taxpayer")
+      sign!(spouse, tax_year: 2025, typed_signature_name: "Spouse Taxpayer")
       expect(response).to have_http_status(:forbidden)
     end
 
@@ -308,7 +346,8 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
       post "/api/v1/tax_portal/consents/#{consent.id}/revoke", headers: headers_for(taxpayer), as: :json
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["code"]).to eq("tax_consent_already_revoked")
-      expect(entries("api/v1/tax_portal/consents#revoke").map(&:outcome)).to eq(%w[success denied])
+      expect(entries("api/v1/tax_portal/consents#revoke").map { |entry| [ entry.outcome, entry.resource_type ] })
+        .to eq([ %w[success TaxReturnConsent], %w[success TaxClientAccountLink], %w[denied TaxReturnConsent] ])
     end
   end
 
@@ -341,7 +380,8 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
 
       get "/api/v1/tax_portal/account_links", headers: headers_for(attorney)
       expect(response.parsed_body["can_manage_links"]).to be(false)
-      expect(response.parsed_body.fetch("links").pluck("can_revoke")).to all(be(false))
+      expect(response.parsed_body.fetch("links").pluck("id", "current", "can_revoke")).to eq([ [ attorney_link.id, true, false ] ])
+      expect(response.body).not_to include("t***4", "p***e")
     end
 
     it "lets the taxpayer revoke a non-self link at once, but never a self link or another client's link" do
@@ -392,19 +432,73 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
     it "lets an entity officer manage a business client's non-self links" do
       business = create_tax_client!(first_name: "Reef", client_type: "business")
       officer = portal_user!("officer")
-      active_link!(business, officer, relationship: "business_owner", basis: "entity_officer")
+      officer_link = active_link!(business, officer, relationship: "business_owner", basis: "entity_officer")
       bookkeeper = active_link!(business, portal_user!("bookkeeper"), relationship: "authorized_representative", basis: "form_8821")
 
       post "/api/v1/tax_portal/account_links/#{bookkeeper.id}/revoke", headers: headers_for(officer), as: :json
       expect(response).to have_http_status(:ok), response.body
       expect(reloaded(bookkeeper).status).to eq("revoked")
+
+      post "/api/v1/tax_portal/account_links/#{officer_link.id}/revoke", headers: headers_for(officer), as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("portal_own_link_admin_only")
+      expect(reloaded(officer_link).status).to eq("active")
     end
+  end
+
+  it "takes a staff invitation through portal redemption to an immediate 404 after staff revoke it" do
+    tax_admin = create(:user, organization: org, company: nil, role: :tax_only, clerk_id: "user_p304_tax_admin")
+    tax_workspace_on!(org)
+    tax_grant!(tax_admin, org, tax_role: "admin")
+    staff_headers = tax_sign_in(tax_admin)
+
+    post "/api/v1/tax_practice/clients/#{client.id}/portal_access/invitations",
+      params: { invitation: { relationship: "spouse", authorization_basis: "joint_return_spouse",
+                              invited_email: "spouse.p304@example.test" } }, headers: staff_headers, as: :json
+    expect(response).to have_http_status(:created), response.body
+    token = response.parsed_body.fetch("invite_token")
+    link_id = response.parsed_body.dig("link", "id")
+
+    spouse = portal_user!("spouse")
+    post "/api/v1/tax_portal/invitations/redeem", params: { token: token }, headers: headers_for(spouse), as: :json
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("link", "id")).to eq(link_id)
+
+    get "/api/v1/tax_portal/consents", headers: headers_for(spouse)
+    expect(response).to have_http_status(:ok), response.body
+
+    post "/api/v1/tax_practice/clients/#{client.id}/portal_access/#{link_id}/revoke", headers: staff_headers, as: :json
+    expect(response).to have_http_status(:ok), response.body
+
+    get "/api/v1/tax_portal/consents", headers: headers_for(spouse)
+    expect(response).to have_http_status(:not_found)
+    expect(response.parsed_body).to eq("error" => "Not found")
   end
 
   context "under the payroll_app runtime role with RLS enforced", :rls do
     include EnforcedRlsHelpers
 
     let(:connection) { ActiveRecord::Base.connection }
+
+    def publish_template!(organization, version)
+      defaults = TaxComplianceTemplate::DEFAULTS.fetch("payroll_entity_link")
+      TenantScope.with_tax_staff(organization.id) do
+        TaxComplianceTemplate.create!(organization: organization, template_key: "payroll_entity_link", version: version,
+          title: defaults.fetch(:title), body_text: defaults.fetch(:body_text)).publish!(actor: nil, change_note: "Spec publish")
+      end
+    end
+
+    def insert_esign!(**attributes)
+      now = Time.current
+      row = {
+        organization_id: org.id, tax_client_id: client.id, consent_kind: "use", purpose_key: "advisory_cross_service",
+        tax_year: 2026, disclosure_version: "1", disclosure_text_sha256: Digest::SHA256.hexdigest("Signed text"), signature_method: "portal_esign",
+        signer_name: "Signer Sample", signer_user_id: taxpayer.id, signer_ip_hash: "b" * 64, signer_user_agent: "spec",
+        rendered_disclosure_text: "Signed text", granted_at: now, expires_at: 1.year.from_now, copy_delivered_at: now, copy_delivery_channel: "portal",
+        created_at: now, updated_at: now
+      }
+      connection.transaction(requires_new: true) { TaxReturnConsent.insert_all!([ row.merge(attributes) ]) }
+    end
 
     it "signs and revokes consents and revokes links from the portal" do
       consent = staff_consent!(tax_year: 2026)
@@ -420,6 +514,9 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
 
       sign!(taxpayer, tax_year: 2025)
       expect(response).to have_http_status(:created), response.body
+      signed_id = response.parsed_body.dig("consent", "id")
+      get "/api/v1/tax_portal/consents/#{signed_id}/download", headers: headers_for(taxpayer)
+      expect(response).to have_http_status(:ok)
 
       post "/api/v1/tax_portal/consents/#{consent.id}/revoke", headers: headers_for(taxpayer), as: :json
       expect(response).to have_http_status(:ok), response.body
@@ -431,6 +528,51 @@ RSpec.describe "Tax Client Portal consents and account links", type: :request do
       get "/api/v1/tax_portal/account_links", headers: headers_for(taxpayer)
       expect(response.parsed_body.fetch("links").to_h { |link| [ link["id"], link["status"] ] })
         .to include(helper_link.id => "revoked", attorney_link.id => "revoked", self_link.id => "active")
+    end
+
+    it "isolates every other organization's and client's rows from a portal session, and keeps the consent guard on" do
+      other_org = create(:organization, name: "Coral Tax Advisory", portal_host_label: "coral-tax")
+      foreign_client = TenantScope.with_tax_staff(other_org.id) do
+        TaxClient.create!(organization: other_org, first_name: "Foreign", last_name: "Taxpayer")
+      end
+      TenantScope.with_tax_staff(other_org.id) do
+        TaxReturn.create!(organization: other_org, tax_client: foreign_client, tax_year: 2026, portal_visible: true)
+      end
+      publish_template!(other_org, "coral-1")
+      neighbor_consent = staff_consent!(tax_client: other_client)
+      hidden_return = as_tax_staff(org) { TaxReturn.create!(organization: org, tax_client: client, tax_year: 2024) }
+      as_tax_staff(org) do
+        TaxComplianceTemplate.create!(organization: org, template_key: "payroll_entity_link", version: "harbor-draft",
+          title: "Harbor draft", body_text: "Draft body {{firm_name}}")
+      end
+      published = publish_template!(org, "harbor-1")
+      own = staff_consent!(tax_year: 2026)
+      allow(RlsContextGuard).to receive(:mode).and_return("raise")
+      enforce_as_runtime_role!
+
+      TenantScope.with_tax_portal(org.id, client.id, link_id: self_link.id) do
+        expect(TaxReturnConsent.pluck(:id)).to eq([ own.id ])
+        expect(TaxReturnConsent.where(id: neighbor_consent.id).count).to eq(0)
+        expect(TaxClient.pluck(:id)).to eq([ client.id ])
+        expect(TaxReturn.pluck(:id)).to eq([ tax_return.id ])
+        expect(TaxReturn.where(id: hidden_return.id).count).to eq(0)
+        expect(TaxComplianceTemplate.pluck(:id)).to eq([ published.id ])
+
+        expect { insert_esign!(revoked_at: Time.current) }.to raise_error(ActiveRecord::StatementInvalid, /tax_return_consent_guarded/)
+        expect { insert_esign!(tax_client_id: other_client.id) }.to raise_error(ActiveRecord::StatementInvalid, /row-level security/)
+        expect { insert_esign!(rendered_disclosure_text: "Not the signed text") }
+          .to raise_error(ActiveRecord::StatementInvalid, /signed text must match its SHA-256/)
+        insert_esign!
+        signed = TaxReturnConsent.where(signature_method: "portal_esign").sole
+        expect { connection.transaction(requires_new: true) { TaxReturnConsent.where(id: signed.id).update_all(rendered_disclosure_text: "Changed") } }
+          .to raise_error(ActiveRecord::StatementInvalid, /terms never change/)
+        expect { connection.transaction(requires_new: true) { TaxReturnConsent.where(id: own.id).update_all(signer_name: "Changed") } }
+          .to raise_error(ActiveRecord::StatementInvalid, /tax_return_consent_guarded/)
+      end
+
+      TenantScope.with_tax_staff(org.id) do
+        expect { insert_esign! }.to raise_error(ActiveRecord::StatementInvalid, /only the taxpayer portal records an e-signed consent/)
+      end
     end
   end
 end

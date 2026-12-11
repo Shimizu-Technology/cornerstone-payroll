@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_000000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_12_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -7180,6 +7180,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000000) do
     t.string "revocation_reason"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.text "rendered_disclosure_text"
     t.index ["created_by_id"], name: "idx_tax_return_consents_created_by", where: "(created_by_id IS NOT NULL)"
     t.index ["id", "organization_id"], name: "idx_tax_return_consents_tenant_key", unique: true
     t.index ["id", "tax_client_id", "organization_id"], name: "idx_tax_return_consents_client_tenant_key", unique: true
@@ -7199,6 +7200,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_000000) do
     t.check_constraint "expires_at > granted_at", name: "tax_return_consents_expiry_check"
     t.check_constraint "purpose_key::text <> 'payroll_entity_link'::text OR tax_return_id IS NULL AND tax_year IS NULL", name: "tax_return_consents_payroll_link_client_wide"
     t.check_constraint "purpose_key::text = ANY (ARRAY['payroll_entity_link'::character varying::text, 'advisory_cross_service'::character varying::text, 'third_party_disclosure'::character varying::text, 'portal_third_party_access'::character varying::text])", name: "tax_return_consents_purpose_key_check"
+    t.check_constraint "rendered_disclosure_text IS NULL OR signature_method::text = 'portal_esign'::text AND char_length(rendered_disclosure_text) >= 1 AND char_length(rendered_disclosure_text) <= 100000", name: "tax_return_consents_rendered_disclosure_text_check"
     t.check_constraint "revocation_reason IS NULL OR char_length(revocation_reason::text) <= 500", name: "tax_return_consents_revocation_reason_check"
     t.check_constraint "revoked_at IS NOT NULL OR revoked_by_id IS NULL AND revocation_reason IS NULL", name: "tax_return_consents_revocation_check"
     t.check_constraint "signature_method::text <> 'portal_esign'::text OR signer_user_id IS NOT NULL AND signer_ip_hash IS NOT NULL AND signer_user_agent IS NOT NULL", name: "tax_return_consents_esign_evidence_check"

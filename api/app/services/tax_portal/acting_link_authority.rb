@@ -16,14 +16,16 @@ module TaxPortal
   #   link management, like any basis not listed above).
   # - form_8821 and sec_7216_disclosure_consent: strictly view and download.
   #
-  # A self link is never revoked from the portal, by anyone: the taxpayer would
-  # lose their own access with no way back in. A Tax admin revokes it from Staff
-  # Portal Access.
+  # A self link, and the acting link itself, are never revoked from the
+  # portal: the person would lose their own access with no way back in. A Tax
+  # admin revokes them from Staff Portal Access.
   #
-  # The portal scope has no row level security policy on consents or clients,
-  # and holds SELECT only on account links, so every action runs in
-  # TenantScope.as_tax_system (audited on entry) and every query pins the
-  # link's organization_id and tax_client_id itself.
+  # Consents, the client and its templates are read and written in the portal
+  # scope (TenantScope.with_tax_portal) under row level security. The portal
+  # scope holds SELECT only on active account links, so a compromised portal
+  # request can never activate a pending link; listing every link and
+  # revoking one run through .within after the portal scope has closed and
+  # this authority has allowed them.
   class ActingLinkAuthority
     Decision = Data.define(:allowed, :code, :reason) do
       def allowed?
@@ -36,10 +38,12 @@ module TaxPortal
     INSUFFICIENT = "portal_authority_insufficient"
     VIEW_ONLY = "portal_view_only_link"
     SELF_LINK_ADMIN_ONLY = "portal_self_link_admin_only"
+    OWN_LINK_ADMIN_ONLY = "portal_own_link_admin_only"
     ALLOWED = Decision.new(allowed: true, code: nil, reason: nil)
 
     # Runs the block as the Tax system, audited as this link acting for its
-    # user. The caller pins organization_id and tax_client_id on every query.
+    # user. Only for link listing and revocation an authority already allowed;
+    # the caller pins organization_id and tax_client_id on every query.
     def self.within(link, action:, &)
       TenantScope.as_tax_system(
         reason: "Tax Client Portal acting link",
@@ -85,7 +89,7 @@ module TaxPortal
           ALLOWED
         end
       else
-        deny("This link may view and download consents only")
+        deny("This link may view and download consents only", code: view_only? ? VIEW_ONLY : INSUFFICIENT)
       end
     end
 
@@ -100,6 +104,7 @@ module TaxPortal
       decision = manage_links_decision
       return decision unless decision.allowed?
       return deny("A self link is revoked only by a Tax admin", code: SELF_LINK_ADMIN_ONLY) if target.relationship == "self"
+      return deny("The link you're acting through is revoked only by a Tax admin", code: OWN_LINK_ADMIN_ONLY) if target.id == link.id
 
       ALLOWED
     end

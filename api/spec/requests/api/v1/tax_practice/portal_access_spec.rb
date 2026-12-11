@@ -33,11 +33,19 @@ RSpec.describe "Api::V1::TaxPractice::PortalAccess", type: :request do
   before do
     RlsDatabase.reset_isolated_runtime_cache!
     tax_workspace_on!(organization)
+    client_portal_on!(organization)
     tax_grant!(tax_admin, organization, tax_role: "admin")
     tax_grant!(preparer, organization)
   end
 
   after { RlsDatabase.reset_isolated_runtime_cache! }
+
+  def client_portal_on!(org)
+    TenantScope.as_system(reason: "Spec client portal switch") do
+      OrganizationModuleSwitch.create!(organization: org, key: OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY,
+        turned_on_at: Time.current)
+    end
+  end
 
   def invite!(invitation, user: tax_admin, path: base_path)
     post "#{path}/invitations", params: { invitation: invitation }, headers: tax_sign_in(user), as: :json
@@ -134,6 +142,25 @@ RSpec.describe "Api::V1::TaxPractice::PortalAccess", type: :request do
     as_tax_staff(organization) { client.update!(filing_status: "married_filing_jointly") }
     invite!({ relationship: "spouse", invited_email: "spouse@example.test", authorization_basis: "joint_return_spouse" })
     expect(response).to have_http_status(:created), response.body
+  end
+
+  it "refuses new invitations while the client portal is off, but still lists and revokes links" do
+    invite!({ relationship: "self", invited_email: "taxpayer@example.test" })
+    link_id = response.parsed_body.dig("link", "id")
+    TenantScope.as_system(reason: "Spec client portal switch off") do
+      OrganizationModuleSwitch.where(organization: organization, key: OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY)
+        .update_all(turned_off_at: Time.current, turned_off_by_id: tax_admin.id, off_reason: "Spec portal switch off")
+    end
+
+    invite!({ relationship: "self", invited_email: "second@example.test" })
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("tax_portal_disabled")
+    expect(tax_audit_entries.last).to have_attributes(outcome: "denied", http_status: 403, reason: "org.tax_practice.client_portal is off")
+
+    get base_path, headers: tax_sign_in(tax_admin)
+    expect(response.parsed_body.fetch("links").pluck("id")).to eq([ link_id ])
+    post "#{base_path}/#{link_id}/revoke", headers: tax_sign_in(tax_admin), as: :json
+    expect(response).to have_http_status(:ok), response.body
   end
 
   it "refuses an archived client and another organization's client" do

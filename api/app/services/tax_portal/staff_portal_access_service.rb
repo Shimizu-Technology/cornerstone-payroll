@@ -45,7 +45,11 @@ module TaxPortal
     end
 
     # An Invitation, or a Refusal naming the fields (never their values).
+    # Holds the client FOR NO KEY UPDATE until the caller's transaction ends,
+    # so concurrent invitations for one client never both pass the duplicate
+    # checks, and the client can't be archived meanwhile.
     def invite(attributes)
+      @tax_client = TaxClient.for_organization(@organization).lock("FOR NO KEY UPDATE").find(@tax_client.id)
       return refuse(:unprocessable_content, "tax_client_archived", "An archived client can't be invited to the portal") if @tax_client.archived?
       return refuse(:unprocessable_content, "tax_client_internal", "The firm's internal client has no portal") if @tax_client.internal?
 
@@ -65,6 +69,11 @@ module TaxPortal
           %w[expires_in_days])
       end
 
+      notes = attributes[:authorization_notes]
+      unless notes.nil? || notes.is_a?(String)
+        return refuse(:unprocessable_content, "portal_invite_invalid", "authorization_notes must be text", %w[authorization_notes])
+      end
+
       basis = attributes[:authorization_basis].to_s.strip.downcase.presence
       basis_refusal, document, consent = relationship == "self" ? self_basis(basis, attributes) : non_self_basis(basis, relationship, attributes)
       return basis_refusal if basis_refusal
@@ -76,7 +85,7 @@ module TaxPortal
       link = TaxClientAccountLink.new(
         organization: @organization, tax_client: @tax_client, relationship: relationship,
         authorization_basis: relationship == "self" ? "self" : basis, authority_document: document, tax_return_consent: consent,
-        authorization_notes: attributes[:authorization_notes].presence,
+        authorization_notes: notes.presence,
         notification_preference: attributes[:notification_preference].presence || "email",
         status: "invited", invite_token_digest: digest, invite_expires_at: lifetime.from_now,
         invited_by: @actor, invited_email: email
@@ -166,9 +175,11 @@ module TaxPortal
       days.days if days&.between?(1, MAX_INVITE_DAYS)
     end
 
+    # Held FOR NO KEY UPDATE so it can't be deleted before the link commits.
     def authority_document(value)
       id = record_id(value)
-      document = id && TaxReturnDocument.for_organization(@organization).where(tax_client_id: @tax_client.id).live.find_by(id: id)
+      document = id && TaxReturnDocument.for_organization(@organization).where(tax_client_id: @tax_client.id).live
+        .lock("FOR NO KEY UPDATE").find_by(id: id)
       document if document&.downloadable?
     end
 

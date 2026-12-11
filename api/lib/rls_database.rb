@@ -487,6 +487,11 @@ module RlsDatabase
         %i[client_column visible_column condition commands insert_condition update_condition organization_wide],
         required: (:client_column unless organization_wide))
       raise ArgumentError, "An organization_wide portal policy has no client_column" if organization_wide && portal[:client_column]
+      # An organization's shared, non-client rows (active stages, published
+      # templates) are read-only to every portal session.
+      if organization_wide && tax_commands(portal.fetch(:commands, [ :select ])) != [ :select ]
+        raise ArgumentError, "An organization_wide portal policy is read-only"
+      end
 
       read = scoped.call("portal")
       read += " AND #{column.call(portal[:client_column])} = #{helper.call('app_try_tax_client_id')}" unless organization_wide

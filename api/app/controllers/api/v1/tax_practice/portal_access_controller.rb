@@ -14,6 +14,10 @@ module Api
       #   the database keeps the token's SHA-256 digest and the audit entry
       #   neither the token nor the email.
       # - revoke takes effect at once: the link's next portal request is a 404.
+      # - While org.tax_practice.client_portal is off, invitations are a logged
+      #   403 tax_portal_disabled, so nothing new is sent while the portal is
+      #   dark; listing and revoking stay available so admins can always see
+      #   and end access.
       #
       # Every response is Cache-Control: private, no-store.
       class PortalAccessController < BaseController
@@ -21,6 +25,7 @@ module Api
         before_action :require_tax_admin!
         before_action :set_client
         before_action :set_link, only: :revoke
+        before_action :require_client_portal!, only: :invitations
 
         PERMITTED = %i[
           relationship authorization_basis invited_email authority_document_id tax_return_consent_id authorization_notes
@@ -98,6 +103,16 @@ module Api
         end
 
         private
+
+        def require_client_portal!
+          sql = ActiveRecord::Base.sanitize_sql_array([
+            "SELECT ? = ANY (active_switch_keys) FROM organization_module_runtime_state(?)",
+            OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY, tax_organization.id
+          ])
+          return if ActiveRecord::Base.uncached { ActiveRecord::Base.connection.select_value(sql) } == true
+
+          render_tax_denied(:forbidden, reason: "org.tax_practice.client_portal is off", code: "tax_portal_disabled")
+        end
 
         def set_client
           @client = find_tax_record!(TaxClient, params[:client_id])

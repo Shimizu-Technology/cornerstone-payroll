@@ -158,7 +158,7 @@ module DatabaseIntegrity
       TaxClientMasterGuards.schema_sql(schema, include_website: true) +
       TaxReturnWorkflowGuards.schema_sql(schema) +
       TaxReturnDocumentGuards.schema_sql(schema) +
-      TaxReturnConsentGuards.schema_sql(schema) +
+      TaxReturnConsentGuards.schema_sql(schema, include_rendered_text: true) +
       InvoiceTaxPracticeOriginGuards.schema_sql(schema) +
       PracticeOperationsGuards.schema_sql(schema) +
       TaxTransmittalGuards.schema_sql(schema) +
