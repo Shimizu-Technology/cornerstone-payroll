@@ -70,7 +70,21 @@ const shift = (id: string, name: string, reviewStatus: ShiftReviewStatus): Timek
   },
 });
 
-const shifts = [shift('101', 'Ana Cruz', 'pending'), shift('102', 'Alexandrina Featherstonehaugh-Montgomery', 'approved')];
+const cleanWaitingShift: TimekeepingShiftReviewItem = {
+  ...shift('103', 'Ben Santos', 'pending'),
+  has_exceptions: false,
+  location_flagged: false,
+  exceptions: [],
+  policy_summary: { meal_waiver_pending_employer_attestation: false, split_shift_emergency_pending_approval: false },
+  compensable_time: {
+    known_compensable_worked_seconds: 28800, original_worked_seconds: 28800, corrected_worked_seconds: null, weekly_worked_seconds: 115200,
+    weekly_overtime_threshold_seconds: 144000, weekly_overtime_seconds: 0, daily_over_8h: false, overtime_flagged: false,
+    overtime_authorization_status: 'not_applicable', compensable_regardless_of_ot_authorization: true,
+    notice: 'Known compensable worked time remains distinct from overtime authorization review.',
+  },
+};
+
+const shifts = [shift('101', 'Ana Cruz', 'pending'), cleanWaitingShift, shift('102', 'Alexandrina Featherstonehaugh-Montgomery', 'approved')];
 
 const hourTotals = (worked: string, overtime = '0.00'): WorkforceHoursTotals => ({
   shift_count: 6, denied_shift_count: 1, worked_seconds: 0, regular_seconds: 0, overtime_seconds: 0, paid_break_seconds: 0,
@@ -160,7 +174,7 @@ export async function mockPhoneLayoutApi(page: Page): Promise<void> {
       body = {
         company_id: 1, timezone: 'Pacific/Guam', workweek_starts_on_weekday: 0,
         assigned_review_groups: [{ id: 3, name: 'North Operations', code: 'NORTH', status: 'active' }],
-        summary: { total_shifts: 2, pending_count: 1, approved_count: 1, denied_count: 0, needs_correction_count: 0, exceptions_count: 2, overtime_flagged_count: 2 },
+        summary: { total_shifts: 3, pending_count: 2, approved_count: 1, denied_count: 0, needs_correction_count: 0, exceptions_count: 2, overtime_flagged_count: 2 },
         shifts, pagination: { next_cursor: null },
       };
     } else if (/^\/admin\/timekeeping_reviews\/shifts\/[^/]+$/.test(path)) {

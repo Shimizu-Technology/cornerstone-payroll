@@ -31,6 +31,7 @@ import {
 } from './timekeeping-review/ShiftFixDrawer';
 import {
   breakMinutesToSeconds,
+  canOneClickApprove,
   decisionReasonRequired,
   exceptionTypeLabel,
   findPendingSplitPairedShiftId,
@@ -39,6 +40,7 @@ import {
   formatGuamWorkDate,
   formatShiftBreakSummary,
   fromGuamLocalInput,
+  humanizeStatus,
   isShiftStillClockedIn,
   OT_STATUS_LABEL,
   REVIEW_STATUS_BADGE,
@@ -93,6 +95,8 @@ export default function TimekeepingShiftReview({
   // Decision form state
   const [decisionStatus, setDecisionStatus] = useState<ShiftDecisionStatus>('approved');
   const [otStatus, setOtStatus] = useState<OvertimeAuthorizationStatus>('not_applicable');
+  const [decisionStatusEdited, setDecisionStatusEdited] = useState(false);
+  const [otStatusEdited, setOtStatusEdited] = useState(false);
   const [decisionReason, setDecisionReason] = useState('');
 
   // Correction form state
@@ -123,6 +127,44 @@ export default function TimekeepingShiftReview({
   const selectionSeqRef = useRef(0);
   const workspaceSeqRef = useRef(0);
   const approvingIdsRef = useRef<Set<string>>(new Set());
+  const savingRef = useRef(false);
+  const drawerDraftRef = useRef<{
+    open: boolean;
+    dirty: boolean;
+    hasTimeEdits: boolean;
+    hasDecisionEdits: boolean;
+    selectedShift: TimekeepingShiftReviewItem | null;
+    decisionStatus: ShiftDecisionStatus;
+    otStatus: OvertimeAuthorizationStatus;
+    decisionReason: string;
+    corrClockIn: string;
+    corrClockOut: string;
+    corrPaidBreakMins: string;
+    corrUnpaidBreakMins: string;
+    corrClockInEdited: boolean;
+    corrClockOutEdited: boolean;
+    corrPaidBreakEdited: boolean;
+    corrUnpaidBreakEdited: boolean;
+    realBreakDrafts: RealBreakDrafts;
+  }>({
+    open: false,
+    dirty: false,
+    hasTimeEdits: false,
+    hasDecisionEdits: false,
+    selectedShift: null,
+    decisionStatus: 'approved',
+    otStatus: 'not_applicable',
+    decisionReason: '',
+    corrClockIn: '',
+    corrClockOut: '',
+    corrPaidBreakMins: '0',
+    corrUnpaidBreakMins: '0',
+    corrClockInEdited: false,
+    corrClockOutEdited: false,
+    corrPaidBreakEdited: false,
+    corrUnpaidBreakEdited: false,
+    realBreakDrafts: {},
+  });
 
   const hydrateFormsFromShift = useCallback((shift: TimekeepingShiftReviewItem) => {
     setDecisionStatus(
@@ -132,6 +174,8 @@ export default function TimekeepingShiftReview({
       shift.current_decision?.overtime_authorization_status
       ?? (shift.compensable_time.overtime_flagged ? 'pending' : 'not_applicable'),
     );
+    setDecisionStatusEdited(false);
+    setOtStatusEdited(false);
     setDecisionReason('');
     setCorrClockIn(toGuamLocalInput(shift.effective.clocked_in_at));
     setCorrClockOut(toGuamLocalInput(shift.effective.clocked_out_at));
@@ -172,6 +216,49 @@ export default function TimekeepingShiftReview({
       if (currentId) {
         const refreshedSelected = data.shifts.find((s) => s.id === currentId);
         if (refreshedSelected) {
+          const draft = drawerDraftRef.current;
+          if (draft.open && draft.dirty) {
+            const priorShift = draft.selectedShift;
+            const revisionChanged = Boolean(
+              priorShift
+              && priorShift.id === currentId
+              && priorShift.source_revision.revision_token !== refreshedSelected.source_revision.revision_token,
+            );
+            if (revisionChanged && priorShift) {
+              setConflictMessage(
+                'This shift was updated by another reviewer. Check the latest details before saving.',
+              );
+              setSelectedShift(refreshedSelected);
+              hydrateFormsFromShift(refreshedSelected);
+              if (draft.hasTimeEdits) {
+                setStaleCorrectionDraft({
+                  shiftId: priorShift.id,
+                  staleRevisionToken: priorShift.source_revision.revision_token,
+                  clockIn: draft.corrClockIn,
+                  clockOut: draft.corrClockOut,
+                  paidBreakMins: draft.corrPaidBreakMins,
+                  unpaidBreakMins: draft.corrUnpaidBreakMins,
+                  clockInEdited: draft.corrClockInEdited,
+                  clockOutEdited: draft.corrClockOutEdited,
+                  paidBreakEdited: draft.corrPaidBreakEdited,
+                  unpaidBreakEdited: draft.corrUnpaidBreakEdited,
+                  realBreaks: draft.realBreakDrafts,
+                  reason: draft.decisionReason.trim(),
+                });
+              } else if (draft.hasDecisionEdits) {
+                setStaleDecisionDraft({
+                  shiftId: priorShift.id,
+                  staleRevisionToken: priorShift.source_revision.revision_token,
+                  reviewStatus: draft.decisionStatus,
+                  otStatus: draft.otStatus,
+                  reason: draft.decisionReason.trim(),
+                });
+              }
+              return;
+            }
+            // Same revision with dirty drawer edits: keep the reviewer's draft intact.
+            return;
+          }
           setSelectedShift(refreshedSelected);
           hydrateFormsFromShift(refreshedSelected);
         }
@@ -199,7 +286,8 @@ export default function TimekeepingShiftReview({
     void loadWorkspace({ preserveSelection: true });
   }, [loadWorkspace]);
 
-  const closeDrawer = useCallback(() => {
+  const closeDrawer = useCallback((force = false) => {
+    if (!force && savingRef.current) return;
     ++selectionSeqRef.current;
     selectedShiftIdRef.current = null;
     setDrawerOpen(false);
@@ -307,11 +395,7 @@ export default function TimekeepingShiftReview({
   };
 
   const handleQuickApprove = async (shift: TimekeepingShiftReviewItem) => {
-    if (
-      approvingIdsRef.current.has(shift.id)
-      || shift.self_review_blocked
-      || isShiftStillClockedIn(shift)
-    ) {
+    if (approvingIdsRef.current.has(shift.id) || !canOneClickApprove(shift)) {
       return;
     }
 
@@ -323,7 +407,7 @@ export default function TimekeepingShiftReview({
       const res = await reviewsApi.createDecision(shift.id, {
         action_key: generateReviewActionKey(`approve-${shift.id}`),
         review_status: 'approved',
-        overtime_authorization_status: shift.compensable_time.overtime_flagged ? 'approved' : 'not_applicable',
+        overtime_authorization_status: 'not_applicable',
         reason: null,
         expected_correction_revision: shift.source_revision.correction_revision,
         expected_decision_number: shift.source_revision.decision_number,
@@ -368,6 +452,29 @@ export default function TimekeepingShiftReview({
   const hasRealBreakTouched = Object.values(realBreakDrafts).some((draft) => draft.touched);
   const hasTimeEdits =
     corrClockInEdited || corrClockOutEdited || corrPaidBreakEdited || corrUnpaidBreakEdited || hasRealBreakTouched;
+  const hasDecisionEdits = decisionStatusEdited || otStatusEdited || decisionReason.trim().length > 0;
+  const hasAttestEdits = attestReason.trim().length > 0 || attestEvidence.trim().length > 0;
+  const isDrawerDirty = drawerOpen && (hasTimeEdits || hasDecisionEdits || hasAttestEdits);
+
+  drawerDraftRef.current = {
+    open: drawerOpen,
+    dirty: isDrawerDirty,
+    hasTimeEdits,
+    hasDecisionEdits,
+    selectedShift,
+    decisionStatus,
+    otStatus,
+    decisionReason,
+    corrClockIn,
+    corrClockOut,
+    corrPaidBreakMins,
+    corrUnpaidBreakMins,
+    corrClockInEdited,
+    corrClockOutEdited,
+    corrPaidBreakEdited,
+    corrUnpaidBreakEdited,
+    realBreakDrafts,
+  };
 
   const submitCorrection = async (
     targetShift: TimekeepingShiftReviewItem,
@@ -459,6 +566,7 @@ export default function TimekeepingShiftReview({
     const targetShift = selectedShift;
     const targetSeq = selectionSeqRef.current;
 
+    savingRef.current = true;
     setSaving(true);
     setCorrectionStatus(null);
     setError('');
@@ -469,6 +577,7 @@ export default function TimekeepingShiftReview({
         await loadWorkspace({ preserveSelection: true });
       }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -479,10 +588,10 @@ export default function TimekeepingShiftReview({
     if (refreshBlockedShiftId === selectedShift.id) return;
     if (staleDecisionDraft && staleDecisionDraft.shiftId === selectedShift.id) return;
 
-    const trimmedReason = decisionReason.trim();
-    if (decisionReasonRequired(decisionStatus, otStatus) && !trimmedReason) return;
-
     const shouldApplyTimeEdits = hasTimeEdits && selectedShift.status === 'completed';
+    const trimmedReason = decisionReason.trim();
+    if (decisionReasonRequired(decisionStatus, otStatus, shouldApplyTimeEdits) && !trimmedReason) return;
+
     if (shouldApplyTimeEdits) {
       if (!corrClockIn || !corrClockOut) return;
       const preview = buildCorrectionPreview(selectedShift);
@@ -493,28 +602,41 @@ export default function TimekeepingShiftReview({
     const targetSeq = selectionSeqRef.current;
     const submittedStatus = decisionStatus;
     const submittedOtStatus = otStatus;
+    const otWasEdited = otStatusEdited;
     const submittedReason = trimmedReason || null;
 
+    savingRef.current = true;
     setSaving(true);
     setError('');
     setConflictMessage('');
     setCorrectionStatus(null);
+    let shiftForDecision = targetShift;
+    let correctionCommitted = false;
+    let resolvedOtStatus: OvertimeAuthorizationStatus = submittedOtStatus;
     try {
-      let shiftForDecision = targetShift;
       if (shouldApplyTimeEdits) {
-        const correctedShift = await submitCorrection(
-          targetShift,
-          targetSeq,
-          trimmedReason || 'Adjusted shift times during review',
-        );
+        const correctedShift = await submitCorrection(targetShift, targetSeq, trimmedReason);
         if (!correctedShift) return;
+        correctionCommitted = true;
         shiftForDecision = correctedShift;
+
+        // Recompute overtime authorization from the newly saved corrected shift so we never send stale not_applicable.
+        if (!otWasEdited) {
+          resolvedOtStatus = shiftForDecision.compensable_time.overtime_flagged
+            ? (shiftForDecision.current_decision?.overtime_authorization_status
+              && shiftForDecision.current_decision.overtime_authorization_status !== 'not_applicable'
+                ? shiftForDecision.current_decision.overtime_authorization_status
+                : 'pending')
+            : 'not_applicable';
+        } else if (shiftForDecision.compensable_time.overtime_flagged && resolvedOtStatus === 'not_applicable') {
+          resolvedOtStatus = 'pending';
+        }
       }
 
       const res = await reviewsApi.createDecision(shiftForDecision.id, {
         action_key: generateReviewActionKey(`decide-${shiftForDecision.id}`),
         review_status: submittedStatus,
-        overtime_authorization_status: submittedOtStatus,
+        overtime_authorization_status: resolvedOtStatus,
         reason: submittedReason,
         expected_correction_revision: shiftForDecision.source_revision.correction_revision,
         expected_decision_number: shiftForDecision.source_revision.decision_number,
@@ -532,24 +654,36 @@ export default function TimekeepingShiftReview({
             ? `Marked ${name}'s shift as Needs a fix.`
             : `Denied ${name}'s shift.`;
       setFeedback(msg);
-      closeDrawer();
+      closeDrawer(true);
       await loadWorkspace({ preserveSelection: false });
     } catch (err) {
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       if (err instanceof ApiError && err.status === 409) {
-        await refreshAfterConflict(targetShift.id, targetSeq, err.message, () => {
+        await refreshAfterConflict(shiftForDecision.id, targetSeq, err.message, () => {
           setStaleDecisionDraft({
-            shiftId: targetShift.id,
-            staleRevisionToken: targetShift.source_revision.revision_token,
+            shiftId: shiftForDecision.id,
+            staleRevisionToken: shiftForDecision.source_revision.revision_token,
             reviewStatus: submittedStatus,
-            otStatus: submittedOtStatus,
+            otStatus: resolvedOtStatus,
             reason: trimmedReason,
           });
         });
+      } else if (correctionCommitted) {
+        // Correction already saved and selectedShift already holds the fresh revision token.
+        // Keep the drawer open with updated shift state so retrying Approve submits cleanly without a 409.
+        setDecisionStatus(submittedStatus);
+        setOtStatus(resolvedOtStatus);
+        setDecisionReason(trimmedReason);
+        setError(
+          submittedStatus === 'approved'
+            ? "Times saved; approval didn't go through — try Approve again"
+            : "Times saved; review decision didn't go through — try saving again",
+        );
       } else {
         setError(err instanceof Error ? err.message : 'Failed to save review decision.');
       }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -566,6 +700,7 @@ export default function TimekeepingShiftReview({
     const targetShift = selectedShift;
     const targetSeq = selectionSeqRef.current;
 
+    savingRef.current = true;
     setSaving(true);
     setError('');
     setConflictMessage('');
@@ -604,6 +739,7 @@ export default function TimekeepingShiftReview({
         setError(err instanceof Error ? err.message : 'Failed to save employer confirmation.');
       }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -612,6 +748,8 @@ export default function TimekeepingShiftReview({
     if (!staleDecisionDraft || !selectedShift || staleDecisionDraft.shiftId !== selectedShift.id) return;
     setDecisionStatus(staleDecisionDraft.reviewStatus);
     setOtStatus(staleDecisionDraft.otStatus);
+    setDecisionStatusEdited(true);
+    setOtStatusEdited(true);
     setDecisionReason(staleDecisionDraft.reason);
     setStaleDecisionDraft(null);
     setConflictMessage('');
@@ -667,12 +805,13 @@ export default function TimekeepingShiftReview({
     selectedShift && staleDecisionDraft && staleDecisionDraft.shiftId === selectedShift.id,
   );
   const correctionPreview = selectedShift ? buildCorrectionPreview(selectedShift) : null;
-  const isDecisionReasonRequired = decisionReasonRequired(decisionStatus, otStatus);
+  const effectiveTimeEdits = Boolean(selectedShift && selectedShift.status === 'completed' && hasTimeEdits);
+  const isDecisionReasonRequired = decisionReasonRequired(decisionStatus, otStatus, effectiveTimeEdits);
   const isDecisionSubmitDisabled =
     isMutationBlocked
     || isDecisionBlockedByStaleDraft
     || (isDecisionReasonRequired && !decisionReason.trim())
-    || (hasTimeEdits && selectedShift?.status === 'completed' && (!corrClockIn || !corrClockOut || correctionPreview?.valid === false));
+    || (effectiveTimeEdits && (!corrClockIn || !corrClockOut || correctionPreview?.valid === false));
 
   const realBreaksStaleEdited = Boolean(
     staleCorrectionDraft && Object.values(staleCorrectionDraft.realBreaks).some((draft) => draft.touched),
@@ -995,11 +1134,18 @@ export default function TimekeepingShiftReview({
                   const name = workerDisplayName(shift);
                   const stillClockedIn = isShiftStillClockedIn(shift);
                   const needsAttn = shiftNeedsAttention(shift);
-                  const canQuickApprove =
-                    shift.current_review_status === 'pending'
-                    && !stillClockedIn
-                    && !shift.self_review_blocked;
+                  const canQuickApprove = canOneClickApprove(shift);
                   const isApproving = approvingShiftIds.has(shift.id);
+                  const drawerActionLabel =
+                    shift.current_review_status === 'approved' || shift.current_review_status === 'denied'
+                      ? 'Details'
+                      : shift.current_review_status === 'pending' && !canQuickApprove
+                        ? 'Review'
+                        : 'Fix';
+                  const drawerActionAriaLabel =
+                    drawerActionLabel === 'Details'
+                      ? `Details for ${name}'s shift`
+                      : `${drawerActionLabel} ${name}'s shift`;
                   const exceptionLabels = Array.from(
                     new Set(shift.exceptions.map((exc) => exceptionTypeLabel(exc.exception_type))),
                   );
@@ -1064,7 +1210,9 @@ export default function TimekeepingShiftReview({
                                 {' – '}
                                 {stillClockedIn
                                   ? 'Still clocked in'
-                                  : formatGuamClockTime(shift.effective.clocked_out_at!)}
+                                  : shift.effective.clocked_out_at
+                                    ? formatGuamClockTime(shift.effective.clocked_out_at)
+                                    : humanizeStatus(shift.status)}
                               </p>
 
                               <p className="text-xs text-neutral-500">
@@ -1130,11 +1278,7 @@ export default function TimekeepingShiftReview({
                                 type="button"
                                 variant={needsAttn && !canQuickApprove ? 'primary' : 'outline'}
                                 size="sm"
-                                aria-label={
-                                  shift.current_review_status === 'approved' || shift.current_review_status === 'denied'
-                                    ? `Details for ${name}'s shift`
-                                    : `Fix ${name}'s shift`
-                                }
+                                aria-label={drawerActionAriaLabel}
                                 className={
                                   needsAttn && !canQuickApprove
                                     ? 'min-h-11 bg-warning-600 text-white hover:bg-warning-700 sm:min-h-9'
@@ -1143,9 +1287,7 @@ export default function TimekeepingShiftReview({
                                 onClick={() => void openShiftDrawer(shift.id)}
                               >
                                 <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                                {shift.current_review_status === 'approved' || shift.current_review_status === 'denied'
-                                  ? 'Details'
-                                  : 'Fix'}
+                                {drawerActionLabel}
                               </Button>
                             </div>
                           </div>
@@ -1202,9 +1344,15 @@ export default function TimekeepingShiftReview({
           if (selectedShift) void openShiftDrawer(selectedShift.id);
         }}
         decisionStatus={decisionStatus}
-        onDecisionStatusChange={setDecisionStatus}
+        onDecisionStatusChange={(status) => {
+          setDecisionStatus(status);
+          setDecisionStatusEdited(true);
+        }}
         otStatus={otStatus}
-        onOtStatusChange={setOtStatus}
+        onOtStatusChange={(status) => {
+          setOtStatus(status);
+          setOtStatusEdited(true);
+        }}
         decisionReason={decisionReason}
         onDecisionReasonChange={setDecisionReason}
         isDecisionReasonRequired={isDecisionReasonRequired}

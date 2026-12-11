@@ -101,22 +101,43 @@ export function workerInitials(name: string): string {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
+const ACTIVE_SHIFT_STATUSES = new Set<string>(['working', 'on_break']);
+
 export function isShiftStillClockedIn(shift: TimekeepingShiftReviewItem): boolean {
-  return shift.status !== 'completed' || !shift.effective.clocked_out_at;
+  return ACTIVE_SHIFT_STATUSES.has(shift.status);
+}
+
+/**
+ * Only clean, completed, non-self-reviewed waiting shifts qualify for one-click Approve.
+ * Overtime, location, exception, or active/incomplete shifts route through the Review drawer.
+ */
+export function canOneClickApprove(shift: TimekeepingShiftReviewItem): boolean {
+  return (
+    shift.current_review_status === 'pending'
+    && shift.status === 'completed'
+    && Boolean(shift.effective.clocked_out_at)
+    && !shift.self_review_blocked
+    && !shift.compensable_time.overtime_flagged
+    && !shift.location_flagged
+    && !shift.has_exceptions
+    && shift.exceptions.length === 0
+  );
 }
 
 export function shiftNeedsAttention(shift: TimekeepingShiftReviewItem): boolean {
   return (
     isShiftStillClockedIn(shift)
     || shift.has_exceptions
+    || shift.exceptions.length > 0
     || Boolean(shift.location_flagged)
+    || (shift.compensable_time.overtime_flagged && shift.current_review_status !== 'approved')
     || shift.current_review_status === 'needs_correction'
   );
 }
 
 /**
  * Plain-English break label (fixes p1.12 nit #4: short <30 min meal breaks
- * never read as "Unpaid Meal · Paid").
+ * never read as "Unpaid Meal · Paid", while preserving qualifying unpaid meal detail).
  */
 export function formatBreakLabel(
   shiftBreak: Pick<TimekeepingShiftBreak, 'break_type' | 'paid' | 'duration_seconds' | 'qualifying_unpaid_meal'>,
@@ -130,7 +151,9 @@ export function formatBreakLabel(
       }
       return 'Meal break · Paid';
     }
-    return 'Meal break · Unpaid';
+    return shiftBreak.qualifying_unpaid_meal
+      ? 'Meal break · Unpaid · Qualifying unpaid meal'
+      : 'Meal break · Unpaid';
   }
   if (type === 'on_duty_meal') {
     return shiftBreak.paid ? 'On-duty meal · Paid' : 'On-duty meal · Unpaid';
@@ -244,8 +267,9 @@ export function formatGuamDateTime(iso: string): string {
 export function decisionReasonRequired(
   status: ShiftDecisionStatus,
   overtimeStatus: OvertimeAuthorizationStatus,
+  hasTimeEdits = false,
 ): boolean {
-  return status !== 'approved' || overtimeStatus === 'denied_unauthorized';
+  return status !== 'approved' || overtimeStatus === 'denied_unauthorized' || hasTimeEdits;
 }
 
 export function decisionReasonLabel(required: boolean): string {
@@ -255,6 +279,7 @@ export function decisionReasonLabel(required: boolean): string {
 export function decisionReasonHelperText(
   status: ShiftDecisionStatus,
   overtimeStatus: OvertimeAuthorizationStatus,
+  hasTimeEdits = false,
 ): string {
   if (status === 'needs_correction') {
     return 'Required for Needs a fix so the employee knows what to fix.';
@@ -265,12 +290,16 @@ export function decisionReasonHelperText(
   if (overtimeStatus === 'denied_unauthorized') {
     return 'Required when marking overtime unapproved so the record shows why (worked hours are still paid).';
   }
+  if (hasTimeEdits) {
+    return 'Required when changing shift times or breaks so the employee and audit log show why.';
+  }
   return 'Optional when approving a shift. Leave blank to approve without a note.';
 }
 
 export function decisionReasonPlaceholder(
   status: ShiftDecisionStatus,
   overtimeStatus: OvertimeAuthorizationStatus,
+  hasTimeEdits = false,
 ): string {
   if (status === 'needs_correction') {
     return 'Explain what needs to be fixed on this shift';
@@ -280,6 +309,9 @@ export function decisionReasonPlaceholder(
   }
   if (overtimeStatus === 'denied_unauthorized') {
     return 'Explain why overtime was not approved';
+  }
+  if (hasTimeEdits) {
+    return 'Explain why shift times or breaks were changed';
   }
   return 'Optional note for the employee or audit log';
 }

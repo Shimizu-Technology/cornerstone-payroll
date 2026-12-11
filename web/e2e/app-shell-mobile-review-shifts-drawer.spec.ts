@@ -46,8 +46,9 @@ for (const viewport of MOBILE_VIEWPORTS) {
       const maxTop = Math.max(...chipMetrics.tops);
       expect(maxTop - minTop, `filter chips wrapped: ${JSON.stringify(chipMetrics.rects)}`).toBeLessThanOrEqual(1.5);
 
-      // Open Fix drawer on Ana Cruz's waiting shift
-      await page.getByRole('button', { name: "Fix Ana Cruz's shift" }).click();
+      // Flagged waiting shift (Ana Cruz has OT/exceptions) must route to Review drawer, never one-click Approve
+      await expect(page.getByRole('button', { name: "Approve Ana Cruz's shift" })).toHaveCount(0);
+      await page.getByRole('button', { name: "Review Ana Cruz's shift" }).click();
       const drawer = page.getByTestId('shift-fix-drawer');
       await expect(drawer).toBeVisible();
       await expect(drawer.getByLabel('Clock in')).toBeVisible();
@@ -126,12 +127,12 @@ for (const viewport of MOBILE_VIEWPORTS) {
       await drawer.getByLabel('Note for employee (required)').fill('Please confirm meal break time');
       await expect(drawer.getByRole('button', { name: 'Needs a fix' })).toBeEnabled();
 
-      // Close drawer and verify one-click Approve works without a modal
+      // Close drawer and verify one-click Approve works on a clean waiting shift without a modal
       await drawer.getByRole('button', { name: 'Close shift details' }).click();
       await expect(drawer).toBeHidden();
 
-      await page.getByRole('button', { name: "Approve Ana Cruz's shift" }).click();
-      await expect(page.getByText(/Approved Ana Cruz's shift/).first()).toBeVisible();
+      await page.getByRole('button', { name: "Approve Ben Santos's shift" }).click();
+      await expect(page.getByText(/Approved Ben Santos's shift/).first()).toBeVisible();
     });
   });
 }

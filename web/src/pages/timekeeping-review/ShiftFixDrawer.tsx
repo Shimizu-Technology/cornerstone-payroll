@@ -192,8 +192,11 @@ export function ShiftFixDrawer({
 }: ShiftFixDrawerProps) {
   const noteId = useId();
   const formId = useId();
+  const statusRadioName = useId();
 
   const stillClockedIn = shift ? isShiftStillClockedIn(shift) : false;
+  const shiftNotCompleted = shift ? shift.status !== 'completed' : false;
+  const effectiveTimeEdits = Boolean(shift && shift.status === 'completed' && hasTimeEdits);
   const longBreakSources = shift?.long_break_corrections ?? [];
   const breakTotalsFromPreview = Boolean(
     correctionPreview && (correctionPreview.usingRealBreaks || correctionPreview.clearing),
@@ -245,8 +248,9 @@ export function ShiftFixDrawer({
   return (
     <Dialog
       open={open}
+      dismissOnEscape={!saving}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen) onClose();
+        if (!nextOpen && !saving) onClose();
       }}
       placement="right"
     >
@@ -278,8 +282,11 @@ export function ShiftFixDrawer({
           <button
             type="button"
             aria-label="Close shift details"
-            onClick={onClose}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-neutral-200 bg-white text-neutral-600 transition hover:bg-neutral-50 hover:text-neutral-900"
+            disabled={saving}
+            onClick={() => {
+              if (!saving) onClose();
+            }}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-neutral-200 bg-white text-neutral-600 transition hover:bg-neutral-50 hover:text-neutral-900 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -311,7 +318,11 @@ export function ShiftFixDrawer({
                     {reviewStatusLabel(shift.current_review_status)}
                   </Badge>
                   {stillClockedIn && <Badge variant="warning">Still clocked in</Badge>}
-                  {shift.effective.corrected && <Badge variant="outline">Edited</Badge>}
+                  {shift.effective.corrected && (
+                    <Badge variant="outline">
+                      Edited (revision {shift.source_revision.correction_revision})
+                    </Badge>
+                  )}
                   {shift.location_flagged && <Badge variant="warning">Location check</Badge>}
                   {shift.compensable_time.overtime_flagged && (
                     <Badge variant="warning">
@@ -693,8 +704,8 @@ export function ShiftFixDrawer({
 
                 {/* Review Decision Selector */}
                 <section aria-label="Review decision" className="min-w-0 space-y-3 border-t border-neutral-200 pt-4">
-                  <div className="space-y-1.5">
-                    <span className={FIELD_LABEL}>Review status</span>
+                  <fieldset className="space-y-1.5">
+                    <legend className={FIELD_LABEL}>Review status</legend>
                     <div
                       role="radiogroup"
                       aria-label="Review status"
@@ -702,12 +713,13 @@ export function ShiftFixDrawer({
                     >
                       {(
                         [
-                          { value: 'approved', label: 'Approve', disabled: stillClockedIn },
+                          { value: 'approved', label: 'Approve', disabled: shiftNotCompleted },
                           { value: 'needs_correction', label: 'Needs a fix', disabled: false },
                           { value: 'denied', label: 'Deny', disabled: false },
                         ] as const
                       ).map((option) => {
                         const active = decisionStatus === option.value;
+                        const optionDisabled = isMutationBlocked || option.disabled;
                         const activeClasses =
                           option.value === 'approved'
                             ? 'border-success-600 bg-success-50 text-success-900 ring-1 ring-success-600'
@@ -715,25 +727,31 @@ export function ShiftFixDrawer({
                               ? 'border-warning-600 bg-warning-50 text-warning-900 ring-1 ring-warning-600'
                               : 'border-danger-600 bg-danger-50 text-danger-900 ring-1 ring-danger-600';
                         return (
-                          <button
+                          <label
                             key={option.value}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            disabled={isMutationBlocked || option.disabled}
-                            onClick={() => onDecisionStatusChange(option.value)}
-                            className={`min-h-11 sm:min-h-10 rounded-xl border px-2.5 py-2 text-center text-xs sm:text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 disabled:cursor-not-allowed disabled:opacity-50 ${
+                            className={`relative flex min-h-11 sm:min-h-10 items-center justify-center rounded-xl border px-2.5 py-2 text-center text-xs sm:text-sm font-semibold transition focus-within:outline-none focus-within:ring-2 focus-within:ring-primary-300 ${
+                              optionDisabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
+                            } ${
                               active
                                 ? activeClasses
                                 : 'border-neutral-300 bg-white text-neutral-700 hover:bg-neutral-50'
                             }`}
                           >
-                            {option.label}
-                          </button>
+                            <input
+                              type="radio"
+                              name={statusRadioName}
+                              value={option.value}
+                              checked={active}
+                              disabled={optionDisabled}
+                              onChange={() => onDecisionStatusChange(option.value)}
+                              className="absolute inset-0 m-0 h-full w-full cursor-pointer appearance-none opacity-0 disabled:cursor-not-allowed"
+                            />
+                            <span>{option.label}</span>
+                          </label>
                         );
                       })}
                     </div>
-                  </div>
+                  </fieldset>
 
                   {showOvertimeSelector && (
                     <div className="min-w-0 space-y-1">
@@ -764,7 +782,7 @@ export function ShiftFixDrawer({
                       id={noteId}
                       rows={3}
                       required={isDecisionReasonRequired}
-                      placeholder={decisionReasonPlaceholder(decisionStatus, otStatus)}
+                      placeholder={decisionReasonPlaceholder(decisionStatus, otStatus, effectiveTimeEdits)}
                       value={decisionReason}
                       disabled={isMutationBlocked}
                       onChange={(e) => onDecisionReasonChange(e.target.value)}
@@ -776,7 +794,7 @@ export function ShiftFixDrawer({
                           : 'text-neutral-500'
                       }`}
                     >
-                      {decisionReasonHelperText(decisionStatus, otStatus)}
+                      {decisionReasonHelperText(decisionStatus, otStatus, effectiveTimeEdits)}
                     </p>
                   </div>
                 </section>
@@ -875,10 +893,15 @@ export function ShiftFixDrawer({
                       Out:{' '}
                       {shift.original.clocked_out_at
                         ? formatGuamDateTime(shift.original.clocked_out_at)
-                        : 'Still clocked in'}
+                        : stillClockedIn
+                          ? 'Still clocked in'
+                          : humanizeStatus(shift.status)}
                     </p>
                     <p>
                       Worked: {formatSecondsAsHours(shift.original.worked_seconds)} · {shiftSourceLabel(shift)}
+                      {shift.effective.corrected && (
+                        <> · Edited (revision {shift.source_revision.correction_revision})</>
+                      )}
                     </p>
                   </section>
 
@@ -1040,11 +1063,11 @@ export function ShiftFixDrawer({
                         {shift.corrections.map((corr) => (
                           <li key={corr.id} className="rounded-lg border border-neutral-200 bg-white p-2 break-words">
                             <span className="font-semibold text-neutral-900">
-                              Edit #{corr.revision_number}
+                              Edited (revision {corr.revision_number})
                             </span>
                             {' — '}
                             {formatSecondsAsHours(corr.corrected_worked_seconds)} (
-                            {formatGuamTime(corr.corrected_clocked_in_at)} → {formatGuamTime(corr.corrected_clocked_out_at)})
+                            {formatGuamDateTime(corr.corrected_clocked_in_at)} → {formatGuamDateTime(corr.corrected_clocked_out_at)})
                             <span className="mt-0.5 block text-neutral-500">
                               Note: {corr.reason} · By {corr.actor_name || `User #${corr.actor_user_id}`} on{' '}
                               {formatGuamDateTime(corr.recorded_at)}
@@ -1057,6 +1080,9 @@ export function ShiftFixDrawer({
 
                   {/* Pay-policy context */}
                   <section aria-label="Pay-policy details" className="space-y-1 border-t border-neutral-200 pt-2 text-neutral-500">
+                    {shift.compensable_time.notice && (
+                      <p className="text-neutral-600">{shift.compensable_time.notice}</p>
+                    )}
                     <p>
                       Workweek starts: {WEEKDAY_NAMES[shift.pay_policy.workweek.starts_on_weekday] ?? 'Sunday'} ({shift.pay_policy.workweek.workweek_started_on}, {humanizeStatus(shift.pay_policy.workweek.confirmation_status)})
                     </p>
