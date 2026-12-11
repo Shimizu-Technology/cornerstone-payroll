@@ -305,7 +305,7 @@ function readIconName(container: Element): string | null {
 
 function readLinks(container: Element): RenderedSidebarItem[] {
   return Array.from(container.querySelectorAll('a')).map((link) => ({
-    label: link.querySelector('span')?.textContent?.trim() ?? link.textContent?.trim() ?? '',
+    label: link.querySelector('[data-nav-label]')?.textContent?.trim() ?? link.querySelector('span')?.textContent?.trim() ?? link.textContent?.trim() ?? '',
     href: link.getAttribute('href'),
     icon: readIconName(link),
   }));
@@ -440,6 +440,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
       ? [
           item('Review shifts', '/companies/7/timekeeping-review', 'lucide-clock'),
           item('Work schedules', '/companies/7/timekeeping-assignments', 'lucide-calendar-range'),
+          item('Client & task choices', '/companies/7/timekeeping-practice-choices', 'lucide-list-tree'),
           item('Time-clock kiosks', '/companies/7/timekeeping-kiosks', 'lucide-tablet'),
           item('Hours exports', '/companies/7/timekeeping-review?tab=report', 'lucide-file-down'),
           item('Timekeeping activity', '/companies/7/timekeeping-activity-history', 'lucide-history'),
@@ -594,7 +595,7 @@ const BEFORE_PRIMARY_CLIENT = (portals: boolean): string[] => [
 const BEFORE_TOOLS_ADMIN = ['/tools/timecard-ocr', '/tools/transmittals', '/tools/finance', '/reports/client-profitability', '/tools/invoices', '/tools/expenses'];
 const BEFORE_TOOLS_NON_ADMIN = ['/tools/timecard-ocr', '/tools/transmittals'];
 const BEFORE_TIMEKEEPING_DEMO = [
-  '/companies/7/timekeeping-assignments', '/companies/7/timekeeping-kiosks', '/companies/7/timekeeping-review', '/companies/7/timekeeping-roles-access',
+  '/companies/7/timekeeping-assignments', '/companies/7/timekeeping-practice-choices', '/companies/7/timekeeping-kiosks', '/companies/7/timekeeping-review', '/companies/7/timekeeping-roles-access',
   '/companies/7/timekeeping-location-rules', '/companies/7/timekeeping-workforce-exports', '/companies/7/timekeeping-activity-history',
 ];
 const BEFORE_SETTINGS = (role: TestRole, demo: boolean, portals: boolean): string[] => {

@@ -171,6 +171,20 @@ describe('Re-keying log navigation', () => {
   });
 });
 
+describe('Similar timekeeping choice pages', () => {
+  it('tells Work schedules apart from Client & task choices with a short hint under each', () => {
+    actor.delegated = true;
+    actor.demo = true;
+    render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    const schedules = screen.getByRole('link', { name: 'Work schedules' });
+    const clients = screen.getByRole('link', { name: 'Client & task choices' });
+    expect(schedules.getAttribute('href')).toBe('/companies/7/timekeeping-assignments');
+    expect(clients.getAttribute('href')).toBe('/companies/7/timekeeping-practice-choices');
+    expect(schedules.textContent).toContain('Sites and work categories for hourly staff');
+    expect(clients.textContent).toContain('The practice’s clients, categories and tasks');
+  });
+});
+
 describe('Account menu', () => {
   it('switches a dual-role login to its employee app and time entry only when the server names them', () => {
     const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);

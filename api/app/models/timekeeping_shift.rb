@@ -17,6 +17,7 @@ class TimekeepingShift < ApplicationRecord
   has_many :corrections, class_name: "TimekeepingShiftCorrection", foreign_key: :shift_id, dependent: :restrict_with_error
   has_many :review_decisions, class_name: "TimekeepingShiftReviewDecision", foreign_key: :shift_id, dependent: :restrict_with_error
   has_one :work_choice_record, class_name: "TimekeepingWorkChoiceRecord", foreign_key: :shift_id, dependent: :restrict_with_error
+  has_one :work_attribution, -> { order(:id) }, class_name: "TimekeepingWorkAttribution", foreign_key: :shift_id, dependent: :restrict_with_error
 
   scope :active, -> { where(status: ACTIVE_STATUSES) }
   scope :not_undone, -> { where.not(status: "undone") }

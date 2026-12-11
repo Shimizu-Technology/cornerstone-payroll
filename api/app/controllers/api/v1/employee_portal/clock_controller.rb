@@ -25,6 +25,7 @@ module Api
             site_id: input["site_id"],
             work_category_id: input["work_category_id"],
             assignment_version: input["assignment_version"],
+            practice_choice: input["practice_choice"],
             location: input["location"]
           )
           skip_default_audit_log!

@@ -39,6 +39,8 @@ interface NavItem {
   href: string;
   icon: React.ReactNode;
   count?: number;
+  /** A short second line that tells two similar names apart. */
+  hint?: string;
   /** For entries that open one tab of a page (?tab=): whether the page's current tab is this entry's. */
   matchesTab?: (tab: string | null) => boolean;
   /** Alternate URLs that open the same page, so this sidebar item stays highlighted there too. */
@@ -225,7 +227,12 @@ function CollapsedNavLink({
         )}
       >
         {item.icon}
-        {!collapsed && <span>{item.name}</span>}
+        {!collapsed && (item.hint ? (
+          <span className="flex flex-col leading-tight">
+            <span data-nav-label="">{item.name}</span>
+            <span className="text-xs font-normal text-neutral-600">{item.hint}</span>
+          </span>
+        ) : <span data-nav-label="">{item.name}</span>)}
         {!!item.count && <span className={cn('rounded-full bg-primary-100 px-2 py-0.5 text-xs font-bold tabular-nums text-primary-900', collapsed ? 'absolute -right-1 -top-1' : 'ml-auto')}>{item.count > 99 ? '99+' : item.count}</span>}
       </Link>
       {collapsed && <FloatingTooltip anchorRef={anchorRef} label={item.name} visible={tooltipVisible} />}
@@ -241,6 +248,7 @@ function toNavItems(group: VisibleNavigationGroup, navContext: NavigationContext
       href: entry.href(navContext),
       icon: <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />,
       count: entry.count?.(navContext),
+      hint: entry.hint,
       matchesTab: entry.matchesTab,
       alsoAt: entry.alsoAt,
     };

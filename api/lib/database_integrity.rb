@@ -10,6 +10,7 @@ require_relative "../db/migrate/support/payroll_bridge_overlap_evidence_guards"
 require_relative "../db/migrate/support/timekeeping_phone_clock_guards"
 require_relative "../db/migrate/support/timekeeping_breaks_and_recovery_guards"
 require_relative "../db/migrate/support/timekeeping_assignment_guards"
+require_relative "../db/migrate/support/timekeeping_practice_choice_guards"
 require_relative "../db/migrate/support/timekeeping_kiosk_guards"
 require_relative "../db/migrate/support/timekeeping_policy_settings_guards"
 require_relative "../db/migrate/support/timekeeping_shift_review_guards"
@@ -135,6 +136,7 @@ module DatabaseIntegrity
       TimekeepingPolicySettingsGuards.schema_sql +
       TimekeepingShiftReviewGuards.schema_sql +
       TimekeepingTimeOnlyGuards.schema_sql +
+      TimekeepingPracticeChoiceGuards.schema_sql +
       AuditLogAppendOnlyGuards.schema_sql(schema) +
       CompanyOrganizationMoveGuard.schema_sql(schema) +
       LoanScheduleGuards.schema_sql +

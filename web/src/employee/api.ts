@@ -55,6 +55,8 @@ export type EmployeeApiErrorKind =
   | 'assignment_changed' | 'site_not_assigned' | 'site_archived'
   | 'work_category_not_assigned' | 'work_category_archived' | 'no_active_assignment'
   | 'incomplete_work_choice'
+  | 'work_choice_retired' | 'work_choice_merged' | 'work_choices_unavailable'
+  | 'invalid_work_choice' | 'client_required' | 'category_required_for_task' | 'category_not_for_client'
   | 'invalid_minutes' | 'invalid_description' | 'time_entry_key_reused'
   | 'location_outside_site' | 'location_refused' | 'location_unavailable' | 'invalid_location' | 'location_rules_off';
 
@@ -62,13 +64,21 @@ export class EmployeeApiError extends Error {
   readonly kind: EmployeeApiErrorKind;
   readonly status: number | null;
   readonly retryAfterSeconds: number | null;
+  /** The client a merged client's work now belongs to, when the API names one (work_choice_merged). */
+  readonly replacementName: string | null;
 
-  constructor(kind: EmployeeApiErrorKind, status: number | null = null, retryAfterSeconds: number | null = null) {
+  constructor(
+    kind: EmployeeApiErrorKind,
+    status: number | null = null,
+    retryAfterSeconds: number | null = null,
+    replacementName: string | null = null,
+  ) {
     super(`Employee API ${kind}${status ? ` (${status})` : ''}`);
     this.name = 'EmployeeApiError';
     this.kind = kind;
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.replacementName = replacementName;
   }
 }
 
@@ -150,7 +160,12 @@ function retryAfter(header: string | null): number | null {
 }
 
 /** Only known codes affect the user-facing error. */
-export function errorForStatus(status: number, retryAfterHeader: string | null = null, code: unknown = null): EmployeeApiError {
+export function errorForStatus(
+  status: number,
+  retryAfterHeader: string | null = null,
+  code: unknown = null,
+  body: unknown = null,
+): EmployeeApiError {
   if (status === 401) return new EmployeeApiError('unauthorized', status);
   if (status === 403 && code === 'mfa_enrollment_required') return new EmployeeApiError('mfa_enrollment_required', status);
   if (status === 403 && code === 'mfa_required') return new EmployeeApiError('mfa_required', status);
@@ -184,6 +199,10 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'work_category_archived'
     || code === 'no_active_assignment'
     || code === 'incomplete_work_choice'
+    || code === 'invalid_work_choice'
+    || code === 'client_required'
+    || code === 'category_required_for_task'
+    || code === 'category_not_for_client'
     || code === 'invalid_minutes'
     || code === 'invalid_description'
     || code === 'invalid_location'
@@ -220,16 +239,26 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
     || code === 'work_date_not_covered_by_shift'
     || code === 'clock_action_key_reused'
     || code === 'assignment_changed'
+    || code === 'work_choice_retired'
+    || code === 'work_choice_merged'
+    || code === 'work_choices_unavailable'
     || code === 'time_entry_key_reused'
     || code === 'location_outside_site'
     || code === 'location_refused'
     || code === 'location_unavailable'
   )) {
-    return new EmployeeApiError(code, status);
+    return new EmployeeApiError(code, status, null, code === 'work_choice_merged' ? replacementName(body) : null);
   }
   if (status === 409) return new EmployeeApiError('conflict', status);
   if (status === 422 || status === 400) return new EmployeeApiError('invalid', status);
   return new EmployeeApiError('server', status);
+}
+
+/** The name of the client a merged one now belongs to, only if it is plain, short text. */
+function replacementName(body: unknown): string | null {
+  const replacement = record(record(body)?.replacement);
+  const name = replacement?.name;
+  return typeof name === 'string' && name.trim() !== '' && name.length <= 240 ? name.trim() : null;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -372,6 +401,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
 
     if (!response.ok) {
       let code: unknown = null;
+      let errorBody: unknown = null;
       let w4Problem: W4ApiProblem | undefined;
       const isW4 = url.pathname.startsWith(`${base.path}/employee/w4`);
       if ((isW4 && [403, 404, 409, 422, 503].includes(response.status)) || response.status === 403 || ((stepUp || method !== 'GET') && [409, 422, 429].includes(response.status))) {
@@ -379,12 +409,13 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
         const hint = stepUp && response.status === 403 ? reverificationHint(body) : null;
         if (hint) throw new StepUpRequiredError(hint);
         code = record(body)?.code ?? null;
+        errorBody = body;
         const message = record(body)?.error;
         if (isW4 && typeof code === 'string' && code.startsWith('w4_') && typeof message === 'string') {
           w4Problem = new W4ApiProblem(code, message);
         }
       }
-      const error = errorForStatus(response.status, response.headers.get('Retry-After'), code);
+      const error = errorForStatus(response.status, response.headers.get('Retry-After'), code, errorBody);
       if (error.kind === 'not_found' && linkId && url.pathname !== contextUrl.pathname && !signal?.aborted) {
         // A missing record and a closed link have the same response. Only the
         // separate context check can confirm that the link itself stopped working.
@@ -557,9 +588,17 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       linkId: string,
       actionKey: string,
       workChoice?: { siteId?: string | null; workCategoryId?: string | null; assignmentVersion?: number | null },
+      practiceChoice?: { clientId: string; categoryId?: string | null; taskId?: string | null },
       location?: ClockLocationReading | null,
     ): Promise<PhoneClockActionResult> {
       const body: Record<string, unknown> = { action_key: actionKey };
+      if (practiceChoice?.clientId) {
+        body.practice_choice = {
+          client_id: practiceChoice.clientId,
+          ...(practiceChoice.categoryId ? { category_id: practiceChoice.categoryId } : {}),
+          ...(practiceChoice.taskId ? { task_id: practiceChoice.taskId } : {}),
+        };
+      }
       if (location) body.location = locationBody(location);
       if (workChoice?.siteId) body.site_id = workChoice.siteId;
       if (workChoice?.workCategoryId) body.work_category_id = workChoice.workCategoryId;

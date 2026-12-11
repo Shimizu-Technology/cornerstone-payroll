@@ -951,6 +951,8 @@ Rails.application.routes.draw do
         resource :employee_organization, only: [ :show, :update ], controller: :employee_organization do
           post :save_role
         end
+        get "timekeeping_practice_choices", to: "timekeeping_practice_choices#index"
+        post "timekeeping_practice_choices/refresh", to: "timekeeping_practice_choices#refresh"
         get "timekeeping_assignments", to: "timekeeping_assignments#index"
         get "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#show_worker"
         put "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#assign_worker"

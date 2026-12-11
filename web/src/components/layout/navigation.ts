@@ -44,6 +44,7 @@ import {
   ListChecks,
   ListPlus,
   ListTodo,
+  ListTree,
   Mail,
   MailCheck,
   MapPin,
@@ -196,6 +197,8 @@ export interface NavigationEntry {
   label: string;
   /** Optional ⌘K display label when it differs from the sidebar label. */
   commandLabel?: string;
+  /** Short second line in the sidebar that tells two similar names apart. */
+  hint?: string;
   /** The name this page had before the Dec 2026 menu cleanup; ⌘K still finds it and says so. */
   formerLabel?: string;
   description: string;
@@ -700,6 +703,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   {
     id: 'timekeeping-assignments',
     label: 'Work schedules',
+    hint: 'Sites and work categories for hourly staff',
     formerLabel: 'Schedules & work choices',
     description: 'Manage employee work schedules and timekeeping assignments.',
     group: 'time',
@@ -709,6 +713,21 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
     icon: CalendarRange,
     keywords: ['timekeeping', 'schedules', 'assignments', 'work choices'],
+  },
+  {
+    id: 'timekeeping-practice-choices',
+    label: 'Client & task choices',
+    hint: 'The practice’s clients, categories and tasks',
+    description: 'Manage shared practice clients, categories, and tasks for staff time.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId
+        ? `/companies/${ctx.activeCompanyId}/timekeeping-practice-choices`
+        : '/timekeeping-practice-choices',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
+    icon: ListTree,
+    keywords: ['timekeeping', 'practice', 'clients', 'categories', 'tasks', 'choices'],
   },
   {
     id: 'timekeeping-kiosks',

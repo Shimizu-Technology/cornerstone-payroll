@@ -51,6 +51,7 @@ require Rails.root.join("db/migrate/20261208200200_validate_loan_deduction_sched
 require Rails.root.join("db/migrate/20261209140000_add_payroll_register_import_module_switch_key")
 require Rails.root.join("db/migrate/20261209140050_validate_payroll_register_import_module_switch_key")
 require Rails.root.join("db/migrate/20261209153000_add_kiosk_pin_self_set_and_worker_undo")
+require Rails.root.join("db/migrate/20261211020000_create_timekeeping_practice_choices")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
@@ -107,7 +108,9 @@ RSpec.describe CreateCompanyModuleSwitches do
         limit_worked_seconds = LimitTimekeepingShiftWorkedSeconds.new
         assignments_tables = CreateTimekeepingAssignmentsTables.new
         shift_review_tables = CreateTimekeepingShiftReviewTables.new
+        practice_choices = CreateTimekeepingPracticeChoices.new
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        practice_choices.suppress_messages { practice_choices.down }
         later_kiosk = later_kiosk_migrations
         loan_schedules = loan_schedule_migrations
         # CreateLoanDeductionSchedules#down uses LOCK TABLE ... NOWAIT to fail
@@ -219,6 +222,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         loan_schedules.reverse_each { |migration| migration.suppress_messages { migration.up } }
         register_import_key.suppress_messages { register_import_key.up }
         validate_register_import_key.suppress_messages { validate_register_import_key.up }
+        practice_choices.suppress_messages { practice_choices.up }
         expect(connection.select_value(<<~SQL)).to include("payroll.register_import", "timekeeping.phone_clock", "payroll.filing_corrections_and_notices")
           SELECT pg_get_constraintdef(oid) FROM pg_constraint
           WHERE conrelid = 'company_module_switches'::regclass AND conname = 'company_module_switches_key_check' AND convalidated
@@ -258,7 +262,7 @@ RSpec.describe CreateCompanyModuleSwitches do
       tables = CreateTimekeepingPhoneClockTables::TABLES
       child_tables = CreateTimekeepingBreaksAndRecoveryTables::NEW_TABLES
       migration = CreateTimekeepingPhoneClockTables.new
-      dependent_migrations = later_kiosk_migrations + [
+      dependent_migrations = [ CreateTimekeepingPracticeChoices.new ] + later_kiosk_migrations + [
         CreateTimekeepingShiftReviewTables.new,
         KioskPlainIndexMigration.wrap(IndexKioskCredentialsPinLookup.new),
         AddPinLookupDigestToKioskCredentials.new,
@@ -271,6 +275,7 @@ RSpec.describe CreateCompanyModuleSwitches do
       ]
       all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES +
         CreateTimekeepingKioskTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES +
+        CreateTimekeepingPracticeChoices::TABLES +
         [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s, AddSiteLocationRules::TABLE.to_s ]
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")

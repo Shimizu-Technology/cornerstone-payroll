@@ -164,6 +164,14 @@ production:
     queue: default
     schedule: every day at 2am
 
+  # Keeps the practice clock's client, category and task choices in step with
+  # Cornerstone Tax. Only companies that have refreshed once and have Phone
+  # clock on; no-op until Tax is connected.
+  refresh_timekeeping_practice_choices:
+    class: TimekeepingPracticeChoicesRefreshJob
+    queue: default
+    schedule: every 15 minutes
+
   # Operations Board cycles for the new ChST day (#977). No-op, touching no
   # Tax table, until an organization turns on org.tax_practice.workspace.
   generate_practice_operation_cycles:
