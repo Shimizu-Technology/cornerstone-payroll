@@ -276,3 +276,17 @@ describe('sign-up helpers', () => {
     expect(birthDate({ month: '1', day: '1', year: '2025' }, now)).toBeNull();
   });
 });
+
+describe('parseContext terms', () => {
+  it('reads the terms in effect and whether this employee agreed', () => {
+    expect(parseContext({ terms: { version: '2026-12-11.terms-v1.privacy-static', title: 'Employee App Terms',
+      terms_url: '/legal/terms/1', privacy_url: '/privacy', accepted: false } }).terms).toEqual({
+      version: '2026-12-11.terms-v1.privacy-static', title: 'Employee App Terms', termsUrl: '/legal/terms/1', privacyUrl: '/privacy', accepted: false,
+    });
+  });
+
+  it('drops terms with an unsafe address, so nothing is asked from a bad payload', () => {
+    expect(parseContext({ terms: { version: 'v1', title: 'Terms', terms_url: 'javascript:alert(1)', privacy_url: '/privacy', accepted: false } }).terms)
+      .toBeUndefined();
+  });
+});

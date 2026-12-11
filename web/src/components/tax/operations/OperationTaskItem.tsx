@@ -1,5 +1,5 @@
 import { useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
-import { CheckCircle2, History, Link2, RotateCcw } from 'lucide-react';
+import { History, Link2, RotateCcw } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -183,19 +183,22 @@ export function OperationTaskItem({ task, siblings, readOnly = false, context, o
                 <RotateCcw aria-hidden="true" className="mr-2 h-4 w-4" />Reopen
               </Button>
             ) : (
-              <>
-                <Select
-                  aria-label={`Status of ${task.title}`}
-                  value={task.status}
-                  disabled={busy}
-                  onChange={(event) => act(() => taxWorkApi.updateOperationTask(task.id, { status: event.target.value as Exclude<OperationTaskStatus, 'done'> }))}
-                >
-                  {OPEN_STATUSES.map((status) => <option key={status} value={status}>{OPERATION_TASK_STATUS_LABELS[status]}</option>)}
-                </Select>
-                <Button type="button" loading={busy} disabled={waitingOn.length > 0} onClick={complete}>
-                  <CheckCircle2 aria-hidden="true" className="mr-2 h-4 w-4" />Complete
-                </Button>
-              </>
+              // One control: picking Done completes the task (asking for proof when it needs some).
+              <Select
+                aria-label={`Status of ${task.title}`}
+                value={task.status}
+                disabled={busy}
+                onChange={(event) => {
+                  const next = event.target.value as OperationTaskStatus;
+                  if (next === 'done') complete();
+                  else act(() => taxWorkApi.updateOperationTask(task.id, { status: next }));
+                }}
+              >
+                {OPEN_STATUSES.map((status) => <option key={status} value={status}>{OPERATION_TASK_STATUS_LABELS[status]}</option>)}
+                <option value="done" disabled={waitingOn.length > 0}>
+                  {waitingOn.length > 0 ? 'Done (finish earlier steps first)' : 'Done (mark complete)'}
+                </option>
+              </Select>
             )}
           </div>
         )}

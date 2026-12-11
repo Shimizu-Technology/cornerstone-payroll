@@ -144,6 +144,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/settings/audit-logs' },
   { path: '/settings/activity' },
   { path: '/settings/release-notes' },
+  { path: '/settings/employee-legal-text' },
   { path: '/settings/client-documents' },
   { path: '/settings/client-messages' },
   { path: '/settings/payroll-submissions' },

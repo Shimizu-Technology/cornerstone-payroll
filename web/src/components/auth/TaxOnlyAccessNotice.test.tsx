@@ -44,7 +44,7 @@ describe('TaxOnlyAccessNotice', () => {
     expect(link.getAttribute('href')).toBe('https://tax.example.test/staff/login');
 
     await user.click(screen.getByRole('button', { name: 'Sign out' }));
-    expect(mocks.signOut).toHaveBeenCalledWith({ redirectUrl: '/login' });
+    expect(mocks.signOut).toHaveBeenCalledWith({ redirectUrl: '/login', showSigningOut: true });
   });
 
   it('shows actionable admin guidance when tax_staff_entrance_url is absent', () => {

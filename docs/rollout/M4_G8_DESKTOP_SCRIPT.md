@@ -1,4 +1,4 @@
-# Gate G8 desktop acceptance script (Mark and Benjo)
+# Gate G8 desktop acceptance script (Cornerstone preparer and checker)
 
 **Gate:** G8a — Independent Cornerstone desktop acceptance before inviting any real client user (`MILESTONE_PLAN_FULL.md` § M4; [M4_GO_LIVE_RUNBOOK.md](M4_GO_LIVE_RUNBOOK.md)).
 **Companion phone script:** [M4_G8_PHONE_SCRIPT.md](M4_G8_PHONE_SCRIPT.md) (run separately on real iPhone and Android phones).
@@ -6,10 +6,11 @@
 **Date updated:** December 6, 2026 (`origin/main` `3f963cc08`).
 
 **Rules before you begin:**
-- Mark and Benjo each run this script **independently** and fill out **separate copies** in private evidence storage (never commit completed sheets, emails, codes, tokens, or backup codes to this public repo).
+- The Cornerstone preparer and the Cornerstone checker each run this script **independently** and fill out **separate copies** in private evidence storage (never commit completed sheets, emails, codes, tokens, or backup codes to this public repo).
 - Use the **isolated demo companies only**: **Harbor Finch Kitchen** (company ID **14**, `https://harborfinch.shimizu-technology.com`) and **Harbor Finch Catering** (company ID **15**, `https://harborfinch-catering.shimizu-technology.com`). Never invite anyone at MoSa's during G8a.
 - Only one reviewer uses a demo persona at a time. Sign out at the end of each section.
 - Every login requires **two-step sign-in** (live since December 5, 2026: SMS text code by default + backup codes, optional passkey once SMS/authenticator is set up, optional authenticator app).
+- **Time screens on the demo:** Harbor Finch Kitchen (ID 14) also has the time clock switched on, because it doubles as the time-tracking demo. Ignore the time screens (time clock, timesheets, hours approval) during this run. The MoSa's pilot covers the client portal and the employee app only, without time tracking.
 - On any **Fail**, write what you saw and the Guam time (ChST) in **Notes** and raise an issue. Stop immediately on any row marked **Stop on fail**.
 
 ---
@@ -18,11 +19,11 @@
 
 | Field | Value |
 |---|---|
-| Reviewer (`Mark` or `Benjo`) | |
+| Reviewer (Cornerstone preparer or checker) | |
 | Date & start/end time (ChST) | |
 | Desktop OS & browser | |
 | Deployed SHAs (Payroll web / employee API / employee site) | |
-| RLS status (`enforced`, 213/213 tables) & MFA (`REQUIRE_MFA=true`) confirmed | ☐ Yes ☐ No |
+| RLS status (`enforced`; enforced tables match `rls:status` EXPECT_RLS at the deployed SHA, for example 251/251 Payroll + 22 isolated Tax = 273 as of December 11, 2026) & MFA (`REQUIRE_MFA=true`) confirmed | ☐ Yes ☐ No |
 | Demo persona vault sheet ready | ☐ Yes |
 
 ---
@@ -35,7 +36,7 @@
 | D1.2 | Demo Client Manager · Payroll | Open the **Client Manager** invite (or sign in to an unenrolled demo login) in a clean browser profile. Complete two-step setup (SMS text code + save backup codes in the persona vault). | Clerk walks through two-step setup before Payroll loads. **Dashboard** shows **Harbor Finch Kitchen** only; nothing says "demo" or "practice". | ☐ Pass ☐ Fail | |
 | D1.3 | Demo Client Manager · Payroll | Sign out, then sign back in using a **backup code** ("Use another method"). Afterward, open **Account & security** and regenerate backup codes (save new set in vault). | Backup-code sign-in succeeds, consumes that code, and regeneration works. | ☐ Pass ☐ Fail | |
 | D1.4 | Employee 01 · Kitchen host (new browser profile) | After Employee 01 is active (from Phone script P1 or section 5 below), open a **brand-new browser profile or private window** on desktop and sign in at `https://harborfinch.shimizu-technology.com`. | Clerk challenges the new device/session and requires the second step (SMS code, passkey with SMS enrolled, or authenticator code) before showing pay. | ☐ Pass ☐ Fail | |
-| D1.5 | `org_admin` or `super_admin` · Payroll | Open **Users** → pick a disposable demo login → **Reset two-step sign-in**. Check the live setup readout, pick an out-of-band identity verification method, tick "not only by email or text", keep **Sign them out everywhere** ticked, and confirm with your own fresh second factor. *(If your staff role is not `org_admin`/`super_admin`, verify the button is hidden/refused and mark the reset execution for Leon/Dafne.)* | Reset completes cleanly, reports each factor and sign-out result, writes paired security audit events, and forces the target demo login to re-enroll two-step at next sign-in. | ☐ Pass ☐ Fail | |
+| D1.5 | `org_admin` or `super_admin` · Payroll | Open **Users** → pick a disposable demo login → **Reset two-step sign-in**. Check the live setup readout, pick an out-of-band identity verification method, tick "not only by email or text", keep **Sign them out everywhere** ticked, and confirm with your own fresh second factor. *(If your staff role is not `org_admin`/`super_admin`, verify the button is hidden/refused and mark the reset execution for the owner or the Cornerstone CPA / Qualified Individual.)* | Reset completes cleanly, reports each factor and sign-out result, writes paired security audit events, and forces the target demo login to re-enroll two-step at next sign-in. | ☐ Pass ☐ Fail | |
 
 ---
 
@@ -122,5 +123,5 @@ Sign in to Payroll as **Client Manager** (`client_access_level: "manager"` on ID
 | Desktop rows passed / failed / pending | |
 | Issues raised (IDs) | |
 | Reviewer verdict (`Accept` / `Accept with issues` / `Reject`) | |
-| Reviewer signature (`Mark` or `Benjo`) & date (ChST) | |
-| Dafne G8a internal review signature & date (ChST) | |
+| Reviewer signature (Cornerstone preparer or checker) & date (ChST) | |
+| Cornerstone CPA / Qualified Individual G8a internal review signature & date (ChST) | |

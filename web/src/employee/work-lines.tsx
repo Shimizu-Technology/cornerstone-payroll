@@ -4,10 +4,10 @@ import { ArrowLeft, CalendarDays, ChartColumn, ClipboardList, Plus, Scissors, Se
 import {
   applyLinePatch, categoriesForClient, checkLines, durationLabel, MAX_COMMENT_LENGTH, minutesToFields, missingSentence, newDraftLine,
   periodLabel, periodOptionGroups, tasksForCategory, toApiLine, usableLine, usableLines,
-  type MissingDetail, type WorkChoiceCatalog, type WorkLineDraft, type WorkRules,
+  type MissingDetail, type WorkChoiceCatalog, type WorkLineDraft, type WorkLineInput, type WorkRules,
 } from '@/lib/work-lines';
 import { cn } from '@/lib/utils';
-import { EmployeeApiError } from './api';
+import { EmployeeApiError, type EmployeeApiErrorKind } from './api';
 import { useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { useEmployeeData } from './useEmployeeData';
@@ -59,6 +59,15 @@ function submitErrorMessage(error: unknown): string {
     case 'network': return "We couldn't reach the server. Your lines are still here: submit again.";
     default: return "We couldn't save these lines. Your lines are still here: try again.";
   }
+}
+
+const UNCERTAIN_OUTCOME_KINDS = new Set<EmployeeApiErrorKind>(['offline', 'network', 'server', 'rate_limited']);
+
+/** True when the server may have already committed the submission (lost response, offline, 5xx, timeout, rate limit). */
+function isUncertainOutcome(error: unknown): boolean {
+  if (!(error instanceof EmployeeApiError)) return true;
+  if (UNCERTAIN_OUTCOME_KINDS.has(error.kind)) return true;
+  return error.status !== null && (error.status >= 500 || error.status === 408 || error.status === 429);
 }
 
 /** The line numbers a refusal names, mapped back to the editor's lines. */
@@ -276,13 +285,20 @@ interface FormContext {
   data: WorkLinesState;
   catalog: WorkChoiceCatalog;
   drafts: WorkLineDrafts;
-  saveDrafts: (next: WorkLineDrafts) => void;
+  updateDrafts: (updater: (current: WorkLineDrafts) => WorkLineDrafts) => void;
+  reload: () => void;
   disabled: boolean;
+}
+
+interface PendingDayAttempt {
+  actionKey: string;
+  workDate: string;
+  lines: WorkLineInput[];
 }
 
 function DayLogForm({ ctx, onSaved }: { ctx: FormContext; onSaved: (log: SavedWorkLog) => void }): ReactElement {
   const { api } = useReadySession();
-  const { data, catalog, drafts, saveDrafts, linkId, disabled } = ctx;
+  const { data, catalog, drafts, updateDrafts, reload, linkId, disabled } = ctx;
   const [restored, setRestored] = useState(Boolean(drafts.day));
   // The slot for the restored notice is kept once there is one, so it going away moves nothing.
   const [noticeSlot] = useState(Boolean(drafts.day));
@@ -290,18 +306,42 @@ function DayLogForm({ ctx, onSaved }: { ctx: FormContext; onSaved: (log: SavedWo
   const fresh = useMemo(() => ({ workDate: data.latestWorkDate, lines: [newDraftLine()], actionKey: null as string | null }), [data.latestWorkDate]);
   const saved = drafts.day;
   const day = saved ? { ...saved, lines: usableLines(catalog, saved.lines) } : fresh;
+  const [pendingAttempt, setPendingAttempt] = useState<PendingDayAttempt | null>(() => (
+    saved?.unconfirmed && saved.actionKey
+      ? { actionKey: saved.actionKey, workDate: saved.workDate, lines: usableLines(catalog, saved.lines).map(toApiLine) }
+      : null
+  ));
   const [showProblems, setShowProblems] = useState(false);
   const [serverLineProblems, setServerLineProblems] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<{ tone: 'bad' | 'good'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  const hasUnconfirmed = Boolean(pendingAttempt || (saved?.unconfirmed && saved.actionKey));
   const dateError = day.workDate < data.earliestWorkDate || day.workDate > data.latestWorkDate
     ? `Choose a date from ${dateLabel(data.earliestWorkDate)} to ${dateLabel(data.latestWorkDate)}.` : null;
 
   const change = (patch: Partial<typeof day>): void => {
+    // Do not discard an unconfirmed attempt's action key on edit; the user must retry or explicitly discard it first.
+    if (hasUnconfirmed) return;
     setMessage(null);
     setServerLineProblems({});
-    // Any edit makes this a different submission, so it gets a new key.
-    saveDrafts({ ...drafts, day: { ...day, ...patch, actionKey: null } });
+    // Any edit before an unconfirmed save makes this a different submission, so it gets a new key.
+    updateDrafts((current) => {
+      if (current.day?.unconfirmed) return current;
+      const base = current.day ? { ...current.day, lines: usableLines(catalog, current.day.lines) } : fresh;
+      return { ...current, day: { ...base, ...patch, actionKey: null, unconfirmed: false } };
+    });
+  };
+
+  const discardUnconfirmed = (): void => {
+    const pendingKey = pendingAttempt?.actionKey ?? saved?.actionKey ?? null;
+    setPendingAttempt(null);
+    setRestored(false);
+    setShowProblems(false);
+    setServerLineProblems({});
+    setMessage(null);
+    updateDrafts((current) => (
+      !pendingKey || current.day?.actionKey === pendingKey ? { ...current, day: null } : current
+    ));
   };
 
   const check = checkLines(day.lines, { catalog, rules: data.rules, workDate: day.workDate, targetMinutes: null });
@@ -309,24 +349,60 @@ function DayLogForm({ ctx, onSaved }: { ctx: FormContext; onSaved: (log: SavedWo
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    setShowProblems(true);
     setMessage(null);
-    if (!check.ok || dateError) {
-      setMessage({ tone: 'bad', text: check.totalMinutes > 1440 ? 'A day can hold up to 24 hours.' : 'Fix the lines marked above, then submit.' });
-      return;
+    let actionKey: string;
+    let submittedWorkDate: string;
+    let submittedLines: WorkLineInput[];
+
+    if (hasUnconfirmed) {
+      const attempt = pendingAttempt ?? {
+        actionKey: saved?.actionKey ?? createActionKey('day'),
+        workDate: day.workDate,
+        lines: day.lines.map(toApiLine),
+      };
+      actionKey = attempt.actionKey;
+      submittedWorkDate = attempt.workDate;
+      submittedLines = attempt.lines;
+    } else {
+      setShowProblems(true);
+      if (!check.ok || dateError) {
+        setMessage({ tone: 'bad', text: check.totalMinutes > 1440 ? 'A day can hold up to 24 hours.' : 'Fix the lines marked above, then submit.' });
+        return;
+      }
+      actionKey = day.actionKey ?? createActionKey('day');
+      submittedWorkDate = day.workDate;
+      submittedLines = day.lines.map(toApiLine);
+      updateDrafts((current) => ({
+        ...current,
+        day: { workDate: submittedWorkDate, lines: day.lines, actionKey, unconfirmed: false },
+      }));
     }
-    const actionKey = day.actionKey ?? createActionKey('day');
-    saveDrafts({ ...drafts, day: { ...day, actionKey } });
+
     setSaving(true);
     try {
-      const result = await api.submitDayLog(linkId, actionKey, { workDate: day.workDate, lines: day.lines.map(toApiLine) });
+      const result = await api.submitDayLog(linkId, actionKey, { workDate: submittedWorkDate, lines: submittedLines });
+      setPendingAttempt(null);
       setRestored(false);
       setShowProblems(false);
-      saveDrafts({ ...drafts, day: null });
+      updateDrafts((current) => (current.day?.actionKey === actionKey ? { ...current, day: null } : current));
       setMessage({ tone: 'good', text: `Submitted ${durationLabel(result.workLog.totalMinutes)} for ${dateLabel(result.workLog.workDate)}. It's waiting for review.` });
       onSaved(result.workLog);
     } catch (error) {
-      if (error instanceof EmployeeApiError && error.kind === 'work_log_key_reused') saveDrafts({ ...drafts, day: { ...day, actionKey: null } });
+      if (isUncertainOutcome(error)) {
+        setPendingAttempt({ actionKey, workDate: submittedWorkDate, lines: submittedLines });
+        updateDrafts((current) => (
+          current.day?.actionKey === actionKey
+            ? { ...current, day: { ...current.day, unconfirmed: true } }
+            : current
+        ));
+      } else {
+        setPendingAttempt(null);
+        updateDrafts((current) => (
+          current.day?.actionKey === actionKey
+            ? { ...current, day: { ...current.day, actionKey: null, unconfirmed: false } }
+            : current
+        ));
+      }
       setServerLineProblems(serverProblems(error, day.lines));
       setMessage({ tone: 'bad', text: submitErrorMessage(error) });
     } finally {
@@ -343,7 +419,7 @@ function DayLogForm({ ctx, onSaved }: { ctx: FormContext; onSaved: (log: SavedWo
       )}
       <div>
         <Field label="Work date" id="emp-day-log-date" type="date" required min={data.earliestWorkDate} max={data.latestWorkDate}
-          value={day.workDate} disabled={disabled} aria-invalid={showProblems && dateError ? true : undefined}
+          value={day.workDate} disabled={disabled || saving || hasUnconfirmed} aria-invalid={showProblems && dateError ? true : undefined}
           aria-describedby="emp-day-log-date-problem" onChange={(event) => change({ workDate: event.target.value })} />
         {/* Always present, so a date problem never moves the lines or the submit button (UI-07). */}
         <p id="emp-day-log-date-problem" className="emp-field-error emp-work-line-problem" aria-live="polite" data-testid="day-date-problem">
@@ -352,12 +428,27 @@ function DayLogForm({ ctx, onSaved }: { ctx: FormContext; onSaved: (log: SavedWo
       </div>
       <WorkLinesEditor idPrefix="day" lines={day.lines} onChange={(lines) => change({ lines })} catalog={catalog} rules={data.rules}
         workDate={day.workDate} targetMinutes={null} recentClientIds={data.recentClientIds} recentDescriptions={data.recentDescriptions}
-        problems={problems} maxLines={data.maxLines} disabled={disabled || saving} />
+        problems={problems} maxLines={data.maxLines} disabled={disabled || saving || hasUnconfirmed} />
       <EmpButton type="submit" block disabled={disabled || saving}>
         <Send aria-hidden="true" className="size-5" />
         {saving ? 'Submitting…' : 'Submit for review'}
       </EmpButton>
       <div className="emp-work-message-slot">{message && <FormMessage tone={message.tone}>{message.text}</FormMessage>}</div>
+      {hasUnconfirmed && (
+        <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950" data-testid="day-unconfirmed-actions">
+          <p>
+            We couldn&apos;t confirm whether this submission landed. Submit again to safely retry with the same entry, check Submitted days, or discard it after checking.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <EmpButton variant="secondary" className="emp-btn-small" disabled={saving} onClick={reload}>
+              Check submitted days
+            </EmpButton>
+            <EmpButton variant="quiet" className="emp-btn-small" disabled={saving} onClick={discardUnconfirmed}>
+              Discard &amp; start a new entry
+            </EmpButton>
+          </div>
+        </div>
+      )}
     </form>
   );
 }
@@ -376,7 +467,7 @@ function initialSplitLines(session: WorkSession, catalog: WorkChoiceCatalog): Wo
 
 function SplitForm({ ctx, session, onSaved }: { ctx: FormContext; session: WorkSession; onSaved: (log: SavedWorkLog) => void }): ReactElement {
   const { api } = useReadySession();
-  const { data, catalog, drafts, saveDrafts, linkId, disabled } = ctx;
+  const { data, catalog, drafts, updateDrafts, linkId, disabled } = ctx;
   const [restored, setRestored] = useState(Boolean(drafts.splits[session.shiftId]));
   const [noticeSlot] = useState(Boolean(drafts.splits[session.shiftId]));
   // Built once, so a render before the first edit doesn't mint a new line key and remount Line 1.
@@ -393,7 +484,7 @@ function SplitForm({ ctx, session, onSaved }: { ctx: FormContext; session: WorkS
   const change = (lines: WorkLineDraft[]): void => {
     setMessage(null);
     setServerLineProblems({});
-    saveDrafts({ ...drafts, splits: { ...drafts.splits, [session.shiftId]: { lines, actionKey: null } } });
+    updateDrafts((current) => ({ ...current, splits: { ...current.splits, [session.shiftId]: { lines, actionKey: null } } }));
   };
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
@@ -405,18 +496,25 @@ function SplitForm({ ctx, session, onSaved }: { ctx: FormContext; session: WorkS
       return;
     }
     const actionKey = draft.actionKey ?? createActionKey('split');
-    saveDrafts({ ...drafts, splits: { ...drafts.splits, [session.shiftId]: { ...draft, actionKey } } });
+    updateDrafts((current) => ({ ...current, splits: { ...current.splits, [session.shiftId]: { lines: draft.lines, actionKey } } }));
     setSaving(true);
     try {
       const result = await api.splitSession(linkId, actionKey, { shiftId: session.shiftId, lines: draft.lines.map(toApiLine) });
-      const rest = { ...drafts.splits };
-      delete rest[session.shiftId];
       setRestored(false);
-      saveDrafts({ ...drafts, splits: rest });
+      updateDrafts((current) => {
+        if (current.splits[session.shiftId]?.actionKey !== actionKey) return current;
+        const rest = { ...current.splits };
+        delete rest[session.shiftId];
+        return { ...current, splits: rest };
+      });
       onSaved(result.workLog);
     } catch (error) {
       if (error instanceof EmployeeApiError && error.kind === 'work_log_key_reused') {
-        saveDrafts({ ...drafts, splits: { ...drafts.splits, [session.shiftId]: { ...draft, actionKey: null } } });
+        updateDrafts((current) => {
+          const existing = current.splits[session.shiftId];
+          if (!existing || existing.actionKey !== actionKey) return current;
+          return { ...current, splits: { ...current.splits, [session.shiftId]: { ...existing, actionKey: null } } };
+        });
       }
       setServerLineProblems(serverProblems(error, draft.lines));
       setMessage({ tone: 'bad', text: submitErrorMessage(error) });
@@ -493,19 +591,27 @@ export function WorkLinesScreen(): ReactElement {
 
   useEffect(() => setDrafts(readWorkLineDrafts(linkId)), [linkId]);
 
-  const saveDrafts = useCallback((next: WorkLineDrafts) => {
-    setDrafts(next);
-    writeWorkLineDrafts(linkId, next);
+  const updateDrafts = useCallback((updater: (current: WorkLineDrafts) => WorkLineDrafts) => {
+    setDrafts((current) => {
+      const next = updater(current);
+      writeWorkLineDrafts(linkId, next);
+      return next;
+    });
   }, [linkId]);
 
   // The tab and the open session live in the address, so back and reload return to them (UX-05).
-  const select = (next: { tab?: 'day' | 'split'; shift?: string | null }): void => {
-    const query = new URLSearchParams(params);
-    if (next.tab) query.set('tab', next.tab);
-    if (next.shift === null) query.delete('shift');
-    else if (next.shift) query.set('shift', next.shift);
-    setParams(query, { replace: true });
-  };
+  // Use a ref to the latest setParams so an in-flight submit completing after a tab switch never reverts the active tab.
+  const setParamsRef = useRef(setParams);
+  setParamsRef.current = setParams;
+  const select = useCallback((next: { tab?: 'day' | 'split'; shift?: string | null }): void => {
+    setParamsRef.current((prev) => {
+      const query = new URLSearchParams(prev);
+      if (next.tab) query.set('tab', next.tab);
+      if (next.shift === null) query.delete('shift');
+      else if (next.shift) query.set('shift', next.shift);
+      return query;
+    }, { replace: true });
+  }, []);
 
   const back = (
     <Link to="/clock" className="emp-back" onClick={focusHeadingOnNextScreen}>
@@ -513,6 +619,10 @@ export function WorkLinesScreen(): ReactElement {
       Back to Time clock
     </Link>
   );
+
+  const data = state.status === 'ready' ? state.data : null;
+  const dataRef = useRef(data);
+  dataRef.current = data;
 
   if (!enabled) {
     return (
@@ -522,15 +632,16 @@ export function WorkLinesScreen(): ReactElement {
     );
   }
 
-  const data = state.status === 'ready' ? state.data : null;
   const catalog = data?.catalog ?? null;
-  const ctx: FormContext | null = data && catalog ? { linkId, data, catalog, drafts, saveDrafts, disabled: readOnly } : null;
+  const ctx: FormContext | null = data && catalog ? { linkId, data, catalog, drafts, updateDrafts, reload, disabled: readOnly } : null;
 
   const onDaySaved = (log: SavedWorkLog): void => {
-    if (data) update({ ...data, dayLogs: [log, ...data.dayLogs.filter((row) => row.id !== log.id)] });
+    const latest = dataRef.current;
+    if (latest) update({ ...latest, dayLogs: [log, ...latest.dayLogs.filter((row) => row.id !== log.id)] });
   };
   const onSplitSaved = (log: SavedWorkLog): void => {
-    if (data) update({ ...data, sessions: data.sessions.map((row) => (row.shiftId === log.shiftId ? { ...row, workLog: log, splittable: false } : row)) });
+    const latest = dataRef.current;
+    if (latest) update({ ...latest, sessions: latest.sessions.map((row) => (row.shiftId === log.shiftId ? { ...row, workLog: log, splittable: false } : row)) });
     setSplitSaved(`Saved the split for ${dateLabel(log.workDate)}.`);
     select({ shift: null });
   };

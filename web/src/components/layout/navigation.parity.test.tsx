@@ -7,6 +7,7 @@ import type { AuthEntitlements, StaffAuthEntitlements } from '@/services/platfor
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
 import { Sidebar } from './Sidebar';
 import { CommandPalette } from './CommandPalette';
+import { resolveNavigationEntry } from './navigation';
 
 type TestRole = 'super_admin' | 'org_admin' | 'manager' | 'accountant' | 'client' | 'employee';
 type ClientKind = 'demo' | 'normal' | 'no_portals';
@@ -443,7 +444,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
           item('Work schedules', '/companies/7/timekeeping-assignments', 'lucide-calendar-range'),
           item('Client & task choices', '/companies/7/timekeeping-practice-choices', 'lucide-list-tree'),
           item('Time-clock kiosks', '/companies/7/timekeeping-kiosks', 'lucide-tablet'),
-          item('Hours exports', '/companies/7/timekeeping-workforce-exports', 'lucide-file-down'),
+          item('Hours exports', '/companies/7/timekeeping-review?tab=report', 'lucide-file-down'),
           item('Timekeeping activity', '/companies/7/timekeeping-activity-history', 'lucide-history'),
         ]
       : []),
@@ -501,6 +502,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
             item('Live activity', '/settings/activity', 'lucide-activity'),
             ...(demo ? [item('Demo access', '/settings/demo-access', 'lucide-mail-check')] : []),
             item('Release notes', '/settings/release-notes', 'lucide-megaphone'),
+            item('Employee app legal text', '/settings/employee-legal-text', 'lucide-scroll-text'),
           ]
         : []),
     ],
@@ -646,6 +648,8 @@ function surfacedHrefs(role: TestRole, clientKind: ClientKind): string[] {
     ...(clientKind === 'no_portals' ? [] : ['/companies/7/policies', '/companies/7/credentials']),
     // Exceptions & approvals: the overrides report capability (not accountants).
     ...(role === 'accountant' ? [] : ['/reports/overrides']),
+    // Employee app legal text (added Dec 2026): organization and platform admins.
+    ...(role === 'super_admin' || role === 'org_admin' ? ['/settings/employee-legal-text'] : []),
   ];
 }
 
@@ -679,7 +683,14 @@ describe('No role gains or loses a page in the regroup', () => {
     const accountHrefs = readAccountMenu().map((link) => link.href ?? '').filter((href) => !ACCOUNT_MENU_BEFORE.has(href));
     const now = [...sidebarHrefs, ...accountHrefs].sort();
     const expected = [
-      ...beforeRegroupHrefs(role, clientKind).filter((href) => href !== '/settings/organization-package?tab=firm-defaults'),
+      ...beforeRegroupHrefs(role, clientKind)
+        .filter((href) => href !== '/settings/organization-package?tab=firm-defaults')
+        // Hours exports now opens the embedded Hours report tab inside Review shifts (legacy route stays reachable via alsoAt).
+        .map((href) =>
+          href === '/companies/7/timekeeping-workforce-exports'
+            ? '/companies/7/timekeeping-review?tab=report'
+            : href,
+        ),
       ...surfacedHrefs(role, clientKind),
     ].sort();
     expect(now).toEqual(expected);
@@ -777,7 +788,7 @@ describe('Folding: only setup and firm groups fold, with a count, remembered per
     const folds = screen.getAllByRole('button', { expanded: false }).filter((button) => button.hasAttribute('data-nav-fold'));
     expect(folds.map((button) => button.textContent)).toEqual([
       'Client setup 11 links',
-      'Your firm (all clients) 9 links',
+      'Your firm (all clients) 10 links',
       'Firm finances (all clients) 4 links',
       'Platform 1 link',
     ]);
@@ -1347,6 +1358,27 @@ describe('Sidebar badges, ?tab= active state, and collapsed-mode tooltips & aria
     expect(current).toEqual(expectedCurrent);
   });
 
+  it.each([
+    { path: '/companies/7/timekeeping-review', expectedCurrent: ['Review shifts'], expectedId: 'timekeeping-review' },
+    { path: '/companies/7/timekeeping-review?tab=review', expectedCurrent: ['Review shifts'], expectedId: 'timekeeping-review' },
+    { path: '/companies/7/timekeeping-review?tab=report', expectedCurrent: ['Hours exports'], expectedId: 'timekeeping-workforce-exports' },
+    { path: '/companies/7/timekeeping-workforce-exports', expectedCurrent: ['Hours exports'], expectedId: 'timekeeping-workforce-exports' },
+  ])('marks only the matching Review shifts / Hours exports link as current for $path', ({ path, expectedCurrent, expectedId }) => {
+    configureScenario('org_admin', 'demo');
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const timeEntries = ['Review shifts', 'Hours exports'];
+    const current = timeEntries.filter(
+      (label) => screen.getByRole('link', { name: label }).getAttribute('aria-current') === 'page',
+    );
+    expect(current).toEqual(expectedCurrent);
+    const [pathname, search = ''] = path.split('?');
+    expect(resolveNavigationEntry(pathname, search ? `?${search}` : '')?.id).toBe(expectedId);
+  });
+
   it('preserves aria-labels, collapsed count badges, and hover/focus FloatingTooltips in collapsed mode', () => {
     configureScenario('org_admin', 'normal', { counts: { waiting_count: 7 } });
     render(
@@ -1426,7 +1458,8 @@ describe('Behavior fix 1: Employee app links follow company.portals_and_hr in bo
       const input = screen.getByRole('textbox', { name: 'Find a page or client' });
       await userEvent.setup().type(input, 'Employee app');
       const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
-      expect(within(dialog).queryByRole('button', { name: /Employee app/i })).toBeNull();
+      // The firm-wide legal text page isn't a client's employee app page, so it stays.
+      expect(within(dialog).queryByRole('button', { name: /Employee app(?! legal text)/i })).toBeNull();
     },
   );
 });
@@ -1757,7 +1790,7 @@ describe('Behavior fix 3: Every visible sidebar entry is findable in ⌘K for ea
 
 describe('Tax Practice navigation stays merge-dark per role (shared navigation.ts entries)', () => {
   const ALL_ROLES = ['super_admin', 'org_admin', 'manager', 'accountant', 'client', 'employee'] as const;
-  const TAX_PRACTICE_ITEM: RenderedSidebarItem = { label: 'Tax Practice', href: '/tax/clients', icon: 'lucide-landmark' };
+  const TAX_PRACTICE_ITEM: RenderedSidebarItem = { label: 'Tax Practice', href: '/tax', icon: 'lucide-landmark' };
   const TAX_SETUP_ITEM: RenderedSidebarItem = { label: 'Tax Practice setup', href: '/settings/tax-practice', icon: 'lucide-settings2' };
 
   function taxSection(): RenderedSidebarSection | undefined {
@@ -1855,7 +1888,7 @@ describe('Tax Practice navigation stays merge-dark per role (shared navigation.t
     await user.clear(input);
     await user.type(input, 'Tax Practice');
     await user.click(within(dialog).getByRole('button', { name: /^Tax Practice(?! setup)/ }));
-    expect(screen.getByTestId('tax-cmd-location').textContent).toBe('/tax/clients');
+    expect(screen.getByTestId('tax-cmd-location').textContent).toBe('/tax');
     onView.unmount();
 
     configureScenario('org_admin', 'normal');

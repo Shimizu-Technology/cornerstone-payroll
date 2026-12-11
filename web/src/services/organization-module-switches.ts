@@ -1,6 +1,7 @@
 import api, { ApiError, getActiveCompanyId, getApiBaseUrl } from '@/services/api';
 import type { EnforcementMode } from '@/services/platform-entitlements';
 import { supportToken } from '@/support/grant';
+import { trackedFetch } from '@/lib/tracked-fetch';
 
 // Organization-scoped operational switches (OrganizationModuleSwitchService).
 // Organization admins and platform admins only; a contained (demo or
@@ -82,7 +83,7 @@ export const organizationModuleSwitchesApi = {
   sendWithToken: (token: string, organizationId: number, key: string, transition: OrganizationSwitchTransition): Promise<Response> => {
     // A support view is read only, and this raw request skips the app's request wrapper.
     if (supportToken) return Promise.reject(new ApiError('This support session is view only.', 403));
-    return fetch(`${getApiBaseUrl()}${switchPath(organizationId, key)}`, {
+    return trackedFetch(`${getApiBaseUrl()}${switchPath(organizationId, key)}`, {
       method: 'PATCH',
       cache: 'no-store',
       redirect: 'error',

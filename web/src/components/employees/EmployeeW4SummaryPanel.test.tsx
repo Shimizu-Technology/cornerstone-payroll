@@ -218,7 +218,7 @@ describe('EmployeeW4SummaryPanel', () => {
     );
 
     expect(await screen.findByRole('heading', { name: 'Paper W-4 summary' })).toBeTruthy();
-    expect(screen.getByText('***-**-3456')).toBeTruthy();
+    expect(await screen.findByText('***-**-3456')).toBeTruthy();
     expect(screen.getByText(/Default: Today/i)).toBeTruthy();
     expect(screen.getByText(/2027 exempt-status renewal required/i)).toBeTruthy();
     expect(screen.getByText(/Exempt detection relies on exempt status being recorded/i)).toBeTruthy();

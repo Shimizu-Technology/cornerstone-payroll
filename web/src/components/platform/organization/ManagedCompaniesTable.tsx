@@ -129,7 +129,7 @@ export function ManagedCompaniesTable({ companies, catalog }: { companies: Manag
             className="min-h-11 w-full rounded-full border border-neutral-300 bg-white pl-9 pr-4 text-base focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:min-h-10 sm:text-sm" />
         </div>
         {/* A chip row that scrolls sideways on its own, never the page (UI-01). */}
-        <div role="group" aria-label="Filter companies" className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:thin]">
+        <div role="group" aria-label="Filter companies" data-scroll-row className="-mx-1 flex flex-nowrap gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:thin]">
           {COMPANY_FILTERS.map((item) => (
             <button key={item.id} type="button" aria-pressed={filter === item.id} onClick={() => selectFilter(item.id)}
               className={cn('inline-flex min-h-11 flex-none items-center gap-1.5 rounded-full border px-3.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 sm:min-h-9',

@@ -51,6 +51,8 @@ interface TransmittalFormDialogProps {
   transmittal: TransmittalDetail | 'new' | null;
   /** For a new transmittal: start with this client. */
   client?: { id: number; name: string } | null;
+  /** For a new transmittal: start with this return of that client chosen. */
+  returnId?: number | null;
   onClose: () => void;
   onSaved: (saved: TransmittalDetail, created: boolean) => void;
 }
@@ -62,7 +64,7 @@ interface TransmittalFormDialogProps {
  * fields are kept for the session (cleared on sign-out) and never carried to
  * another client.
  */
-export function TransmittalFormDialog({ transmittal, client, onClose, onSaved }: TransmittalFormDialogProps): ReactElement {
+export function TransmittalFormDialog({ transmittal, client, returnId, onClose, onSaved }: TransmittalFormDialogProps): ReactElement {
   const context = useTaxPractice();
   const editing = transmittal && transmittal !== 'new' ? transmittal : null;
   const [draft, setDraft] = useState<Draft>(blank());
@@ -88,8 +90,14 @@ export function TransmittalFormDialog({ transmittal, client, onClose, onSaved }:
     }
     const start = client ? { ...blank(), tax_client_id: client.id, client_name: client.name } : blank();
     // A saved draft for another client stays put rather than appearing here.
-    setDraft(saved && (!client || saved.tax_client_id === client.id) ? { ...start, ...saved } : start);
-  }, [transmittal, editing, client, draftKey]);
+    const next = saved && (!client || saved.tax_client_id === client.id) ? { ...start, ...saved } : start;
+    // Started from a return's page: that return is chosen, and the client's name stays the one just loaded.
+    setDraft({
+      ...next,
+      ...(client?.name ? { client_name: client.name } : {}),
+      ...(client && returnId ? { tax_return_id: String(returnId) } : {}),
+    });
+  }, [transmittal, editing, client, returnId, draftKey]);
 
   useEffect(() => {
     setReturns([]);
@@ -193,7 +201,7 @@ export function TransmittalFormDialog({ transmittal, client, onClose, onSaved }:
               {returns.map((item) => <option key={item.id} value={item.id}>{returnLabel(item)}</option>)}
             </Select>
           )}
-          <Input label="Date (Guam, ChST)" type="date" value={draft.transmittal_date} onChange={(event) => update({ transmittal_date: event.target.value })} />
+          <Input label="Date" type="date" value={draft.transmittal_date} onChange={(event) => update({ transmittal_date: event.target.value })} />
           <Input label="Recipient (optional)" maxLength={200} value={draft.recipient_name} onChange={(event) => update({ recipient_name: event.target.value })} />
           <Input label="Recipient email (optional)" type="email" inputMode="email" maxLength={320} value={draft.recipient_email} onChange={(event) => update({ recipient_email: event.target.value })} />
         </div>

@@ -204,6 +204,23 @@ RSpec.describe "Api::V1::TaxPractice::TaxTransmittals", type: :request do
     expect(response.parsed_body.dig("meta", "total")).to eq(3)
   end
 
+  it "lists only drafts and sent transmittals for status=open, leaving acknowledged ones out" do
+    draft = create_transmittal!
+    sent = create_transmittal!
+    transition(sent.fetch("id"), "sent")
+    acknowledged = create_transmittal!
+    transition(acknowledged.fetch("id"), "sent")
+    transition(acknowledged.fetch("id"), "acknowledged")
+
+    get path, headers: tax_sign_in(preparer), params: { status: "open" }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("transmittals").pluck("id")).to contain_exactly(draft.fetch("id"), sent.fetch("id"))
+    expect(tax_audit_entries.last.metadata.fetch("filters")).to eq(%w[status])
+
+    get path, headers: tax_sign_in(preparer), params: { status: "acknowledged" }
+    expect(response.parsed_body.fetch("transmittals").pluck("id")).to eq([ acknowledged.fetch("id") ])
+  end
+
   it "downloads a private, non-sniffable PDF with a safe file name and logs the download" do
     transmittal = create_transmittal!(tax_return_id: tax_return.id, recipient_name: "Avery Sample")
     save_settings!(firm_name: "Sample Tax Office", firm_phone: "671-555-0100",

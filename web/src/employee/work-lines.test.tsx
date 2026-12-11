@@ -212,6 +212,59 @@ describe('Log my day', () => {
     forgetWorkLineDrafts();
     expect(readWorkLineDrafts('7').day).toBeNull();
   });
+
+  it('locks an unconfirmed day-log save on uncertain failure so edits cannot mint a duplicate key, and allows check or explicit discard', async () => {
+    const user = userEvent.setup();
+    const submitDayLog = vi.fn()
+      .mockRejectedValueOnce(new EmployeeApiError('server', 500))
+      .mockResolvedValueOnce({ workLog: savedLog(), replayed: true })
+      .mockRejectedValueOnce(new EmployeeApiError('offline'))
+      .mockResolvedValueOnce({ workLog: savedLog({ id: '902', totalMinutes: 45 }), replayed: false });
+    const workLines = vi.fn().mockResolvedValue(makeState());
+    renderScreen(makeApi(makeState(), { submitDayLog, workLines }));
+    await screen.findByRole('form', { name: 'Log my day' });
+
+    await user.type(lineFields(0).minutes, '20');
+    await user.type(lineFields(0).comments, 'Original comment');
+    await user.click(screen.getByRole('button', { name: 'Submit for review' }));
+
+    expect(await screen.findByTestId('day-unconfirmed-actions')).toBeTruthy();
+    const firstKey = submitDayLog.mock.calls[0][1];
+    expect(readWorkLineDrafts('1').day).toMatchObject({ actionKey: firstKey, unconfirmed: true });
+    // Inputs are locked so typing cannot silently discard the action key and mint a duplicate submission.
+    expect(lineFields(0).comments).toHaveProperty('disabled', true);
+    expect(lineFields(0).minutes).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Work date')).toHaveProperty('disabled', true);
+
+    // Checking submitted days reloads from the server while preserving the unconfirmed key & payload.
+    await user.click(screen.getByRole('button', { name: 'Check submitted days' }));
+    await waitFor(() => expect(workLines).toHaveBeenCalledTimes(2));
+    expect(await screen.findByTestId('day-unconfirmed-actions')).toBeTruthy();
+    expect(readWorkLineDrafts('1').day).toMatchObject({ actionKey: firstKey, unconfirmed: true });
+
+    // Retrying sends the exact same action key and payload.
+    await user.click(screen.getByRole('button', { name: 'Submit for review' }));
+    await waitFor(() => expect(submitDayLog).toHaveBeenCalledTimes(2));
+    expect(submitDayLog.mock.calls[1][1]).toBe(firstKey);
+    expect(submitDayLog.mock.calls[1][2]).toEqual(submitDayLog.mock.calls[0][2]);
+    await waitFor(() => expect(screen.queryByTestId('day-unconfirmed-actions')).toBeNull());
+
+    // After another uncertain failure, explicitly discarding unlocks the form and mints a fresh key on the next entry.
+    await user.type(lineFields(0).minutes, '30');
+    await user.click(screen.getByRole('button', { name: 'Submit for review' }));
+    expect(await screen.findByTestId('day-unconfirmed-actions')).toBeTruthy();
+    const discardedKey = submitDayLog.mock.calls[2][1];
+    await user.click(screen.getByRole('button', { name: 'Discard & start a new entry' }));
+    expect(screen.queryByTestId('day-unconfirmed-actions')).toBeNull();
+    expect(readWorkLineDrafts('1').day).toBeNull();
+    expect(lineFields(0).minutes).toHaveProperty('disabled', false);
+
+    await user.type(lineFields(0).minutes, '45');
+    await user.click(screen.getByRole('button', { name: 'Submit for review' }));
+    await waitFor(() => expect(submitDayLog).toHaveBeenCalledTimes(4));
+    expect(submitDayLog.mock.calls[3][1]).not.toBe(discardedKey);
+    expect(submitDayLog.mock.calls[3][2].lines[0]).toMatchObject({ minutes: 45 });
+  });
 });
 
 describe('required details on both sides of the cutover', () => {
@@ -279,6 +332,10 @@ describe('required details on both sides of the cutover', () => {
     expect(await screen.findByText('Some lines need more details. Fix the lines marked below.')).toBeTruthy();
     expect(lineFields(1).problem.textContent).toBe('Needs a client and a category.');
     expect(lineFields(0).problem.textContent).toBe('');
+    // Definitive 422 rejection never locks the form into unconfirmed confirmation mode.
+    expect(screen.queryByTestId('day-unconfirmed-actions')).toBeNull();
+    expect(lineFields(1).client).toHaveProperty('disabled', false);
+    expect(readWorkLineDrafts('1').day?.unconfirmed).toBeUndefined();
   });
 
   it('shows feedback without moving the tapped button or the lines (UI-07)', async () => {
@@ -370,6 +427,58 @@ describe('Split a session', () => {
     await screen.findByTestId('split-501-editor');
     expect(lineFields(0).hours).toHaveProperty('value', '2');
     expect(screen.getByText("We kept the split you hadn't saved yet.")).toBeTruthy();
+  });
+
+  it('preserves a concurrent split draft when an in-flight day submission resolves, and vice versa', async () => {
+    const user = userEvent.setup();
+    let resolveDay!: (value: { workLog: SavedWorkLog; replayed: boolean }) => void;
+    let resolveSplit!: (value: { workLog: SavedWorkLog; replayed: boolean }) => void;
+    const submitDayLog = vi.fn().mockImplementation(
+      () => new Promise<{ workLog: SavedWorkLog; replayed: boolean }>((resolve) => { resolveDay = resolve; }),
+    );
+    const splitSession = vi.fn().mockImplementation(
+      () => new Promise<{ workLog: SavedWorkLog; replayed: boolean }>((resolve) => { resolveSplit = resolve; }),
+    );
+    renderScreen(makeApi(makeState({ sessions: [session] }), { submitDayLog, splitSession }));
+    await screen.findByRole('form', { name: 'Log my day' });
+
+    // 1) Start a day submission, switch to Split while it is in flight, and edit a split draft.
+    await user.type(lineFields(0).minutes, '30');
+    await user.click(screen.getByRole('button', { name: 'Submit for review' }));
+    await waitFor(() => expect(submitDayLog).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole('tab', { name: 'Split a session' }));
+    await user.click(await screen.findByRole('button', { name: 'Split' }));
+    await user.clear(lineFields(0).hours);
+    await user.type(lineFields(0).hours, '2');
+    expect(readWorkLineDrafts('1').splits['501']?.lines[0]?.hours).toBe('2');
+
+    // Day POST finishes: clears only the day draft, leaving the concurrent split draft untouched.
+    resolveDay({ workLog: savedLog({ id: '910', totalMinutes: 30 }), replayed: false });
+    await waitFor(() => expect(readWorkLineDrafts('1').day).toBeNull());
+    expect(readWorkLineDrafts('1').splits['501']?.lines[0]?.hours).toBe('2');
+    expect(lineFields(0).hours).toHaveProperty('value', '2');
+
+    // 2) Now fix the split back to 4 h, start saving the split, switch to Log my day while in flight, and type a day draft.
+    await user.clear(lineFields(0).hours);
+    await user.type(lineFields(0).hours, '4');
+    await user.click(screen.getByRole('button', { name: 'Save split' }));
+    await waitFor(() => expect(splitSession).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole('tab', { name: 'Log my day' }));
+    await screen.findByRole('form', { name: 'Log my day' });
+    await user.type(lineFields(0).minutes, '45');
+    await user.type(lineFields(0).comments, 'Concurrent day draft');
+    expect(readWorkLineDrafts('1').day?.lines[0]?.description).toBe('Concurrent day draft');
+
+    // Split POST finishes: removes only the split draft, preserving the concurrent day draft.
+    resolveSplit({
+      workLog: savedLog({ id: '911', kind: 'shift_split', shiftId: '501', totalMinutes: 240, reviewStatus: 'not_required' }),
+      replayed: false,
+    });
+    await waitFor(() => expect(readWorkLineDrafts('1').splits['501']).toBeUndefined());
+    expect(readWorkLineDrafts('1').day?.lines[0]).toMatchObject({ minutes: '45', description: 'Concurrent day draft' });
+    expect(lineFields(0).comments).toHaveProperty('value', 'Concurrent day draft');
   });
 });
 

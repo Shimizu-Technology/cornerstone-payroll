@@ -29,6 +29,7 @@ module IsolatedTaxRlsRuntimeFunctions
     "app_try_organization_id" => [ "app.current_organization_id", "bigint" ],
     "app_try_tax_scope" => [ "app.tax_scope", "text" ],
     "app_try_tax_client_id" => [ "app.tax_client_id", "bigint" ],
+    "app_try_tax_portal_link_id" => [ "app.tax_portal_link_id", "bigint" ],
     "app_try_tax_intake_submission_id" => [ "app.tax_intake_submission_id", "uuid" ],
     "app_try_website_scope" => [ "app.website_scope", "text" ],
     "app_try_website_org_scope" => [ "app.website_org_scope", "text" ],

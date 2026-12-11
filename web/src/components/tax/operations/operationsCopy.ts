@@ -30,7 +30,7 @@ export function operationsProblem(error: unknown, fallback = 'The change couldnâ
     case 'assignment_has_cycles':
       return 'This client already has checklists from this template, so the assignment canâ€™t be deleted. Turn it off instead.';
     case 'tax_client_archived':
-      return 'That client is archived. Unarchive the client first, then assign the work.';
+      return 'That client is archived. Make the client active first, then assign the work.';
     case 'operation_cycle_conflict':
       return 'Someone generated this checklist at the same moment. Refresh to see it.';
     case 'invalid_date':

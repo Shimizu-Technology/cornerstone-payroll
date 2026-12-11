@@ -165,6 +165,77 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       )
     end
 
+    describe "query count" do
+      # The year-to-date totals use the current payroll year; these runs are in 2026.
+      around { |example| travel_to(Date.new(2026, 9, 20)) { example.run } }
+
+      let(:earlier_period) do
+        create(:pay_period, :committed, company: company,
+          start_date: Date.new(2026, 8, 18), end_date: Date.new(2026, 8, 31), pay_date: Date.new(2026, 9, 4))
+      end
+      let(:uniform_deduction) { DeductionType.create!(company: company, category: "post_tax", name: "Uniform", active: true) }
+
+      # Each paycheck carries an earnings line, an active payroll field and a
+      # deduction line, alternating between two runs: the records the
+      # year-to-date totals once read one paycheck at a time.
+      def add_dashboard_paychecks(count)
+        Array.new(count) do |index|
+          worker = create(:employee, company: company, department: department)
+          item = create(:payroll_item, pay_period: index.even? ? native_period : earlier_period, employee: worker, company: company,
+            gross_pay: 1000, net_pay: 800, total_deductions: 200)
+          PayrollItemEarning.create!(payroll_item: item, category: "regular", label: "Regular Pay", amount: 1000, hours: 80)
+          create(:payroll_item_field_entry, payroll_item: item, label: "Spot bonus", amount: 25)
+          PayrollItemDeduction.create!(payroll_item: item, deduction_type: uniform_deduction, category: "post_tax", label: "Uniform", amount: 15)
+          item
+        end
+      end
+
+      def dashboard_queries
+        queries = []
+        callback = lambda do |_name, _start, _finish, _id, payload|
+          next if payload[:cached] || payload[:name] == "SCHEMA" || payload[:sql].match?(/\A\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|SET|RESET)/)
+
+          queries << payload[:sql]
+        end
+        ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { get "/api/v1/admin/reports/dashboard" }
+        expect(response).to have_http_status(:ok)
+        queries
+      end
+
+      it "reads the year-to-date totals with the same number of queries however many paychecks the year holds" do
+        add_dashboard_paychecks(2)
+        get "/api/v1/admin/reports/dashboard"
+        small = dashboard_queries.size
+        add_dashboard_paychecks(10)
+        large = dashboard_queries.size
+
+        expect(large).to eq(small)
+        expect(response.parsed_body.dig("stats", "ytd_totals", "employee_count")).to eq(13)
+      end
+
+      it "loads the year's paychecks and their lines in separate queries, not one joined eager load" do
+        add_dashboard_paychecks(3)
+        queries = dashboard_queries
+
+        # A joined eager load repeats each paycheck once per earning, field and
+        # deduction row and selects every column: 2.8 s for a 100-person year.
+        expect(queries.grep(/FROM "payroll_items"/).grep(/LEFT OUTER JOIN/)).to be_empty
+        %w[payroll_item_earnings payroll_item_field_entries payroll_item_deductions].each do |table|
+          expect(queries.grep(/FROM "#{table}" WHERE "#{table}"\."payroll_item_id" IN/).size).to eq(1), table
+        end
+      end
+
+      it "counts only active payroll-field bonuses in the year-to-date bonus" do
+        paychecks = add_dashboard_paychecks(2)
+        create(:payroll_item_field_entry, payroll_item: paychecks.first, label: "Retention bonus", amount: 500, active: false)
+
+        get "/api/v1/admin/reports/dashboard"
+
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("stats", "ytd_totals", "bonus").to_d).to eq(50)
+      end
+    end
+
     it "selects the current regular workflow before a later empty draft or adjustment" do
       current = create(:pay_period, company: company, start_date: "2026-10-01", end_date: "2026-10-15", pay_date: "2026-10-31")
       create(:pay_period, company: company, start_date: "2026-11-01", end_date: "2026-11-15", pay_date: "2026-11-30")

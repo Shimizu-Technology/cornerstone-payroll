@@ -101,7 +101,7 @@ describe('Sidebar entitlement adaptation', () => {
     expect(link('Turn employee app on or off')).toBeTruthy();
     expect(link('Time-clock kiosks')).toBeTruthy();
     expect(link('Timekeeping access')?.getAttribute('href')).toBe('/companies/7/timekeeping-roles-access');
-    expect(link('Hours exports')?.getAttribute('href')).toBe('/companies/7/timekeeping-workforce-exports');
+    expect(link('Hours exports')?.getAttribute('href')).toBe('/companies/7/timekeeping-review?tab=report');
     expect(link('Timekeeping activity')?.getAttribute('href')).toBe('/companies/7/timekeeping-activity-history');
     expect(link('Invoices')).toBeTruthy();
     expect(link('Payroll transmittals')).toBeTruthy();
