@@ -127,8 +127,7 @@ export const STRINGS = {
 
   // Notices (4.5, 4.7, 4.10, 4.15)
   'notice.canceled.t': 'Canceled. Nothing was saved.',
-  'notice.undone.t': 'Undone.',
-  'notice.undone.b': 'That action was undone. Your previous status is back.',
+  'notice.undone.t': 'Undone. Your {action} was taken back.',
   'notice.statusChanged.b': "Your status just changed. Here's where you are now.",
   'notice.workListChanged.b': 'Your work list just changed. Please choose again.',
   'notice.generic.b': 'Something went wrong. Try again, or tell your manager.',
@@ -328,7 +327,7 @@ export const STRINGS = {
   // Setup and ready (4.17, 4.18): W1b builds these screens
   'setup.title': 'Set up this time clock',
   'setup.workers': "Workers: this time clock isn't set up yet. Tell your manager.",
-  'setup.step1': 'On your phone or computer, open the company in Payroll, then Time-clock kiosks in the left menu.',
+  'setup.step1': 'Open the company in Payroll, then Time-clock kiosks in the left menu.',
   'setup.step2': 'Tap Create pairing code and choose this site.',
   'setup.step3': 'Type the code here. It lasts 15 minutes.',
   'setup.codeLabel': 'Pairing code',

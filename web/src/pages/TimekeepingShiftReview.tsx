@@ -161,6 +161,45 @@ interface StaleDecisionDraft {
   reason: string;
 }
 
+function decisionReasonRequired(
+  status: ShiftDecisionStatus,
+  overtimeStatus: OvertimeAuthorizationStatus,
+): boolean {
+  return status !== 'approved' || overtimeStatus === 'denied_unauthorized';
+}
+
+function decisionReasonHelperText(
+  status: ShiftDecisionStatus,
+  overtimeStatus: OvertimeAuthorizationStatus,
+): string {
+  if (status === 'needs_correction') {
+    return 'Required for Needs correction so the worker and payroll team know what to fix.';
+  }
+  if (status === 'denied') {
+    return 'Required when denying a shift so the audit record shows why.';
+  }
+  if (overtimeStatus === 'denied_unauthorized') {
+    return 'Required when denying overtime authorization so the record shows why.';
+  }
+  return 'Optional for approved shifts. Leave blank to approve without a note.';
+}
+
+function decisionReasonPlaceholder(
+  status: ShiftDecisionStatus,
+  overtimeStatus: OvertimeAuthorizationStatus,
+): string {
+  if (status === 'needs_correction') {
+    return 'Describe what needs to be fixed on this shift';
+  }
+  if (status === 'denied') {
+    return 'Explain why this shift is being denied';
+  }
+  if (overtimeStatus === 'denied_unauthorized') {
+    return 'Explain why overtime was not authorized';
+  }
+  return 'Optional note for the audit trail';
+}
+
 interface StaleCorrectionDraft {
   shiftId: string;
   staleRevisionToken: string;
@@ -489,14 +528,18 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
 
   const handleDecisionSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedShift || !decisionReason.trim()) return;
+    if (!selectedShift) return;
     if (refreshBlockedShiftId === selectedShift.id) return;
+    if (staleDecisionDraft && staleDecisionDraft.shiftId === selectedShift.id) return;
+
+    const trimmedReason = decisionReason.trim();
+    if (decisionReasonRequired(decisionStatus, otStatus) && !trimmedReason) return;
 
     const targetShift = selectedShift;
     const targetSeq = selectionSeqRef.current;
     const submittedStatus = decisionStatus;
     const submittedOtStatus = otStatus;
-    const submittedReason = decisionReason.trim();
+    const submittedReason = trimmedReason || null;
 
     setSaving(true);
     setError('');
@@ -532,7 +575,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
               staleRevisionToken: targetShift.source_revision.revision_token,
               reviewStatus: submittedStatus,
               otStatus: submittedOtStatus,
-              reason: submittedReason,
+              reason: trimmedReason,
             });
           },
         );
@@ -743,6 +786,13 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
   const isMutationBlocked = Boolean(
     selectedShift && (saving || selectedShift.self_review_blocked || refreshBlockedShiftId === selectedShift.id),
   );
+  const isDecisionBlockedByStaleDraft = Boolean(
+    selectedShift && staleDecisionDraft && staleDecisionDraft.shiftId === selectedShift.id,
+  );
+  const isDecisionReasonRequired = decisionReasonRequired(decisionStatus, otStatus);
+  const isDecisionSubmitDisabled = isMutationBlocked
+    || isDecisionBlockedByStaleDraft
+    || (isDecisionReasonRequired && !decisionReason.trim());
 
   const longBreakSources = selectedShift?.long_break_corrections ?? [];
   const correctionPreview = selectedShift ? buildCorrectionPreview(selectedShift) : null;
@@ -853,8 +903,8 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
           </section>
 
           <Card>
-            <CardContent className="flex flex-wrap items-center gap-3 pt-4">
-              <label className="flex items-center gap-2 text-sm">
+            <CardContent data-scroll-row className="flex flex-nowrap items-center gap-2 overflow-x-auto pt-4">
+              <label className="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm">
                 <span>Review group</span>
                 <select
                   aria-label="Filter by review group"
@@ -874,7 +924,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                 </select>
               </label>
 
-              <label className="flex items-center gap-2 text-sm">
+              <label className="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm">
                 <span>Review status</span>
                 <select
                   aria-label="Filter by review status"
@@ -893,7 +943,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                 </select>
               </label>
 
-              <label className="flex items-center gap-2 text-sm">
+              <label className="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm">
                 <input
                   type="checkbox"
                   checked={exceptionsOnly}
@@ -908,7 +958,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
           </Card>
 
           <div className="grid gap-6 lg:grid-cols-12">
-            <Card className="lg:col-span-5">
+            <Card className="min-w-0 lg:col-span-5">
               <CardHeader>
                 <CardTitle>Assigned review queue</CardTitle>
               </CardHeader>
@@ -991,7 +1041,7 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
               </CardContent>
             </Card>
 
-            <div className="space-y-4 lg:col-span-7">
+            <div className="min-w-0 space-y-4 lg:col-span-7">
               {detailLoading ? (
                 <Card>
                   <CardContent className="py-8 text-center text-sm text-muted-foreground">Loading shift evidence…</CardContent>
@@ -1005,12 +1055,12 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
               ) : (
                 <>
                   <Card>
-                    <CardHeader className="flex flex-row items-center justify-between gap-2">
-                      <div>
-                        <CardTitle>
+                    <CardHeader className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <CardTitle className="break-words">
                           {selectedShift.employee?.full_name || `Subject #${selectedShift.clock_subject_id}`} — Shift #{selectedShift.id}
                         </CardTitle>
-                        <p className="text-xs text-muted-foreground">
+                        <p className="break-words text-xs text-muted-foreground">
                           Revision token: {selectedShift.source_revision.revision_token} · Group: {selectedShift.review_group?.name || 'Unassigned'} · Timezone: {selectedShift.effective.timezone}
                         </p>
                       </div>
@@ -1114,7 +1164,8 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                               Preserved stale decision draft (from earlier revision {staleDecisionDraft.staleRevisionToken})
                             </p>
                             <p>
-                              Status: {staleDecisionDraft.reviewStatus} · OT: {staleDecisionDraft.otStatus} · Reason: {staleDecisionDraft.reason}
+                              Status: {staleDecisionDraft.reviewStatus} · OT: {staleDecisionDraft.otStatus}
+                              {staleDecisionDraft.reason ? ` · Reason: ${staleDecisionDraft.reason}` : ''}
                             </p>
                             <p className="text-muted-foreground">
                               Review the updated shift evidence above before reapplying or entering a new decision.
@@ -1175,20 +1226,19 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                           </label>
                         </div>
 
-                        <label className="block space-y-1 text-sm">
-                          <span>Decision reason</span>
-                          <Input
-                            aria-label="Decision reason"
-                            placeholder="Explain the review or overtime authorization decision"
-                            value={decisionReason}
-                            disabled={isMutationBlocked}
-                            onChange={(e) => setDecisionReason(e.target.value)}
-                          />
-                        </label>
+                        <Input
+                          label={isDecisionReasonRequired ? 'Decision reason (required)' : 'Decision note (optional)'}
+                          placeholder={decisionReasonPlaceholder(decisionStatus, otStatus)}
+                          helperText={decisionReasonHelperText(decisionStatus, otStatus)}
+                          required={isDecisionReasonRequired}
+                          value={decisionReason}
+                          disabled={isMutationBlocked}
+                          onChange={(e) => setDecisionReason(e.target.value)}
+                        />
 
                         <Button
                           type="submit"
-                          disabled={isMutationBlocked || !decisionReason.trim()}
+                          disabled={isDecisionSubmitDisabled}
                         >
                           Save decision
                         </Button>
@@ -1533,10 +1583,10 @@ export default function TimekeepingShiftReview({ audience = 'staff', reviewsApi 
                         ) : (
                           <ul className="mt-1 space-y-1.5">
                             {selectedShift.decisions.map((dec) => (
-                              <li key={dec.id} className="rounded border p-2">
+                              <li key={dec.id} className="break-words rounded border p-2">
                                 <span className="font-medium">Decision #{dec.decision_number}</span> — {dec.review_status} · OT: {dec.overtime_authorization_status} · Compensable: {formatSecondsAsHours(dec.compensable_worked_seconds)} (rev {dec.target_source_revision})
                                 <span className="block text-muted-foreground">
-                                  Reason: {dec.reason} · By: {dec.actor_name || `User #${dec.actor_user_id}`} at {dec.decided_at}
+                                  {dec.reason ? `Reason: ${dec.reason} · ` : ''}By: {dec.actor_name || `User #${dec.actor_user_id}`} at {dec.decided_at}
                                 </span>
                               </li>
                             ))}
