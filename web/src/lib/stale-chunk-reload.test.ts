@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isStaleChunkError, reloadForStaleChunk, resetStaleChunkReloadForTests, STALE_CHUNK_RELOAD_KEY } from './stale-chunk-reload';
+import { describe, expect, it, vi } from 'vitest';
+import { canReloadForStaleChunk, isStaleChunkError, reloadForStaleChunk, STALE_CHUNK_RELOAD_KEY } from './stale-chunk-reload';
 
 const chromeError = new TypeError('Failed to fetch dynamically imported module: https://payroll.example.test/assets/Reports-abc123.js');
 
@@ -14,8 +14,6 @@ function memoryStorage(): Storage {
     setItem: (key, value) => { values.set(key, value); },
   };
 }
-
-afterEach(() => resetStaleChunkReloadForTests());
 
 describe('isStaleChunkError', () => {
   it.each([
@@ -47,8 +45,8 @@ describe('reloadForStaleChunk', () => {
     const storage = memoryStorage();
     const reload = vi.fn();
     reloadForStaleChunk(chromeError, { buildId: 'build-1', storage, reload });
-    // The reload runs the page again: fresh module state, same tab storage.
-    resetStaleChunkReloadForTests();
+    // The reload runs the page again with the same tab storage.
+    expect(canReloadForStaleChunk(chromeError, { buildId: 'build-1', storage })).toBe(false);
     expect(reloadForStaleChunk(chromeError, { buildId: 'build-1', storage, reload })).toBe(false);
     expect(reload).toHaveBeenCalledTimes(1);
   });
@@ -61,12 +59,11 @@ describe('reloadForStaleChunk', () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it('reports a reload already under way without reloading twice', () => {
+  it('only reads the guard when checking eligibility', () => {
     const storage = memoryStorage();
-    const reload = vi.fn();
-    reloadForStaleChunk(chromeError, { buildId: 'build-1', storage, reload });
-    expect(reloadForStaleChunk(new Error('render failed while unloading'), { buildId: 'build-1', storage, reload })).toBe(true);
-    expect(reload).toHaveBeenCalledTimes(1);
+    expect(canReloadForStaleChunk(chromeError, { buildId: 'build-1', storage })).toBe(true);
+    expect(canReloadForStaleChunk(new Error('boom'), { buildId: 'build-1', storage })).toBe(false);
+    expect(storage.length).toBe(0);
   });
 
   it('leaves other errors to the error screen', () => {
@@ -80,6 +77,13 @@ describe('reloadForStaleChunk', () => {
     const broken = { ...memoryStorage(), setItem: () => { throw new DOMException('QuotaExceededError'); } } as Storage;
     expect(reloadForStaleChunk(chromeError, { buildId: 'build-1', storage: null, reload })).toBe(false);
     expect(reloadForStaleChunk(chromeError, { buildId: 'build-1', storage: broken, reload })).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('does not reload when the storage silently drops the guard', () => {
+    const reload = vi.fn();
+    const dropsWrites = { ...memoryStorage(), getItem: () => null, setItem: () => {} } as Storage;
+    expect(reloadForStaleChunk(chromeError, { buildId: 'build-1', storage: dropsWrites, reload })).toBe(false);
     expect(reload).not.toHaveBeenCalled();
   });
 });

@@ -14,6 +14,18 @@ async function mockStaffApi(page: Page): Promise<void> {
   });
 }
 
+// Records what the page showed as it unloaded, so the test can see the screen
+// that was up when the reload began, not only the page after it.
+async function recordScreensAtUnload(page: Page): Promise<() => Promise<string[]>> {
+  await page.addInitScript(() => {
+    window.addEventListener('beforeunload', () => {
+      const screens = JSON.parse(sessionStorage.getItem('e2e-screens-at-unload') ?? '[]');
+      sessionStorage.setItem('e2e-screens-at-unload', JSON.stringify([...screens, document.body.innerText]));
+    });
+  });
+  return async () => page.evaluate(() => JSON.parse(sessionStorage.getItem('e2e-screens-at-unload') ?? '[]'));
+}
+
 function countPageLoads(page: Page): () => number {
   let loads = 0;
   page.on('request', (request) => {
@@ -33,12 +45,16 @@ test('a page chunk from an earlier deploy reloads into the current build instead
     return route.continue();
   });
   const loads = countPageLoads(page);
+  const screensAtUnload = await recordScreensAtUnload(page);
 
   await page.goto('/reports');
 
   await expect(page.getByRole('heading', { name: 'Report library' })).toBeVisible();
   expect(blocked).toBe(1);
   expect(loads()).toBe(2);
+  const [beforeReload] = await screensAtUnload();
+  expect(beforeReload).toContain('Updating to the latest version…');
+  expect(beforeReload).not.toContain('Something went wrong');
   await expect(page.getByText('Something went wrong')).toHaveCount(0);
 });
 
@@ -50,10 +66,14 @@ test('a chunk that stays broken after one reload shows the error screen instead 
     return route.abort();
   });
   const loads = countPageLoads(page);
+  const screensAtUnload = await recordScreensAtUnload(page);
 
   await page.goto('/reports');
 
   await expect(page.getByRole('heading', { name: 'Something went wrong' })).toBeVisible();
   expect(blocked).toBe(2);
   expect(loads()).toBe(2);
+  const screens = await screensAtUnload();
+  expect(screens).toHaveLength(1);
+  expect(screens[0]).toContain('Updating to the latest version…');
 });
