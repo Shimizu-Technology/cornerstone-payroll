@@ -1,7 +1,7 @@
 import { usePortalCounts } from '@/hooks/usePortalCounts';
 import { createPortal } from 'react-dom';
 import { useEffect, useId, useRef, useState } from 'react';
-import { NavLink, useLocation, useNavigate } from 'react-router';
+import { NavLink, useLocation } from 'react-router';
 import {
   ChevronDown,
   Search,
@@ -298,7 +298,6 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const counts = usePortalCounts();
   const { user, isAccountant, hasCapability, signOut } = useAuth();
   const { activeCompany, activeCompanyId, activeOrganizationId, canViewClientManagement, companies } = useCompany();
-  const navigate = useNavigate();
   const location = useLocation();
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
@@ -373,10 +372,12 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     return () => window.removeEventListener('pointerdown', handlePointerDown);
   }, [userMenuOpen]);
 
+  // Clerk opens /login as a fresh page. Clearing the account first routed to
+  // the lazy sign-in page inside this one, and after a deploy its old chunk is
+  // gone, so "Something went wrong" showed until Clerk's reload.
   const handleSignOut = async () => {
-    await signOut();
     setUserMenuOpen(false);
-    navigate('/login', { replace: true });
+    await signOut({ redirectUrl: '/login' }).catch(() => undefined);
   };
 
   const renderGroup = (group: VisibleNavigationGroup, headingStyle: 'section' | 'client'): React.ReactNode => {

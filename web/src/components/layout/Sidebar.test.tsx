@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
 import { Sidebar } from './Sidebar';
@@ -20,6 +20,7 @@ const actor = vi.hoisted(() => ({
   accountingHandoff: false,
 }));
 const getBlobMock = vi.hoisted(() => vi.fn());
+const signOutMock = vi.hoisted(() => vi.fn());
 vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: getBlobMock } }));
 const releaseNotesUnread = vi.hoisted(() => ({ hasUnread: false }));
 vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => null }));
@@ -38,7 +39,7 @@ vi.mock('@/hooks/useReleaseNotesUnread', async (importOriginal) => {
 });
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
   user: { role: actor.role, organization_id: 1, client_access_level: actor.access, name: 'Assigned accountant', email: 'accountant@example.test' },
-  isAccountant: true, signOut: vi.fn(),
+  isAccountant: true, signOut: signOutMock,
   hasCapability: (capability: string) => actor.allowed && ['manage_own_aire_account_link', 'payroll_operations'].includes(capability),
 }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
@@ -66,6 +67,7 @@ vi.mock('./OrganizationSwitcher', () => ({ OrganizationSwitcher: () => null }));
 beforeEach(() => {
   clearClientBrandLogoCache();
   getBlobMock.mockReset();
+  signOutMock.mockReset().mockResolvedValue(undefined);
   actor.allowed = true;
   actor.delegated = false;
   actor.selectedId = 7;
@@ -154,6 +156,18 @@ describe('Re-keying log navigation', () => {
 });
 
 describe('Account menu', () => {
+  it('signs out through a fresh /login page instead of routing to the lazy sign-in page in place', async () => {
+    function Path() { return <output data-testid="path">{useLocation().pathname}</output>; }
+    render(<MemoryRouter initialEntries={['/app']}><Sidebar /><Path /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+
+    // After a deploy the old sign-in chunk is gone, so an in-app route to
+    // /login showed "Something went wrong" until Clerk reloaded the page.
+    await waitFor(() => expect(signOutMock).toHaveBeenCalledWith({ redirectUrl: '/login' }));
+    expect(screen.getByTestId('path').textContent).toBe('/app');
+  });
+
   it('links to account & security and personal notification settings for staff and clients', () => {
     const onNavigate = vi.fn();
     const view = render(<MemoryRouter><Sidebar onNavigate={onNavigate} /></MemoryRouter>);
