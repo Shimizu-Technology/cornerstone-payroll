@@ -4,6 +4,7 @@
 // while a disclosure is in draft status. Paper delivery continues during the pilot (D5).
 import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import { CheckCircle2, FileText, Mail, Printer, ShieldCheck } from 'lucide-react';
+import { LegalText, type LegalTextClasses } from '@/lib/legalText';
 import { EmployeeApiError } from './api';
 import { consentErrorMessage, KIND_COPY } from './consentCopy';
 import {
@@ -17,6 +18,11 @@ import { useEmployeeAuth, useReadySession } from './contexts';
 import { longDate } from './format';
 import { Card, Chip, EmpButton, Field, FormMessage, LoadProblem, SkeletonRows } from './ui';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
+
+const DISCLOSURE_CLASSES: LegalTextClasses = {
+  root: 'emp-disclosure-box', section: 'emp-disclosure-section', heading: 'emp-disclosure-heading',
+  paragraph: 'emp-disclosure-text', list: 'emp-disclosure-list',
+};
 
 function openBase64Pdf(base64: string, filename: string): boolean {
   try {
@@ -41,24 +47,9 @@ function openBase64Pdf(base64: string, filename: string): boolean {
   }
 }
 
+// Admin-edited wording (Settings → Employee app legal text), rendered as text.
 export function DisclosureBody({ text }: { text: string }): ReactElement {
-  const blocks = text.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean);
-  return (
-    <div className="emp-disclosure-box">
-      {blocks.map((block, index) => {
-        const lines = block.split('\n').map((line) => line.trim()).filter(Boolean);
-        if (lines.length >= 2) {
-          return (
-            <div key={index} className="emp-disclosure-section">
-              <h3 className="emp-disclosure-heading">{lines[0]}</h3>
-              <p className="emp-disclosure-text">{lines.slice(1).join(' ')}</p>
-            </div>
-          );
-        }
-        return <p key={index} className="emp-disclosure-text">{block}</p>;
-      })}
-    </div>
-  );
+  return <LegalText text={text} classes={DISCLOSURE_CLASSES} />;
 }
 
 function guamLongDate(timestamp: string): string {

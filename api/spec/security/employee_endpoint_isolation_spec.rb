@@ -57,6 +57,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :write, feature: :delivery_consent },
     [ "POST",   "/api/v1/employee/delivery_consents/keep_paper" ] =>
       { kind: :link, access: :write, feature: :delivery_consent, former_writable: true },
+    [ "POST",   "/api/v1/employee/terms_acceptance" ] =>
+      { kind: :link, access: :write, feature: :portal, former_writable: true },
     [ "GET",    "/api/v1/employee/statements" ] =>
       { kind: :link, access: :read, feature: :stubs },
     [ "GET",    "/api/v1/employee/statements/:id" ] =>
@@ -456,6 +458,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: "w2gu" }
     when "/api/v1/employee/delivery_consents/w2gu_access_proof/pdf"
       {}
+    when "/api/v1/employee/terms_acceptance"
+      { terms_version: EmployeeTermsVersion.current.version }
     when "/api/v1/employee/w9/preview"
       { w9: w9_isolation_entries }
     when "/api/v1/employee/w9/sign"
@@ -978,6 +982,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       },
       [ "POST", "/api/v1/employee/delivery_consents/keep_paper" ] => lambda {
         expect(DeliveryPreference.where(employee_id: emp_a.id, kind: "w2gu").sole.employee_account_link_id).to eq(link_a.id)
+      },
+      [ "POST", "/api/v1/employee/terms_acceptance" ] => lambda {
+        accepted = AuditLog.where(action: "employee_links#terms_accepted")
+        expect(accepted.pluck(:record_id)).to eq([ link_a.id ])
       },
       [ "POST", "/api/v1/employee/delivery_consents" ] => lambda {
         expect(DeliveryConsent.active.where(employee_id: emp_a.id, kind: "pay_statements").count).to eq(1)

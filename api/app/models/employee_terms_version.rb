@@ -19,6 +19,9 @@ class EmployeeTermsVersion < ApplicationRecord
   validates :published_at, presence: true
 
   scope :latest_first, -> { order(published_at: :desc, id: :desc) }
+  # A row recorded ahead of its published_at (an effective date set when
+  # publishing) waits for that time; any other row is in effect as recorded.
+  scope :in_effect, ->(at = Time.current) { where(published_at: ..at).or(where("published_at <= created_at")) }
 
   def readonly?
     persisted?
@@ -27,7 +30,7 @@ class EmployeeTermsVersion < ApplicationRecord
   # The latest version in effect, approved or not: what employees are shown
   # and asked to accept. Its status tells the switch whether review is done.
   def self.current(at: Time.current)
-    where(published_at: ..at).latest_first.first
+    in_effect(at).latest_first.first
   end
 
   def approved?

@@ -1670,6 +1670,15 @@ select.emp-input {
   color: #334155;
 }
 
+.emp-disclosure-list {
+  margin: 0;
+  padding-left: 20px;
+  list-style: disc;
+  font-size: 0.92rem;
+  line-height: 1.48;
+  color: #334155;
+}
+
 .emp-proof-box {
   display: flex;
   flex-direction: column;
@@ -1767,4 +1776,55 @@ select.emp-input {
 
 .w4-reference[open] > :not(summary) {
   margin-block-start: 0.75rem;
+}
+
+/* Terms and Privacy Notice pages (/legal/:kind/:version), from Settings → Employee app legal text. */
+.emp-legal-page {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 24px 16px 48px;
+  overflow-wrap: anywhere;
+}
+
+.emp-legal-meta {
+  margin: 8px 0 24px;
+  font-size: 0.875rem;
+  color: #475569;
+}
+
+.emp-legal-body,
+.emp-legal-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.emp-legal-section {
+  gap: 8px;
+}
+
+.emp-legal-heading {
+  margin: 8px 0 0;
+  font-size: 1.125rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.emp-legal-subheading {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.emp-legal-text,
+.emp-legal-list {
+  margin: 0;
+  line-height: 1.6;
+  color: #334155;
+}
+
+.emp-legal-list {
+  padding-left: 24px;
+  list-style: disc;
 }

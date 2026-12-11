@@ -749,6 +749,10 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       return parseDeliveryConsents(await request<unknown>('/employee/delivery_consents/withdraw', { linkId, method: 'POST', body: { kind } }));
     },
     /** Records "keep paper" as the answer; delivery doesn't change. */
+    /** Agree to the Terms and Privacy Notice now in effect. A 409 terms_updated means a newer version took effect. */
+    async acceptTerms(linkId: string, termsVersion: string): Promise<void> {
+      await request<unknown>('/employee/terms_acceptance', { linkId, method: 'POST', body: { terms_version: termsVersion } });
+    },
     async keepPaperDelivery(linkId: string, kind: DeliveryConsentKind): Promise<DeliveryConsentsState> {
       return parseDeliveryConsents(await request<unknown>('/employee/delivery_consents/keep_paper', { linkId, method: 'POST', body: { kind } }));
     },
