@@ -136,7 +136,7 @@ All tables are tenant-scoped (`company_id NOT NULL`), registered in `api/lib/rls
 6. **`certified_payroll_time_entries`** (hours **input** — what was worked, where, as what)
    - `company_id`, `pay_period_id`, `employee_id`
    - `work_date` (date in the company's configured `CompanyWorkweek#timezone`, e.g. `Pacific/Guam`), `workweek_started_on`
-   - `started_at` (nullable timestamp), `sequence_in_day` (integer, required; unique per `(employee_id, work_date)`). Entries are ordered by `(work_date, started_at NULLS LAST, sequence_in_day, id)`; this order drives OT attribution and must be deterministic for manual and CSV entries.
+   - `started_at` (nullable timestamp), `sequence_in_day` (integer, required; unique per `(pay_period_id, employee_id, work_date)`, so a void-and-replace correction or a second paycheck covering the same day can carry its own entries). Entries of a voided pay period are excluded from calculation. Entries are ordered by `(work_date, started_at NULLS LAST, sequence_in_day, pay_period_id, id)`; this order drives OT attribution and must be deterministic for manual and CSV entries.
    - `project_id` (nullable — `NULL` represents private/shop/non-covered work so "All Work" ties out)
    - `classification_id` (nullable for non-covered lines)
    - `hours_worked` (`numeric(8, 4)`; ST/OT is derived, never entered)
@@ -245,7 +245,7 @@ Integrated into `HourlyPayrollCalculator#calculate_gross_pay` whenever the switc
 3. **OT-eligible basic rate per line & `40 U.S.C. § 3142(e)` excess-cash choice (per line, from that line's project):**
    - Plan credits and cash in lieu are always excluded from the `0.5×` multiplier (`29 CFR 5.32`).
    - `include_full_cash_rate` (default): `ot_basic_rate_i = applied_basic_rate_i`. Always compliant; overpays relative to `40 U.S.C. § 3142(e)`.
-   - `exclude_up_to_wd_fringe` (opt-in when the cash-in-lieu designation is documented in advance; only regimes whose rule set allows offset count): `offset_used_i = max over regimes with offset_r of min(max(B_offsettable_i − base_r, 0), max(fringe_r − P_i, 0))`, and `ot_basic_rate_i = max(applied_basic_rate_i − offset_used_i, max_r base_r, ccpwr_floor_i, parity_floor_i)`.
+   - `exclude_up_to_wd_fringe` (opt-in when the cash-in-lieu designation is documented in advance; only regimes whose rule set allows offset count): `offset_used_i = max over regimes with offset_r of min(max(B_offsettable_i − base_r, 0), max(fringe_r − P_i − C_i, 0))`, and `ot_basic_rate_i = max(applied_basic_rate_i − offset_used_i, max_r base_r, ccpwr_floor_i, parity_floor_i)`.
 4. **Regular rate inputs:** Non-discretionary bonuses, shift differentials and similar pay earned in the workweek join the regular rate (`29 CFR 778.208–778.211`), allocated to the workweeks in which they were earned; discretionary bonuses (`29 CFR 778.211`) and tips stay out. Fringe payments never join it.
 5. **Straight-time basic earnings (all hours):**
    $$\text{ST Basic} = \sum_i \text{hours}_i \times \text{applied\_basic\_rate}_i$$
@@ -260,8 +260,8 @@ Integrated into `HourlyPayrollCalculator#calculate_gross_pay` whenever the switc
 7. **Rounding and penny allocation:**
    - Rates are stored at 4 decimals (`numeric(12, 4)`); the weighted regular rate is carried unrounded (`BigDecimal`) until the premium is computed.
    - Per workweek, the total OT premium, total ST basic and total cash fringe are each computed at full precision and rounded once, half up, to cents.
-   - Each total is allocated to lines by line-level rounded amounts, and any remaining cents go to lines by largest remainder, ties broken by line order. Line sums always equal the workweek totals, and workweek totals sum to the paycheck's wage earnings.
-   - WH-347 Column 6A shows each row's basic ST rate and its OT rate (`ot_basic_rate + premium per OT hour`) rounded to cents for display only.
+   - Each total is allocated to lines starting from each line's floored (truncated) cents; the remaining `k ≥ 0` cents go one each to the `k` lines with the largest fractional remainders, ties broken by line order, and a line with a zero remainder never receives a cent. Line sums always equal the workweek totals, and workweek totals sum to the paycheck's wage earnings.
+   - WH-347 Column 6A shows each row's basic ST rate and its OT rate (`applied_basic_rate + premium per OT hour`) rounded to cents for display only, so Column 6A × hours plus Column 6C ties to project gross.
 8. **Cash in lieu of fringes (paid straight-time on ALL hours, including OT, per `29 CFR 5.32`):**
    $$\text{Cash Fringe Pay} = \sum_i \text{hours}_i \times \text{applied\_cash\_fringe\_rate}_i$$
    When a fringe plan does not contribute on OT hours (`contributes_on_overtime_hours = false`), the plan credit for those OT hours is replaced by cash in lieu (`29 CFR 5.32(b)`).
