@@ -24,6 +24,16 @@ module EmployeeLegalTexts
     LOCK_KEY = "employee_legal_texts_publish"
     # The Netlify aliases for the static pages (web/deploy/employee/_redirects).
     STATIC_PATHS = { "terms" => "/terms", "privacy" => "/privacy" }.freeze
+    # The version names this service gives EmployeeTermsVersion rows, so the
+    # static pages' own rows (from employee_terms:publish) can be told apart.
+    BRIDGE_VERSION = /\A\d{4}-\d{2}-\d{2}\.terms-(?:v\d+|static)\.privacy-(?:v\d+|static)\z/
+
+    # The latest row recorded for the static pages, never one written here: a
+    # static document's URL and review status come from it, not from a row
+    # that paired it with a published version.
+    def self.static_terms_version(at: Time.current)
+      EmployeeTermsVersion.in_effect(at).latest_first.detect { |row| !row.version.match?(BRIDGE_VERSION) }
+    end
 
     def self.call(...)
       new(...).call
@@ -96,13 +106,15 @@ module EmployeeLegalTexts
     def write_terms_version!
       other_kind = (EmployeeLegalText::TERMS_KINDS - [ @text.kind ]).first
       other = EmployeeLegalText.current_for(other_kind, at: @text.effective_at)
-      legacy = EmployeeTermsVersion.current(at: @text.effective_at)
+      static = self.class.static_terms_version(at: @text.effective_at) unless other
       documents = { @text.kind => @text, other_kind => other }
       urls = documents.to_h do |kind, document|
-        [ kind, document&.public_path || legacy&.public_send(:"#{kind}_url") || STATIC_PATHS.fetch(kind) ]
+        [ kind, document&.public_path || static&.public_send(:"#{kind}_url") || STATIC_PATHS.fetch(kind) ]
       end
       labels = documents.transform_values { |document| document&.label || "static" }
-      approved = @text.approved? && (other ? other.approved? : legacy&.approved? == true)
+      # Approved only when both documents are: the paired published version's
+      # own review, or the static page's recorded status.
+      approved = @text.approved? && (other ? other.approved? : static&.approved? == true)
       EmployeeTermsVersion.create!(
         version: "#{effective_date}.terms-#{labels['terms']}.privacy-#{labels['privacy']}",
         status: approved ? "approved" : "draft", terms_url: urls["terms"], privacy_url: urls["privacy"],

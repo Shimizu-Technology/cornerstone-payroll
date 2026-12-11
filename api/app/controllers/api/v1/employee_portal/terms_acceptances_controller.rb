@@ -9,6 +9,8 @@ module Api
       class TermsAcceptancesController < BaseController
         include RecentVerification
 
+        skip_before_action :require_current_terms_acceptance!
+
         # POST /api/v1/employee/terms_acceptance
         def create
           return head :not_found if impersonated_session? || @employee_link.nil? || @employee_link.user_id != @current_user.id

@@ -36,7 +36,7 @@ export type EmployeeApiErrorKind =
   | 'not_found' | 'resource_not_found' | 'unauthorized' | 'rate_limited' | 'offline' | 'network' | 'server' | 'invalid' | 'conflict'
   | 'mfa_enrollment_required' | 'mfa_required' | 'employee_app_unavailable'
   | 'email_code_daily_limit' | 'emergency_contact_limit' | 'personal_email_required' | 'address_on_file_changed'
-  | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated'
+  | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated' | 'terms_acceptance_required'
   | 'email_mismatch' | 'code_retired'
   | 'already_clocked_in' | 'not_clocked_in' | 'shift_on_break' | 'shift_mismatch' | 'overlapping_shift'
   | 'already_on_break' | 'not_on_break' | 'break_mismatch' | 'overlapping_break'
@@ -184,6 +184,7 @@ export function errorForStatus(status: number, retryAfterHeader: string | null =
   if (status === 429) return new EmployeeApiError('rate_limited', status, retryAfter(retryAfterHeader));
   if (status === 409 && (
     code === 'terms_updated'
+    || code === 'terms_acceptance_required'
     || code === 'address_on_file_changed'
     || code === 'already_clocked_in'
     || code === 'not_clocked_in'

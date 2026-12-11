@@ -64,14 +64,21 @@ export function LegalDocumentScreen(): ReactElement {
   );
 }
 
-/** Asked once after a new Terms or Privacy Notice version takes effect, before the app opens. */
+/**
+ * Asked once after a new Terms or Privacy Notice version takes effect, before
+ * the app opens. The answer is recorded for this employer's link (its staff
+ * see it on Employee app status), so someone with several employers is asked
+ * once for each; the screen names the employer and offers the others.
+ */
 export function TermsUpdateScreen({ terms, onSignOut }: { terms: NonNullable<EmployeeContextInfo['terms']>; onSignOut: () => void }): ReactElement {
-  const { api, state, retry } = useEmployeeSession();
+  const { api, state, retry, chooseLink } = useEmployeeSession();
   const [agreed, setAgreed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   useDocumentTitle('We updated our terms');
   const linkId = state.status === 'ready' ? state.link.id : null;
+  const employer = state.status === 'ready' ? state.link.companyName : '';
+  const otherEmployers = state.status === 'ready' ? state.links.filter((link) => link.id !== linkId && link.companyName) : [];
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
@@ -98,10 +105,16 @@ export function TermsUpdateScreen({ terms, onSignOut }: { terms: NonNullable<Emp
     <main className="emp-auth">
       <form className="emp-auth-grow emp-form" onSubmit={(event) => { void submit(event); }} noValidate>
         <h1 className="emp-h1">We updated our terms</h1>
-        <p className="emp-lead">Please read the updated {terms.title} and Privacy Notice. To keep using the app, agree to them below.</p>
+        <p className="emp-lead">
+          Please read the updated {terms.title} and Privacy Notice. To keep using the app
+          {employer ? <> with <strong>{employer}</strong></> : null}, agree to them below.
+        </p>
         <TermsCheckbox terms={terms} loadFailed={false} reload={retry} checked={agreed}
           onChange={(checked) => { setAgreed(checked); if (checked) setError(null); }} error={error} />
         <EmpButton type="submit" block disabled={saving} aria-busy={saving}>{saving ? 'Saving…' : 'Agree and continue'}</EmpButton>
+        {otherEmployers.map((link) => (
+          <EmpButton key={link.id} block variant="secondary" onClick={() => chooseLink(link.id)}>Switch to {link.companyName}</EmpButton>
+        ))}
         <EmpButton block variant="quiet" onClick={onSignOut}>Sign out</EmpButton>
       </form>
     </main>

@@ -7,8 +7,12 @@ module Api
       # e-delivery consent wording, with version history and review notes
       # (EmployeeLegalText). The wording is shared by every organization and
       # company, like the terms and disclosure rows it publishes, so only a
-      # platform administrator changes it; organization admins can read it.
+      # platform administrator changes it; organization admins can read it
+      # (StaffRolePolicy). Never in a support view or a Clerk "act" session,
+      # and never written from a test workspace (TestWorkspaceSafetyPolicy).
       class EmployeeLegalTextsController < BaseController
+        include RecentVerification
+
         prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
         before_action :forbid_view_as!
         before_action :require_reader!, only: :index
@@ -32,11 +36,16 @@ module Api
         def create
           kind = params[:kind].to_s
           return render json: { error: "Choose which document to edit" }, status: :unprocessable_entity unless EmployeeLegalText::KINDS.include?(kind)
+          if EmployeeLegalText.for_kind(kind).where(status: "draft").exists?
+            return render json: { error: "This document already has a draft. Edit or delete it first." }, status: :conflict
+          end
 
           start = starting_wording(kind)
           text = EmployeeLegalText.new(kind: kind, status: "draft", title: start[:title], body: start[:body],
             created_by: current_user, updated_by: current_user)
           save_and_audit(text, :created)
+        rescue ActiveRecord::RecordNotUnique
+          render json: { error: "This document already has a draft. Edit or delete it first." }, status: :conflict
         end
 
         # PATCH /api/v1/admin/employee_legal_texts/:id
@@ -77,7 +86,7 @@ module Api
         end
 
         def forbid_view_as!
-          return unless Current.view_as_grant
+          return unless impersonated_session?
 
           render json: { error: "Employee app legal text can't be opened while viewing as another user." }, status: :forbidden
         end
@@ -160,7 +169,7 @@ module Api
 
         def fallback_json(kind)
           if EmployeeLegalText::TERMS_KINDS.include?(kind)
-            terms = EmployeeTermsVersion.current
+            terms = EmployeeLegalTexts::Publish.static_terms_version
             url = terms&.public_send(:"#{kind}_url") || EmployeeLegalTexts::Publish::STATIC_PATHS.fetch(kind)
             { source: "static_page", version: terms&.version, status: terms&.status, url: url }
           else

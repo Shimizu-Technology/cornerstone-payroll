@@ -52,6 +52,55 @@ RSpec.describe "Api::V1::Admin::EmployeeLegalTexts", type: :request do
       end
     end
 
+    it "is registered as platform-only for writes and admin-only for reads" do
+      expect(StaffRolePolicy.capability_for(controller_path: "api/v1/admin/employee_legal_texts", action_name: "index"))
+        .to eq(:view_employee_legal_text)
+      %w[create update destroy publish].each do |action|
+        expect(StaffRolePolicy.capability_for(controller_path: "api/v1/admin/employee_legal_texts", action_name: action)).to eq(:manage_platform)
+        expect(TestWorkspaceSafetyPolicy::BLOCKED_ACTIONS.fetch("api/v1/admin/employee_legal_texts")).to include(action)
+      end
+    end
+
+    it "refuses a Clerk act session or a support view, for reading and writing" do
+      # RecentVerification#impersonated_session? covers both: a Clerk "act"
+      # token and a view-as grant.
+      allow_any_instance_of(Api::V1::Admin::EmployeeLegalTextsController).to receive(:forbid_view_as!).and_wrap_original do |original|
+        original.receiver.instance_variable_set(:@clerk_token_payload, { "sub" => "user_staff", "act" => { "sub" => "user_support" } })
+        original.call
+      end
+      get path
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("error")).to include("viewing as another user")
+      post path, params: { kind: "terms" }, as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(EmployeeLegalText.count).to eq(0)
+    end
+
+    it "refuses writes from a practice company (test workspace) even for a platform administrator" do
+      text = create_draft("terms")
+      source = create(:company, organization: company.organization)
+      company.update!(payroll_environment: "migration_rehearsal", test_workspace_purpose: "training_replay",
+        migration_source_company: source, migration_rehearsal_status: "ready")
+      get path
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("can_manage")).to be(false)
+      patch "#{path}/#{text.id}", params: { body: "Changed" }, as: :json
+      expect(response).to have_http_status(:forbidden)
+      publish(text)
+      expect(response).to have_http_status(:forbidden)
+      expect(text.reload).to be_draft
+    end
+
+    it "refuses writes during write maintenance" do
+      text = create_draft("terms")
+      allow(WriteMaintenance).to receive(:enabled?).and_return(true)
+      publish(text)
+      expect(response).to have_http_status(:service_unavailable)
+      post path, params: { kind: "privacy" }, as: :json
+      expect(response).to have_http_status(:service_unavailable)
+      expect(text.reload).to be_draft
+    end
+
     it "refuses a draft change or a publish from anyone but a platform administrator" do
       text = create_draft("terms")
       user.update!(role: :org_admin)
@@ -87,6 +136,27 @@ RSpec.describe "Api::V1::Admin::EmployeeLegalTexts", type: :request do
       expect(response.parsed_body.fetch("error")).to include("HTML")
       patch "#{path}/#{text.id}", params: { body: "Refunds within < 30 days & more" }, as: :json
       expect(response).to have_http_status(:ok)
+    end
+
+    it "refuses a body over the limit or with characters that can't be shown" do
+      text = create_draft("terms")
+      patch "#{path}/#{text.id}", params: { body: "a" * (EmployeeLegalText::BODY_MAX + 1) }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      patch "#{path}/#{text.id}", params: { body: "Bell \u0007 here" }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("characters that can't be shown")
+    end
+
+    it "keeps one draft per document" do
+      create_draft("terms")
+      post path, params: { kind: "terms" }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(EmployeeLegalText.for_kind("terms").count).to eq(1)
+      expect do
+        EmployeeLegalText.transaction(requires_new: true) do
+          EmployeeLegalText.create!(kind: "terms", title: "Second", body: "Second draft")
+        end
+      end.to raise_error(ActiveRecord::RecordNotUnique)
     end
 
     it "deletes a draft" do
@@ -160,6 +230,64 @@ RSpec.describe "Api::V1::Admin::EmployeeLegalTexts", type: :request do
         status: "approved", terms_url: "/legal/terms/1", privacy_url: "/legal/privacy/1")
     end
 
+    it "approves Terms against the approved static Privacy Notice after a pending publish" do
+      EmployeeTermsVersion.create!(version: "2026-12-01", status: "approved", terms_url: "/legal/employee-terms.html",
+        privacy_url: "/legal/employee-privacy.html", published_at: 2.days.ago, text_digest: "a" * 64)
+      pending = create_draft("terms", body: "## Terms\n\nWhile counsel reviews.")
+      publish(pending, review_status: "pending")
+      expect(EmployeeTermsVersion.current).to have_attributes(status: "draft", privacy_url: "/legal/employee-privacy.html")
+
+      reviewed = create_draft("terms", body: "## Terms\n\nAs counsel approved.")
+      publish(reviewed, review_status: "approved")
+      expect(EmployeeTermsVersion.current).to have_attributes(status: "approved", terms_url: "/legal/terms/2",
+        privacy_url: "/legal/employee-privacy.html")
+      expect(EmployeeAppSwitch::Readiness.new(company: company).send(:terms_check).status).to eq("passed")
+    end
+
+    it "rolls the whole publish back when the acceptance record can't be written" do
+      DeliveryDisclosures::DraftSeeds.seed!
+      text = create_draft("pay_statements", body: "## New wording")
+      allow(DeliveryDisclosure).to receive(:create!).and_raise(ActiveRecord::RecordInvalid.new(DeliveryDisclosure.new))
+      publish(text)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(text.reload).to have_attributes(status: "draft", version_number: nil, published_at: nil)
+      expect(AuditLog.where(action: "employee_legal_texts#publish")).not_to exist
+      expect(DeliveryDisclosure.current_for("pay_statements").version).to eq(DeliveryDisclosures::DraftSeeds::DRAFT_VERSION)
+    end
+
+    it "asks employees who consented to earlier wording to consent again" do
+      DeliveryDisclosures::DraftSeeds.seed!
+      employee = create(:employee, company: company)
+      worker = create(:user, company: company, role: "portal_employee")
+      link = EmployeeAccountLink.create!(company: company, employee: employee, user: worker, status: "active", activated_at: 1.day.ago)
+      earlier = DeliveryDisclosure.current_for("pay_statements")
+      consent = DeliveryConsent.create!(company: company, user: worker, employee: employee, employee_account_link: link,
+        delivery_disclosure: earlier, kind: "pay_statements", disclosure_version: earlier.version,
+        disclosure_digest: earlier.digest, given_at: 1.hour.ago, method: "employee_portal_checkbox")
+      expect(consent.matches_disclosure?(earlier)).to be(true)
+
+      publish(create_draft("pay_statements", body: "## Paper copies\n\nNew wording."))
+      current = DeliveryDisclosure.current_for("pay_statements")
+      expect(current).not_to eq(earlier)
+      expect(consent.reload.matches_disclosure?(current)).to be(false)
+      item = TenantScope.with_company(company.id) do
+        DeliveryConsents::StatusPresenter.new(employee: employee, company: company, user: worker).as_json[:consents]
+          .find { |entry| entry[:kind] == "pay_statements" }
+      end
+      expect(item).to include(paper_continues: true)
+      expect(item.dig(:active_consent, :matches_current_disclosure)).to be(false)
+    end
+
+    it "refuses a TRUNCATE once any version is published" do
+      create_draft("terms")
+      expect { EmployeeLegalText.transaction(requires_new: true) { EmployeeLegalText.connection.execute("TRUNCATE employee_legal_texts") } }
+        .not_to raise_error
+      publish(create_draft("terms"))
+      expect { EmployeeLegalText.transaction(requires_new: true) { EmployeeLegalText.connection.execute("TRUNCATE employee_legal_texts") } }
+        .to raise_error(ActiveRecord::StatementInvalid, /cannot be truncated/)
+      expect(EmployeeLegalText.published.count).to eq(1)
+    end
+
     it "waits for a future effective date and refuses dates that go backwards" do
       text = create_draft("terms", body: "## Terms\n\nLater terms.")
       publish(text, effective_on: (guam_today + 3).iso8601)
@@ -178,6 +306,18 @@ RSpec.describe "Api::V1::Admin::EmployeeLegalTexts", type: :request do
       travel_to((guam_today + 3).in_time_zone(PayrollBusinessClock::TIME_ZONE).beginning_of_day + 1.minute) do
         expect(EmployeeTermsVersion.current&.terms_url).to eq("/legal/terms/1")
       end
+    end
+  end
+
+  describe "public wording, more" do
+    it "doesn't serve a version before it takes effect, or any e-delivery kind" do
+      publish(create_draft("terms", body: "## Later"), effective_on: (guam_today + 2).iso8601)
+      get "/api/v1/public/employee_terms/terms/1"
+      expect(response).to have_http_status(:not_found)
+      DeliveryDisclosures::DraftSeeds.seed!
+      publish(create_draft("pay_statements", body: "## Consent"))
+      get "/api/v1/public/employee_terms/pay_statements/1"
+      expect(response).to have_http_status(:not_found)
     end
   end
 

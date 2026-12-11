@@ -1977,6 +1977,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_090000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["kind", "status", "effective_at", "id"], name: "idx_employee_legal_texts_current"
+    t.index ["kind"], name: "idx_employee_legal_texts_one_draft", unique: true, where: "((status)::text = 'draft'::text)"
     t.index ["kind", "version_number"], name: "idx_employee_legal_texts_kind_version", unique: true
     t.check_constraint "kind::text = ANY (ARRAY['terms'::character varying::text, 'privacy'::character varying::text, 'pay_statements'::character varying::text, 'w2gu'::character varying::text])", name: "employee_legal_texts_kind_check"
     t.check_constraint "review_status::text = ANY (ARRAY['pending'::character varying::text, 'approved'::character varying::text])", name: "employee_legal_texts_review_status_check"

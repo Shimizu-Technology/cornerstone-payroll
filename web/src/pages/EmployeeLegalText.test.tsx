@@ -90,6 +90,28 @@ describe('Employee app legal text page', () => {
     expect(await screen.findByText('Draft saved.')).toBeTruthy();
   });
 
+  it('takes the server’s tidied wording after a save, so the draft can be published', async () => {
+    const tidied = { ...draft, title: 'Employee App Terms', body: '## Pay', updated_at: '2026-12-11T01:00:00Z' };
+    api.index.mockResolvedValueOnce(index({}, [draft, version()])).mockResolvedValue(index({}, [tidied, version()]));
+    api.updateDraft.mockResolvedValue({ text: tidied });
+    render(<EmployeeLegalText />);
+
+    const editor = await screen.findByRole('region', { name: 'Draft' });
+    const title = within(editor).getByLabelText('Title');
+    await userEvent.clear(title);
+    await userEvent.type(title, '  Employee   App Terms  ');
+    const wording = within(editor).getByLabelText('Wording');
+    await userEvent.clear(wording);
+    await userEvent.type(wording, '## Pay{enter}{enter}');
+    await userEvent.click(within(editor).getByRole('button', { name: 'Save draft' }));
+
+    await screen.findByText('Draft saved.');
+    const saved = screen.getByRole('region', { name: 'Draft' });
+    expect((within(saved).getByLabelText('Title') as HTMLInputElement).value).toBe('Employee App Terms');
+    expect((within(saved).getByLabelText('Wording') as HTMLTextAreaElement).value).toBe('## Pay');
+    expect((within(saved).getByRole('button', { name: 'Publish…' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('publishes a saved draft with an effective date and review status', async () => {
     api.index.mockResolvedValue(index({}, [draft, version()]));
     api.publish.mockResolvedValue({ text: version({ id: 2, version_number: 2, label: 'v2' }) });

@@ -19,6 +19,14 @@ describe('parseLegalText', () => {
     ]);
   });
 
+  it('stays linear on a long run of blank lines (no regex backtracking)', () => {
+    for (const text of ['\n'.repeat(60_000), `${' \n'.repeat(30_000)}x`, `a${'\n \t'.repeat(20_000)}`]) {
+      const started = performance.now();
+      parseLegalText(text);
+      expect(performance.now() - started).toBeLessThan(50);
+    }
+  });
+
   it('keeps the earlier disclosure rule for wording without Markdown', () => {
     expect(parseLegalText('Paper copies\nYou can ask for paper.\n\nA closing note.')).toEqual([
       { heading: { text: 'Paper copies', level: 1 }, blocks: [{ type: 'paragraph', text: 'You can ask for paper.' }] },

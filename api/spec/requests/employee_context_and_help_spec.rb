@@ -49,9 +49,9 @@ RSpec.describe "Employee context and help", type: :request do
       expect(context).to eq(
         "first_name" => "Jordan", "status" => "active", "former_access_until" => nil, "next_payday" => nil,
         "w2_delivery" => nil, "demo" => false, "features" => { "stubs" => true, "tax_forms" => false, "profile_requests" => false, "delivery_consent" => false },
-        # No acceptance recorded for this link yet, so the app asks.
+        # The terms in effect (spec/support/employee_terms_acceptance.rb counts them accepted).
         "terms" => { "version" => EmployeeLinkHelpers::TEST_TERMS_VERSION, "title" => "Employee App Terms",
-          "terms_url" => "/terms", "privacy_url" => "/privacy", "accepted" => false }
+          "terms_url" => "/terms", "privacy_url" => "/privacy", "accepted" => true }
       )
       expect(response.headers["Cache-Control"]).to eq("no-store")
     end

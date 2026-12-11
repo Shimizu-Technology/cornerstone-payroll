@@ -25,6 +25,7 @@ class CreateEmployeeLegalTexts < ActiveRecord::Migration[8.1]
 
       t.index %i[kind version_number], unique: true, name: "idx_employee_legal_texts_kind_version"
       t.index %i[kind status effective_at id], name: "idx_employee_legal_texts_current"
+      t.index :kind, unique: true, where: "status = 'draft'", name: "idx_employee_legal_texts_one_draft"
       t.check_constraint "kind IN ('terms', 'privacy', 'pay_statements', 'w2gu')", name: "employee_legal_texts_kind_check"
       t.check_constraint "status IN ('draft', 'published')", name: "employee_legal_texts_status_check"
       t.check_constraint "review_status IN ('pending', 'approved')", name: "employee_legal_texts_review_status_check"
@@ -36,6 +37,13 @@ class CreateEmployeeLegalTexts < ActiveRecord::Migration[8.1]
     execute <<~SQL
       CREATE OR REPLACE FUNCTION prevent_published_employee_legal_text_mutation() RETURNS trigger AS $$
       BEGIN
+        IF TG_OP = 'TRUNCATE' THEN
+          IF EXISTS (SELECT 1 FROM employee_legal_texts WHERE status = 'published') THEN
+            RAISE EXCEPTION 'published employee_legal_texts rows are immutable; they cannot be truncated'
+              USING ERRCODE = 'check_violation';
+          END IF;
+          RETURN NULL;
+        END IF;
         IF OLD.status = 'published' THEN
           RAISE EXCEPTION 'published employee_legal_texts rows are immutable; create a new version instead'
             USING ERRCODE = 'check_violation';
@@ -51,6 +59,12 @@ class CreateEmployeeLegalTexts < ActiveRecord::Migration[8.1]
       CREATE TRIGGER employee_legal_texts_immutable
       BEFORE UPDATE OR DELETE ON employee_legal_texts
       FOR EACH ROW
+      EXECUTE FUNCTION prevent_published_employee_legal_text_mutation();
+
+      DROP TRIGGER IF EXISTS employee_legal_texts_no_truncate ON employee_legal_texts;
+      CREATE TRIGGER employee_legal_texts_no_truncate
+      BEFORE TRUNCATE ON employee_legal_texts
+      FOR EACH STATEMENT
       EXECUTE FUNCTION prevent_published_employee_legal_text_mutation();
     SQL
   end

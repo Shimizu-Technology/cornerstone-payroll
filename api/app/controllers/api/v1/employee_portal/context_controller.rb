@@ -11,6 +11,9 @@ module Api
 
         FEATURES = %i[stubs tax_forms profile_requests delivery_consent].freeze
 
+        # The app reads the terms status here to ask for acceptance.
+        skip_before_action :require_current_terms_acceptance!
+
         def show
           response.headers["Cache-Control"] = "no-store"
           features = CompanyFeatures.for(employee_access_context.company)
@@ -44,7 +47,8 @@ module Api
         # to them. The app asks again when a new version takes effect. Not in a
         # support view, which can't agree for the employee.
         def terms_status
-          return {} if impersonated_session? || @employee_link.nil?
+          # A former employee isn't asked (EmployeePortal::BaseController).
+          return {} if impersonated_session? || @employee_link.nil? || @employee_link.former?
 
           status = EmployeeTermsAcceptance.status(@employee_link)
           status ? { terms: status } : {}

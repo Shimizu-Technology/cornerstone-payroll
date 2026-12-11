@@ -16,8 +16,30 @@ module Api
         include CompanyRlsScoped
         # After the RLS scope, so audit rows are written inside the link's company.
         include Auditable
+        # Inside the RLS scope: the acceptance is read from the link's audit rows.
+        before_action :require_current_terms_acceptance!
+
+        TERMS_ACCEPTANCE_REQUIRED = {
+          error: "Agree to the updated Employee App Terms and Privacy Notice to continue.",
+          code: "terms_acceptance_required"
+        }.freeze
 
         private
+
+        # After a new Terms or Privacy Notice version takes effect, the employee
+        # app refuses everything for this link until the employee agrees
+        # (EmployeeTermsAcceptance). Only the context read and the acceptance
+        # itself skip this. Exempt: a former employee keeps read-only access
+        # under the terms they last agreed to; a support view or a Clerk "act"
+        # session can't agree for the employee; requests without a link
+        # (listing, claiming or reactivating links) agree in their own flow.
+        def require_current_terms_acceptance!
+          return if @employee_link.nil? || @employee_link.former?
+          return if Current.view_as_grant || @clerk_token_payload&.key?("act")
+          return if EmployeeTermsAcceptance.status(@employee_link)&.fetch(:accepted) != false
+
+          render json: TERMS_ACCEPTANCE_REQUIRED, status: :conflict
+        end
 
         attr_reader :current_user
 

@@ -239,6 +239,13 @@ function DraftEditor({ draft, canManage, busy, run }: {
   const [notes, setNotes] = useState(draft.review_notes ?? '');
   const [previewing, setPreviewing] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  // After a save, take the server's tidied wording (trimmed lines, single
+  // spaces in the title), so the draft reads as saved and can be published.
+  useEffect(() => {
+    setTitle(draft.title);
+    setBody(draft.body);
+    setNotes(draft.review_notes ?? '');
+  }, [draft.title, draft.body, draft.review_notes, draft.updated_at]);
   const changed = title !== draft.title || body !== draft.body || notes !== (draft.review_notes ?? '');
 
   const save = (event?: FormEvent) => {

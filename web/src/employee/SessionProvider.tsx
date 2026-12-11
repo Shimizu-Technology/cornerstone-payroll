@@ -117,6 +117,11 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
   }, [problem, retry]);
 
   const reportError = useCallback((error: unknown): void => {
+    // New terms took effect mid-visit: reload the context, which asks for them.
+    if (error instanceof EmployeeApiError && error.kind === 'terms_acceptance_required') {
+      setAttempt((n) => n + 1);
+      return;
+    }
     setState({ status: 'problem', problem: problemFor(error, { opened: opened.current }) });
   }, []);
 

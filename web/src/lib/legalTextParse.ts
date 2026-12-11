@@ -14,7 +14,9 @@ const HEADING = /^(#{1,3})\s+(.+)$/;
 const BULLET = /^[-*]\s+(.+)$/;
 
 function isMarkdown(text: string): boolean {
-  return /^\s*(#{1,3}\s|[-*]\s)/m.test(text);
+  // Spaces and tabs only: `\s*` would also cross newlines, which turns a
+  // run of blank lines into quadratic backtracking.
+  return /^[ \t]*(#{1,3}[ \t]|[-*][ \t])/m.test(text);
 }
 
 function splitBlocks(text: string): string[][] {
