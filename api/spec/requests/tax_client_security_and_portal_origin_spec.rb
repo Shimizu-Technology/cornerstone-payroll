@@ -400,7 +400,7 @@ RSpec.describe "tax_client identity, default-deny allowlist, CORS, and portal az
       options path, headers: { "Origin" => origin, "Access-Control-Request-Method" => method }
     end
 
-    it "allows credentialed CORS strictly on /api/v1/tax_portal/*, /api/v1/auth/me, and /api/v1/public/tax_portal_branding when active" do
+    it "allows CORS strictly on /api/v1/tax_portal/*, /api/v1/auth/me (credentialed) and /api/v1/public/tax_portal_branding (no credentials) when active" do
       # Inactive switch -> refused everywhere.
       preflight(origin: portal_origin, path: "/api/v1/auth/me")
       expect(response.headers["Access-Control-Allow-Origin"]).to be_nil
@@ -411,13 +411,17 @@ RSpec.describe "tax_client identity, default-deny allowlist, CORS, and portal az
       [
         [ "/api/v1/tax_portal/returns", "GET" ],
         [ "/api/v1/tax_portal/invitations/redeem", "POST" ],
-        [ "/api/v1/auth/me", "GET" ],
-        [ "/api/v1/public/tax_portal_branding", "GET" ]
+        [ "/api/v1/auth/me", "GET" ]
       ].each do |path, method|
         preflight(origin: portal_origin, path: path, method: method)
         expect(response.headers["Access-Control-Allow-Origin"]).to eq(portal_origin), "expected CORS allow on #{method} #{path}"
         expect(response.headers["Access-Control-Allow-Credentials"]).to eq("true")
       end
+
+      # Public branding (#990) needs no cookies or token, so it never allows credentials.
+      preflight(origin: portal_origin, path: "/api/v1/public/tax_portal_branding", method: "GET")
+      expect(response.headers["Access-Control-Allow-Origin"]).to eq(portal_origin)
+      expect(response.headers["Access-Control-Allow-Credentials"]).to be_nil
 
       # Disallowed methods on /auth/me and branding.
       preflight(origin: portal_origin, path: "/api/v1/auth/me", method: "POST")

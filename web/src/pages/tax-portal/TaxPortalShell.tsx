@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type ReactElement, type ReactNode } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
+import { NavLink, Outlet, useLocation } from 'react-router';
 import { ArrowLeftRight, FileSignature, FileText, LogOut, Menu, Settings, ShieldCheck, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -85,8 +85,7 @@ export function TaxPortalUnavailable({ firmName, reason, onRetry, action }: { fi
 
 /** "Taxes for": which linked taxpayer profile the pages act for. */
 function ProfileSwitcher({ className }: { className?: string }): ReactElement | null {
-  const { context, activeLink } = useTaxPortalSession();
-  const navigate = useNavigate();
+  const { context, activeLink, switchProfile } = useTaxPortalSession();
   const { pathname } = useLocation();
   const id = useId();
   if (!context || !activeLink || context.links.length < 2) return null;
@@ -99,7 +98,7 @@ function ProfileSwitcher({ className }: { className?: string }): ReactElement | 
         id={id}
         className={controlClassName('min-h-11 w-full sm:w-64')}
         value={activeLink.id}
-        onChange={(event) => navigate(portalPath(section, Number(event.target.value)))}
+        onChange={(event) => switchProfile(Number(event.target.value), section)}
       >
         {context.links.map((link) => <option key={link.id} value={link.id}>{labels.get(link.id)}</option>)}
       </select>
@@ -126,7 +125,7 @@ function WorkspaceLinks({ onNavigate }: { onNavigate?: () => void }): ReactEleme
           <li key={workspace.organizationId}>
             <a href={workspace.url} onClick={onNavigate} className="flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm font-semibold text-neutral-800 hover:bg-neutral-100">
               <ArrowLeftRight aria-hidden="true" className="h-4 w-4 shrink-0" />
-              <span className="min-w-0 truncate">{workspace.organizationName} tax portal</span>
+              <span className="min-w-0 truncate" title={`${workspace.organizationName} tax portal`}>{workspace.organizationName} tax portal</span>
             </a>
           </li>
         ))}
@@ -136,7 +135,7 @@ function WorkspaceLinks({ onNavigate }: { onNavigate?: () => void }): ReactEleme
 }
 
 function SignedInShell(): ReactElement {
-  const { branding, activeLink, auth, profileNotice } = useTaxPortalSession();
+  const { branding, activeLink, auth, profileNotice, switching } = useTaxPortalSession();
   const { pathname } = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -205,10 +204,21 @@ function SignedInShell(): ReactElement {
 
   return (
     <TaxPortalFrame firmName={branding?.name ?? null} actions={actions} navigation={navigation}>
-      {profileNotice && <Alert tone="info" className="mb-4">{profileNotice}</Alert>}
-      <TaxPanelErrorBoundary resetKey={`${profileId}:${pathname}`}>
-        <Outlet />
-      </TaxPanelErrorBoundary>
+      {switching ? (
+        // Nothing from the last profile renders, or reads, under the next profile's URL.
+        <LoadingRegion label="Opening this profile" className="space-y-4">
+          <Skeleton className="h-8 w-1/2" />
+          <Skeleton className="h-24 w-full" />
+        </LoadingRegion>
+      ) : (
+        <>
+          {profileNotice && <Alert tone="info" className="mb-4">{profileNotice}</Alert>}
+          {/* Keyed by profile, so every page starts with fresh state for the next taxpayer. */}
+          <TaxPanelErrorBoundary key={profileId ?? 'none'} resetKey={pathname}>
+            <Outlet />
+          </TaxPanelErrorBoundary>
+        </>
+      )}
     </TaxPortalFrame>
   );
 }

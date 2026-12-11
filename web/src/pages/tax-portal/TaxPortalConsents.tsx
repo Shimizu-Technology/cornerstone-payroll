@@ -63,7 +63,7 @@ function FormRow({ form, profileId }: { form: TaxPortalConsentForm; profileId: n
   );
 }
 
-function AccessRow({ item, onRevoke }: { item: TaxPortalAccountLink; onRevoke: (item: TaxPortalAccountLink) => void }): ReactElement {
+function AccessRow({ item, viewOnly, onRevoke }: { item: TaxPortalAccountLink; viewOnly: boolean; onRevoke: (item: TaxPortalAccountLink) => void }): ReactElement {
   const status = LINK_STATUS_LABELS[item.status];
   return (
     <li className="flex flex-col gap-3 rounded-xl border border-neutral-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -80,7 +80,8 @@ function AccessRow({ item, onRevoke }: { item: TaxPortalAccountLink; onRevoke: (
             : item.accepted_at ? `Since ${formatGuamDate(item.accepted_at)}` : `Invited ${formatGuamDate(item.invited_at)}`}
         </p>
       </div>
-      {item.can_revoke && (
+      {/* The server decides can_revoke; a view-only link, your own link and a taxpayer's link never show it either way. */}
+      {item.can_revoke && !viewOnly && !item.current && item.relationship !== 'self' && (
         <Button type="button" variant="outline" className="w-full sm:w-auto" onClick={() => onRevoke(item)}>
           <UserX aria-hidden="true" className="mr-2 h-4 w-4" />End access
         </Button>
@@ -175,7 +176,7 @@ export function TaxPortalConsents(): ReactElement {
             {!access.can_manage_links && !viewOnly && (
               <p className="text-sm text-neutral-600">Only the taxpayer can change who has access. Ask your tax preparer if something looks wrong.</p>
             )}
-            <ul className="space-y-2">{access.links.map((item) => <AccessRow key={item.id} item={item} onRevoke={(target) => { setRevokeError(undefined); setRevoking(target); }} />)}</ul>
+            <ul className="space-y-2">{access.links.map((item) => <AccessRow key={item.id} item={item} viewOnly={viewOnly} onRevoke={(target) => { setRevokeError(undefined); setRevoking(target); }} />)}</ul>
           </section>
         </>
       )}

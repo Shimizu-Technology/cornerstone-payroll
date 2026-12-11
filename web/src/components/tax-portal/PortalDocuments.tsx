@@ -163,9 +163,13 @@ export function PortalDocuments({ link, taxReturn }: { link: TaxPortalLink; taxR
     return response.documents;
   }, [link.id, taxReturn.id]);
 
+  // A new profile or return starts empty, never showing the last one's files.
   useEffect(() => {
     const controller = new AbortController();
     setFailed(false);
+    setDocuments(undefined);
+    setAnnouncement('');
+    polls.current = 0;
     load(controller.signal)
       .then((value) => { if (!controller.signal.aborted) setDocuments(value); })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
@@ -176,9 +180,11 @@ export function PortalDocuments({ link, taxReturn }: { link: TaxPortalLink; taxR
   const waiting = documents?.some((document) => WAITING.has(document.scan_status)) ?? false;
   useEffect(() => {
     if (!waiting || polls.current >= SCAN_POLL_LIMIT) return undefined;
+    const controller = new AbortController();
     const timer = window.setTimeout(() => {
       polls.current += 1;
-      load().then((next) => {
+      load(controller.signal).then((next) => {
+        if (controller.signal.aborted) return;
         setDocuments((current) => {
           const finished = next.filter((document) => !WAITING.has(document.scan_status)
             && current?.some((before) => before.id === document.id && WAITING.has(before.scan_status)));
@@ -189,7 +195,10 @@ export function PortalDocuments({ link, taxReturn }: { link: TaxPortalLink; taxR
         });
       }).catch(() => undefined);
     }, SCAN_POLL_MS);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [waiting, documents, load]);
 
   const open = async (document: TaxPortalDocument) => {

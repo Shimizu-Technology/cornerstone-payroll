@@ -150,6 +150,25 @@ describe('Tax Client Portal address', () => {
     expect(within(card).queryByRole('button', { name: 'Save address' })).toBeNull();
   });
 
+  it('locks the address as soon as the tax portal is turned on, without a reload', async () => {
+    const saved = { portal_host_label: 'sample-firm', portal_host: 'sample-firm.portal.portal-base.example.test' };
+    mocks.admin.switches.mockResolvedValue(status([taxSwitch('org.tax_practice.client_portal', 'Tax Client Portal')]));
+    mocks.admin.portalHost
+      .mockResolvedValueOnce(portalHost(saved))
+      .mockResolvedValue(portalHost({ ...saved, locked: true, client_portal_active: true }));
+    mocks.admin.sendSwitchWithToken.mockResolvedValue(json(200, status([
+      taxSwitch('org.tax_practice.client_portal', 'Tax Client Portal', { on: true, expected_id: 61 }),
+    ])));
+    renderSetup();
+    const card = await portalCard();
+    expect(await within(card).findByLabelText('Web address name')).toBeTruthy();
+
+    await userEvent.click(within(card).getByRole('button', { name: /Turn on/ }));
+    expect(await within(card).findByText(/This address is permanent because the tax portal has been turned on/)).toBeTruthy();
+    expect(within(card).queryByLabelText('Web address name')).toBeNull();
+    expect(mocks.admin.portalHost).toHaveBeenCalledTimes(2);
+  });
+
   it('says so when the platform’s portal domain isn’t set up', async () => {
     mocks.admin.portalHost.mockResolvedValue(portalHost({ portal_base_domain: null }));
     renderSetup();

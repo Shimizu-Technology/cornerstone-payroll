@@ -106,6 +106,8 @@ export function TaxPortalConsentDetail(): ReactElement {
   };
 
   const text = consent.disclosure_text_verified ? consent.disclosure_text : null;
+  // A copy exists as the verified signed text or a staff consent's signed document.
+  const downloadable = Boolean(text) || Boolean(consent.signed_document_id);
 
   return (
     <div className="space-y-6">
@@ -131,16 +133,18 @@ export function TaxPortalConsentDetail(): ReactElement {
       ) : (
         <Alert tone="info">
           {consent.signature_method === 'staff_offline'
-            ? 'You signed this consent on paper. Download your signed copy below.'
-            : 'The full text of this consent can’t be shown right now. Download your copy, or ask your tax preparer.'}
+            ? downloadable ? 'You signed this consent on paper. Download your signed copy below.' : 'You signed this consent on paper. Ask your tax preparer for a copy.'
+            : 'The full text of this consent can’t be shown right now. Ask your tax preparer for a copy.'}
         </Alert>
       )}
 
       {downloadProblem && <Alert tone="error">{downloadProblem}</Alert>}
       <div className="flex flex-col gap-2 sm:flex-row">
-        <Button type="button" variant="outline" loading={downloading} onClick={() => { void download(); }}>
-          <Download aria-hidden="true" className="mr-2 h-4 w-4" />Download a copy
-        </Button>
+        {downloadable && (
+          <Button type="button" variant="outline" loading={downloading} onClick={() => { void download(); }}>
+            <Download aria-hidden="true" className="mr-2 h-4 w-4" />Download a copy
+          </Button>
+        )}
         {consent.can_revoke && !viewOnly && consent.status !== 'revoked' && (
           <Button type="button" variant="outline" onClick={() => { setRevokeError(undefined); setRevoking(true); }}>
             <Undo2 aria-hidden="true" className="mr-2 h-4 w-4" />Revoke consent

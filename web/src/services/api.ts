@@ -501,6 +501,23 @@ class ApiClient {
     return response.json();
   }
 
+  /**
+   * A branded Tax Client Portal host's firm name (#990), or null when the host
+   * isn't an open portal. A simple GET with no token, cookies or Content-Type,
+   * so it needs no CORS preflight and a closed host reads its 404.
+   */
+  async getTaxPortalBranding(host: string, signal?: AbortSignal): Promise<{ name: string; portal_host_label: string } | null> {
+    const response = await fetchWithFeedback(this.buildUrl('/public/tax_portal_branding', { host }), {
+      credentials: 'omit',
+      cache: 'no-store',
+      signal,
+    });
+    if (response.status === 404) return null;
+    if (!response.ok) throw await readApiError(response, { readOnly: true, notifyMaintenance: false, notifyMfa: false });
+
+    return response.json();
+  }
+
   // Not async: a prefetch must hand back the very promise it stored, so the
   // caller's discarded copy carries the same catch handler.
   get<T>(

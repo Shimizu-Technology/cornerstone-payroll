@@ -22,8 +22,14 @@ export interface TaxPortalHost {
   label: string;
 }
 
+/**
+ * The configured base domain. Hosts add ".portal." themselves, so a value set
+ * with a leading "portal." by mistake is read without it, and a host never
+ * doubles into "...portal.portal...".
+ */
 export function taxPortalBaseDomain(env: PortalEnv = import.meta.env): string | null {
-  const value = typeof env.VITE_TAX_PORTAL_BASE_DOMAIN === 'string' ? env.VITE_TAX_PORTAL_BASE_DOMAIN.trim().toLowerCase() : '';
+  const raw = typeof env.VITE_TAX_PORTAL_BASE_DOMAIN === 'string' ? env.VITE_TAX_PORTAL_BASE_DOMAIN.trim().toLowerCase().replace(/\.$/, '') : '';
+  const value = raw.startsWith('portal.') ? raw.slice('portal.'.length) : raw;
   return value && BASE_DOMAIN.test(value) ? value : null;
 }
 

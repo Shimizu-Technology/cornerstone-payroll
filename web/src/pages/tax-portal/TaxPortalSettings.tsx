@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { useActingLink } from '@/components/tax-portal/TaxPortalSession';
 import { ViewOnlyNotice } from '@/components/tax-portal/ViewOnlyNotice';
-import { taxPortalApi, type TaxPortalNotificationPreference, type TaxPortalPreferences } from '@/services/tax-portal';
+import { isViewOnlyLink, taxPortalApi, type TaxPortalNotificationPreference, type TaxPortalPreferences } from '@/services/tax-portal';
 
 const OPTIONS: Record<TaxPortalNotificationPreference, { label: string; detail: string }> = {
   email: { label: 'Email me', detail: 'Get an email when your return moves forward or your tax preparer needs something.' },
@@ -67,7 +67,7 @@ export function TaxPortalSettings(): ReactElement {
       ) : (
         <section aria-labelledby="portal-email-title" className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
           <h2 id="portal-email-title" className="text-lg font-bold text-neutral-950">Email updates</h2>
-          {!preferences.editable ? (
+          {!preferences.editable || isViewOnlyLink(link) ? (
             <>
               <ViewOnlyNotice />
               <p className="text-sm text-neutral-800">Current choice: <span className="font-semibold">{OPTIONS[preferences.notification_preference].label}</span></p>

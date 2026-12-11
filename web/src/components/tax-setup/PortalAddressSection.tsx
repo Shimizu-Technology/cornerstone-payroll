@@ -12,7 +12,12 @@ import { taxPracticeAdminApi, type PortalHostStatus } from '@/services/tax-pract
  * can be set and previewed until the client portal is first turned on; after
  * that it's permanent, because clients' links and bookmarks rely on it.
  */
-export function PortalAddressSection({ organizationId, onSaved }: { organizationId: number; onSaved?: (message: string) => void }): ReactElement {
+export function PortalAddressSection({ organizationId, clientPortalActive, onSaved }: {
+  organizationId: number;
+  /** The client portal switch's state: turning it on reloads this, so the address locks at once. */
+  clientPortalActive: boolean;
+  onSaved?: (message: string) => void;
+}): ReactElement {
   const inputId = useId();
   const [status, setStatus] = useState<PortalHostStatus>();
   const [loadError, setLoadError] = useState<string>();
@@ -38,7 +43,7 @@ export function PortalAddressSection({ organizationId, onSaved }: { organization
           : 'The portal address couldn’t be loaded.');
       });
     return () => controller.abort();
-  }, [organizationId, attempt]);
+  }, [organizationId, clientPortalActive, attempt]);
 
   if (loadError) {
     return (

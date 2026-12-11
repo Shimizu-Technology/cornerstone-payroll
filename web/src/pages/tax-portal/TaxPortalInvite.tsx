@@ -4,7 +4,7 @@ import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { TaxPortalSignIn, TaxPortalTwoStep } from '@/components/tax-portal/TaxPortalSignIn';
 import { useTaxPortalSession } from '@/components/tax-portal/TaxPortalSession';
-import { PORTAL_RETURNS_PATH, portalPath } from '@/lib/tax-portal';
+import { PORTAL_INVITE_PATH, PORTAL_RETURNS_PATH, portalPath } from '@/lib/tax-portal';
 import { ApiError } from '@/services/api';
 import { taxPortalApi } from '@/services/tax-portal';
 import { captureInviteToken, forgetInviteToken, storedInviteToken } from '@/lib/tax-portal-invite';
@@ -56,7 +56,8 @@ export function TaxPortalInvite(): ReactElement {
       navigate(portalPath(PORTAL_RETURNS_PATH, typeof linkId === 'number' ? linkId : null), { replace: true });
     } catch (error) {
       const next = problemFor(error);
-      if (next.kind === 'problem' && !next.signOut && !next.openPortal && error instanceof ApiError && error.status === 404) forgetInviteToken();
+      // A used-up invitation, or one for a profile already open, is no longer needed in this tab.
+      if (next.kind === 'problem' && (next.openPortal || (!next.signOut && error instanceof ApiError && error.status === 404))) forgetInviteToken();
       setStep(next);
     }
   }, [token, navigate]);
@@ -86,7 +87,7 @@ export function TaxPortalInvite(): ReactElement {
           ) : (
             <Button type="button" size="lg" loading={step.kind === 'redeeming'} loadingLabel="Accepting…" onClick={() => { void accept(); }}>Accept invitation</Button>
           )}
-          {step.kind === 'problem' && step.signOut && <Button type="button" variant="outline" size="lg" onClick={() => { void auth.signOut(); }}>Sign out</Button>}
+          {step.kind === 'problem' && step.signOut && <Button type="button" variant="outline" size="lg" onClick={() => { void auth.signOut(PORTAL_INVITE_PATH); }}>Sign out</Button>}
         </div>
       </div>
     );

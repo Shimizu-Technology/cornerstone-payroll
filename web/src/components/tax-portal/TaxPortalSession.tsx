@@ -1,8 +1,8 @@
 /* eslint-disable react-refresh/only-export-components -- the provider and its hook belong together */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { useSearchParams } from 'react-router';
+import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { safeExternalUrl } from '@/lib/safe-url';
-import { parseProfileId, PROFILE_PARAM } from '@/lib/tax-portal';
+import { parseProfileId, PORTAL_INVITE_PATH, portalPath, PROFILE_PARAM } from '@/lib/tax-portal';
 import type { TaxPortalHost } from '@/lib/tax-portal-host';
 import { ApiError, authApi, setAuthTokenProvider } from '@/services/api';
 import { taxPortalApi, type TaxPortalBranding, type TaxPortalContext, type TaxPortalLink } from '@/services/tax-portal';
@@ -21,7 +21,8 @@ export interface TaxPortalAuth {
   loaded: boolean;
   signedIn: boolean;
   getToken: (options?: { skipCache?: boolean }) => Promise<string | null>;
-  signOut: () => Promise<void>;
+  /** Ends the session, then opens redirectUrl (the portal's returns by default). */
+  signOut: (redirectUrl?: string) => Promise<void>;
 }
 
 /** Another firm's portal where the same sign-in has a profile. */
@@ -39,6 +40,11 @@ interface TaxPortalSessionValue {
   problem: string | null;
   context: TaxPortalContext | null;
   activeLink: TaxPortalLink | null;
+  /**
+   * The URL names another profile than the one loaded: pages must not render
+   * (or read) until it loads, so one taxpayer's page never shows under another's URL.
+   */
+  switching: boolean;
   /** Set when the profile in the URL was no longer available and the portal opened another. */
   profileNotice: string | null;
   /** Other firms' portals for this sign-in; empty in a support view. */
@@ -47,7 +53,8 @@ interface TaxPortalSessionValue {
   payrollUrl: string | null;
   auth: TaxPortalAuth;
   reload: (options?: { skipTokenCache?: boolean }) => Promise<void>;
-  switchProfile: (linkId: number) => void;
+  /** Opens `path` acting for another linked profile. */
+  switchProfile: (linkId: number, path: string) => void;
 }
 
 const TaxPortalSessionContext = createContext<TaxPortalSessionValue | null>(null);
@@ -78,6 +85,10 @@ export function TaxPortalSessionProvider({ host, branding, auth, children }: {
   children: ReactNode;
 }): ReactElement {
   const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
+  // Accepting an invitation needs no profile yet: a first-time invitee has none,
+  // and asking would only log a refusal before they accept.
+  const onInvitePage = useLocation().pathname === PORTAL_INVITE_PATH;
   const requestedId = parseProfileId(params.get(PROFILE_PARAM));
   const [status, setStatus] = useState<TaxPortalStatus>(supportToken ? 'support_view' : 'loading');
   const [problem, setProblem] = useState<string | null>(null);
@@ -143,11 +154,12 @@ export function TaxPortalSessionProvider({ host, branding, auth, children }: {
       setStatus('signed_out');
       return;
     }
+    if (onInvitePage) return;
     if (requestedId !== null && requestedId === loadedLinkId.current) return;
-    // A profile switch keeps the page; only the first load shows the loader.
+    // A profile switch keeps the frame; the shell holds the page back until it loads.
     setStatus((current) => (current === 'ready' ? current : 'loading'));
     void load(requestedId);
-  }, [loaded, signedIn, requestedId, load]);
+  }, [loaded, signedIn, requestedId, onInvitePage, load]);
 
   // Other firms' portals come from /auth/me; it's optional, so a failure just hides them.
   const organizationId = context?.organization.id ?? null;
@@ -167,14 +179,10 @@ export function TaxPortalSessionProvider({ host, branding, auth, children }: {
     return () => { cancelled = true; };
   }, [status, organizationId]);
 
-  const switchProfile = useCallback((linkId: number) => {
+  const switchProfile = useCallback((linkId: number, path: string) => {
     setProfileNotice(null);
-    setParams((current) => {
-      const updated = new URLSearchParams(current);
-      updated.set(PROFILE_PARAM, String(linkId));
-      return updated;
-    });
-  }, [setParams]);
+    navigate(portalPath(path, linkId));
+  }, [navigate]);
 
   const reload = useCallback(async (options?: { skipTokenCache?: boolean }) => {
     await load(requestedId, options?.skipTokenCache === true);
@@ -190,6 +198,7 @@ export function TaxPortalSessionProvider({ host, branding, auth, children }: {
       problem,
       context,
       activeLink: context?.active_link ?? null,
+      switching: context !== null && requestedId !== null && context.active_link.id !== requestedId,
       profileNotice,
       workspaces: viewAs ? [] : otherPortals,
       payrollUrl: !viewAs && dual ? payrollAppUrl() : null,
@@ -197,7 +206,7 @@ export function TaxPortalSessionProvider({ host, branding, auth, children }: {
       reload,
       switchProfile,
     };
-  }, [host, branding, status, problem, context, profileNotice, otherPortals, auth, reload, switchProfile]);
+  }, [host, branding, status, problem, context, requestedId, profileNotice, otherPortals, auth, reload, switchProfile]);
 
   return <TaxPortalSessionContext.Provider value={value}>{children}</TaxPortalSessionContext.Provider>;
 }

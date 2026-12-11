@@ -1,4 +1,4 @@
-import api, { ApiError } from '@/services/api';
+import api from '@/services/api';
 
 // Tax Client Portal APIs (/api/v1/tax_portal). The server checks a verified
 // second factor, refuses support (View-As) sessions, and answers a record the
@@ -184,14 +184,7 @@ const link = (linkId: number | null | undefined) => (linkId ? { link_id: linkId 
 
 export const taxPortalApi = {
   /** Public: the firm's name for this portal host, without signing in. Null when the host isn't an open portal. */
-  branding: async (host: string, signal?: AbortSignal): Promise<TaxPortalBranding | null> => {
-    try {
-      return await api.get<TaxPortalBranding>('/public/tax_portal_branding', { host }, { signal, authToken: null, notifyMaintenance: false, notifyMfa: false });
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 404) return null;
-      throw error;
-    }
-  },
+  branding: (host: string, signal?: AbortSignal): Promise<TaxPortalBranding | null> => api.getTaxPortalBranding(host, signal),
   context: (linkId: number | null, signal?: AbortSignal) =>
     api.get<TaxPortalContext>('/tax_portal/context', link(linkId), { signal, notifyMfa: false }),
   returns: (linkId: number, signal?: AbortSignal) =>

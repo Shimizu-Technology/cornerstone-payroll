@@ -114,8 +114,8 @@ Rails.application.config.middleware.insert_before 0, Rack::Cors do
     resource TaxPortalOriginRegistry::AUTH_ME_PATH, headers: :any,
       methods: TaxPortalOriginRegistry::AUTH_ME_METHODS.map(&:downcase),
       expose: PayrollCors::EXPOSED_HEADERS, credentials: true, max_age: 0
+    # Public firm branding needs no cookies or token (#990).
     resource TaxPortalOriginRegistry::BRANDING_PATH, headers: :any,
-      methods: TaxPortalOriginRegistry::BRANDING_METHODS.map(&:downcase),
-      expose: PayrollCors::EXPOSED_HEADERS, credentials: true, max_age: 0
+      methods: TaxPortalOriginRegistry::BRANDING_METHODS.map(&:downcase), credentials: false, max_age: 0
   end
 end

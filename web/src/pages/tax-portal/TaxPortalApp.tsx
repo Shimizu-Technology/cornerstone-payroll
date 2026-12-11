@@ -48,7 +48,7 @@ function PortalRoutes(): ReactElement {
 function ClerkPortalAuth({ children }: { children: (auth: TaxPortalAuth) => ReactNode }): ReactElement {
   const { isLoaded, isSignedIn, getToken, signOut } = useClerkAuth();
   const token = useCallback((options?: { skipCache?: boolean }) => getToken(options), [getToken]);
-  const end = useCallback(async () => { await signOut({ redirectUrl: PORTAL_RETURNS_PATH }); }, [signOut]);
+  const end = useCallback(async (redirectUrl?: string) => { await signOut({ redirectUrl: redirectUrl ?? PORTAL_RETURNS_PATH }); }, [signOut]);
   const auth = useMemo<TaxPortalAuth>(() => ({ loaded: isLoaded, signedIn: isSignedIn === true, getToken: token, signOut: end }), [isLoaded, isSignedIn, token, end]);
   return <>{children(auth)}</>;
 }
@@ -59,7 +59,7 @@ const developmentAuth: TaxPortalAuth = {
   loaded: true,
   signedIn: true,
   getToken: async () => null,
-  signOut: async () => { window.location.assign(PORTAL_RETURNS_PATH); },
+  signOut: async (redirectUrl?: string) => { window.location.assign(redirectUrl ?? PORTAL_RETURNS_PATH); },
 };
 
 type BrandingState = { state: 'loading' } | { state: 'ready'; branding: TaxPortalBranding | null } | { state: 'failed' };

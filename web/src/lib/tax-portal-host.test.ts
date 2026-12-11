@@ -22,6 +22,15 @@ describe('taxPortalBaseDomain', () => {
     expect(taxPortalBaseDomain({ VITE_TAX_PORTAL_BASE_DOMAIN: 'not a domain' })).toBeNull();
     expect(taxPortalBaseDomain({ VITE_TAX_PORTAL_BASE_DOMAIN: 'https://example.test' })).toBeNull();
   });
+
+  it('reads a base domain set with a leading "portal." without it, so hosts never double it', () => {
+    expect(taxPortalBaseDomain({ VITE_TAX_PORTAL_BASE_DOMAIN: `portal.${BASE}` })).toBe(BASE);
+    expect(taxPortalBaseDomain({ VITE_TAX_PORTAL_BASE_DOMAIN: `Portal.${BASE}.` })).toBe(BASE);
+    const base = taxPortalBaseDomain({ VITE_TAX_PORTAL_BASE_DOMAIN: `portal.${BASE}` });
+    expect(portalHostFor('sample-firm', base)).toBe(`sample-firm.portal.${BASE}`);
+    expect(taxPortalHost({ hostname: `sample-firm.portal.${BASE}`, search: '' }, false, base, null)?.label).toBe('sample-firm');
+    expect(taxPortalBaseDomain({ VITE_TAX_PORTAL_BASE_DOMAIN: 'portal.' })).toBeNull();
+  });
 });
 
 describe('taxPortalHost', () => {

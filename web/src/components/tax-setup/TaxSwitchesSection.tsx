@@ -250,7 +250,7 @@ export function TaxSwitchesSection({ organizationId, onLoaded, onSwitched }: Tax
           {status.module_switches.map((item) => (
             <SwitchCard key={item.key} item={item} organizationId={organizationId} onChanged={onChanged}>
               {item.key === CLIENT_PORTAL_KEY && (
-                <PortalAddressSection organizationId={organizationId} onSaved={(message) => onChanged(null, message)} />
+                <PortalAddressSection organizationId={organizationId} clientPortalActive={item.on} onSaved={(message) => onChanged(null, message)} />
               )}
             </SwitchCard>
           ))}

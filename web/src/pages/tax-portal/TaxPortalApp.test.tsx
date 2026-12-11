@@ -175,6 +175,55 @@ describe('profile and workspace switching', () => {
     await waitFor(() => expect(currentLocation).toBe('/returns?profile=11'));
   });
 
+  it('clears the “profile isn’t available” notice once you pick another profile', async () => {
+    mocks.portal.context.mockImplementation(async (linkId: number | null) => {
+      if (linkId === 99) throw new ApiError('Not found', 404, undefined, {});
+      return context(linkId === 12 ? businessLink : selfLink);
+    });
+    renderPortal('/returns?profile=99');
+    expect(await screen.findByText(/That profile isn’t available anymore/)).toBeTruthy();
+    await userEvent.selectOptions((await screen.findAllByLabelText('Taxes for'))[0], '12');
+    await waitFor(() => expect(currentLocation).toBe('/returns?profile=12'));
+    await screen.findByText('No returns to show yet');
+    expect(screen.queryByText(/That profile isn’t available anymore/)).toBeNull();
+  });
+
+  it('never shows one taxpayer’s page under another’s URL, and stops an in-flight virus-check poll on a switch', async () => {
+    let releaseBusiness!: () => void;
+    mocks.portal.context.mockImplementation((linkId: number | null) => (linkId === 12
+      ? new Promise((resolve) => { releaseBusiness = () => resolve(context(businessLink)); })
+      : Promise.resolve(context(selfLink))));
+    mocks.portal.getReturn.mockResolvedValue(taxReturn());
+    const pollSignals: AbortSignal[] = [];
+    mocks.portal.documents.mockImplementation((_link: number, _return: number, signal?: AbortSignal) => {
+      if (mocks.portal.documents.mock.calls.length === 1) {
+        return Promise.resolve({ documents: [document({ id: 503, filename: 'self-only-w2.jpg', scan_status: 'pending', downloadable: false })], meta: { truncated: false } });
+      }
+      if (signal) pollSignals.push(signal);
+      return new Promise(() => {});
+    });
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    renderPortal('/returns/71?profile=11');
+    expect(await screen.findByText('self-only-w2.jpg')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(SCAN_POLL_MS); });
+    await waitFor(() => expect(pollSignals).toHaveLength(1));
+    expect(pollSignals[0].aborted).toBe(false);
+
+    await userEvent.selectOptions((await screen.findAllByLabelText('Taxes for'))[0], '12');
+    await waitFor(() => expect(currentLocation).toBe('/returns?profile=12'));
+    // Until profile 12 loads, nothing from profile 11 renders and nothing is read for it.
+    expect(screen.getByText('Opening this profile')).toBeTruthy();
+    expect(screen.queryByText('self-only-w2.jpg')).toBeNull();
+    expect(pollSignals[0].aborted).toBe(true);
+    const returnsCalls = mocks.portal.returns.mock.calls.length;
+
+    await act(async () => { releaseBusiness(); });
+    expect(await screen.findByText('No returns to show yet')).toBeTruthy();
+    expect(mocks.portal.returns.mock.calls.slice(returnsCalls).every(([linkId]) => linkId === 12)).toBe(true);
+    expect(mocks.portal.returns.mock.calls.slice(returnsCalls).length).toBeGreaterThan(0);
+  });
+
   it('offers Payroll and other firms’ portals to a dual Payroll and tax sign-in', async () => {
     mocks.portal.context.mockResolvedValue(context(selfLink, [selfLink], 'client'));
     mocks.me.mockResolvedValue({
@@ -310,7 +359,7 @@ describe('consents and account links', () => {
     mocks.portal.accountLinks.mockResolvedValue({
       can_manage_links: true,
       links: [
-        { id: 11, relationship: 'self', authorization_basis: 'self', status: 'active', email: 's***r@example.test', current: true, invited_at: '2026-12-01T00:00:00Z', invite_expires_at: null, accepted_at: '2026-12-01T00:00:00Z', revoked_at: null, can_revoke: false },
+        { id: 11, relationship: 'self', authorization_basis: 'self', status: 'active', email: 's***r@example.test', current: true, invited_at: '2026-12-01T00:00:00Z', invite_expires_at: null, accepted_at: '2026-12-01T00:00:00Z', revoked_at: null, can_revoke: true },
         { id: 14, relationship: 'spouse', authorization_basis: 'form_8821', status: 'active', email: 'p***r@example.test', current: false, invited_at: '2026-12-01T00:00:00Z', invite_expires_at: null, accepted_at: '2026-12-02T00:00:00Z', revoked_at: null, can_revoke: true },
       ],
     });
@@ -353,6 +402,7 @@ describe('consents and account links', () => {
     });
     renderPortal('/consents?profile=11');
     const own = (await screen.findByText('You (you)')).closest('li') as HTMLElement;
+    // Even if the server said so, the taxpayer's own link never offers to end itself.
     expect(within(own).queryByRole('button', { name: 'End access' })).toBeNull();
     const spouse = screen.getByText('Spouse').closest('li') as HTMLElement;
     await userEvent.click(within(spouse).getByRole('button', { name: 'End access' }));
@@ -394,7 +444,31 @@ describe('consents and account links', () => {
   });
 });
 
+describe('consent copies', () => {
+  it('offers no download when there is no copy to give', async () => {
+    mocks.portal.consent.mockResolvedValue({
+      id: 33, consent_kind: 'disclosure', purpose_key: 'third_party_disclosure', tax_year: 2026, tax_return_id: null, recipient_name: 'Sample Lender',
+      disclosure_version: '2026.1', disclosure_text_sha256: 'c'.repeat(64), signature_method: 'staff_offline', signer_name: 'Sample Taxpayer',
+      signed_by_you: false, granted_at: '2026-12-03T00:00:00Z', expires_at: '2027-12-03T00:00:00Z', copy_delivered_at: '2026-12-03T00:00:00Z',
+      copy_delivery_channel: 'in_person', status: 'active', revoked_at: null, can_sign: false, can_revoke: false,
+      disclosure_text: null, disclosure_text_verified: false, signed_document_id: null,
+    });
+    renderPortal('/consents/33?profile=11');
+    expect(await screen.findByText('You signed this consent on paper. Ask your tax preparer for a copy.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Download a copy' })).toBeNull();
+  });
+});
+
 describe('preferences', () => {
+  it('shows a view-only link its choice with no way to change it, whatever the server says', async () => {
+    mocks.portal.context.mockResolvedValue(context(viewOnlyLink, [viewOnlyLink]));
+    mocks.portal.preferences.mockResolvedValue({ link_id: 13, notification_preference: 'email', options: ['email', 'none'], editable: true });
+    renderPortal('/settings?profile=13');
+    expect(await screen.findByText(/Your access is view and download only/)).toBeTruthy();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  });
+
   it('saves the email preference for the acting link', async () => {
     mocks.portal.preferences.mockResolvedValue({ link_id: 11, notification_preference: 'email', options: ['email', 'none'], editable: true });
     mocks.portal.updatePreferences.mockResolvedValue({ link_id: 11, notification_preference: 'none', options: ['email', 'none'], editable: true });
@@ -411,10 +485,40 @@ describe('invitations', () => {
     window.history.replaceState(null, '', `/invite#token=${'c'.repeat(64)}`);
     mocks.portal.redeemInvite.mockResolvedValue({ link: { id: 12 } });
     renderPortal('/invite');
-    await userEvent.click(await screen.findByRole('button', { name: 'Accept invitation' }));
+    const accept = await screen.findByRole('button', { name: 'Accept invitation' });
+    // Nothing asks for a profile before accepting, so a first-time invitee logs no refusal.
+    expect(mocks.portal.context).not.toHaveBeenCalled();
+    await userEvent.click(accept);
     await waitFor(() => expect(mocks.portal.redeemInvite).toHaveBeenCalledWith('c'.repeat(64)));
     await waitFor(() => expect(currentLocation).toBe('/returns?profile=12'));
+    await waitFor(() => expect(mocks.portal.context).toHaveBeenCalledWith(12));
     expect(window.location.hash).toBe('');
+    expect(window.sessionStorage.getItem('tax-portal:invite-token')).toBeNull();
+  });
+
+  it('signs a mismatched account out back to the invitation, keeping it for the right sign-in', async () => {
+    window.history.replaceState(null, '', `/invite#token=${'e'.repeat(64)}`);
+    mocks.portal.redeemInvite.mockRejectedValue(new ApiError('Mismatch', 403, undefined, { code: 'invite_email_mismatch', error: 'Mismatch' }));
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    try {
+      renderPortal('/invite');
+      await userEvent.click(await screen.findByRole('button', { name: 'Accept invitation' }));
+      expect(await screen.findByText(/This invitation went to a different email address/)).toBeTruthy();
+      await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+      expect(assign).toHaveBeenCalledWith('/invite');
+      expect(window.sessionStorage.getItem('tax-portal:invite-token')).toBe('e'.repeat(64));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('forgets the invitation when the profile is already open', async () => {
+    window.history.replaceState(null, '', `/invite#token=${'a'.repeat(64)}`);
+    mocks.portal.redeemInvite.mockRejectedValue(new ApiError('Active', 409, undefined, { code: 'portal_link_already_active', error: 'Active' }));
+    renderPortal('/invite');
+    await userEvent.click(await screen.findByRole('button', { name: 'Accept invitation' }));
+    expect(await screen.findByText('You already have access to this profile.')).toBeTruthy();
     expect(window.sessionStorage.getItem('tax-portal:invite-token')).toBeNull();
   });
 
