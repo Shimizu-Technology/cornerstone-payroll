@@ -106,6 +106,40 @@ RSpec.describe ErrorAlertScrubber do
         end
       end
 
+      [
+        [ "URL-encoded SSN", "Lookup 123%2D45%2D6789 failed", "[REDACTED_SSN]", [ "123%2D45%2D6789" ] ],
+        [ "plus-separated SSN", "Lookup 123+45+6789 failed", "[REDACTED_SSN]", [ "123+45+6789" ] ],
+        [ "file name with parentheses", "Scan failed for Jane_Doe_W2_(1).pdf", "[REDACTED_FILE].pdf", [ "Jane_Doe" ] ],
+        [ "file name with spaces", "Scan failed for Smith W-2 (final).pdf", "[REDACTED_FILE].pdf", [ "Smith", "final" ] ],
+        [ "email on a .zip domain", "Invite to jane.doe@example.zip bounced", "[REDACTED_EMAIL]", [ "jane.doe" ] ],
+        [ "URL fragment", "Redirect to https://payroll.example.test/activate#token=abc123 failed", "#[REDACTED_FRAGMENT]", [ "abc123" ] ],
+        [ "0x-prefixed digest", "digest 0x3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b", "[REDACTED_TOKEN]", [ "3a7bd3e2" ] ],
+        [ "multi-line failing row", "DETAIL:  Failing row contains (7, Jane (Jo) Doe, 1 Main St\nApt 4B).", "Failing row contains ([REDACTED_VALUE])", [ "Jane", "Apt 4B" ] ],
+        [ "functional index key", "DETAIL:  Key (company_id, lower(btrim((name)::text)))=(42, jane doe) already exists.", "=([REDACTED_VALUE])", [ "jane doe" ] ]
+      ].each do |label, input, expected_marker, forbidden_values|
+        it "scrubs #{label}" do
+          scrubbed = described_class.scrub(input)
+          expect(scrubbed).to include(expected_marker)
+          forbidden_values.each { |value| expect(scrubbed).not_to include(value) }
+        end
+      end
+
+      it "keeps runs of years and real class names readable" do
+        [
+          "Tax years 2024 2025 2026 were filed",
+          "EmployeeW4AssistedSessionsController#create failed in YearEndBox12ClassificationsController"
+        ].each { |text| expect(described_class.scrub(text)).to eq(text) }
+        expect(described_class.scrub("account 2024 2025 2026 9999")).to eq("account [REDACTED_NUMBER]")
+      end
+
+      it "redacts an open quoted value in a truncated database error" do
+        raw = "PG::InvalidTextRepresentation: ERROR:  invalid input syntax for type integer: \"Jane Doe\n123 Main St\""
+
+        expect(described_class.scrub(raw, db_error: true)).to eq(
+          "PG::InvalidTextRepresentation: ERROR: invalid input syntax for type integer: \"[REDACTED_VALUE]\""
+        )
+      end
+
       it "leaves quoted text alone for non-database errors" do
         message = "Couldn't find TaxReturn with \"status\" ready"
 

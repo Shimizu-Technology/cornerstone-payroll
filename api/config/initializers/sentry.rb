@@ -17,8 +17,23 @@ module CornerstoneSentry
   REDACTED = "[REDACTED]"
   # Text patterns live in lib/sensitive_text_patterns.rb, shared with the
   # error alert emails (ErrorAlertScrubber).
-  TRACE_CONTEXT_ID_KEYS = %w[trace_id span_id parent_span_id].freeze
-  TRACE_CONTEXT_ID_PATTERN = /\A(?:[0-9a-f]{16}|[0-9a-f]{32})\z/
+  TRACE_CONTEXT_ID_PATTERNS = {
+    "trace_id" => /\A[0-9a-f]{32}\z/,
+    "span_id" => /\A[0-9a-f]{16}\z/,
+    "parent_span_id" => /\A[0-9a-f]{16}\z/
+  }.freeze
+  # Tax Practice and Tax Client Portal fields (#983-#985) that the global
+  # request-log filter leaves readable. Mirrors web/src/lib/sentry.ts.
+  TAX_SENSITIVE_KEYS = %w[
+    filename file_name client_display_name dependents income_sources other_income
+    balance_due balance_due_cents filing_status irs_confirmation drt_confirmation
+    notice_number checksum_sha256 disclosure_text_sha256 digest q search comments
+  ].freeze
+  TAX_SENSITIVE_KEY_PATTERN = /\A(?:#{TAX_SENSITIVE_KEYS.join('|')})\z/i
+  # Tax Practice and Tax Client Portal request bodies carry taxpayer details
+  # under ordinary keys, so every string value there is masked (as in logs).
+  TAX_REQUEST_PATH_PATTERN = %r{\A/api/v1/tax_(?:practice|portal)/}
+  MASK_EVERY_STRING = ->(_key, value) { value.replace("[FILTERED]") if value.is_a?(String) }
   ALLOWED_USER_KEYS = %w[id role].freeze
   URL_DATA_KEYS = %w[url path from to].freeze
   BLOCKED_BREADCRUMB_CATEGORIES = /\A(?:sql\.active_record|.*\.active_job|active_job|db\.|redis)/i
@@ -85,25 +100,13 @@ module CornerstoneSentry
   end
 
   def parameter_filter
-    ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters)
+    ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters + [ TAX_SENSITIVE_KEY_PATTERN ])
   end
 
   def redact_string(value)
     return value unless value.is_a?(String)
 
-    patterns = SensitiveTextPatterns
-    redacted = value
-      .gsub(patterns::HEX_TOKEN_PATTERN, REDACTED)
-      .gsub(patterns::BASE64URL_TOKEN_PATTERN, REDACTED)
-      .gsub(patterns::DOCUMENT_FILENAME_PATTERN) { "#{REDACTED}.#{Regexp.last_match(1)}" }
-    redacted = redacted.gsub(SSN_SHAPED_PARAM_VALUE_PATTERN, REDACTED) if defined?(SSN_SHAPED_PARAM_VALUE_PATTERN)
-    redacted = redacted
-      .gsub(patterns::SSN_PATTERN, REDACTED)
-      .gsub(patterns::EIN_PATTERN, REDACTED)
-      .gsub(patterns::GROUPED_ACCOUNT_PATTERN, REDACTED)
-      .gsub(patterns::LONG_DIGIT_PATTERN, REDACTED)
-      .gsub(patterns::EMAIL_PATTERN, REDACTED)
-    patterns.redact_db_details(redacted, REDACTED)
+    SensitiveTextPatterns.redact_db_details(SensitiveTextPatterns.redact_text(value, REDACTED), REDACTED)
   end
 
   # A database error keeps only its first line, with echoed input values redacted.
@@ -116,7 +119,7 @@ module CornerstoneSentry
   def strip_url_query(url)
     return url unless url.is_a?(String)
 
-    redact_string(url.split(/[?#]/, 2).first.to_s)
+    redact_string(SensitiveTextPatterns.utf8(url).split(/[?#]/, 2).first.to_s)
   end
 
   # Keeps the path and query keys; every query value becomes [REDACTED] and
@@ -124,7 +127,7 @@ module CornerstoneSentry
   def redact_url_query(url)
     return url unless url.is_a?(String)
 
-    without_fragment = url.split("#", 2).first.to_s
+    without_fragment = SensitiveTextPatterns.utf8(url).split("#", 2).first.to_s
     path, query = without_fragment.split("?", 2)
     path = redact_string(path.to_s)
     return path if query.nil? || query.empty?
@@ -173,9 +176,9 @@ module CornerstoneSentry
       event.fingerprint = event.fingerprint.map { |item| scrub_value(item, filter: filter) }
     end
 
-    tags = event.tags.is_a?(Hash) ? event.tags.dup : {}
+    tags = event.tags.is_a?(Hash) ? scrub_hash(event.tags, filter: filter) : {}
     tags[:process_role] = ProcessRole.current
-    event.tags = redact_nested_strings(tags)
+    event.tags = tags
 
     if event.user.is_a?(Hash) && !event.user.empty?
       opaque_user = event.user.select { |key, _| ALLOWED_USER_KEYS.include?(key.to_s) }
@@ -239,6 +242,12 @@ module CornerstoneSentry
   end
 
   def scrub_request!(request, filter: parameter_filter)
+    if request.url.is_a?(String)
+      path = SensitiveTextPatterns.utf8(request.url).sub(%r{\A[a-z][a-z0-9+.-]*://[^/]*}i, "")
+      if path.match?(TAX_REQUEST_PATH_PATTERN)
+        filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters + [ MASK_EVERY_STRING ])
+      end
+    end
     request.url = redact_url_query(request.url) if request.url.is_a?(String)
     request.query_string = nil
     request.data = scrub_value(request.data, filter: filter) if request.data
@@ -258,8 +267,8 @@ module CornerstoneSentry
     return scrubbed unless original_trace.is_a?(Hash) && scrubbed_trace.is_a?(Hash)
 
     original_trace.each do |key, value|
-      next unless TRACE_CONTEXT_ID_KEYS.include?(key.to_s)
-      next unless value.is_a?(String) && value.match?(TRACE_CONTEXT_ID_PATTERN)
+      pattern = TRACE_CONTEXT_ID_PATTERNS[key.to_s]
+      next unless pattern && value.is_a?(String) && value.match?(pattern)
 
       scrubbed_trace[key] = value
     end

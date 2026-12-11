@@ -162,6 +162,26 @@ RSpec.describe ErrorAlertSubscriber do
       end
     end
 
+    it "still sends a minimal alert when scrubbing raises" do
+      delivered = nil
+      allow(Resend::Emails).to receive(:send) do |payload|
+        delivered = payload
+        { "id" => "alert-1" }
+      end
+      allow(ErrorAlertScrubber).to receive(:scrub).and_raise(Regexp::TimeoutError, "regexp match timeout")
+      allow(Rails.logger).to receive(:error)
+
+      result = described_class.new(env: prod_env).report(
+        RuntimeError.new("SSN 123-45-6789"),
+        handled: false, severity: :error, context: { controller_action: "PayPeriodsController#commit" }
+      )
+
+      expect(result).not_to be_nil
+      expect(delivered[:text]).to include("Message: [Message omitted: scrubber error]", "Location: PayPeriodsController#commit")
+      expect(delivered[:text]).not_to include("123-45-6789")
+      expect(Rails.logger).to have_received(:error).with("[ErrorAlert] Scrubber failed: Regexp::TimeoutError")
+    end
+
     it "extracts job class location for ActiveJob and Solid Queue errors" do
       ENV["DEPLOYMENT_ENV"] = "production"
       ENV["RESEND_API_KEY"] = "re_synthetic_key"

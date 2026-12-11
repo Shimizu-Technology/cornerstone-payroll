@@ -284,11 +284,12 @@ end
 
 Rails.application.config.middleware.insert_before Rails::Rack::Logger, W2cForm8508WaiverLogPrivacy
 
-# Tax Practice requests carry taxpayer details under ordinary keys (a client
-# search's `q`, CSV rows, notes), so every string parameter value on those
-# endpoints, body or query string, is masked in request logs (#971).
+# Tax Practice and Tax Client Portal requests carry taxpayer details under
+# ordinary keys (a client search's `q`, CSV rows, notes, document names), so
+# every string parameter value on those endpoints, body or query string, is
+# masked in request logs (#971, #983).
 class TaxPracticeLogPrivacy
-  PATH = %r{\A/api/v1/tax_practice/}
+  PATH = %r{\A/api/v1/tax_(?:practice|portal)/}
   FILTERS = [ ->(_key, value) { value.replace("[FILTERED]") if value.is_a?(String) } ].freeze
 
   def initialize(app)

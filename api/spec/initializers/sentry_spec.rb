@@ -416,6 +416,74 @@ RSpec.describe CornerstoneSentry do
       expect(crumb.data[:status]).to eq(404)
     end
 
+    it "filters tags by key and scrubs tax and portal keys in extra and contexts" do
+      event = build_error_event(exception: RuntimeError.new("Boom"))
+      event.tags = { ssn: "123-45-6789", search: "Jane Doe", feature: "tax_portal" }
+      event.extra = { filename: "Jane Doe W-2.pdf", client_display_name: "Jane Doe", q: "Jane", tax_return_id: 17 }
+      event.contexts = { portal: { checksum_sha256: "abc", filing_status: "single", stage: "review" } }
+
+      scrubbed = described_class.before_send(event)
+
+      expect(scrubbed.tags).to include(ssn: "[FILTERED]", search: "[FILTERED]", feature: "tax_portal")
+      expect(scrubbed.tags[:process_role]).to eq(ProcessRole.current)
+      expect(scrubbed.extra).to eq(
+        filename: "[FILTERED]", client_display_name: "[FILTERED]", q: "[FILTERED]", tax_return_id: 17
+      )
+      expect(scrubbed.contexts[:portal]).to eq(checksum_sha256: "[FILTERED]", filing_status: "[FILTERED]", stage: "review")
+    end
+
+    it "masks every string in Tax Practice and Tax Client Portal request bodies" do
+      %w[/api/v1/tax_portal/returns/7/documents /api/v1/tax_practice/clients].each do |path|
+        event = build_error_event(exception: RuntimeError.new("Boom"))
+        event.rack_env = Rack::MockRequest.env_for("https://api.example.test#{path}")
+        event.request.data = { "title" => "Jane Doe 1040", "nested" => { "label" => "Smith" }, "count" => 2 }
+
+        scrubbed = described_class.before_send(event)
+
+        expect(scrubbed.request.data).to eq("title" => "[FILTERED]", "nested" => { "label" => "[FILTERED]" }, "count" => 2)
+      end
+
+      event = build_error_event(exception: RuntimeError.new("Boom"))
+      event.rack_env = Rack::MockRequest.env_for("https://api.example.test/api/v1/pay_periods")
+      event.request.data = { "title" => "Biweekly" }
+      expect(described_class.before_send(event).request.data).to eq("title" => "Biweekly")
+    end
+
+    it "keeps trace and span IDs only at their exact lengths" do
+      event = build_error_event(exception: RuntimeError.new("Boom"))
+      event.contexts = { trace: { trace_id: "abcdefabcdefabcd", span_id: "0123456789abcdef0123456789abcdef" } }
+
+      scrubbed = described_class.before_send(event)
+
+      expect(scrubbed.contexts[:trace]).to include(span_id: "[REDACTED]")
+      expect(scrubbed.contexts[:trace][:trace_id]).to eq("abcdefabcdefabcd")
+    end
+
+    it "still sends an event whose message holds invalid UTF-8" do
+      error = RuntimeError.new("SSN 123-45-6789 \xFF\xFE".b)
+      event = build_error_event(exception: error, message: "digest \xFF 123.45.6789".b)
+
+      scrubbed = described_class.before_send(event)
+
+      expect(scrubbed).not_to be_nil
+      # sentry-ruby may already have replaced the bytes; either way the SSN goes.
+      expect(scrubbed.exception.values.first.value).to start_with("SSN [REDACTED] ")
+      expect(scrubbed.exception.values.first.value).not_to include("123-45-6789")
+      expect(scrubbed.message).to eq("digest ? [REDACTED]")
+    end
+
+    it "redacts a quoted value left open by first-line truncation" do
+      error = ActiveRecord::StatementInvalid.new(
+        "PG::InvalidTextRepresentation: ERROR:  invalid input syntax for type integer: \"Jane Doe\n123 Main St\""
+      )
+      event = build_error_event(exception: error)
+
+      value = described_class.before_send(event, { exception: error }).exception.values.first.value
+
+      expect(value).to start_with("PG::InvalidTextRepresentation: ERROR:  invalid input syntax for type integer: \"[REDACTED]\"")
+      expect(value).not_to include("Jane", "Main")
+    end
+
     it "preserves an ordinary error message without false positives" do
       ordinary = "Pay run 42 failed with HTTP 502 while rendering summary for period 2026-12"
       event = build_error_event(exception: RuntimeError.new(ordinary), message: ordinary)

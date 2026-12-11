@@ -314,6 +314,49 @@ describe('Sentry scrubbing hooks', () => {
     expect(redactUrlQuery('/tax/returns/17')).toBe('/tax/returns/17');
   });
 
+  it.each([
+    ['year run', '2024 '],
+    ['four-digit groups', '1234 '],
+    ['capitalized words', 'A '],
+    ['dotted run', 'a.'],
+    ['dashed JWT prefixes', 'eyJ-'],
+    ['at signs', 'a@'],
+    ['dashed hex', 'ab12-'],
+    ['mixed-case run', 'aB3'],
+    ['password keys', 'password '],
+    ['colon quotes', ': "'],
+  ])('redacts 50 KB of %s in linear time', (_label, unit) => {
+    // The year-run lookahead this replaced took ~500 ms here; linear patterns take a few ms.
+    const text = unit.repeat(Math.floor(50_000 / unit.length));
+    const started = performance.now();
+    redactSensitiveText(text);
+    redactUrlQuery(`/path?q=${text}`);
+    expect(performance.now() - started).toBeLessThan(100);
+  });
+
+  it('redacts query values in breadcrumb path data', () => {
+    const beforeBreadcrumb = createBeforeBreadcrumb({ hasSupportToken: false });
+    expect(
+      beforeBreadcrumb({ category: 'http', data: { path: `/tax_portal/invitations/redeem?token=${PORTAL_TOKEN}` } })?.data,
+    ).toEqual({ path: '/tax_portal/invitations/redeem?token=[REDACTED]' });
+  });
+
+  it('keeps trace and span IDs only at their exact lengths', () => {
+    const beforeSend = createBeforeSend({ surface: 'staff', hasSupportToken: false });
+    const scrubbed = beforeSend({
+      type: undefined,
+      contexts: {
+        trace: {
+          trace_id: '0123456789abcdef',
+          span_id: '0123456789abcdef0123456789abcdef',
+        },
+      },
+    });
+
+    // Neither is restored: the digit run and the 32-hex span ID are scrubbed as usual.
+    expect(scrubbed?.contexts?.trace).toEqual({ trace_id: '[REDACTED]abcdef', span_id: '[REDACTED]' });
+  });
+
   it('keeps well-formed trace and span IDs while scrubbing the rest of the contexts', () => {
     const beforeSend = createBeforeSend({ surface: 'staff', hasSupportToken: false });
     const scrubbed = beforeSend({
