@@ -53,9 +53,9 @@ Before enabling alerts or setting DSNs on production services, configure **Organ
 ## 3. Set Environment Variables on Render (Backend)
 
 Set the `cornerstone-api` DSN on **all three Render services**:
-- `cornerstone-payroll` (`APP_PROCESS_ROLE=payroll_web` / `all`)
-- `cornerstone-payroll-background-worker`
-- `cornerstone-payroll-employee-api` (`APP_PROCESS_ROLE=employee_web`)
+- `cornerstone-payroll-usw` (`APP_PROCESS_ROLE=payroll_web` / `all`)
+- `cornerstone-payroll-usw-worker`
+- `cornerstone-payroll-usw-employee-api` (`APP_PROCESS_ROLE=employee_web`)
 
 | Variable | Value | Notes |
 |---|---|---|
