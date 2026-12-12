@@ -273,7 +273,7 @@ module WebsiteDomainVerifier
         return :failed
       end
       audit!(site, "WebsiteDomainSslJob", domain, "tenant_domain#ssl", "success", nil, metadata: { hostname: domain.hostname })
-      WebsiteHostRegistry.invalidate_public_form_hosts!
+      WebsiteHostRegistry.invalidate_public_hosts!
       :active
     when :expired
       domain.update!(dns_status: "expired", ssl_status: "removed", dangling_dns_warning_at: now)

@@ -43,7 +43,7 @@ module WebsiteTeardownService
     end
     return result if result.site_id.nil?
 
-    WebsiteHostRegistry.invalidate_public_form_hosts!
+    WebsiteHostRegistry.invalidate_public_hosts!
     return result unless on_host
 
     site_key = system_scope(organization_id, company_id, trigger, requested_by_id, "Read a Website site key for teardown") do
@@ -81,7 +81,7 @@ module WebsiteTeardownService
     host_call(organization_id, company_id, "domain_removed", requested_by_id, "tenant_domain#detach", result, record_id: domain_id) do
       adapter.detach_domain(site_key: site_key, hostname: hostname)
     end
-    WebsiteHostRegistry.invalidate_public_form_hosts!
+    WebsiteHostRegistry.invalidate_public_hosts!
     :detached
   end
 
