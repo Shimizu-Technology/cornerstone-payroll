@@ -262,7 +262,7 @@ RSpec.describe "Certified payroll wage determinations", type: :request do
       let!(:created) { create_wd!(ends_on: "2026-05-31") }
 
       it "is refused on edit, leaving the saved end date as it was" do
-        ["not-a-date", "2026-13-45", "05/31/2026"].each do |text|
+        [ "not-a-date", "2026-13-45", "05/31/2026" ].each do |text|
           patch "#{wds_path}/#{created['id']}", params: { ends_on: text }, headers: headers(admin), as: :json
           expect(response).to have_http_status(:unprocessable_entity), -> { "#{text}: #{response.status} #{response.body}" }
           expect(response.parsed_body.dig("details", "ends_on").join).to include("isn't a valid date")

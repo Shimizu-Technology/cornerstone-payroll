@@ -113,7 +113,7 @@ RSpec.describe CertifiedPayroll::WdRateImport do
     end
 
     it "rejects an amount whose commas aren't thousands separators" do
-      ["\"11,45\"", "\"1,01,748\"", "\"1,0174\"", "\",5\"", "\"1.234,56\""].each do |amount|
+      [ "\"11,45\"", "\"1,01,748\"", "\"1,0174\"", "\",5\"", "\"1.234,56\"" ].each do |amount|
         result = import("LAB,#{amount},1")
         expect(result).not_to be_valid, -> { "expected #{amount} to be refused" }
         expect(result.errors.sole[:message]).to include("isn't a dollar amount")

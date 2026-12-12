@@ -152,7 +152,7 @@ RSpec.describe "Certified payroll wage determinations and rates" do
       record = wd_new(effective_on: "tomorrow")
       expect(record).not_to be_valid
       expect(record.errors[:effective_on].join).to include("isn't a valid date")
-      expect(wd_new(ends_on: ["2026-05-31"])).not_to be_valid
+      expect(wd_new(ends_on: [ "2026-05-31" ])).not_to be_valid
 
       # Null and a blank string both mean no end date, and a real date text is read as a date.
       expect(wd_new(ends_on: nil)).to be_valid
