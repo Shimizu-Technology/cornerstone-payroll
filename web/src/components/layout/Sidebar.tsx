@@ -10,6 +10,7 @@ import {
   LogOut,
   Smartphone,
   Timer,
+  FileText,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
@@ -334,6 +335,8 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const { user, isAccountant, hasCapability } = useAuth();
   const employeeAppUrl = safeExternalUrl(user?.employee_app_url);
   const timeEntryUrl = safeExternalUrl(user?.time_entry_url);
+  // Empty in a support view (AuthContext), so View-As never offers the switch.
+  const taxPortals = user?.tax_portal_workspaces ?? [];
   const { activeCompany, activeCompanyId, activeOrganizationId, canViewClientManagement, companies } = useCompany();
   const location = useLocation();
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
@@ -369,7 +372,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const { isOpen: isGroupOpen, setGroupOpen } = useOpenGroups(user?.id, location.pathname);
   // /auth/me entitlements: links leave only when the plan is enforced and lacks the module.
-  const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule } = useEntitlements();
+  const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule } = useEntitlements();
   const navContext = buildNavigationContext({
     user,
     isAccountant,
@@ -384,6 +387,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     staffEntitlements,
     permitsCompanyModule,
     permitsOrganizationModule,
+    entitlesCompanyModule,
     w2cCorrectionsAvailable,
     accountingHandoffAvailable,
     remittanceQueueAvailable,
@@ -638,6 +642,19 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                   </span>
                 </a>
               )}
+              {taxPortals.map((portal) => (
+                <a
+                  key={portal.organization_id}
+                  href={portal.portal_url}
+                  className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-800 hover:bg-neutral-50"
+                >
+                  <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="flex min-w-0 flex-col">
+                    <span>My tax portal</span>
+                    <span className="truncate text-xs text-neutral-600">{portal.organization_name}</span>
+                  </span>
+                </a>
+              ))}
               <button
                 type="button"
                 className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-danger-600 hover:bg-danger-50"

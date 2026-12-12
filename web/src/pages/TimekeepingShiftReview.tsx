@@ -3,6 +3,8 @@ import { useInRouterContext, useSearchParams } from 'react-router';
 import { AlertCircle, BarChart3, Check, ClipboardCheck, Clock, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
+import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
+import { BulkReviewDialog, PeriodLocksPanel } from '@/components/timekeeping/ShiftReviewExtras';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -19,8 +21,11 @@ import {
 import {
   formatSecondsAsHours,
   generateReviewActionKey,
+  reviewErrorCode,
   timekeepingReviewsApi,
   type OvertimeAuthorizationStatus,
+  type ReviewQueueFlag,
+  type ReviewQueueSort,
   type ShiftDecisionStatus,
   type ShiftReviewStatus,
   type TimekeepingReviewsApi,
@@ -49,6 +54,7 @@ import {
   formatShiftBreakSummary,
   fromGuamLocalInput,
   humanizeStatus,
+  isBulkReviewEligible,
   isShiftStillClockedIn,
   OT_STATUS_LABEL,
   parseValidBreakMinutes,
@@ -64,7 +70,7 @@ import {
 interface TimekeepingShiftReviewProps {
   /** A company-scoped time supervisor (#874) reviews through /supervisor and never records employer attestations. */
   audience?: 'staff' | 'supervisor';
-  reviewsApi?: TimekeepingReviewsApi;
+  reviewsApi?: Omit<TimekeepingReviewsApi, 'bulkDecide'> & Partial<Pick<TimekeepingReviewsApi, 'bulkDecide'>>;
   exportsApi?: TimekeepingWorkforceExportsApi;
 }
 
@@ -87,6 +93,16 @@ const STATUS_FILTER_CHIPS: ReadonlyArray<{ value: 'all' | ShiftReviewStatus; lab
   { value: 'needs_correction', label: 'Needs a fix' },
   { value: 'approved', label: 'Approved' },
   { value: 'denied', label: 'Denied' },
+];
+
+const FLAG_FILTER_OPTIONS: ReadonlyArray<{ value: ReviewQueueFlag; label: string }> = [
+  { value: 'all', label: 'All flags' },
+  { value: 'stuck', label: 'Stuck (open 12+ hrs)' },
+  { value: 'auto_closed', label: 'Closed automatically' },
+  { value: 'unscheduled', label: 'Unscheduled work' },
+  { value: 'staff_assisted', label: 'Staff-assisted punches' },
+  { value: 'exceptions', label: 'Has alerts' },
+  { value: 'overtime', label: 'Overtime' },
 ];
 
 export default function TimekeepingShiftReview(props: TimekeepingShiftReviewProps = {}) {
@@ -170,8 +186,17 @@ function TimekeepingShiftReviewContent({
   const [groupFilter, setGroupFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ShiftReviewStatus>('all');
   const [exceptionsOnly, setExceptionsOnly] = useState(false);
+  const [flagFilter, setFlagFilter] = useState<ReviewQueueFlag>('all');
+  const [sortOrder, setSortOrder] = useState<ReviewQueueSort>('newest');
   const [pageCursors, setPageCursors] = useState<(string | undefined)[]>([undefined]);
   const pageCursor = pageCursors[pageCursors.length - 1];
+
+  // Bulk review & locked-period state (p2.09 + p1.18c)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkStatus, setBulkStatus] = useState<'approved' | 'needs_correction' | null>(null);
+  const [canCorrectLocked, setCanCorrectLocked] = useState(false);
+  const [lockAcknowledged, setLockAcknowledged] = useState(false);
+  const [periodLockDialogOpen, setPeriodLockDialogOpen] = useState(false);
 
   // Decision form state
   const [decisionStatus, setDecisionStatus] = useState<ShiftDecisionStatus>('approved');
@@ -295,6 +320,7 @@ function TimekeepingShiftReviewContent({
     );
     setAttestReason('');
     setAttestEvidence('');
+    setLockAcknowledged(false);
   }, []);
 
   const loadWorkspace = useCallback(async (opts?: { preserveSelection?: boolean; silent?: boolean; signal?: AbortSignal }) => {
@@ -312,15 +338,25 @@ function TimekeepingShiftReviewContent({
         review_group_id: groupFilter || undefined,
         status: statusFilter !== 'all' ? statusFilter : undefined,
         exceptions_only: exceptionsOnly || undefined,
+        flag: flagFilter,
+        sort: sortOrder,
         ...(pageCursor ? { cursor: pageCursor } : {}),
       });
       if (opts?.signal?.aborted || reqSeq !== workspaceSeqRef.current) return;
       if (silent && (drawerDraftRef.current.open || savingRef.current || approvingIdsRef.current.size > 0)) return;
+      const shifts = Array.isArray(data?.shifts) ? data.shifts : [];
       setWorkspace(data);
+      setCanCorrectLocked(data?.can_correct_locked_time === true);
+      // Keep selected shift IDs across refreshes, pruning only shifts that disappeared or stopped being eligible.
+      setSelectedIds((current) => {
+        if (current.size === 0) return current;
+        const next = new Set(shifts.filter((shift) => current.has(shift.id) && isBulkReviewEligible(shift)).map((shift) => shift.id));
+        return next.size === current.size ? current : next;
+      });
       if (selectionAtStart !== selectionSeqRef.current) return;
       const currentId = opts?.preserveSelection ? selectedShiftIdRef.current : null;
       if (currentId) {
-        const refreshedSelected = data.shifts.find((s) => s.id === currentId);
+        const refreshedSelected = shifts.find((s) => s.id === currentId);
         if (refreshedSelected) {
           const draft = drawerDraftRef.current;
           if (draft.open && draft.dirty) {
@@ -398,7 +434,7 @@ function TimekeepingShiftReviewContent({
         setLoading(false);
       }
     }
-  }, [exceptionsOnly, groupFilter, hydrateFormsFromShift, pageCursor, reviewsApi, statusFilter]);
+  }, [exceptionsOnly, flagFilter, groupFilter, hydrateFormsFromShift, pageCursor, reviewsApi, sortOrder, statusFilter]);
 
   const loadWorkspaceRef = useRef(loadWorkspace);
   loadWorkspaceRef.current = loadWorkspace;
@@ -414,11 +450,14 @@ function TimekeepingShiftReviewContent({
     paused:
       drawerOpen
       || selectedShift !== null
+      || bulkStatus !== null
+      || periodLockDialogOpen
       || saving
       || detailLoading
       || loading
+      || approvingIdsRef.current.size > 0
       || approvingShiftIds.size > 0,
-    resetKey: `${activeTab}:${groupFilter}:${statusFilter}:${exceptionsOnly ? '1' : '0'}:${pageCursor ?? ''}`,
+    resetKey: `${activeTab}:${groupFilter}:${statusFilter}:${exceptionsOnly ? '1' : '0'}:${flagFilter}:${sortOrder}:${pageCursor ?? ''}`,
     onRefresh: (signal) => loadWorkspaceRef.current({ preserveSelection: true, silent: true, signal }),
   });
 
@@ -490,7 +529,9 @@ function TimekeepingShiftReviewContent({
     try {
       const res = await reviewsApi.getShiftDetail(shiftId);
       if (reqSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== shiftId) return;
+      if (!res?.shift) return;
       setSelectedShift(res.shift);
+      setCanCorrectLocked(res.can_correct_locked_time === true);
       hydrateFormsFromShift(res.shift);
     } catch (err) {
       if (reqSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== shiftId) return;
@@ -523,8 +564,10 @@ function TimekeepingShiftReviewContent({
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShiftId) {
         return;
       }
+      if (!fresh?.shift) return;
       setRefreshBlockedShiftId(null);
       setSelectedShift(fresh.shift);
+      setCanCorrectLocked(fresh.can_correct_locked_time === true);
       hydrateFormsFromShift(fresh.shift);
       onFreshLoaded?.();
     } catch (refreshErr) {
@@ -542,6 +585,19 @@ function TimekeepingShiftReviewContent({
             : 'Unable to refresh latest shift details. Submission is blocked until refresh succeeds.',
         );
       }
+    }
+  };
+
+  // A 409 period_locked means the lock appeared after the queue loaded. Pull the shift's current lock and
+  // the reviewer's override right without clearing the drawer form.
+  const refreshLockState = async (shiftId: string, seq: number) => {
+    try {
+      const fresh = await reviewsApi.getShiftDetail(shiftId);
+      if (seq !== selectionSeqRef.current || selectedShiftIdRef.current !== shiftId || !fresh?.shift) return;
+      setSelectedShift(fresh.shift);
+      setCanCorrectLocked(fresh.can_correct_locked_time === true);
+    } catch {
+      // Keep the lock error on screen; the next refresh picks the lock up.
     }
   };
 
@@ -587,7 +643,10 @@ function TimekeepingShiftReviewContent({
       setFeedback(`Approved ${name}'s shift (${formatSecondsAsHours(res.shift.compensable_time.known_compensable_worked_seconds)}).`);
       await loadWorkspaceRef.current({ preserveSelection: true });
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
+      if (err instanceof ApiError && err.status === 409 && reviewErrorCode(err) === 'period_locked') {
+        setError(err.message || 'This shift is in a locked period.');
+        await loadWorkspaceRef.current({ preserveSelection: true });
+      } else if (err instanceof ApiError && err.status === 409) {
         setConflictMessage(
           `${workerDisplayName(shift)}'s shift was updated by another reviewer. Open Fix to review the latest times before approving.`,
         );
@@ -722,6 +781,7 @@ function TimekeepingShiftReviewContent({
         expected_decision_number: targetShift.source_revision.decision_number,
         expected_revision_token: targetShift.source_revision.revision_token,
         ...(corrExportRequired && corrExportConfirmed ? { export_acknowledged: true } : {}),
+        ...(targetShift.period_lock && canCorrectLocked && lockAcknowledged ? { locked_period_override: true } : {}),
       });
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return null;
       setStaleCorrectionDraft(null);
@@ -736,7 +796,10 @@ function TimekeepingShiftReviewContent({
       return res.shift;
     } catch (err) {
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return null;
-      if (err instanceof ApiError && err.status === 409) {
+      if (err instanceof ApiError && err.status === 409 && reviewErrorCode(err) === 'period_locked') {
+        setError(err.message || 'This shift is in a locked period.');
+        void refreshLockState(targetShift.id, targetSeq);
+      } else if (err instanceof ApiError && err.status === 409) {
         await refreshAfterConflict(targetShift.id, targetSeq, err.message, () => {
           setStaleCorrectionDraft(draftSnapshot);
           onConflict?.();
@@ -788,8 +851,10 @@ function TimekeepingShiftReviewContent({
     if (staleCorrectionDraft && staleCorrectionDraft.shiftId === selectedShift.id) return;
 
     const shouldApplyTimeEdits = hasTimeEdits && selectedShift.status === 'completed';
+    const isLockOverride = Boolean(selectedShift.period_lock && canCorrectLocked && lockAcknowledged);
+    if (Boolean(selectedShift.period_lock) && !isLockOverride) return;
     const trimmedReason = decisionReason.trim();
-    if (decisionReasonRequired(decisionStatus, otStatus, shouldApplyTimeEdits) && !trimmedReason) return;
+    if (decisionReasonRequired(decisionStatus, otStatus, shouldApplyTimeEdits, isLockOverride) && !trimmedReason) return;
 
     if (shouldApplyTimeEdits) {
       if (!corrClockIn || !corrClockOut || hasInvalidBreakMinutes) return;
@@ -846,6 +911,7 @@ function TimekeepingShiftReviewContent({
         expected_correction_revision: shiftForDecision.source_revision.correction_revision,
         expected_decision_number: shiftForDecision.source_revision.decision_number,
         expected_revision_token: shiftForDecision.source_revision.revision_token,
+        ...(isLockOverride ? { locked_period_override: true } : {}),
       });
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       setStaleDecisionDraft(null);
@@ -864,7 +930,10 @@ function TimekeepingShiftReviewContent({
       await loadWorkspaceRef.current({ preserveSelection: false });
     } catch (err) {
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
-      if (err instanceof ApiError && err.status === 409) {
+      if (err instanceof ApiError && err.status === 409 && reviewErrorCode(err) === 'period_locked') {
+        setError(err.message || 'This shift is in a locked period.');
+        void refreshLockState(shiftForDecision.id, targetSeq);
+      } else if (err instanceof ApiError && err.status === 409) {
         await refreshAfterConflict(shiftForDecision.id, targetSeq, err.message, () => {
           setStaleDecisionDraft({
             shiftId: shiftForDecision.id,
@@ -1038,10 +1107,17 @@ function TimekeepingShiftReviewContent({
       ? 'Enter 0 or more minutes.'
       : undefined;
   const hasInvalidBreakMinutes = Boolean(paidBreakError || unpaidBreakError);
+  const lockBlocked = Boolean(selectedShift?.period_lock && (!canCorrectLocked || !lockAcknowledged));
   const effectiveTimeEdits = Boolean(selectedShift && selectedShift.status === 'completed' && hasTimeEdits);
-  const isDecisionReasonRequired = decisionReasonRequired(decisionStatus, otStatus, effectiveTimeEdits);
+  const isDecisionReasonRequired = decisionReasonRequired(
+    decisionStatus,
+    otStatus,
+    effectiveTimeEdits,
+    Boolean(selectedShift?.period_lock && canCorrectLocked),
+  );
   const isDecisionSubmitDisabled =
     isMutationBlocked
+    || lockBlocked
     || isDecisionBlockedByStaleDraft
     || isBlockedByStaleCorrection
     || (isDecisionReasonRequired && !decisionReason.trim())
@@ -1053,14 +1129,42 @@ function TimekeepingShiftReviewContent({
 
   const visibleShifts = useMemo(() => {
     if (!workspace) return [];
+    const shifts = Array.isArray(workspace.shifts) ? workspace.shifts : [];
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return workspace.shifts;
-    return workspace.shifts.filter((shift) => {
+    if (!q) return shifts;
+    return shifts.filter((shift) => {
       const name = workerDisplayName(shift).toLowerCase();
       const group = shift.review_group?.name?.toLowerCase() ?? '';
       return name.includes(q) || group.includes(q);
     });
   }, [searchQuery, workspace]);
+
+  const eligibleVisibleShifts = useMemo(
+    () => visibleShifts.filter(isBulkReviewEligible),
+    [visibleShifts],
+  );
+
+  const selectedBulkItems = useMemo(() => {
+    const shifts = Array.isArray(workspace?.shifts) ? workspace.shifts : [];
+    return shifts
+      .filter((shift) => selectedIds.has(shift.id) && isBulkReviewEligible(shift))
+      .map((shift) => ({
+        shift_id: shift.id,
+        expected_correction_revision: shift.source_revision.correction_revision,
+        expected_decision_number: shift.source_revision.decision_number,
+        expected_revision_token: shift.source_revision.revision_token,
+        label: `${workerDisplayName(shift)} (${formatGuamWorkDate(shift.effective.clock_in_work_date)})`,
+      }));
+  }, [selectedIds, workspace]);
+
+  const toggleShiftSelected = (shiftId: string, checked: boolean) => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (checked) next.add(shiftId);
+      else next.delete(shiftId);
+      return next;
+    });
+  };
 
   const stillClockedInShift = useMemo(
     () => workspace?.shifts.find((shift) => isShiftStillClockedIn(shift)) ?? null,
@@ -1311,10 +1415,10 @@ function TimekeepingShiftReviewContent({
           </section>
 
           {/* Search & Single-Line Scrollable Filter Chips */}
-          <Card>
-            <CardContent className="space-y-2.5 p-3.5">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                <div className="min-w-0 flex-1">
+          <Card className="min-w-0">
+            <CardContent className="min-w-0 space-y-2.5 p-3.5">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="min-w-0 sm:col-span-2 lg:col-span-1">
                   <Input
                     type="search"
                     aria-label="Search shifts by employee"
@@ -1323,7 +1427,7 @@ function TimekeepingShiftReviewContent({
                     onChange={(e) => setSearchQuery(e.target.value)}
                   />
                 </div>
-                <div className="min-w-0 sm:w-56">
+                <div className="min-w-0">
                   <select
                     aria-label="Filter by review group"
                     className={controlClassName('w-full')}
@@ -1339,6 +1443,37 @@ function TimekeepingShiftReviewContent({
                         {group.name}
                       </option>
                     ))}
+                  </select>
+                </div>
+                <div className="min-w-0">
+                  <select
+                    aria-label="Filter by flag"
+                    className={controlClassName('w-full')}
+                    value={flagFilter}
+                    onChange={(e) => {
+                      changeQueuePage([undefined]);
+                      setFlagFilter(e.target.value as ReviewQueueFlag);
+                    }}
+                  >
+                    {FLAG_FILTER_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="min-w-0">
+                  <select
+                    aria-label="Sort order"
+                    className={controlClassName('w-full')}
+                    value={sortOrder}
+                    onChange={(e) => {
+                      changeQueuePage([undefined]);
+                      setSortOrder(e.target.value as ReviewQueueSort);
+                    }}
+                  >
+                    <option value="newest">Newest first</option>
+                    <option value="oldest">Oldest first</option>
                   </select>
                 </div>
               </div>
@@ -1416,6 +1551,67 @@ function TimekeepingShiftReviewContent({
             </CardContent>
           </Card>
 
+          {/* Staff-only Bulk Review bar (p1.18c + p2.09; always rendered for staff so selection never jumps layout) */}
+          {canAttest && (
+            <div className="min-w-0 rounded-2xl border border-neutral-200 bg-white px-3.5 py-2.5">
+              <div
+                data-scroll-row
+                aria-label="Bulk review"
+                data-testid="bulk-review-bar"
+                className="flex flex-nowrap items-center gap-2.5 overflow-x-auto whitespace-nowrap text-sm [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0"
+              >
+                <label className="inline-flex min-h-11 items-center gap-2 text-neutral-800 sm:min-h-9">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4"
+                    aria-label="Select every eligible shift on this page"
+                    checked={
+                      eligibleVisibleShifts.length > 0
+                      && eligibleVisibleShifts.every((shift) => selectedIds.has(shift.id))
+                    }
+                    disabled={eligibleVisibleShifts.length === 0}
+                    onChange={(e) =>
+                      setSelectedIds(
+                        e.target.checked ? new Set(eligibleVisibleShifts.map((shift) => shift.id)) : new Set(),
+                      )
+                    }
+                  />
+                  <span className="font-medium tabular-nums">{selectedBulkItems.length} selected</span>
+                </label>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="min-h-11 bg-success-600 text-white hover:bg-success-700 sm:min-h-9"
+                  disabled={selectedBulkItems.length === 0}
+                  onClick={() => setBulkStatus('approved')}
+                >
+                  Approve selected
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 sm:min-h-9"
+                  disabled={selectedBulkItems.length === 0}
+                  onClick={() => setBulkStatus('needs_correction')}
+                >
+                  Send back for a fix
+                </Button>
+                {selectedBulkItems.length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="min-h-11 sm:min-h-9"
+                    onClick={() => setSelectedIds(new Set())}
+                  >
+                    Clear
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Shift Queue List */}
           <section aria-label="Shifts list" className="space-y-3">
             {loading ? (
@@ -1487,6 +1683,23 @@ function TimekeepingShiftReviewContent({
                         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                           {/* Worker + Time Summary */}
                           <div className="flex min-w-0 flex-1 items-start gap-3">
+                            {canAttest && (
+                              <input
+                                type="checkbox"
+                                className="mt-2.5 h-4 w-4 shrink-0"
+                                aria-label={`Select ${name} on ${shift.effective.clock_in_work_date}`}
+                                checked={selectedIds.has(shift.id)}
+                                disabled={!isBulkReviewEligible(shift)}
+                                title={
+                                  shift.auto_closure && !shift.effective.corrected
+                                    ? 'Fix the automatic clock-out before approving in bulk.'
+                                    : shift.period_lock
+                                      ? 'Locked period shifts must be reviewed one at a time.'
+                                      : undefined
+                                }
+                                onChange={(e) => toggleShiftSelected(shift.id, e.target.checked)}
+                              />
+                            )}
                             <span
                               aria-hidden="true"
                               className={`hidden h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold sm:inline-flex ${avatarTone}`}
@@ -1539,6 +1752,9 @@ function TimekeepingShiftReviewContent({
                                   {reviewStatusLabel(shift.current_review_status)}
                                 </Badge>
                                 {stillClockedIn && <Badge variant="warning">Still clocked in</Badge>}
+                                {shift.stuck && <Badge variant="danger">Stuck (12+ hrs)</Badge>}
+                                {shift.auto_closure && <Badge variant="warning">Closed automatically</Badge>}
+                                {shift.period_lock && <Badge variant="outline">Locked period</Badge>}
                                 {shift.effective.corrected && <Badge variant="outline">Edited</Badge>}
                                 {shift.self_review_blocked && <Badge variant="outline">Own shift</Badge>}
                                 {shift.location_flagged && <Badge variant="warning">Location check</Badge>}
@@ -1552,6 +1768,7 @@ function TimekeepingShiftReviewContent({
                                     {label}
                                   </Badge>
                                 ))}
+                                <AttendanceBadge attendance={shift.attendance} />
                               </div>
                             </div>
                           </div>
@@ -1623,7 +1840,7 @@ function TimekeepingShiftReviewContent({
                   disabled={loading || pageCursors.length === 1}
                   onClick={() => changeQueuePage(pageCursors.slice(0, -1))}
                 >
-                  Newer shifts
+                  {sortOrder === 'oldest' ? 'Older shifts' : 'Newer shifts'}
                 </Button>
                 <Button
                   type="button"
@@ -1635,11 +1852,18 @@ function TimekeepingShiftReviewContent({
                     if (cursor) changeQueuePage([...pageCursors, cursor]);
                   }}
                 >
-                  Older shifts
+                  {sortOrder === 'oldest' ? 'Newer shifts' : 'Older shifts'}
                 </Button>
               </div>
             )}
           </section>
+
+          {canAttest && (
+            <PeriodLocksPanel
+              onChanged={() => void loadWorkspace({ preserveSelection: true })}
+              onDialogOpenChange={setPeriodLockDialogOpen}
+            />
+          )}
         </>
       )}
 
@@ -1729,8 +1953,28 @@ function TimekeepingShiftReviewContent({
         attestEvidence={attestEvidence}
         onAttestEvidenceChange={setAttestEvidence}
         onAttestSubmit={(e) => void handleAttestSubmit(e)}
+        canCorrectLocked={canCorrectLocked}
+        lockAcknowledged={lockAcknowledged}
+        onLockAcknowledgedChange={(checked) => { setLockAcknowledged(checked); setError(''); }}
+        lockBlocked={lockBlocked}
         isMutationBlocked={isMutationBlocked}
       />
+
+      {canAttest && (
+        <BulkReviewDialog
+          open={bulkStatus !== null}
+          status={bulkStatus ?? 'approved'}
+          items={selectedBulkItems}
+          bulkDecide={reviewsApi.bulkDecide}
+          onClose={(changed) => {
+            setBulkStatus(null);
+            if (changed) {
+              setSelectedIds(new Set());
+              void loadWorkspace({ preserveSelection: true });
+            }
+          }}
+        />
+      )}
         </section>
       )}
     </div>

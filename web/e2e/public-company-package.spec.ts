@@ -22,7 +22,7 @@ const catalog = {
       { key: 'company.portals_and_hr', scope: 'company', label: 'Portals & HR', kind: 'tier', description: 'Client Portal, Employee App, and HR and onboarding tools.', always_entitled: false, placeholder: false, requires: [], implies: [], surfaces: [], switch_keys: ['hr.checklists', 'hr.policies'] },
       { key: 'company.timekeeping', scope: 'company', label: 'Timekeeping', kind: 'tier', description: 'Phone clock, kiosk, schedules, leave, and shift review.', always_entitled: false, placeholder: false, requires: ['company.portals_and_hr'], implies: [], surfaces: [], switch_keys: [] },
       { key: 'company.register_import', scope: 'company', label: 'Register Import', kind: 'addon', description: 'Import payroll registers from another provider.', always_entitled: false, placeholder: false, requires: [], implies: [], surfaces: [], switch_keys: [] },
-      { key: 'company.certified_payroll', scope: 'company', label: 'Certified Payroll', kind: 'addon', description: 'Reserved for certified payroll.', always_entitled: false, placeholder: true, requires: [], implies: [], surfaces: [], switch_keys: [] },
+      { key: 'company.certified_payroll', scope: 'company', label: 'Certified Payroll', kind: 'addon', description: 'Prevailing-wage projects, wage determinations, weekly certified payroll reports (WH-347), and Guam government contract rules.', always_entitled: false, placeholder: false, requires: [], implies: [], surfaces: [], switch_keys: ['payroll.certified_payroll'] },
       { key: 'company.website', scope: 'company', label: 'Website', kind: 'addon', description: "A client employer's own website.", always_entitled: false, placeholder: false, requires: [], implies: [], surfaces: [], switch_keys: [] },
     ],
     switches: [],

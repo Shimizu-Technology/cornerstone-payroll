@@ -13,7 +13,7 @@ module Api
           ALLOWED_ROLES = %w[super_admin org_admin admin client].freeze
 
           before_action :load_and_authorize_company!
-          around_action :with_website_scope, except: :create_domain
+          around_action :with_website_scope, except: %i[create_domain rollback_release verify_domain]
 
           private
 

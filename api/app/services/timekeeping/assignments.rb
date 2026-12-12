@@ -563,6 +563,13 @@ module Timekeeping
           .first
 
         next_version = (TimekeepingWorkerAssignment.where(company_id: locked_company.id, clock_subject_id: subject.id).maximum(:version) || 0) + 1
+        # Flexible hours carries over from the previous revision unless the
+        # request sets it, so an older client cannot silently drop it.
+        flexible_hours = if params.key?(:flexible_hours)
+          parse_strict_boolean!(params[:flexible_hours], code: "invalid_flexible_hours", message: "Flexible hours must be true or false.")
+        else
+          previous&.flexible_hours || false
+        end
 
         if previous
           previous.update!(
@@ -578,6 +585,7 @@ module Timekeeping
           employee: employee,
           schedule: schedule,
           review_group: review_group,
+          flexible_hours: flexible_hours,
           status: "active",
           version: next_version,
           assigned_by_user: locked_actor,
@@ -616,7 +624,8 @@ module Timekeeping
             review_group_id: review_group&.id,
             site_ids: sites.map(&:id),
             primary_site_id: primary_site_id,
-            work_category_ids: categories.map(&:id)
+            work_category_ids: categories.map(&:id),
+            flexible_hours: flexible_hours
           }
         )
 
@@ -778,6 +787,14 @@ module Timekeeping
 
       value = self.class.parse_positive_id(raw, code: "invalid_per_page", message: "Per-page size must be a positive integer.")
       [ value, MAX_EVIDENCE_PER_PAGE ].min
+    end
+
+    def parse_strict_boolean!(raw, code:, message:)
+      return raw if raw == true || raw == false
+      return true if raw == "true"
+      return false if raw == "false"
+
+      raise ValidationError.new(code, message)
     end
 
     def find_or_create_clock_subject!(company, employee)
@@ -957,6 +974,7 @@ module Timekeeping
         assigned_at: assignment.assigned_at.iso8601,
         assigned_by_name: assignment.assigned_by_user&.name,
         superseded_at: assignment.superseded_at&.iso8601,
+        flexible_hours: assignment.flexible_hours,
         schedule: assignment.schedule ? serialize_schedule(assignment.schedule) : nil,
         review_group: assignment.review_group ? serialize_review_group(assignment.review_group) : nil,
         sites: assignment.assignment_sites.sort_by { |as| [ as.is_primary? ? 0 : 1, as.site&.name.to_s.downcase, as.site_id ] }.map do |as|

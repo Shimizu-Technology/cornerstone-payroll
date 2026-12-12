@@ -58,6 +58,7 @@ export type EmployeeApiErrorKind =
   | 'assignment_changed' | 'site_not_assigned' | 'site_archived'
   | 'work_category_not_assigned' | 'work_category_archived' | 'no_active_assignment'
   | 'incomplete_work_choice'
+  | 'clock_in_too_early' | 'scheduled_shift_ended'
   | 'work_choice_retired' | 'work_choice_merged' | 'work_choices_unavailable'
   | 'invalid_work_choice' | 'client_required' | 'category_required_for_task' | 'category_not_for_client'
   | 'invalid_minutes' | 'invalid_description' | 'time_entry_key_reused'
@@ -259,6 +260,8 @@ export function errorForStatus(
     || code === 'work_date_not_covered_by_shift'
     || code === 'clock_action_key_reused'
     || code === 'assignment_changed'
+    || code === 'clock_in_too_early'
+    || code === 'scheduled_shift_ended'
     || code === 'work_choice_retired'
     || code === 'work_choice_merged'
     || code === 'work_choices_unavailable'
@@ -868,7 +871,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     },
     async schedule(
       linkId: string,
-      optionsOrSignal?: AbortSignal | { page?: number; perPage?: number },
+      optionsOrSignal?: AbortSignal | { page?: number; perPage?: number; weekStart?: string },
       maybeSignal?: AbortSignal,
     ): Promise<WorkerScheduleState> {
       const isSignal = optionsOrSignal instanceof AbortSignal;
@@ -877,6 +880,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       const query = new URLSearchParams();
       if (options?.page && options.page > 0) query.set('page', String(options.page));
       if (options?.perPage && options.perPage > 0) query.set('per_page', String(options.perPage));
+      if (options?.weekStart && /^\d{4}-\d{2}-\d{2}$/.test(options.weekStart)) query.set('week_start', options.weekStart);
       const suffix = query.toString() ? `?${query.toString()}` : '';
       const parsed = parseWorkerScheduleState(await request<unknown>(`/employee/schedule${suffix}`, { linkId, signal }));
       if (!parsed) throw new EmployeeApiError('server');

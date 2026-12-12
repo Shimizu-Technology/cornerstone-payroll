@@ -15,9 +15,16 @@ export function errorText(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
+/** The time is in a period a reviewer locked: nothing is stale, and reloading changes nothing. */
+export function isPeriodLocked(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && (error.data as { code?: string } | undefined)?.code === 'period_locked';
+}
+
+export const LOCKED_HELP = 'An organization admin can unlock the period in Shift review, then you can correct this.';
+
 /** The server refused because the screen's version was behind: the rules or the work changed after it loaded. */
 export function isConflict(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 409;
+  return error instanceof ApiError && error.status === 409 && !isPeriodLocked(error);
 }
 
 export const CONFLICT_HELP = 'We refreshed the list with the latest. Check it, then try again.';

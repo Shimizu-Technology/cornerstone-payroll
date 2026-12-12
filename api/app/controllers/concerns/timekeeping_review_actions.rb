@@ -49,7 +49,8 @@ module TimekeepingReviewActions
       reason: input["reason"],
       expected_correction_revision: input["expected_correction_revision"],
       expected_decision_number: input["expected_decision_number"],
-      expected_revision_token: input["expected_revision_token"]
+      expected_revision_token: input["expected_revision_token"],
+      locked_period_override: input["locked_period_override"]
     )
     response.headers["X-Idempotent-Replay"] = "true" if result.replayed
     render json: result.payload, status: result.status_code
@@ -74,7 +75,8 @@ module TimekeepingReviewActions
       reason: input["reason"],
       expected_correction_revision: input["expected_correction_revision"],
       expected_decision_number: input["expected_decision_number"],
-      expected_revision_token: input["expected_revision_token"]
+      expected_revision_token: input["expected_revision_token"],
+      locked_period_override: input["locked_period_override"]
     )
     response.headers["X-Idempotent-Replay"] = "true" if result.replayed
     render json: result.payload, status: result.status_code
@@ -93,7 +95,7 @@ module TimekeepingReviewActions
   end
 
   def index_filters
-    params.permit(:review_group_id, :employee_id, :status, :exceptions_only, :work_date_from, :work_date_to, :cursor)
+    params.permit(:review_group_id, :employee_id, :status, :exceptions_only, :flag, :sort, :work_date_from, :work_date_to, :cursor)
   end
 
   def extract_action_key!

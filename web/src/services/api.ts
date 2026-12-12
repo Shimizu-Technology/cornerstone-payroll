@@ -374,9 +374,10 @@ class ApiClient {
   }
 
   private financeHeaders(endpoint: string, financeBookId?: number): Record<string, string> {
-    // Client profitability and admin release notes are organization-wide
-    // without a finance-book header, so they get only the selected organization.
-    if (/^\/admin\/(client_profitability|release_notes)(\/|$)/.test(endpoint)) {
+    // Client profitability, admin release notes and Tax Practice are
+    // organization-wide without a finance-book header, so they get only the
+    // selected organization.
+    if (/^(\/admin\/(client_profitability|release_notes)|\/tax_practice)(\/|$)/.test(endpoint)) {
       return this.activeOrganizationId ? { 'X-Organization-Id': String(this.activeOrganizationId) } : {};
     }
     if (!/^\/admin\/(invoice|expense|finance_)/.test(endpoint)) return {};
@@ -497,6 +498,23 @@ class ApiClient {
     });
     if (response.status === 404) return null;
     if (!response.ok) throw await readApiError(response, { readOnly: true, notifyMaintenance: false });
+
+    return response.json();
+  }
+
+  /**
+   * A branded Tax Client Portal host's firm name (#990), or null when the host
+   * isn't an open portal. A simple GET with no token, cookies or Content-Type,
+   * so it needs no CORS preflight and a closed host reads its 404.
+   */
+  async getTaxPortalBranding(host: string, signal?: AbortSignal): Promise<{ name: string; portal_host_label: string } | null> {
+    const response = await fetchWithFeedback(this.buildUrl('/public/tax_portal_branding', { host }), {
+      credentials: 'omit',
+      cache: 'no-store',
+      signal,
+    });
+    if (response.status === 404) return null;
+    if (!response.ok) throw await readApiError(response, { readOnly: true, notifyMaintenance: false, notifyMfa: false });
 
     return response.json();
   }
@@ -8142,6 +8160,8 @@ const STAFF_DRAFT_STORAGE_PREFIXES = [
   'firm-defaults-draft:',
   'firm-checklist-draft:',
   'company-checklist-draft:',
+  // Unsaved Website editor drafts (pages, brand and search details).
+  'website-draft:',
 ] as const;
 
 // Auth
@@ -8163,8 +8183,10 @@ type AuthMeResponse =
      * tax_staff: an active Tax staff grant, never true in a support (View-As) session.
      * tax_workspace_active: tax_staff and the organization's Tax Practice workspace switch is on.
      */
-    roles?: { tax_staff?: boolean; tax_workspace_active?: boolean };
+    roles?: { tax_staff?: boolean; tax_workspace_active?: boolean; tax_client_links_count?: number };
     entitlements?: AuthEntitlements | null;
+    /** Each firm's branded Tax Client Portal where this login has a profile (#990); empty in a support (View-As) session. */
+    tax_portal_workspaces?: { organization_id: number; organization_name: string; portal_host_label: string | null; portal_url: string | null; links_count: number }[];
   }
   /** The 200 bootstrap for a session MFA turns away: code says what to do next, as on every MFA 403. */
   | { user?: never; mfa_required: true; mfa_verified: false; code?: 'mfa_required' | 'mfa_enrollment_required'; error?: string };

@@ -5,9 +5,12 @@ import { ApiError, authApi, isMfaRequiredCode, MFA_REQUIRED_EVENT, setAuthToken,
 import { clearAllDrafts } from '@/components/client-portal/messageDrafts';
 import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
 import { resetAnalytics } from '@/lib/analytics';
+import { clearPendingSentryReports } from '@/lib/sentry';
 import { clearStoredAuthReturnPath } from '@/lib/auth-return-url';
 import { confirmEarlyCompanyList, dropEarlyCompanyList, startEarlyCompanyList } from '@/lib/company-list-bootstrap';
 import { isStaffEntitlements, type AuthEntitlements } from '@/services/platform-entitlements';
+import { safeExternalUrl } from '@/lib/safe-url';
+import { supportToken } from '@/support/grant';
 
 interface User {
   id: number;
@@ -33,6 +36,8 @@ interface User {
   tax_workspace_active?: boolean;
   /** Organization modules in the plan, for example org.tax_practice. */
   organization_modules?: string[];
+  /** Branded Tax Client Portals where this login has a tax profile (#990), for the workspace switch. Never in a support view. */
+  tax_portal_workspaces?: { organization_id: number; organization_name: string; portal_url: string }[];
 }
 
 /**
@@ -112,7 +117,17 @@ const mfaRequiredProblem: AuthProblem = {
 
 type AuthResponse = Extract<Awaited<ReturnType<typeof authApi.me>>, { user: unknown }>;
 
-function mapAuthUser({ user, roles, entitlements }: AuthResponse): User {
+function taxPortalWorkspaces(response: AuthResponse): NonNullable<User['tax_portal_workspaces']> {
+  // The server sends none in a support view; the support token makes sure.
+  if (supportToken || !Array.isArray(response.tax_portal_workspaces)) return [];
+  return response.tax_portal_workspaces.flatMap((workspace) => {
+    const url = safeExternalUrl(workspace.portal_url);
+    return url ? [{ organization_id: workspace.organization_id, organization_name: workspace.organization_name, portal_url: url }] : [];
+  });
+}
+
+function mapAuthUser(response: AuthResponse): User {
+  const { user, roles, entitlements } = response;
   return {
     id: user.id,
     email: user.email,
@@ -133,6 +148,7 @@ function mapAuthUser({ user, roles, entitlements }: AuthResponse): User {
     tax_staff: roles?.tax_staff === true,
     tax_workspace_active: roles?.tax_staff === true && roles.tax_workspace_active === true,
     organization_modules: (entitlements && 'organization_modules' in entitlements ? entitlements.organization_modules : null) ?? [],
+    tax_portal_workspaces: taxPortalWorkspaces(response),
   };
 }
 
@@ -208,6 +224,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
     const nextUserId = nextUser?.id ?? null;
     if (previousUserIdRef.current !== null && previousUserIdRef.current !== nextUserId) {
       clearClientBrandLogoCache();
+      clearPendingSentryReports();
     }
     previousUserIdRef.current = nextUserId;
     if (!nextUser) dropEarlyCompanyList();
@@ -321,6 +338,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
     const nextUserId = nextUser?.id ?? null;
     if (previousUserIdRef.current !== null && previousUserIdRef.current !== nextUserId) {
       clearClientBrandLogoCache();
+      clearPendingSentryReports();
     }
     previousUserIdRef.current = nextUserId;
     setUser(nextUser);
@@ -415,6 +433,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
           setAuthProblem(problem);
           clearAllDrafts();
           clearClientBrandLogoCache();
+          clearPendingSentryReports();
           authApi.logout();
           try {
             await clerkSignOut();
@@ -472,6 +491,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
       clearClientBrandLogoCache();
       dropEarlyCompanyList();
       resetAnalytics();
+      clearPendingSentryReports();
       authApi.logout();
       if (options?.onSignedOut) options.onSignedOut();
       else signOutNavigation.assign(options?.redirectUrl ?? '/');

@@ -3,7 +3,7 @@ import { CheckCircle2, Mail, MapPin, Phone, ShieldAlert, Clock, Loader2 } from '
 import { DEFAULT_SUBMIT_LABELS, EMPTY_VALUES, ENTITY_TYPES, requiredFields, SERVICES, validateInquiry, type InquiryValues } from './inquiry-fields';
 import { submitWebsiteForm, type WebsiteFormValues } from './submit-website-form';
 import type { WebsiteBranding, WebsiteFormKind, WebsiteTemplateKey } from './types';
-import { safeEmailHref, safePhoneHref, type SiteColors } from './site-data';
+import { hasDirectContact, safeEmailHref, safePhoneHref, sentenceStart, type SiteColors } from './site-data';
 
 const TOO_LONG = 'Your message is too long to send. Shorten it and try again.';
 
@@ -83,7 +83,7 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
           <CheckCircle2 aria-hidden="true" className="mt-0.5 h-6 w-6 shrink-0 text-emerald-700" />
           <div className="min-w-0">
             <h3 className="text-lg font-semibold text-emerald-950">Thanks, we got your message</h3>
-            <p className="mt-1 text-emerald-900">{siteName} will reply within one business day using the contact details you gave.</p>
+            <p className="mt-1 text-emerald-900">{sentenceStart(siteName)} will reply within one business day using the contact details you gave.</p>
             {sensitiveRemoved && (
               <p className="mt-3 text-sm text-emerald-900">
                 For your safety, we removed what looked like a Social Security, tax ID, or bank number before saving your message.
@@ -157,8 +157,7 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
       {status === 'unavailable' && (
         <div ref={resultRef} tabIndex={-1} role="alert" className="mt-5 rounded-xl border border-slate-300 bg-slate-50 p-4 text-slate-900 outline-none focus-visible:ring-2 focus-visible:ring-slate-600">
           <p className="font-semibold">We couldn't send your message right now.</p>
-          <p className="mt-1 text-sm text-slate-700">Your answers are still here, so you can try again in a few minutes, or reach {siteName} directly:</p>
-          <FallbackContact branding={branding} />
+          <FallbackGuidance branding={branding} siteName={siteName} lead="Your answers are still here, so you can try again in a few minutes" />
         </div>
       )}
 
@@ -289,9 +288,35 @@ export function InquiryForm({ formKind, heading, intro, submitLabel, branding, s
   );
 }
 
-export function FallbackContact({ branding }: { branding: WebsiteBranding }): ReactElement {
-  const phoneHref = safePhoneHref(branding.contact_phone);
-  const emailHref = safeEmailHref(branding.contact_email);
+/**
+ * What to do when a form can't be sent: the office's phone and email when the
+ * site has them (as plain text on a kiosk, which never links out), or plain
+ * guidance with no dangling colon when it has neither.
+ */
+export function FallbackGuidance({ branding, siteName, lead, kiosk = false }: {
+  branding: WebsiteBranding; siteName: string; lead: string; kiosk?: boolean;
+}): ReactElement {
+  if (kiosk) {
+    return (
+      <>
+        <p className="mt-1 text-sm text-slate-700">{lead}, or let the front desk know so they can help.</p>
+        {hasDirectContact(branding) && <FallbackContact branding={branding} linked={false} />}
+      </>
+    );
+  }
+  if (!hasDirectContact(branding)) return <p className="mt-1 text-sm text-slate-700">{lead}, or contact {siteName} directly.</p>;
+  return (
+    <>
+      <p className="mt-1 text-sm text-slate-700">{lead}, or reach {siteName} directly:</p>
+      <FallbackContact branding={branding} />
+    </>
+  );
+}
+
+/** The office's contact details. linked={false} shows them as text, for a kiosk that must never open the phone or mail app. */
+export function FallbackContact({ branding, linked = true }: { branding: WebsiteBranding; linked?: boolean }): ReactElement {
+  const phoneHref = linked ? safePhoneHref(branding.contact_phone) : null;
+  const emailHref = linked ? safeEmailHref(branding.contact_email) : null;
   const linkClass = 'inline-flex min-h-11 min-w-0 items-center gap-2 break-all font-semibold text-slate-900 underline underline-offset-4';
   const textClass = 'flex min-w-0 items-start gap-2 break-all py-1 font-semibold text-slate-900';
   return (

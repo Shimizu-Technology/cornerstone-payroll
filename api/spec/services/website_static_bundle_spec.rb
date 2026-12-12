@@ -1,0 +1,210 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# p3.08 (#989): the static bundle is self-contained, escapes every tenant
+# value, drops unsafe links, carries SEO files and the /portal redirect, and
+# renders deterministically so its sha256 is a stable artifact fingerprint.
+RSpec.describe WebsiteStaticBundle do
+  let(:base_domain) { "sites-platform.example.test" }
+  let(:api_origin) { "https://forms-api.example.test" }
+  let(:portal_url) { "https://harbor.portal.portal-platform.example.test" }
+  let(:pages) do
+    [
+      {
+        "page_key" => "home", "title" => "Home", "slug" => "/", "position" => 0, "seo_title" => nil,
+        "seo_description" => "Tax help for island businesses.",
+        "sections" => [
+          { "type" => "hero", "heading" => "Harbor Tax <script>alert(1)</script>", "subheading" => "We file on time & right.",
+            "cta_label" => "Contact us", "cta_url" => "/contact", "secondary_cta_label" => "Bad", "secondary_cta_url" => "javascript:alert(1)" },
+          { "type" => "service_cards", "heading" => "Services",
+            "items" => [
+              { "title" => "Returns", "description" => "\"><img src=x onerror=alert(1)>", "cta_label" => "Climb", "cta_url" => "/../../etc" },
+              { "title" => "Payroll", "cta_label" => "Elsewhere", "cta_url" => "//evil.example.test/x" }
+            ] },
+          { "type" => "contact_details", "heading" => "Reach us", "email" => "not an email<script>", "phone" => "+1 (671) 555-0100" }
+        ]
+      },
+      {
+        "page_key" => "contact", "title" => "Contact", "slug" => "contact", "position" => 4,
+        "sections" => [ { "type" => "form_embed", "form_kind" => "contact", "heading" => "Get in touch" } ]
+      }
+    ]
+  end
+  let(:snapshot) do
+    {
+      "format" => 1,
+      "generated_at" => "2026-12-01T10:00:00Z",
+      "site" => {
+        "id" => 1, "site_host_label" => "harbor-tax", "template_key" => "accounting_tax_firm",
+        "branding" => { "display_name" => "Harbor Tax", "primary_color" => "#777777", "contact_email" => "office@harbor-tax.example.test",
+                        "contact_phone" => "671-555-0100", "logo_url" => "javascript:alert(1)" },
+        "seo_metadata" => { "title_template" => "%s | Harbor Tax", "og_image_url" => "https://cdn.example.test/og.png" }
+      },
+      "pages" => pages,
+      "hosts" => { "default" => "harbor-tax.sites.#{base_domain}", "canonical" => "www.harbor-tax.example.test", "custom" => [] },
+      "api_origin" => api_origin,
+      "portal_url" => portal_url,
+      "redirects" => [ { "from" => "/returns/:id", "to" => "#{portal_url}/returns/:id", "status" => 301 } ]
+    }
+  end
+
+  subject(:bundle) { described_class.build(snapshot) }
+
+  it "builds every page, SEO file, asset, and host file" do
+    expect(bundle.files.keys).to contain_exactly(
+      "/index.html", "/contact/index.html", "/intake/business/index.html", "/404.html", "/portal/index.html",
+      "/assets/site.css", "/assets/site.js", "/sitemap.xml", "/robots.txt", "/_headers", "/_redirects"
+    )
+  end
+
+  it "escapes tenant text and drops unsafe links, logos, and contact hrefs" do
+    page = bundle.files.fetch("/index.html")
+    # The embedded site data is inert JSON (checked below); the markup is the rest.
+    html = page.sub(%r{<script type="application/json" id="tenant-site-data">.*?</script>}m, "")
+    expect(html).not_to include("<script>alert(1)</script>")
+    expect(html).to include("Harbor Tax &lt;script&gt;alert(1)&lt;/script&gt;")
+    expect(html).not_to include("<img src=x")
+    expect(html).to include("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;")
+    expect(html).not_to match(/javascript:/i)
+    expect(html).not_to include("evil.example.test")
+    expect(html).not_to include("/etc")
+    expect(html).to include(%(href="/contact"))
+    expect(html).to include(%(href="tel:+16715550100"))
+    expect(html).not_to include("mailto:not")
+    # The only script is the bundle's own; the site data is inert JSON.
+    expect(page.scan(/<script\b[^>]*>/)).to eq([ %(<script src="/assets/site.js" defer>), %(<script type="application/json" id="tenant-site-data">) ])
+    data = page[%r{<script type="application/json" id="tenant-site-data">(.*?)</script>}m, 1]
+    expect(data).not_to include("<")
+    expect(JSON.parse(data).dig("site", "site_host_label")).to eq("harbor-tax")
+  end
+
+  it "keeps brand colors readable, using the template default when contrast is too low" do
+    css = bundle.files.fetch("/assets/site.css")
+    expect(css).to include("--primary:#1d3a5f;--on-primary:#ffffff")
+    colors = WebsiteStaticBundle::PageRenderer.site_colors("#1a365d", nil, { primary: "#1d3a5f", accent: "#a16207" })
+    expect(WebsiteStaticBundle::PageRenderer.contrast_ratio(colors.primary, colors.on_primary)).to be >= 4.5
+    expect(WebsiteStaticBundle::PageRenderer.contrast_ratio(colors.ink, "#ffffff")).to be >= 4.5
+    yellow = WebsiteStaticBundle::PageRenderer.site_colors("#ffff00", nil, { primary: "#1d3a5f", accent: "#a16207" })
+    expect(yellow).to have_attributes(primary: "#ffff00", on_primary: "#111827", ink: "#111827")
+  end
+
+  it "adds SEO metadata, a sitemap and robots.txt on the canonical host" do
+    contact = bundle.files.fetch("/contact/index.html")
+    expect(contact).to include("<title>Contact | Harbor Tax</title>")
+    expect(contact).to include(%(<link rel="canonical" href="https://www.harbor-tax.example.test/contact/">))
+    expect(contact).to include(%(<meta property="og:image" content="https://cdn.example.test/og.png">))
+    expect(bundle.files.fetch("/sitemap.xml")).to include("<loc>https://www.harbor-tax.example.test/contact/</loc><lastmod>2026-12-01</lastmod>")
+    expect(bundle.files.fetch("/robots.txt")).to eq("User-agent: *\nAllow: /\nSitemap: https://www.harbor-tax.example.test/sitemap.xml\n")
+
+    hidden = described_class.build(snapshot.deep_merge("site" => { "seo_metadata" => { "robots_index" => false } }))
+    expect(hidden.files.fetch("/robots.txt")).to eq("User-agent: *\nDisallow: /\n")
+    expect(hidden.files.fetch("/index.html")).to include(%(<meta name="robots" content="noindex, nofollow">))
+  end
+
+  it "redirects /portal to the configured portal host and carries tenant migration rules" do
+    expect(bundle.files.fetch("/_redirects")).to eq(
+      "/portal #{portal_url} 302\n/portal/* #{portal_url}/:splat 302\n/returns/:id #{portal_url}/returns/:id 301\n"
+    )
+    expect(bundle.files.fetch("/portal/index.html")).to include(%(<meta http-equiv="refresh" content="0; url=#{portal_url}">))
+
+    without_portal = described_class.build(snapshot.merge("portal_url" => nil, "redirects" => []))
+    expect(without_portal.files).not_to have_key("/portal/index.html")
+    expect(without_portal.files.fetch("/_redirects")).to eq("")
+  end
+
+  it "points forms at the configured API origin only, with no API call on page load" do
+    contact = bundle.files.fetch("/contact/index.html")
+    expect(contact).to include(%(<meta name="website-form-endpoint" content="#{api_origin}/api/v1/public/website_forms">))
+    expect(contact).to include("Please don&#39;t include Social Security numbers")
+    expect(contact).to include("office@harbor-tax.example.test") # offline fallback
+    expect(bundle.files.fetch("/_headers")).to include("connect-src #{api_origin};", "script-src 'self'", "frame-ancestors 'none'")
+    expect(bundle.files.fetch("/assets/site.js")).to include("credentials: 'omit'", "new window.AbortController()", "var SEND_TIMEOUT_MS = 15000;",
+      "window.clearTimeout(timer);")
+    expect(bundle.files.fetch("/index.html")).not_to include(api_origin.delete_prefix("https://") + "/api/v1/public/tenant")
+  end
+
+  it "renders deterministically so the sha256 fingerprints the artifact" do
+    again = described_class.build(JSON.parse(snapshot.to_json))
+    expect(again.sha256).to eq(bundle.sha256)
+    expect(described_class.build(snapshot.merge("generated_at" => "2026-12-02T10:00:00Z")).sha256).not_to eq(bundle.sha256)
+  end
+
+  it "only offers the Business Tax Inquiry page to tax firms" do
+    employer = described_class.build(snapshot.deep_merge("site" => { "template_key" => "employer_business" }))
+    expect(employer.files).not_to have_key("/intake/business/index.html")
+  end
+
+  it "refuses a snapshot without pages or a canonical host" do
+    expect { described_class.build(snapshot.merge("pages" => [])) }.to raise_error(described_class::Invalid)
+    expect { described_class.build(snapshot.merge("hosts" => {})) }.to raise_error(described_class::Invalid)
+  end
+
+  it "refuses a snapshot whose canonical host or portal URL isn't a plain host or https origin" do
+    expect { described_class.build(snapshot.merge("hosts" => { "canonical" => "evil.example.test/\"><script>" })) }
+      .to raise_error(described_class::Invalid, /canonical/)
+    expect { described_class.build(snapshot.merge("portal_url" => "#{portal_url}/x y")) }.to raise_error(described_class::Invalid, /portal/)
+    expect { described_class.build(snapshot.merge("portal_url" => "javascript:alert(1)")) }.to raise_error(described_class::Invalid, /portal/)
+    expect { described_class.build(snapshot.merge("redirects" => [ { "from" => "/a", "to" => "/b\n/c", "status" => 301 } ])) }
+      .to raise_error(described_class::Invalid, /whitespace/)
+  end
+
+  it "drops links with malformed escapes or invalid UTF-8, like the React templates" do
+    page = pages.first.merge("sections" => [
+      { "type" => "cta_banner", "heading" => "Go", "cta_label" => "Bad escape", "cta_url" => "/a%zz" },
+      { "type" => "cta_banner", "heading" => "Go", "cta_label" => "Bad bytes", "cta_url" => "/a%ff" },
+      { "type" => "cta_banner", "heading" => "Go", "cta_label" => "Encoded climb", "cta_url" => "/%2e%2e/x" },
+      { "type" => "cta_banner", "heading" => "Go", "cta_label" => "Fine", "cta_url" => "/caf%C3%A9" }
+    ])
+    html = described_class.build(snapshot.merge("pages" => [ page ])).files.fetch("/index.html")
+      .sub(%r{<script type="application/json" id="tenant-site-data">.*?</script>}m, "")
+    expect(html).not_to include("Bad escape", "Bad bytes", "Encoded climb")
+    expect(html).to include(%(href="/caf%C3%A9"))
+  end
+
+  it "keeps title templates literal and leaves /portal to the portal redirect" do
+    tricky = snapshot.deep_merge("site" => { "seo_metadata" => { "title_template" => "%s | Office" } })
+    tricky["pages"] = pages.map { |page| page.merge("title" => 'Rates \\& \\1 fees') } +
+      [ { "page_key" => "resource", "title" => "Portal info", "slug" => "portal", "position" => 3, "sections" => [] } ]
+    bundle = described_class.build(tricky)
+    expect(bundle.files.fetch("/contact/index.html")).to include('<title>Rates \\&amp; \\1 fees | Office</title>')
+    expect(bundle.files.fetch("/portal/index.html")).to include("http-equiv=\"refresh\"")
+    expect(bundle.files.fetch("/sitemap.xml")).not_to include("/portal/")
+    expect(bundle.files.fetch("/index.html")).not_to include("Portal info")
+  end
+
+  describe WebsiteRedirectManifest do
+    it "refuses case, dot-segment, and encoded tricks aimed at reserved paths" do
+      [ "/Portal", "/PORTAL/*", "/./portal", "/a/../portal", "/Assets/x", "/a/./b", "//portal", "//portal/*", "//assets/site.js",
+        "//_redirects", "//", "//*" ].each do |from|
+        expect { described_class.normalize_tenant_rules([ { from: from, to: "/" } ]) }.to raise_error(described_class::Invalid), from
+      end
+    end
+
+    it "keeps placeholders out of a target's scheme, host, and port" do
+      [
+        "https://:host.com/:splat", "https://x:splat.example.test/", "https://example.test::port/", "https://user@example.test/",
+        "https://example.test:8443/x", "https://exa mple.test/", "https://example.test/a b", "https://example.test/\tb",
+        "/a/../b", "/./b", "//evil.example.test/x", "https:example.test"
+      ].each do |to|
+        expect { described_class.normalize_tenant_rules([ { from: "/old/:id", to: to } ]) }.to raise_error(described_class::Invalid), to
+      end
+      expect(described_class.normalize_tenant_rules([ { from: "/old/:id", to: "https://portal.example.test/returns/:id?from=:splat" } ]))
+        .to eq([ { "from" => "/old/:id", "to" => "https://portal.example.test/returns/:id?from=:splat", "status" => 301 } ])
+    end
+
+    it "validates tenant rules and refuses reserved paths, scripts, and line injection" do
+      expect(described_class.normalize_tenant_rules([ { from: "/admin/*", to: "/contact", status: "302" } ]))
+        .to eq([ { "from" => "/admin/*", "to" => "/contact", "status" => 302 } ])
+
+      expect { described_class.normalize_tenant_rules([ { from: "/portal/x", to: "/" } ]) }
+        .to raise_error(described_class::Invalid, /cannot change/)
+      expect { described_class.normalize_tenant_rules([ { from: "/a b", to: "/" } ]) }.to raise_error(described_class::Invalid, /from/)
+      expect { described_class.normalize_tenant_rules([ { from: "/a", to: "javascript:alert(1)" } ]) }.to raise_error(described_class::Invalid, /to/)
+      expect { described_class.normalize_tenant_rules([ { from: "/a", to: "/b\n/c /d 200" } ]) }.to raise_error(described_class::Invalid, /to/)
+      expect { described_class.normalize_tenant_rules([ { from: "/a", to: "/b", status: 200 } ]) }.to raise_error(described_class::Invalid, /status/)
+      expect { described_class.normalize_tenant_rules([ { from: "/a", to: "/b" }, { from: "/A", to: "/c" } ]) }
+        .to raise_error(described_class::Invalid, /repeats/)
+    end
+  end
+end

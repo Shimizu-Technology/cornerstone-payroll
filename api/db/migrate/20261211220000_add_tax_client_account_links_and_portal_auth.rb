@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "support/isolated_tax_rls_runtime_functions"
 require_relative "support/tax_client_master_guards"
 require_relative "support/tax_client_portal_guards"
 
@@ -127,6 +128,11 @@ class AddTaxClientAccountLinksAndPortalAuth < ActiveRecord::Migration[8.1]
       add_foreign_key TABLE, :users, column: column, name: "fk_#{TABLE}_#{name}", on_delete: :restrict
     end
 
+    # RLS_TAX_POLICY_OPTIONS now gives this table a portal UPDATE policy on
+    # app_try_tax_portal_link_id(), which 20261212000000 first created. Create
+    # the readers here too (CREATE OR REPLACE, idempotent) so a database
+    # migrating in order doesn't fail on the missing function.
+    execute IsolatedTaxRlsRuntimeFunctions.guc_readers_sql
     RlsDatabase.install_tax_policy!(connection, TABLE)
     execute TaxClientPortalGuards.schema_sql(current_schema)
   end

@@ -54,8 +54,8 @@ RSpec.describe "Tax return workflow database guards", :rls do
 
   it "registers every table and guard as isolated Tax objects, outside every Payroll set" do
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include(*TaxReturnWorkflowGuards::TABLES)
-    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(24)
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(266)
+    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(25)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(272)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(6)
     expect(RlsTables::PROTECTED_TABLES & TaxReturnWorkflowGuards::TABLES).to be_empty
     expect(RlsTables::RLS_ORG_PROTECTED_TABLES & TaxReturnWorkflowGuards::TABLES).to be_empty

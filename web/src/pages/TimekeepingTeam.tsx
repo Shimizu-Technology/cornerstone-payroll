@@ -1,0 +1,597 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { ApiError } from '@/services/api';
+import {
+  formatBoardDay,
+  formatGuamTime,
+  formatHours,
+  formatShiftRange,
+  guamLocalToIso,
+  isoToGuamLocal,
+  timekeepingScheduleApi,
+  type RecoverySource,
+  type RefusedClockIn,
+  type TeamActivity,
+  type WhosWorking,
+} from '@/services/timekeeping-schedule';
+
+const REFRESH_MS = 30_000;
+
+const NOT_CLOCKED_IN_LABELS = { starting: 'Starting now', late: 'Late, not clocked in', missed: 'Missed', upcoming: 'Upcoming' } as const;
+const REFUSAL_LABELS = { clock_in_too_early: 'Too early', scheduled_shift_ended: 'After shift' } as const;
+const SMALL_BUTTON = 'min-h-11 sm:min-h-9';
+
+// What the reviewer needs to know about a refused clock-in. The stored
+// message is addressed to the worker ("Ask your manager…"), so it is not shown.
+function refusalDescription(refusal: RefusedClockIn): string {
+  const shift = refusal.scheduled_shift;
+  const range = shift ? ` the ${formatShiftRange(shift.starts_at, shift.ends_at)} shift` : ' the scheduled shift';
+  return refusal.code === 'clock_in_too_early'
+    ? `Tried to clock in before the early window for${range}.`
+    : `Tried to clock in after${range} ended.`;
+}
+
+function errorCode(err: unknown): string | null {
+  if (!(err instanceof ApiError) || !err.data || typeof err.data !== 'object') return null;
+  const code = (err.data as Record<string, unknown>).code;
+  return typeof code === 'string' ? code : null;
+}
+
+function accessMessage(err: unknown, fallback: string): string {
+  const code = errorCode(err);
+  if (code === 'reviewer_scope_required') return 'You are not assigned to a timekeeping review group for this company, so team activity is hidden.';
+  if (code === 'review_unauthorized') return 'You are not authorized to view team timekeeping activity for this company.';
+  return err instanceof Error ? err.message : fallback;
+}
+
+function newActionKey(): string {
+  return `staff-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
+}
+
+interface RecordTarget {
+  employeeId: number | null;
+  name: string;
+  refusal: RefusedClockIn | null;
+}
+
+// A live punch a reviewer makes for a worker (p2.09): clock in, or clock out
+// of the open shift now or at the corrected time they actually stopped.
+interface PunchTarget {
+  kind: 'in' | 'out';
+  employeeId: number;
+  name: string;
+  shiftId?: string;
+  clockedInAt?: string;
+}
+
+function guamNowLocal(): string {
+  return isoToGuamLocal(new Date().toISOString());
+}
+
+function punchErrorMessage(err: unknown): string {
+  const code = errorCode(err);
+  if (code === 'action_key_conflict') return 'This punch was already submitted with different details. Check the time and reason, then try again.';
+  if (code === 'period_locked') return 'That time is in a locked period. Ask an organization admin to unlock it or correct it in shift review.';
+  if (code === 'shift_not_active') return err instanceof Error ? err.message : 'This shift was already clocked out.';
+  return err instanceof Error ? err.message : 'Could not save the punch.';
+}
+
+export default function TimekeepingTeam() {
+  const [working, setWorking] = useState<WhosWorking | null>(null);
+  const [activity, setActivity] = useState<TeamActivity | null>(null);
+  const [weekStart, setWeekStart] = useState<string | undefined>(undefined);
+  const [loading, setLoading] = useState(true);
+  const [switchedOff, setSwitchedOff] = useState(false);
+  const [error, setError] = useState('');
+  const [feedback, setFeedback] = useState('');
+
+  const [recordTarget, setRecordTarget] = useState<RecordTarget | null>(null);
+  const [recordStart, setRecordStart] = useState('');
+  const [recordEnd, setRecordEnd] = useState('');
+  const [recordSource, setRecordSource] = useState<RecoverySource>('missed_punch');
+  const [recordReason, setRecordReason] = useState('');
+  const [recordError, setRecordError] = useState('');
+  const [recordSaving, setRecordSaving] = useState(false);
+  const [punchTarget, setPunchTarget] = useState<PunchTarget | null>(null);
+  const [punchTime, setPunchTime] = useState('');
+  const [punchReason, setPunchReason] = useState('');
+  const [punchError, setPunchError] = useState('');
+  const [punchSaving, setPunchSaving] = useState(false);
+  const actionKeyRef = useRef('');
+  const seqRef = useRef(0);
+  // Where focus goes when the Record work dialog closes: the opener, or the
+  // status banner after a save removes the opener.
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const statusRef = useRef<HTMLDivElement>(null);
+
+  const load = useCallback(async (targetWeek?: string, quiet = false) => {
+    const seq = ++seqRef.current;
+    if (!quiet) setLoading(true);
+    try {
+      const [who, week] = await Promise.all([
+        timekeepingScheduleApi.getWhosWorking(),
+        timekeepingScheduleApi.getActivity(targetWeek),
+      ]);
+      if (seq !== seqRef.current) return;
+      setWorking(who);
+      setActivity(week);
+      setSwitchedOff(false);
+      setError('');
+    } catch (err) {
+      if (seq !== seqRef.current) return;
+      if (err instanceof ApiError && err.status === 404) {
+        setSwitchedOff(true);
+      } else {
+        setError(accessMessage(err, 'Failed to load team activity.'));
+      }
+    } finally {
+      if (seq === seqRef.current) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load(weekStart);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load(weekStart, true);
+    }, REFRESH_MS);
+    // Catch up as soon as the tab is visible again instead of waiting for the next tick.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void load(weekStart, true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [load, weekStart]);
+
+  function openRecord(target: RecordTarget) {
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    actionKeyRef.current = newActionKey();
+    const start = target.refusal ? isoToGuamLocal(target.refusal.attempted_at) : '';
+    setRecordStart(start);
+    setRecordEnd('');
+    setRecordSource('missed_punch');
+    setRecordReason('');
+    setRecordError('');
+    setRecordTarget(target);
+  }
+
+  async function submitRecord() {
+    if (!recordTarget || recordTarget.employeeId === null) {
+      setRecordError('Choose a worker.');
+      return;
+    }
+    const clockedInAt = guamLocalToIso(recordStart);
+    const clockedOutAt = guamLocalToIso(recordEnd);
+    if (!clockedInAt || !clockedOutAt) {
+      setRecordError('Enter both the start and end time.');
+      return;
+    }
+    setRecordSaving(true);
+    setRecordError('');
+    try {
+      const result = await timekeepingScheduleApi.createStaffAssistedEntry({
+        employee_id: recordTarget.employeeId,
+        action_key: actionKeyRef.current,
+        clocked_in_at: clockedInAt,
+        clocked_out_at: clockedOutAt,
+        reason: recordReason.trim(),
+        recovery_source: recordSource,
+        refused_clock_action_id: recordTarget.refusal?.clock_action_id,
+      });
+      const review = result.attendance?.unscheduled_review_required ? ' It is flagged as unscheduled work for review.' : '';
+      setFeedback(`Recorded ${formatHours(result.shift.worked_seconds)} for ${recordTarget.name}. It goes to shift review.${review}`);
+      returnFocusRef.current = statusRef.current;
+      setRecordTarget(null);
+      await load(weekStart, true);
+    } catch (err) {
+      // A refusal saved nothing, so the next attempt gets a fresh key (edited
+      // details would otherwise collide with this one). Network and server
+      // errors keep the key so a retry stays duplicate-safe.
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) actionKeyRef.current = newActionKey();
+      setRecordError(errorCode(err) === 'action_key_conflict'
+        ? 'This entry was already submitted with different details. Check the times and reason, then record it again.'
+        : err instanceof Error ? err.message : 'Could not record the time.');
+    } finally {
+      setRecordSaving(false);
+    }
+  }
+
+  function openPunch(target: PunchTarget) {
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    actionKeyRef.current = newActionKey();
+    setPunchTime(guamNowLocal());
+    setPunchReason('');
+    setPunchError('');
+    setPunchTarget(target);
+  }
+
+  async function submitPunch() {
+    if (!punchTarget) return;
+    const at = guamLocalToIso(punchTime);
+    if (!at) {
+      setPunchError(punchTarget.kind === 'in' ? 'Enter when the worker started.' : 'Enter when the worker stopped.');
+      return;
+    }
+    setPunchSaving(true);
+    setPunchError('');
+    try {
+      const result = punchTarget.kind === 'in'
+        ? await timekeepingScheduleApi.staffClockIn({
+          employee_id: punchTarget.employeeId, action_key: actionKeyRef.current, clocked_in_at: at, reason: punchReason.trim(),
+        })
+        : await timekeepingScheduleApi.staffClockOut({
+          employee_id: punchTarget.employeeId, shift_id: punchTarget.shiftId ?? '', action_key: actionKeyRef.current,
+          clocked_out_at: at, reason: punchReason.trim(),
+        });
+      setFeedback(punchTarget.kind === 'in'
+        ? `Clocked ${punchTarget.name} in at ${formatGuamTime(result.shift.clocked_in_at)}. The shift goes to shift review.`
+        : `Clocked ${punchTarget.name} out at ${formatGuamTime(result.shift.clocked_out_at ?? at)}${result.corrected ? ' (corrected time)' : ''}. The shift goes to shift review.`);
+      returnFocusRef.current = statusRef.current;
+      setPunchTarget(null);
+      await load(weekStart, true);
+    } catch (err) {
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) actionKeyRef.current = newActionKey();
+      setPunchError(punchErrorMessage(err));
+    } finally {
+      setPunchSaving(false);
+    }
+  }
+
+  if (loading && !working) {
+    return <div className="p-6 text-sm text-neutral-600">Loading team activity…</div>;
+  }
+
+  if (switchedOff) {
+    return (
+      <div className="p-6">
+        <Alert tone="warning">Phone clock is switched off for this company.</Alert>
+      </div>
+    );
+  }
+
+  if (!working || !activity) {
+    return (
+      <div className="p-6">
+        <Alert tone="error">{error || 'Unable to load team activity.'}</Alert>
+      </div>
+    );
+  }
+
+  const recordableWorkers = activity.recordable_workers
+    ?? activity.workers.map((worker) => ({ employee_id: worker.employee_id, full_name: worker.full_name }));
+  const selectableWorkers = (() => {
+    if (!recordTarget || recordTarget.employeeId === null) return recordableWorkers;
+    if (recordableWorkers.some((worker) => worker.employee_id === recordTarget.employeeId)) return recordableWorkers;
+    return [{ employee_id: recordTarget.employeeId, full_name: recordTarget.name }, ...recordableWorkers];
+  })();
+  const recordReady = recordTarget?.employeeId !== null && recordReason.trim() !== '' && Boolean(recordStart) && Boolean(recordEnd);
+
+  return (
+    <div className="space-y-6 p-6">
+      <div>
+        <h1 className="text-2xl font-semibold">Who&apos;s working & team activity</h1>
+        <p className="mt-1 text-sm text-neutral-600">
+          Workers in your review groups. Who&apos;s working refreshes every 30 seconds. Times are Guam time.
+        </p>
+      </div>
+
+      {error && <Alert tone="error">{error}</Alert>}
+      <div ref={statusRef} tabIndex={-1} className="outline-none">
+        {feedback && <Alert tone="success">{feedback}</Alert>}
+      </div>
+
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <CardTitle>Who&apos;s working</CardTitle>
+            <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => void load(weekStart, true)}>Refresh</Button>
+          </div>
+          {/* Not a live region: it changes every 30 seconds. */}
+          <p className="text-sm text-neutral-600">
+            As of {formatGuamTime(working.as_of)} · {working.summary.working_count} working · {working.summary.on_break_count} on break
+            {' · '}{working.summary.late_count} late · {working.summary.missed_count} missed · {working.summary.starting_count + working.summary.upcoming_count} still to start
+          </p>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {working.working.length === 0 ? (
+            <p className="text-sm text-neutral-600">Nobody is clocked in.</p>
+          ) : (
+            <ul className="divide-y">
+              {working.working.map((row) => (
+                <li key={row.shift_id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                  <span>
+                    <span className="font-medium">{row.full_name}</span>{' '}
+                    <span className="text-neutral-600">
+                      since {formatGuamTime(row.clocked_in_at)} · {formatHours(row.worked_seconds_so_far)}
+                      {row.on_break_since && ` · on break since ${formatGuamTime(row.on_break_since)}`}
+                      {row.work_category_name && ` · ${row.work_category_name}`}
+                    </span>
+                  </span>
+                  <span className="flex flex-wrap items-center gap-2">
+                    <Badge variant={row.status === 'on_break' ? 'info' : 'success'}>{row.status === 'on_break' ? 'On break' : 'Working'}</Badge>
+                    <AttendanceBadge attendance={row.attendance} />
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className={SMALL_BUTTON}
+                      onClick={() => openPunch({ kind: 'out', employeeId: row.employee_id, name: row.full_name, shiftId: row.shift_id, clockedInAt: row.clocked_in_at })}
+                    >
+                      Clock out
+                    </Button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {working.scheduled_not_clocked_in.length > 0 && (
+            <div>
+              <h2 className="mb-1 text-sm font-semibold">Scheduled today, not clocked in</h2>
+              <ul className="divide-y">
+                {working.scheduled_not_clocked_in.map((row) => (
+                  <li key={row.scheduled_shift.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                    <span>
+                      <span className="font-medium">{row.full_name}</span>{' '}
+                      <span className="text-neutral-600">{formatShiftRange(row.scheduled_shift.starts_at, row.scheduled_shift.ends_at)}</span>
+                    </span>
+                    <Badge variant={row.state === 'upcoming' || row.state === 'starting' ? 'outline' : 'warning'}>{NOT_CLOCKED_IN_LABELS[row.state]}</Badge>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <CardTitle>Team activity, week of {formatBoardDay(activity.week_start)}</CardTitle>
+            <div className="flex flex-wrap gap-2">
+              {recordableWorkers.length > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className={SMALL_BUTTON}
+                  onClick={() => openRecord({ employeeId: null, name: '', refusal: null })}
+                >
+                  Record work
+                </Button>
+              )}
+              <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(activity.previous_week_start)}>Previous week</Button>
+              <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(undefined)}>This week</Button>
+              <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => setWeekStart(activity.next_week_start)}>Next week</Button>
+            </div>
+          </div>
+          <p className="text-sm text-neutral-600">
+            {formatHours(activity.summary.worked_seconds)} worked of {formatHours(activity.summary.scheduled_seconds)} scheduled · {activity.summary.late_count} late · {activity.summary.review_flag_count} unscheduled for review
+          </p>
+        </CardHeader>
+        <CardContent>
+          {activity.workers.length === 0 ? (
+            <p className="text-sm text-neutral-600">No scheduled or worked time this week.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[48rem] border-collapse text-sm">
+                <caption className="sr-only">Hours and attendance by worker for the week</caption>
+                <thead>
+                  <tr className="border-b text-left text-neutral-600">
+                    <th scope="col" className="py-2 pr-3">Worker</th>
+                    <th scope="col" className="py-2 pr-3">Scheduled</th>
+                    <th scope="col" className="py-2 pr-3">Worked</th>
+                    <th scope="col" className="py-2 pr-3">Early / on time / late</th>
+                    <th scope="col" className="py-2 pr-3">Unscheduled</th>
+                    <th scope="col" className="py-2 pr-3">Now</th>
+                    <th scope="col" className="py-2 pr-3"><span className="sr-only">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activity.workers.map((row) => (
+                    <tr key={row.employee_id} className="border-b">
+                      <th scope="row" className="py-2 pr-3 text-left font-medium">{row.full_name}</th>
+                      <td className="py-2 pr-3">{formatHours(row.scheduled_seconds)}</td>
+                      <td className="py-2 pr-3">{formatHours(row.worked_seconds)}</td>
+                      <td className="py-2 pr-3">
+                        <span aria-hidden="true">{row.early_count} / {row.on_time_count} / {row.late_count}</span>
+                        <span className="sr-only">{row.early_count} early, {row.on_time_count} on time, {row.late_count} late</span>
+                      </td>
+                      <td className="py-2 pr-3">
+                        {row.unscheduled_count}
+                        {row.review_flag_count > 0 && <span className="text-amber-800"> ({row.review_flag_count} for review)</span>}
+                      </td>
+                      <td className="py-2 pr-3">{row.currently === 'off' ? 'Off' : row.currently === 'on_break' ? 'On break' : 'Working'}</td>
+                      <td className="py-2 pr-3 text-right">
+                        <span className="inline-flex gap-2">
+                          {row.currently === 'off' && (
+                            <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => openPunch({ kind: 'in', employeeId: row.employee_id, name: row.full_name })}>
+                              Clock in
+                            </Button>
+                          )}
+                          <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => openRecord({ employeeId: row.employee_id, name: row.full_name, refusal: null })}>
+                            Record work
+                          </Button>
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Refused clock-ins this week</CardTitle>
+          <p className="text-sm text-neutral-600">
+            When the clock refuses a punch, record the time the worker actually worked. Each entry keeps your name and reason and goes to shift review.
+          </p>
+          {activity.summary.refused_clock_ins_truncated && (
+            <p className="text-sm text-neutral-600">Showing the latest {activity.refused_clock_ins.length} refused clock-ins this week.</p>
+          )}
+        </CardHeader>
+        <CardContent>
+          {activity.refused_clock_ins.length === 0 ? (
+            <p className="text-sm text-neutral-600">No refused clock-ins this week.</p>
+          ) : (
+            <ul className="divide-y">
+              {activity.refused_clock_ins.map((refusal) => (
+                <li key={refusal.clock_action_id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                  <span>
+                    <span className="font-medium">{refusal.full_name}</span>{' '}
+                    <Badge variant="outline">{REFUSAL_LABELS[refusal.code]}</Badge>{' '}
+                    <span className="text-neutral-600">{formatBoardDay(isoToGuamLocal(refusal.attempted_at).slice(0, 10))}, {formatGuamTime(refusal.attempted_at)}</span>
+                    <span className="block text-neutral-600">{refusalDescription(refusal)}</span>
+                  </span>
+                  {refusal.work_recorded ? (
+                    <Badge variant="success">Work recorded</Badge>
+                  ) : (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className={SMALL_BUTTON}
+                      onClick={() => openRecord({ employeeId: refusal.employee_id, name: refusal.full_name ?? 'Worker', refusal })}
+                    >
+                      Record work
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+
+      <Dialog
+        open={recordTarget !== null}
+        onOpenChange={(open) => { if (!open && !recordSaving) setRecordTarget(null); }}
+        returnFocusRef={returnFocusRef}
+      >
+        <DialogContent className="w-full max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{recordTarget?.name ? `Record work for ${recordTarget.name}` : 'Record work'}</DialogTitle>
+            <DialogDescription>
+              Enter the time worked in Guam time. The entry is saved under your name with your reason and goes to shift review.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitRecord();
+            }}
+          >
+            {recordError && <Alert tone="error">{recordError}</Alert>}
+            {recordTarget && !recordTarget.refusal && (
+              <label className="block text-sm">
+                <span className="mb-1 block font-medium">Worker</span>
+                <select
+                  className="min-h-11 w-full rounded border px-3 py-2 text-base sm:text-sm"
+                  value={recordTarget.employeeId ?? ''}
+                  onChange={(e) => {
+                    const selectedId = e.target.value ? Number(e.target.value) : null;
+                    const chosen = selectableWorkers.find((worker) => worker.employee_id === selectedId);
+                    actionKeyRef.current = newActionKey();
+                    setRecordError('');
+                    setRecordTarget((prev) => (prev ? { ...prev, employeeId: selectedId, name: chosen?.full_name ?? '' } : prev));
+                  }}
+                  required
+                >
+                  <option value="">Choose a worker</option>
+                  {selectableWorkers.map((worker) => (
+                    <option key={worker.employee_id} value={worker.employee_id}>{worker.full_name}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-sm">
+                <span className="mb-1 block font-medium">Started</span>
+                <Input type="datetime-local" value={recordStart} onChange={(e) => setRecordStart(e.target.value)} required />
+              </label>
+              <label className="block text-sm">
+                <span className="mb-1 block font-medium">Stopped</span>
+                <Input type="datetime-local" value={recordEnd} onChange={(e) => setRecordEnd(e.target.value)} required />
+              </label>
+            </div>
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium">Why the clock could not record it</span>
+              <select className="min-h-11 w-full rounded border px-3 py-2 text-base sm:text-sm" value={recordSource} onChange={(e) => setRecordSource(e.target.value as RecoverySource)}>
+                <option value="missed_punch">Clock refused or punch missed</option>
+                <option value="outage">Outage</option>
+                <option value="device_offline">Device offline</option>
+              </select>
+            </label>
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium">Reason</span>
+              <Input value={recordReason} onChange={(e) => setRecordReason(e.target.value)} maxLength={1000} required />
+            </label>
+            {!recordSaving && !recordReady && (
+              <p className="text-xs text-neutral-600">
+                {recordTarget?.employeeId === null
+                  ? 'Choose a worker, enter when they started and stopped, and give your reason to record the time.'
+                  : 'Enter when the worker started and stopped, and your reason, to record the time.'}
+              </p>
+            )}
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={recordSaving} onClick={() => setRecordTarget(null)}>Cancel</Button>
+              <Button type="submit" disabled={recordSaving || !recordReady}>Record work</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={punchTarget !== null}
+        onOpenChange={(open) => { if (!open && !punchSaving) setPunchTarget(null); }}
+        returnFocusRef={returnFocusRef}
+      >
+        <DialogContent className="w-full max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{punchTarget?.kind === 'in' ? 'Clock in' : 'Clock out'} {punchTarget?.name}</DialogTitle>
+            <DialogDescription>
+              {punchTarget?.kind === 'in'
+                ? 'Clock the worker in now, or earlier today if they forgot. The punch is saved under your name with your reason.'
+                : `Clocked in at ${punchTarget?.clockedInAt ? formatGuamTime(punchTarget.clockedInAt) : 'their start'}. Clock them out now, or at the time they actually stopped. The punch is saved under your name with your reason.`}
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitPunch();
+            }}
+          >
+            {punchError && <Alert tone="error">{punchError}</Alert>}
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium">{punchTarget?.kind === 'in' ? 'Started (Guam time)' : 'Stopped (Guam time)'}</span>
+              <Input type="datetime-local" value={punchTime} onChange={(e) => setPunchTime(e.target.value)} required />
+            </label>
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium">Reason</span>
+              <Input value={punchReason} onChange={(e) => setPunchReason(e.target.value)} maxLength={1000} required />
+            </label>
+            {!punchSaving && (punchReason.trim() === '' || !punchTime) && (
+              <p className="text-xs text-neutral-600">Enter the time and your reason to save the punch.</p>
+            )}
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={punchSaving} onClick={() => setPunchTarget(null)}>Cancel</Button>
+              <Button type="submit" disabled={punchSaving || punchReason.trim() === '' || !punchTime}>
+                {punchTarget?.kind === 'in' ? 'Clock in' : 'Clock out'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

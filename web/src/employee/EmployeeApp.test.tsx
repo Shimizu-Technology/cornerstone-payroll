@@ -870,6 +870,8 @@ describe('employee app shell', () => {
     const termsLink = await screen.findByRole('link', { name: 'Employee App Terms' });
     expect(termsLink.textContent).toBe('Employee App Terms');
     expect(screen.queryByText(/2026-11-25-draft-1/)).toBeNull();
+    // Two-step setup comes right after Create account, so Step 2 says so up front.
+    expect(screen.getByText(/Then you'll set up two-step sign-in with a text message code or an authenticator app\./)).toBeTruthy();
 
     await userEvent.type(screen.getByLabelText('Your email'), 'maren@harborfinch.test');
     await userEvent.click(screen.getByLabelText('Send my pay stub notices to this email'));

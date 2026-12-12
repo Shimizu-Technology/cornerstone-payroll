@@ -90,6 +90,18 @@ interface FulfillmentChecklistProps {
   hideOnUnavailable?: boolean;
 }
 
+// Follows the saved value into a draft without an effect. A mount effect could run after the
+// first keystroke and wipe it; this only resets the draft when the saved value really changes.
+function useSavedDraft(saved: string): [string, (value: string) => void] {
+  const [draft, setDraft] = useState(saved);
+  const [lastSaved, setLastSaved] = useState(saved);
+  if (saved !== lastSaved) {
+    setLastSaved(saved);
+    setDraft(saved);
+  }
+  return [draft, setDraft];
+}
+
 function httpStatus(error: unknown): number | null {
   if (!error || typeof error !== 'object' || !('status' in error)) return null;
   const status = (error as { status?: unknown }).status;
@@ -303,8 +315,8 @@ interface StepCardProps {
 
 function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, onFeedback }: StepCardProps): ReactElement {
   const [blocking, setBlocking] = useState(false);
-  const [blocker, setBlocker] = useState(step.blocker_reason ?? '');
-  const [receipt, setReceipt] = useState(step.proof_note ?? '');
+  const [blocker, setBlocker] = useSavedDraft(step.blocker_reason ?? '');
+  const [receipt, setReceipt] = useSavedDraft(step.proof_note ?? '');
   const [linking, setLinking] = useState(false);
   const [linkable, setLinkable] = useState<LinkableProofDocument[] | null>(null);
   const [linkChoice, setLinkChoice] = useState('');
@@ -316,19 +328,6 @@ function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, o
   const waiting = step.prerequisite && !step.prerequisite.satisfied;
   const failedProof = proofFailed(step.proof_document);
   const needsProof = step.proof_required && (!step.proof_document || failedProof) && !receipt.trim();
-
-  // A new saved value replaces the draft. This is done while rendering rather than in an effect: a
-  // mount effect runs after the card shows and would wipe anything typed before it ran.
-  const [savedBlocker, setSavedBlocker] = useState(step.blocker_reason);
-  if (step.blocker_reason !== savedBlocker) {
-    setSavedBlocker(step.blocker_reason);
-    setBlocker(step.blocker_reason ?? '');
-  }
-  const [savedReceipt, setSavedReceipt] = useState(step.proof_note);
-  if (step.proof_note !== savedReceipt) {
-    setSavedReceipt(step.proof_note);
-    setReceipt(step.proof_note ?? '');
-  }
 
   const loadLinkable = async (search?: string): Promise<void> => {
     const current = ++linkRequest.current;
@@ -556,13 +555,7 @@ function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, o
 }
 
 function CustomItemRow({ item, busy, onSave }: { item: FulfillmentCustomItem; busy: string | null; onSave: (changes: { status: 'pending' | 'completed'; proof_notes?: string | null }, success: string) => Promise<boolean> }): ReactElement {
-  const [notes, setNotes] = useState(item.proof_notes ?? '');
-  // As in the step card: a new saved value replaces the draft, never a mount effect.
-  const [savedNotes, setSavedNotes] = useState(item.proof_notes);
-  if (item.proof_notes !== savedNotes) {
-    setSavedNotes(item.proof_notes);
-    setNotes(item.proof_notes ?? '');
-  }
+  const [notes, setNotes] = useSavedDraft(item.proof_notes ?? '');
   const pending = item.status === 'pending';
   const completeLabel = item.signal_status === 'met' ? 'Confirm complete' : item.signal_status === 'not_met' ? 'Mark complete anyway' : 'Mark complete';
   const needsNotes = item.proof_required && !notes.trim();

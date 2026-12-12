@@ -33,6 +33,7 @@ export function PrintedInvites({ invites, companyName, onClose }: {
               <p className="text-sm">Open <strong className="[overflow-wrap:anywhere]">{invite.url}</strong> and enter this one-time code.</p>
               <p className="font-mono text-xl font-bold tracking-wider">{invite.code.slice(0, 5)}-{invite.code.slice(5)}</p>
               <p className="text-sm">Have your date of birth and the last four digits of your Social Security number ready.</p>
+              <p className="text-sm">You'll also set up two-step sign-in, so keep your phone with you.</p>
               <p className="text-sm">Use this code by {formatEmployeeAppDate(invite.expires_at, true)} (Guam time).</p>
             </article>
           ))}

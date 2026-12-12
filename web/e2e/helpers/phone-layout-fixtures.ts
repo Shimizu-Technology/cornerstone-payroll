@@ -187,11 +187,12 @@ export async function mockPhoneLayoutApi(page: Page): Promise<void> {
           exceptions_count: currentShifts.filter((s) => s.has_exceptions).length,
           overtime_flagged_count: currentShifts.filter((s) => s.compensable_time.overtime_flagged).length,
         },
-        shifts: currentShifts, pagination: { next_cursor: null },
+        shifts: currentShifts, can_correct_locked_time: true, pagination: { next_cursor: null },
       };
     } else if (/^\/admin\/timekeeping_reviews\/shifts\/[^/]+$/.test(path)) {
       const id = path.split('/').pop();
-      body = { shift: currentShifts.find((item) => item.id === id) ?? currentShifts[0] };
+      const shift = currentShifts.find((item) => item.id === id) ?? currentShifts[0];
+      body = { shift: { ...shift, history: [] }, can_correct_locked_time: true };
     } else if (/^\/admin\/timekeeping_reviews\/shifts\/[^/]+\/decisions$/.test(path)) {
       const id = path.split('/')[4];
       const base = currentShifts.find((item) => item.id === id) ?? currentShifts[0];
@@ -225,6 +226,8 @@ export async function mockPhoneLayoutApi(page: Page): Promise<void> {
         },
         shift: updated,
       };
+    } else if (path === '/admin/timekeeping_period_locks') {
+      body = { company_id: 1, timezone: 'Pacific/Guam', can_lock: true, can_unlock: true, locks: [] };
     } else if (path === '/admin/timekeeping_workforce_exports') {
       body = hoursPreview;
     } else if (path === '/tax_practice/context') {

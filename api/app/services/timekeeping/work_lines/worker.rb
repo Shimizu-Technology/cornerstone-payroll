@@ -73,6 +73,7 @@ module Timekeeping
           end
           require_enabled!(locked_company)
           require_day_log_window!(date)
+          Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: date, to: date, error_class: ConflictError)
           raise ValidationError.new("invalid_minutes", "A day log can hold up to 24 hours.") if total > MAX_MINUTES
           require_review_group!(locked_company, subject, date)
 
@@ -115,6 +116,8 @@ module Timekeeping
           end
           require_enabled!(locked_company)
           require_splittable!(locked_company, shift, session)
+          lock_from, lock_to = WorkLines.session_lock_range(shift, session)
+          Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: lock_from, to: lock_to, error_class: ConflictError)
           # A split of time a saved hours export already shows is a reviewer's
           # correction to make (with a reason), never a silent worker change.
           HoursReport::ExportGuard.refuse_worker_change!(

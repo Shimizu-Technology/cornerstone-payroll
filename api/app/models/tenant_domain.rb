@@ -11,7 +11,7 @@ class TenantDomain < ApplicationRecord
 
   before_validation :sync_scope_from_site, on: :create
   before_validation :normalize_fields
-  after_commit { WebsiteHostRegistry.invalidate_public_form_hosts! }
+  after_commit { WebsiteHostRegistry.invalidate_public_hosts! }
   before_validation :assign_claim_defaults, on: :create
 
   validates :hostname, presence: true, length: { maximum: WebsiteHostRegistry::MAX_HOSTNAME_LENGTH }
@@ -29,12 +29,20 @@ class TenantDomain < ApplicationRecord
       .or(where(dns_status: "pending").where("claim_expires_at > ?", now))
   end
 
+  # Expires pending claims past their window. A claim whose ownership was
+  # already proven is attached on the static host (#989), so it also gets a
+  # dangling-DNS warning and WebsiteTeardownJob detaches it there.
   def self.expire_stale_claims!(site:, now: Time.current)
-    where(tenant_site_id: site.id).stale_pending(now).update_all(
-      dns_status: "expired",
-      ssl_status: "removed",
-      updated_at: now
-    )
+    stale = where(tenant_site_id: site.id).stale_pending(now)
+    routed_ids = stale.where.not(verified_at: nil).pluck(:id)
+    count = stale.update_all(dns_status: "expired", ssl_status: "removed", updated_at: now)
+    if routed_ids.any?
+      where(id: routed_ids).update_all(dangling_dns_warning_at: now)
+      ActiveRecord.after_all_transactions_commit do
+        routed_ids.each { |id| WebsiteTeardownJob.perform_later(site.organization_id, site.company_id, "domain_removed", nil, id) }
+      end
+    end
+    count
   end
 
   def claim_expired?(now = Time.current)
