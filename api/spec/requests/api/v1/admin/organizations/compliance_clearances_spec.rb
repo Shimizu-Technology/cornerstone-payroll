@@ -104,6 +104,9 @@ RSpec.describe "Api::V1::Admin::Organizations::ComplianceClearances", type: :req
       response.parsed_body.fetch("failing_checks").pluck("key")
     end
 
+    # The Tax Practice timekeeping master (p4.05) is listed only once it is on.
+    let(:listed_tax_keys) { OrganizationModuleSwitch::TAX_PRACTICE_KEYS - [ OrganizationModuleSwitch::TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY ] }
+
     it "registers the three keys under org.tax_practice and shows them off with their readiness checks" do
       expect(PlatformModuleCatalog.switch_keys_for(:organization_module_switch)).to include(*OrganizationModuleSwitch::TAX_PRACTICE_KEYS)
       OrganizationModuleSwitch::TAX_PRACTICE_KEYS.each do |key|
@@ -114,7 +117,8 @@ RSpec.describe "Api::V1::Admin::Organizations::ComplianceClearances", type: :req
       get "/api/v1/admin/organizations/#{organization.id}/module_switches", headers: sign_in(org_admin)
       expect(response).to have_http_status(:ok), response.body
       items = response.parsed_body.fetch("module_switches").index_by { |item| item["key"] }
-      OrganizationModuleSwitch::TAX_PRACTICE_KEYS.each do |key|
+      expect(items).not_to have_key(OrganizationModuleSwitch::TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY)
+      listed_tax_keys.each do |key|
         expect(items.fetch(key)).to include("on" => false, "ready" => false, "second_factor_required" => true)
         expect(items.fetch(key).fetch("readiness_checks").pluck("key"))
           .to include("tax_isolation_ready", "org_admin_mfa_enrolled", "tax_practice_counsel_clearance")
@@ -127,7 +131,10 @@ RSpec.describe "Api::V1::Admin::Organizations::ComplianceClearances", type: :req
       OrganizationModuleSwitch::TAX_PRACTICE_KEYS.each do |key|
         patch switch_path.call(key), params: { on: true, expected_id: nil }, headers: headers, as: :json
         expect(response).to have_http_status(:unprocessable_content), response.body
-        expect(failing_checks).to eq([ "tax_practice_counsel_clearance" ])
+        # The timekeeping master (p4.05) also needs the workspace on first.
+        expected = [ "tax_practice_counsel_clearance" ]
+        expected << "tax_practice_workspace_on" if key == OrganizationModuleSwitch::TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY
+        expect(failing_checks).to eq(expected)
       end
 
       OrganizationComplianceClearanceService.grant!(organization, kind: counsel, actor: super_admin, reason: "Counsel memo",
@@ -251,12 +258,15 @@ RSpec.describe "Api::V1::Admin::Organizations::ComplianceClearances", type: :req
       entitle_tax_practice!
       expect(OrganizationAdminMfaEnrollment).to receive(:status).once.and_return(:enrolled)
       get status_path, headers: sign_in(org_admin)
-      expect(listed_keys).to include(*OrganizationModuleSwitch::TAX_PRACTICE_KEYS)
+      # The Tax Practice timekeeping master (p4.05) is listed only once it is on.
+      shown = OrganizationModuleSwitch::TAX_PRACTICE_KEYS - [ OrganizationModuleSwitch::TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY ]
+      expect(listed_keys).to include(*shown)
+      expect(listed_keys).not_to include(OrganizationModuleSwitch::TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY)
 
       demo_org = create(:organization, demo: true)
       expect(OrganizationAdminMfaEnrollment).to receive(:status).once.and_return(:not_enrolled)
       status = TenantScope.as_system(reason: "Spec") { OrganizationModuleSwitchService.status_for(demo_org) }
-      expect(status.fetch(:module_switches).pluck(:key)).to include(*OrganizationModuleSwitch::TAX_PRACTICE_KEYS)
+      expect(status.fetch(:module_switches).pluck(:key)).to include(*shown)
     end
 
     it "keeps showing a Tax switch that is already on after the entitlement goes away" do
