@@ -13,6 +13,13 @@ module ClientProfitability
   #
   # Fees: InvoiceServiceFeeRevenue for the same service months.
   #
+  # Across the time change (p2.07), once the practice company uses Payroll's
+  # own time (TimeAuthority#active?), Payroll work lines and time-only
+  # contributions join Tax's rows. Each person and date counts from one
+  # source only, by switch date; whatever can't count is listed as
+  # unresolved, never added to a total. With the switch off and no Payroll
+  # time, the report is exactly what it was before.
+  #
   # See docs/CLIENT_PROFITABILITY.md for the rules and their limits.
   class Report
     ZERO = BigDecimal("0")
@@ -21,6 +28,17 @@ module ClientProfitability
     # Lines that are a billed client: a Payroll client, or an invoice
     # customer with no Payroll client that a Tax client is linked to.
     CLIENT_KINDS = %w[company recipient].freeze
+    # Hours with no billed client, in display order. time_only only exists
+    # once Payroll's own time is in use.
+    UNASSIGNED_KINDS = %w[unlinked_client no_client time_only].freeze
+    SOURCES = %w[legacy native time_only].freeze
+    # Why hours were left out of every total (p2.07).
+    UNRESOLVED_REASONS = {
+      "tax_after_switch" => "Tax hours dated on or after this person's switch to Payroll time",
+      "payroll_before_switch" => "Payroll hours dated before this person's switch to Payroll time",
+      "review_not_approved" => "Payroll hours whose clock session review was denied or needs correction",
+      "split_total_changed" => "Payroll clock sessions whose worked time changed after they were split"
+    }.freeze
 
     attr_reader :period
 
@@ -54,10 +72,12 @@ module ClientProfitability
       @staff_links = WorkHourStaffLink.active.where(organization_id: @organization.id).includes(:employee)
                                       .select { |link| link.disposition == "no_payroll" || link.employee&.company_id == @practice_company&.id }
                                       .index_by(&:tax_user_id)
+      @counted_rows = @rows
+      reconcile_time_sources! if transition?
 
       buckets = {}
       hours = Hash.new { |hash, key| hash[key] = new_hours }
-      @rows.each do |row|
+      @counted_rows.each do |row|
         bucket = bucket_for(row)
         buckets[bucket.key] ||= bucket
         add_hours(hours[[ bucket.key, row.tax_user_id ]], row)
@@ -78,12 +98,12 @@ module ClientProfitability
 
       clients = lines.select { |line| CLIENT_KINDS.include?(line[:kind]) }.sort_by { |line| line[:name].downcase }
       overhead = lines.find { |line| line[:kind] == "overhead" }
-      unassigned = lines.select { |line| %w[unlinked_client no_client].include?(line[:kind]) }
-                        .sort_by { |line| [ line[:kind] == "no_client" ? 1 : 0, line[:name].downcase ] }
+      unassigned = lines.select { |line| UNASSIGNED_KINDS.include?(line[:kind]) }
+                        .sort_by { |line| [ UNASSIGNED_KINDS.index(line[:kind]).clamp(0, 2), line[:name].downcase ] }
       unlinked_fees = fees[nil] || { amount: ZERO, tax_prep_amount: ZERO }
       unallocated = @unallocated_costs
 
-      {
+      result = {
         period: @period.as_json,
         options: { cost_pending: @cost_pending, spread_overhead: @spread_overhead, cost_basis: cost_basis },
         cost_basis: cost_basis_summary,
@@ -101,6 +121,10 @@ module ClientProfitability
         staff: staff_summary(hours),
         totals: totals(lines, unlinked_fees, unallocated)
       }
+      return result unless transition?
+
+      result[:totals][:unresolved_hours] = hours_string(@unresolved.sum(ZERO) { |item| item[:hours] })
+      result.merge(time_sources: time_sources_summary(hours))
     end
 
     private
@@ -110,7 +134,8 @@ module ClientProfitability
     end
 
     def new_hours
-      { counted: ZERO, approved: ZERO, pending: ZERO, detail: Hash.new { |hash, key| hash[key] = { approved: ZERO, pending: ZERO } } }
+      tally = ->(hash, key) { hash[key] = { approved: ZERO, pending: ZERO } }
+      { counted: ZERO, approved: ZERO, pending: ZERO, detail: Hash.new(&tally), sources: Hash.new(&tally), periods: Hash.new(&tally) }
     end
 
     def add_hours(entry, row)
@@ -118,10 +143,15 @@ module ClientProfitability
       entry[kind] += row.hours.to_d
       entry[:counted] += row.hours.to_d if kind == :approved || @cost_pending
       entry[:detail][[ row.category || "No category", row.task ]][kind] += row.hours.to_d
+      return unless transition?
+
+      entry[:sources][source_of(row)][kind] += row.hours.to_d
+      entry[:periods][service_period_of(row)][kind] += row.hours.to_d
     end
 
     def bucket_for(row)
-      return Bucket.new(key: "no_client", kind: "no_client", name: "No client chosen in Tax") if row.unassigned
+      return Bucket.new(key: "time_only", kind: "time_only", name: "Time-only contributions (no client)") if time_only?(row)
+      return Bucket.new(key: "no_client", kind: "no_client", name: transition? ? "No client chosen" : "No client chosen in Tax") if row.unassigned
 
       link = @client_links[row.tax_client_id]
       if link&.disposition == "company"
@@ -203,6 +233,8 @@ module ClientProfitability
       @staff_links.each_value do |link|
         tax_users_by_employee[link.employee_id] << link.tax_user_id if link.disposition == "employee"
       end
+      # Payroll hours of an employee with no Tax identity are their own.
+      (@native_employee_keys || {}).each { |employee_id, key| tax_users_by_employee[employee_id] << key }
 
       employee_costs.each do |employee_id, cost|
         next if cost[:total].zero?
@@ -294,7 +326,7 @@ module ClientProfitability
 
     def line_for(bucket, hours, costs, fees)
       people = hours.select { |(bucket_key, _tax_user_id), _entry| bucket_key == bucket.key }.map do |(_bucket_key, tax_user_id), entry|
-        {
+        person = {
           tax_user_id: tax_user_id,
           name: person_name(tax_user_id),
           linked: @staff_links.key?(tax_user_id),
@@ -306,6 +338,7 @@ module ClientProfitability
             { category: category, task: task, hours: hours_string(detail[:approved]), pending_hours: hours_string(detail[:pending]) }
           end.sort_by { |detail| [ -(detail[:hours].to_d + detail[:pending_hours].to_d), detail[:category].to_s, detail[:task].to_s ] }
         }
+        transition? ? native_person_fields(person, tax_user_id, entry) : person
       end.sort_by { |person| [ -person[:hours], person[:name].downcase ] }
       fee = CLIENT_KINDS.include?(bucket.kind) ? fees[bucket.key] : nil
 
@@ -322,7 +355,8 @@ module ClientProfitability
         overhead_cost: ZERO,
         fees: fee ? fee[:amount] : ZERO,
         tax_prep_fees: fee ? fee[:tax_prep_amount] : ZERO,
-        people: people
+        people: people,
+        periods: transition? ? merged_periods(hours, bucket.key) : nil
       }
     end
 
@@ -340,17 +374,23 @@ module ClientProfitability
     end
 
     def person_name(tax_user_id)
+      return native_person_name(tax_user_id) unless tax_user_id.is_a?(Integer)
+
       link = @staff_links[tax_user_id]
       return link.employee.full_name if link&.employee
 
-      email = @rows.find { |row| row.tax_user_id == tax_user_id }&.email
-      email.presence || "Tax user ##{tax_user_id}"
+      email = row_emails[tax_user_id]
+      email.presence || (transition? ? "Tax staff ID #{tax_user_id}" : "Tax user ##{tax_user_id}")
+    end
+
+    def row_emails
+      @row_emails ||= @rows.each_with_object({}) { |row, emails| emails[row.tax_user_id] = row.email unless emails.key?(row.tax_user_id) }
     end
 
     def present(line)
       cost = line[:direct_cost] + line[:overhead_cost]
       margin = line[:fees] - cost
-      {
+      presented = {
         key: line[:key],
         kind: line[:kind],
         company_id: line[:company_id],
@@ -375,6 +415,8 @@ module ClientProfitability
                        pending_hours: hours_string(person[:pending_hours]), cost: money(person[:cost]))
         end
       }
+      presented[:service_periods] = present_periods(line[:periods]) if line[:periods]
+      presented
     end
 
     # One row per paid employee (however many Tax identities point at them),
@@ -382,23 +424,25 @@ module ClientProfitability
     def staff_summary(hours)
       groups = Hash.new { |hash, key| hash[key] = { counted: ZERO, pending: ZERO, tax_user_ids: [] } }
       hours.each do |(_bucket, tax_user_id), entry|
-        link = @staff_links[tax_user_id]
-        key = link&.disposition == "employee" ? [ :employee, link.employee_id ] : [ :tax_user, tax_user_id ]
+        key = staff_group_key(tax_user_id)
         group = groups[key]
         group[:counted] += entry[:counted]
         group[:pending] += entry[:pending]
-        group[:tax_user_ids] |= [ tax_user_id ]
+        group[:tax_user_ids] |= [ tax_user_id ] if tax_user_id.is_a?(Integer)
       end
 
       groups.map do |(kind, id), entry|
         link = kind == :employee ? @staff_links[entry[:tax_user_ids].first] : @staff_links[id]
-        status = link ? link.disposition : "not_linked"
+        status = if kind == :time_only then "time_only"
+        elsif kind == :employee && link.nil? then "employee"
+        else link ? link.disposition : "not_linked"
+        end
         cost = kind == :employee ? employee_costs.fetch(id, nil) : nil
         per_hour = cost && entry[:counted].positive? ? cost[:total] / entry[:counted] : nil
         {
           key: "#{kind}:#{id}",
           tax_user_ids: entry[:tax_user_ids].sort,
-          name: kind == :employee ? link.employee.full_name : person_name(id),
+          name: kind == :employee ? (link&.employee&.full_name || native_person_name("employee:#{id}")) : person_name(kind == :time_only ? "time_only:#{id}" : id),
           status: status,
           hours: hours_string(entry[:counted]),
           pending_hours: hours_string(entry[:pending]),
@@ -436,17 +480,276 @@ module ClientProfitability
     def coverage
       imports = WorkHourImport.succeeded.where(organization_id: @organization.id)
                               .where("range_start <= ? AND range_end >= ?", @period.end_date, @period.start_date)
-                              .pluck(:range_start, :range_end, :finished_at)
+                              .order(:finished_at, :id).pluck(:range_start, :range_end, :finished_at, :reconciliation)
       covered = Set.new
-      imports.each do |first, last, _finished_at|
+      imports.each do |first, last, _finished_at, reconciliation|
         ([ first, @period.start_date ].max..[ last, @period.end_date ].min).each { |date| covered << date }
+        # Each import is applied in order, so a later one that saved those dates covers them again.
+        uncover_held_dates!(covered, reconciliation) if transition?
       end
-      missing = @period.months.reject { |month| (month..month.end_of_month).all? { |date| covered.include?(date) } }
-      {
+      covered_month = ->(month) { (month..month.end_of_month).all? { |date| covered.include?(date) } }
+      missing = @period.months.reject { |month| covered_month.call(month) }
+      months = nil
+      if transition?
+        months = @period.months.map { |month| [ month, @authority.classify_month(month, covered: covered_month.call(month)) ] }
+        # A month entirely on Payroll's own time needs nothing from Tax. A
+        # month changing over needs Tax's feed for the part still on Tax.
+        missing = months.filter_map do |month, classification|
+          month if classification == "missing" || (classification == "transition" && !legacy_dates_covered?(month, covered))
+        end
+      end
+      result = {
         missing_months: missing.map { |month| month.strftime("%Y-%m") },
         missing_month_labels: missing.map { |month| month.strftime("%B %Y") },
-        last_refreshed_at: imports.filter_map(&:last).max&.iso8601,
-        pending_hours: hours_string(@rows.select(&:pending?).sum(ZERO) { |row| row.hours.to_d })
+        last_refreshed_at: imports.filter_map { |import| import[2] }.max&.iso8601,
+        pending_hours: hours_string(@counted_rows.select(&:pending?).sum(ZERO) { |row| row.hours.to_d })
+      }
+      return result unless months
+
+      result.merge(months: months.map do |month, classification|
+        { month: month.strftime("%Y-%m"), label: month.strftime("%B %Y"), classification: classification }
+      end)
+    end
+
+    # Whether Tax's feed covers every date of the month that is still on Tax:
+    # up to the last switch date while there is a company-wide one, else the
+    # whole month; never dates that haven't happened.
+    def legacy_dates_covered?(month, covered)
+      last = [ month.end_of_month, @authority.legacy_through, PayrollBusinessClock.today ].compact.min
+      (month..last).all? { |date| covered.include?(date) }
+    end
+
+    # A refresh holds back rows dated on or after a person's switch date, so
+    # dates it held for someone who is not (or no longer) switched have no Tax
+    # row saved: they are not covered by that refresh.
+    def uncover_held_dates!(covered, reconciliation)
+      Array(reconciliation.is_a?(Hash) ? reconciliation["held_after_switch"] : nil).each do |entry|
+        from = Date.iso8601(entry["from"].to_s)
+        through = Date.iso8601(entry["through"].to_s)
+        switch_date = @authority.date_for_tax_user(entry["tax_user_id"])
+        (from..through).each { |date| covered.delete(date) unless @authority.native_on?(switch_date, date) }
+      rescue Date::Error
+        next
+      end
+    end
+
+    # Payroll's own time is in use for the practice company (p2.07).
+    def transition?
+      return @transition unless @transition.nil?
+
+      @authority = @practice_company && TimeAuthority.new(@practice_company)
+      @transition = @authority&.active? || false
+    end
+
+    # Picks one source per person and date: Tax rows before the person's
+    # switch date, Payroll time on and after it. Anything else is unresolved.
+    def reconcile_time_sources!
+      tax_users_by_employee = {}
+      @staff_links.each_value do |link|
+        (tax_users_by_employee[link.employee_id] ||= []) << link.tax_user_id if link.disposition == "employee"
+      end
+      @native = NativeTime.new(company: @practice_company, period: @period, tax_users_by_employee: tax_users_by_employee)
+      counted = []
+      unresolved = []
+      @rows.each do |row|
+        if @authority.native_on?(@authority.date_for_tax_user(row.tax_user_id), row.work_date)
+          unresolved << [ row, "tax_after_switch" ]
+        else
+          counted << row
+        end
+      end
+      @native.rows.each do |row|
+        switch_date = if time_only?(row)
+          @authority.date_for_time_only_user(row.user_id)
+        else
+          @authority.date_for_employee(tax_users_by_employee.fetch(row.employee_id, []))
+        end
+        if !@authority.native_on?(switch_date, row.work_date)
+          unresolved << [ row, "payroll_before_switch" ]
+        elsif row.approval_state.nil?
+          unresolved << [ row, row.hold_reason || "review_not_approved" ]
+        else
+          counted << row
+        end
+      end
+      @native_employee_keys = @native.rows.select { |row| row.employee_id && row.tax_user_id.is_a?(String) }
+                                     .to_h { |row| [ row.employee_id, row.tax_user_id ] }
+      @counted_rows = counted
+      @unresolved = aggregate_unresolved(unresolved)
+    end
+
+    def aggregate_unresolved(entries)
+      groups = {}
+      entries.each do |row, reason|
+        item = groups[[ reason, row.tax_user_id, source_of(row) ]] ||= { reason: reason, person_key: row.tax_user_id, source: source_of(row),
+                                                                         hours: ZERO, rows: 0, from: row.work_date, through: row.work_date }
+        item[:hours] += row.hours.to_d
+        item[:rows] += 1
+        item[:from] = [ item[:from], row.work_date ].min
+        item[:through] = [ item[:through], row.work_date ].max
+      end
+      groups.values.sort_by { |item| [ UNRESOLVED_REASONS.keys.index(item[:reason]), item[:from], item[:person_key].to_s ] }
+    end
+
+    def time_only?(row)
+      row.is_a?(NativeTime::Row) && row.source == "time_only"
+    end
+
+    def source_of(row)
+      return "legacy" unless row.is_a?(NativeTime::Row)
+
+      row.source == "time_only" ? "time_only" : "native"
+    end
+
+    def service_period_of(row)
+      label = row.period_label.presence || NativeTime.period_label(row.period_type, row.period_start)
+      label ? [ row.period_type, row.period_start, label ] : [ nil, nil, "No service period" ]
+    end
+
+    def native_person_name(key)
+      kind, id = key.to_s.split(":", 2)
+      if kind == "employee"
+        @native&.employee_names&.dig(id.to_i) || "Employee ##{id}"
+      else
+        @native&.user_names&.dig(id.to_i) || boundary_user_names[id.to_i] || "User ##{id}"
+      end
+    end
+
+    def staff_group_key(key)
+      if key.is_a?(Integer)
+        link = @staff_links[key]
+        return link&.disposition == "employee" ? [ :employee, link.employee_id ] : [ :tax_user, key ]
+      end
+
+      kind, id = key.split(":", 2)
+      [ kind == "employee" ? :employee : :time_only, id.to_i ]
+    end
+
+    def native_person_fields(person, key, entry)
+      person.merge(
+        tax_user_id: key.is_a?(Integer) ? key : nil,
+        person_key: key.to_s,
+        # Payroll employees and time-only contributors have nothing to link.
+        linked: key.is_a?(Integer) ? person[:linked] : true,
+        sources: present_sources(entry[:sources])
+      )
+    end
+
+    def present_sources(sources)
+      SOURCES.filter_map do |source|
+        tally = sources[source]
+        next if tally.nil? || (tally[:approved].zero? && tally[:pending].zero?)
+
+        { source: source, hours: hours_string(tally[:approved]), pending_hours: hours_string(tally[:pending]) }
+      end
+    end
+
+    def merged_periods(hours, bucket_key)
+      merged = Hash.new { |hash, key| hash[key] = { approved: ZERO, pending: ZERO } }
+      hours.each do |(key, _person), entry|
+        next unless key == bucket_key
+
+        entry[:periods].each do |period, tally|
+          merged[period][:approved] += tally[:approved]
+          merged[period][:pending] += tally[:pending]
+        end
+      end
+      merged
+    end
+
+    def present_periods(periods)
+      periods.sort_by { |(type, start, label), _tally| [ start ? 0 : 1, start || Date.new(1, 1, 1), type.to_s, label ] }
+             .map do |(type, start, label), tally|
+               { period_type: type, period_start: start&.iso8601, label: label, hours: hours_string(tally[:approved]),
+                 pending_hours: hours_string(tally[:pending]) }
+             end
+    end
+
+    def boundary_user_names
+      @boundary_user_names ||= User.where(id: @authority.boundaries.filter_map(&:user_id)).to_h { |user| [ user.id, user.name.presence || user.email ] }
+    end
+
+    def time_sources_summary(hours)
+      totals = Hash.new { |hash, key| hash[key] = { approved: ZERO, pending: ZERO } }
+      hours.each_value do |entry|
+        entry[:sources].each do |source, tally|
+          totals[source][:approved] += tally[:approved]
+          totals[source][:pending] += tally[:pending]
+        end
+      end
+      names = @authority.boundaries.to_h do |boundary|
+        key = @authority.subject_key(boundary)
+        [ key, key && person_name(key) ]
+      end
+      {
+        authority: @authority.as_json_summary(names: names),
+        sources: SOURCES.map do |source|
+          { source: source, hours: hours_string(totals[source][:approved]), pending_hours: hours_string(totals[source][:pending]) }
+        end,
+        unresolved: {
+          hours: hours_string(@unresolved.sum(ZERO) { |item| item[:hours] }),
+          items: @unresolved.map do |item|
+            item.merge(person_key: item[:person_key].to_s, name: person_name(item[:person_key]), label: UNRESOLVED_REASONS.fetch(item[:reason]),
+                       hours: hours_string(item[:hours]), from: item[:from].iso8601, through: item[:through].iso8601)
+          end
+        },
+        corrections: { payroll: payroll_corrections.first(50), payroll_count: payroll_corrections.length, tax_refresh: tax_refresh_trace },
+        history: history_summary
+      }
+    end
+
+    # Corrections to Payroll time that reached the totals; work left out of
+    # every total isn't listed.
+    def payroll_corrections
+      @payroll_corrections ||= @native.corrections(@counted_rows.grep(NativeTime::Row))
+    end
+
+    # What the latest bounded Tax refresh covering the period replaced, kept
+    # and held back, with names.
+    def tax_refresh_trace
+      import = WorkHourImport.succeeded.where(organization_id: @organization.id).where.not(reconciliation: {})
+                             .where("range_start <= ? AND range_end >= ?", @period.end_date, @period.start_date)
+                             .order(finished_at: :desc, id: :desc).first
+      return nil unless import
+
+      named = lambda do |entries|
+        Array(entries).map { |entry| entry.merge("name" => person_name(entry["tax_user_id"].to_i)) }
+      end
+      reconciliation = import.reconciliation
+      {
+        import_id: import.id, finished_at: import.finished_at&.iso8601, range_start: import.range_start.iso8601,
+        range_end: import.range_end.iso8601, replaced_rows: reconciliation["replaced_rows"], inserted_rows: reconciliation["inserted_rows"],
+        kept_absent: named.call(reconciliation["kept_absent"]), kept_after_switch: named.call(reconciliation["kept_after_switch"]),
+        held_after_switch: named.call(reconciliation["held_after_switch"])
+      }
+    end
+
+    # Imported Tax staff time (p2.06) beside the feed rows that count, month
+    # by month, for dates still on Tax: denied entries and held corrections
+    # are left out, as the feed leaves them out.
+    def history_summary
+      return nil unless TimekeepingHistoryEntryRevision.exists?(company_id: @practice_company.id)
+
+      history = Hash.new(ZERO)
+      Timekeeping::StaffTimeHistory.current_revisions(@practice_company).where(work_date: @period.range)
+                                   .where("approval_status IS NULL OR approval_status <> 'denied'")
+                                   # An entry still running has no time yet; the feed leaves it out too.
+                                   .where("NOT (clock_in_at IS NOT NULL AND clock_out_at IS NULL) AND COALESCE(entry_status, '') <> 'open'")
+                                   .pluck(:tax_user_id, :work_date, :recorded_minutes).each do |tax_user_id, work_date, minutes|
+        # Time with no Tax user can only follow the company-wide date.
+        switch_date = tax_user_id ? @authority.date_for_tax_user(tax_user_id) : @authority.company_date
+        next if @authority.native_on?(switch_date, work_date)
+
+        history[work_date.beginning_of_month] += BigDecimal(minutes) / 60
+      end
+      feed = Hash.new(ZERO)
+      @counted_rows.each { |row| feed[row.work_date.beginning_of_month] += row.hours.to_d unless row.is_a?(NativeTime::Row) }
+      {
+        open_items: TimekeepingHistoryReconciliationItem.where(company_id: @practice_company.id, status: "open").count,
+        months: @period.months.map do |month|
+          { month: month.strftime("%Y-%m"), label: month.strftime("%B %Y"), history_hours: hours_string(history[month]),
+            feed_hours: hours_string(feed[month]), difference: hours_string(feed[month] - history[month]) }
+        end
       }
     end
 

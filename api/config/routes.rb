@@ -1499,6 +1499,9 @@ Rails.application.routes.draw do
           delete "staff_links/:tax_user_id", action: :unlink_staff
           get "report", action: :report
           get "export", action: :export
+          get "switch_dates", action: :switch_dates
+          post "switch_dates", action: :create_switch_date
+          post "switch_dates/:id/retire", action: :retire_switch_date, as: :retire_switch_date
         end
 
         # Invoice Center and bounded accounts receivable
