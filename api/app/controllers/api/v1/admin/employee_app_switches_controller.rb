@@ -147,7 +147,7 @@ module Api
           failures = readiness.as_json
           {
             company: { id: company.id, name: company.name, demo: company.demo?, live: company.live_payroll?,
-                       subdomain_slug: company.subdomain_slug },
+                       subdomain_slug: company.subdomain_slug, **subdomain_payload(company) },
             switches: EmployeeAppSwitch::SWITCHES.map do |key, meta|
               { key: key, label: meta[:label], description: meta[:description], on: stored.fetch(key),
                 open_today: effective.fetch(key), feature: EmployeeAppSwitch::FEATURES.include?(key),
@@ -156,6 +156,16 @@ module Api
             stays_off: EmployeeAppSwitch::STAYS_OFF.map { |key, meta| { key: key, label: meta[:label], description: meta[:description] } },
             readiness: failures,
             early_access: early_access_payload(company)
+          }
+        end
+
+        # The company's web address, and whether links use it yet: nil while
+        # it's off, false until the host opens the employee app.
+        def subdomain_payload(company)
+          slug = company.subdomain_slug
+          {
+            subdomain_host: (TenantSubdomainRegistry.tenant_host(slug) if slug.present?),
+            subdomain_ready: (EmployeeLinks::AppUrl.subdomain_ready?(company) if EmployeeLinks::AppUrl.subdomain_live?(company))
           }
         end
 

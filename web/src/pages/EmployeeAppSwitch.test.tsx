@@ -100,6 +100,40 @@ describe('EmployeeAppSwitch', () => {
     expect(screen.getByText('Online W-4 signing requires two-step sign-in.')).toBeTruthy();
   });
 
+  it('explains that the company web address needs setting up, and says whether invites use it yet', async () => {
+    const host = 'example-grill.shimizu-technology.com';
+    const setup = `Shimizu Technology also has to set up ${host} before employees can use it. Let Shimizu Technology know when you turn this on. They'll confirm when it's live, usually within a business day. Until then, invites and sign-up codes can't go out.`;
+    const subdomainRow = { key: 'subdomain_enabled', label: 'Company web address', description: "The company's own web address opens its employee app.", on: false, open_today: false, feature: false, blocked_by: [] };
+    const off = state();
+    off.company = { ...off.company, subdomain_host: host, subdomain_ready: null };
+    off.switches.push(subdomainRow);
+    mocks.get.mockResolvedValue({ data: off });
+    renderPage();
+    expect(await screen.findByText(setup)).toBeTruthy();
+    await userEvent.click(within(screen.getByText('Company web address').closest('li') as HTMLElement).getByRole('button', { name: 'Turn on' }));
+    expect(screen.getByRole('dialog').textContent).toContain(setup);
+    expect(screen.getByRole('dialog').textContent).not.toContain('This takes effect today');
+    cleanup();
+
+    const waiting = state();
+    waiting.company = { ...waiting.company, subdomain_host: host, subdomain_ready: false };
+    waiting.switches.push({ ...subdomainRow, on: true, open_today: true });
+    mocks.get.mockResolvedValue({ data: waiting });
+    renderPage();
+    expect(await screen.findByText('Not live yet')).toBeTruthy();
+    expect(screen.getByText(`${host} doesn't open the employee app yet, so invites and sign-up codes can't go out. If you haven't already, let Shimizu Technology know.`)).toBeTruthy();
+    expect(screen.queryByText(setup)).toBeNull();
+    cleanup();
+
+    const live = state();
+    live.company = { ...live.company, subdomain_host: host, subdomain_ready: true };
+    live.switches.push({ ...subdomainRow, on: true, open_today: true });
+    mocks.get.mockResolvedValue({ data: live });
+    renderPage();
+    expect((await screen.findByText(`Live. Invites and sign-up codes use ${host}.`)).closest('[role="status"]')).toBeTruthy();
+    expect(screen.queryByText('Not live yet')).toBeNull();
+  });
+
   it('shows unfinished checks for a feature that is off as not needed, and keeps the app ready', async () => {
     const fixture = state({}, [passed('company', 'This is a live client or a demo company')]);
     fixture.switches.push(

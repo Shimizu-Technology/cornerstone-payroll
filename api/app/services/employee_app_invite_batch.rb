@@ -215,6 +215,8 @@ class EmployeeAppInviteBatch
   def client_message(metadata)
     message = metadata["message"]
     return message if message.nil? || metadata["staff_only"] != true
+    # A web address that isn't live is the client's to know about, in their words.
+    return EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT if message == EmployeeLinks::AppUrl::NOT_LIVE
 
     CLIENT_SAFE_ERRORS.include?(message) ? message : CLIENT_HIDDEN_ERROR
   end
@@ -266,7 +268,7 @@ class EmployeeAppInviteBatch
     end
     [ "error", message ]
   rescue EmployeeLinks::Error, EmployeeLinks::Forbidden => error
-    [ "error", error.message ]
+    [ "error", EmployeeLinks::AppUrl.client_message_for(error.message, actor) ]
   rescue StandardError => error
     Rails.logger.error("[EmployeeAppInviteBatch] #{operation} failed for employee #{employee&.id}: #{error.class}")
     [ "error", "Couldn't complete this invite. Check the employee's app status before trying again." ]

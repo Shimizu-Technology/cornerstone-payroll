@@ -84,6 +84,54 @@ RSpec.describe "Employee app rollout administration", type: :request do
     expect(employee.employee_account_links).to be_empty
   end
 
+  it "holds every invite while the company's web address is on but not live, in plain words for each audience" do
+    company.update_columns(subdomain_slug: "example-bakery")
+    enable_employee_app!(company, subdomain: true)
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(false)
+
+    mutate(staff, "invite", delivery: "code")
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to eq("error" => EmployeeLinks::AppUrl::NOT_LIVE)
+    invite_wave(staff, [ employee.id ], delivery: "email")
+    expect(response.parsed_body).to eq("error" => EmployeeLinks::AppUrl::NOT_LIVE)
+
+    invite_wave(client, [ employee.id ], delivery: "email")
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to eq("error" => EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT)
+    expect(employee.employee_account_links).to be_empty
+  end
+
+  it "words a per-row refusal for the audience when the address stops being live mid-wave" do
+    company.update_columns(subdomain_slug: "example-bakery")
+    enable_employee_app!(company, subdomain: true)
+    # Live for the wave's check, not by the time the row's invite checks again.
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(true, false, true, false)
+
+    # Email groups go out in the background (#1254); the row's result carries the refusal.
+    email_wave(client, [ employee.id ])
+    expect(response).to have_http_status(:ok), response.body
+    expect(data["results"]).to eq([ { "id" => employee.id, "name" => employee.display_name, "outcome" => "error",
+      "message" => EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT } ])
+
+    email_wave(staff, [ employee.id ])
+    expect(data["results"].sole).to include("outcome" => "error", "message" => EmployeeLinks::AppUrl::NOT_LIVE)
+    # A client looking at the group staff started reads it in their own words.
+    get "#{rollout_path(client)}/batches/#{data.fetch('id')}", headers: headers(client)
+    expect(data["results"].sole).to include("outcome" => "error", "message" => EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT)
+    expect(employee.employee_account_links).to be_empty
+  end
+
+  it "prints the address it checked before issuing, even if that check expires meanwhile" do
+    company.update_columns(subdomain_slug: "example-bakery")
+    enable_employee_app!(company, subdomain: true)
+    # Live for the request's check and the invite's, then the remembered answer lapses.
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(true, true, false)
+
+    mutate(staff, "invite", delivery: "code")
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("print", "url")).to eq("https://example-bakery.shimizu-technology.com/activate")
+  end
+
   context "with a fictional enabled company" do
     before { enable_employee_app!(company) }
 
