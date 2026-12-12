@@ -12,7 +12,7 @@ This runbook defines the isolated production-shaped recovery drill required by M
 
 ## 1. Proposed Recovery Targets (RPO / RTO)
 
-These targets match the current production footprint (Neon PostgreSQL 17 in Singapore, ~142 MB database; Cloudflare R2 private bucket, ~136 MiB / <1,000 objects; Render Singapore web + Solid Queue worker) and Cornerstone's payday/filing risk profile:
+These targets match the current production footprint (Neon PostgreSQL 17, ~142 MB database; Cloudflare R2 private bucket, ~136 MiB / <1,000 objects; Render web + Solid Queue worker; all in Singapore until the Dec 19, 2026 [region move](REGION_MOVE_US_WEST_PLAN.md) and in US West (Oregon) after it) and Cornerstone's payday/filing risk profile:
 
 | Store / Capability | Proposed RPO | Proposed RTO | Basis |
 |---|---|---|---|
@@ -40,7 +40,7 @@ Dafne (Payroll owner / Qualified Individual) and Leon (Engineering lead) confirm
 
 Do **not** start the Jan 5–9 drill until every prerequisite below is verified and checked off:
 
-- [ ] **R2 backup copy exists:** A separate private backup bucket (AWS S3 in `ap-southeast-1` with versioning, Object Lock in governance mode with 30-day default retention, and SSE-S3) receives automated copies of the production `cornerstone-payroll` bucket via `StorageBackupJob` (see [Document backups and error alerts](BACKUPS_AND_ALERTS.md)), and at least one fresh backup snapshot exists (`bundle exec rails operations:storage_backup:status`). (Cloudflare R2 does not offer native S3 object versioning.)
+- [ ] **R2 backup copy exists:** A separate private backup bucket (AWS S3 in `ap-southeast-1` until the Dec 19, 2026 region move, `us-west-2` after it; with versioning, Object Lock in governance mode with 30-day default retention, and SSE-S3) receives automated copies of the production `cornerstone-payroll` bucket via `StorageBackupJob` (see [Document backups and error alerts](BACKUPS_AND_ALERTS.md)), and at least one fresh backup snapshot exists (`bundle exec rails operations:storage_backup:status`). (Cloudflare R2 does not offer native S3 object versioning.)
 - [ ] **Neon PITR window confirmed:** Neon plan and PITR restore window (target ≥ 7 days) are confirmed in the Neon Console.
 - [ ] **Offline encryption/signing key backup verified:** `RAILS_MASTER_KEY` (decrypts `api/config/credentials.yml.enc` → Active Record encryption keys) and `SECRET_KEY_BASE` (preserves persisted HMAC digests such as `TaxIdDigest` and `FilingFileDigest`) are confirmed stored in the restricted recovery binder outside Render.
 - [ ] **Alerts configured for primary and backup:** External uptime monitoring on `GET /health/dependencies` (both staff web and employee API), error alerting, and Render failure notifications route to **both** a primary recipient (`admin@shimizu-technology.com`) and a named backup recipient.

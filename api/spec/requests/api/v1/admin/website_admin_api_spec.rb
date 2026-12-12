@@ -95,6 +95,23 @@ RSpec.describe "Website Admin APIs (Organization & Company)", type: :request do
   describe "Organization Website Admin API" do
     let(:base_path) { "/api/v1/admin/organizations/#{org_a.id}/website" }
 
+    it "returns the configured platform domain so the site address can be previewed before the site exists" do
+      headers = sign_in(org_admin_a)
+      previous = ENV.fetch("TENANT_SITES_BASE_DOMAIN", nil)
+
+      ENV["TENANT_SITES_BASE_DOMAIN"] = "Sites-Platform.Example.Test."
+      get base_path, headers: headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("site" => nil, "sites_base_domain" => "sites-platform.example.test")
+
+      ENV.delete("TENANT_SITES_BASE_DOMAIN")
+      get "/api/v1/admin/companies/#{company_a1.id}/website", headers: sign_in(client_admin_a1)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("scope" => "company", "sites_base_domain" => nil)
+    ensure
+      previous.nil? ? ENV.delete("TENANT_SITES_BASE_DOMAIN") : ENV["TENANT_SITES_BASE_DOMAIN"] = previous
+    end
+
     it "lets org_admin manage site, pages, domains, releases, and submissions while enforcing schema, limits, and host lock" do
       headers = sign_in(org_admin_a)
 

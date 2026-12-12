@@ -642,7 +642,7 @@ Moto 5.2.7 has two bugs that the test harness works around. It returns HTTP 500 
 | D-14 | **Leon's decisions** in §8.3. **Done Dec 12:** move approved; Q2 = R2 `wnam`, no code change; backups to AWS `us-west-2`. |
 | D-14 | **Done Dec 12 (§11).** **Reserve the Oregon services** (§2.1 rows 1–3): create them in Oregon with auto-deploy off, suspend them, and give them no database env. Record the exact `onrender.com` hostnames, since Render adds a suffix if a name is taken. The prep PR needs these. |
 | D-14 | **Prep PR**, written with the hostnames just recorded and merged and deployed through the normal `deploy_and_record.sh` flow. Changes: add both new hosts **and the current `cornerstone-payroll-employee-api.onrender.com`** (missing today) to `StagingOutboundPolicy::KNOWN_PRODUCTION_HOSTS` (`api/lib/staging_outbound_policy.rb:20`). Add the new hosts to `EmployeeEmails::Brand::HOSTED_API_HOSTS` (`api/app/services/employee_emails/brand.rb:30`), or email logos fall back to initials. Set `DEFAULT_STAFF_API_ORIGIN` (`web/scripts/finalize-surface-dist.mjs:13`), a single fallback constant, to the new web host. Builds normally take the host from `VITE_API_URL`; this is only the fallback. Add the new host to the report-only CSP in `web/public/_headers` and keep the old one there until decommission, and set `region: oregon` in `ops/render/employee-web.render.yaml`. Fix the probe base URL in `WRITE_MAINTENANCE.md`, which says `cornerstone-payroll-api.onrender.com` while the real host is `cornerstone-payroll.onrender.com`. |
-| D-14 | **Privacy policy PR, user-facing, merged at cutover:** `web/src/pages/legal/PrivacyPolicy.tsx` says the servers and database are in Singapore. Change it to the United States (Oregon), and update `docs/legal` and `docs/security` drafts that name Singapore. The release note goes to Leon. |
+| D-14 | **Privacy policy PR, user-facing, merged at cutover (#1228, step C16):** `web/src/pages/legal/PrivacyPolicy.tsx` says the servers and database are in Singapore. Change it to the United States (Oregon), and update `docs/legal` and `docs/security` drafts that name Singapore. Dated documents get new `2026-12-19` versions and the `2026-12-11` files stay as they are, because recorded Terms versions and signatures point at them: the employee privacy notice (`web/deploy/employee/legal/employee-privacy-2026-12-19.html`, served at `/privacy`), the pilot agreement and the WISP addendum. The release note goes to Leon. |
 | D-10 | Create the Neon project (with `default_endpoint_settings`), the Oregon Key Value (Starter), the S3 buckets with copied lifecycle rules, the GuardDuty plan, the R2 bucket and the IAM stage 1 changes (§2). Build and smoke-test the runner image (§3.1). Create `tmp/deploy/postcheck_emp.sh` (§3.2). Add the new prod hosts to the **staging** deny-lists (§2.3). Ask Cornerstone whether any outside party (bank, agency portal, client firewall) allowlists Render Singapore's outbound IPs; Oregon's are different. |
 | D-7 | **Staging rehearsal** end to end (§9). Measure latency from the Cornerstone office. |
 | D-3 | Create `region-move/pinned` at the production SHA and point the three Oregon services at it (§2.1 note). Bring up the runner. **First**, run the dry-run restore into the new project and verify it (§3.1–3.2), recording the timings. **Then** set the Oregon services' env (§2.3) and deploy NEW_WEB and NEW_EMP for the first time, with `WRITE_MAINTENANCE=true`. **Build the worker too**: set its start command to the hold command `echo "Payroll worker held on revision ${RENDER_GIT_COMMIT:-unknown}"; exec sleep infinity`, deploy it on the production SHA, and confirm it goes Live and logs that line. It runs no jobs. Then suspend it. Bulk-copy S3 and R2 (§3.3) and run `verify_copy.py`. Prove the NEW_EMP one-off-job check (§3.2 OOM warning) and record the open-writes code of the kiosk probe on NEW_EMP (C13). **Done Dec 12 (§10.7), with changes:** the dry-run copy, `FINGERPRINT_MATCH`, `isolated_runtime` and the NEW_EMP one-off job are done. No Oregon web or worker ran against the copy: NEW_EMP got a hold build and its env, and the copy was then wiped. Still open: NEW_WEB and NEW_WORKER env and hold builds (with pinning at D-1, §10.7), the S3 bulk copy (lead, CloudShell, §3.3), R2, and the kiosk probe code on NEW_EMP, which needs a running service and so moves to C13. |
@@ -901,6 +901,38 @@ The employee API doesn't mount admin routes (`APP_PROCESS_ROLE=employee_web`), s
   - Update `tmp/deploy/README.md`.
   - The `.bak` copies are what R2 uses.
 
+**C16. Publish the Oregon privacy wording (L does it; V checks), after C15.** Skip this step if the window rolled back: until the move holds, the privacy texts must keep saying Singapore.
+
+1. Mark PR #1228 ready, merge it, and deploy it with `deploy_and_record.sh` (now pointed at Oregon by C15; set the Oregon services back to `main` first, per the §2.1 note). This ships the staff Privacy Policy and the employee site file `/legal/employee-privacy-2026-12-19.html`, and points `/privacy` at it. The `2026-12-11` files stay live at their own URLs.
+2. Check the live employee legal pages against the merged repo. Each line must print `match`:
+
+```bash
+R=/Users/leonshimizu/Desktop/ShimizuTechnology/cornerstone-payroll; git -C "$R" fetch -q origin
+for f in employee-privacy-2026-12-19.html employee-terms-2026-12-11.html; do
+  live=$(curl -fsS "$EMP_SITE/legal/$f" | shasum -a 256 | cut -d' ' -f1)
+  repo=$(git -C "$R" show "origin/main:web/deploy/employee/legal/$f" | shasum -a 256 | cut -d' ' -f1)
+  [ "$live" = "$repo" ] && echo "$f match" || echo "$f MISMATCH"
+done
+curl -fsS "$EMP_SITE/privacy" | grep -q 'hosted in the United States (Oregon)' && echo "/privacy match" || echo "/privacy MISMATCH"
+curl -fsS https://payroll.shimizu-technology.com/privacy -o /dev/null -w "staff privacy %{http_code}\n"   # 200; open it and read "Where it is stored"
+```
+
+3. Publish the new Employee App Terms version the same way `2026-12-11` was published. The Terms text didn't change, so `TERMS_URL` and `TERMS_FILE` stay on the `2026-12-11` Terms file. Only the version and `PRIVACY_URL` are new:
+
+```bash
+ssh -o BatchMode=yes $NEW_WEB@ssh.oregon.render.com 'cd /opt/render/project/src/api && \
+  VERSION=2026-12-19 STATUS=approved \
+  TERMS_URL=/legal/employee-terms-2026-12-11.html \
+  PRIVACY_URL=/legal/employee-privacy-2026-12-19.html \
+  TERMS_FILE=../web/deploy/employee/legal/employee-terms-2026-12-11.html \
+  bundle exec rails employee_terms:publish && \
+  bundle exec rails runner "v = EmployeeTermsVersion.current; puts [v.version, v.status, v.terms_url, v.privacy_url].join(%q( ))"'
+```
+
+   Expect `Recorded Employee App Terms 2026-12-19 (approved).`, then `2026-12-19 approved /legal/employee-terms-2026-12-11.html /legal/employee-privacy-2026-12-19.html`.
+4. **Every employee is asked to accept again.** A new row replaces the live one at once, so each signed-in employee sees the Terms prompt at their next sign-in. Sign in as the test employee: the prompt appears, Help → Privacy Notice opens the `2026-12-19` notice, and accepting it works.
+5. Send the pilot client the `2026-12-19` pilot agreement (`docs/legal/final/pilot-carve-out-first-admin-2026-12-19.md`) and tell Cornerstone. Its §4.2 requires notice to the employer and pilot users when a new Privacy Notice version is published.
+
 ### 4.3 Downtime estimate
 
 Re-estimated from the Dec 11 staging rehearsal (§10.1). "Measured" means timed on Oregon staging. The production copy runs Singapore → Oregon, which staging could not time without touching the production Neon project. Its row is an estimate until the D-3 dry run.
@@ -1044,7 +1076,7 @@ for u in https://cornerstone-payroll.onrender.com/up https://<staging-usw host>/
 | Netlify publish with a stale env | C10 checks the live bundle and the edge-function `production` context. |
 | R2 `wnam` is a location **hint**, not a guarantee | See Q2. |
 | The new Neon project starts with empty PITR history | It fills over 7 days. The old project (frozen) stays as the recovery point until D+14. Update the RECOVERY_DRILL target project before the Jan 5–9 drill. |
-| The Jan 5–9 recovery drill and the Feb tabletop reference Singapore | Update RECOVERY_DRILL.md and BACKUPS_AND_ALERTS.md in a follow-up docs PR right after cutover. |
+| The Jan 5–9 recovery drill and the Feb tabletop reference Singapore | RECOVERY_DRILL.md and BACKUPS_AND_ALERTS.md now say Singapore until the Dec 19 move and Oregon after it. Point the drill at the new Neon project before Jan 5. |
 
 ### 8.2 Guam mirror code (48 USC 1421i)
 
