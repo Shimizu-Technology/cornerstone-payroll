@@ -15,10 +15,11 @@ module TaxMigration
   #
   # The key's token is derived from the legacy document ID, so a rerun after
   # a crash between the copy and the row insert finds its own object and
-  # reuses it only if it is byte-for-byte the same.
+  # reuses it only if it is byte-for-byte the same. Copy#reused says so, and
+  # the caller removes an object it just wrote if the document row then fails.
   class DocumentCopier
     MAX_BYTES = TaxReturnDocument::MAX_BYTES
-    Copy = Data.define(:key, :byte_size, :checksum_sha256)
+    Copy = Data.define(:key, :byte_size, :checksum_sha256, :reused)
 
     def self.token(legacy_document_id)
       "legacy-#{Integer(legacy_document_id)}"
@@ -39,15 +40,24 @@ module TaxMigration
         byte_size, checksum = stream(legacy_key, file)
         raise DocumentVerificationFailed, "Legacy document size changed while it was read" unless byte_size == expected
 
-        if @storage.exists?(destination_key, prefix: TaxDocumentStorage::QUARANTINE_PREFIX)
-          verify!(destination_key, byte_size, checksum, reused: true)
-        else
+        reused = @storage.exists?(destination_key, prefix: TaxDocumentStorage::QUARANTINE_PREFIX)
+        unless reused
           file.rewind
           @storage.put_quarantine(destination_key, file, content_type: content_type, checksum: checksum)
-          verify!(destination_key, byte_size, checksum, reused: false)
         end
-        Copy.new(destination_key, byte_size, checksum)
+        verify!(destination_key, byte_size, checksum, reused: reused)
+        Copy.new(destination_key, byte_size, checksum, reused)
       end
+    end
+
+    # Removes an object this run wrote. A failed removal is logged (no key,
+    # which names the organization and return) and never hides the error the
+    # caller is about to raise.
+    def self.discard(storage, key)
+      storage.delete(key)
+    rescue TaxDocumentStorage::StorageError => error
+      PayrollTelemetry.log(:warn, "tax_migration_quarantine_cleanup_failed", error_class: error.class.name)
+      false
     end
 
     # The SHA-256 of a legacy object, streamed; used by the parity check.
@@ -85,7 +95,7 @@ module TaxMigration
 
       # A partial object this run wrote is removed; an earlier run's
       # mismatched object is left for an operator to inspect.
-      @storage.delete(key) unless reused
+      self.class.discard(@storage, key) unless reused
       raise DocumentVerificationFailed, "Stored document doesn't match the legacy file's size and SHA-256"
     end
   end

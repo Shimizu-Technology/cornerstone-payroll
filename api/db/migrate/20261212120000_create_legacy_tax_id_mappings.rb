@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
 require_relative "support/tax_client_master_guards"
+require_relative "support/tax_return_workflow_guards"
+require_relative "support/tax_return_document_guards"
+require_relative "support/tax_intake_guards"
 require_relative "support/legacy_tax_id_mapping_guards"
 
 # Phase 4 slice p4.02 (#994): the legacy Tax ID crosswalk.
@@ -13,7 +16,9 @@ require_relative "support/legacy_tax_id_mapping_guards"
 # The Tables 1-12 targets that had no legacy key gain a nullable
 # legacy_source_id (the cornerstone-tax row ID), unique per organization like
 # tax_clients and tax_returns already have, so a rerun of the migration finds
-# each row it wrote instead of writing a duplicate.
+# each row it wrote instead of writing a duplicate. On the three tables whose
+# runtime inserts are guarded (intake submissions, documents and workflow
+# events), only the Tax system scope may set it, and never change it.
 class CreateLegacyTaxIdMappings < ActiveRecord::Migration[8.1]
   TABLE = LegacyTaxIdMappingGuards::TABLE
 
@@ -48,6 +53,7 @@ class CreateLegacyTaxIdMappings < ActiveRecord::Migration[8.1]
       add_index table, %i[organization_id legacy_source_id], unique: true, where: "legacy_source_id IS NOT NULL",
         name: "idx_#{table}_legacy_source"
     end
+    install_legacy_source_guards(true)
   end
 
   def down
@@ -59,6 +65,7 @@ class CreateLegacyTaxIdMappings < ActiveRecord::Migration[8.1]
       raise ActiveRecord::IrreversibleMigration, "Migrated legacy Tax rows exist; remove them before rolling back"
     end
 
+    install_legacy_source_guards(false)
     LegacyTaxIdMappingGuards::LEGACY_SOURCE_TABLES.each do |table|
       remove_index table, name: "idx_#{table}_legacy_source"
       remove_check_constraint table, name: "#{table}_legacy_source_id_check"
@@ -69,6 +76,15 @@ class CreateLegacyTaxIdMappings < ActiveRecord::Migration[8.1]
   end
 
   private
+
+  # The guards' current definitions (DatabaseIntegrity's), with or without
+  # the legacy_source_id checks. down restores them before the column goes.
+  def install_legacy_source_guards(enabled)
+    schema = current_schema
+    execute TaxReturnWorkflowGuards.schema_sql(schema, include_legacy_source_id: enabled)
+    execute TaxReturnDocumentGuards.schema_sql(schema, include_intake: true, include_legacy_source_id: enabled)
+    execute TaxIntakeGuards.schema_sql(schema, include_legacy_source_id: enabled)
+  end
 
   def quoted(values)
     values.map { |value| "'#{value}'" }.join(", ")

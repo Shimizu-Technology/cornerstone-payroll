@@ -35,8 +35,10 @@ module TaxMigration
       return Result.new(value.to_s.strip, :plaintext) unless @encryptor.encrypted?(value)
 
       Result.new(@encryptor.decrypt(value, key_provider: @key_provider), :encrypted)
-    rescue ActiveRecord::Encryption::Errors::Decryption
-      raise DecryptionFailed, "A legacy bank value could not be decrypted with the legacy keys"
+    rescue ActiveRecord::Encryption::Errors::Base
+      # Decryption, Encoding or EncryptedContentIntegrity; cause: nil keeps
+      # the ciphertext's own error off the chain.
+      raise DecryptionFailed, "A legacy bank value could not be decrypted with the legacy keys", cause: nil
     end
 
     # Encrypts value the way the legacy app stored it. Only the synthetic

@@ -56,6 +56,7 @@ module TaxMigration
       @organization = organization
       @operator = operator
       @bank_decryptor = bank_decryptor
+      @storage = storage
       @copier = DocumentCopier.new(objects: objects, storage: storage)
       @enqueue_scans = enqueue_scans
       @actors = LegacyActors.new(source)
@@ -127,7 +128,16 @@ module TaxMigration
     def bank_value(raw)
       result = @bank_decryptor.read(raw)
       @bank[result.kind.to_s] += 1 unless result.kind == :blank
-      result.value&.gsub(/\s/, "")
+      bank_digits(result.value)
+    end
+
+    # TaxClient#digits_or_original: digits with spaces or dashes become
+    # digits; anything else is kept for its validation to refuse.
+    def bank_digits(value)
+      value = value.to_s.strip
+      return nil if value.empty?
+
+      value.match?(/\A[\d\s-]+\z/) ? value.delete("^0-9") : value
     end
 
     # 2. client_contacts -> tax_client_contacts
@@ -168,12 +178,12 @@ module TaxMigration
     def import_service_types
       existing = mapped_records(PracticeServiceType, "practice_service_type")
       each_row("service_types") do |row|
-        name = text(row["name"]).to_s.first(120)
+        name = squished(row["name"], 120).to_s
         type = existing[mapped("practice_service_type", row["id"])] ||
           PracticeServiceType.for_organization(@organization).find_by("lower(name) = ?", name.downcase) ||
           new_record(PracticeServiceType)
         assign("service_types", row, type,
-          name: name, description: text(row["description"])&.first(2_000), color: color(row["color"]),
+          name: name, description: limited(row["description"], 2_000), color: color(row["color"]),
           position: position(row["position"]), is_active: row["is_active"] != false
         )
         write("service_types", type, "practice_service_type", row)
@@ -185,13 +195,13 @@ module TaxMigration
       existing = mapped_records(PracticeServiceTask, "practice_service_task")
       each_row("service_tasks") do |row|
         type_id = required_mapping("practice_service_type", row["service_type_id"])
-        name = text(row["name"]).to_s.first(120)
+        name = squished(row["name"], 120).to_s
         task = existing[mapped("practice_service_task", row["id"])] ||
           PracticeServiceTask.for_organization(@organization).where(practice_service_type_id: type_id)
             .find_by("lower(name) = ?", name.downcase) ||
           new_record(PracticeServiceTask)
         assign("service_tasks", row, task,
-          practice_service_type_id: type_id, name: name, description: text(row["description"])&.first(2_000),
+          practice_service_type_id: type_id, name: name, description: limited(row["description"], 2_000),
           position: position(row["position"]), is_active: row["is_active"] != false
         )
         write("service_tasks", task, "practice_service_task", row)
@@ -222,8 +232,8 @@ module TaxMigration
           (default && stages.find { |candidate| candidate.platform_default_key == slug }) || new_record(TaxWorkflowStage)
         stage.platform_default_key = slug if stage.new_record? && default
         assign("workflow_stages", row, stage,
-          slug: stage.new_record? ? slug : stage.slug, name: text(row["name"]).to_s.first(80),
-          description: text(row["description"])&.first(500), color: color(row["color"]),
+          slug: stage.new_record? ? slug : stage.slug, name: squished(row["name"], 80).to_s,
+          description: limited(row["description"], 500), color: color(row["color"]),
           position: position(row["position"]), is_active: row["is_active"] != false,
           notify_client: row["notify_client"] == true,
           requires_signature_before_entry: default&.dig(:requires_signature_before_entry) == true,
@@ -257,7 +267,9 @@ module TaxMigration
         tax_client_id: required_mapping("tax_client", row["client_id"]), tax_year: row["tax_year"],
         return_type: row["return_type"], form_type: text(row["form_type"])&.first(60) || "general",
         jurisdiction: row["jurisdiction"], source: row["source"], priority: row["priority"], due_on: row["due_on"],
-        tax_workflow_stage_id: stage&.id, assigned_to_id: nil, reviewed_by_id: nil,
+        # assigned_to_id and reviewed_by_id stay as they are: nil on a new
+        # return, and p4.03's active-staff binding on a rerun.
+        tax_workflow_stage_id: stage&.id,
         legacy_assigned_actor_name: @actors.name(row["assigned_to_id"]),
         legacy_reviewed_actor_name: @actors.name(row["reviewed_by_id"]),
         filing_status: row["filing_status"], filed_at: row["filed_at"], drt_confirmation: text(row["drt_confirmation"]),
@@ -289,8 +301,8 @@ module TaxMigration
     def fee_line_items(items)
       Array(items).map do |item|
         item = item.to_h
-        label = [ item["label"], item["description"], item["name"] ].map { |value| text(value) }.compact.first
-        { "label" => (label || "Fee").first(200), "amount_cents" => Integer(item["amount_cents"]) }
+        label = [ item["label"], item["description"], item["name"] ].map { |value| squished(value, 120) }.compact.first
+        { "label" => label || "Fee", "amount_cents" => Integer(item["amount_cents"] || 0) }
       end
     end
 
@@ -300,9 +312,9 @@ module TaxMigration
       each_row("income_sources") do |row|
         source = existing[row["id"].to_s] || new_record(TaxReturnIncomeSource)
         assign("income_sources", row, source,
-          tax_return_id: required_mapping("tax_return", row["tax_return_id"]), source_type: row["source_type"].presence,
-          payer_name: placeholder(text(row["payer_name"])&.first(200), UNKNOWN_PAYER, "payer_name_filled"),
-          notes: text(row["notes"])&.first(2_000), **legacy_keys(row)
+          tax_return_id: required_mapping("tax_return", row["tax_return_id"]), source_type: text(row["source_type"])&.downcase,
+          payer_name: placeholder(squished(row["payer_name"], 200), UNKNOWN_PAYER, "payer_name_filled"),
+          notes: limited(row["notes"], 2_000), **legacy_keys(row)
         )
         write("income_sources", source)
       end
@@ -339,10 +351,11 @@ module TaxMigration
     def import_documents
       existing = legacy_records(TaxReturnDocument)
       each_row("documents") do |row|
+        category = document_category(row)
+        @adjustments["documents_hidden_staff_drafts"] += 1 if STAFF_DRAFT_CATEGORIES.include?(category)
         next count("documents", "unchanged") if existing.key?(row["id"].to_s)
 
         tax_return = TaxReturn.for_organization(@organization).find(required_mapping("tax_return", row["tax_return_id"]))
-        category = TaxReturnDocument::CATEGORIES.include?(row["document_type"]) ? row["document_type"] : "other"
         filename = document_filename(row["filename"])
         content_type = document_content_type(row, filename)
         key = TaxDocumentStorage.key_for(TaxDocumentStorage::QUARANTINE_PREFIX, organization_id: @organization.id,
@@ -356,10 +369,20 @@ module TaxMigration
           client_visible: STAFF_DRAFT_CATEGORIES.exclude?(category), scan_status: "pending", quarantine_key: copy.key,
           upload_source: "legacy_import", legacy_uploaded_by_name: uploaded_by_name(row), **legacy_keys(row)
         )
-        write("documents", document)
-        @adjustments["documents_hidden_staff_drafts"] += 1 unless document.client_visible
+        begin
+          write("documents", document)
+        rescue StandardError
+          # Leave no orphan in quarantine: the row is what makes the file findable.
+          DocumentCopier.discard(@storage, copy.key) unless copy.reused
+          raise
+        end
         ScanTaxReturnDocumentJob.perform_later(document.id, @organization.id) if @enqueue_scans
       end
+    end
+
+    def document_category(row)
+      type = row["document_type"].to_s.strip.downcase
+      TaxReturnDocument::CATEGORIES.include?(type) ? type : "other"
     end
 
     def document_filename(name)
@@ -397,7 +420,7 @@ module TaxMigration
         if submission.new_record?
           submission.assign_attributes(
             upload_token_digest: Digest::SHA256.hexdigest(SecureRandom.bytes(32)),
-            upload_token_expires_at: Time.zone.parse(row["submitted_at"].to_s) + TaxIntakeSubmission::UPLOAD_TOKEN_TTL,
+            upload_token_expires_at: time(row["submitted_at"]) + TaxIntakeSubmission::UPLOAD_TOKEN_TTL,
             upload_token_revoked_at: reviewed_at
           )
         end
@@ -424,7 +447,8 @@ module TaxMigration
     def each_row(table)
       @source.rows(table).each do |row|
         yield row
-      rescue ActiveRecord::RecordInvalid, ActiveRecord::StatementInvalid, ActiveRecord::RecordNotFound => error
+      rescue ActiveRecord::RecordInvalid, ActiveRecord::StatementInvalid, ActiveRecord::RecordNotFound, ArgumentError,
+             TypeError => error
         # cause: nil keeps PostgreSQL's DETAIL (row values) off the error chain.
         raise TaxMigration.record_failed(table, row["id"], error), cause: nil
       end
@@ -509,6 +533,21 @@ module TaxMigration
 
     def text(value)
       value.to_s.strip.presence
+    end
+
+    # Squished like the models' name callbacks and cut to their length, so a
+    # rerun compares equal to what was saved.
+    def squished(value, limit)
+      value.to_s.squish.first(limit).strip.presence
+    end
+
+    def limited(value, limit)
+      text(value)&.first(limit)&.strip.presence
+    end
+
+    # A live snapshot hands over Times (keeping microseconds); a string is parsed.
+    def time(value)
+      value.is_a?(Time) ? value : Time.zone.parse(value.to_s)
     end
 
     def placeholder(value, fallback, adjustment)

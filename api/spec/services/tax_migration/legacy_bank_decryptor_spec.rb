@@ -42,6 +42,15 @@ RSpec.describe TaxMigration::LegacyBankDecryptor do
       end
   end
 
+  it "refuses tampered legacy ciphertext without chaining the cipher's own error" do
+    envelope = JSON.parse(decryptor.legacy_ciphertext(TaxMigrationFixture::ENCRYPTED_ROUTING))
+    envelope["p"] = Base64.strict_encode64("tampered-synthetic-payload")
+
+    expect { decryptor.read(envelope.to_json) }.to raise_error(TaxMigration::DecryptionFailed) do |error|
+      expect(error.cause).to be_nil
+    end
+  end
+
   it "never shows its keys" do
     [ decryptor.inspect, decryptor.to_s ].each do |shown|
       expect(shown).not_to include(TaxMigrationFixture::LEGACY_PRIMARY_KEY, TaxMigrationFixture::LEGACY_SALT)

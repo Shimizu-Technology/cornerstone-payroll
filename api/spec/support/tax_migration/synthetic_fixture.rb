@@ -10,8 +10,10 @@
 # 50 MB limit (generated in 64 KB chunks, never held in memory); staff drafts
 # and client-visible files; encrypted and plaintext legacy bank rows (under a
 # synthetic legacy keyset); template-task ID arrays; audit logs mixing Tax
-# and timekeeping events; legacy intake submissions; and Payroll work_hour_*
-# rows whose legacy IDs overlap native IDs.
+# and timekeeping events; legacy intake submissions; Payroll work_hour_*
+# rows whose legacy IDs overlap native IDs; and messy legacy text (dashed bank
+# numbers, doubled spaces, a fee label over 120 characters, a padded document
+# type) that must import the same way twice.
 module TaxMigrationFixture
   LEGACY_PRIMARY_KEY = "synthetic-legacy-primary-key-for-specs-only-0001"
   LEGACY_SALT = "synthetic-legacy-derivation-salt-for-specs-0001"
@@ -22,6 +24,8 @@ module TaxMigrationFixture
   PLAINTEXT_ROUTING = "987654320"
   PLAINTEXT_ACCOUNT = "5550001234567"
   BANK_VALUES = [ ENCRYPTED_ROUTING, ENCRYPTED_ACCOUNT, PLAINTEXT_ROUTING, PLAINTEXT_ACCOUNT ].freeze
+  # A legacy fee label longer than Payroll's 120 characters.
+  LONG_FEE_LABEL = "Amended schedule review #{'and supporting statements ' * 5}".strip
   LARGE_DOCUMENT_BYTES = 26.megabytes + 4_321
   MAX_DOCUMENT_BYTES = TaxReturnDocument::MAX_BYTES
   T0 = Time.utc(2026, 1, 15, 9, 0, 0)
@@ -137,7 +141,8 @@ module TaxMigrationFixture
       # Plaintext legacy bank row (written while the legacy keys were unset).
       client(2, first_name: "Taxpayer", last_name: "Two", email: "taxpayer.two@example.test", filing_status: "qualifying_widow",
         date_of_birth: Date.new(1975, 9, 9), wants_direct_deposit: true, bank_account_type: "savings",
-        bank_routing_number_encrypted: PLAINTEXT_ROUTING, bank_account_number_encrypted: PLAINTEXT_ACCOUNT),
+        bank_routing_number_encrypted: PLAINTEXT_ROUTING.scan(/.{3}/).join("-"),
+        bank_account_number_encrypted: " #{PLAINTEXT_ACCOUNT[0, 4]} #{PLAINTEXT_ACCOUNT[4..]} "),
       client(3, client_type: "business", first_name: "Owner", last_name: "Three", business_name: "Fixture Business Co",
         email: "books@fixture-business.example.test"),
       client(4, first_name: "Archived", last_name: "Client", archived_at: at(-20)),
@@ -170,7 +175,7 @@ module TaxMigrationFixture
 
   def service_types
     [
-      { "id" => 1, "name" => "Individual Return", "description" => "Personal returns", "color" => "#3B82F6", "position" => 1,
+      { "id" => 1, "name" => "  Individual   Return ", "description" => "Personal returns", "color" => "#3B82F6", "position" => 1,
         "is_active" => true, "internal" => false, "system_key" => nil, **stamps(-260) },
       { "id" => 2, "name" => "Bookkeeping", "description" => nil, "color" => "not-a-color", "position" => 2,
         "is_active" => false, "internal" => false, "system_key" => nil, **stamps(-260) },
@@ -181,7 +186,7 @@ module TaxMigrationFixture
 
   def service_tasks
     [
-      { "id" => 1, "service_type_id" => 1, "name" => "Prepare return", "description" => nil, "position" => 1, "is_active" => true,
+      { "id" => 1, "service_type_id" => 1, "name" => "Prepare  return", "description" => nil, "position" => 1, "is_active" => true,
         **stamps(-259) },
       { "id" => 2, "service_type_id" => 1, "name" => "Review return", "description" => nil, "position" => 2, "is_active" => true,
         **stamps(-259) },
@@ -203,7 +208,7 @@ module TaxMigrationFixture
         "position" => index + 1, "is_active" => true, "notify_client" => %w[documents_pending ready_to_sign].include?(slug),
         **stamps(-300) }
     end
-    stages << { "id" => 8, "slug" => "waiting_on_irs", "name" => "Waiting on IRS", "description" => "Custom stage",
+    stages << { "id" => 8, "slug" => "waiting_on_irs", "name" => " Waiting  on   IRS", "description" => "Custom stage",
                 "color" => "#F97316", "position" => 8, "is_active" => true, "notify_client" => false, **stamps(-150) }
   end
 
@@ -224,7 +229,8 @@ module TaxMigrationFixture
   def tax_returns
     [
       tax_return(1, 1, workflow_stage_id: 2, assigned_to_id: 2, reviewed_by_id: 4, base_fee_cents: 25_000,
-        fee_line_items: [ { "label" => "Schedule C", "amount_cents" => 7_500 } ], discount_amount_cents: 2_500,
+        fee_line_items: [ { "label" => "Schedule C", "amount_cents" => 7_500 }, { "label" => LONG_FEE_LABEL } ],
+        discount_amount_cents: 2_500,
         discount_reason: "Returning client", amount_paid_cents: 10_000, payment_status: "partially_paid",
         tax_outcome_status: "refund", tax_outcome_amount_cents: 123_456, portal_visible: true),
       # Filed before signatures were tracked: imported waived.
@@ -242,7 +248,8 @@ module TaxMigrationFixture
 
   def income_sources
     [
-      { "id" => 1, "tax_return_id" => 1, "source_type" => "w2", "payer_name" => "Employer Sample", "notes" => nil, **stamps(-55) },
+      { "id" => 1, "tax_return_id" => 1, "source_type" => " W2", "payer_name" => "Employer   Sample", "notes" => nil,
+        **stamps(-55) },
       { "id" => 2, "tax_return_id" => 1, "source_type" => "1099_int", "payer_name" => nil, "notes" => "Interest", **stamps(-55) },
       { "id" => 3, "tax_return_id" => 3, "source_type" => "business", "payer_name" => "Fixture Business Co", "notes" => nil,
         **stamps(-54) }
@@ -265,7 +272,7 @@ module TaxMigrationFixture
   end
 
   DOCUMENTS = [
-    [ 1, 1, "w2_2025.pdf", "w2", "application/pdf", 5, "client", 2_048 ],
+    [ 1, 1, "w2_2025.pdf", " W2 ", "application/pdf", 5, "client", 2_048 ],
     [ 2, 1, "draft_return.pdf", "draft_return", "application/pdf", 2, "staff", 4_096 ],
     [ 3, 4, "id card.jpg", "id", "image/jpeg", nil, "intake", 3_000 ],
     [ 4, 2, "prior_return_scan.pdf", "prior_return", "application/pdf", 1, "staff", :large ],

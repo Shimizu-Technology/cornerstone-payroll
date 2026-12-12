@@ -57,8 +57,11 @@ module TaxReturnWorkflowGuards
     "#{table}_organization_pinned"
   end
 
-  def self.schema_sql(schema)
-    [ organization_trigger_sql, signature_sql(schema), events_sql(schema) ].join("\n")
+  # include_legacy_source_id (p4.02, #994): only the Tax system scope (the
+  # Phase 4 import) inserts an event with a legacy_source_id; the
+  # append-only triggers already keep it from changing.
+  def self.schema_sql(schema, include_legacy_source_id: false)
+    [ organization_trigger_sql, signature_sql(schema), events_sql(schema, include_legacy_source_id:) ].join("\n")
   end
 
   def self.organization_trigger_sql
@@ -109,7 +112,7 @@ module TaxReturnWorkflowGuards
     SQL
   end
 
-  def self.events_sql(schema)
+  def self.events_sql(schema, include_legacy_source_id: false)
     target = PG::Connection.quote_ident(schema)
     <<~SQL
       CREATE OR REPLACE FUNCTION #{APPEND_ONLY_FUNCTION_NAME}()
@@ -162,7 +165,7 @@ module TaxReturnWorkflowGuards
         IF NEW.legacy_actor_name IS NOT NULL OR NEW.legacy_actor_email IS NOT NULL THEN
           RAISE EXCEPTION 'tax_return_workflow_events accept legacy actor fields only in the Tax system scope'
             USING ERRCODE = 'insufficient_privilege';
-        END IF;
+        END IF;#{legacy_insert_sql if include_legacy_source_id}
         NEW.occurred_at := CURRENT_TIMESTAMP;
         RETURN NEW;
       END;
@@ -184,6 +187,14 @@ module TaxReturnWorkflowGuards
       $tax_return_workflow_event_grants$;
     SQL
   end
+
+  def self.legacy_insert_sql
+    "\n  IF NEW.legacy_source_id IS NOT NULL THEN" \
+      "\n    RAISE EXCEPTION 'tax_return_workflow_events accept legacy_source_id only in the Tax system scope'" \
+      "\n      USING ERRCODE = 'insufficient_privilege';" \
+      "\n  END IF;"
+  end
+  private_class_method :legacy_insert_sql
 
   def self.drop_sql(schema)
     target = PG::Connection.quote_ident(schema)

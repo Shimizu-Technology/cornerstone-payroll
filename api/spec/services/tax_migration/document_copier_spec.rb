@@ -24,7 +24,7 @@ RSpec.describe TaxMigration::DocumentCopier do
 
     copy = copier("legacy" => object).copy!(legacy_key: "legacy", destination_key: key, content_type: "application/pdf")
 
-    expect(copy).to have_attributes(key: key, byte_size: 50.megabytes, checksum_sha256: expected)
+    expect(copy).to have_attributes(key: key, byte_size: 50.megabytes, checksum_sha256: expected, reused: false)
     expect(storage.with_tempfile(key, prefix: TaxDocumentStorage::QUARANTINE_PREFIX, max_bytes: copy.byte_size) do |file|
       TaxDocumentStorage.sha256_io(file)
     end).to eq(expected)
@@ -52,11 +52,24 @@ RSpec.describe TaxMigration::DocumentCopier do
   it "reuses its own identical object on a rerun and refuses a different one" do
     copier("legacy" => "same bytes").copy!(legacy_key: "legacy", destination_key: key, content_type: "application/pdf")
     again = copier("legacy" => "same bytes").copy!(legacy_key: "legacy", destination_key: key, content_type: "application/pdf")
-    expect(again.byte_size).to eq(10)
+    expect(again).to have_attributes(byte_size: 10, reused: true)
 
     expect { copier("legacy" => "different!").copy!(legacy_key: "legacy", destination_key: key, content_type: "application/pdf") }
       .to raise_error(TaxMigration::DocumentVerificationFailed, /doesn't match/)
     expect(stored_files.size).to eq(1)
+  end
+
+  it "removes an object it wrote that fails verification, and a failed removal never hides the failure" do
+    allow(storage).to receive(:with_tempfile).and_return([ 10, "0" * 64 ])
+    allow(storage).to receive(:delete).and_raise(TaxDocumentStorage::StorageError, "unavailable")
+    allow(PayrollTelemetry).to receive(:log).and_call_original
+    copier = described_class.new(objects: TaxMigration::MemoryObjectSource.new("legacy" => "same bytes"), storage: storage)
+
+    expect { copier.copy!(legacy_key: "legacy", destination_key: key, content_type: "application/pdf") }
+      .to raise_error(TaxMigration::DocumentVerificationFailed, /doesn't match/)
+    expect(storage).to have_received(:delete).with(key)
+    expect(PayrollTelemetry).to have_received(:log)
+      .with(:warn, "tax_migration_quarantine_cleanup_failed", error_class: "TaxDocumentStorage::StorageError")
   end
 
   it "refuses a missing or empty legacy object" do

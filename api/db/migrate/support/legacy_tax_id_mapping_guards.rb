@@ -12,7 +12,7 @@ require "pg"
 #
 # - refuse_tax_organization_change (from TaxClientMasterGuards) pins
 #   organization_id.
-# - guard_legacy_tax_id_mapping_change (BEFORE UPDATE): an entry's entity
+# - guard_legacy_tax_id_mapping_change (BEFORE UPDATE): an entry's ID, entity
 #   type, legacy ID, native ID and creation time never change, whoever runs
 #   the update. A wrong entry is deleted and recorded again, never repointed.
 module LegacyTaxIdMappingGuards
@@ -39,7 +39,7 @@ module LegacyTaxIdMappingGuards
   GUARD_ERROR = "legacy_tax_id_mapping_guarded"
   TRIGGER_FUNCTION_ATTRIBUTES = { security_definer: false, config: [ "search_path=pg_catalog, pg_temp" ] }.freeze
   FUNCTION_NAMES = [ GUARD_FUNCTION_NAME ].freeze
-  IDENTITY_COLUMNS = %w[entity_type legacy_id native_id created_at].freeze
+  IDENTITY_COLUMNS = %w[id entity_type legacy_id native_id created_at].freeze
 
   def self.organization_trigger_name
     "#{TABLE}_organization_pinned"

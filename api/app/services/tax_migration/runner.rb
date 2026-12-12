@@ -6,6 +6,8 @@ module TaxMigration
   #
   # Before it writes a single row or object it refuses:
   # - a demo organization (demo: true) or one that isn't active;
+  # - an operator who isn't an active staff user (a deactivated login or a
+  #   Tax client portal user);
   # - an isolated Tax runtime that RlsDatabase.verify_isolated_runtime! can't
   #   verify (fail closed);
   # - a source or object store that isn't a read-only TaxMigration adapter.
@@ -72,6 +74,8 @@ module TaxMigration
       raise Refused, "Tax migration refuses a demo organization" if @organization.demo?
       raise Refused, "Tax migration needs an active destination organization" unless @organization.active?
       raise Refused, "Tax migration needs a saved operator user" unless @operator.is_a?(User) && @operator.persisted?
+      @operator.reload
+      raise Refused, "Tax migration needs an active staff operator" unless @operator.active? && !@operator.tax_client?
       raise Refused, "Tax migration reads only a TaxMigration::Source" unless @source.is_a?(Source)
       raise Refused, "Tax migration reads only a TaxMigration::ObjectSource" unless @objects.is_a?(ObjectSource)
       raise Refused, "Tax migration needs a LegacyBankDecryptor" unless @bank_decryptor.is_a?(LegacyBankDecryptor)

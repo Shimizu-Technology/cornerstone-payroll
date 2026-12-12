@@ -25,7 +25,8 @@ module TaxMigration
 
   # A RecordFailed for one legacy row that carries no column value: the
   # invalid attribute names, the violated constraint, a guard's own message,
-  # or just the SQLSTATE.
+  # the SQLSTATE, or just the error class (a malformed source value in
+  # Integer() or a Date parse is never echoed).
   def self.record_failed(table, legacy_id, error)
     detail = case error
     when ActiveRecord::RecordInvalid
@@ -35,7 +36,8 @@ module TaxMigration
     else
       error.class.name
     end
-    RecordFailed.new("#{table} legacy row #{Integer(legacy_id)} failed: #{detail}")
+    row = Integer(legacy_id, exception: false) || "with an unreadable ID"
+    RecordFailed.new("#{table} legacy row #{row} failed: #{detail}")
   end
 
   def self.statement_detail(error)

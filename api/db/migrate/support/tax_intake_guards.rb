@@ -42,9 +42,12 @@ module TaxIntakeGuards
     "#{TABLE}_organization_pinned"
   end
 
-  def self.schema_sql(schema)
+  # include_legacy_source_id (p4.02, #994): only the Tax system scope (the
+  # Phase 4 import) sets legacy_source_id, and it never changes after that.
+  def self.schema_sql(schema, include_legacy_source_id: false)
     target = PG::Connection.quote_ident(schema)
     changed = ->(columns) { columns.map { |column| "NEW.#{column} IS DISTINCT FROM OLD.#{column}" }.join("\n          OR ") }
+    identity = include_legacy_source_id ? IDENTITY_COLUMNS + %w[legacy_source_id] : IDENTITY_COLUMNS
     <<~SQL
       CREATE OR REPLACE TRIGGER #{organization_trigger_name}
         BEFORE UPDATE OF organization_id ON #{TABLE}
@@ -76,11 +79,11 @@ module TaxIntakeGuards
             OR NEW.upload_files_count <> 0 OR NEW.upload_bytes_total <> 0 THEN
             RAISE EXCEPTION '#{GUARD_ERROR}: a new intake submission starts pending review with an open upload token'
               USING ERRCODE = 'insufficient_privilege';
-          END IF;
+          END IF;#{legacy_insert_sql if include_legacy_source_id}
           RETURN NEW;
         END IF;
 
-        IF #{changed.call(IDENTITY_COLUMNS)} THEN
+        IF #{changed.call(identity)} THEN
           RAISE EXCEPTION '#{GUARD_ERROR}: a submission''s identity and upload token never change'
             USING ERRCODE = 'insufficient_privilege';
         END IF;
@@ -116,6 +119,14 @@ module TaxIntakeGuards
         FOR EACH ROW EXECUTE FUNCTION #{GUARD_FUNCTION_NAME}();
     SQL
   end
+
+  def self.legacy_insert_sql
+    "\n    IF NEW.legacy_source_id IS NOT NULL THEN" \
+      "\n      RAISE EXCEPTION '#{GUARD_ERROR}: only the Tax system scope imports a legacy submission'" \
+      "\n        USING ERRCODE = 'insufficient_privilege';" \
+      "\n    END IF;"
+  end
+  private_class_method :legacy_insert_sql
 
   def self.drop_sql(schema)
     target = PG::Connection.quote_ident(schema)
