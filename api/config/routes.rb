@@ -28,6 +28,13 @@ Rails.application.routes.draw do
               file: /v\d+-[0-9a-f]{16}(?:-[0-9a-f]{6})?-(?:apple-touch-180|icon-192|icon-512|maskable-512|favicon-32|favicon-48)\.png/
             }
         get "tenant_branding/manifest", to: "tenant_branding#manifest", format: false
+        # Staged Public Personal Tax Intake (#987): anonymous, host-resolved,
+        # non-credentialed CORS, never Clerk.
+        if payroll_routes
+          post "tax_intake/submissions", to: "tax_intake#create", format: false
+          post "tax_intake/submissions/:submission_id/documents", to: "tax_intake#upload", format: false,
+              constraints: { submission_id: /\h{8}-\h{4}-\h{4}-\h{4}-\h{12}/ }
+        end
         get "tenant_branding/manifest/:file", to: "tenant_branding#manifest", format: false,
             constraints: { file: /[a-z0-9-]+\.webmanifest/ }
         post :website_forms, to: "website_forms#create", format: false if payroll_routes
@@ -203,6 +210,15 @@ Rails.application.routes.draw do
           end
         end
         resource :settings, controller: "practice_settings", only: %i[show update]
+        # The Intake Match Review queue for staged public intake (#987).
+        resources :intake_submissions, only: %i[index show] do
+          member do
+            post :approve_new
+            post :merge
+            post :keep_separate
+            post :reject
+          end
+        end
         resources :compliance_templates, only: %i[index show create update destroy] do
           member { post :publish }
         end

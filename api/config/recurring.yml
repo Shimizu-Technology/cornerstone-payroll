@@ -222,6 +222,14 @@ production:
     queue: default
     schedule: every 5 minutes
 
+  # Daily purge of abandoned public intake uploads and leftover infected Tax
+  # quarantine objects (#987). Inert until Tax storage is configured; fails
+  # closed if the isolated Tax runtime isn't verified.
+  purge_tax_quarantine:
+    class: TaxQuarantineCleanupJob
+    queue: default
+    schedule: "15 4 * * * Pacific/Guam"
+
   # Records portal alert outcomes. Email sends only when
   # PORTAL_EMAIL_NOTIFICATIONS_ENABLED=true; otherwise due rows are skipped.
   dispatch_portal_notifications:

@@ -18,7 +18,8 @@ module Api
       #   it authorized. tax_portal_links_for_user already stops resolving
       #   them the moment the consent is revoked; marking the rows revoked runs
       #   after the portal scope (TaxPortalLinkSystemStep), since the portal
-      #   scope can't write account links.
+      #   scope can update only the acting link's notification_preference
+      #   (trigger-guarded, #984), never a link's status.
       #
       # Everything else runs in TenantScope.with_tax_portal under row level
       # security, where TaxReturnConsentGuards' portal e-sign rule applies.

@@ -18,7 +18,7 @@ class TenantSite < ApplicationRecord
   has_many :form_submissions, class_name: "WebsiteFormSubmission", dependent: :restrict_with_error
 
   before_validation :normalize_fields
-  after_commit { WebsiteHostRegistry.invalidate_public_form_hosts! }
+  after_commit { WebsiteHostRegistry.invalidate_public_hosts! }
 
   validates :template_key, inclusion: { in: TEMPLATES }
   validates :status, inclusion: { in: STATUSES }

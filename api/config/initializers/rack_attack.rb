@@ -343,6 +343,28 @@ class Rack::Attack
     throttle_ip(request) if kiosk_sign_in?(request)
   end
 
+  # Staged Public Personal Tax Intake (#987): anonymous submissions per IP
+  # (a walk-in kiosk shares the office IP), uploads per IP and per upload
+  # token (a digest, so the store never holds the token).
+  def self.tax_intake_post?(request)
+    request.post? && WebsiteHostRegistry::TAX_INTAKE_PATH.match?(throttle_path(request))
+  end
+
+  throttle("tax_intake/submissions_ip", limit: ENV.fetch("TAX_INTAKE_SUBMISSION_THROTTLE_LIMIT", 30).to_i, period: 1.hour) do |request|
+    throttle_ip(request) if tax_intake_post?(request) && !throttle_path(request).include?("/documents")
+  end
+
+  throttle("tax_intake/uploads_ip", limit: ENV.fetch("TAX_INTAKE_UPLOAD_THROTTLE_LIMIT", 120).to_i, period: 15.minutes) do |request|
+    throttle_ip(request) if tax_intake_post?(request) && throttle_path(request).include?("/documents")
+  end
+
+  throttle("tax_intake/uploads_token", limit: 30, period: 15.minutes) do |request|
+    if tax_intake_post?(request) && throttle_path(request).include?("/documents")
+      token = request.get_header("HTTP_X_TAX_INTAKE_UPLOAD_TOKEN").to_s
+      Digest::SHA256.hexdigest(token) if token.present? && token.length <= TaxIntakeUploadToken::MAX_LENGTH
+    end
+  end
+
   # Public dependency probe: throttle per IP so an external caller cannot force
   # repeated database/cache checks (especially on the smaller employee pool).
   # Keep /up completely untouched for load-balancer liveness checks.
@@ -372,6 +394,10 @@ class Rack::Attack
       headers["access-control-expose-headers"] = PayrollCors::EXPOSED_HEADERS.join(", ")
     elsif PayrollCors.website_form_origin_allowed?(origin, request.env)
       headers["access-control-allow-origin"] = origin
+    elsif PayrollCors.public_tax_intake_origin_allowed?(origin, request.env)
+      # The shared public-host snapshot, never a query per visitor hostname.
+      headers["access-control-allow-origin"] = origin
+      headers["access-control-expose-headers"] = "Retry-After"
     end
 
     headers
