@@ -7,6 +7,10 @@ module RlsConfiguration
   # Session advisory lock shared by rls:enforce and rls:disable, so a
   # rollback waits for a running enforcement to stop instead of racing it.
   OWNER_TASK_LOCK = 7_301_337
+  # A pooled endpoint (Neon's -pooler hosts, a .pooler. host, or the
+  # transaction pooler port): session settings don't survive it.
+  POOLED_HOST = /-pooler|\.pooler\./i
+  POOLED_PORT = 6543
 
   def self.mode(env = ENV)
     env.fetch("RLS_CONTEXT_GUARD_MODE", "off")
@@ -38,7 +42,7 @@ module RlsConfiguration
     uri = URI.parse(url.to_s)
     query_keys = URI.decode_www_form(uri.query.to_s).map { |key, _value| key.downcase }
     if %w[postgres postgresql].include?(uri.scheme) && uri.hostname.present? && !uri.hostname.include?(",") &&
-        !uri.hostname.match?(/-pooler|\.pooler\./i) && uri.port != 6543 && uri.fragment.nil? &&
+        !uri.hostname.match?(POOLED_HOST) && uri.port != POOLED_PORT && uri.fragment.nil? &&
         (query_keys & %w[host hostaddr port dbname service servicefile]).empty?
       return url
     end

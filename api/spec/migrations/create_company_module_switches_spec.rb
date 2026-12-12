@@ -120,6 +120,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         work_line_native_ids = AddNativeIdsToPayrollCrosswalkTables.new
         work_line_native_ids.suppress_messages { work_line_native_ids.down }
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        CertifiedPayrollRollbackLocks.acquire!(connection, CreateCertifiedPayrollProjectsAndClassifications)
         # The certified payroll setup tables reference timekeeping sites and work categories.
         certified_payroll_setup = CreateCertifiedPayrollProjectsAndClassifications.new
         # The wage determination tables reference the layers, so they go first and come back last.
@@ -289,6 +290,7 @@ RSpec.describe CreateCompanyModuleSwitches do
       tables = CreateTimekeepingPhoneClockTables::TABLES
       child_tables = CreateTimekeepingBreaksAndRecoveryTables::NEW_TABLES
       migration = CreateTimekeepingPhoneClockTables.new
+      CertifiedPayrollRollbackLocks.acquire!(connection, CreateCertifiedPayrollProjectsAndClassifications)
       dependent_migrations = [
         CreateCertifiedPayrollWageDeterminationsAndRates.new,
         CreateCertifiedPayrollProjectsAndClassifications.new,
