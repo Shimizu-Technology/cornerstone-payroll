@@ -89,6 +89,17 @@ RSpec.describe "Employee app rollout administration", type: :request do
     expect(employee.employee_account_links).to be_empty
   end
 
+  it "prints the address it checked before issuing, even if that check expires meanwhile" do
+    company.update_columns(subdomain_slug: "example-bakery")
+    enable_employee_app!(company, subdomain: true)
+    # Live for the checks before the code is issued, then the remembered answer lapses.
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with("example-bakery").and_return(true, true, true, false)
+
+    mutate(staff, "invite", delivery: "code")
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("print", "url")).to eq("https://example-bakery.shimizu-technology.com/activate")
+  end
+
   context "with a fictional enabled company" do
     before { enable_employee_app!(company) }
 

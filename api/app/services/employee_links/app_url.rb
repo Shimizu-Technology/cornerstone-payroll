@@ -80,8 +80,9 @@ module EmployeeLinks
       subdomain_live?(company) && SubdomainReadiness.ready?(company.subdomain_slug)
     end
 
-    def entry_url(company, path:)
-      origin = link_origin_for(company)
+    # origin: an address the caller already checked with link_origin_for.
+    def entry_url(company, path:, origin: nil)
+      origin ||= link_origin_for(company)
       return unless origin
 
       page = { "claim" => "claim", "reactivate" => "reactivate" }.fetch(path, "activate")

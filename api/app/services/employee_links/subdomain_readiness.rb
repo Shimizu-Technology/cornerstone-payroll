@@ -12,7 +12,7 @@ module EmployeeLinks
   #
   # The check is an HTTPS GET of the host's home page: DNS must resolve, TLS
   # must verify, and the page must be the employee app's HTML shell
-  # (web/build/employee-html.ts). One try, a few seconds at most, no retry.
+  # (web/build/employee-html.ts). One try, no retry, about 5 seconds at most.
   # The answer is kept in this process's memory (RequestPathCache), longer
   # once the address is live. The host comes from a validated slug and our
   # own root domain, never from user input. Only hosted production checks;
@@ -26,6 +26,8 @@ module EmployeeLinks
     OPEN_TIMEOUT = 2
     READ_TIMEOUT = 2
     MAX_BODY_BYTES = 64.kilobytes
+    # Read timeouts are per read; this bounds a page that trickles in.
+    DEADLINE_SECONDS = 5
     CACHE_PREFIX = "employee-subdomain-ready"
     NETWORK_ERRORS = [ Timeout::Error, SystemCallError, SocketError, EOFError, IOError, OpenSSL::SSL::SSLError,
                        Net::ProtocolError, Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError, Zlib::Error, NotTheApp ].freeze
@@ -63,6 +65,7 @@ module EmployeeLinks
 
       uri = URI("#{TenantSubdomainRegistry.tenant_origin(slug)}/")
       body = +""
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + DEADLINE_SECONDS
       Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: OPEN_TIMEOUT, read_timeout: READ_TIMEOUT,
         ssl_timeout: OPEN_TIMEOUT, write_timeout: OPEN_TIMEOUT, max_retries: 0) do |http|
         http.request(Net::HTTP::Get.new(uri, "Accept" => "text/html")) do |response|
@@ -71,7 +74,7 @@ module EmployeeLinks
 
           response.read_body do |chunk|
             body << chunk
-            raise NotTheApp if body.bytesize > MAX_BODY_BYTES
+            raise NotTheApp if body.bytesize > MAX_BODY_BYTES || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
           end
         end
       end

@@ -130,7 +130,7 @@ describe('EmployeeAppSwitch', () => {
     live.switches.push({ ...subdomainRow, on: true, open_today: true });
     mocks.get.mockResolvedValue({ data: live });
     renderPage();
-    expect(await screen.findByText(`Live. Invites and sign-up codes use ${host}.`)).toBeTruthy();
+    expect((await screen.findByText(`Live. Invites and sign-up codes use ${host}.`)).closest('[role="status"]')).toBeTruthy();
     expect(screen.queryByText('Not live yet')).toBeNull();
   });
 

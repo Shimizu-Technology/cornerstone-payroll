@@ -415,13 +415,18 @@ function SwitchItem({ row, names, company, masterOn, taxFormsOn, onChange }: {
         </div>
         <p className="text-sm text-neutral-600">{row.description}</p>
         {subdomain && !row.on && <p className="mt-1 text-sm text-neutral-700">{subdomainSetupNote(company.subdomain_host)}</p>}
-        {notLiveYet && (
-          <p className="mt-1 text-sm text-neutral-700">
-            {company.subdomain_host ?? "The company's web address"} doesn't open the employee app yet, so invites and sign-up codes can't go out. If you haven't already, let Shimizu Technology know.
-          </p>
-        )}
-        {subdomain && row.on && company.subdomain_ready === true && company.subdomain_host && (
-          <p className="mt-1 text-sm text-neutral-700">Live. Invites and sign-up codes use {company.subdomain_host}.</p>
+        {/* Stays mounted so "Check again" announces the address going live. */}
+        {subdomain && row.on && (
+          <div role="status">
+            {notLiveYet && (
+              <p className="mt-1 text-sm text-neutral-700">
+                {company.subdomain_host ?? "The company's web address"} doesn't open the employee app yet, so invites and sign-up codes can't go out. If you haven't already, let Shimizu Technology know.
+              </p>
+            )}
+            {company.subdomain_ready === true && company.subdomain_host && (
+              <p className="mt-1 text-sm text-neutral-700">Live. Invites and sign-up codes use {company.subdomain_host}.</p>
+            )}
+          </div>
         )}
         {!row.on && !needsMaster && needsTaxForms && <p className="mt-1 text-sm text-neutral-700">Turn on Tax forms first.</p>}
         {!row.on && needsMaster && <p className="mt-1 text-sm text-neutral-600">Turn on the employee app first.</p>}

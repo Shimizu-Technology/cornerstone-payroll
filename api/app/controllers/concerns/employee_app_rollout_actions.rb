@@ -178,7 +178,9 @@ module EmployeeAppRolloutActions
     # refused here as a 403 before any invite in a wave is attempted.
     EmployeeLinks.require_code_issuer!(current_user, current_company) if delivery == "code"
     EmployeeLinks::AppUrl.require_live_address!(current_company)
-    if delivery == "code" && !EmployeeLinks::AppUrl.link_origin_for(current_company)
+    # Checked once, before any invite; printed codes reuse it, so an expired check can't blank a sheet's address.
+    @link_origin ||= EmployeeLinks::AppUrl.link_origin_for(current_company)
+    if delivery == "code" && !@link_origin
       raise EmployeeLinks::Error, "The employee app address isn't set up for this company."
     end
 
@@ -195,7 +197,7 @@ module EmployeeAppRolloutActions
     { print: {
       name: result.link.employee.display_name,
       code: result.code,
-      url: EmployeeLinks::AppUrl.entry_url(current_company, path: result.path),
+      url: EmployeeLinks::AppUrl.entry_url(current_company, path: result.path, origin: @link_origin),
       expires_at: result.link.invite_expires_at
     } }
   end

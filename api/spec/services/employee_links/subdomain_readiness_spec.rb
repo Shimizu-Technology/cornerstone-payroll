@@ -54,6 +54,13 @@ RSpec.describe EmployeeLinks::SubdomainReadiness do
       end
     end
 
+    it "gives up on a page that trickles in past the deadline" do
+      stub_request(:get, host_url).to_return(status: 200, body: app_html)
+      stub_const("#{described_class}::DEADLINE_SECONDS", -1)
+
+      expect(described_class.ready?("coral-ready")).to be(false)
+    end
+
     it "never checks a malformed or reserved slug" do
       expect(described_class.ready?("evil.example/x#")).to be(false)
       expect(described_class.ready?("payroll")).to be(false)
