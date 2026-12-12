@@ -45,7 +45,7 @@ const taxFirm: WebsiteSiteData = {
         {
           id: 'services', type: 'service_cards', heading: 'What we do',
           items: [
-            { title: 'Individual tax returns', description: 'Federal and territorial returns, dependents, and education credits.', cta_label: 'Learn more', cta_url: '/services' },
+            { title: 'Individual tax returns', description: 'Federal and territorial returns, dependents, and education credits.', cta_label: 'Start your intake', cta_url: '/intake' },
             { title: 'Business tax returns', description: 'Sole proprietors, partnerships, S corporations, and LLCs.', badge: 'Most requested', cta_label: 'Start an inquiry', cta_url: '/intake/business' },
             { title: 'Bookkeeping and payroll', description: 'Monthly reconciliations and payroll filings that stay on schedule.', cta_label: 'Learn more', cta_url: '/services' },
           ],

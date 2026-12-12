@@ -982,6 +982,8 @@ describe('analytics initialization gating and config', () => {
     const gate = { env: enabledEnv, isStagingEnv: false, hasSupportToken: false, navigatorObj: {}, windowObj: {} };
     expect(shouldEnableAnalytics({ ...gate, pathname: '/website-preview/accounting_tax_firm/contact' })).toBe(false);
     expect(initAnalytics({ ...gate, pathname: '/website-preview/employer_business', client: { init } })).toBe(false);
+    expect(shouldEnableAnalytics({ ...gate, pathname: '/intake' })).toBe(false);
+    expect(initAnalytics({ ...gate, pathname: '/intake/personal', client: { init } })).toBe(false);
     expect(init).not.toHaveBeenCalled();
   });
 

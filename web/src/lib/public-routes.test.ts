@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isPublicPath, isPublicWebsitePath } from './public-routes';
+import { isPublicIntakePath, isPublicPath, isPublicWebsitePath } from './public-routes';
 
 describe('isPublicPath', () => {
   it('lets the legal pages render without waiting for sign-in', () => {
@@ -40,5 +40,15 @@ describe('isPublicWebsitePath', () => {
     expect(isPublicWebsitePath('/website-preview/accounting_tax_firm/intake/business')).toBe(true);
     expect(isPublicWebsitePath('/website-previews')).toBe(false);
     expect(isPublicWebsitePath('/app/website')).toBe(false);
+  });
+});
+
+describe('isPublicIntakePath', () => {
+  it('matches the intake forms at a site root and nothing that only starts with the same letters (#991)', () => {
+    expect(['/intake', '/intake/personal', '/intake/business'].every(isPublicIntakePath)).toBe(true);
+    expect(isPublicIntakePath('/intakes')).toBe(false);
+    expect(isPublicIntakePath('/app/intake')).toBe(false);
+    // Part of the public Website surface: no service worker, no analytics.
+    expect(isPublicWebsitePath('/intake/personal')).toBe(true);
   });
 });

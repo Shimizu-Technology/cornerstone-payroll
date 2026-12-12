@@ -2,6 +2,8 @@ import type { WebsitePage, WebsiteSiteData, WebsiteTemplateKey } from './types';
 
 export const TEMPLATE_KEYS: readonly WebsiteTemplateKey[] = ['accounting_tax_firm', 'employer_business'];
 export const BUSINESS_INQUIRY_PATH = 'intake/business';
+/** Public Personal Tax Intake (#991): /intake and /intake/personal both open it. */
+export const PERSONAL_INTAKE_PATHS = ['intake', 'intake/personal'];
 const EMBEDDED_DATA_ID = 'tenant-site-data';
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 const RELATIVE_URL = /^\/(?!\/)[A-Za-z0-9\-._~/?#=&%]*$/;

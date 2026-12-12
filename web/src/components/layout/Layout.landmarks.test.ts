@@ -19,6 +19,8 @@ const STANDALONE = new Set([
   '/src/pages/tenant/TenantComingSoon.tsx',
   // The curated public Website templates (#988) mount outside the signed-in app.
   '/src/pages/website/PublicWebsitePreview.tsx',
+  // Public Personal Tax Intake and Business Tax Inquiry (#991) mount outside the signed-in app.
+  '/src/pages/website/PublicTaxIntake.tsx',
 ]);
 
 function withoutComments(source: string): string {
