@@ -72,6 +72,23 @@ RSpec.describe "Employee app rollout administration", type: :request do
     expect(employee.employee_account_links).to be_empty
   end
 
+  it "holds every invite while the company's web address is on but not live, in plain words for each audience" do
+    company.update_columns(subdomain_slug: "example-bakery")
+    enable_employee_app!(company, subdomain: true)
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with("example-bakery").and_return(false)
+
+    mutate(staff, "invite", delivery: "code")
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to eq("error" => EmployeeLinks::AppUrl::NOT_LIVE)
+    invite_wave(staff, [ employee.id ], delivery: "email")
+    expect(response.parsed_body).to eq("error" => EmployeeLinks::AppUrl::NOT_LIVE)
+
+    invite_wave(client, [ employee.id ], delivery: "email")
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to eq("error" => EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT)
+    expect(employee.employee_account_links).to be_empty
+  end
+
   context "with a fictional enabled company" do
     before { enable_employee_app!(company) }
 

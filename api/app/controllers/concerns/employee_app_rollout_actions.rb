@@ -20,7 +20,9 @@ module EmployeeAppRolloutActions
     end
 
     rescue_from EmployeeLinks::Error do |error|
-      render json: { error: error.message }, status: :unprocessable_content
+      # Clients hear from Cornerstone, not Shimizu Technology.
+      message = current_user&.client? && error.message == EmployeeLinks::AppUrl::NOT_LIVE ? EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT : error.message
+      render json: { error: message }, status: :unprocessable_content
     end
 
     rescue_from EmployeeLinks::Forbidden do |error|

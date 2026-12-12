@@ -16,7 +16,7 @@ module EmployeeLinks
   # The answer is kept in this process's memory (RequestPathCache), longer
   # once the address is live. The host comes from a validated slug and our
   # own root domain, never from user input. Only hosted production checks;
-  # tests and a local production copy treat an enabled address as live.
+  # tests, staging and a local production copy treat an enabled address as live.
   module SubdomainReadiness
     class NotTheApp < StandardError; end
 
@@ -28,7 +28,7 @@ module EmployeeLinks
     MAX_BODY_BYTES = 64.kilobytes
     CACHE_PREFIX = "employee-subdomain-ready"
     NETWORK_ERRORS = [ Timeout::Error, SystemCallError, SocketError, EOFError, IOError, OpenSSL::SSL::SSLError,
-                       Net::ProtocolError, Net::HTTPBadResponse, Zlib::Error, NotTheApp ].freeze
+                       Net::ProtocolError, Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError, Zlib::Error, NotTheApp ].freeze
 
     module_function
 
@@ -45,8 +45,12 @@ module EmployeeLinks
       ready
     end
 
-    def probing?
-      Rails.env.production? && !LocalDeployment.local?
+    # Staging can't reach outside hosts (StagingOutboundPolicy) and mustn't
+    # check production's, so it checks nothing, as EmployeeAppSwitch::Enforcement does.
+    def probing?(env: ENV, environment: Rails.env)
+      environment.production? && !LocalDeployment.local?(env) && !StagingOutboundPolicy.staging?(env)
+    rescue StagingOutboundPolicy::ConfigurationError
+      false
     end
 
     def valid_slug?(slug)
@@ -60,7 +64,7 @@ module EmployeeLinks
       uri = URI("#{TenantSubdomainRegistry.tenant_origin(slug)}/")
       body = +""
       Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: OPEN_TIMEOUT, read_timeout: READ_TIMEOUT,
-        ssl_timeout: OPEN_TIMEOUT, max_retries: 0) do |http|
+        ssl_timeout: OPEN_TIMEOUT, write_timeout: OPEN_TIMEOUT, max_retries: 0) do |http|
         http.request(Net::HTTP::Get.new(uri, "Accept" => "text/html")) do |response|
           # A redirect (to the main site, a parking page) or an error page isn't the app.
           raise NotTheApp unless response.code == "200"

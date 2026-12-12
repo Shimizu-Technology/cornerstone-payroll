@@ -40,7 +40,7 @@ export interface EmployeeAppSwitchState {
     id: number; name: string; demo: boolean; live: boolean; subdomain_slug: string | null;
     /** <slug>.shimizu-technology.com, or null with no slug. */
     subdomain_host?: string | null;
-    /** null while the web address is off; false until the host opens the employee app, so links still use the main address. */
+    /** null while the web address is off; false until the host opens the employee app, and invites and sign-up codes wait until then. */
     subdomain_ready?: boolean | null;
   };
   switches: SwitchRow[];

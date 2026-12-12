@@ -10,6 +10,7 @@ module EmployeeLinks
     module_function
 
     NOT_LIVE = "This company's web address isn't live yet. Invites can go out once Shimizu Technology confirms it's live."
+    NOT_LIVE_FOR_CLIENT = "Your company's web address isn't live yet. Invites can go out once Cornerstone confirms it's live."
 
     # Reads the company's own profile rather than the subdomain registry, which
     # opens a system scope and so can't run inside a staff company scope.
