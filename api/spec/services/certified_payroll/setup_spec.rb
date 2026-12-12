@@ -77,4 +77,33 @@ RSpec.describe CertifiedPayroll::Setup do
     expect { described_class.update_project!(project: project, actor: actor, attrs: { status: "deleted" }) }
       .to raise_error(described_class::Invalid, /Status must be one of/)
   end
+
+  it "reads string-keyed attributes the same as symbol-keyed ones, including status and regime changes" do
+    open_switch!
+    project = described_class.create_project!(company: company, actor: actor, attrs: attrs.stringify_keys)
+    expect(project.code).to eq("GU20260002")
+
+    described_class.update_project!(project: project, actor: actor, attrs: { "status" => "completed" })
+    expect(project.reload.status).to eq("completed")
+
+    load Rails.root.join("db/seeds/certified_payroll_rule_sets.rb")
+    regime = described_class.add_regime!(project: project, actor: actor,
+      attrs: { "regime_key" => "govguam_5gca_5801", "effective_on" => "2026-01-02", "paid_holidays_per_year_required" => "12" })
+    expect(regime.paid_holidays_per_year_required).to eq(12)
+    expect { described_class.update_regime!(regime: regime, actor: actor, attrs: { "regime_key" => "govguam_ch55" }) }
+      .to raise_error(described_class::Invalid, /keeps its regime/)
+  end
+
+  it "defaults a layer's paid holidays from the rule library, even when it began before the first version, and refuses to guess without one" do
+    open_switch!
+    project = described_class.create_project!(company: company, actor: actor, attrs: attrs)
+    load Rails.root.join("db/seeds/certified_payroll_rule_sets.rb")
+
+    old = described_class.add_regime!(project: project, actor: actor, attrs: { regime_key: "govguam_5gca_5801", effective_on: "2024-01-02" })
+    expect(old.paid_holidays_per_year_required).to eq(10)
+
+    allow(CertifiedPayroll::Rules).to receive(:for).and_raise(CertifiedPayroll::Rules::NotFound, "no version")
+    expect { described_class.add_regime!(project: project, actor: actor, attrs: { regime_key: "govguam_ch55", effective_on: "2026-02-01" }) }
+      .to raise_error(described_class::Invalid, /no govguam_ch55 version/)
+  end
 end

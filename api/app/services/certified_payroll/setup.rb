@@ -51,6 +51,7 @@ module CertifiedPayroll
     end
 
     def create_project!(company:, actor:, attrs:, revalidate: nil)
+      attrs = normalize(attrs)
       with_open_switch!(company, revalidate: revalidate) do |locked, switch|
         project = CertifiedPayrollProject.new(slice(attrs, PROJECT_ATTRIBUTES))
         project.company = locked
@@ -62,6 +63,7 @@ module CertifiedPayroll
     end
 
     def update_project!(project:, actor:, attrs:, revalidate: nil)
+      attrs = normalize(attrs)
       with_open_switch!(project.company, revalidate: revalidate) do |locked, switch|
         project = CertifiedPayrollProject.where(company_id: locked.id).lock.find(project.id)
         changes = slice(attrs, PROJECT_ATTRIBUTES)
@@ -77,6 +79,7 @@ module CertifiedPayroll
     end
 
     def add_regime!(project:, actor:, attrs:, revalidate: nil)
+      attrs = normalize(attrs)
       with_open_switch!(project.company, revalidate: revalidate) do |locked, switch|
         project = CertifiedPayrollProject.where(company_id: locked.id).lock.find(project.id)
         raise Invalid, "Restore this project before changing its regimes." if project.archived?
@@ -87,8 +90,10 @@ module CertifiedPayroll
         regime.created_by = actor
         regime.paid_holidays_per_year_required = if attrs[:paid_holidays_per_year_required].present?
           attrs[:paid_holidays_per_year_required]
+        elsif CertifiedPayrollRuleSet::REGIME_KEYS.include?(regime.regime_key) && regime.effective_on
+          default_holidays(regime)
         else
-          CertifiedPayrollProjectRegime.default_paid_holidays(regime.regime_key, on: regime.effective_on)
+          0
         end
         persist!(regime)
         audit!(locked, actor, switch, "certified_payroll_project_regime#create", regime, created: true, project_id: project.id)
@@ -97,6 +102,7 @@ module CertifiedPayroll
     end
 
     def update_regime!(regime:, actor:, attrs:, revalidate: nil)
+      attrs = normalize(attrs)
       with_open_switch!(regime.company, revalidate: revalidate) do |locked, switch|
         project = CertifiedPayrollProject.where(company_id: locked.id).lock.find(regime.project_id)
         raise Invalid, "Restore this project before changing its regimes." if project.archived?
@@ -134,6 +140,7 @@ module CertifiedPayroll
     end
 
     def create_classification!(company:, actor:, attrs:, revalidate: nil)
+      attrs = normalize(attrs)
       with_open_switch!(company, revalidate: revalidate) do |locked, switch|
         classification = CertifiedPayrollClassification.new(slice(attrs, CLASSIFICATION_ATTRIBUTES))
         classification.company = locked
@@ -145,6 +152,7 @@ module CertifiedPayroll
     end
 
     def update_classification!(classification:, actor:, attrs:, revalidate: nil)
+      attrs = normalize(attrs)
       with_open_switch!(classification.company, revalidate: revalidate) do |locked, switch|
         classification = CertifiedPayrollClassification.where(company_id: locked.id).lock.find(classification.id)
         changes = slice(attrs, CLASSIFICATION_ATTRIBUTES)
@@ -159,9 +167,19 @@ module CertifiedPayroll
       end
     end
 
-    def slice(attrs, allowed)
+    def normalize(attrs)
       source = attrs.respond_to?(:to_unsafe_h) ? attrs.to_unsafe_h : attrs.to_h
-      source.symbolize_keys.slice(*allowed)
+      source.symbolize_keys
+    end
+
+    def slice(attrs, allowed)
+      normalize(attrs).slice(*allowed)
+    end
+
+    def default_holidays(regime)
+      CertifiedPayrollProjectRegime.default_paid_holidays(regime.regime_key, on: regime.effective_on)
+    rescue CertifiedPayroll::Rules::NotFound => error
+      raise Invalid, "The rule library has no #{regime.regime_key} version to take the paid-holiday requirement from (#{error.message})."
     end
 
     def apply_status(record, status, actor)

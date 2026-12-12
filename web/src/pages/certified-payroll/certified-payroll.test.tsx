@@ -36,10 +36,10 @@ vi.mock('@/services/api', async (importOriginal) => ({
 
 const options: CertifiedPayrollOptions = {
   regimes: [
-    { key: 'federal_dbra', label: 'Federal Davis-Bacon (DBRA)', requires_weekly_pay: true, excess_cash_offsets_fringe_allowed: true },
-    { key: 'govguam_5gca_5801', label: 'GovGuam 5 GCA §§ 5801–5805 (DOA Form 295)', requires_weekly_pay: false, excess_cash_offsets_fringe_allowed: false },
-    { key: 'govguam_ch55', label: 'GovGuam 5 GCA Chapter 55 public works', requires_weekly_pay: true, excess_cash_offsets_fringe_allowed: true },
-    { key: 'guam_h2b_ccpwr', label: 'Guam H-2B prevailing wage (CCPWR)', requires_weekly_pay: null, excess_cash_offsets_fringe_allowed: false },
+    { key: 'federal_dbra', label: 'Federal Davis-Bacon (DBRA)', requires_weekly_pay: true, excess_cash_offsets_fringe_allowed: true, paid_holidays_per_year: 0 },
+    { key: 'govguam_5gca_5801', label: 'GovGuam 5 GCA §§ 5801–5805 (DOA Form 295)', requires_weekly_pay: false, excess_cash_offsets_fringe_allowed: false, paid_holidays_per_year: 10 },
+    { key: 'govguam_ch55', label: 'GovGuam 5 GCA Chapter 55 public works', requires_weekly_pay: true, excess_cash_offsets_fringe_allowed: true, paid_holidays_per_year: 0 },
+    { key: 'guam_h2b_ccpwr', label: 'Guam H-2B prevailing wage (CCPWR)', requires_weekly_pay: null, excess_cash_offsets_fringe_allowed: false, paid_holidays_per_year: 0 },
   ],
   sites: [{ id: 3, name: 'Harbor Yard', code: null }],
   work_categories: [{ id: 5, name: 'Carpentry', code: null }],
@@ -237,6 +237,35 @@ describe('certified payroll setup screens', () => {
 
       await user.click(screen.getByRole('button', { name: 'Remove Federal Davis-Bacon (DBRA)' }));
       await waitFor(() => expect(api.delete).toHaveBeenCalledWith('/admin/certified_payroll/projects/21/regimes/91', { companyId: 7 }));
+    });
+
+    it('offers the paid-holiday requirement only for a regime that has one, and sends an override', async () => {
+      vi.mocked(api.get).mockResolvedValue({ can_manage: true, options, project: project() });
+      vi.mocked(api.post).mockResolvedValue({ regime: { id: 94, regime_label: 'GovGuam 5 GCA §§ 5801–5805 (DOA Form 295)' } });
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      await user.click(await screen.findByRole('button', { name: 'Add regime' }));
+      const form = screen.getByRole('form', { name: 'Add regime' });
+      expect(within(form).queryByLabelText('Paid holidays a year required')).toBeNull();
+      await user.selectOptions(within(form).getByLabelText('Regime'), 'govguam_5gca_5801');
+      expect(within(form).getByText('Leave blank to use 10, the number this regime requires.')).toBeTruthy();
+      await user.type(within(form).getByLabelText('Applies from'), '2026-01-02');
+      await user.type(within(form).getByLabelText('Paid holidays a year required'), '12');
+      await user.click(within(form).getByRole('button', { name: 'Add regime' }));
+      await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+        '/admin/certified_payroll/projects/21/regimes',
+        { regime_key: 'govguam_5gca_5801', effective_on: '2026-01-02', ends_on: null, paid_holidays_per_year_required: 12 },
+        { companyId: 7 },
+      ));
+    });
+
+    it('describes the H-2B layer from the project’s own setting', async () => {
+      const h2b = { id: 95, project_id: 21, regime_key: 'guam_h2b_ccpwr' as const, regime_label: 'Guam H-2B prevailing wage (CCPWR)', paid_holidays_per_year_required: 0, effective_on: '2026-01-02', ends_on: null };
+      vi.mocked(api.get).mockResolvedValue({ can_manage: true, options, project: project({ regimes: [h2b], ccpwr_offsets_fringe: true }) });
+      renderAt('/companies/7/certified-payroll/projects/21');
+      expect(await screen.findByText(/Cash paid because of the H-2B wage counts toward/)).toBeTruthy();
+      expect(screen.getByText('H-2B wage counts toward fringes')).toBeTruthy();
     });
 
     it('shows why a layer couldn’t be added', async () => {

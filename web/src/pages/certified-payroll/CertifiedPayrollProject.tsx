@@ -233,6 +233,7 @@ function RegimesCard({ companyId, project, options, canManage, onChanged }: {
           <ul className="divide-y divide-neutral-200">
             {project.regimes.map((regime) => (
               <RegimeRow key={regime.id} companyId={companyId} projectId={project.id} regime={regime}
+                ccpwrOffsetsFringe={project.ccpwr_offsets_fringe}
                 option={options.regimes.find((candidate) => candidate.key === regime.regime_key)}
                 canManage={canManage} onChanged={onChanged} onRemove={() => void remove(regime)} />
             ))}
@@ -243,10 +244,11 @@ function RegimesCard({ companyId, project, options, canManage, onChanged }: {
   );
 }
 
-function RegimeRow({ companyId, projectId, regime, option, canManage, onChanged, onRemove }: {
+function RegimeRow({ companyId, projectId, regime, ccpwrOffsetsFringe, option, canManage, onChanged, onRemove }: {
   companyId: number;
   projectId: number;
   regime: CertifiedPayrollRegime;
+  ccpwrOffsetsFringe: boolean;
   option: CertifiedPayrollOptions['regimes'][number] | undefined;
   canManage: boolean;
   onChanged: (done?: string) => void;
@@ -282,7 +284,13 @@ function RegimeRow({ companyId, projectId, regime, option, canManage, onChanged,
           </p>
           {option?.requires_weekly_pay === true && <p className="text-sm text-neutral-600">Requires weekly pay.</p>}
           {option?.requires_weekly_pay === false && <p className="text-sm text-neutral-600">Biweekly or semimonthly pay is allowed.</p>}
-          {option?.excess_cash_offsets_fringe_allowed === false && (
+          {regime.regime_key === 'guam_h2b_ccpwr' ? (
+            <p className="text-sm text-neutral-600">
+              {ccpwrOffsetsFringe
+                ? 'Cash paid because of the H-2B wage counts toward wage-determination fringes on this project.'
+                : 'Cash paid because of the H-2B wage does not count toward wage-determination fringes on this project.'}
+            </p>
+          ) : option?.excess_cash_offsets_fringe_allowed === false && (
             <p className="text-sm text-neutral-600">Extra cash wages can’t be counted toward this regime’s fringe.</p>
           )}
           {regime.paid_holidays_per_year_required > 0 && (
@@ -323,8 +331,10 @@ function AddRegimeForm({ companyId, projectId, options, onSaved, onCancel }: {
   const [regimeKey, setRegimeKey] = useState<CertifiedPayrollRegimeKey>(options.regimes[0]?.key ?? 'federal_dbra');
   const [effectiveOn, setEffectiveOn] = useState('');
   const [endsOn, setEndsOn] = useState('');
+  const [holidays, setHolidays] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const defaultHolidays = options.regimes.find((candidate) => candidate.key === regimeKey)?.paid_holidays_per_year ?? 0;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -333,6 +343,7 @@ function AddRegimeForm({ companyId, projectId, options, onSaved, onCancel }: {
     try {
       const { regime } = await certifiedPayrollApi.addRegime(companyId, projectId, {
         regime_key: regimeKey, effective_on: effectiveOn, ends_on: endsOn || null,
+        ...(defaultHolidays > 0 && holidays !== '' ? { paid_holidays_per_year_required: Number(holidays) } : {}),
       });
       onSaved(regime.regime_label);
     } catch (problem) {
@@ -350,6 +361,11 @@ function AddRegimeForm({ companyId, projectId, options, onSaved, onCancel }: {
         </Select>
         <Input label="Applies from" type="date" required value={effectiveOn} onChange={(event) => setEffectiveOn(event.target.value)} />
         <Input label="Applies until (optional)" type="date" value={endsOn} onChange={(event) => setEndsOn(event.target.value)} />
+        {defaultHolidays > 0 && (
+          <Input label="Paid holidays a year required" type="number" min={0} max={366} step={1} value={holidays}
+            placeholder={String(defaultHolidays)} onChange={(event) => setHolidays(event.target.value)}
+            helperText={`Leave blank to use ${defaultHolidays}, the number this regime requires.`} />
+        )}
       </div>
       <div className="flex flex-wrap gap-2">
         <Button type="submit" className="min-h-11" disabled={saving}>{saving ? 'Saving…' : 'Add regime'}</Button>

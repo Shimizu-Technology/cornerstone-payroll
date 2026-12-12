@@ -136,10 +136,20 @@ RSpec.describe "Certified payroll projects, regimes and classifications" do
       expect(project.regimes.reload.pluck(:regime_key)).to contain_exactly("federal_dbra", "govguam_5gca_5801")
     end
 
-    it "defaults the 5801 paid-holiday requirement from its rule set and leaves other regimes at none" do
+    it "defaults the paid-holiday requirement from the rule library for every regime" do
       expect(described_class.default_paid_holidays("govguam_5gca_5801", on: Date.new(2026, 6, 1))).to eq(10)
       expect(described_class.default_paid_holidays("federal_dbra", on: Date.new(2026, 6, 1))).to eq(0)
-      expect(described_class.default_paid_holidays("govguam_5gca_5801", on: Date.new(2000, 1, 1))).to eq(0)
+      expect(described_class.default_paid_holidays("govguam_ch55", on: Date.new(2026, 6, 1))).to eq(0)
+    end
+
+    it "uses the version in effect today for a layer that began before the first rule-set version" do
+      expect(described_class.default_paid_holidays("govguam_5gca_5801", on: Date.new(2024, 3, 1))).to eq(10)
+    end
+
+    it "refuses to guess when the library has no version for the date or for today" do
+      allow(CertifiedPayroll::Rules).to receive(:for).and_raise(CertifiedPayroll::Rules::NotFound, "none")
+      expect { described_class.default_paid_holidays("govguam_5gca_5801", on: Date.new(2026, 6, 1)) }
+        .to raise_error(CertifiedPayroll::Rules::NotFound)
     end
 
     it "rejects an overlapping layer of the same regime, in the model and the database" do
@@ -156,11 +166,11 @@ RSpec.describe "Certified payroll projects, regimes and classifications" do
         created_by: actor)).to be_valid
     end
 
-    it "limits holidays to the 5801 regime and the end date to after the start" do
+    it "keeps the end date after the start" do
       layer = described_class.new(company: company, project: project, regime_key: "federal_dbra", effective_on: Date.new(2026, 1, 1),
-        ends_on: Date.new(2025, 12, 31), paid_holidays_per_year_required: 10, created_by: actor)
+        ends_on: Date.new(2025, 12, 31), created_by: actor)
       expect(layer).not_to be_valid
-      expect(layer.errors.attribute_names).to include(:ends_on, :paid_holidays_per_year_required)
+      expect(layer.errors.attribute_names).to include(:ends_on)
       db_error(ActiveRecord::StatementInvalid, /certified_payroll_project_regimes_range_check/) { layer.save!(validate: false) }
     end
 

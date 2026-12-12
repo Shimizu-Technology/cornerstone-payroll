@@ -7,8 +7,6 @@
 # ends_on bound when the layer applies, and one regime can't apply twice on the
 # same date. Written only through CertifiedPayroll::Setup.
 class CertifiedPayrollProjectRegime < ApplicationRecord
-  HOLIDAY_REGIME = "govguam_5gca_5801"
-
   belongs_to :company
   belongs_to :project, class_name: "CertifiedPayrollProject", inverse_of: :regimes
   belongs_to :created_by, class_name: "User", foreign_key: :created_by_user_id
@@ -17,20 +15,23 @@ class CertifiedPayrollProjectRegime < ApplicationRecord
   validates :effective_on, presence: true
   validates :paid_holidays_per_year_required, numericality: { only_integer: true, greater_than_or_equal_to: 0, less_than_or_equal_to: 366 }
   validate :ends_on_follows_effective_on
-  validate :holidays_only_where_required
   validate :project_belongs_to_company
   validate :layer_does_not_overlap
 
   scope :ordered, -> { order(:effective_on, :regime_key, :id) }
 
   # The paid-holiday requirement a new layer starts with, read from the rule
-  # set in effect on its first day (10 for govguam_5gca_5801 per 5 GCA § 5802).
+  # library (10 for govguam_5gca_5801 per 5 GCA § 5802, none elsewhere). A layer
+  # that starts before the first rule-set version uses the version in effect
+  # today. Raises Rules::NotFound when the library has no version for either
+  # date, rather than saving a silent zero.
   def self.default_paid_holidays(regime_key, on:)
-    return 0 unless regime_key == HOLIDAY_REGIME && on
-
-    CertifiedPayroll::Rules.for(regime_key, on: on)["paid_holidays_per_year"].to_i
-  rescue CertifiedPayroll::Rules::NotFound
-    0
+    rules = begin
+      CertifiedPayroll::Rules.for(regime_key, on: on)
+    rescue CertifiedPayroll::Rules::NotFound
+      CertifiedPayroll::Rules.for(regime_key, on: Date.current)
+    end
+    rules["paid_holidays_per_year"].to_i
   end
 
   private
@@ -39,12 +40,6 @@ class CertifiedPayrollProjectRegime < ApplicationRecord
     return unless effective_on && ends_on
 
     errors.add(:ends_on, "can't be before the layer starts") if ends_on < effective_on
-  end
-
-  def holidays_only_where_required
-    return if regime_key == HOLIDAY_REGIME
-
-    errors.add(:paid_holidays_per_year_required, "applies only to the GovGuam 5 GCA §§ 5801–5805 regime") if paid_holidays_per_year_required.to_i.positive?
   end
 
   def project_belongs_to_company

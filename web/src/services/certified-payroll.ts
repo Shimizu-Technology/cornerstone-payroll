@@ -62,6 +62,7 @@ export interface CertifiedPayrollOptions {
     label: string;
     requires_weekly_pay: boolean | null;
     excess_cash_offsets_fringe_allowed: boolean | null;
+    paid_holidays_per_year: number | null;
   }>;
   sites: Array<{ id: number; name: string; code: string | null }>;
   work_categories: Array<{ id: number; name: string; code: string | null }>;

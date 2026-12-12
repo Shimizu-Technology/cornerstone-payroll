@@ -86,9 +86,10 @@ module CertifiedPayroll
     end
 
     def regime_option(key, today)
-      option = { key: key, label: REGIME_LABELS.fetch(key), requires_weekly_pay: nil, excess_cash_offsets_fringe_allowed: nil }
+      option = { key: key, label: REGIME_LABELS.fetch(key), requires_weekly_pay: nil, excess_cash_offsets_fringe_allowed: nil, paid_holidays_per_year: nil }
       rules = CertifiedPayroll::Rules.for(key, on: today)
-      option.merge(requires_weekly_pay: rules["requires_weekly_pay"], excess_cash_offsets_fringe_allowed: rules["excess_cash_offsets_fringe_allowed"])
+      option.merge(requires_weekly_pay: rules["requires_weekly_pay"], excess_cash_offsets_fringe_allowed: rules["excess_cash_offsets_fringe_allowed"],
+        paid_holidays_per_year: rules["paid_holidays_per_year"])
     rescue CertifiedPayroll::Rules::NotFound
       option
     end
