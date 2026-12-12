@@ -40,9 +40,11 @@ import {
   isShiftStillClockedIn,
   locationCheckText,
   OT_STATUS_LABEL,
-  REVIEW_STATUS_BADGE,
+  needsReapproval,
   reviewStatusLabel,
   shiftSourceLabel,
+  shiftStatusBadge,
+  shiftStatusLabel,
   WEEKDAY_NAMES,
   workerDisplayName,
 } from './review-formatters';
@@ -363,8 +365,8 @@ export function ShiftFixDrawer({
               {/* Status & flag strip */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant={REVIEW_STATUS_BADGE[shift.current_review_status] ?? 'default'}>
-                    {reviewStatusLabel(shift.current_review_status)}
+                  <Badge variant={shiftStatusBadge(shift)}>
+                    {shiftStatusLabel(shift)}
                   </Badge>
                   {stillClockedIn && <Badge variant="warning">Still clocked in</Badge>}
                   {shift.stuck && <Badge variant="danger">Stuck (12+ hrs)</Badge>}
@@ -403,6 +405,15 @@ export function ShiftFixDrawer({
                         : ''}
                   </span>
                 </div>
+              )}
+
+              {needsReapproval(shift) && shift.reapproval_reason && (
+                <Alert tone="warning">
+                  <div data-testid="shift-reapproval-callout" className="space-y-1">
+                    <p className="font-semibold">Needs re-approval</p>
+                    <p>{shift.reapproval_reason.summary}</p>
+                  </div>
+                </Alert>
               )}
 
               {error && <Alert tone="error">{error}</Alert>}

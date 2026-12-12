@@ -4645,8 +4645,11 @@ module Timekeeping
 
     def worker_display_name(employee)
       first = employee.first_name.to_s.strip
-      last_initial = employee.last_name.to_s.strip[0]
-      return [ first, last_initial ? "#{last_initial}." : nil ].compact.join(" ") if first.present?
+      last = employee.last_name.to_s.strip
+      # A numbered last name ("Employee 02") reads as a number, not a surname:
+      # keep it whole instead of cutting it to "0.".
+      last_label = last.match?(/\d/) ? last : (last[0] && "#{last[0]}.")
+      return [ first, last_label ].compact.join(" ") if first.present?
 
       "Worker"
     end

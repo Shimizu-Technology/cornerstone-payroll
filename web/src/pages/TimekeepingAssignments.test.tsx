@@ -398,7 +398,7 @@ describe('TimekeepingAssignments', () => {
     );
 
     render(<TimekeepingAssignments />);
-    expect(await screen.findByText(/Phone clock is switched off for this company/i)).toBeTruthy();
+    expect(await screen.findByText(/Time tracking isn't turned on for this company yet/i)).toBeTruthy();
   });
 
   it('renames an active site with inline validation and server error handling', async () => {
