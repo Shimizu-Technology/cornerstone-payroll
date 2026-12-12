@@ -14,7 +14,7 @@ describe('submitTaxIntake (#991)', () => {
       submission: { id: SUBMISSION_ID, status: 'received', upload_token: 'signed-token', upload_token_expires_at: '2026-12-13T00:00:00Z', upload_limits: DEFAULT_UPLOAD_LIMITS },
     }, { status: 201 }));
 
-    await expect(submitTaxIntake({ first_name: 'Dana' }, API)).resolves.toEqual({
+    await expect(submitTaxIntake({ first_name: 'Dana' }, undefined, API)).resolves.toEqual({
       kind: 'received', receipt: { submissionId: SUBMISSION_ID, uploadToken: 'signed-token', uploadLimits: DEFAULT_UPLOAD_LIMITS },
     });
     const [url, init] = fetchMock.mock.calls[0];
@@ -26,18 +26,18 @@ describe('submitTaxIntake (#991)', () => {
 
   it('returns the invalid field names from a 422', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ code: 'tax_intake_invalid', fields: ['email', 7] }, { status: 422 }));
-    await expect(submitTaxIntake({}, API)).resolves.toEqual({ kind: 'invalid', fields: ['email'] });
+    await expect(submitTaxIntake({}, undefined, API)).resolves.toEqual({ kind: 'invalid', fields: ['email'] });
   });
 
   it('reports a 413 as answers too long, and anything else as unavailable', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({}, { status: 413 }));
-    await expect(submitTaxIntake({}, API)).resolves.toEqual({ kind: 'too_large' });
+    await expect(submitTaxIntake({}, undefined, API)).resolves.toEqual({ kind: 'too_large' });
     for (const status of [403, 404, 429, 503]) {
       vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ code: 'x' }, { status }));
-      await expect(submitTaxIntake({}, API)).resolves.toEqual({ kind: 'unavailable' });
+      await expect(submitTaxIntake({}, undefined, API)).resolves.toEqual({ kind: 'unavailable' });
     }
     vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('offline'));
-    await expect(submitTaxIntake({}, API)).resolves.toEqual({ kind: 'unavailable' });
+    await expect(submitTaxIntake({}, undefined, API)).resolves.toEqual({ kind: 'unavailable' });
   });
 });
 

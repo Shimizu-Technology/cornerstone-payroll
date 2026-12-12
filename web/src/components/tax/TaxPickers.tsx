@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactElement } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
-import { taxPracticeApi, type TaxClientSummary, type TaxPersonReference } from '@/services/tax-practice';
+import { taxPracticeApi, type TaxClientSummary, type TaxClientType, type TaxPersonReference } from '@/services/tax-practice';
 
 /** "Nobody yet", "Me", the person already chosen, plus any known staff members from the workspace. */
 export function PersonSelect({ label, value, current, userId, onChange, people = [], disabled = false, ariaLabel }: {
@@ -37,8 +37,12 @@ export function PersonSelect({ label, value, current, userId, onChange, people =
 }
 
 /** Searches active Tax clients; once one is chosen it shows with a way to change it. */
-export function ClientPicker({ value, name, onPick, error, label = 'Client', emptyHint = 'No active client matches. Add the client first, then create the return.' }: {
+export function ClientPicker({ value, name, onPick, error, label = 'Client', emptyHint = 'No active client matches. Add the client first, then create the return.', clientType, eligible }: {
   value: number | null; name: string; onPick: (client: TaxClientSummary | null) => void; error?: string; label?: string; emptyHint?: string;
+  /** Only this kind of client. */
+  clientType?: TaxClientType;
+  /** Leaves out clients that can't be chosen here (the server still checks). */
+  eligible?: (client: TaxClientSummary) => boolean;
 }): ReactElement {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<TaxClientSummary[]>();
@@ -49,12 +53,12 @@ export function ClientPicker({ value, name, onPick, error, label = 'Client', emp
     const controller = new AbortController();
     const timer = globalThis.setTimeout(() => {
       setFailed(false);
-      taxPracticeApi.listClients({ q: query.trim(), archived: 'active', per_page: 8 }, controller.signal)
-        .then((page) => setResults(page.items))
+      taxPracticeApi.listClients({ q: query.trim(), archived: 'active', client_type: clientType, per_page: 8 }, controller.signal)
+        .then((page) => setResults(eligible ? page.items.filter(eligible) : page.items))
         .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     }, query ? 250 : 0);
     return () => { globalThis.clearTimeout(timer); controller.abort(); };
-  }, [query, value]);
+  }, [query, value, clientType, eligible]);
 
   if (value) {
     return (

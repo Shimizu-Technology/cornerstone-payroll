@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { DEMO_SITES } from './demo-sites';
 import { PublicWebsite } from './PublicWebsite';
 import { DEFAULT_UPLOAD_LIMITS } from './submit-tax-intake';
-import { INTAKE_DRAFT_KEY } from './tax-intake-draft';
+import { INTAKE_DRAFT_KEY, INTAKE_SENT_KEY } from './tax-intake-draft';
 
 const BASE = '/website-preview/accounting_tax_firm';
 const SUBMISSION_ID = '5f0c2a52-8e0f-4a4e-9a51-0d8b1d7f6c11';
@@ -305,5 +305,141 @@ describe('Public Personal Tax Intake (#991)', () => {
     await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
     expect(screen.getByTestId('kiosk-seconds-left').textContent).toBe('15');
     expect(screen.getByText('Received · virus check next')).toBeTruthy();
+  });
+});
+
+describe('Public Personal Tax Intake hardening (#991 R1)', () => {
+  beforeEach(() => {
+    sentBodies.length = 0;
+    sessionStorage.clear();
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 0; });
+    vi.stubGlobal('scrollTo', vi.fn());
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /** Focus moves on the next frame, after React has drawn the new step, as in a browser. */
+  function deferAnimationFrames() {
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0));
+  }
+
+  /** A questionnaire request the test answers later, after the visitor has moved on. */
+  function deferSubmit() {
+    let answer: (response: Response) => void = () => undefined;
+    let signal: AbortSignal | undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      signal = init?.signal ?? undefined;
+      return new Promise<Response>((resolve) => { answer = resolve; });
+    });
+    return { answer: (response: Response) => answer(response), signal: () => signal };
+  }
+
+  it.each([
+    ['a stored submission', () => Response.json({ submission: { id: SUBMISSION_ID, upload_token: 'late-token', upload_limits: DEFAULT_UPLOAD_LIMITS } }, { status: 201 })],
+    ['field errors', () => Response.json({ code: 'tax_intake_invalid', fields: ['email'] }, { status: 422 })],
+  ])('ignores %s that arrive after Start over, so the next visitor never inherits them', async (_label, late) => {
+    const pending = deferSubmit();
+    renderIntake('?mode=kiosk');
+    fillRequired();
+    fireEvent.click(screen.getByRole('button', { name: 'Send my answers' }));
+    expect(screen.getByRole('button', { name: /Sending/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }));
+    expect(pending.signal()?.aborted).toBe(true);
+    fireEvent.change(screen.getByLabelText(/^First name/), { target: { value: 'Visitor Two' } });
+
+    await act(async () => { pending.answer(late()); await Promise.resolve(); });
+    expect(screen.queryByText('Thanks, we got your answers')).toBeNull();
+    expect(screen.getByRole('heading', { level: 2, name: 'About you' })).toBeTruthy();
+    expect((screen.getByLabelText(/^First name/) as HTMLInputElement).value).toBe('Visitor Two');
+    expect(screen.queryByText('Check your email address.')).toBeNull();
+    expect(screen.queryByText('Choose files')).toBeNull();
+  });
+
+  it('turns off browser autofill for every personal field in kiosk mode, and keeps it on the web', () => {
+    mockApi();
+    const kiosk = renderIntake('?mode=kiosk');
+    expect(document.querySelector('form')?.getAttribute('autocomplete')).toBe('off');
+    for (const name of [/^First name/, /^Last name/, /^Email/, /^Phone/, /^Date of birth/, /^Mailing address/]) {
+      expect(screen.getByLabelText(name).getAttribute('autocomplete')).toBe('off');
+    }
+    kiosk.unmount();
+
+    renderIntake();
+    expect(document.querySelector('form')?.getAttribute('autocomplete')).toBeNull();
+    expect(screen.getByLabelText(/^First name/).getAttribute('autocomplete')).toBe('given-name');
+    expect(screen.getByLabelText(/^Email/).getAttribute('autocomplete')).toBe('email');
+  });
+
+  it('never offers a phone or email link on a kiosk when sending fails', async () => {
+    mockApi({ submit: 'down' });
+    renderIntake('?mode=kiosk');
+    fillRequired();
+    fireEvent.click(screen.getByRole('button', { name: 'Send my answers' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('let the front desk know');
+    expect(alert.textContent).toContain(DEMO_SITES.accounting_tax_firm.site.branding.contact_phone);
+    expect(document.querySelectorAll('a[href^="tel:"], a[href^="mailto:"]')).toHaveLength(0);
+  });
+
+  it('opens the earliest step the API names, and shows errors that have no line of their own', async () => {
+    deferAnimationFrames();
+    const fields = vi.fn(() => ['bank_routing_number', 'email']);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ code: 'tax_intake_invalid', fields: fields() }, { status: 422 }));
+    renderIntake();
+    fillRequired();
+    fireEvent.click(screen.getByRole('button', { name: 'Send my answers' }));
+    expect(await screen.findByRole('heading', { level: 2, name: 'About you' })).toBeTruthy();
+    expect(screen.getByText('Check your email address.')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(/^Email/)));
+
+    fields.mockReturnValue(['submission', 'has_prior_year_return']);
+    for (let step = 0; step < 3; step += 1) fireEvent.click(screen.getByRole('button', { name: /Continue/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send my answers' }));
+    const alert = await screen.findByRole('alert');
+    expect(screen.getByRole('heading', { level: 2, name: 'Income and refund' })).toBeTruthy();
+    expect(alert.textContent).toContain('Answer again whether you filed a tax return last year.');
+    expect(alert.textContent).toContain('Some answers couldn’t be saved as they are.');
+  });
+
+  it('shows a submission-wide refusal on the review step instead of dropping it', async () => {
+    deferAnimationFrames();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ code: 'tax_intake_invalid', fields: ['submission'] }, { status: 422 }));
+    renderIntake();
+    fillRequired();
+    fireEvent.click(screen.getByRole('button', { name: 'Send my answers' }));
+    const alert = await screen.findByRole('alert');
+    expect(screen.getByRole('heading', { level: 2, name: 'Review and send' })).toBeTruthy();
+    expect(alert.textContent).toContain('Some answers couldn’t be saved as they are. Check each step, then send again.');
+    await waitFor(() => expect(document.activeElement).toBe(alert));
+  });
+
+  it('keeps the "already sent" note until a new intake starts, then saves that one as a draft', () => {
+    sessionStorage.setItem(INTAKE_SENT_KEY, '1');
+    mockApi();
+    renderIntake();
+    expect(screen.getByText('Your answers were already sent from this tab.')).toBeTruthy();
+    expect(sessionStorage.getItem(INTAKE_DRAFT_KEY)).toBeNull();
+
+    fireEvent.change(screen.getByLabelText(/^First name/), { target: { value: 'Next Person' } });
+    expect(screen.queryByText('Your answers were already sent from this tab.')).toBeNull();
+    expect(sessionStorage.getItem(INTAKE_DRAFT_KEY)).toContain('Next Person');
+  });
+
+  it('refuses a file whose name has no extension, even with a PDF type', async () => {
+    mockApi();
+    const user = userEvent.setup();
+    renderIntake();
+    fillRequired();
+    await user.click(screen.getByRole('button', { name: 'Send my answers' }));
+    await screen.findByRole('heading', { name: 'Thanks, we got your answers' });
+    await user.upload(screen.getByLabelText('Choose files'), new File(['%PDF'], 'pdf', { type: 'application/pdf' }));
+    expect(screen.getByRole('alert').textContent).toContain('pdf: use a PDF, PNG, or JPEG.');
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/documents'))).toHaveLength(0);
   });
 });

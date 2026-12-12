@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { ArrowLeft, ArrowRight, CheckCircle2, Loader2, Plus, RotateCcw, ShieldAlert, Timer, Trash2, UserRoundPlus } from 'lucide-react';
-import { FallbackContact } from './InquiryForm';
-import type { SiteColors } from './site-data';
+import { FallbackGuidance } from './InquiryForm';
+import { sentenceStart, type SiteColors } from './site-data';
 import {
   emptyDependent, emptyIntake, FILING_STATUSES, hasSpouse, INTAKE_STEPS, intakePayload, MAX_DEPENDENTS, serverFieldErrors, stepForField,
   taxYearOptions, validateAll, validateStep, type IntakeDependent, type IntakeStep, type IntakeValues, type YesNo,
@@ -18,9 +18,18 @@ type SendStatus = 'idle' | 'sending' | 'unavailable' | 'too_large';
 
 const FIELD_ORDER = [
   'first_name', 'last_name', 'email', 'phone', 'date_of_birth', 'mailing_address', 'tax_year', 'filing_status', 'spouse_name', 'spouse_dob',
-  'dependents', 'has_prior_year_return', 'has_crypto_transactions', 'other_income', 'changes_from_prior_year', 'bank_account_type',
-  'bank_routing_number', 'bank_account_number', 'comments', 'notice_acknowledged',
+  'dependents', 'has_prior_year_return', 'has_crypto_transactions', 'other_income', 'changes_from_prior_year', 'wants_direct_deposit',
+  'bank_account_type', 'bank_routing_number', 'bank_account_number', 'comments', 'notification_preference', 'notice_acknowledged',
+  'source', 'submission',
 ];
+/** Fields with no error line under them: the API can name them, so they show in an alert at the top of the step. */
+const UNSLOTTED_FIELDS = new Set(['submission', 'source', 'has_prior_year_return', 'has_crypto_transactions', 'wants_direct_deposit', 'notification_preference']);
+
+const fieldRank = (field: string): number => {
+  const index = FIELD_ORDER.indexOf(field.split('.')[0]);
+  return index === -1 ? FIELD_ORDER.length : index;
+};
+const inFieldOrder = (fields: string[]): string[] => [...fields].sort((a, b) => fieldRank(a) - fieldRank(b));
 
 interface PersonalTaxIntakeProps {
   branding: WebsiteBranding;
@@ -69,6 +78,8 @@ export function PersonalTaxIntake({ branding, siteName, colors, kiosk, businessI
   const headingRef = useRef<HTMLHeadingElement>(null);
   const resultRef = useRef<HTMLDivElement>(null);
   const sending = useRef(false);
+  // The questionnaire request in flight; a reset or unmount aborts it, so a late answer never lands on the next visitor.
+  const submitController = useRef<AbortController | null>(null);
   const fieldId = (name: string): string => `${formId}-${name}`;
 
   // A kiosk never keeps anything, including a draft an earlier, non-kiosk visit left in this tab.
@@ -76,11 +87,15 @@ export function PersonalTaxIntake({ branding, siteName, colors, kiosk, businessI
   useEffect(() => {
     if (!kiosk && phase === 'form' && !sentBefore) saveIntakeDraft({ step, values });
   }, [kiosk, phase, sentBefore, step, values]);
+  useEffect(() => () => submitController.current?.abort(), []);
 
   const focusHeading = (): void => { requestAnimationFrame(() => headingRef.current?.focus()); };
 
   /** Clears every answer, the upload token, the file list and this tab's storage. */
   const reset = useCallback(() => {
+    submitController.current?.abort();
+    submitController.current = null;
+    sending.current = false;
     clearIntakeStorage();
     setValues(emptyIntake());
     setErrors({});
@@ -101,20 +116,29 @@ export function PersonalTaxIntake({ branding, siteName, colors, kiosk, businessI
 
   const countdown = useKioskCountdown(kiosk && phase !== 'form', uploading, reset);
 
+  // The "already sent" note stays until someone starts a new intake; from then on it's a draft like any other.
+  const touch = (): void => { if (sentBefore) setSentBefore(false); };
+  const changeDependents = (change: (dependents: IntakeDependent[]) => IntakeDependent[]): void => {
+    touch();
+    setValues((current) => ({ ...current, dependents: change(current.dependents) }));
+  };
   const update = <K extends keyof IntakeValues>(name: K, value: IntakeValues[K]): void => {
+    touch();
     setValues((current) => ({ ...current, [name]: value }));
     if (errors[name]) setErrors((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key !== name)));
   };
   const updateDependent = (index: number, field: keyof IntakeDependent, value: string): void => {
-    setValues((current) => ({ ...current, dependents: current.dependents.map((item, at) => (at === index ? { ...item, [field]: value } : item)) }));
+    changeDependents((dependents) => dependents.map((item, at) => (at === index ? { ...item, [field]: value } : item)));
     const key = `dependents.${index}.${field}`;
     if (errors[key]) setErrors((current) => Object.fromEntries(Object.entries(current).filter(([name]) => name !== key)));
   };
 
   const focusFirstError = (found: Record<string, string>): void => {
-    const first = Object.keys(found).sort((a, b) => FIELD_ORDER.indexOf(a.split('.')[0]) - FIELD_ORDER.indexOf(b.split('.')[0]))[0];
+    const first = inFieldOrder(Object.keys(found))[0];
     if (!first) return;
-    requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>(`[data-field="${first}"]`)?.focus());
+    requestAnimationFrame(() => (
+      formRef.current?.querySelector<HTMLElement>(`[data-field="${first}"]`) ?? formRef.current?.querySelector<HTMLElement>('[data-intake-alert]')
+    )?.focus());
   };
 
   const stepIndex = INTAKE_STEPS.findIndex(([key]) => key === step);
@@ -129,16 +153,20 @@ export function PersonalTaxIntake({ branding, siteName, colors, kiosk, businessI
     const found = validateAll(values);
     if (Object.keys(found).length > 0) {
       setErrors(found);
-      const target = stepForField(Object.keys(found)[0]);
+      const target = stepForField(inFieldOrder(Object.keys(found))[0]);
       if (target !== step) setStep(target);
       focusFirstError(found);
       return;
     }
     if (sending.current) return;
     sending.current = true;
+    const request = new AbortController();
+    submitController.current = request;
     setStatus('sending');
     try {
-      const result = await submitTaxIntake(intakePayload(values, kiosk ? 'kiosk' : 'public_intake'));
+      const result = await submitTaxIntake(intakePayload(values, kiosk ? 'kiosk' : 'public_intake'), request.signal);
+      // Started over (or left) while it was sending: this answer belongs to nobody on screen now.
+      if (request.signal.aborted || submitController.current !== request) return;
       if (result.kind === 'received') {
         if (kiosk) clearIntakeStorage();
         else markIntakeSent();
@@ -150,7 +178,7 @@ export function PersonalTaxIntake({ branding, siteName, colors, kiosk, businessI
         const fieldErrors = serverFieldErrors(result.fields);
         setErrors(fieldErrors);
         setStatus('idle');
-        const target = stepForField(result.fields[0]);
+        const target = stepForField(inFieldOrder(result.fields)[0]);
         if (target !== step) setStep(target);
         focusFirstError(fieldErrors);
       } else {
@@ -158,7 +186,10 @@ export function PersonalTaxIntake({ branding, siteName, colors, kiosk, businessI
         requestAnimationFrame(() => resultRef.current?.focus());
       }
     } finally {
-      sending.current = false;
+      if (submitController.current === request) {
+        submitController.current = null;
+        sending.current = false;
+      }
     }
   };
 
@@ -203,7 +234,7 @@ export function PersonalTaxIntake({ branding, siteName, colors, kiosk, businessI
                 {phase === 'done' ? 'You’re all set' : 'Thanks, we got your answers'}
               </h2>
               <p className="mt-1 text-emerald-900">
-                {siteName} will review them and contact you about next steps. Nothing is filed until the office goes over it with you.
+                {sentenceStart(siteName)} will review them and contact you about next steps. Nothing is filed until the office goes over it with you.
               </p>
             </div>
           </div>
@@ -216,6 +247,7 @@ export function PersonalTaxIntake({ branding, siteName, colors, kiosk, businessI
               branding={branding}
               siteName={siteName}
               colors={colors}
+              kiosk={kiosk}
               onBusyChange={setUploading}
               onActivity={countdown.restart}
             />
@@ -264,7 +296,7 @@ export function PersonalTaxIntake({ branding, siteName, colors, kiosk, businessI
         name={name}
         type={options.type ?? 'text'}
         inputMode={options.inputMode}
-        autoComplete={options.autoComplete}
+        autoComplete={kiosk ? 'off' : options.autoComplete}
         value={String(values[name] ?? '')}
         onChange={(event) => update(name, event.target.value as never)}
         required={options.required}
@@ -286,6 +318,7 @@ export function PersonalTaxIntake({ branding, siteName, colors, kiosk, businessI
         name={name}
         rows={3}
         maxLength={5000}
+        autoComplete={kiosk ? 'off' : undefined}
         value={String(values[name] ?? '')}
         onChange={(event) => update(name, event.target.value as never)}
         aria-invalid={errors[name] ? true : undefined}
@@ -383,7 +416,7 @@ export function PersonalTaxIntake({ branding, siteName, colors, kiosk, businessI
                     <p className="font-semibold text-slate-900">Dependent {index + 1}</p>
                     <button
                       type="button"
-                      onClick={() => setValues((current) => ({ ...current, dependents: current.dependents.filter((_, at) => at !== index) }))}
+                      onClick={() => changeDependents((dependents) => dependents.filter((_, at) => at !== index))}
                       aria-label={`Remove dependent ${index + 1}`}
                       className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-sm font-semibold text-slate-800 hover:bg-slate-100"
                     >
@@ -402,7 +435,7 @@ export function PersonalTaxIntake({ branding, siteName, colors, kiosk, businessI
           {values.dependents.length < MAX_DEPENDENTS && (
             <button
               type="button"
-              onClick={() => setValues((current) => ({ ...current, dependents: [...current.dependents, emptyDependent()] }))}
+              onClick={() => changeDependents((dependents) => [...dependents, emptyDependent()])}
               className="mt-3 inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-900 hover:bg-slate-50"
             >
               <Plus aria-hidden="true" className="h-4 w-4" />Add a dependent
@@ -495,7 +528,7 @@ export function PersonalTaxIntake({ branding, siteName, colors, kiosk, businessI
             <span>
               <span className="font-medium">I understand how my answers are used</span> <span className="text-red-700" aria-hidden="true">*</span>
               <span className="mt-1 block text-sm text-slate-700">
-                {siteName} uses these answers only to prepare my taxes and contact me about them. Nothing is filed until the office reviews it with me.
+                {sentenceStart(siteName)} uses these answers only to prepare my taxes and contact me about them. Nothing is filed until the office reviews it with me.
               </span>
             </span>
           </label>
@@ -506,8 +539,10 @@ export function PersonalTaxIntake({ branding, siteName, colors, kiosk, businessI
   };
 
   const isLast = step === 'review';
+  // Server errors with no line of their own under a field (radio questions, or the submission as a whole).
+  const unslotted = inFieldOrder(Object.keys(errors).filter((field) => UNSLOTTED_FIELDS.has(field))).map((field) => [field, errors[field]] as const);
   return (
-    <form key={generation} ref={formRef} noValidate onSubmit={onSubmit} aria-labelledby={fieldId('heading')} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
+    <form key={generation} ref={formRef} noValidate onSubmit={onSubmit} autoComplete={kiosk ? 'off' : undefined} aria-labelledby={fieldId('heading')} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <p className="text-sm font-semibold text-slate-700">Step {stepIndex + 1} of {INTAKE_STEPS.length}</p>
@@ -561,10 +596,18 @@ export function PersonalTaxIntake({ branding, siteName, colors, kiosk, businessI
           ) : (
             <>
               <p className="font-semibold">We couldn’t send your answers right now.</p>
-              <p className="mt-1 text-sm text-slate-700">Your answers are still here, so you can try again in a few minutes, or reach {siteName} directly:</p>
-              <FallbackContact branding={branding} />
+              <FallbackGuidance branding={branding} siteName={siteName} kiosk={kiosk} lead="Your answers are still here, so you can try again in a moment" />
             </>
           )}
+        </div>
+      )}
+
+      {unslotted.length > 0 && (
+        <div data-intake-alert tabIndex={-1} role="alert" className="mt-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900 outline-none focus-visible:ring-2 focus-visible:ring-red-600">
+          <p className="font-semibold">The office couldn’t accept some answers.</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5">
+            {unslotted.map(([field, message]) => <li key={field}>{message}</li>)}
+          </ul>
         </div>
       )}
 

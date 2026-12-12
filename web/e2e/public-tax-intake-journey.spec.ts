@@ -273,6 +273,18 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expectNoSidewaysScroll(page);
     });
 
+    test('a kiosk that can’t send keeps the answers and never links out to a phone or mail app', async ({ page }) => {
+      await mockIntakeApi(page, { down: true });
+      await page.goto('/intake/personal?mode=kiosk');
+      await expect(page.getByLabel(/^First name/)).toHaveAttribute('autocomplete', 'off');
+      await expect(page.getByLabel(/^Email/)).toHaveAttribute('autocomplete', 'off');
+      await fillIntake(page);
+      await page.getByRole('button', { name: 'Send my answers' }).click();
+      await expect(page.getByRole('alert')).toContainText('let the front desk know');
+      await expect(page.locator('a[href^="tel:"], a[href^="mailto:"]')).toHaveCount(0);
+      await expectNoSidewaysScroll(page);
+    });
+
     test('a Business Tax Inquiry warns about sensitive numbers and confirms right away', async ({ page }) => {
       const state = await mockIntakeApi(page);
       await page.goto('/intake/business');
@@ -301,10 +313,22 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
         await page.getByRole('list', { name: 'Intake submissions' }).getByRole('link').first().click();
       } else {
         const table = page.getByRole('table', { name: 'Intake submissions' });
-        await expect(table.getByRole('link', { name: 'Sample Taxpayer' }).nth(1)).toHaveAttribute('href', '/tax/clients/11');
-        const header = table.getByRole('columnheader', { name: 'Name' });
+        await expect(table.getByRole('link', { name: 'Sample Taxpayer', exact: true })).toHaveAttribute('href', '/tax/clients/11');
+        const header = table.getByRole('columnheader', { name: 'Name and email' });
         expect(await header.evaluate((cell) => getComputedStyle(cell).position)).toBe('sticky');
-        await table.getByRole('link', { name: 'Sample Taxpayer' }).first().click();
+        // The whole table fits its card, so the Status column is never clipped (1280 and 1440 wide).
+        for (const width of [1280, 1440]) {
+          await page.setViewportSize({ width, height: 800 });
+          const fit = await table.evaluate((element) => {
+            const wrapper = element.parentElement as HTMLElement;
+            const badge = element.querySelector('tbody tr td:last-child span') as HTMLElement;
+            return { overflow: wrapper.scrollWidth - wrapper.clientWidth, badgeClipped: badge.scrollWidth > badge.clientWidth };
+          });
+          expect(fit, `queue table at ${width}px`).toEqual({ overflow: 0, badgeClipped: false });
+          await expect(table.getByText('Waiting for review')).toBeVisible();
+        }
+        await page.setViewportSize(viewport);
+        await table.getByRole('link', { name: /^Sample Taxpayer sample\.taxpayer@example\.test$/ }).click();
       }
 
       await expect(page.getByRole('heading', { level: 1, name: 'Sample Taxpayer' })).toBeVisible();

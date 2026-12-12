@@ -37,6 +37,8 @@ interface PublicWebsiteProps {
   data: WebsiteSiteData;
   /** Where the site's root lives in this router ("" on its own domain). */
   basePath: string;
+  /** How sentences name the office when the site has no name of its own (the standalone intake). */
+  officeName?: string;
 }
 
 /**
@@ -47,7 +49,7 @@ interface PublicWebsiteProps {
  * form does. /intake?mode=kiosk is the front-desk kiosk: no navigation or
  * links out, and a finished intake clears itself (#991).
  */
-export function PublicWebsite({ data, basePath }: PublicWebsiteProps): ReactElement {
+export function PublicWebsite({ data, basePath, officeName }: PublicWebsiteProps): ReactElement {
   const { pathname, search } = useLocation();
   const { site } = data;
   const branding = site.branding;
@@ -64,7 +66,10 @@ export function PublicWebsite({ data, basePath }: PublicWebsiteProps): ReactElem
   const title = page?.page_key === 'home' && !page.seo_title ? siteName : formatTitle(site.seo_metadata.title_template, pageTitle, siteName);
   useDocumentMeta(title, page?.seo_description || site.seo_metadata.default_description, site.seo_metadata.robots_index);
 
-  const ctx: SectionContext = { basePath, branding, siteName, colors, template: site.template_key, pagePath: `/${normalizedSubPath}` };
+  // Forms name the office in sentences; the header and footer keep the site's own name.
+  const sentenceName = officeName ?? siteName;
+  const hasFooterContact = Boolean(branding.contact_phone || branding.contact_email || branding.address || branding.business_hours);
+  const ctx: SectionContext = { basePath, branding, siteName: sentenceName, colors, template: site.template_key, pagePath: `/${normalizedSubPath}` };
   const pages = visiblePages(data);
   const homePath = basePath || '/';
 
@@ -82,7 +87,7 @@ export function PublicWebsite({ data, basePath }: PublicWebsiteProps): ReactElem
             <PersonalTaxIntake
               key={kiosk ? 'kiosk' : 'web'}
               branding={branding}
-              siteName={siteName}
+              siteName={sentenceName}
               colors={colors}
               kiosk={kiosk}
               businessInquiryPath={`${basePath}/${BUSINESS_INQUIRY_PATH}`}
@@ -133,10 +138,12 @@ export function PublicWebsite({ data, basePath }: PublicWebsiteProps): ReactElem
             <p className="text-lg font-semibold">{siteName}</p>
             {branding.tagline && <p className="mt-1 text-slate-700">{branding.tagline}</p>}
           </div>
-          <div className="min-w-0">
-            <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-700">Contact</h2>
-            <FallbackContact branding={branding} />
-          </div>
+          {hasFooterContact && (
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-700">Contact</h2>
+              <FallbackContact branding={branding} />
+            </div>
+          )}
         </div>
         <p className="mx-auto mt-8 max-w-6xl text-sm text-slate-600">© {new Date().getFullYear()} {siteName}</p>
       </footer>}

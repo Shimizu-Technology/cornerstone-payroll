@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { Link, MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TaxPracticeContextProvider } from '@/components/tax/TaxPracticeContext';
 import { ApiError } from '@/services/api';
@@ -223,5 +223,115 @@ describe('Intake submission review (#991)', () => {
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Add as new client' }));
     expect(await screen.findByText('Someone already reviewed this submission. The page now shows what they decided.')).toBeTruthy();
     expect(mocks.review.get).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Intake review fixes (#991 R1)', () => {
+  const OTHER_ID = 'a'.repeat(8) + '-0000-4000-8000-' + '1'.repeat(12);
+  const clientB = { ...existingClient, id: 12, display_name: 'Bea Sample', first_name: 'Bea', phone: '671-555-7777', bank_account_number: '****7777' };
+
+  function renderWithNext(path: string) {
+    return render(
+      <MemoryRouter initialEntries={[path]}>
+        <TaxPracticeContextProvider value={context}>
+          <Routes>
+            <Route path="/tax/intake" element={<TaxIntakeReview />} />
+            <Route path="/tax/intake/:submissionId" element={<><TaxIntakeSubmissionDetail /><Link to={`/tax/intake/${OTHER_ID}`}>Next form</Link></>} />
+          </Routes>
+        </TaxPracticeContextProvider>
+      </MemoryRouter>,
+    );
+  }
+
+  it('says only that the queue is unavailable while intake is off', () => {
+    renderAt('/tax/intake', { ...context, public_intake_active: false });
+    expect(document.body.textContent).toContain('The review queue isn’t available while online tax intake is switched off.');
+    expect(document.body.textContent).not.toContain('Nothing is waiting');
+  });
+
+  it('keeps a way back when a later page comes back empty', async () => {
+    const user = userEvent.setup();
+    mocks.review.list.mockResolvedValue({ items: [], page: 2, perPage: 25, hasMore: false });
+    renderAt('/tax/intake?page=2');
+    expect(await screen.findByRole('heading', { name: 'Nothing more on page 2' })).toBeTruthy();
+    expect(screen.queryByText('Nothing waiting for review')).toBeNull();
+    await user.click(screen.getByRole('button', { name: /Previous page/ }));
+    expect(mocks.review.list).toHaveBeenLastCalledWith('pending_review', 1, expect.any(AbortSignal));
+  });
+
+  it('offers only active individual clients to merge into, and never shows one client’s values under another', async () => {
+    const user = userEvent.setup();
+    let releaseA: (value: unknown) => void = () => undefined;
+    let callsForA = 0;
+    mocks.practice.getClient.mockImplementation((id: number) => {
+      if (id === 12) return Promise.resolve(clientB);
+      callsForA += 1;
+      return callsForA === 1 ? Promise.resolve(existingClient) : new Promise((resolve) => { releaseA = resolve; });
+    });
+    mocks.practice.listClients.mockResolvedValue({
+      items: [
+        { ...clientB },
+        { ...existingClient, id: 13, display_name: 'Firm Internal', internal: true },
+        { ...existingClient, id: 14, display_name: 'Closed Person', archived: true },
+      ],
+      page: 1, perPage: 8, total: 3,
+    });
+    renderAt(`/tax/intake/${ID}`);
+    await screen.findByText('****9999');
+
+    await user.click(screen.getByRole('button', { name: 'Merge into Dana Synthetic (existing)' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Merge into a different client' }));
+    const options = await within(screen.getByRole('dialog')).findByRole('list', { name: 'Matching clients' });
+    expect(within(options).getAllByRole('button').map((button) => button.textContent)).toEqual(['Bea Sample']);
+    expect(mocks.practice.listClients).toHaveBeenCalledWith(expect.objectContaining({ client_type: 'individual', archived: 'active' }), expect.any(AbortSignal));
+
+    await user.click(within(options).getByRole('button', { name: 'Bea Sample' }));
+    expect(await screen.findByText('****7777')).toBeTruthy();
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+
+    await user.click(screen.getByRole('button', { name: 'Merge into Dana Synthetic (existing)' }));
+    expect(screen.queryByText('****7777')).toBeNull();
+    expect(screen.getByText(/Loading the client on file/)).toBeTruthy();
+    await act(async () => { releaseA(existingClient); });
+    expect(await screen.findByText('****9999')).toBeTruthy();
+  });
+
+  it('says plainly when merging will replace the client’s bank details', async () => {
+    const user = userEvent.setup();
+    renderAt(`/tax/intake/${ID}`);
+    await user.click(await screen.findByRole('button', { name: 'Merge into Dana Synthetic (existing)' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('contact details already on file aren’t overwritten');
+    expect(dialog.textContent).toContain('bank details on file are kept');
+    expect(dialog.textContent).not.toContain('existing bank details will be replaced');
+    await user.click(within(dialog).getByRole('checkbox', { name: /Replace the bank details on file/ }));
+    expect(dialog.textContent).toContain('Dana Synthetic (existing)’s existing bank details will be replaced with the ones from this form.');
+  });
+
+  it('reloads the client after a review, so details the merge filled in show at once', async () => {
+    const user = userEvent.setup();
+    mocks.practice.getClient.mockResolvedValueOnce(existingClient).mockResolvedValueOnce({ ...existingClient, mailing_address: '1 Sample Way' });
+    mocks.review.merge.mockResolvedValue({ submission: { ...reviewed('merged'), tax_client_id: 11 } });
+    renderAt(`/tax/intake/${ID}`);
+    await user.click(await screen.findByRole('button', { name: 'Merge into Dana Synthetic (existing)' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^Merge$/ }));
+    expect(await screen.findByText('1 Sample Way')).toBeTruthy();
+    expect(mocks.practice.getClient).toHaveBeenCalledTimes(2);
+    expect(mocks.practice.getClient).toHaveBeenLastCalledWith(11, expect.any(AbortSignal));
+  });
+
+  it('starts fresh when moving straight to another submission', async () => {
+    const user = userEvent.setup();
+    mocks.review.get.mockImplementation((id: string) => Promise.resolve(id === ID ? submission() : submission({ id: OTHER_ID, first_name: 'Lee', matched_tax_client: null })));
+    mocks.review.keepSeparate.mockResolvedValue({ submission: reviewed('kept_separate') });
+    renderWithNext(`/tax/intake/${ID}`);
+    await user.click(await screen.findByRole('button', { name: 'Keep separate' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Keep separate' }));
+    expect(await screen.findByText(/Kept separate: a new client was added/)).toBeTruthy();
+
+    await user.click(screen.getByRole('link', { name: 'Next form' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Lee Synthetic' })).toBeTruthy();
+    expect(screen.queryByText(/Kept separate: a new client was added/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Add as new client' })).toBeTruthy();
   });
 });

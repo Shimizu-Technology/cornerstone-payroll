@@ -32,7 +32,20 @@ export const INTAKE_OUTCOME_DONE: Record<IntakeReviewOutcome, string> = {
 export const intakeName = (item: { first_name: string | null; last_name: string | null }): string =>
   [item.first_name, item.last_name].filter(Boolean).join(' ') || 'No name given';
 
-/** A refused review, in plain English. */
+const UNCONFIRMED = 'Reload the page to check whether the decision went through before you try again.';
+
+/** A submission or the queue that couldn't be loaded, in plain English. Loading changes nothing. */
+export function intakeLoadProblem(error: unknown, fallback: string): string {
+  if (error instanceof ApiError && error.status === 404) return 'That submission isn’t in your practice. It may have been removed.';
+  if (error instanceof ApiError && error.status === 0) return error.message;
+  return validationMessage(error, fallback);
+}
+
+/**
+ * A review that failed, in plain English. Only a refusal (4xx) proves nothing
+ * changed; after a lost connection or a server error the decision may have
+ * gone through, so staff are told to reload and check.
+ */
 export function intakeReviewProblem(error: unknown, fallback = 'The review couldn’t be saved.'): string {
   switch (errorCode(error)) {
     case 'tax_intake_already_reviewed':
@@ -47,5 +60,7 @@ export function intakeReviewProblem(error: unknown, fallback = 'The review could
       break;
   }
   if (error instanceof ApiError && error.status === 404) return 'That submission or client isn’t in your practice any more. Go back to the queue.';
-  return `${validationMessage(error, fallback)} Nothing was changed.`;
+  if (error instanceof ApiError && error.status >= 400 && error.status < 500) return `${validationMessage(error, fallback)} Nothing was changed.`;
+  if (error instanceof ApiError && error.status === 0) return `The connection was interrupted. ${UNCONFIRMED}`;
+  return `The server didn’t confirm the decision. ${UNCONFIRMED}`;
 }

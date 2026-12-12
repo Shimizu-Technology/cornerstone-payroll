@@ -8,7 +8,7 @@ const STANDALONE_SITE: WebsiteSiteData = {
   site: {
     site_host_label: 'intake',
     template_key: 'accounting_tax_firm',
-    branding: { display_name: 'Your tax office' },
+    branding: { display_name: 'Tax intake' },
     seo_metadata: { title_template: '%s', robots_index: false },
   },
   pages: [],
@@ -22,5 +22,6 @@ const STANDALONE_SITE: WebsiteSiteData = {
  * its name, colors, and contact details.
  */
 export function PublicTaxIntake(): ReactElement {
-  return <PublicWebsite data={readEmbeddedSiteData() ?? STANDALONE_SITE} basePath="" />;
+  const embedded = readEmbeddedSiteData();
+  return embedded ? <PublicWebsite data={embedded} basePath="" /> : <PublicWebsite data={STANDALONE_SITE} basePath="" officeName="the tax office" />;
 }

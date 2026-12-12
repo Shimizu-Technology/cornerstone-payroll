@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent, type ReactElement } from 'react';
 import { AlertTriangle, CheckCircle2, FileText, Loader2, RotateCcw, ShieldCheck, Upload } from 'lucide-react';
 import { formatBytes } from '@/lib/tax-portal';
-import { FallbackContact } from './InquiryForm';
+import { FallbackGuidance } from './InquiryForm';
 import type { SiteColors } from './site-data';
 import { UPLOAD_CATEGORIES } from './tax-intake-fields';
 import { uploadIntakeDocument, type IntakeReceipt, type UploadLimits } from './submit-tax-intake';
@@ -30,6 +30,8 @@ interface TaxIntakeDocumentsProps {
   branding: WebsiteBranding;
   siteName: string;
   colors: SiteColors;
+  /** Front-desk kiosk: the office's contact details show as text, never as links. */
+  kiosk: boolean;
   /** Whether a file is waiting or sending, so a kiosk countdown can wait for it. */
   onBusyChange: (busy: boolean) => void;
   /** A file finished (or failed): the visitor is still here. */
@@ -41,7 +43,7 @@ interface TaxIntakeDocumentsProps {
  * with the remaining files and space always in view. Files stay in memory
  * only; unmounting (a kiosk reset) cancels the upload in flight.
  */
-export function TaxIntakeDocuments({ receipt, branding, siteName, colors, onBusyChange, onActivity }: TaxIntakeDocumentsProps): ReactElement {
+export function TaxIntakeDocuments({ receipt, branding, siteName, colors, kiosk, onBusyChange, onActivity }: TaxIntakeDocumentsProps): ReactElement {
   const id = useId();
   const [category, setCategory] = useState('w2');
   const [items, setItems] = useState<UploadItem[]>([]);
@@ -103,7 +105,9 @@ export function TaxIntakeDocuments({ receipt, branding, siteName, colors, onBusy
     let roomFiles = filesLeft;
     let roomBytes = bytesLeft;
     for (const file of files) {
-      const extension = file.name.split('.').pop()?.toLowerCase() ?? '';
+      // A name with no dot (or only a leading one) has no extension at all.
+      const dot = file.name.lastIndexOf('.');
+      const extension = dot > 0 ? file.name.slice(dot + 1).toLowerCase() : '';
       if (!ALLOWED_EXTENSIONS.includes(extension)) problems.push(`${file.name}: use a PDF, PNG, or JPEG.`);
       else if (file.size === 0) problems.push(`${file.name}: this file is empty.`);
       else if (file.size > limits.max_file_bytes) problems.push(`${file.name}: each file can be up to ${formatBytes(limits.max_file_bytes)}.`);
@@ -152,8 +156,7 @@ export function TaxIntakeDocuments({ receipt, branding, siteName, colors, onBusy
       {unavailable && (
         <div role="alert" className="mt-5 rounded-xl border border-slate-300 bg-slate-50 p-4 text-slate-900">
           <p className="font-semibold">Uploads aren’t working right now.</p>
-          <p className="mt-1 text-sm text-slate-700">Your answers were already sent. Try again in a few minutes, or bring your documents to {siteName}:</p>
-          <FallbackContact branding={branding} />
+          <FallbackGuidance branding={branding} siteName={siteName} kiosk={kiosk} lead="Your answers were already sent. Try again in a few minutes, or bring your documents to the office" />
         </div>
       )}
 

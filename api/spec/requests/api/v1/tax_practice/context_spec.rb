@@ -96,11 +96,16 @@ RSpec.describe "Api::V1::TaxPractice::Context", type: :request do
       OrganizationModuleSwitch.create!(organization: organization, key: OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY,
         turned_on_at: Time.current)
     end
+    # The switch alone isn't enough: org.tax_practice must be entitled too.
+    get context_path, headers: sign_in(tax_only)
+    expect(response.parsed_body["client_portal_active"]).to be(false)
+
+    intake_entitle!(organization)
     get context_path, headers: sign_in(tax_only)
     expect(response.parsed_body["client_portal_active"]).to be(true)
   end
 
-  it "says whether Public Personal Tax Intake is on, so the Intake Match Review queue stays dark until it is (#991)" do
+  it "says whether Public Personal Tax Intake is on and entitled, so the Intake Match Review queue stays dark until it is (#991)" do
     grant!(tax_only)
     workspace_on!
 
@@ -112,6 +117,10 @@ RSpec.describe "Api::V1::TaxPractice::Context", type: :request do
       OrganizationModuleSwitch.create!(organization: organization, key: OrganizationModuleSwitch::TAX_PRACTICE_PUBLIC_INTAKE_KEY,
         turned_on_at: Time.current)
     end
+    get context_path, headers: sign_in(tax_only)
+    expect(response.parsed_body).to include("public_intake_active" => false, "client_portal_active" => false)
+
+    intake_entitle!(organization)
     get context_path, headers: sign_in(tax_only)
     expect(response.parsed_body).to include("public_intake_active" => true, "client_portal_active" => false)
   end

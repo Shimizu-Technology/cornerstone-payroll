@@ -72,7 +72,7 @@ function readLimits(value: unknown): UploadLimits | null {
  * stored submission (network failure, 403, 404, 429, 503) is unavailable, so
  * the page shows the office's phone and email instead.
  */
-export async function submitTaxIntake(payload: Record<string, unknown>, apiBase: string = PUBLIC_API_BASE): Promise<IntakeSubmitResult> {
+export async function submitTaxIntake(payload: Record<string, unknown>, signal?: AbortSignal, apiBase: string = PUBLIC_API_BASE): Promise<IntakeSubmitResult> {
   let response: Response;
   try {
     response = await trackedFetch(`${apiBase}/public/tax_intake/submissions`, {
@@ -80,6 +80,7 @@ export async function submitTaxIntake(payload: Record<string, unknown>, apiBase:
       credentials: 'omit',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ submission: payload }),
+      signal,
     });
   } catch {
     return { kind: 'unavailable' };

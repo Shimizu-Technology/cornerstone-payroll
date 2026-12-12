@@ -3,7 +3,7 @@ import { Link, useLocation, useParams } from 'react-router';
 import { ArrowLeft, CheckCircle2, FileText, Link2, UserPlus, Users, XCircle } from 'lucide-react';
 import { IntakeQueueOff } from '@/components/tax/intake/IntakeQueueOff';
 import { IntakeStatusBadge } from '@/components/tax/intake/IntakeStatusBadge';
-import { INTAKE_OUTCOME_DONE, INTAKE_SOURCE_LABELS, intakeName, intakeReviewProblem, TAX_INTAKE_PATH } from '@/components/tax/intake/intakeCopy';
+import { INTAKE_OUTCOME_DONE, INTAKE_SOURCE_LABELS, intakeLoadProblem, intakeName, intakeReviewProblem, TAX_INTAKE_PATH } from '@/components/tax/intake/intakeCopy';
 import { CheckboxRow, ConfirmDialog } from '@/components/tax/TaxFormParts';
 import { ClientPicker } from '@/components/tax/TaxPickers';
 import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
@@ -13,11 +13,10 @@ import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ApiError } from '@/services/api';
 import {
   DOCUMENT_CATEGORY_LABELS, errorCode, FILING_STATUS_LABELS, formatFileSize, guamDateTime, SCAN_STATUS_LABELS, taxClientPath, taxReturnPath,
 } from '@/lib/tax-practice';
-import { taxPracticeApi, type TaxClientDetail, type TaxDocumentCategory, type TaxFilingStatus, type TaxScanStatus } from '@/services/tax-practice';
+import { taxPracticeApi, type TaxClientDetail, type TaxClientSummary, type TaxDocumentCategory, type TaxFilingStatus, type TaxScanStatus } from '@/services/tax-practice';
 import { taxIntakeReviewApi, type IntakeAnswers, type IntakeReviewOutcome, type IntakeSubmissionDetail } from '@/services/tax-intake-review';
 
 interface ReviewDone {
@@ -28,12 +27,16 @@ interface ReviewDone {
 /** One submission in Intake review (#991): the answers beside the client on file, and the decision. */
 export function TaxIntakeSubmissionDetail(): ReactElement {
   const context = useTaxPractice();
+  const { submissionId = '' } = useParams();
   if (context.public_intake_active !== true) return <IntakeQueueOff />;
-  return <SubmissionDetail />;
+  // Keyed by the submission, so moving to another one starts with a clean merge target and outcome.
+  return <SubmissionDetail key={submissionId} submissionId={submissionId} />;
 }
 
-function SubmissionDetail(): ReactElement {
-  const { submissionId = '' } = useParams();
+/** Only active individual clients can take a merge; the server checks this too. */
+const isMergeTarget = (client: TaxClientSummary): boolean => client.client_type === 'individual' && !client.internal && !client.archived;
+
+function SubmissionDetail({ submissionId }: { submissionId: string }): ReactElement {
   const location = useLocation();
   const returnTo = typeof (location.state as { returnTo?: unknown } | null)?.returnTo === 'string' ? (location.state as { returnTo: string }).returnTo : '';
   const backPath = `${TAX_INTAKE_PATH}${returnTo.startsWith('?') ? returnTo : ''}`;
@@ -43,6 +46,8 @@ function SubmissionDetail(): ReactElement {
   const [target, setTarget] = useState<{ id: number; name: string } | null>(null);
   const [client, setClient] = useState<TaxClientDetail>();
   const [clientError, setClientError] = useState(false);
+  // Bumped after a review, so fields the review just filled on the client show without a reload.
+  const [clientRefresh, setClientRefresh] = useState(0);
   const [confirming, setConfirming] = useState<IntakeReviewOutcome | null>(null);
   const [replaceBank, setReplaceBank] = useState(false);
   const [actionError, setActionError] = useState<string>();
@@ -60,9 +65,7 @@ function SubmissionDetail(): ReactElement {
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        setLoadError(error instanceof ApiError && error.status === 404
-          ? 'That submission isn’t in your practice. It may have been removed.'
-          : intakeReviewProblem(error, 'This submission couldn’t be loaded.').replace(' Nothing was changed.', ''));
+        setLoadError(intakeLoadProblem(error, 'This submission couldn’t be loaded.'));
       });
     return () => controller.abort();
   }, [submissionId, attempt]);
@@ -80,7 +83,10 @@ function SubmissionDetail(): ReactElement {
       .then((next) => { if (!controller.signal.aborted) setClient(next); })
       .catch(() => { if (!controller.signal.aborted) { setClient(undefined); setClientError(true); } });
     return () => controller.abort();
-  }, [comparedId]);
+  }, [comparedId, clientRefresh]);
+  // Never another client's values under this one's name while it loads.
+  const comparedClient = comparedId && client?.id === comparedId ? client : undefined;
+  const clientLoading = Boolean(comparedId) && !comparedClient && !clientError;
 
   const open = (outcome: IntakeReviewOutcome): void => {
     setActionError(undefined);
@@ -103,6 +109,7 @@ function SubmissionDetail(): ReactElement {
           : confirming === 'reject' ? await taxIntakeReviewApi.reject(submission.id)
             : await taxIntakeReviewApi.merge(submission.id, { tax_client_id: target?.id, replace_bank_details: replaceBank });
       setSubmission(result.submission);
+      setClientRefresh((value) => value + 1);
       setDone({ outcome: confirming, storagePurged: result.storage_purged });
       setConfirming(null);
       globalThis.scrollTo?.({ top: 0, behavior: 'smooth' });
@@ -202,7 +209,7 @@ function SubmissionDetail(): ReactElement {
       )}
 
       <TaxPanelErrorBoundary resetKey={`${submission.id}:${comparedId ?? 'none'}`} title="The comparison couldn’t be shown." description="The answers are safe. Reload the page to try again.">
-        <Comparison answers={answers} client={client} clientName={pending ? target?.name : undefined} clientError={clientError} />
+        <Comparison answers={answers} client={comparedClient} loading={clientLoading} clientName={pending ? target?.name : undefined} clientError={clientError} />
       </TaxPanelErrorBoundary>
 
       <TaxPanelErrorBoundary resetKey={submission.id} title="The documents couldn’t be shown." description="Nothing was lost. Reload the page to try again.">
@@ -240,7 +247,7 @@ function SubmissionDetail(): ReactElement {
           : confirming === 'keep_separate' ? `Keep ${name} separate?`
             : confirming === 'merge' ? (target ? `Merge into ${targetName}?` : 'Merge into which client?')
               : 'Reject this form?'}
-        description={confirmText(confirming, { name, matchedName: matched?.display_name, targetName, year, attachable, total: liveDocuments.length })}
+        description={confirmText(confirming, { name, matchedName: matched?.display_name, targetName, year, attachable, total: liveDocuments.length, replaceBank: hasBank && replaceBank })}
         confirmLabel={confirming === 'approve_new' ? 'Add as new client' : confirming === 'keep_separate' ? 'Keep separate' : confirming === 'merge' ? 'Merge' : 'Reject form'}
         danger={confirming === 'reject'}
         busy={busy}
@@ -256,7 +263,9 @@ function SubmissionDetail(): ReactElement {
                 value={target?.id ?? null}
                 name={target?.name ?? ''}
                 onPick={(picked) => setTarget(picked ? { id: picked.id, name: picked.display_name } : null)}
-                emptyHint="No active client matches. Add this person as a new client instead."
+                emptyHint="No active individual client matches. Add this person as a new client instead."
+                clientType="individual"
+                eligible={isMergeTarget}
               />
             )}
             {matched && target?.id === matched.id && (
@@ -281,7 +290,7 @@ function SubmissionDetail(): ReactElement {
 }
 
 function confirmText(outcome: IntakeReviewOutcome | null, facts: {
-  name: string; matchedName?: string; targetName: string; year?: number | null; attachable: number; total: number;
+  name: string; matchedName?: string; targetName: string; year?: number | null; attachable: number; total: number; replaceBank: boolean;
 }): ReactNode {
   const files = facts.attachable === 1 ? 'the 1 uploaded file' : `the ${facts.attachable} uploaded files`;
   const attach = facts.attachable > 0 ? ` and ${files} that passed or are waiting for the virus check are attached` : '';
@@ -293,7 +302,9 @@ function confirmText(outcome: IntakeReviewOutcome | null, facts: {
     case 'keep_separate':
       return `A new client is created even though the email matches ${facts.matchedName ?? 'an existing client'}, with ${returnText}${attach}. ${facts.matchedName ?? 'The existing client'} isn’t changed. ${revoke}`;
     case 'merge':
-      return `Blank contact details on ${facts.targetName} are filled from the form; nothing already on file is overwritten. ${facts.targetName}’s ${facts.year ? `${facts.year} ` : ''}return is used, or created if there isn’t one${attach}. ${revoke}`;
+      return `Blank contact details on ${facts.targetName} are filled from the form; contact details already on file aren’t overwritten. ${facts.replaceBank
+        ? `${facts.targetName}’s existing bank details will be replaced with the ones from this form.`
+        : `${facts.targetName}’s bank details on file are kept; the form’s are added only if there are none.`} ${facts.targetName}’s ${facts.year ? `${facts.year} ` : ''}return is used, or created if there isn’t one${attach}. ${revoke}`;
     case 'reject':
       return `No client is created${facts.total > 0 ? `, and the ${facts.total === 1 ? 'uploaded file is' : `${facts.total} uploaded files are`} deleted` : ''}. ${revoke} This can’t be undone.`;
     default:
@@ -342,8 +353,8 @@ const filing = (value: string | null | undefined): string | undefined => (value 
  * The answers beside the client on file, field by field. Birth dates and bank
  * numbers are the API's masked values on both sides; nothing here reveals them.
  */
-function Comparison({ answers, client, clientName, clientError }: {
-  answers: IntakeAnswers; client?: TaxClientDetail; clientName?: string; clientError: boolean;
+function Comparison({ answers, client, loading, clientName, clientError }: {
+  answers: IntakeAnswers; client?: TaxClientDetail; loading: boolean; clientName?: string; clientError: boolean;
 }): ReactElement {
   const onFile = Boolean(client);
   const rows: Array<[string, string | undefined, string | undefined]> = [
@@ -375,6 +386,7 @@ function Comparison({ answers, client, clientName, clientError }: {
   return (
     <section aria-labelledby="intake-compare" className="rounded-2xl border border-neutral-200 bg-white p-4 sm:p-6">
       <h2 id="intake-compare" className="text-base font-bold text-neutral-950">{onFile ? 'Answers beside the client on file' : 'Answers from the form'}</h2>
+      {loading && <p role="status" className="mt-1 text-sm text-neutral-600">Loading the client on file{clientName ? ` (${clientName})` : ''}…</p>}
       {clientError && <p className="mt-1 text-sm text-danger-700">The client on file couldn’t be loaded, so only the form’s answers show.</p>}
       {answers.bank_details_scrubbed && <p className="mt-1 text-sm text-neutral-600">Bank numbers from the form were moved to the client or removed when it was reviewed.</p>}
       <div className={`mt-3 hidden gap-4 border-b border-neutral-200 pb-2 text-xs font-semibold uppercase tracking-wide text-neutral-600 sm:grid ${onFile ? 'sm:grid-cols-[12rem_minmax(0,1fr)_minmax(0,1fr)]' : 'sm:grid-cols-[12rem_minmax(0,1fr)]'}`}>

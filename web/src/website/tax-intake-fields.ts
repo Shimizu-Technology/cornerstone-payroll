@@ -189,6 +189,12 @@ const SERVER_MESSAGES: Record<string, string> = {
   bank_routing_number: 'The office couldn’t accept this routing number. Check it against a check or your bank’s website.',
   bank_account_number: 'Check the account number.',
   notice_acknowledged: 'Check the box to confirm you read how the office uses your answers.',
+  has_prior_year_return: 'Answer again whether you filed a tax return last year.',
+  has_crypto_transactions: 'Answer again whether you bought, sold, or traded cryptocurrency.',
+  wants_direct_deposit: 'Choose again whether you want your refund by direct deposit.',
+  notification_preference: 'Choose again whether you want email updates.',
+  source: 'This form couldn’t be sent from here. Reload the page and try again.',
+  submission: 'Some answers couldn’t be saved as they are. Check each step, then send again.',
 };
 
 /** The API names invalid fields, never their values; turn them into messages. */

@@ -4,7 +4,7 @@ import { ChevronLeft, ChevronRight, Link2 } from 'lucide-react';
 import { FilterChip, FilterChipRow } from '@/components/tax/FilterChipRow';
 import { IntakeStatusBadge } from '@/components/tax/intake/IntakeStatusBadge';
 import { IntakeQueueOff } from '@/components/tax/intake/IntakeQueueOff';
-import { INTAKE_SOURCE_LABELS, INTAKE_STATUSES, INTAKE_STATUS_LABELS, intakeName, intakeReviewProblem, taxIntakeSubmissionPath } from '@/components/tax/intake/intakeCopy';
+import { INTAKE_SOURCE_LABELS, INTAKE_STATUSES, INTAKE_STATUS_LABELS, intakeLoadProblem, intakeName, taxIntakeSubmissionPath } from '@/components/tax/intake/intakeCopy';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -58,7 +58,7 @@ function IntakeQueue(): ReactElement {
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setResult(undefined);
-        setLoadError(intakeReviewProblem(error, 'Intake submissions couldn’t be loaded.').replace(' Nothing was changed.', ''));
+        setLoadError(intakeLoadProblem(error, 'Intake submissions couldn’t be loaded.'));
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
@@ -93,6 +93,18 @@ function IntakeQueue(): ReactElement {
         <div className="space-y-2" role="status" aria-label="Loading intake submissions">
           {[0, 1, 2].map((row) => <Skeleton key={row} className="h-14 w-full rounded-xl" />)}
         </div>
+      ) : result && result.items.length === 0 && page > 1 ? (
+        // A later page came back empty (reviewed since): keep a way back instead of a bare "nothing here".
+        <div className="rounded-2xl border border-dashed border-neutral-300 bg-white px-5 py-10 text-center">
+          <h2 className="text-base font-bold text-neutral-950">Nothing more on page {page}</h2>
+          <p className="mt-1 text-sm text-neutral-600">These forms may have been reviewed since you opened this page.</p>
+          <nav aria-label="Intake pages" className="mt-4 flex flex-col items-center justify-center gap-2 sm:flex-row">
+            <Button type="button" variant="outline" onClick={() => setParam({ page: page - 1 > 1 ? String(page - 1) : null }, false)}>
+              <ChevronLeft aria-hidden="true" className="mr-1 h-4 w-4" />Previous page
+            </Button>
+            <Button type="button" variant="ghost" onClick={() => setParam({ page: null }, false)}>Back to the first page</Button>
+          </nav>
+        </div>
       ) : result && result.items.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-neutral-300 bg-white px-5 py-10 text-center">
           <h2 className="text-base font-bold text-neutral-950">{pending ? 'Nothing waiting for review' : `Nothing ${INTAKE_STATUS_LABELS[status].toLowerCase()} yet`}</h2>
@@ -125,39 +137,38 @@ function IntakeQueue(): ReactElement {
             <Table stickyHeader containerClassName="max-h-[calc(100dvh-20rem)] min-h-64" aria-label="Intake submissions">
               <TableHeader>
                 <TableRow>
-                  <TableHead stickyLeft className="z-30 min-w-44 bg-neutral-50">Name</TableHead>
-                  <TableHead className="bg-neutral-50">Email</TableHead>
-                  <TableHead className="bg-neutral-50">Same email as</TableHead>
-                  <TableHead className="bg-neutral-50">Tax year</TableHead>
-                  <TableHead className="bg-neutral-50">From</TableHead>
-                  <TableHead className="whitespace-nowrap bg-neutral-50">Received</TableHead>
-                  <TableHead className="bg-neutral-50 text-right">Files</TableHead>
-                  <TableHead className="bg-neutral-50">Status</TableHead>
+                  <TableHead stickyLeft className="z-30 min-w-44 bg-neutral-50 px-4!">Name and email</TableHead>
+                  <TableHead className="bg-neutral-50 px-3!">Same email as</TableHead>
+                  <TableHead className="whitespace-nowrap bg-neutral-50 px-3!">Tax year</TableHead>
+                  <TableHead className="bg-neutral-50 px-3!">From</TableHead>
+                  <TableHead className="whitespace-nowrap bg-neutral-50 px-3!">Received</TableHead>
+                  <TableHead className="bg-neutral-50 px-3! text-right">Files</TableHead>
+                  <TableHead className="bg-neutral-50 px-3!">Status</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody className="bg-white">
                 {result.items.map((item) => (
                   <TableRow key={item.id} className="bg-white">
-                    <TableCell stickyLeft className="bg-white py-3">
-                      <Link to={taxIntakeSubmissionPath(item.id)} state={{ returnTo }} className="inline-flex min-h-10 max-w-[14rem] items-center truncate font-semibold text-primary-800 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
-                        {intakeName(item)}
+                    <TableCell stickyLeft className="max-w-[17rem] bg-white px-4! py-2!">
+                      <Link to={taxIntakeSubmissionPath(item.id)} state={{ returnTo }} className="flex min-h-10 min-w-0 flex-col justify-center font-semibold text-primary-800 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+                        <span className="truncate">{intakeName(item)}</span>
+                        <span className="truncate text-xs font-normal text-neutral-600">{item.email ?? 'No email'}</span>
                       </Link>
                     </TableCell>
-                    <TableCell className="max-w-[16rem] truncate py-3 text-neutral-700">{item.email ?? '—'}</TableCell>
-                    <TableCell className="py-3">
+                    <TableCell className="px-3! py-2!">
                       {item.matched_tax_client
                         ? (
-                          <Link to={taxClientPath(item.matched_tax_client.id)} className="inline-flex min-h-10 max-w-[14rem] items-center gap-1.5 rounded-full bg-warning-50 px-2.5 text-sm font-semibold text-warning-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+                          <Link to={taxClientPath(item.matched_tax_client.id)} className="inline-flex min-h-10 max-w-[13rem] items-center gap-1.5 rounded-full bg-warning-50 px-2.5 text-sm font-semibold text-warning-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
                             <Link2 aria-hidden="true" className="h-4 w-4 shrink-0" /><span className="truncate">{item.matched_tax_client.display_name}</span>
                           </Link>
                         )
                         : <span className="text-neutral-500">—</span>}
                     </TableCell>
-                    <TableCell className="py-3 tabular-nums text-neutral-700">{item.tax_year ?? '—'}</TableCell>
-                    <TableCell className="whitespace-nowrap py-3 text-neutral-700">{INTAKE_SOURCE_LABELS[item.source]}</TableCell>
-                    <TableCell className="whitespace-nowrap py-3 text-neutral-700">{guamDateTime(item.submitted_at)}</TableCell>
-                    <TableCell className="py-3 text-right tabular-nums text-neutral-700">{item.upload_files_count}</TableCell>
-                    <TableCell className="py-3"><IntakeStatusBadge status={item.status} /></TableCell>
+                    <TableCell className="px-3! py-2! tabular-nums text-neutral-700">{item.tax_year ?? '—'}</TableCell>
+                    <TableCell className="px-3! py-2! text-neutral-700">{INTAKE_SOURCE_LABELS[item.source]}</TableCell>
+                    <TableCell className="px-3! py-2! text-neutral-700">{guamDateTime(item.submitted_at)}</TableCell>
+                    <TableCell className="px-3! py-2! text-right tabular-nums text-neutral-700">{item.upload_files_count}</TableCell>
+                    <TableCell className="px-3! py-2!"><IntakeStatusBadge status={item.status} /></TableCell>
                   </TableRow>
                 ))}
               </TableBody>

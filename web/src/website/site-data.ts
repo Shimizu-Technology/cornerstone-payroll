@@ -161,6 +161,16 @@ export function siteColors(primary: string | undefined, accent: string | undefin
   return { primary: safePrimary, onPrimary: safePrimary === brand ? onPrimary : '#ffffff', ink, accent: safeAccent };
 }
 
+/** Whether the site gives a phone number or email a visitor could use when a form can't be sent. */
+export function hasDirectContact(branding: { contact_phone?: string; contact_email?: string }): boolean {
+  return Boolean(branding.contact_phone?.trim() || branding.contact_email?.trim());
+}
+
+/** A name that starts a sentence: "the tax office" becomes "The tax office"; a firm's own name is unchanged. */
+export function sentenceStart(name: string): string {
+  return name ? name.charAt(0).toUpperCase() + name.slice(1) : name;
+}
+
 export function formatTitle(template: string | undefined, title: string, siteName: string): string {
   if (template && template.includes('%s')) return template.replace('%s', title);
   return title === siteName ? siteName : `${title} | ${siteName}`;
