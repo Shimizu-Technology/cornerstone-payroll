@@ -35,7 +35,8 @@ module MfaEnforceable
   # to set one up; an enrolled login whose session skipped the second step gets
   # mfa_required, so it signs in again and finishes it.
   def render_mfa_required(user = nil)
-    user = nil if user.is_a?(Exception)
+    # rescue_from passes the exception; the request's own login stands in.
+    user = @current_user if user.nil? || user.is_a?(Exception)
     render json: MfaPolicy.denial_body(@clerk_token_payload, user: user), status: :forbidden
   end
 end

@@ -16,6 +16,9 @@ RSpec.describe PhoneSecondFactor do
   let(:cache) { ActiveSupport::Cache::MemoryStore.new }
   let(:payload) { { "sub" => "user_phone", "sid" => "sess_1", "fva" => [ 0, 0 ], "two_factor_enabled" => true } }
 
+  # Each call below stands for its own request.
+  before { Current.reset }
+
   def clerk_user(totp: false, phones: [ [ "+16715550123", false ] ])
     {
       "id" => "user_phone", "totp_enabled" => totp,
@@ -46,9 +49,13 @@ RSpec.describe PhoneSecondFactor do
     it "asks Clerk for the session's own user and remembers only a pass, per session" do
       allow(clerk).to receive(:fetch_user).with("user_phone").and_return(clerk_user(totp: true))
 
-      2.times { expect(described_class.verified?(phone_login, payload, clerk: clerk, cache: cache)).to be(true) }
+      2.times do
+        Current.reset
+        expect(described_class.verified?(phone_login, payload, clerk: clerk, cache: cache)).to be(true)
+      end
       expect(clerk).to have_received(:fetch_user).once
 
+      Current.reset
       described_class.verified?(phone_login, payload.merge("sid" => "sess_2"), clerk: clerk, cache: cache)
       expect(clerk).to have_received(:fetch_user).twice
     end
@@ -57,7 +64,19 @@ RSpec.describe PhoneSecondFactor do
       allow(clerk).to receive(:fetch_user).with("user_phone").and_return(clerk_user, clerk_user(totp: true))
 
       expect(described_class.verified?(phone_login, payload, clerk: clerk, cache: cache)).to be(false)
+      Current.reset
       expect(described_class.verified?(phone_login, payload, clerk: clerk, cache: cache)).to be(true)
+    end
+
+    it "asks Clerk once per request, and not at all for a Clerk user the request already read" do
+      allow(clerk).to receive(:fetch_user).with("user_phone").and_return(clerk_user)
+      2.times { described_class.verified?(phone_login, payload, clerk: clerk, cache: cache) }
+      expect(clerk).to have_received(:fetch_user).once
+
+      Current.reset
+      described_class.remember(clerk_user(totp: true))
+      expect(described_class.verified?(phone_login, payload, clerk: clerk, cache: cache)).to be(true)
+      expect(clerk).to have_received(:fetch_user).once
     end
 
     it "refuses when Clerk can't answer, for a token of another Clerk user, and for a login that isn't a phone sign-in" do

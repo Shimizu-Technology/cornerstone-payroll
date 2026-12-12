@@ -184,13 +184,13 @@ RSpec.describe "Employee app phone sign-in", type: :request do
 
       phone_activation(employee, token: emailed.token)
       expect(response).to have_http_status(:unprocessable_content)
-      expect(response.parsed_body).to eq("error" => EmployeeLinks::PHONE_CODE_ONLY, "code" => "code_retired")
+      expect(response.parsed_body).to eq("error" => EmployeeLinks::PHONE_CODE_ONLY, "code" => "phone_code_only")
 
       other = create(:employee, company: company, first_name: "Alex", last_name: "Cruz", email: nil, date_of_birth: Date.new(1988, 1, 2))
       client_code = printed_code!(other)
       client_code.link.update_columns(invite_code_issued_by_staff: false)
       phone_activation(other, code: client_code.code)
-      expect(response.parsed_body).to include("code" => "code_retired")
+      expect(response.parsed_body).to include("code" => "phone_code_only")
       expect(clerk).not_to have_received(:create_phone_user)
     end
 
@@ -263,6 +263,83 @@ RSpec.describe "Employee app phone sign-in", type: :request do
 
       expect(response.parsed_body).to include("next" => "sign_in")
       expect(clerk).not_to have_received(:delete_user)
+    end
+  end
+
+  describe "the rest of a phone sign-up's life" do
+    before { allow_phone_sign_in!(company) }
+
+    it "never offers phone sign-up for a demo company or in staging" do
+      demo = company.dup.tap { |copy| copy.demo = true }
+      expect(EmployeeLinks.phone_sign_in_allowed?(demo)).to be(false)
+
+      invite = printed_code!(employee)
+      allow(StagingOutboundPolicy).to receive(:staging?).and_return(true)
+      phone_activation(employee, code: invite.code)
+      expect(response).to have_http_status(:service_unavailable)
+      expect(clerk).not_to have_received(:create_phone_user)
+    end
+
+    it "deletes an unused phone sign-up's Clerk user on a resend, so the new invite starts clean" do
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+      allow(clerk).to receive(:lookup_user).with("user_phone_1").and_return(user: { "id" => "user_phone_1" })
+
+      resent = as_staff_in(company) { EmployeeLinks::Resend.call(link: invite.link.reload, actor: staff, delivery: "code") }
+
+      expect(clerk).to have_received(:delete_user).with("user_phone_1", email: nil)
+      expect(invite.link.reload.user).to have_attributes(pending_clerk_user_id: nil, invite_nonce_digest: nil)
+      phone_activation(employee, code: resent.code)
+      expect_sign_in_phone
+      expect(invite.link.reload.user.pending_clerk_user_id).to eq("user_phone_2")
+    end
+
+    it "keeps a phone sign-up someone already signed in with on a resend, and tells staff" do
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+      allow(clerk).to receive(:lookup_user).with("user_phone_1")
+        .and_return(user: { "id" => "user_phone_1", "last_sign_in_at" => 1.minute.ago.to_i * 1000 })
+
+      expect do
+        as_staff_in(company) { EmployeeLinks::Resend.call(link: invite.link.reload, actor: staff, delivery: "code") }
+      end.to raise_error(EmployeeLinks::SignUpAccepted)
+      expect(clerk).not_to have_received(:delete_user)
+      expect(invite.link.reload.user.pending_clerk_user_id).to eq("user_phone_1")
+    end
+
+    it "reopens the same person's closed, unfinished phone sign-up for a new invite, and only with its new Clerk user" do
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+      pending = invite.link.reload.user
+      as_staff_in(company) { EmployeeLinks::Revoke.call(link: invite.link.reload, actor: staff, reason: "Started over") }
+      expect(pending.reload).to have_attributes(active: false, deactivation_reason: "pending_sign_up_closed", pending_clerk_user_id: nil)
+
+      fresh = printed_code!(employee)
+      allow(clerk).to receive(:create_phone_user).and_return(success: false, status_code: 503)
+      phone_activation(employee, code: fresh.code)
+      expect(response).to have_http_status(:service_unavailable)
+      expect(pending.reload).to have_attributes(active: false)
+      expect(fresh.link.reload.user_id).to be_nil
+
+      allow(clerk).to receive(:create_phone_user).and_return(success: true, user_id: "user_phone_9")
+      phone_activation(employee, code: fresh.code)
+      expect_sign_in_phone
+      expect(pending.reload).to have_attributes(active: true, pending_clerk_user_id: "user_phone_9")
+      expect(fresh.link.reload.user_id).to eq(pending.id)
+    end
+
+    it "never reopens a phone sign-up an admin deactivated" do
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+      pending = invite.link.reload.user
+      as_staff_in(company) { EmployeeLinks::Revoke.call(link: invite.link.reload, actor: staff, reason: "Started over") }
+      pending.update_columns(deactivation_reason: "deactivated")
+
+      fresh = printed_code!(employee)
+      phone_activation(employee, code: fresh.code)
+
+      expect(response.parsed_body).to include("next" => "sign_in")
+      expect(pending.reload).not_to be_active
     end
   end
 

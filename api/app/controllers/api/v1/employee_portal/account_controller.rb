@@ -83,6 +83,7 @@ module Api
           message = case refusal
           when :code_retired then EmployeeLinks::CODE_RETIRED
           when :phone_sign_in_off then EmployeeLinks::PHONE_SIGN_IN_OFF
+          when :phone_code_only then EmployeeLinks::PHONE_CODE_ONLY
           else EmployeeLinks::EMAIL_MISMATCH
           end
           { error: message, code: refusal.to_s }

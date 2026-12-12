@@ -97,7 +97,7 @@ describe('phone sign-up', () => {
 
   it.each([
     ['phone_sign_in_off', "Phone sign-up isn't available for this employer. Use your email, or ask your manager."],
-    ['code_retired', 'Phone sign-up needs the printed sign-up code from your employer. Use your email, or ask your manager for a printed code.'],
+    ['phone_code_only', 'Phone sign-up needs the printed sign-up code from your employer. Use your email, or ask your manager for a printed code.'],
   ])('explains a %s refusal and offers the email instead', async (code, message) => {
     stubApi(() => ({ status: 422, body: { error: 'refused', code } }));
     render(<EmployeeApp />);
@@ -119,6 +119,24 @@ describe('phone sign-up', () => {
 
     expect(await screen.findByRole('heading', { level: 1, name: "We couldn't start a new account with that phone number" })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Use a different number' })).toBeTruthy();
+  });
+});
+
+describe('phone sign-up from an emailed invite link', () => {
+  it('offers only the email: phone sign-up needs a printed code', async () => {
+    window.history.pushState({}, '', '/activate#token=invite-token-g20-1234567890');
+    stubApi(() => ({ body: {} }));
+    render(<EmployeeApp />);
+
+    await screen.findByText('Your invite link is ready. Enter two details to continue.');
+    await userEvent.selectOptions(screen.getByLabelText('Month'), '4');
+    await userEvent.type(screen.getByLabelText('Day'), '12');
+    await userEvent.type(screen.getByLabelText('Year'), '1990');
+    await userEvent.type(screen.getByLabelText('Last 4 of your Social Security number'), '1234');
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Your email' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Use my phone number instead' })).toBeNull();
   });
 });
 

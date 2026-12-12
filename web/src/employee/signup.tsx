@@ -166,6 +166,7 @@ function failureOf(error: unknown): Failure {
     case 'email_mismatch': return 'email_mismatch';
     case 'code_retired': return 'code_retired';
     case 'phone_sign_in_off': return 'phone_sign_in_off';
+    case 'phone_code_only': return 'phone_code_only';
     case 'employee_app_unavailable': return 'employee_app_unavailable';
     case 'invalid':
     case 'not_found':
@@ -305,7 +306,8 @@ export function ActivateScreen(): ReactElement {
   const navigate = useNavigate();
   // Offered where the employer allows it, and on the shared address, where the
   // employer isn't known until the check (the API refuses it when it's off).
-  const phoneOffered = brand.phoneSignIn === true || brand.isFallback;
+  // Only for a printed code: an emailed invite link is for someone with email.
+  const phoneOffered = !token && (brand.phoneSignIn === true || brand.isFallback);
   const [method, setMethod] = useState<'email' | 'phone'>('email');
   const [phone, setPhone] = useState('');
   const [step, setStep] = useState<'details' | 'email' | 'sign_in'>('details');
@@ -368,7 +370,7 @@ export function ActivateScreen(): ReactElement {
         reload();
       }
       setRetryAfterSeconds(retryAfterOf(error));
-      setFailure(result === 'code_retired' && method === 'phone' ? 'phone_code_only' : result);
+      setFailure(result);
       // Wrong details: back to the step that has them.
       if (result === 'no_match') setStep('details');
       setWorking(false);

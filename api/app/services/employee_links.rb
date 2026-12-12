@@ -111,7 +111,8 @@ module EmployeeLinks
   # (REQUIRE_MFA): without it a text code would be the whole sign-in and the
   # whole step-up, so a SIM swap alone would open the account.
   def self.phone_sign_in_allowed?(company)
-    MfaPolicy.enabled? && company.present? && !company.demo? && CompanyFeatures.for(company).phone_sign_in?
+    MfaPolicy.enabled? && company.present? && !company.demo? && !company.organization&.demo? &&
+      CompanyFeatures.for(company).phone_sign_in?
   end
 
   # Why a phone sign-up can't finish, or nil when it can. Only a code staff
@@ -125,7 +126,7 @@ module EmployeeLinks
     return :phone_sign_in_off unless phone_sign_in_allowed?(link.company)
     return if staff_printed_code?(link)
 
-    :code_retired
+    :phone_code_only
   end
 
   def self.login_phone_taken?(phone, except_user_id: nil)

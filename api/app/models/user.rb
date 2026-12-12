@@ -61,6 +61,7 @@ class User < ApplicationRecord
   validates :email, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }, allow_nil: true
   validates :sign_in_phone_e164, uniqueness: true, format: { with: SIGN_IN_PHONE_PATTERN }, allow_nil: true
   validate :sign_in_phone_only_for_employee_logins
+  validate :email_or_sign_in_phone
   validates :name, presence: true
   validates :role, presence: true
   validates :company, presence: { message: :required }, unless: -> { tax_only? || tax_client? }
@@ -398,6 +399,14 @@ class User < ApplicationRecord
       self.deactivated_at = ApplicationRecord.database_now unless will_save_change_to_deactivated_at?
       self.deactivation_reason = "deactivated" unless will_save_change_to_deactivation_reason?
     end
+  end
+
+  # A login signs in by email or by phone, never both: an email added to a
+  # phone login would turn off its phone second-step rule (PhoneSecondFactor).
+  def email_or_sign_in_phone
+    return unless email.present? && sign_in_phone_e164.present?
+
+    errors.add(:email, "can't be added to a login that signs in with a phone number")
   end
 
   def sign_in_phone_only_for_employee_logins

@@ -33,13 +33,26 @@ module PhoneSecondFactor
     cached = read(cache, key)
     return cached unless cached.nil?
 
-    clerk_user = clerk.fetch_user(subject)
+    clerk_user = snapshot(subject) || clerk.fetch_user(subject)
     return false unless clerk_user
+
+    remember(clerk_user)
 
     # Only a pass is remembered, so setting up an authenticator counts at once.
     result = acceptable?(user, ClerkInvitationService.phone_summary(clerk_user))
     write(cache, key, true) if result
     result
+  end
+
+  # A Clerk user read earlier in this request (this request only).
+  def remember(clerk_user)
+    return unless clerk_user.is_a?(Hash) && clerk_user["id"].is_a?(String)
+
+    Current.clerk_user_snapshots = (Current.clerk_user_snapshots || {}).merge(clerk_user["id"] => clerk_user)
+  end
+
+  def snapshot(subject)
+    Current.clerk_user_snapshots&.dig(subject)
   end
 
   def acceptable?(user, summary)

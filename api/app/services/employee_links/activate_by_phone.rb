@@ -13,11 +13,13 @@ module EmployeeLinks
   # Outcomes: :sign_in_phone (sign in with a text code to finish), :sign_in
   # (one answer for every reason a new account can't start with that phone),
   # :failed, :unavailable, and, only for someone who already passed the check,
-  # :phone_sign_in_off and :code_retired (EmployeeLinks.sign_up_phone_refusal).
+  # :phone_sign_in_off and :phone_code_only (EmployeeLinks.sign_up_phone_refusal).
   class ActivateByPhone
-    REFUSALS = %i[phone_sign_in_off code_retired].freeze
+    REFUSALS = %i[phone_sign_in_off phone_code_only].freeze
     Result = Data.define(:outcome)
-    Prepared = Data.define(:link, :user, :generation)
+    # attach: the link gets this login (an earlier closed phone sign-up of the
+    # same person) only together with its new Clerk user (still_open?).
+    Prepared = Data.define(:link, :user, :generation, :attach)
 
     def self.call(...)
       new(...).call
@@ -62,51 +64,52 @@ module EmployeeLinks
       end
 
       pending = link.user
+      attach = false
       if pending
-        # A pending login an admin deactivated never restarts a sign-up, and
-        # one bound to an open email invitation finishes or is reset first.
+        # A pending login an admin deactivated never restarts a sign-up. One
+        # started by email moves to the phone only once Clerk confirms its
+        # invitation closed (PayrollInvitation#start_phone_sign_up).
         return :sign_in unless pending.portal_employee? && pending.awaiting_clerk_binding? && pending.active?
         return :sign_in if EmployeeLinks.login_phone_taken?(@phone, except_user_id: pending.id)
       else
-        pending = reusable_or_new_login(link)
+        pending, attach = reusable_or_new_login(link)
         return :sign_in unless pending
       end
 
       EmployeeLinks.audit!(link, "sign_up_started", actor: AuditActor.employee(link.employee), request: @request,
-        metadata: { sign_in: "phone", phone_last4: @phone[-4..], via: link.invite_delivery, terms_version: @terms_version }.compact)
-      Prepared.new(link: link, user: pending, generation: link.invite_generation)
+        metadata: { sign_in: "phone", phone_last4: @phone[-4..], via: link.invite_delivery, reused_login: (true if attach),
+                    terms_version: @terms_version }.compact)
+      Prepared.new(link: link, user: pending, generation: link.invite_generation, attach: attach)
     rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique
       :sign_in
     end
 
-    # A new pending login with this phone, or this same person's earlier
-    # phone sign-up that closed unfinished (EmployeeLinks.closed_pending_sign_up_for?),
-    # opened again. A phone held by any other login can't start one. A
-    # savepoint keeps the check's transaction usable if another sign-up takes
-    # the phone at the same moment.
+    # [login, attach]: a new pending login with this phone, or this same
+    # person's earlier phone sign-up that closed unfinished
+    # (EmployeeLinks.closed_pending_sign_up_for?), left as it is here: it is
+    # re-checked and reattached under its own lock, before the link's
+    # (still_open?), as the EmployeeLinks lock order requires. A phone held by
+    # any other login can't start one. A savepoint keeps the check's
+    # transaction usable if another sign-up takes the phone at the same moment.
     def reusable_or_new_login(link)
       existing = User.find_by(sign_in_phone_e164: @phone)
+      if existing
+        reusable = EmployeeLinks.closed_pending_sign_up_for?(existing, link.employee) && existing.email.blank?
+        return reusable ? [ existing, true ] : nil
+      end
+
       User.transaction(requires_new: true) do
-        if existing
-          next unless EmployeeLinks.closed_pending_sign_up_for?(existing, link.employee) && existing.email.blank?
-
-          # It never had a session, so no fence date carries over.
-          existing.update!(active: true, deactivated_at: nil, name: link.employee.display_name)
-          link.update!(user: existing)
-          next existing
-        end
-
         user = User.create!(role: :portal_employee, company: link.company, organization: link.company.organization,
           invitation_status: "pending", active: true, name: link.employee.display_name, email: nil,
           sign_in_phone_e164: @phone)
         link.update!(user: user)
-        user
+        [ user, false ]
       end
     end
 
     def start_clerk_sign_up(prepared)
       link = prepared.link
-      result = @invitations.start_phone_sign_up(prepared.user, phone: @phone,
+      result = @invitations.start_phone_sign_up(prepared.user, phone: @phone, attach: prepared.attach,
         metadata: { payroll_employee_link_id: link.id, payroll_invite_generation: prepared.generation }) do |user|
         still_open?(link.id, user, prepared)
       end
@@ -123,10 +126,18 @@ module EmployeeLinks
     # its phone rule must still pass, and the phone must still be free.
     def still_open?(link_id, user, prepared)
       link = EmployeeAccountLink.lock.find_by(id: link_id)
-      return false unless link&.invite_open? && link.invite_generation == prepared.generation && link.user_id == user.id
-      return false unless user.active? && EmployeeLinks.sign_up_phone_refusal(link).nil?
+      return false unless link&.invite_open? && link.invite_generation == prepared.generation
+      return false unless EmployeeLinks.sign_up_phone_refusal(link).nil?
+      return false if EmployeeLinks.login_phone_taken?(@phone, except_user_id: user.id)
 
-      !EmployeeLinks.login_phone_taken?(@phone, except_user_id: user.id)
+      if prepared.attach
+        # Still the same closed sign-up for this person, re-read under its lock.
+        return false unless link.user_id.nil? && EmployeeLinks.closed_pending_sign_up_for?(user, link.employee)
+
+        link.update!(user: user)
+        return true
+      end
+      link.user_id == user.id && user.active?
     end
   end
 end

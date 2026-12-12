@@ -45,7 +45,7 @@ export type EmployeeApiErrorKind =
   | 'mfa_enrollment_required' | 'mfa_required' | 'employee_app_unavailable'
   | 'email_code_daily_limit' | 'emergency_contact_limit' | 'personal_email_required' | 'address_on_file_changed'
   | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated' | 'terms_acceptance_required'
-  | 'email_mismatch' | 'code_retired' | 'phone_sign_in_off'
+  | 'email_mismatch' | 'code_retired' | 'phone_sign_in_off' | 'phone_code_only'
   | 'already_clocked_in' | 'not_clocked_in' | 'shift_on_break' | 'shift_mismatch' | 'overlapping_shift'
   | 'already_on_break' | 'not_on_break' | 'break_mismatch' | 'overlapping_break'
   | 'active_break_end_required' | 'no_active_break' | 'inconsistent_active_break' | 'invalid_break_time'
@@ -187,7 +187,8 @@ export function errorForStatus(
   if (status === 403 && code === 'employee_app_unavailable') return new EmployeeApiError('employee_app_unavailable', status);
   // Sign-up and claim name these only after the invite check passed
   // (EmployeeLinks::EMAIL_MISMATCH, CODE_RETIRED), so they reveal nothing.
-  if ((status === 403 || status === 422) && (code === 'email_mismatch' || code === 'code_retired' || code === 'phone_sign_in_off')) {
+  if ((status === 403 || status === 422) && (code === 'email_mismatch' || code === 'code_retired' || code === 'phone_sign_in_off'
+    || code === 'phone_code_only')) {
     return new EmployeeApiError(code, status);
   }
   // Any other 403 is treated like 404 so nothing leaks.

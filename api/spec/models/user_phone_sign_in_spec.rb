@@ -37,8 +37,13 @@ RSpec.describe User, "phone sign-in" do
     expect(employee_login(email: nil, sign_in_phone_e164: "+16715550123")).not_to be_valid
   end
 
-  it "is not a phone sign-in once the login has an email" do
-    expect(employee_login(email: "riley@example.net", sign_in_phone_e164: "+16715550123")).not_to be_phone_sign_in
+  it "never has both an email and a sign-in phone, so an admin can't add an email that would skip the phone rule" do
+    login = employee_login(email: nil, sign_in_phone_e164: "+16715550123").tap(&:save!)
+    login.email = "riley@example.net"
+
+    expect(login).not_to be_valid
+    expect(login.errors[:email]).to include("can't be added to a login that signs in with a phone number")
+    expect { login.update_columns(email: "riley@example.net") }.to raise_error(ActiveRecord::StatementInvalid, /users_email_or_sign_in_phone/)
   end
 
   it "normalizes typed numbers to +1 E.164 and refuses anything else" do

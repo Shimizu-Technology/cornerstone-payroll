@@ -210,7 +210,7 @@ class MfaPolicy
     return nil unless sid.is_a?(String) && sid.present?
     return nil if cache.nil? || cache.is_a?(ActiveSupport::Cache::NullStore)
 
-    [ "mfa_denial", user.id, source, denial_body(payload)[:code],
+    [ "mfa_denial", user.id, source, denial_body(payload, user: user)[:code],
       Digest::SHA256.hexdigest([ sid, ip_address.to_s ].join("|")) ].join(":")
   end
   private_class_method :denial_audit_key

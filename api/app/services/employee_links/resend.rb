@@ -61,7 +61,8 @@ module EmployeeLinks
 
         pending = @link.user if pending_sign_up?(@link.user)
         raise Error, CHANGED unless closed.fetch(:user_id) == pending&.id &&
-          closed.fetch(:invitation_id) == pending&.clerk_invitation_id
+          closed.fetch(:invitation_id) == pending&.clerk_invitation_id &&
+          closed.fetch(:phone_user_id, nil) == pending&.pending_clerk_user_id
 
         @link.claim_user = route_login(employee)
         @link.invited_by = @actor
@@ -101,7 +102,27 @@ module EmployeeLinks
           raise Error, UNCONFIRMED
         end
       end
-      { user_id: pending&.id, invitation_id: invitation_id }
+      { user_id: pending&.id, invitation_id: invitation_id, phone_user_id: close_phone_sign_up!(pending) }
+    end
+
+    # A phone sign-up's Clerk user (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md): one
+    # someone already signed in with is accepted, like an invitation; any
+    # other is deleted, so the new invite starts clean. Returns its id for the
+    # locked re-check.
+    def close_phone_sign_up!(pending)
+      phone_user_id = pending&.pending_clerk_user_id
+      return if phone_user_id.blank?
+
+      found = @clerk.lookup_user(phone_user_id)
+      raise Error, UNCONFIRMED if found.nil?
+
+      account = found[:user]
+      return phone_user_id unless account
+
+      raise SignUpAccepted, bindable?(pending) ? ACCEPTED : ACCEPTED_STALE if account["last_sign_in_at"].present?
+      raise Error, UNCONFIRMED unless @clerk.delete_user(phone_user_id, email: nil)[:success]
+
+      phone_user_id
     end
 
     # An accepted, unbound sign-up still binds at the person's next sign-in
@@ -116,7 +137,7 @@ module EmployeeLinks
     # The pending login stays on the link (a later sign-up reuses it), but
     # nothing started for the old generation can bind it.
     def retire_pending_sign_up!(user)
-      user.update!(invite_nonce_digest: nil, invite_nonce_expires_at: nil)
+      user.update!(invite_nonce_digest: nil, invite_nonce_expires_at: nil, pending_clerk_user_id: nil)
     end
 
     def audit_action

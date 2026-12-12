@@ -28,14 +28,19 @@ class AddPhoneSignInToUsers < ActiveRecord::Migration[8.1]
     add_check_constraint :users, "sign_in_phone_e164 IS NULL OR role = 7", name: "users_sign_in_phone_employee_only"
     add_check_constraint :users, "email IS NOT NULL OR (role = 7 AND sign_in_phone_e164 IS NOT NULL)",
       name: "users_email_required_unless_phone_employee"
+    # Email or phone, never both: an email on a phone login would turn off its
+    # phone second-step rule.
+    add_check_constraint :users, "email IS NULL OR sign_in_phone_e164 IS NULL", name: "users_email_or_sign_in_phone"
   end
 
   def down
+    execute "SET LOCAL lock_timeout = '5s'"
     if select_value("SELECT EXISTS (SELECT 1 FROM users WHERE email IS NULL)")
       raise ActiveRecord::IrreversibleMigration,
         "Phone-only employee logins exist. Close them (or give each an email) before rolling back."
     end
 
+    remove_check_constraint :users, name: "users_email_or_sign_in_phone", if_exists: true
     remove_check_constraint :users, name: "users_email_required_unless_phone_employee"
     remove_check_constraint :users, name: "users_sign_in_phone_employee_only"
     remove_check_constraint :users, name: "users_sign_in_phone_e164_format"

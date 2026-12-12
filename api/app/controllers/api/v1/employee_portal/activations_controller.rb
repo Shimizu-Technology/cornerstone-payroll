@@ -71,7 +71,7 @@ module Api
           when :sign_in then render json: { next: "sign_in", sign_up_url: nil, message: SIGN_IN_PHONE }
           when :unavailable then render_unavailable
           when :phone_sign_in_off then render_refusal(EmployeeLinks::PHONE_SIGN_IN_OFF, "phone_sign_in_off")
-          when :code_retired then render_refusal(EmployeeLinks::PHONE_CODE_ONLY, "code_retired")
+          when :phone_code_only then render_refusal(EmployeeLinks::PHONE_CODE_ONLY, "phone_code_only")
           else render json: { error: FAILED, code: "activation_failed" }, status: :unprocessable_content
           end
         end

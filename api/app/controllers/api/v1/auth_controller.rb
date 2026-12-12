@@ -151,7 +151,7 @@ module Api
       def render_mfa_required(user = nil)
         return super unless action_name == "me" && (request.get? || request.head?)
 
-        user = nil if user.is_a?(Exception)
+        user = @current_user if user.nil? || user.is_a?(Exception)
         render json: { mfa_required: true, mfa_verified: false }.merge(MfaPolicy.denial_body(@clerk_token_payload, user: user))
       end
 

@@ -8,7 +8,8 @@ class PayrollInvitation
   # orphaned (remove_orphan_phone_user).
   ORPHAN_MIN_AGE = 15.minutes
   INVITATION_FIELDS = %w[email role organization_id company_id practice_company_id active clerk_id
-    invitation_status clerk_invitation_id invite_nonce_digest invite_nonce_expires_at].freeze
+    invitation_status clerk_invitation_id invite_nonce_digest invite_nonce_expires_at sign_in_phone_e164
+    pending_clerk_user_id].freeze
   ADMIN_ROLES = %w[admin org_admin super_admin].freeze
   NONCE_PATTERN = /\A[0-9a-f]{64}\z/
   # Doesn't block a foreign-key check from a row that references the user
@@ -130,13 +131,17 @@ class PayrollInvitation
   # nonce keeps the Clerk user already made ({ success: true, existing: true });
   # a new phone first deletes the old one, which was never bound. The block,
   # if given, runs under the lock just before the save, as in send_invite.
-  def start_phone_sign_up(user, phone:, metadata: {}, &commit)
+  #
+  # attach: the same person's earlier phone sign-up that closed unfinished
+  # (inactive); the block re-checks and reattaches it under the locks, and it
+  # turns active only together with its new Clerk user.
+  def start_phone_sign_up(user, phone:, metadata: {}, attach: false, &commit)
     return { success: false, error: "Clerk API not configured" } unless @clerk.configured?
 
     created_id = nil
     saved = false
     user.reload.with_lock(LOGIN_LOCK) do
-      return invitation_changed unless user.portal_employee? && user.awaiting_clerk_binding? && user.active?
+      return invitation_changed unless user.portal_employee? && user.awaiting_clerk_binding? && (attach || user.active?)
 
       # A pending login that started as an email sign-up moves to the phone
       # only once Clerk confirms its invitation can't be accepted any more.
@@ -156,7 +161,7 @@ class PayrollInvitation
         # in or staff reset it; a retry never replaces it.
         return { success: false, error: ACCEPTED_MESSAGE, previous_invitation: :accepted } if previous&.dig("last_sign_in_at").present?
 
-        if previous && user.email.blank? && user.sign_in_phone_e164 == phone && user.invite_nonce_expires_at&.future?
+        if previous && !attach && user.email.blank? && user.sign_in_phone_e164 == phone && user.invite_nonce_expires_at&.future?
           next { success: true, existing: true } if !commit || commit.call(user)
 
           next invitation_changed
@@ -183,8 +188,9 @@ class PayrollInvitation
       next invitation_changed unless user.reload.attributes.slice(*INVITATION_FIELDS) == snapshot
       next invitation_changed if commit && !commit.call(user)
 
+      reopened = attach ? { active: true, deactivated_at: nil } : {}
       user.update!(email: nil, sign_in_phone_e164: phone, pending_clerk_user_id: created_id, clerk_invitation_id: nil,
-        invite_nonce_digest: Digest::SHA256.hexdigest(nonce), invite_nonce_expires_at: NONCE_LIFETIME.from_now)
+        invite_nonce_digest: Digest::SHA256.hexdigest(nonce), invite_nonce_expires_at: NONCE_LIFETIME.from_now, **reopened)
       saved = true
       result
     end
@@ -217,6 +223,8 @@ class PayrollInvitation
     return unless user.payroll_access_allowed?
 
     phone = metadata["payroll_sign_in"] == "phone"
+    # The MFA check under the lock below reads this copy, not Clerk again.
+    PhoneSecondFactor.remember(clerk_user) if phone
     if phone
       # Only the exact Clerk user Payroll made for this login's phone sign-up.
       return unless user.portal_employee? && user.pending_clerk_user_id.present? && user.pending_clerk_user_id == subject
