@@ -29,11 +29,21 @@ describe('PrivacyPolicy', () => {
       'Neon',
       'Cloudflare',
       'Netlify',
+      'Amazon Web Services (AWS)',
       'Resend',
       'Google',
       'PostHog',
       'OpenRouter and the AI model provider it connects to',
     ]);
+  });
+
+  it('says the servers and database are in the United States, not Singapore', () => {
+    const { container } = renderPage(<PrivacyPolicy />);
+
+    expect(container.textContent).toContain('The application servers and database are in the United States (Oregon).');
+    expect(container.textContent).not.toMatch(/Singapore/);
+    expect(container.textContent).toContain('Amazon Web Services (AWS)');
+    expect(container.textContent).toContain('Document backups are in the United States (Oregon).');
   });
 
   it('states the commitments a reviewer relies on', () => {
