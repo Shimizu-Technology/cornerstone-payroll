@@ -2,10 +2,8 @@
 
 module TaxMigration
   # Names a cornerstone-tax user for historical attribution (#994), read from
-  # the source users table and never bound to a Payroll login. Tables 1-12
-  # copy it into legacy_assigned_actor_name, legacy_reviewed_actor_name,
-  # legacy_actor_name and legacy_uploaded_by_name; p4.03 maps active staff to
-  # Payroll users through the tax_user crosswalk.
+  # the source users table. The importers copy it into legacy_*_name columns
+  # whether or not LegacyUsers bound the user to a Payroll login (#995).
   class LegacyActors
     NAME_LIMIT = 200
     EMAIL_LIMIT = 320

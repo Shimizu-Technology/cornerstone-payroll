@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 module TaxMigration
-  # Runs the Tables 1-12 migration from a read-only cornerstone-tax snapshot
-  # into one organization (#994), and returns a Report (counts only).
+  # Runs the 23-table migration from a read-only cornerstone-tax snapshot into
+  # one organization (#994, #995), and returns a Report (counts only): users'
+  # staff bindings first (so every table can bind its staff columns), Tables
+  # 1-12, Tables 13-22, the invited portal clients, then Parity.
   #
   # Before it writes a single row or object it refuses:
   # - a demo organization (demo: true) or one that isn't active;
@@ -22,8 +24,8 @@ module TaxMigration
   #
   #   TaxMigration::Runner.new(organization:, operator:, source:, objects:, bank_decryptor:).run!
   class Runner
-    REASON = "Migrate cornerstone-tax Tables 1-12 into Tax Practice"
-    ACTION = "tax_migration_tables_1_12"
+    REASON = "Migrate cornerstone-tax Tables 1-23 into Tax Practice"
+    ACTION = "tax_migration_tables_1_23"
 
     Report = Data.define(:organization_id, :stats, :bank, :adjustments, :parity) do
       def ok?
@@ -51,14 +53,18 @@ module TaxMigration
       storage = @storage || TaxDocumentStorage.new
       report = TaxServiceCatalogSync.suppressed do
         TenantScope.as_tax_system(reason: REASON, actor: @operator, organization_id: @organization.id, action: ACTION) do
-          tables = TablesOneToTwelve.new(source: @source, objects: @objects, organization: @organization, operator: @operator,
-            bank_decryptor: @bank_decryptor, storage: storage, enqueue_scans: @enqueue_scans).run!
+          users = LegacyUsers.new(source: @source, organization: @organization).bind_staff!
+          first = TablesOneToTwelve.new(source: @source, objects: @objects, organization: @organization, operator: @operator,
+            bank_decryptor: @bank_decryptor, storage: storage, enqueue_scans: @enqueue_scans, staff: users).run!
+          later = TablesThirteenToTwentyTwo.new(source: @source, organization: @organization, staff: users).run!
+          users.stage_clients!
           parity = Parity.new(source: @source, objects: @objects, organization: @organization, storage: storage).call
-          Report.new(organization_id: @organization.id, stats: tables.stats, bank: tables.bank,
-            adjustments: tables.adjustments.sort.to_h, parity: parity)
+          adjustments = [ first, later, users ].map(&:adjustments).reduce { |sum, counts| sum.merge(counts) { |_key, a, b| a + b } }
+          Report.new(organization_id: @organization.id, stats: first.stats.merge(later.stats, users.stats), bank: first.bank,
+            adjustments: adjustments.sort.to_h, parity: parity)
         end
       end
-      PayrollTelemetry.log(:info, "tax_migration_tables_1_12", organization_id: @organization.id, ok: report.ok?,
+      PayrollTelemetry.log(:info, ACTION, organization_id: @organization.id, ok: report.ok?,
         bank: report.bank, adjustments: report.adjustments)
       report
     end

@@ -21,6 +21,10 @@ module TaxPortal
   #
   # An authority document is a clean, undeleted file in the client's Tax
   # Documents Vault.
+  #
+  # A self invitation takes over the client's staged self link (an invited
+  # link with no token, as the Phase 4 migration stages a legacy portal
+  # login) rather than adding a second one beside it.
   class StaffPortalAccessService
     Refusal = Data.define(:status, :code, :error, :fields)
     Invitation = Data.define(:link, :raw_token)
@@ -82,8 +86,10 @@ module TaxPortal
       return conflict if conflict
 
       raw_token, digest = TaxClientAccountLink.generate_invite_token
-      link = TaxClientAccountLink.new(
-        organization: @organization, tax_client: @tax_client, relationship: relationship,
+      link = (staged_self_link if relationship == "self") ||
+        TaxClientAccountLink.new(organization: @organization, tax_client: @tax_client)
+      link.assign_attributes(
+        relationship: relationship,
         authorization_basis: relationship == "self" ? "self" : basis, authority_document: document, tax_return_consent: consent,
         authorization_notes: notes.presence,
         notification_preference: attributes[:notification_preference].presence || "email",
@@ -154,6 +160,13 @@ module TaxPortal
           "Only a sec_7216_disclosure_consent link cites a §7216 consent", %w[tax_return_consent_id]) ]
       end
       [ nil, document, consent ]
+    end
+
+    # The client's oldest self link staged without a token, if any.
+    def staged_self_link
+      TaxClientAccountLink.for_organization(@organization)
+        .where(tax_client_id: @tax_client.id, relationship: "self", status: "invited", invite_token_digest: nil, invite_expires_at: nil)
+        .order(:id).first
     end
 
     def duplicate_refusal(relationship, email)

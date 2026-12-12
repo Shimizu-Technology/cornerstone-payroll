@@ -107,6 +107,26 @@ RSpec.describe "Api::V1::TaxPractice::PortalAccess", type: :request do
     expect(response.parsed_body["code"]).to eq("portal_invite_pending")
   end
 
+  it "issues a self invitation on the client's staged migration link instead of adding another" do
+    staged = as_tax_staff(organization) do
+      TaxClientAccountLink.create!(organization: organization, tax_client: client, relationship: "self", status: "invited",
+        authorization_basis: "self", invited_email: "legacy.login@example.test")
+    end
+
+    invite!({ relationship: "self", invited_email: "taxpayer.p304@example.test" })
+    expect(response).to have_http_status(:created), response.body
+    expect(response.parsed_body.dig("link", "id")).to eq(staged.id)
+    links = stored_links
+    expect(links.count { |link| link.relationship == "self" }).to eq(1)
+    expect(links.find { |link| link.id == staged.id }).to have_attributes(status: "invited", invited_email: "taxpayer.p304@example.test",
+      invited_by_id: tax_admin.id, invite_token_digest: match(/\A\h{64}\z/), invite_expires_at: be_present)
+
+    # Once issued, it is a pending invitation like any other.
+    invite!({ relationship: "self", invited_email: "taxpayer.p304@example.test" })
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body["code"]).to eq("portal_invite_pending")
+  end
+
   it "requires the authorization basis and what each non-self basis needs" do
     invite!({ relationship: "spouse", invited_email: "spouse@example.test" })
     expect(response.parsed_body["code"]).to eq("authorization_basis_required")
