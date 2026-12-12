@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 module EmployeeLinks
-  # Where an employee signs up: the company's enabled client subdomain, or the
+  # Where an employee signs up: the company's client subdomain once it is
+  # enabled and actually opens the employee app (SubdomainReadiness), or the
   # shared EMPLOYEE_APP_URL. Secrets travel in the URL fragment, which browsers
   # never send to a server or put in a Referer header.
   module AppUrl
@@ -10,10 +11,15 @@ module EmployeeLinks
     # Reads the company's own profile rather than the subdomain registry, which
     # opens a system scope and so can't run inside a staff company scope.
     def origin_for(company)
-      if subdomain_live?(company)
+      if subdomain_ready?(company)
         return TenantSubdomainRegistry.tenant_origin(company.subdomain_slug)
       end
 
+      shared_origin
+    end
+
+    # The shared employee app (EMPLOYEE_APP_URL), used until a company's own address is ready.
+    def shared_origin
       TenantSubdomainRegistry.https_url(ENV["EMPLOYEE_APP_URL"].to_s.strip.delete_suffix("/")).presence
     end
 
@@ -47,11 +53,18 @@ module EmployeeLinks
       end
     end
 
+    # The company's address is turned on, so its origin may sign in and call
+    # the API. It may not open yet: links wait for subdomain_ready?.
     def subdomain_live?(company)
       slug = company.subdomain_slug
       slug.present? && TenantSubdomainRegistry::SLUG_PATTERN.match?(slug) &&
         !TenantSubdomainRegistry::RESERVED_SLUGS.include?(slug) && company.active? && company.operating? &&
         company.organization.active? && CompanyFeatures.for(company).subdomain_enabled?
+    end
+
+    # Turned on, and the host serves the employee app: links can use it.
+    def subdomain_ready?(company)
+      subdomain_live?(company) && SubdomainReadiness.ready?(company.subdomain_slug)
     end
 
     def entry_url(company, path:)

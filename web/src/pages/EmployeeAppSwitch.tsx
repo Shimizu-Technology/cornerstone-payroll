@@ -23,6 +23,14 @@ import {
 const SELF_SERVICE_W4 = 'employee_portal.features.w4_requests';
 const TAX_FORMS = 'employee_portal.features.tax_forms';
 const MASTER = 'employee_portal_enabled';
+const SUBDOMAIN = 'subdomain_enabled';
+
+// Turning the web address on doesn't set it up: DNS, hosting and sign-in are done by hand.
+function subdomainSetupNote(host: string | null | undefined): string {
+  return `Shimizu Technology also has to set up ${host ?? "the company's web address"} before employees can use it. `
+    + "Let Shimizu Technology know when you turn this on. They'll confirm when it's live, usually within a business day. "
+    + 'Until then, invites and emails use the main employee app address.';
+}
 
 function formatDateTime(value: string | null): string {
   if (!value) return 'Never';
@@ -155,7 +163,7 @@ function CompanySwitch({ companyId }: { companyId: number }) {
           <CardContent>
             <ul className="divide-y divide-neutral-100">
               {state.switches.map((row) => (
-                <SwitchItem key={row.key} row={row} names={names}
+                <SwitchItem key={row.key} row={row} names={names} company={state.company}
                   masterOn={master?.on ?? false} taxFormsOn={taxFormsOn}
                   onChange={(on) => { setNotice(''); setChange({ row, on }); }} />
               ))}
@@ -386,9 +394,12 @@ function Fact({ term, value, good }: { term: string; value: string; good: boolea
   );
 }
 
-function SwitchItem({ row, names, masterOn, taxFormsOn, onChange }: {
-  row: SwitchRow; names: Record<string, string>; masterOn: boolean; taxFormsOn: boolean; onChange: (on: boolean) => void;
+function SwitchItem({ row, names, company, masterOn, taxFormsOn, onChange }: {
+  row: SwitchRow; names: Record<string, string>; company: EmployeeAppSwitchState['company'];
+  masterOn: boolean; taxFormsOn: boolean; onChange: (on: boolean) => void;
 }) {
+  const subdomain = row.key === SUBDOMAIN;
+  const notLiveYet = subdomain && row.on && company.subdomain_ready === false;
   const needsMaster = row.feature && !masterOn;
   const needsTaxForms = row.key === SELF_SERVICE_W4 && !taxFormsOn;
   const blocked = row.blocked_by.length > 0;
@@ -399,8 +410,18 @@ function SwitchItem({ row, names, masterOn, taxFormsOn, onChange }: {
           <p className="font-semibold text-neutral-900">{row.label}</p>
           <Badge variant={row.on ? 'success' : 'default'}>{row.on ? 'On' : 'Off'}</Badge>
           {row.on && !row.open_today && <Badge variant="warning">Not open to employees yet</Badge>}
+          {notLiveYet && <Badge variant="warning">Not live yet</Badge>}
         </div>
         <p className="text-sm text-neutral-600">{row.description}</p>
+        {subdomain && !row.on && <p className="mt-1 text-sm text-neutral-700">{subdomainSetupNote(company.subdomain_host)}</p>}
+        {notLiveYet && (
+          <p className="mt-1 text-sm text-neutral-700">
+            {company.subdomain_host ?? "The company's web address"} doesn't open the employee app yet. Until it does, invites and emails use the main employee app address.
+          </p>
+        )}
+        {subdomain && row.on && company.subdomain_ready === true && company.subdomain_host && (
+          <p className="mt-1 text-sm text-neutral-700">Live. New invites and emails use {company.subdomain_host}.</p>
+        )}
         {!row.on && !needsMaster && needsTaxForms && <p className="mt-1 text-sm text-neutral-700">Turn on Tax forms first.</p>}
         {!row.on && needsMaster && <p className="mt-1 text-sm text-neutral-600">Turn on the employee app first.</p>}
         {!row.on && !needsMaster && blocked && (
@@ -434,7 +455,7 @@ function ChangeDialog({ row, on, state, names, mutate, showDiagnostics, onClose,
     <ReasonDialog
       title={`${on ? 'Turn on' : 'Turn off'} ${row.label}`}
       description={on
-        ? `${row.description} This takes effect today for ${state.company.name}.`
+        ? `${row.description} This takes effect today for ${state.company.name}.${row.key === SUBDOMAIN ? ` ${subdomainSetupNote(state.company.subdomain_host)}` : ''}`
         : `Employees lose this right away. ${alsoOff.length ? `This also turns off: ${alsoOff.join(', ')}.` : ''}`}
       confirmLabel={on ? 'Turn on' : 'Turn off'}
       danger={!on}

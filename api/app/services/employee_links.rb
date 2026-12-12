@@ -328,14 +328,18 @@ module EmployeeLinks
   end
 
   # Browser activation (when Origin is sent) must come from the invite
-  # company's own subdomain when that company has an enabled subdomain, and
-  # never from another client's subdomain. Requests without an Origin header
-  # keep working for live companies (demos still require their own subdomain
-  # via demo_request_allowed?).
+  # company's own subdomain when that company has an enabled subdomain, or
+  # from the shared employee app, where invites point until the subdomain
+  # opens (AppUrl.subdomain_ready?) and which older invites keep using after
+  # it does. Never from another client's subdomain. Requests without an
+  # Origin header keep working for live companies (demos still require their
+  # own subdomain via demo_request_allowed?).
   def self.activation_origin_allowed?(company, origin)
     return true if origin.blank?
 
     if AppUrl.subdomain_live?(company)
+      return true if origin == AppUrl.shared_origin
+
       return TenantSubdomainRegistry.client_origin?(origin) &&
         TenantSubdomainRegistry.enabled_origin_company_id(origin) == company.id
     end
