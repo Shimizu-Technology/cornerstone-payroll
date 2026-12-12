@@ -200,7 +200,10 @@ export default function TimekeepingSchedule() {
     ? 'Add a preset first.'
     : bulkPresetId === '' ? 'Choose a preset.' : bulkDays.length === 0 ? 'Choose at least one day.' : bulkWorkers.length === 0 ? 'Choose at least one worker.' : '';
   const allShifts = board.workers.flatMap((worker) => worker.shifts);
-  const clearableCount = allShifts.filter((shift) => !shift.worked).length;
+  const clearableShiftIds = board.summary.clearable_shift_ids
+    ? [...board.summary.clearable_shift_ids].sort((a, b) => a - b)
+    : allShifts.filter((shift) => !shift.worked).map((shift) => shift.id).sort((a, b) => a - b);
+  const clearableCount = clearableShiftIds.length;
   const keptCount = allShifts.length - clearableCount;
 
   function toggle<T>(list: T[], value: T): T[] {
@@ -580,6 +583,7 @@ export default function TimekeepingSchedule() {
                     week_start: board.week_start,
                     reason: clearWeekReason.trim(),
                     expected_count: clearableCount,
+                    expected_clearable_shift_ids: clearableShiftIds,
                   });
                   const kept = result.kept_worked_count > 0 ? ` Kept ${result.kept_worked_count} with recorded work.` : '';
                   return `Cleared ${result.cleared_count} ${result.cleared_count === 1 ? 'shift' : 'shifts'}.${kept}`;

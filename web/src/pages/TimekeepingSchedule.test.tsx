@@ -40,7 +40,7 @@ function boardFixture(overrides: Partial<ScheduleBoard> = {}): ScheduleBoard {
       },
       { employee_id: 66, full_name: 'Ben Santos', status: 'active', flexible_hours: true, shifts: [] },
     ],
-    summary: { scheduled_count: 2, scheduled_seconds: 57_600, worked_count: 1 },
+    summary: { scheduled_count: 2, scheduled_seconds: 57_600, worked_count: 1, clearable_shift_ids: [902] },
     ...overrides,
   };
 }
@@ -113,12 +113,72 @@ describe('TimekeepingSchedule weekly board', () => {
     expect(await within(dialog).findByText('The week changed since you reviewed it. Review the shifts again before clearing.')).toBeTruthy();
     expect(screen.getByRole('dialog')).toBeTruthy();
     expect((within(dialog).getByLabelText('Reason') as HTMLInputElement).value).toBe('Test week');
-    expect(clearWeek).toHaveBeenCalledWith({ week_start: '2026-12-06', reason: 'Test week', expected_count: 1 });
+    expect(clearWeek).toHaveBeenCalledWith({
+      week_start: '2026-12-06',
+      reason: 'Test week',
+      expected_count: 1,
+      expected_clearable_shift_ids: [902],
+    });
     expect(getBoard.mock.calls.length).toBeGreaterThanOrEqual(2);
 
     await user.click(within(dialog).getByRole('button', { name: 'Clear 1 shift' }));
     expect(await screen.findByText('Cleared 1 shift. Kept 1 with recorded work.')).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('sends refreshed clearable shift IDs when shift A is replaced by shift B before confirming clear_week', async () => {
+    const user = userEvent.setup();
+    const replacedBoard = boardFixture({
+      workers: [
+        {
+          employee_id: 55,
+          full_name: 'Ana Cruz',
+          status: 'active',
+          flexible_hours: false,
+          shifts: [
+            { id: 901, employee_id: 55, work_date: '2026-12-07', starts_at: '2026-12-07T09:00:00+10:00', ends_at: '2026-12-07T17:00:00+10:00', early_clock_in_minutes: 5, preset_id: 3, preset_name: 'Day shift', status: 'scheduled', worked: true, cleared_at: null, clear_reason: null },
+          ],
+        },
+        {
+          employee_id: 66,
+          full_name: 'Ben Santos',
+          status: 'active',
+          flexible_hours: true,
+          shifts: [
+            { id: 903, employee_id: 66, work_date: '2026-12-08', starts_at: '2026-12-08T09:00:00+10:00', ends_at: '2026-12-08T17:00:00+10:00', early_clock_in_minutes: 5, preset_id: 3, preset_name: 'Day shift', status: 'scheduled', worked: false, cleared_at: null, clear_reason: null },
+          ],
+        },
+      ],
+      summary: { scheduled_count: 2, scheduled_seconds: 57_600, worked_count: 1, clearable_shift_ids: [903] },
+    });
+    vi.spyOn(timekeepingScheduleApi, 'getBoard')
+      .mockResolvedValueOnce(boardFixture())
+      .mockResolvedValue(replacedBoard);
+    const clearWeek = vi.spyOn(timekeepingScheduleApi, 'clearWeek')
+      .mockRejectedValueOnce(new ApiError('The week changed since you reviewed it. Review the shifts again before clearing.', 409, undefined, { code: 'clear_week_changed', clearable_shift_ids: [903] }))
+      .mockResolvedValueOnce({ cleared_count: 1, kept_worked_count: 1 });
+
+    render(<TimekeepingSchedule />);
+    await user.click(await screen.findByRole('button', { name: 'Clear week' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Reset week');
+    await user.click(within(dialog).getByRole('button', { name: 'Clear 1 shift' }));
+
+    expect(await within(dialog).findByText('The week changed since you reviewed it. Review the shifts again before clearing.')).toBeTruthy();
+    expect(clearWeek).toHaveBeenNthCalledWith(1, {
+      week_start: '2026-12-06',
+      reason: 'Reset week',
+      expected_count: 1,
+      expected_clearable_shift_ids: [902],
+    });
+
+    await user.click(within(dialog).getByRole('button', { name: 'Clear 1 shift' }));
+    await waitFor(() => expect(clearWeek).toHaveBeenNthCalledWith(2, {
+      week_start: '2026-12-06',
+      reason: 'Reset week',
+      expected_count: 1,
+      expected_clearable_shift_ids: [903],
+    }));
   });
 
   it('clears one unworked shift with a reason', async () => {

@@ -227,24 +227,30 @@ RSpec.describe "Timekeeping schedule, attendance and team views", type: :request
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["code"]).to eq("scheduled_shift_has_work")
 
+      get "/api/v1/admin/timekeeping_schedule_board", params: { week_start: "2026-12-06" }, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      clearable_ids = response.parsed_body.dig("summary", "clearable_shift_ids")
+      expect(clearable_ids.length).to eq(7)
+      expect(clearable_ids).not_to include(ana_monday.id)
+
       json_post("/api/v1/admin/timekeeping_schedule_board/clear_week",
-        { week_start: "2026-12-06", reason: "Test week", expected_count: 8 }, staff_headers(org_admin))
+        { week_start: "2026-12-06", reason: "Test week", expected_count: 8, expected_clearable_shift_ids: (clearable_ids + [ ana_monday.id ]).sort }, staff_headers(org_admin))
       expect(response).to have_http_status(:conflict)
-      expect(response.parsed_body).to include("code" => "clear_week_changed", "clearable_count" => 7, "kept_worked_count" => 1)
+      expect(response.parsed_body).to include("code" => "clear_week_changed", "clearable_count" => 7, "clearable_shift_ids" => clearable_ids, "kept_worked_count" => 1)
       expect(TenantScope.with_company(demo_company.id) { TimekeepingScheduledShift.where(company_id: demo_company.id).scheduled.count }).to eq(8)
 
       json_post("/api/v1/admin/timekeeping_schedule_board/clear_week",
-        { week_start: "2026-12-07", reason: "Test week", expected_count: 7 }, staff_headers(org_admin))
+        { week_start: "2026-12-07", reason: "Test week", expected_count: 7, expected_clearable_shift_ids: clearable_ids }, staff_headers(org_admin))
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("invalid_week_start")
 
       json_post("/api/v1/admin/timekeeping_schedule_board/clear_week",
-        { week_start: "2026-12-06", reason: "", expected_count: 7 }, staff_headers(org_admin))
+        { week_start: "2026-12-06", reason: "", expected_count: 7, expected_clearable_shift_ids: clearable_ids }, staff_headers(org_admin))
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("invalid_reason")
 
       json_post("/api/v1/admin/timekeeping_schedule_board/clear_week",
-        { week_start: "2026-12-06", reason: "Test week", expected_count: 7 }, staff_headers(org_admin))
+        { week_start: "2026-12-06", reason: "Test week", expected_count: 7, expected_clearable_shift_ids: clearable_ids }, staff_headers(org_admin))
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body).to include("cleared_count" => 7, "kept_worked_count" => 1)
       expect(response.parsed_body["kept_worked_shifts"].map { |row| row["id"] }).to eq([ ana_monday.id ])
@@ -762,7 +768,7 @@ RSpec.describe "Timekeeping schedule, attendance and team views", type: :request
         [ :post, "/api/v1/admin/timekeeping_schedule_board/presets/#{preset_id}/archive", {} ],
         [ :post, "/api/v1/admin/timekeeping_schedule_board/shifts", { preset_id: preset_id, employee_ids: [ ben.id ], work_dates: %w[2026-12-09] } ],
         [ :post, "/api/v1/admin/timekeeping_schedule_board/shifts/#{shift_id}/clear", { reason: "Impersonated" } ],
-        [ :post, "/api/v1/admin/timekeeping_schedule_board/clear_week", { week_start: "2026-12-06", reason: "Impersonated", expected_count: 1 } ]
+        [ :post, "/api/v1/admin/timekeeping_schedule_board/clear_week", { week_start: "2026-12-06", reason: "Impersonated", expected_count: 1, expected_clearable_shift_ids: [ shift_id ] } ]
       ]
       writes.each do |verb, path, body|
         send(verb, path, params: body.to_json, headers: impersonated.call(org_admin).merge("CONTENT_TYPE" => "application/json"))
@@ -963,7 +969,7 @@ RSpec.describe "Timekeeping schedule, attendance and team views", type: :request
         expect(response.parsed_body["code"]).to eq("scheduled_shift_has_work")
 
         json_post("/api/v1/admin/timekeeping_schedule_board/clear_week",
-          { week_start: "2026-12-06", reason: "Test week", expected_count: 0 }, staff_headers(org_admin))
+          { week_start: "2026-12-06", reason: "Test week", expected_count: 0, expected_clearable_shift_ids: [] }, staff_headers(org_admin))
         expect(response).to have_http_status(:ok), response.body
         expect(response.parsed_body).to include("cleared_count" => 0, "kept_worked_count" => 2)
       end
@@ -1007,6 +1013,171 @@ RSpec.describe "Timekeeping schedule, attendance and team views", type: :request
       at(8, 2, 0) do
         get "/api/v1/admin/timekeeping_team/whos_working", headers: staff_headers(reviewer)
         expect(response.parsed_body["scheduled_not_clocked_in"].map { |row| [ row["employee_id"], row["state"] ] }).to include([ cora.id, "late" ])
+      end
+    end
+
+    it "rejects clear_week with 409 when shift A is replaced by shift B with the same clearable count" do
+      preset_id = create_day_preset!
+      bulk_schedule!(preset_id, [ ana ], %w[2026-12-07])
+      shift_a_id = response.parsed_body.dig("scheduled_shifts", 0, "id")
+
+      # Operator 1 reads the board when only shift A is clearable.
+      get "/api/v1/admin/timekeeping_schedule_board", params: { week_start: "2026-12-06" }, headers: staff_headers(org_admin)
+      expect(response.parsed_body.dig("summary", "clearable_shift_ids")).to eq([ shift_a_id ])
+
+      # Operator 2 replaces shift A with shift B (still 1 clearable shift).
+      json_post("/api/v1/admin/timekeeping_schedule_board/shifts/#{shift_a_id}/clear", { reason: "Swapped worker" }, staff_headers(org_admin))
+      expect(response).to have_http_status(:ok), response.body
+      bulk_schedule!(preset_id, [ ben ], %w[2026-12-08])
+      shift_b_id = response.parsed_body.dig("scheduled_shifts", 0, "id")
+
+      # Operator 1 confirms clear_week using stale shift A ID: must return 409 and preserve shift B.
+      json_post("/api/v1/admin/timekeeping_schedule_board/clear_week",
+        { week_start: "2026-12-06", reason: "Clear stale week", expected_count: 1, expected_clearable_shift_ids: [ shift_a_id ] }, staff_headers(org_admin))
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "clear_week_changed", "clearable_count" => 1, "clearable_shift_ids" => [ shift_b_id ])
+      expect(TenantScope.with_company(demo_company.id) { TimekeepingScheduledShift.find(shift_b_id) }).to be_scheduled
+    end
+
+    it "rejects linking a refused clock-in to work on an unrelated date and rejects impossible calendar dates" do
+      ana_user, ana_link = make_worker(ana, "user_p208_ana")
+      set_up_groups!
+      preset_id = create_day_preset!
+      bulk_schedule!(preset_id, [ ana ], %w[2026-12-07])
+
+      # Monday refused clock-in (too early at 08:30 before 09:00 shift with 5 min early window).
+      refusal_id = nil
+      at(7, 8, 30) do
+        clock_in(ana_user, ana_link, "p208-mon-early")
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("clock_in_too_early")
+      end
+      at(7, 9, 0) do
+        get "/api/v1/admin/timekeeping_team/activity", params: { week_start: "2026-12-06" }, headers: staff_headers(reviewer)
+        refusal_id = response.parsed_body.dig("refused_clock_ins", 0, "clock_action_id")
+        expect(refusal_id).to be_present
+      end
+
+      # Friday work cannot consume Monday's refused clock-in.
+      at(11, 18, 0) do
+        staff_entry(ana, "p208-fri-wrong-refusal", "2026-12-11T09:00:00+10:00", "2026-12-11T17:00:00+10:00",
+          refused_id: refusal_id, headers: staff_headers(reviewer))
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["code"]).to eq("refused_clock_action_date_mismatch")
+
+        # Unrelated Friday work still succeeds when recorded without the refusal link.
+        staff_entry(ana, "p208-fri-unlinked", "2026-12-11T09:00:00+10:00", "2026-12-11T17:00:00+10:00", headers: staff_headers(reviewer))
+        expect(response).to have_http_status(:created), response.body
+
+        # Impossible calendar date (Feb 30) is rejected with 422 instead of rolling to March 2.
+        staff_entry(ana, "p208-bad-cal-in", "2026-02-30T09:00:00+10:00", "2026-03-02T17:00:00+10:00", headers: staff_headers(reviewer))
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["code"]).to eq("invalid_clock_in_time")
+
+        staff_entry(ana, "p208-bad-cal-out", "2026-12-10T09:00:00+10:00", "2026-02-30T17:00:00+10:00", headers: staff_headers(reviewer))
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["code"]).to eq("invalid_clock_out_time")
+
+        # Valid timezone offset and fractional seconds succeed.
+        staff_entry(ana, "p208-frac-offset", "2026-12-10T08:00:15.125+10:00", "2026-12-10T10:00:15.500+10:00", headers: staff_headers(reviewer))
+        expect(response).to have_http_status(:created), response.body
+      end
+
+      # Monday's refusal remains unrecorded.
+      at(11, 18, 5) do
+        get "/api/v1/admin/timekeeping_team/activity", params: { week_start: "2026-12-06" }, headers: staff_headers(reviewer)
+        refusal = response.parsed_body["refused_clock_ins"].find { |row| row["clock_action_id"] == refusal_id }
+        expect(refusal["work_recorded"]).to be(false)
+      end
+    end
+
+    it "counts completed non-undone kiosk shifts as schedule coverage and excludes undone shifts" do
+      set_up_groups!
+      preset_id = create_day_preset!
+      bulk_schedule!(preset_id, [ ana, cora ], %w[2026-12-07])
+
+      # Ana completes a kiosk shift during her scheduled window without an attendance row.
+      # Cora has an undone kiosk shift (0 seconds) during her scheduled window.
+      TenantScope.with_company(demo_company.id) do
+        activation = CompanyModuleSwitch.where(company_id: demo_company.id, key: Timekeeping::PhoneClock::SWITCH_KEY).order(:id).last!
+        ana_subject = TimekeepingClockSubject.find_by!(company_id: demo_company.id, employee_id: ana.id)
+        cora_subject = TimekeepingClockSubject.find_by!(company_id: demo_company.id, employee_id: cora.id)
+        TimekeepingShift.create!(
+          company: demo_company, clock_subject: ana_subject, module_switch: activation, status: "completed", entry_source: "phone",
+          clocked_in_at: guam.local(2026, 12, 7, 9, 0), clocked_out_at: guam.local(2026, 12, 7, 17, 0),
+          clock_in_work_date: Date.new(2026, 12, 7), clock_out_work_date: Date.new(2026, 12, 7), workweek_started_on: Date.new(2026, 12, 6),
+          timezone: "Pacific/Guam", worked_seconds: 28_800, paid_break_seconds: 0, unpaid_break_seconds: 0
+        )
+        undone_at = guam.local(2026, 12, 7, 9, 5)
+        TimekeepingShift.create!(
+          company: demo_company, clock_subject: cora_subject, module_switch: activation, status: "undone", entry_source: "phone",
+          clocked_in_at: undone_at, clocked_out_at: undone_at,
+          clock_in_work_date: Date.new(2026, 12, 7), clock_out_work_date: Date.new(2026, 12, 7), workweek_started_on: Date.new(2026, 12, 6),
+          timezone: "Pacific/Guam", worked_seconds: 0, paid_break_seconds: 0, unpaid_break_seconds: 0,
+          undone_at: undone_at + 10.seconds, undone_action_key: "kiosk-undo-cora"
+        )
+      end
+
+      at(7, 18, 30) do
+        get "/api/v1/admin/timekeeping_team/whos_working", headers: staff_headers(reviewer)
+        expect(response).to have_http_status(:ok), response.body
+        not_in = response.parsed_body["scheduled_not_clocked_in"]
+        expect(not_in.map { |row| [ row["employee_id"], row["state"] ] }).to eq([ [ cora.id, "missed" ] ])
+        expect(response.parsed_body["summary"]).to include("missed_count" => 1)
+      end
+    end
+
+    it "selects weekly team activity by effective corrected date and returns reviewer-scoped recordable_workers" do
+      at(4, 12, 0) { set_up_groups! }
+      # Create a worker in reviewer's group with zero shifts/schedules/refusals, plus a terminated worker and an out-of-scope worker (ben).
+      quiet_worker = create(:employee, company: demo_company, first_name: "Elena", last_name: "Gomez", department: nil)
+      terminated_worker = create(:employee, company: demo_company, first_name: "Frank", last_name: "Cruz", status: "terminated", department: nil)
+      TenantScope.with_company(demo_company.id) do
+        front_group = TimekeepingReviewGroup.find_by!(company_id: demo_company.id, name: "Front")
+        board = Timekeeping::ScheduleBoard.new
+        auth = ->(_) { org_admin }
+        board.assign_worker!(company: demo_company, employee_id: quiet_worker.id, params: { review_group_id: front_group.id }, authorize: auth)
+        board.assign_worker!(company: demo_company, employee_id: terminated_worker.id, params: { review_group_id: front_group.id }, authorize: auth)
+
+        # Ana worked Saturday Dec 5 (week of Nov 29), then a reviewer corrected it to Sunday Dec 6 (week of Dec 6).
+        activation = CompanyModuleSwitch.where(company_id: demo_company.id, key: Timekeeping::PhoneClock::SWITCH_KEY).order(:id).last!
+        ana_subject = TimekeepingClockSubject.find_by!(company_id: demo_company.id, employee_id: ana.id)
+        shift = TimekeepingShift.create!(
+          company: demo_company, clock_subject: ana_subject, module_switch: activation, status: "completed", entry_source: "phone",
+          clocked_in_at: guam.local(2026, 12, 5, 9, 0), clocked_out_at: guam.local(2026, 12, 5, 13, 0),
+          clock_in_work_date: Date.new(2026, 12, 5), clock_out_work_date: Date.new(2026, 12, 5), workweek_started_on: Date.new(2026, 11, 29),
+          timezone: "Pacific/Guam", worked_seconds: 14_400, paid_break_seconds: 0, unpaid_break_seconds: 0
+        )
+        TimekeepingShiftCorrection.create!(
+          company: demo_company, clock_subject: ana_subject, employee: ana, shift: shift, module_switch: activation,
+          review_group: front_group, actor_user: reviewer, revision_number: 1,
+          corrected_clocked_in_at: guam.local(2026, 12, 6, 9, 0), corrected_clocked_out_at: guam.local(2026, 12, 6, 13, 0),
+          corrected_clock_in_work_date: Date.new(2026, 12, 6), corrected_clock_out_work_date: Date.new(2026, 12, 6),
+          corrected_workweek_started_on: Date.new(2026, 12, 6), timezone: "Pacific/Guam",
+          corrected_paid_break_seconds: 0, corrected_unpaid_break_seconds: 0, corrected_worked_seconds: 14_400,
+          action_key: "p208-corr-sat-to-sun", request_fingerprint: Digest::SHA256.hexdigest("fp-sat-to-sun"), recorded_at: Time.current,
+          reason: "Punch recorded on wrong day"
+        )
+      end
+
+      at(7, 12, 0) do
+        # Saturday's week (2026-11-29) does NOT include the shift corrected to Sunday.
+        get "/api/v1/admin/timekeeping_team/activity", params: { week_start: "2026-11-29" }, headers: staff_headers(reviewer)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body["workers"]).to eq([])
+        expect(response.parsed_body.dig("summary", "worked_seconds")).to eq(0)
+
+        # Sunday's week (2026-12-06) DOES include the corrected shift's 4 hours.
+        get "/api/v1/admin/timekeeping_team/activity", params: { week_start: "2026-12-06" }, headers: staff_headers(reviewer)
+        expect(response).to have_http_status(:ok), response.body
+        ana_row = response.parsed_body["workers"].find { |row| row["employee_id"] == ana.id }
+        expect(ana_row).to include("worked_seconds" => 14_400, "shift_count" => 1)
+
+        # recordable_workers includes active in-scope workers (even with no activity yet),
+        # and excludes out-of-scope (ben) and terminated workers.
+        recordable_ids = response.parsed_body["recordable_workers"].map { |row| row["employee_id"] }
+        expect(recordable_ids).to include(ana.id, cora.id, dev.id, quiet_worker.id)
+        expect(recordable_ids).not_to include(ben.id, terminated_worker.id)
       end
     end
   end

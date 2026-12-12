@@ -57,7 +57,8 @@ module Api
               week_start: input["week_start"],
               employee_id: input["employee_id"],
               reason: input["reason"],
-              expected_count: input["expected_count"]
+              expected_count: input["expected_count"],
+              expected_clearable_shift_ids: input["expected_clearable_shift_ids"]
             },
             authorize: write_authorizer
           )

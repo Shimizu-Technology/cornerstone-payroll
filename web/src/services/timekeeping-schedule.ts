@@ -48,7 +48,12 @@ export interface ScheduleBoard {
   days: string[];
   presets: SchedulePreset[];
   workers: BoardWorker[];
-  summary: { scheduled_count: number; scheduled_seconds: number; worked_count: number };
+  summary: {
+    scheduled_count: number;
+    scheduled_seconds: number;
+    worked_count: number;
+    clearable_shift_ids?: number[];
+  };
 }
 
 export interface ScheduledShiftSummary {
@@ -138,6 +143,11 @@ export interface RefusedClockIn {
   work_recorded: boolean;
 }
 
+export interface RecordableWorker {
+  employee_id: number;
+  full_name: string;
+}
+
 export interface TeamActivity {
   company_id: number;
   timezone: string;
@@ -146,6 +156,7 @@ export interface TeamActivity {
   previous_week_start: string;
   next_week_start: string;
   workers: ActivityWorker[];
+  recordable_workers?: RecordableWorker[];
   refused_clock_ins: RefusedClockIn[];
   summary: {
     worker_count: number;
@@ -204,7 +215,13 @@ export const timekeepingScheduleApi = {
     api.post<{ scheduled_shifts: BoardShift[] }>('/admin/timekeeping_schedule_board/shifts', payload),
   clearShift: (id: number, reason: string) =>
     api.post<{ scheduled_shift: BoardShift }>(`/admin/timekeeping_schedule_board/shifts/${id}/clear`, { reason }),
-  clearWeek: (payload: { week_start: string; reason: string; expected_count: number; employee_id?: number }) =>
+  clearWeek: (payload: {
+    week_start: string;
+    reason: string;
+    expected_count: number;
+    expected_clearable_shift_ids: number[];
+    employee_id?: number;
+  }) =>
     api.post<{ cleared_count: number; kept_worked_count: number }>('/admin/timekeeping_schedule_board/clear_week', payload),
   getWhosWorking: () => api.get<WhosWorking>('/admin/timekeeping_team/whos_working'),
   getActivity: (weekStart?: string) =>
