@@ -10,6 +10,7 @@ RSpec.describe EmployeeLinks::SubdomainReadiness do
   let(:host_url) { "https://coral-ready.shimizu-technology.com/" }
   let(:app_html) { "<!doctype html><html><head><title>Employee app</title></head><body><div id=\"root\"></div></body></html>" }
   let(:cache) { ActiveSupport::Cache::MemoryStore.new }
+  let(:company) { create(:company, subdomain_slug: "coral-ready") }
 
   before do
     allow(RequestPathCache).to receive(:store).and_return(cache)
@@ -20,21 +21,21 @@ RSpec.describe EmployeeLinks::SubdomainReadiness do
     it "is ready once the host serves the employee app over HTTPS, and remembers it" do
       stub = stub_request(:get, host_url).to_return(status: 200, body: app_html)
 
-      expect(described_class.ready?("coral-ready")).to be(true)
-      expect(described_class.ready?("coral-ready")).to be(true)
+      expect(described_class.ready?(company)).to be(true)
+      expect(described_class.ready?(company)).to be(true)
       expect(stub).to have_been_requested.once
     end
 
     it "isn't ready while DNS, TLS or the connection fails, and checks again after a few minutes" do
       stub_request(:get, host_url).to_raise(SocketError.new("getaddrinfo: nodename nor servname provided"))
-      expect(described_class.ready?("coral-ready")).to be(false)
+      expect(described_class.ready?(company)).to be(false)
 
       # Within the window, the failure is remembered.
       stub_request(:get, host_url).to_return(status: 200, body: app_html)
-      expect(described_class.ready?("coral-ready")).to be(false)
+      expect(described_class.ready?(company)).to be(false)
 
       travel(described_class::NOT_LIVE_TTL + 1.second) do
-        expect(described_class.ready?("coral-ready")).to be(true)
+        expect(described_class.ready?(company)).to be(true)
       end
     end
 
@@ -50,20 +51,29 @@ RSpec.describe EmployeeLinks::SubdomainReadiness do
         cache.clear
         WebMock.reset!
         answer.call
-        expect(described_class.ready?("coral-ready")).to be(false)
+        expect(described_class.ready?(company)).to be(false)
       end
     end
 
-    it "gives up on a page that trickles in past the deadline" do
+    it "gives up on a page that trickles in past the deadline, with each read limited to the time left" do
       stub_request(:get, host_url).to_return(status: 200, body: app_html)
-      stub_const("#{described_class}::DEADLINE_SECONDS", -1)
+      timeouts = []
+      allow_any_instance_of(Net::HTTP).to receive(:read_timeout=).and_wrap_original do |original, value|
+        timeouts << value
+        original.call(value)
+      end
+      # 1.5 seconds left to send, none left once the body arrives.
+      left = [ 1.5, -1.5 ]
+      allow(described_class).to receive(:remaining) { left.shift }
 
-      expect(described_class.ready?("coral-ready")).to be(false)
+      expect(described_class.ready?(company)).to be(false)
+      expect(timeouts).to include(1.5)
+      expect(timeouts).to all(be <= described_class::READ_TIMEOUT)
     end
 
     it "never checks a malformed or reserved slug" do
-      expect(described_class.ready?("evil.example/x#")).to be(false)
-      expect(described_class.ready?("payroll")).to be(false)
+      expect(described_class.ready?(Company.new(subdomain_slug: "evil.example/x#"))).to be(false)
+      expect(described_class.ready?(Company.new(subdomain_slug: "payroll"))).to be(false)
       expect(a_request(:get, /.*/)).not_to have_been_made
     end
 
@@ -74,21 +84,48 @@ RSpec.describe EmployeeLinks::SubdomainReadiness do
       expect(described_class.probing?(env: {}, environment: production)).to be(true)
       expect(described_class.probing?(env: { "DEPLOYMENT_ENV" => "staging" }, environment: production)).to be(false)
       expect(described_class.probing?(env: { "DEPLOYMENT_ENV" => "local" }, environment: production)).to be(false)
-      expect(described_class.probing?(env: { "DEPLOYMENT_ENV" => "bogus" }, environment: production)).to be(false)
       expect(described_class.probing?(env: {}, environment: ActiveSupport::EnvironmentInquirer.new("test"))).to be(false)
+      expect { described_class.probing?(env: { "DEPLOYMENT_ENV" => "bogus" }, environment: production) }
+        .to raise_error(StagingOutboundPolicy::ConfigurationError)
+    end
+
+    it "fails closed when the deployment setting can't be read: not live, no request" do
+      allow(described_class).to receive(:probing?).and_raise(StagingOutboundPolicy::ConfigurationError)
+
+      expect(described_class.ready?(company)).to be(false)
+      expect(a_request(:get, host_url)).not_to have_been_made
+    end
+
+    it "remembers the answer per company, so a slug given to another company is checked again" do
+      stub_request(:get, host_url).to_return(status: 200, body: app_html)
+      expect(described_class.ready?(company)).to be(true)
+
+      # The slug moves: the old company gives it up, a new one takes it.
+      company.update_columns(subdomain_slug: nil)
+      successor = create(:company, subdomain_slug: "coral-ready")
+      stub_request(:get, host_url).to_raise(SocketError)
+      # Checked afresh, not the first company's remembered "live".
+      expect(described_class.ready?(successor)).to be(false)
+      expect(a_request(:get, host_url)).to have_been_made.twice
+    end
+
+    it "stops before sending the request once the overall deadline has passed" do
+      stub = stub_request(:get, host_url).to_return(status: 200, body: app_html)
+      stub_const("#{described_class}::DEADLINE_SECONDS", 0)
+
+      expect(described_class.ready?(company)).to be(false)
+      expect(stub).not_to have_been_requested
     end
 
     it "treats an enabled address as live in tests and a local production copy, without a request" do
       allow(described_class).to receive(:probing?).and_call_original
 
-      expect(described_class.ready?("coral-ready")).to be(true)
+      expect(described_class.ready?(company)).to be(true)
       expect(a_request(:get, host_url)).not_to have_been_made
     end
   end
 
   describe "invite links (EmployeeLinks::AppUrl)" do
-    let(:company) { create(:company, subdomain_slug: "coral-ready") }
-
     before { enable_employee_app!(company, subdomain: true) }
 
     it "has no invite link while the company's address is on but not live, then uses the address" do
@@ -106,7 +143,17 @@ RSpec.describe EmployeeLinks::SubdomainReadiness do
       stub_request(:get, host_url).to_return(status: 200, body: app_html)
       expect(EmployeeLinks::AppUrl.invite_url(company, path: "activate", secret: "s3cret"))
         .to eq("https://coral-ready.shimizu-technology.com/activate#token=s3cret")
-      expect { EmployeeLinks::AppUrl.require_live_address!(company) }.not_to raise_error
+      expect(EmployeeLinks::AppUrl.require_live_address!(company)).to eq("https://coral-ready.shimizu-technology.com")
+    end
+
+    it "words the not-live message for client managers, and leaves other messages and staff alone" do
+      client = build(:user, role: :client)
+      staff = build(:user, role: :admin)
+      expect(EmployeeLinks::AppUrl.client_message_for(EmployeeLinks::AppUrl::NOT_LIVE, client)).to eq(EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT)
+      expect(EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT).not_to include("Shimizu")
+      expect(EmployeeLinks::AppUrl.client_message_for(EmployeeLinks::AppUrl::NOT_LIVE, staff)).to eq(EmployeeLinks::AppUrl::NOT_LIVE)
+      expect(EmployeeLinks::AppUrl.client_message_for(EmployeeLinks::AppUrl::NOT_LIVE, nil)).to eq(EmployeeLinks::AppUrl::NOT_LIVE)
+      expect(EmployeeLinks::AppUrl.client_message_for("Only active employees can be invited", client)).to eq("Only active employees can be invited")
     end
 
     it "refuses an invite before writing anything while the address isn't live" do

@@ -27,13 +27,22 @@ module EmployeeLinks
     def link_origin_for(company)
       return origin_for(company) unless subdomain_live?(company)
 
-      origin_for(company) if SubdomainReadiness.ready?(company.subdomain_slug)
+      origin_for(company) if SubdomainReadiness.ready?(company)
     end
 
-    # Refuses an invite while the company's address is on but not live. Call
-    # before any transaction: the first check of an address makes a request.
+    # Refuses an invite while the company's address is on but not live, and
+    # otherwise returns the origin links should use (nil when none is set up).
+    # Call before any transaction: the first check of an address makes a request.
     def require_live_address!(company)
-      raise EmployeeLinks::Error, NOT_LIVE if subdomain_live?(company) && !SubdomainReadiness.ready?(company.subdomain_slug)
+      raise EmployeeLinks::Error, NOT_LIVE if subdomain_live?(company) && !SubdomainReadiness.ready?(company)
+
+      origin_for(company)
+    end
+
+    # NOT_LIVE names Shimizu Technology, which firm staff deal with; client
+    # managers hear from Cornerstone. Other messages pass through unchanged.
+    def client_message_for(message, actor)
+      actor&.client? && message == NOT_LIVE ? NOT_LIVE_FOR_CLIENT : message
     end
 
     # The companies a signed-in login can open its own employee view at: each
@@ -77,7 +86,7 @@ module EmployeeLinks
 
     # Turned on, and the host serves the employee app: links can use it.
     def subdomain_ready?(company)
-      subdomain_live?(company) && SubdomainReadiness.ready?(company.subdomain_slug)
+      subdomain_live?(company) && SubdomainReadiness.ready?(company)
     end
 
     # origin: an address the caller already checked with link_origin_for.

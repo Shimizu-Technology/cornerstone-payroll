@@ -20,9 +20,7 @@ module EmployeeAppRolloutActions
     end
 
     rescue_from EmployeeLinks::Error do |error|
-      # Clients hear from Cornerstone, not Shimizu Technology.
-      message = current_user&.client? && error.message == EmployeeLinks::AppUrl::NOT_LIVE ? EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT : error.message
-      render json: { error: message }, status: :unprocessable_content
+      render json: { error: EmployeeLinks::AppUrl.client_message_for(error.message, current_user) }, status: :unprocessable_content
     end
 
     rescue_from EmployeeLinks::Forbidden do |error|
@@ -177,9 +175,8 @@ module EmployeeAppRolloutActions
     # Printed codes are staff-only (EmployeeLinks.require_code_issuer!),
     # refused here as a 403 before any invite in a wave is attempted.
     EmployeeLinks.require_code_issuer!(current_user, current_company) if delivery == "code"
-    EmployeeLinks::AppUrl.require_live_address!(current_company)
     # Checked once, before any invite; printed codes reuse it, so an expired check can't blank a sheet's address.
-    @link_origin ||= EmployeeLinks::AppUrl.link_origin_for(current_company)
+    @link_origin ||= EmployeeLinks::AppUrl.require_live_address!(current_company)
     if delivery == "code" && !@link_origin
       raise EmployeeLinks::Error, "The employee app address isn't set up for this company."
     end
@@ -207,7 +204,7 @@ module EmployeeAppRolloutActions
 
     { id: id, **delivery_result(EmployeeLinks::Invite.call(employee: record, **options)) }
   rescue EmployeeLinks::Error => error
-    { id: id, error: error.message }
+    { id: id, error: EmployeeLinks::AppUrl.client_message_for(error.message, current_user) }
   rescue StandardError => error
     # Keep already-issued codes in the response even if a later row fails.
     Rails.logger.error("[EmployeeAppRollout] Invite failed for employee #{id}: #{error.class}")

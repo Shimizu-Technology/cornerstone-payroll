@@ -75,7 +75,7 @@ RSpec.describe "Employee app rollout administration", type: :request do
   it "holds every invite while the company's web address is on but not live, in plain words for each audience" do
     company.update_columns(subdomain_slug: "example-bakery")
     enable_employee_app!(company, subdomain: true)
-    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with("example-bakery").and_return(false)
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(false)
 
     mutate(staff, "invite", delivery: "code")
     expect(response).to have_http_status(:unprocessable_content)
@@ -89,11 +89,26 @@ RSpec.describe "Employee app rollout administration", type: :request do
     expect(employee.employee_account_links).to be_empty
   end
 
+  it "words a per-row refusal for the audience when the address stops being live mid-wave" do
+    company.update_columns(subdomain_slug: "example-bakery")
+    enable_employee_app!(company, subdomain: true)
+    # Live for the wave's check, not by the time the row's invite checks again.
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(true, false, true, false)
+
+    invite_wave(client, [ employee.id ], delivery: "email")
+    expect(response).to have_http_status(:ok), response.body
+    expect(data).to eq([ { "id" => employee.id, "error" => EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT } ])
+
+    invite_wave(staff, [ employee.id ], delivery: "email")
+    expect(data).to eq([ { "id" => employee.id, "error" => EmployeeLinks::AppUrl::NOT_LIVE } ])
+    expect(employee.employee_account_links).to be_empty
+  end
+
   it "prints the address it checked before issuing, even if that check expires meanwhile" do
     company.update_columns(subdomain_slug: "example-bakery")
     enable_employee_app!(company, subdomain: true)
-    # Live for the checks before the code is issued, then the remembered answer lapses.
-    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with("example-bakery").and_return(true, true, true, false)
+    # Live for the request's check and the invite's, then the remembered answer lapses.
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(true, true, false)
 
     mutate(staff, "invite", delivery: "code")
     expect(response).to have_http_status(:ok), response.body
