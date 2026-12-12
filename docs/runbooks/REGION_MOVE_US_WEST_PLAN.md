@@ -953,6 +953,37 @@ Re-estimated from the Dec 11 staging rehearsal (§10.1). "Measured" means timed 
 
 Book 2 hours. Rehearsal 2 measured the cross-region copy at 213 s. The D-3 dry run repeats it from a production snapshot branch into the new project. If it exceeds 8 minutes, put the difference into the C6 row before Leon approves the date.
 
+
+### 4.4 Tonight's window: who does what (Dec 12, from about 21:00 ChST)
+
+Plain list for the first window. **L** = Leon at the keyboard (his logins or his go), **V** = the verifier, **A** = an agent working through the Render, Neon and Netlify APIs and Render one-off jobs, on L's go for every production change. The lead's AWS work is "A (lead, CloudShell)". Scripts are in `tmp/deploy/region-move/` on Leon's Mac (git-ignored): `c5_lock.sh`, `c6_copy.sh`, `r1_unlock.sh` and `r2_copy.sh` run on the runner `cornerstone-region-move-runner` (`srv-dced9349v7es73amd330`). `c8_web.sh`, `c8_emp.sh` and `c13_heartbeat.sh` run as one-off jobs on NEW_WEB and NEW_EMP.
+
+**Changes from §4.2 for tonight:**
+- **No Oregon service runs before C13.** All three Oregon services stay suspended on their hold builds of the pinned SHA. The C8 checks run as one-off jobs on those builds, the way the D-3 dry run did (§10.7). At C13, `WRITE_MAINTENANCE` is removed and the worker command is set while they are suspended, then all three resume together.
+- **C6 needs no suspend and no recreate.** The Oregon database is empty and nothing can connect to it. The C6 job starts at C3: it builds the restore list during the drain, waits until it sees the C5 lock, then copies and fingerprints.
+- **S3 copy and delta:** A (lead, CloudShell), with the D-3 manifests in `$HOME`. **R2 delta:** A, with `r2_copy.sh` on the runner.
+
+| Step | What happens | Who | Leon at keyboard? | Expected time |
+|---|---|---|---|---|
+| C1 | Quiet gate (`deploycheck.sh` over SSH to the old web, read-only); record `inflight_by_company` and one committed pay period's totals for V | A runs, **L decides go** | **yes**, go/no-go | 2 min |
+| C2 | Old web, employee API and worker pointed at `region-move/pinned`. `WRITE_MAINTENANCE=true` + message on the old web and employee API, deployed with `commitId`. Old worker suspended. Probe until `503 write_maintenance`. Optional: CloudWatch alarm actions off (A, lead, CloudShell) | A | **yes**, go for the first production change | 3 min (deploy 93–100 s) |
+| C3 | Drain until `jobs_running=0`. **Start the C6 job on the runner now** (builds the list, 117 s, then waits) | A | no | 3–5 min |
+| C4 | Render maintenance mode on the old web and employee API. **Outage starts (T0)** | A | **yes**, go | under 1 min |
+| C5 | `c5_lock.sh` on the runner: source database read-only, app sessions ended | A | no | under 1 min |
+| C6 | The waiting C6 job sees the lock, copies, fingerprints: needs `FINGERPRINT_MATCH` | A | no | 4 min (copy 207 s) |
+| C7 | S3: Tax documents sync, `copy_versions.py` with the same manifests, `verify_copy.py` × 3. R2: `r2_copy.sh` (copy + byte check). Runs in parallel with C6 | A (lead, CloudShell) for S3; A for R2 | no | 3–6 min |
+| C8 | `c8_web.sh` job on NEW_WEB and `c8_emp.sh` job on NEW_EMP (suspended services, pinned build). Gate per §4.2 C8. V compares the C1 pay period totals with the copy | A runs, **V reads** | **yes**, with V: pass or R1 | 5–8 min |
+| C10 | Set `VITE_API_URL` on both Netlify sites, publish the D-1 pre-builds, check bundle, CSP and edge function | A | **yes**, go | 3–4 min |
+| C11 | `aire-services` and `cornerstone-tax` env + deploy (A). Resend webhook URL change and Clerk check (dashboards) | A + **L** | **yes**, Resend and Clerk dashboards | 3–5 min, parallel with C10 |
+| C12 | Route 53 health checks → new hosts | A (lead, CloudShell) | no | 2 min |
+| C13 | **Point of no return.** NEW_WORKER real start command; remove `WRITE_MAINTENANCE` on NEW_WEB and NEW_EMP; resume all three (one deploy each, pinned SHA); heartbeat job; probes (web `401`, employee kiosk `401 kiosk_device_unauthorized`, `/health/dependencies` ok on both); readiness rerun | A runs, **L and V sign off** | **yes**, go | 5–7 min. **Outage ends** |
+| C14 | Staff sign-in, pay period totals, one pay stub PDF, demo write (L). Employee sign-in (L, test employee). Tax demo EICAR (L). Worker ops tasks as NEW_WORKER jobs and the deploy record (A). Resend test event (L) | **L**, V watches, A | **yes** | 10–15 min |
+| C15 | T+30: suspend the old web and employee API (A). Message the kiosk sites (L). Repoint the deploy kit (A) | A + L | **yes**, kiosk messages | 10 min |
+| C16 | Privacy wording and Terms publish (#1228), only if the window held | L or the lead (workers never merge) | **yes** | 15 min |
+
+Expected outage, C4 to the end of C13: **about 30–40 minutes** (C4–C6 6 min; C8 5–8; C10–C12 5–8, parallel; C13 5–7; handoffs 5–8). The whole evening, C1 to C16, is about 1.5–2 hours.
+
+**R1 before C13:** A runs `r1_unlock.sh` on the runner and the §5 R1 steps; L decides.
 ---
 
 ## 5. Rollback
