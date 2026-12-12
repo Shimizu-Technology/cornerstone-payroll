@@ -6,8 +6,9 @@ require "json"
 
 # p4.07 (#999): the production build boots under DEPLOYMENT_ENV=rehearsal
 # with only the rehearsal's own settings (no .env, nothing inherited), keeps
-# every outbound path closed, and stores Tax documents only in an Oregon
-# rehearsal bucket. A production bucket fails boot.
+# every outbound path closed (mail too, even forced), stores Tax documents
+# only in an Oregon rehearsal bucket, and logs to stderr from boot on, so
+# stdout carries only what the command prints. A production bucket fails boot.
 RSpec::Matchers.define_negated_matcher :exclude, :include
 
 RSpec.describe "DEPLOYMENT_ENV=rehearsal production boot" do
@@ -28,11 +29,14 @@ RSpec.describe "DEPLOYMENT_ENV=rehearsal production boot" do
   end
 
   def boot(env, code)
+    rails(env, "runner", code)
+  end
+
+  def rails(env, *args)
     # Only what Ruby and Bundler need to run, so no .env, credential or
     # database setting of this process leaks into the rehearsal boot.
     inherited = ENV.to_h.select { |name, _| name.match?(/\A(?:PATH|HOME|LANG|LC_\w+|TMPDIR|BUNDLE_\w+|GEM_\w+|RBENV_\w+|RUBY\w*|BOOTSNAP_\w+)\z/) }
-    Open3.capture3(inherited.merge(env), "bundle", "exec", "rails", "runner", code,
-      chdir: File.expand_path("../..", __dir__), unsetenv_others: true)
+    Open3.capture3(inherited.merge(env), "bundle", "exec", "rails", *args, chdir: File.expand_path("../..", __dir__), unsetenv_others: true)
   end
 
   it "boots with outbound mail and network closed and Oregon rehearsal storage open" do
@@ -59,7 +63,9 @@ RSpec.describe "DEPLOYMENT_ENV=rehearsal production boot" do
     output, error, status = boot(rehearsal_env, code)
 
     expect(status.success?).to eq(true), error
-    result = JSON.parse(output.lines.last)
+    # All of stdout is the one JSON line: startup logs went to stderr.
+    result = JSON.parse(output)
+    expect(error).to include("CONNECTED_PAYROLL_MODE=", "[WriteMaintenance] enabled=")
     expect(result).to eq(
       "rails_env" => "production", "staging" => false, "rehearsal" => true, "storage_failure" => nil, "storage_local" => false,
       "production_bucket" => "Rehearsal Tax document storage refused: TAX_DOCUMENTS_BUCKET must name a rehearsal bucket",
@@ -67,6 +73,50 @@ RSpec.describe "DEPLOYMENT_ENV=rehearsal production boot" do
       "resend" => "blocked", "webhook" => "blocked", "production_bucket_host" => "blocked",
       "legacy_write" => false, "rehearsal_write" => true
     )
+  end
+
+  it "suppresses mail delivered by force through Action Mailer and Mail, reaching no adapter or transport" do
+    code = <<~RUBY_CODE
+      recorded = []
+      recorder = Class.new do
+        define_method(:initialize) { |*| nil }
+        define_method(:deliver!) { |message| recorded << message.subject }
+      end
+      resend = 0
+      Resend::Emails.define_singleton_method(:send) { |*| resend += 1 }
+      transport = []
+      StagingMailTransport.singleton_class.prepend(Module.new do
+        define_method(:deliver) { |*args, **options| super(*args, **options).tap { |result| transport << result } }
+      end)
+      mailer = Class.new(ActionMailer::Base) do
+        def self.name = "RehearsalProbeMailer"
+        def probe = mail(from: "payroll@example.test", to: "client@example.test", subject: "Invite", body: "Hello")
+      end
+      delivery = mailer.probe
+      delivery.message.delivery_method(recorder)
+      delivery.deliver_now!
+      mail = Mail.new(from: "payroll@example.test", to: "client@example.test", subject: "Direct", body: "Hello")
+      mail.delivery_method(:smtp, address: "127.0.0.1", port: 1)
+      mail.deliver!
+      puts JSON.generate(recorded: recorded, resend: resend, transport: transport,
+        action_mailer_adapter: delivery.message.delivery_method.class.name, mail_adapter: mail.delivery_method.class.name)
+    RUBY_CODE
+    output, error, status = boot(rehearsal_env, code)
+
+    expect(status.success?).to eq(true), error
+    # Both forced deliveries reached only the staging adapter, whose
+    # transport suppressed them: no recorder, SMTP or Resend delivery.
+    expect(JSON.parse(output)).to eq("recorded" => [], "resend" => 0,
+      "transport" => [ { "id" => nil, "suppressed" => true } ] * 2,
+      "action_mailer_adapter" => "StagingActionMailerDelivery", "mail_adapter" => "StagingActionMailerDelivery")
+  end
+
+  it "prints nothing on stdout when the rehearsal task refuses" do
+    output, error, status = rails(rehearsal_env, "operations:tax_migration:rehearse")
+
+    expect(status.success?).to be(false)
+    expect(output).to eq("")
+    expect(error).to include("Tax migration rehearsal refused (TaxMigration::Refused): LEGACY_TAX_DATABASE_URL is required")
   end
 
   it "fails boot with a production bucket or a mail key, naming the setting only" do

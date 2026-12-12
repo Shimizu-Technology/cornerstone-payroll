@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "pg"
 require "uri"
 require_relative "database_connection_timeouts"
 require_relative "staging_database_policy"
@@ -11,7 +12,8 @@ require_relative "staging_database_policy"
 #
 # Nothing leaves the process except S3 requests for those buckets: the
 # rehearsal buckets in us-west-2, and the legacy bucket read with GET and HEAD
-# only. Every other host (mail, SMS, webhooks, Clerk, AI, error reporting) is
+# only. Neither the legacy bucket nor the snapshot database may be a
+# production or shared one. Every other host (mail, SMS, webhooks, Clerk, AI, error reporting) is
 # refused at the socket, and boot refuses the credentials and settings that
 # would reach one, Payroll's own document storage off local disk, and a
 # database URL on a production host. It is independent of staging and local
@@ -85,7 +87,22 @@ module RehearsalDeployment
     end
     return "TAX_DATABASE_REGION must be #{DATABASE_REGION}" unless env["TAX_DATABASE_REGION"].to_s.strip == DATABASE_REGION
 
-    storage_failure(env)
+    storage_failure(env) || source_failure(env)
+  end
+
+  # Why the legacy snapshot database is a production one (nil when it isn't):
+  # its host, pooled or direct, is on PRODUCTION_DATABASE_HOSTS.
+  def source_failure(env)
+    url = env["LEGACY_TAX_DATABASE_URL"].to_s.strip
+    return nil if url.empty?
+
+    options = PG::Connection.conninfo_parse(url).to_h { |option| [ option[:keyword], option[:val] ] }
+    hosts = (options["host"].presence || options["hostaddr"]).to_s.split(",").map { |host| StagingDatabasePolicy.endpoint_host(host.strip) }
+    return "LEGACY_TAX_DATABASE_URL must not be on PRODUCTION_DATABASE_HOSTS" if production_hosts(env).intersect?(hosts)
+
+    nil
+  rescue PG::Error
+    "LEGACY_TAX_DATABASE_URL couldn't be read"
   end
 
   # Why the Tax document storage isn't a rehearsal target in Oregon (nil when
@@ -101,6 +118,8 @@ module RehearsalDeployment
     return "TAX_DOCUMENTS_BUCKET is required" if bucket(env["TAX_DOCUMENTS_BUCKET"]).empty?
 
     shared = PRODUCTION_BUCKETS + SHARED_BUCKET_ENV.map { |name| bucket(env[name]) }.reject(&:empty?)
+    return "LEGACY_TAX_S3_BUCKET must not be a production or shared bucket" if shared.include?(legacy)
+
     TARGET_BUCKET_ENV.each do |name|
       target = bucket(env[name])
       next if target.empty?
@@ -165,8 +184,7 @@ module RehearsalDeployment
 
       fail!("Remove #{name}: rehearsal database routing overrides are forbidden")
     end
-    production = env.fetch("PRODUCTION_DATABASE_HOSTS", "").split(",").map { |host| StagingDatabasePolicy.endpoint_host(host.strip) }
-      .reject(&:empty?)
+    production = production_hosts(env)
     fail!("DEPLOYMENT_ENV=rehearsal requires PRODUCTION_DATABASE_HOSTS") if production.empty?
     fail!("DEPLOYMENT_ENV=rehearsal requires DATABASE_URL") if env["DATABASE_URL"].to_s.strip.empty?
 
@@ -181,6 +199,10 @@ module RehearsalDeployment
       fail!("#{name} must name one database host") if host.empty? || host.include?(",")
       fail!("#{name} must not be on PRODUCTION_DATABASE_HOSTS") if production.include?(StagingDatabasePolicy.endpoint_host(host))
     end
+  end
+
+  def production_hosts(env)
+    env.fetch("PRODUCTION_DATABASE_HOSTS", "").split(",").map { |host| StagingDatabasePolicy.endpoint_host(host.strip) }.reject(&:empty?)
   end
 
   def bucket(name)

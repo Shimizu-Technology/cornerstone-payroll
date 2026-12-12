@@ -25,7 +25,9 @@ module TaxMigration
   # - TAX_DATABASE_REGION is aws-us-west-2 and TAX_STORAGE_REGION us-west-2
   #   (LEGACY_TAX_S3_REGION may be any region);
   # - every Tax document bucket it writes names a rehearsal bucket, isn't the
-  #   legacy bucket and isn't a production or shared one (RehearsalDeployment);
+  #   legacy bucket and isn't a production or shared one, and neither the
+  #   legacy bucket nor the snapshot's host is a production one
+  #   (RehearsalDeployment);
   # - the snapshot (LEGACY_TAX_DATABASE_URL) is a direct, unpooled endpoint
   #   (PostgresSource's read-only settings are per session) and isn't any of
   #   Payroll's databases, a Neon pooled host matching its direct host.
@@ -49,8 +51,11 @@ module TaxMigration
     # Adjustments a run records only when it creates the row, so a second
     # pass never repeats them.
     CREATION_ONLY_ADJUSTMENTS = %w[workflow_stage_slug_disambiguated].freeze
-    # A message reported as is: plain words, no address, no long number.
+    # A message reported as is: plain words, no address, no URL, and no long
+    # or formatted number (an SSN, EIN, phone, routing or account number,
+    # with or without separators).
     SAFE_MESSAGE = %r{\A[A-Za-z0-9 _.,:;()'/=-]{1,240}\z}
+    UNSAFE_MESSAGE = %r{://|\d(?:[\s.()/-]*\d){5,}}
     WITHHELD = "message withheld"
 
     Report = Data.define(:organization_id, :steps, :expected, :timings) do
@@ -108,7 +113,7 @@ module TaxMigration
     # error's message when it is plain words, otherwise WITHHELD.
     def self.safe_message(error)
       message = error.message.to_s
-      message.match?(SAFE_MESSAGE) && !message.match?(/\d{6,}/) ? message : WITHHELD
+      message.match?(SAFE_MESSAGE) && !message.match?(UNSAFE_MESSAGE) ? message : WITHHELD
     end
 
     # The snapshot must be a direct endpoint and another database than any

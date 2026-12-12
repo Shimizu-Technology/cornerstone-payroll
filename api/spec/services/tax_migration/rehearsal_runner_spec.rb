@@ -212,6 +212,16 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
       end.not_to raise_error
     end
 
+    it "refuses a snapshot on a production database host or a production legacy bucket" do
+      refuses(/LEGACY_TAX_DATABASE_URL must not be on PRODUCTION_DATABASE_HOSTS/,
+        PRODUCTION_DATABASE_HOSTS: "ep-production-000004.us-west-2.aws.neon.tech",
+        LEGACY_TAX_DATABASE_URL: "postgresql://reader@ep-production-000004.us-west-2.aws.neon.tech/tax_snapshot")
+      refuses(/LEGACY_TAX_S3_BUCKET must not be a production or shared bucket/,
+        LEGACY_TAX_S3_BUCKET: "cornerstone-tax-backups-prod-usw2")
+      refuses(/LEGACY_TAX_S3_BUCKET must not be a production or shared bucket/,
+        LEGACY_TAX_S3_BUCKET: "payroll-shared-files", TAX_BACKUP_S3_BUCKET: "payroll-shared-files")
+    end
+
     it "refuses a pooled snapshot URL, whose session settings wouldn't hold" do
       [ "postgresql://reader@ep-quiet-tree-000001-pooler.us-west-2.aws.neon.tech/tax_snapshot",
         "postgresql://reader@snapshot.pooler.example.test/tax_snapshot",
@@ -356,6 +366,17 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
     allow_any_instance_of(TaxMigration::Runner).to receive(:run!)
       .and_raise(TaxMigration::RecordFailed, "documents legacy row 1 failed: taxpayer.one@example.test 954321877")
     expect(rehearsal(snapshot).run!.to_h.dig("steps", "pass_1", "message")).to eq("message withheld")
+  end
+
+  it "withholds any message with a URL or a long or formatted number" do
+    [ "failed for 123-45-6789", "EIN 12-3456789 rejected", "call (671) 555-0100", "routing 954 321 877",
+      "account 5550001234567", "could not reach https://snapshot.invalid/tax", "postgres://reader@host/db" ].each do |message|
+      expect(described_class.safe_message(TaxMigration::Error.new(message))).to eq("message withheld"), message
+    end
+    [ "documents legacy row 1 failed: invalid filename", "operation_template_tasks legacy row 5 failed: unmigrated template task 99",
+      "TAX_STORAGE_REGION must be us-west-2" ].each do |message|
+      expect(described_class.safe_message(TaxMigration::Error.new(message))).to eq(message)
+    end
   end
 
   it "stops after pass 1 when its parity fails, before the backfill runs" do

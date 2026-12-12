@@ -65,6 +65,30 @@ RSpec.describe RehearsalDeployment do
         .to raise_error(described_class::ConfigurationError, /UPLOAD_SCANNER/)
     end
 
+    it "refuses a production or shared bucket as the legacy bucket, and keeps the legacy accounting bucket allowed" do
+      described_class::PRODUCTION_BUCKETS.each do |bucket|
+        expect { described_class.validate!(env: rehearsal_env.merge("LEGACY_TAX_S3_BUCKET" => bucket.upcase)) }
+          .to raise_error(described_class::ConfigurationError, "LEGACY_TAX_S3_BUCKET must not be a production or shared bucket")
+      end
+      described_class::SHARED_BUCKET_ENV.each do |name|
+        shared = rehearsal_env.merge(name => "payroll-shared-files", "LEGACY_TAX_S3_BUCKET" => "payroll-shared-files")
+        expect(described_class.storage_failure(shared)).to eq("LEGACY_TAX_S3_BUCKET must not be a production or shared bucket")
+      end
+      expect(described_class.validate!(env: rehearsal_env.merge("LEGACY_TAX_S3_BUCKET" => "cornerstone-accounting-documents"))).to be(true)
+    end
+
+    it "refuses a legacy snapshot on a production database host, pooled or direct, in URL or keyword form" do
+      [ "postgresql://reader@ep-production-000004.us-west-2.aws.neon.tech/tax",
+        "postgresql://reader@ep-production-000004-pooler.us-west-2.aws.neon.tech/tax",
+        "postgresql://reader@EP-PRODUCTION-000004.US-WEST-2.AWS.NEON.TECH:5432/tax?sslmode=require",
+        "host=ep-production-000004-pooler.us-west-2.aws.neon.tech dbname=tax" ].each do |url|
+        expect { described_class.validate!(env: rehearsal_env.merge("LEGACY_TAX_DATABASE_URL" => url)) }
+          .to raise_error(described_class::ConfigurationError, "LEGACY_TAX_DATABASE_URL must not be on PRODUCTION_DATABASE_HOSTS")
+      end
+      snapshot = rehearsal_env.merge("LEGACY_TAX_DATABASE_URL" => "postgresql://reader@ep-snapshot-000005.us-west-2.aws.neon.tech/tax")
+      expect(described_class.validate!(env: snapshot)).to be(true)
+    end
+
     it "refuses a production database host, pooled or direct, and database routing overrides" do
       %w[DATABASE_URL RLS_DATABASE_URL MIGRATION_DATABASE_URL].each do |name|
         [ "ep-production-000004", "ep-production-000004-pooler" ].each do |endpoint|
@@ -125,8 +149,15 @@ RSpec.describe RehearsalDeployment do
       expect(Resend::Emails).not_to receive(:send)
       expect(StagingMailTransport.deliver(to: "client@example.test", subject: "Invite", text: "Hello")).to include("suppressed" => true)
       message = Mail.new(to: "client@example.test", subject: "Invite", body: "Hello")
+      message.delivery_method(:smtp)
       StagingMailInterceptor.delivering_email(message)
       expect(message.perform_deliveries).to be(false)
+      # The forced path ignores perform_deliveries; the adapter still suppresses.
+      expect(message.delivery_method).to be_a(StagingActionMailerDelivery)
+      results = []
+      allow(StagingMailTransport).to receive(:deliver).and_wrap_original { |method, *args| method.call(*args).tap { |result| results << result } }
+      message.deliver!
+      expect(results).to eq([ { "id" => nil, "suppressed" => true } ])
     end
   end
 
