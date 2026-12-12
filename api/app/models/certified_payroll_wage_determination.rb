@@ -54,6 +54,13 @@ class CertifiedPayrollWageDetermination < ApplicationRecord
 
   scope :ordered, -> { order(:effective_on, :id) }
 
+  # True when a PDF is, or ever was, recorded under this key: on a revision now, or in the audit trail of one
+  # whose PDF was later replaced. Replaced PDFs are retained records, so cleanup must leave them alone.
+  def self.document_key_used?(key)
+    where(source_document_storage_key: key).exists? ||
+      AuditLog.where(action: "certified_payroll_wage_determination#attach_document").where("metadata ->> 'storage_key' = ?", key).exists?
+  end
+
   def document?
     source_document_storage_key.present?
   end

@@ -289,10 +289,15 @@ RSpec.describe "Certified payroll wage determinations and rates" do
     end
 
     it "refuses a retroactive date it can't read" do
-      record = described_class.new(company: company, wage_determination: wd, classification: classification!, basic_hourly_rate: "11", created_by: actor,
+      trade = classification!
+      record = described_class.new(company: company, wage_determination: wd, classification: trade, basic_hourly_rate: "11", created_by: actor,
         is_conformance: true, conformance_sf1444_status: "pending_dol", conformance_retroactive_from: "someday")
       expect(record).not_to be_valid
       expect(record.errors[:conformance_retroactive_from].join).to include("isn't a valid date")
+      [ true, 42, "infinity", "-infinity" ].each do |odd|
+        expect(described_class.new(company: company, wage_determination: wd, classification: trade, basic_hourly_rate: "11", created_by: actor,
+          is_conformance: true, conformance_sf1444_status: "pending_dol", conformance_retroactive_from: odd)).not_to be_valid, -> { "expected #{odd.inspect} to be refused" }
+      end
     end
 
     it "takes only this company's classifications and an active one for a new rate" do

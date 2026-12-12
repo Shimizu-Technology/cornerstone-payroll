@@ -271,6 +271,21 @@ RSpec.describe "Certified payroll wage determinations", type: :request do
         expect(AuditLog.where(action: "certified_payroll_wage_determination#update")).to be_empty
       end
 
+      it "is refused on an out-of-order create too, instead of being filled in from the next revision" do
+        post wds_path, params: wd_body(modification_number: "9", effective_on: "2026-06-01", ends_on: "2026-05-31"), headers: headers(admin), as: :json
+        expect(response).to have_http_status(:unprocessable_entity)
+
+        # Mod 0 ends 2026-05-31; Mod 3 comes later, then a revision between them with an unreadable end date.
+        post wds_path, params: wd_body(modification_number: "3", effective_on: "2026-10-01"), headers: headers(admin), as: :json
+        expect(response).to have_http_status(:created)
+        post wds_path, params: wd_body(modification_number: "2", effective_on: "2026-06-01", ends_on: "not-a-date"), headers: headers(admin), as: :json
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body.dig("details", "ends_on").join).to include("isn't a valid date")
+        expect(CertifiedPayrollWageDetermination.where(modification_number: "2")).to be_empty
+        post wds_path, params: wd_body(modification_number: "2", effective_on: "2026-06-01"), headers: headers(admin), as: :json
+        expect(response.parsed_body.dig("wage_determination", "ends_on")).to eq("2026-09-30")
+      end
+
       it "is refused on create, and an explicit null or blank end date still means no end date" do
         post wds_path, params: wd_body(modification_number: "1", effective_on: "2026-06-01", ends_on: "next week"), headers: headers(admin), as: :json
         expect(response).to have_http_status(:unprocessable_entity)
@@ -363,7 +378,13 @@ RSpec.describe "Certified payroll wage determinations", type: :request do
           post "#{wd_path}/rates", params: { classification_id: bad, basic_hourly_rate: "12" }, headers: headers(admin), as: :json
           expect(response).to have_http_status(:unprocessable_entity)
         end
-        patch "#{wds_path}/#{wd['id']}", params: { project_regime_id: [ layer.id ] }, headers: headers(admin), as: :json
+        [ [ layer.id ], { id: layer.id }, "abc" ].each do |bad|
+          patch "#{wds_path}/#{wd['id']}", params: { project_regime_id: bad, change_reason: "renewal" }, headers: headers(admin), as: :json
+          expect(response).to have_http_status(:unprocessable_entity), -> { "#{bad.inspect}: #{response.status}" }
+          expect(response.parsed_body["error"]).to include("must be a number")
+        end
+        expect(CertifiedPayrollWageDetermination.find(wd["id"]).change_reason).to eq("initial_award")
+        patch "#{wds_path}/#{wd['id']}", params: { project_regime_id: layer.id.to_s, change_reason: "renewal" }, headers: headers(admin), as: :json
         expect(response).to have_http_status(:ok)
 
         # The rate's own classification, as an integer or a numeric string, is still accepted.

@@ -37,4 +37,20 @@ RSpec.describe PortalUploadCleanupJob, type: :job do
 
     expect(cleanup.reload.completed_at).to be_present
   end
+
+  it "keeps a wage determination PDF that was replaced, since its upload is still in the audit trail" do
+    company = create(:company)
+    key = "certified_payroll/company_#{company.id}/wage_determinations/2026/12/replaced.pdf"
+    AuditLog.record!(user: create(:user, company: company), company_id: company.id, organization_id: company.organization_id,
+      action: "certified_payroll_wage_determination#attach_document", record_type: "CertifiedPayrollWageDetermination", record_id: 1,
+      event_category: "compliance", metadata: { storage_key: key })
+    cleanup = PortalUploadCleanup.create!(company_id: company.id, file_key: key)
+    storage = instance_double(R2StorageService)
+    allow(R2StorageService).to receive(:new).and_return(storage)
+    expect(storage).not_to receive(:delete)
+
+    described_class.perform_now
+
+    expect(cleanup.reload.completed_at).to be_present
+  end
 end

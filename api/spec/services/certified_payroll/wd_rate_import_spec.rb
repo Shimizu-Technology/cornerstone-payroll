@@ -96,6 +96,17 @@ RSpec.describe CertifiedPayroll::WdRateImport do
       expect(import("LAB,11\n\n\n\nOPR,oops").errors.sole).to include(line: 5)
     end
 
+    it "reports the line a row starts on when an earlier quoted cell spans lines" do
+      result = import("classification,basic\nLAB,\"11\n45\"\nOPR,oops\n")
+      expect(result.errors.map { |error| error[:line] }).to eq([ 2, 4 ])
+    end
+
+    it "treats a lone dollar sign as a missing amount, not as zero" do
+      expect(import("LAB,11.45,$").errors.sole[:message]).to include("isn't a dollar amount")
+      expect(import("LAB,$,1").errors.sole[:message]).to include("isn't a dollar amount")
+      expect(import("LAB,11.45,").rows.sole.fringe_hourly_rate).to eq(BigDecimal("0"))
+    end
+
     it "treats a row with an amount as data even when the classification code reads like a header name" do
       CertifiedPayrollClassification.create!(company: company, code: "TRADE", name: "General trade", created_by: actor)
       result = import("TRADE,11.45\n")

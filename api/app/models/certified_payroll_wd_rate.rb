@@ -58,7 +58,7 @@ class CertifiedPayrollWdRate < ApplicationRecord
     raw = read_attribute_before_type_cast("conformance_retroactive_from")
     return if raw.nil? || raw.to_s.strip.empty?
 
-    errors.add(:conformance_retroactive_from, "isn't a valid date (use YYYY-MM-DD)") if conformance_retroactive_from.nil?
+    errors.add(:conformance_retroactive_from, "isn't a valid date (use YYYY-MM-DD)") unless conformance_retroactive_from.is_a?(Date)
   end
 
   def scoped_to_company

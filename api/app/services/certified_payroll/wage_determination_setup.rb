@@ -236,7 +236,8 @@ module CertifiedPayroll
       return if wd.effective_on < layer.effective_on || (layer.ends_on && wd.effective_on > layer.ends_on)
 
       siblings = CertifiedPayrollWageDetermination.where(project_regime_id: wd.project_regime_id).lock
-      if wd.ends_on.nil?
+      # Only a revision given no end date runs to the next one; an end date that was typed but can't be read stays unread, for validation.
+      if wd.ends_on.nil? && wd.read_attribute_before_type_cast("ends_on").to_s.strip.empty?
         following = siblings.where("effective_on > ?", wd.effective_on).order(:effective_on).first
         wd.ends_on = following.effective_on - 1 if following
       end
@@ -257,7 +258,7 @@ module CertifiedPayroll
     # The object was written before the row. Remove it unless a row names it;
     # if storage can't be reached, queue the key for the cleanup job.
     def reconcile_failed_upload!(storage, company_id, key)
-      return if CertifiedPayrollWageDetermination.where(company_id: company_id, source_document_storage_key: key).exists?
+      return if CertifiedPayrollWageDetermination.document_key_used?(key)
 
       storage.delete(key)
     rescue StandardError => error

@@ -96,8 +96,9 @@ module Api
             )
           end
 
+          # The layer id goes in as sent, so an array or hash is refused rather than dropped by strong parameters.
           def wd_params
-            params.permit(:project_regime_id, *::CertifiedPayroll::WageDeterminationSetup::WD_ATTRIBUTES).to_h.symbolize_keys
+            params.permit(*::CertifiedPayroll::WageDeterminationSetup::WD_ATTRIBUTES).to_h.symbolize_keys.merge(project_regime_id: params[:project_regime_id])
           end
         end
       end

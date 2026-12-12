@@ -111,12 +111,17 @@ module CertifiedPayroll
       # Blank lines are read as empty rows (not skipped by the parser), so the line count stays physical.
       csv = CSV.new(text, col_sep: delimiter, liberal_parsing: true)
       records = []
+      # csv.lineno doesn't count the line breaks inside quoted cells, so they are added back to get the physical line.
+      embedded = 0
       loop do
         cells = csv.shift
         break if cells.nil?
+
+        start = csv.lineno + embedded
+        embedded += cells.sum { |cell| cell.to_s.count("\n") }
         next if cells.all? { |cell| cell.to_s.strip.empty? }
 
-        records << [ csv.lineno, cells.map { |cell| cell.to_s.strip } ]
+        records << [ start, cells.map { |cell| cell.to_s.strip } ]
       end
       records
     rescue CSV::MalformedCSVError => error
@@ -206,10 +211,12 @@ module CertifiedPayroll
     end
 
     def parse_rate(raw, name, required:)
-      shown = raw.to_s.strip.delete_prefix("$").strip
+      shown = raw.to_s.strip
       if shown.empty?
         return required ? "has no #{name}." : BigDecimal("0")
       end
+
+      shown = shown.delete_prefix("$").strip
 
       return "has a #{name} that isn't a dollar amount: “#{raw}”. Use a number such as 11.45." unless AMOUNT.match?(shown)
 
