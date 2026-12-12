@@ -40,6 +40,7 @@ export function CertifiedPayrollProject() {
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState(false);
+  const [statusBusy, setStatusBusy] = useState(false);
 
   useEffect(() => {
     if (!Number.isFinite(companyId) || companyId <= 0 || !Number.isFinite(projectId) || projectId <= 0) return;
@@ -66,11 +67,15 @@ export function CertifiedPayrollProject() {
   }
 
   async function setStatus(status: 'active' | 'completed' | 'archived', done: string) {
+    if (statusBusy) return;
+    setStatusBusy(true);
     try {
       await certifiedPayrollApi.updateProject(companyId, projectId, { status });
       reload(done);
     } catch (problem) {
       notify({ tone: 'error', message: message(problem, 'The project could not be changed.') });
+    } finally {
+      setStatusBusy(false);
     }
   }
 
@@ -109,18 +114,18 @@ export function CertifiedPayrollProject() {
                         <Button type="button" variant="outline" className="min-h-11" onClick={() => setEditing(true)}>Edit details</Button>
                       )}
                       {project.status === 'active' && (
-                        <Button type="button" variant="outline" className="min-h-11"
+                        <Button type="button" variant="outline" className="min-h-11" disabled={statusBusy}
                           onClick={() => void setStatus('completed', 'Marked the project completed.')}>Mark completed</Button>
                       )}
                       {project.status === 'completed' && (
-                        <Button type="button" variant="outline" className="min-h-11"
+                        <Button type="button" variant="outline" className="min-h-11" disabled={statusBusy}
                           onClick={() => void setStatus('active', 'Reopened the project.')}>Reopen</Button>
                       )}
                       {archived ? (
-                        <Button type="button" variant="outline" className="min-h-11"
+                        <Button type="button" variant="outline" className="min-h-11" disabled={statusBusy}
                           onClick={() => void setStatus('active', 'Restored the project.')}>Restore</Button>
                       ) : (
-                        <Button type="button" variant="outline" className="min-h-11"
+                        <Button type="button" variant="outline" className="min-h-11" disabled={statusBusy}
                           onClick={() => void setStatus('archived', 'Archived the project.')}>Archive</Button>
                       )}
                     </div>
@@ -201,13 +206,18 @@ function RegimesCard({ companyId, project, options, canManage, onChanged }: {
 }) {
   const { notify } = useFeedback();
   const [adding, setAdding] = useState(false);
+  const [removingId, setRemovingId] = useState<number | null>(null);
 
   async function remove(regime: CertifiedPayrollRegime) {
+    if (removingId !== null) return;
+    setRemovingId(regime.id);
     try {
       await certifiedPayrollApi.removeRegime(companyId, project.id, regime.id);
       onChanged(`Removed ${regime.regime_label}.`);
     } catch (problem) {
       notify({ tone: 'error', message: message(problem, 'The layer could not be removed.') });
+    } finally {
+      setRemovingId(null);
     }
   }
 
@@ -235,7 +245,7 @@ function RegimesCard({ companyId, project, options, canManage, onChanged }: {
               <RegimeRow key={regime.id} companyId={companyId} projectId={project.id} regime={regime}
                 ccpwrOffsetsFringe={project.ccpwr_offsets_fringe}
                 option={options.regimes.find((candidate) => candidate.key === regime.regime_key)}
-                canManage={canManage} onChanged={onChanged} onRemove={() => void remove(regime)} />
+                canManage={canManage} removing={removingId !== null} onChanged={onChanged} onRemove={() => void remove(regime)} />
             ))}
           </ul>
         )}
@@ -244,13 +254,14 @@ function RegimesCard({ companyId, project, options, canManage, onChanged }: {
   );
 }
 
-function RegimeRow({ companyId, projectId, regime, ccpwrOffsetsFringe, option, canManage, onChanged, onRemove }: {
+function RegimeRow({ companyId, projectId, regime, ccpwrOffsetsFringe, option, canManage, removing, onChanged, onRemove }: {
   companyId: number;
   projectId: number;
   regime: CertifiedPayrollRegime;
   ccpwrOffsetsFringe: boolean;
   option: CertifiedPayrollOptions['regimes'][number] | undefined;
   canManage: boolean;
+  removing: boolean;
   onChanged: (done?: string) => void;
   onRemove: () => void;
 }) {
@@ -301,7 +312,7 @@ function RegimeRow({ companyId, projectId, regime, ccpwrOffsetsFringe, option, c
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" className="min-h-11" onClick={() => setEnding(true)}
               aria-label={`Set end date for ${regime.regime_label}`}>End date</Button>
-            <Button type="button" variant="outline" className="min-h-11" onClick={onRemove}
+            <Button type="button" variant="outline" className="min-h-11" onClick={onRemove} disabled={removing}
               aria-label={`Remove ${regime.regime_label}`}>Remove</Button>
           </div>
         )}
@@ -364,7 +375,7 @@ function AddRegimeForm({ companyId, projectId, options, onSaved, onCancel }: {
         {defaultHolidays > 0 && (
           <Input label="Paid holidays a year required" type="number" min={0} max={366} step={1} value={holidays}
             placeholder={String(defaultHolidays)} onChange={(event) => setHolidays(event.target.value)}
-            helperText={`Leave blank to use ${defaultHolidays}, the number this regime requires.`} />
+            helperText="Leave blank to use the number the rule library sets for the date this layer starts." />
         )}
       </div>
       <div className="flex flex-wrap gap-2">

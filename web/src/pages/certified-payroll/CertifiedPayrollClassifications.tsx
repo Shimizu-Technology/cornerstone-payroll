@@ -35,6 +35,8 @@ export function CertifiedPayrollClassifications() {
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [editing, setEditing] = useState<CertifiedPayrollClassificationRecord | 'new' | null>(null);
+  // Classifications whose archive or restore is still being saved; a second click is ignored.
+  const [pending, setPending] = useState<ReadonlySet<number>>(new Set());
 
   useEffect(() => {
     if (!Number.isFinite(companyId) || companyId <= 0) return;
@@ -55,12 +57,24 @@ export function CertifiedPayrollClassifications() {
     setAttempt((value) => value + 1);
   }
 
+  function markPending(id: number, on: boolean) {
+    setPending((current) => {
+      const next = new Set(current);
+      if (on) next.add(id); else next.delete(id);
+      return next;
+    });
+  }
+
   async function setStatus(record: CertifiedPayrollClassificationRecord, status: 'active' | 'archived') {
+    if (pending.has(record.id)) return;
+    markPending(record.id, true);
     try {
       await certifiedPayrollApi.updateClassification(companyId, record.id, { status });
       reload(status === 'archived' ? `Archived ${record.name}.` : `Restored ${record.name}.`);
     } catch (problem) {
       notify({ tone: 'error', message: message(problem, 'The classification could not be changed.') });
+    } finally {
+      markPending(record.id, false);
     }
   }
 
@@ -108,7 +122,7 @@ export function CertifiedPayrollClassifications() {
                 ) : (
                   <ul className="divide-y divide-neutral-200">
                     {active.map((row) => (
-                      <ClassificationRow key={row.id} record={row} canManage={data.can_manage}
+                      <ClassificationRow key={row.id} record={row} canManage={data.can_manage} busy={pending.has(row.id)}
                         onEdit={() => setEditing(row)} onToggle={() => void setStatus(row, 'archived')} />
                     ))}
                   </ul>
@@ -123,7 +137,7 @@ export function CertifiedPayrollClassifications() {
                   <p className="mb-2 text-sm text-neutral-600">Archived classifications are kept for past reports. Restore one to use it again.</p>
                   <ul className="divide-y divide-neutral-200">
                     {archived.map((row) => (
-                      <ClassificationRow key={row.id} record={row} canManage={data.can_manage}
+                      <ClassificationRow key={row.id} record={row} canManage={data.can_manage} busy={pending.has(row.id)}
                         onToggle={() => void setStatus(row, 'active')} />
                     ))}
                   </ul>
@@ -137,9 +151,10 @@ export function CertifiedPayrollClassifications() {
   );
 }
 
-function ClassificationRow({ record, canManage, onEdit, onToggle }: {
+function ClassificationRow({ record, canManage, busy, onEdit, onToggle }: {
   record: CertifiedPayrollClassificationRecord;
   canManage: boolean;
+  busy: boolean;
   onEdit?: () => void;
   onToggle: () => void;
 }) {
@@ -162,7 +177,7 @@ function ClassificationRow({ record, canManage, onEdit, onToggle }: {
       {canManage && (
         <div className="flex flex-wrap gap-2">
           {onEdit && <Button type="button" variant="outline" className="min-h-11" onClick={onEdit} aria-label={`Edit ${record.name}`}>Edit</Button>}
-          <Button type="button" variant="outline" className="min-h-11" onClick={onToggle}
+          <Button type="button" variant="outline" className="min-h-11" onClick={onToggle} disabled={busy}
             aria-label={`${archived ? 'Restore' : 'Archive'} ${record.name}`}>
             {archived ? 'Restore' : 'Archive'}
           </Button>
@@ -221,6 +236,12 @@ function ClassificationForm({ companyId, record, categories, onSaved, onCancel }
         <Select label="Clock-in work category (optional)" value={form.categoryId}
           onChange={(event) => setForm({ ...form, categoryId: event.target.value })}>
           <option value="">None</option>
+          {/* A category archived since it was linked stays visible, so the stored link isn't hidden. */}
+          {record?.timekeeping_work_category_id && !categories.some((category) => category.id === record.timekeeping_work_category_id) && (
+            <option value={record.timekeeping_work_category_id}>
+              {record.timekeeping_work_category_name ?? 'Linked category'} (no longer active)
+            </option>
+          )}
           {categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
         </Select>
         <Input label="Guam H-2B occupation key (optional)" maxLength={80} value={form.occupationKey}

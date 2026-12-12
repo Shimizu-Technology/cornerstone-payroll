@@ -159,17 +159,22 @@ RSpec.describe "Certified payroll setup", type: :request do
       create_project!
       post "#{base}/projects", params: project_body(code: " gu20260002 "), headers: headers(admin), as: :json
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.dig("errors", "code").join).to include("already used")
+      expect(response.parsed_body.dig("details", "code").join).to include("already used")
+      expect(response.parsed_body["error"]).to eq("Some values could not be saved.")
+
+      post "#{base}/projects", params: project_body(code: "NL", name: "Two\nLines"), headers: headers(admin), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("details", "name").join).to include("control characters")
 
       post "#{base}/projects", params: project_body(code: "B", weighted_ot_floor_mode: "bogus", contractor_role: nil), headers: headers(admin), as: :json
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.fetch("errors").keys).to include("weighted_ot_floor_mode", "contractor_role")
+      expect(response.parsed_body.fetch("details").keys).to include("weighted_ot_floor_mode", "contractor_role")
 
       site = TimekeepingSite.create!(company: company, name: "Harbor Yard", created_by_user: admin)
       create_project!(code: "SITE1", timekeeping_site_id: site.id)
       post "#{base}/projects", params: project_body(code: "SITE2", timekeeping_site_id: site.id), headers: headers(admin), as: :json
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.dig("errors", "timekeeping_site_id").join).to include("another active project")
+      expect(response.parsed_body.dig("details", "timekeeping_site_id").join).to include("another active project")
     end
 
     it "archives and restores a project, never deletes it, and refuses edits while archived" do
@@ -219,7 +224,7 @@ RSpec.describe "Certified payroll setup", type: :request do
 
       post "#{base}/projects/#{project_id}/regimes", params: { regime_key: "federal_dbra", effective_on: "2026-06-01" }, headers: headers(admin), as: :json
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.dig("errors", "effective_on").join).to include("overlaps")
+      expect(response.parsed_body.dig("details", "effective_on").join).to include("overlaps")
 
       patch "#{base}/projects/#{project_id}/regimes/#{layer_id}", params: { regime_key: "govguam_ch55" }, headers: headers(admin), as: :json
       expect(response).to have_http_status(:unprocessable_entity)
@@ -260,7 +265,7 @@ RSpec.describe "Certified payroll setup", type: :request do
       post "#{base}/classifications", params: { code: "carp", name: "Other" }, headers: headers(admin), as: :json
       expect(response).to have_http_status(:unprocessable_entity)
       post "#{base}/classifications", params: { code: "FRAME", name: "Framer", timekeeping_work_category_id: category.id }, headers: headers(admin), as: :json
-      expect(response.parsed_body.dig("errors", "timekeeping_work_category_id").join).to include("already maps")
+      expect(response.parsed_body.dig("details", "timekeeping_work_category_id").join).to include("already maps")
 
       patch "#{base}/classifications/#{created['id']}", params: { status: "archived" }, headers: headers(admin), as: :json
       expect(response.parsed_body.fetch("classification")).to include("status" => "archived")

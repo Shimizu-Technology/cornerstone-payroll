@@ -40,6 +40,7 @@ class CertifiedPayrollProject < ApplicationRecord
   validates :submission_channel, inclusion: { in: SUBMISSION_CHANNELS }
   validates :cwhssa_applicable, :ccpwr_offsets_fringe, :requires_no_work_reports, inclusion: { in: [ true, false ] }
   validates :next_payroll_sequence_number, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
+  validate :no_control_characters
   validate :unique_code_per_company
   validate :one_active_project_per_site
   validate :subcontract_details_match_role
@@ -54,6 +55,13 @@ class CertifiedPayrollProject < ApplicationRecord
   end
 
   private
+
+  # The database refuses control characters (newlines, tabs, NUL) in code and name; say so here instead.
+  def no_control_characters
+    %i[code name].each do |attribute|
+      errors.add(attribute, "can't contain line breaks or other control characters") if self[attribute].to_s.match?(/[[:cntrl:]]/)
+    end
+  end
 
   def normalize_fields
     self.code = code.to_s.strip if code.is_a?(String)

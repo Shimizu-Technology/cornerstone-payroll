@@ -22,13 +22,17 @@ class CertifiedPayrollProjectRegime < ApplicationRecord
 
   # The paid-holiday requirement a new layer starts with, read from the rule
   # library (10 for govguam_5gca_5801 per 5 GCA § 5802, none elsewhere). A layer
-  # that starts before the first rule-set version uses the version in effect
-  # today. Raises Rules::NotFound when the library has no version for either
-  # date, rather than saving a silent zero.
+  # that began before the library's first version for the regime uses the
+  # version in effect today. A date inside or after the library with no version
+  # covering it (a gap) raises Rules::NotFound rather than save an inapplicable
+  # default.
   def self.default_paid_holidays(regime_key, on:)
     rules = begin
       CertifiedPayroll::Rules.for(regime_key, on: on)
     rescue CertifiedPayroll::Rules::NotFound
+      earliest = CertifiedPayrollRuleSet.for_regime(regime_key).minimum(:effective_from)
+      raise unless earliest && on.to_date < earliest
+
       CertifiedPayroll::Rules.for(regime_key, on: Date.current)
     end
     rules["paid_holidays_per_year"].to_i

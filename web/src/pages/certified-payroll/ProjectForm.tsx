@@ -81,7 +81,7 @@ function toPayload(form: FormState): CertifiedPayrollProjectInput {
     ccpwr_offsets_fringe: form.ccpwrOffsetsFringe,
     submission_channel: form.submissionChannel,
     requires_no_work_reports: form.requiresNoWorkReports,
-    next_payroll_sequence_number: Number(form.nextSequence) || 1,
+    next_payroll_sequence_number: Number(form.nextSequence),
   };
 }
 
@@ -114,6 +114,12 @@ export function ProjectForm({ project, options, hasH2bLayer, submitLabel, onSubm
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    // An empty or invalid number must never turn into 1 and reset a project that is already under way.
+    const sequence = Number(form.nextSequence);
+    if (form.nextSequence.trim() === '' || !Number.isInteger(sequence) || sequence < 1) {
+      setError('Enter the next payroll number as a whole number, 1 or higher.');
+      return;
+    }
     setSaving(true);
     setError('');
     try {
@@ -148,6 +154,10 @@ export function ProjectForm({ project, options, hasH2bLayer, submitLabel, onSubm
           <Input label="Project location" maxLength={240} value={form.projectLocation} onChange={(event) => set('projectLocation', event.target.value)} />
           <Select label="Clock-in job site (optional)" value={form.siteId} onChange={(event) => set('siteId', event.target.value)}>
             <option value="">None</option>
+            {/* A site archived since it was linked stays visible, so the stored link isn't hidden. */}
+            {project?.timekeeping_site_id && !options.sites.some((site) => site.id === project.timekeeping_site_id) && (
+              <option value={project.timekeeping_site_id}>{project.timekeeping_site_name ?? 'Linked site'} (no longer active)</option>
+            )}
             {options.sites.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}
           </Select>
           <Input label="Start date" type="date" value={form.startsOn} onChange={(event) => set('startsOn', event.target.value)} />
@@ -177,7 +187,7 @@ export function ProjectForm({ project, options, hasH2bLayer, submitLabel, onSubm
             onChange={(event) => set('submissionChannel', event.target.value as SubmissionChannel)}>
             {(Object.keys(submissionChannelLabels) as SubmissionChannel[]).map((channel) => <option key={channel} value={channel}>{submissionChannelLabels[channel]}</option>)}
           </Select>
-          <Input label="Next payroll number" type="number" min={1} step={1} value={form.nextSequence}
+          <Input label="Next payroll number" type="number" min={1} step={1} required value={form.nextSequence}
             onChange={(event) => set('nextSequence', event.target.value)}
             helperText="The number on the next weekly report. Set it when you take over a project that is already under way." />
         </div>

@@ -249,7 +249,7 @@ describe('certified payroll setup screens', () => {
       const form = screen.getByRole('form', { name: 'Add regime' });
       expect(within(form).queryByLabelText('Paid holidays a year required')).toBeNull();
       await user.selectOptions(within(form).getByLabelText('Regime'), 'govguam_5gca_5801');
-      expect(within(form).getByText('Leave blank to use 10, the number this regime requires.')).toBeTruthy();
+      expect(within(form).getByText('Leave blank to use the number the rule library sets for the date this layer starts.')).toBeTruthy();
       await user.type(within(form).getByLabelText('Applies from'), '2026-01-02');
       await user.type(within(form).getByLabelText('Paid holidays a year required'), '12');
       await user.click(within(form).getByRole('button', { name: 'Add regime' }));
@@ -347,6 +347,105 @@ describe('certified payroll setup screens', () => {
       await user.click(screen.getByRole('button', { name: 'Save classification' }));
 
       expect(await screen.findByText(/already maps to another active classification/)).toBeTruthy();
+    });
+  });
+
+  describe('review follow-ups', () => {
+    it('refuses an empty payroll number instead of sending 1, and keeps an explicit one', async () => {
+      vi.mocked(api.get).mockResolvedValue({ can_manage: true, options, project: project({ next_payroll_sequence_number: 25 }) });
+      vi.mocked(api.patch).mockResolvedValue({ project: project() });
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      await user.click(await screen.findByRole('button', { name: 'Edit details' }));
+      const field = screen.getByLabelText('Next payroll number') as HTMLInputElement;
+      expect(field.required).toBe(true);
+      expect(field.value).toBe('25');
+      await user.clear(field);
+      await user.click(screen.getByRole('button', { name: 'Save project' }));
+      // The browser's own required check stops the empty form before any request is made.
+      expect(field.validity.valueMissing).toBe(true);
+      expect(api.patch).not.toHaveBeenCalled();
+
+      await user.type(field, '26');
+      await user.click(screen.getByRole('button', { name: 'Save project' }));
+      await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/admin/certified_payroll/projects/21',
+        expect.objectContaining({ next_payroll_sequence_number: 26 }), { companyId: 7 }));
+    });
+
+    it('keeps a linked site that has since been archived selectable in the edit form', async () => {
+      vi.mocked(api.get).mockResolvedValue({
+        can_manage: true, options,
+        project: project({ timekeeping_site_id: 99, timekeeping_site_name: 'Old Yard' }),
+      });
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      await user.click(await screen.findByRole('button', { name: 'Edit details' }));
+      const select = screen.getByLabelText('Clock-in job site (optional)') as HTMLSelectElement;
+      expect(select.value).toBe('99');
+      expect(within(select).getByRole('option', { name: 'Old Yard (no longer active)' })).toBeTruthy();
+    });
+
+    it('keeps a linked work category that has since been archived selectable in the edit form', async () => {
+      vi.mocked(api.get).mockResolvedValue({
+        can_manage: true, options,
+        classifications: [classification({ timekeeping_work_category_id: 77, timekeeping_work_category_name: 'Old Carpentry' })],
+      });
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/classifications');
+
+      await user.click(await screen.findByRole('button', { name: 'Edit Carpenter (Form Work Only)' }));
+      const select = screen.getByLabelText('Clock-in work category (optional)') as HTMLSelectElement;
+      expect(select.value).toBe('77');
+      expect(within(select).getByRole('option', { name: 'Old Carpentry (no longer active)' })).toBeTruthy();
+    });
+
+    it('sends one request when Archive is clicked twice on a classification', async () => {
+      vi.mocked(api.get).mockResolvedValue({ can_manage: true, options, classifications: [classification()] });
+      let release: (value: unknown) => void = () => undefined;
+      vi.mocked(api.patch).mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/classifications');
+
+      const button = await screen.findByRole('button', { name: 'Archive Carpenter (Form Work Only)' });
+      await user.click(button);
+      await user.click(button);
+      expect(api.patch).toHaveBeenCalledTimes(1);
+      expect((button as HTMLButtonElement).disabled).toBe(true);
+      release({ classification: classification() });
+      await waitFor(() => expect((screen.queryByRole('button', { name: 'Archive Carpenter (Form Work Only)' }) as HTMLButtonElement | null)?.disabled ?? false).toBe(false));
+    });
+
+    it('releases the classification button after a failed change so it can be retried', async () => {
+      vi.mocked(api.get).mockResolvedValue({ can_manage: true, options, classifications: [classification()] });
+      vi.mocked(api.patch).mockRejectedValue(new ApiError('Something failed.', 500));
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/classifications');
+
+      const button = await screen.findByRole('button', { name: 'Archive Carpenter (Form Work Only)' });
+      await user.click(button);
+      await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+      await user.click(button);
+      expect(api.patch).toHaveBeenCalledTimes(2);
+    });
+
+    it('sends one request when a project’s status or a layer’s Remove is clicked twice', async () => {
+      vi.mocked(api.get).mockResolvedValue({ can_manage: true, options, project: project() });
+      vi.mocked(api.patch).mockImplementation(() => new Promise(() => undefined));
+      vi.mocked(api.delete).mockImplementation(() => new Promise(() => undefined));
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      const archive = await screen.findByRole('button', { name: 'Archive' });
+      await user.click(archive);
+      await user.click(archive);
+      expect(api.patch).toHaveBeenCalledTimes(1);
+
+      const remove = screen.getByRole('button', { name: 'Remove Federal Davis-Bacon (DBRA)' });
+      await user.click(remove);
+      await user.click(remove);
+      expect(api.delete).toHaveBeenCalledTimes(1);
     });
   });
 });

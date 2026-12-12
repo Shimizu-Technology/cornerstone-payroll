@@ -14,7 +14,10 @@ module Api
             render json: { code: "module_off", error: ::CertifiedPayroll::Setup::OFF_MESSAGE }, status: :forbidden
           end
           rescue_from ::CertifiedPayroll::Setup::Invalid do |error|
-            render json: { error: error.message, errors: error.details }, status: :unprocessable_entity
+            # Field errors go under details, where the web client reads them; the lead line
+            # avoids repeating the same text in both places.
+            message = error.details.present? ? "Some values could not be saved." : error.message
+            render json: { error: message, details: error.details }, status: :unprocessable_entity
           end
           rescue_from ::CertifiedPayroll::Setup::Conflict do |error|
             render json: { error: error.message }, status: :conflict

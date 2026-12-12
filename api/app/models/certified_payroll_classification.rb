@@ -21,6 +21,7 @@ class CertifiedPayrollClassification < ApplicationRecord
   validates :code, :name, presence: true
   STRING_LIMITS.each { |attribute, limit| validates attribute, length: { maximum: limit }, allow_nil: true }
   validates :status, inclusion: { in: STATUSES }
+  validate :no_control_characters
   validate :unique_code_per_company
   validate :unique_active_name_per_company
   validate :one_active_classification_per_category
@@ -34,6 +35,13 @@ class CertifiedPayrollClassification < ApplicationRecord
   end
 
   private
+
+  # The database refuses control characters (newlines, tabs, NUL) in code and name; say so here instead.
+  def no_control_characters
+    %i[code name].each do |attribute|
+      errors.add(attribute, "can't contain line breaks or other control characters") if self[attribute].to_s.match?(/[[:cntrl:]]/)
+    end
+  end
 
   def normalize_fields
     self.code = code.to_s.strip if code.is_a?(String)

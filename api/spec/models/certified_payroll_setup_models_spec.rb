@@ -41,6 +41,13 @@ RSpec.describe "Certified payroll projects, regimes and classifications" do
       expect(project.regimes).to be_empty
     end
 
+    it "reports line breaks and other control characters in the code or name as validation errors, not database errors" do
+      project = described_class.new(company: company, code: "GU\n1", name: "Tab\there", contractor_role: "prime", created_by: actor)
+      expect(project).not_to be_valid
+      expect(project.errors[:code].join).to include("control characters")
+      expect(project.errors[:name].join).to include("control characters")
+    end
+
     it "requires a code, a name and an explicit prime or subcontractor role" do
       project = described_class.new(company: company, created_by: actor)
       expect(project).not_to be_valid
@@ -146,9 +153,11 @@ RSpec.describe "Certified payroll projects, regimes and classifications" do
       expect(described_class.default_paid_holidays("govguam_5gca_5801", on: Date.new(2024, 3, 1))).to eq(10)
     end
 
-    it "refuses to guess when the library has no version for the date or for today" do
-      allow(CertifiedPayroll::Rules).to receive(:for).and_raise(CertifiedPayroll::Rules::NotFound, "none")
-      expect { described_class.default_paid_holidays("govguam_5gca_5801", on: Date.new(2026, 6, 1)) }
+    it "refuses to guess when the library has a gap at the date, even though a later version exists today" do
+      CertifiedPayrollRuleSet.where(regime_key: "govguam_5gca_5801").update_all(effective_to: Date.new(2026, 12, 31))
+
+      expect(described_class.default_paid_holidays("govguam_5gca_5801", on: Date.new(2026, 6, 1))).to eq(10)
+      expect { described_class.default_paid_holidays("govguam_5gca_5801", on: Date.new(2027, 1, 1)) }
         .to raise_error(CertifiedPayroll::Rules::NotFound)
     end
 
@@ -208,6 +217,13 @@ RSpec.describe "Certified payroll projects, regimes and classifications" do
       first.update!(status: "archived", archived_at: Time.current, archived_by: actor)
       expect(described_class.new(company: company, code: "CARP2", name: "Carpenter (Form Work Only)", created_by: actor)).to be_valid
       expect(described_class.new(company: company, code: "CARP", name: "Reused code", created_by: actor)).not_to be_valid
+    end
+
+    it "reports control characters in the code or name as validation errors" do
+      record = described_class.new(company: company, code: "C\rD", name: "Line\nbreak", created_by: actor)
+      expect(record).not_to be_valid
+      expect(record.errors[:code].join).to include("control characters")
+      expect(record.errors[:name].join).to include("control characters")
     end
 
     it "maps a clock-in work category to at most one active classification" do
