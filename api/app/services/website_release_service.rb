@@ -38,7 +38,11 @@ module WebsiteReleaseService
   module_function
 
   # Call inside TenantScope.with_website_org / with_website_company.
-  def request_publish!(site:, actor:, portal_url:, redirects: nil, notes: nil, request_id: nil, now: Time.current)
+  # platform_redirects are code-generated legacy routes
+  # (TaxMigration::LegacyRedirectManifest); like redirects, nil keeps the
+  # live release's.
+  def request_publish!(site:, actor:, portal_url:, redirects: nil, platform_redirects: nil, notes: nil, request_id: nil,
+                       now: Time.current)
     raise Refused.new(WebsitePublisher.configuration_failure, code: "website_publisher_unconfigured", status: :service_unavailable) unless WebsitePublisher.configured?
 
     normalized_notes = normalize_notes!(notes)
@@ -52,12 +56,15 @@ module WebsiteReleaseService
 
       # Without new rules, keep the rules of what's live now, so publishing
       # after a rollback never brings back a rolled-back release's rules.
-      rules = if redirects.nil?
-        Array(locked.status == "published" ? locked.published_release&.snapshot&.dig("redirects") : nil)
+      live = locked.status == "published" ? locked.published_release&.snapshot : nil
+      rules = redirects.nil? ? Array(live&.dig("redirects")) : WebsiteRedirectManifest.normalize_tenant_rules(redirects)
+      platform_rules = if platform_redirects.nil?
+        Array(live&.dig("platform_redirects"))
       else
-        WebsiteRedirectManifest.normalize_tenant_rules(redirects)
+        WebsiteRedirectManifest.normalize_platform_rules(platform_redirects)
       end
-      snapshot = build_snapshot(locked, portal_url: portal_url, redirects: rules, generated_at: now)
+      snapshot = build_snapshot(locked, portal_url: portal_url, redirects: rules, platform_redirects: platform_rules,
+        generated_at: now)
       release = locked.releases.create!(
         organization_id: locked.organization_id,
         company_id: locked.company_id,
@@ -289,7 +296,7 @@ module WebsiteReleaseService
     state.fetch(:permitted) && state.fetch(:publishing_on)
   end
 
-  def build_snapshot(site, portal_url:, redirects:, generated_at:)
+  def build_snapshot(site, portal_url:, redirects:, generated_at:, platform_redirects: [])
     default_host = site.default_host
     raise Refused.new("The base domain for published sites isn't configured.", code: "website_publisher_unconfigured", status: :service_unavailable) unless default_host
 
@@ -321,6 +328,9 @@ module WebsiteReleaseService
       "portal_url" => portal_url.presence,
       "redirects" => redirects
     }
+    # Only a migrated firm's site carries platform rules; every other
+    # snapshot keeps its earlier shape.
+    snapshot["platform_redirects"] = platform_redirects if platform_redirects.present?
     bundle = WebsiteStaticBundle.build(snapshot)
     snapshot["artifact"] = { "sha256" => bundle.sha256, "bytes" => bundle.bytes, "files" => bundle.manifest }
     if snapshot.to_json.bytesize > SNAPSHOT_MAX_BYTES

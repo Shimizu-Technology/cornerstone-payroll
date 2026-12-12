@@ -206,5 +206,51 @@ RSpec.describe WebsiteStaticBundle do
       expect { described_class.normalize_tenant_rules([ { from: "/a", to: "/b" }, { from: "/A", to: "/c" } ]) }
         .to raise_error(described_class::Invalid, /repeats/)
     end
+
+    it "lets only platform rules cover /portal paths, and never the bundle's own files" do
+      rule = { from: "/portal/returns/:legacy_id", to: "https://api.example.test/x?legacy_id=:legacy_id", status: 302 }
+      expect { described_class.normalize_tenant_rules([ rule ]) }.to raise_error(described_class::Invalid, /cannot change/)
+      expect(described_class.normalize_platform_rules([ rule ]).sole).to include("from" => "/portal/returns/:legacy_id")
+
+      [ "/assets/site.js", "/_redirects", "/_headers", "/sitemap.xml", "/robots.txt", "/./portal" ].each do |from|
+        expect { described_class.normalize_platform_rules([ { from: from, to: "/" } ]) }.to raise_error(described_class::Invalid), from
+      end
+      expect { described_class.normalize_platform_rules([ { from: "/a", to: "javascript:alert(1)" } ]) }
+        .to raise_error(described_class::Invalid, /to/)
+    end
+  end
+
+  describe "platform (legacy) redirect rules" do
+    let(:platform) do
+      [
+        { "from" => "/portal/returns/:legacy_id", "to" => "https://forms-api.example.test/legacy?legacy_id=:legacy_id", "status" => 302 },
+        { "from" => "/portal", "to" => "#{portal_url}/returns", "status" => 302 },
+        { "from" => "/admin/*", "to" => "https://staff.example.test/tax", "status" => 302 }
+      ]
+    end
+
+    it "go first, ahead of /portal and tenant rules, and a later rule for the same path is dropped" do
+      built = described_class.build(snapshot.merge("platform_redirects" => platform))
+
+      expect(built.files.fetch("/_redirects")).to eq(<<~REDIRECTS)
+        /portal/returns/:legacy_id https://forms-api.example.test/legacy?legacy_id=:legacy_id 302
+        /portal #{portal_url}/returns 302
+        /admin/* https://staff.example.test/tax 302
+        /portal/* #{portal_url}/:splat 302
+        /returns/:id #{portal_url}/returns/:id 301
+      REDIRECTS
+      expect(built.sha256).to eq(described_class.build(snapshot.merge("platform_redirects" => platform)).sha256)
+      # A snapshot without platform rules builds exactly as before.
+      expect(described_class.build(snapshot.merge("platform_redirects" => [])).sha256).to eq(bundle.sha256)
+    end
+
+    it "can never redirect a published page or smuggle an unchecked rule" do
+      [ "/contact", "/contact/", "/CONTACT", "/" ].each do |from|
+        expect { described_class.build(snapshot.merge("platform_redirects" => [ { "from" => from, "to" => "/x", "status" => 302 } ])) }
+          .to raise_error(described_class::Invalid, /cannot cover a published page/), from
+      end
+      expect { described_class.build(snapshot.merge("platform_redirects" => [ { "from" => "/assets/*", "to" => "/x", "status" => 302 } ])) }
+        .to raise_error(described_class::Invalid, /cannot change/)
+    end
   end
 end

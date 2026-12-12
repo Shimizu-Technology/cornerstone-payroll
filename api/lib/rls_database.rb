@@ -9,6 +9,7 @@ require_relative "../db/migrate/support/tax_client_portal_guards"
 require_relative "../db/migrate/support/tax_return_workflow_guards"
 require_relative "../db/migrate/support/tax_compliance_template_guards"
 require_relative "../db/migrate/support/website_module_guards"
+require_relative "../db/migrate/support/legacy_tax_redirect_guards"
 
 module RlsDatabase
   class InvalidRuntimeRoleError < RuntimeError; end
@@ -388,7 +389,8 @@ module RlsDatabase
     [ WebsiteModuleGuards::WEBSITE_COMPANY_ID_READER_SIGNATURE ]
   ).freeze
   # Isolated SECURITY DEFINER function => provolatile. Phase 3 registers the
-  # portal and Website domain/audit functions here.
+  # portal and Website domain/audit functions here; p4.06 the legacy Tax URL
+  # redirect lookup.
   ISOLATED_SECURITY_DEFINER_FUNCTIONS = {
     IsolatedTaxRlsRuntimeFunctions::RUNTIME_STATE_SIGNATURE => "s",
     TaxAuditLogGuards::APPEND_SIGNATURE => "v",
@@ -399,7 +401,8 @@ module RlsDatabase
     TaxClientPortalGuards::LINKS_FOR_USER_SIGNATURE => "s",
     TaxClientPortalGuards::INVITE_BY_DIGEST_SIGNATURE => "s",
     WebsiteModuleGuards::APPEND_SIGNATURE => "v",
-    WebsiteModuleGuards::DOMAIN_RESOLVE_SIGNATURE => "s"
+    WebsiteModuleGuards::DOMAIN_RESOLVE_SIGNATURE => "s",
+    LegacyTaxRedirectGuards::LOOKUP_SIGNATURE => "s"
   }.freeze
   # Append-only isolated table => [trigger function, { trigger => tgtype }].
   ISOLATED_APPEND_ONLY_TRIGGERS = {

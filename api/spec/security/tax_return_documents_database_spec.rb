@@ -76,7 +76,7 @@ RSpec.describe "Tax return documents database guards", :rls do
     expect(RlsTables::PROTECTED_TABLES).not_to include("tax_return_documents")
     expect(RlsTables::RLS_ORG_PROTECTED_TABLES).not_to include("tax_return_documents")
     expect(RlsDatabase.table_status(connection).pluck("table")).not_to include("tax_return_documents")
-    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(10)
+    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(11)
     status = RlsDatabase.isolated_table_status(connection).find { |row| row["table"] == "tax_return_documents" }
     expect(status).to include("installed" => true, "enabled" => true, "forced" => true, "policy" => true,
       "policies" => %w[tax_intake_insert:a:permissive tax_intake_select:r:permissive tax_isolation:*:restrictive
