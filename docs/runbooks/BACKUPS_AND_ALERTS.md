@@ -12,7 +12,7 @@ Both capabilities are **off by default (no-op)** until Leon sets the environment
 
 ### A. Daily Document Backup (`StorageBackupJob`)
 
-Scheduled daily at **3:30 AM ChST** (`30 3 * * * Pacific/Guam`) in `api/config/recurring.yml`. It reads from the primary Cloudflare R2 bucket using the existing `R2_*` credentials and copies missing or changed objects to a **separate provider-neutral S3 backup bucket** (AWS S3 in `ap-southeast-1` with bucket versioning, Object Lock in governance mode with 30-day default retention, and bucket-default SSE-S3 encryption) using independent credentials.
+Scheduled daily at **3:30 AM ChST** (`30 3 * * * Pacific/Guam`) in `api/config/recurring.yml`. It reads from the primary Cloudflare R2 bucket using the existing `R2_*` credentials and copies missing or changed objects to a **separate provider-neutral S3 backup bucket** (AWS S3 `cornerstone-payroll-backups` in `ap-southeast-1` (Singapore) until the Dec 19, 2026 [region move](REGION_MOVE_US_WEST_PLAN.md), then `cornerstone-payroll-backups-usw2` in `us-west-2` (Oregon); both with bucket versioning, Object Lock in governance mode with 30-day default retention, and bucket-default SSE-S3 encryption) using independent credentials.
 
 - **Primary R2 bucket:** read-only (`ListObjectsV2`, `GetObject`). Never writes to or deletes from the primary bucket.
 - **Backup S3 bucket:** append / new-version only (`ListObjectsV2`, `HeadObject`, `PutObject`). Never calls `DeleteObject`. Overwriting a changed object creates a new S3 version; deleted primary objects remain preserved in the backup bucket.
@@ -22,8 +22,8 @@ Set on **`cornerstone-payroll-background-worker`** (and optionally **`cornerston
 
 | Variable | Required to activate | Example / Default | Purpose |
 |---|---|---|---|
-| `BACKUP_S3_BUCKET` | Yes | `cornerstone-payroll-backups` | Separate private AWS S3 backup bucket (versioning + Object Lock governance 30-day default retention + SSE-S3). |
-| `BACKUP_S3_REGION` | Yes | `ap-southeast-1` | AWS S3 region for the backup bucket. |
+| `BACKUP_S3_BUCKET` | Yes | `cornerstone-payroll-backups-usw2` (`cornerstone-payroll-backups` before Dec 19, 2026) | Separate private AWS S3 backup bucket (versioning + Object Lock governance 30-day default retention + SSE-S3). |
+| `BACKUP_S3_REGION` | Yes | `us-west-2` (`ap-southeast-1` before Dec 19, 2026) | AWS S3 region for the backup bucket. |
 | `BACKUP_S3_ACCESS_KEY_ID` | Yes | `<backup-iam-access-key-id>` | Separate IAM user/key scoped to the backup bucket only (`s3:ListBucket`, `s3:GetObject`, `s3:PutObject`; no `s3:DeleteObject`). |
 | `BACKUP_S3_SECRET_ACCESS_KEY` | Yes | `<backup-iam-secret-access-key>` | Secret for the dedicated backup S3 IAM key. |
 | `BACKUP_S3_ENDPOINT` | No | Unset (AWS S3 default) | Optional custom S3-compatible endpoint URL. Leave unset for AWS S3. |

@@ -12,8 +12,9 @@ const TEMPLATE_DEFAULTS: Record<WebsiteTemplateKey, { primary: string; accent: s
   employer_business: { primary: '#7c2d12', accent: '#0f766e' },
 };
 
-function useDocumentMeta(title: string, description: string | undefined, robotsIndex: boolean | undefined): void {
+function useDocumentMeta(title: string, description: string | undefined, robotsIndex: boolean | undefined, enabled: boolean): void {
   useEffect(() => {
+    if (!enabled) return;
     document.title = title;
     const upsert = (name: string, content: string | undefined): void => {
       let meta = document.head.querySelector<HTMLMetaElement>(`meta[name="${name}"]`);
@@ -30,7 +31,7 @@ function useDocumentMeta(title: string, description: string | undefined, robotsI
     };
     upsert('description', description);
     upsert('robots', robotsIndex === false ? 'noindex, nofollow' : undefined);
-  }, [title, description, robotsIndex]);
+  }, [title, description, robotsIndex, enabled]);
 }
 
 interface PublicWebsiteProps {
@@ -39,6 +40,17 @@ interface PublicWebsiteProps {
   basePath: string;
   /** How sentences name the office when the site has no name of its own (the standalone intake). */
   officeName?: string;
+  /**
+   * The page to show, for a preview inside another screen (the Website
+   * editor) that keeps its own address. Defaults to the router's location.
+   */
+  pathname?: string;
+  /**
+   * Shown inside the signed-in app: the site leaves the tab title, meta tags
+   * and the app's landmarks alone (no second main region or skip link), and
+   * never turns into the front-desk kiosk.
+   */
+  preview?: boolean;
 }
 
 /**
@@ -49,8 +61,11 @@ interface PublicWebsiteProps {
  * form does. /intake?mode=kiosk is the front-desk kiosk: no navigation or
  * links out, and a finished intake clears itself (#991).
  */
-export function PublicWebsite({ data, basePath, officeName }: PublicWebsiteProps): ReactElement {
-  const { pathname, search } = useLocation();
+export function PublicWebsite({ data, basePath, officeName, pathname: previewPathname, preview = false }: PublicWebsiteProps): ReactElement {
+  const location = useLocation();
+  const pathname = previewPathname ?? location.pathname;
+  // The editor's own address (?tab=...) is never the site's query string.
+  const search = preview ? '' : location.search;
   const { site } = data;
   const branding = site.branding;
   const siteName = branding.display_name?.trim() || site.site_host_label;
@@ -64,7 +79,7 @@ export function PublicWebsite({ data, basePath, officeName }: PublicWebsiteProps
   const page = businessInquiry || personalIntake ? undefined : findPage(data, subPath);
   const pageTitle = businessInquiry ? 'Business tax inquiry' : personalIntake ? 'Personal tax intake' : page?.seo_title || page?.title || 'Page not found';
   const title = page?.page_key === 'home' && !page.seo_title ? siteName : formatTitle(site.seo_metadata.title_template, pageTitle, siteName);
-  useDocumentMeta(title, page?.seo_description || site.seo_metadata.default_description, site.seo_metadata.robots_index);
+  useDocumentMeta(title, page?.seo_description || site.seo_metadata.default_description, site.seo_metadata.robots_index, !preview);
 
   // Forms name the office in sentences; the header and footer keep the site's own name.
   const sentenceName = officeName ?? siteName;
@@ -124,14 +139,16 @@ export function PublicWebsite({ data, basePath, officeName }: PublicWebsiteProps
   }
 
   return (
-    <div className="flex min-h-screen flex-col overflow-x-clip bg-white text-slate-900 antialiased">
-      <a href="#site-main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-slate-900 focus:shadow">
-        Skip to main content
-      </a>
+    <div className={`flex ${preview ? 'min-h-full' : 'min-h-screen'} flex-col overflow-x-clip bg-white text-slate-900 antialiased`}>
+      {!preview && (
+        <a href="#site-main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-slate-900 focus:shadow">
+          Skip to main content
+        </a>
+      )}
       {kiosk
         ? <KioskHeader siteName={siteName} logoUrl={branding.logo_url} colors={colors} />
-        : <SiteHeader siteName={siteName} logoUrl={branding.logo_url} homePath={homePath} pages={pages.map((item) => ({ title: item.title, to: pagePath(basePath, item) }))} colors={colors} homeActive={normalizedSubPath === ''} />}
-      <main id="site-main" tabIndex={-1} className="flex-1 outline-none">{content}</main>
+        : <SiteHeader siteName={siteName} logoUrl={branding.logo_url} homePath={homePath} pages={pages.map((item) => ({ title: item.title, to: pagePath(basePath, item) }))} colors={colors} homeActive={normalizedSubPath === ''} navLabel={preview ? 'Website preview menu' : 'Main'} />}
+      {preview ? <div className="flex-1">{content}</div> : <main id="site-main" tabIndex={-1} className="flex-1 outline-none">{content}</main>}
       {!kiosk && <footer className="border-t border-slate-200 bg-slate-50 px-4 py-10 sm:px-6">
         <div className="mx-auto grid max-w-6xl gap-8 sm:grid-cols-2">
           <div className="min-w-0">
@@ -175,9 +192,9 @@ function KioskHeader({ siteName, logoUrl, colors }: { siteName: string; logoUrl?
   );
 }
 
-function SiteHeader({ siteName, logoUrl, homePath, pages, colors, homeActive }: {
+function SiteHeader({ siteName, logoUrl, homePath, pages, colors, homeActive, navLabel }: {
   siteName: string; logoUrl?: string; homePath: string; pages: Array<{ title: string; to: string }>;
-  colors: ReturnType<typeof siteColors>; homeActive: boolean;
+  colors: ReturnType<typeof siteColors>; homeActive: boolean; navLabel: string;
 }): ReactElement {
   const [open, setOpen] = useState(false);
   const menuId = useId();
@@ -197,13 +214,14 @@ function SiteHeader({ siteName, logoUrl, homePath, pages, colors, homeActive }: 
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
-      <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-2 sm:px-6">
-        <Link to={homePath} className="flex min-h-11 min-w-0 items-center gap-3 text-lg font-semibold" style={{ color: colors.ink }}>
+      {/* The name keeps at least 12rem (or the full width); a menu that doesn't fit beside it moves to its own line. */}
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 sm:px-6">
+        <Link to={homePath} className="flex min-h-11 min-w-[min(12rem,100%)] items-center gap-3 text-lg font-semibold" style={{ color: colors.ink }}>
           {safeLogo && <img src={safeLogo} alt="" className="h-9 w-9 shrink-0 rounded object-contain" />}
           <span className="truncate">{siteName}</span>
         </Link>
-        <nav aria-label="Main" className="hidden md:block">
-          <ul className="flex items-center gap-1">{navLinks}</ul>
+        <nav aria-label={navLabel} className="hidden md:block">
+          <ul className="flex flex-wrap items-center gap-1">{navLinks}</ul>
         </nav>
         <button
           type="button"
@@ -216,7 +234,7 @@ function SiteHeader({ siteName, logoUrl, homePath, pages, colors, homeActive }: 
           <span className="sr-only">{open ? 'Close menu' : 'Open menu'}</span>
         </button>
       </div>
-      <nav id={menuId} aria-label="Main" hidden={!open} className="border-t border-slate-200 px-4 py-2 md:hidden">
+      <nav id={menuId} aria-label={navLabel} hidden={!open} className="border-t border-slate-200 px-4 py-2 md:hidden">
         <ul className="flex flex-col" onClick={() => setOpen(false)}>{navLinks}</ul>
       </nav>
     </header>

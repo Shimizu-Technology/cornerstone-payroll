@@ -372,7 +372,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const { isOpen: isGroupOpen, setGroupOpen } = useOpenGroups(user?.id, location.pathname);
   // /auth/me entitlements: links leave only when the plan is enforced and lacks the module.
-  const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule } = useEntitlements();
+  const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule } = useEntitlements();
   const navContext = buildNavigationContext({
     user,
     isAccountant,
@@ -387,6 +387,7 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     staffEntitlements,
     permitsCompanyModule,
     permitsOrganizationModule,
+    entitlesCompanyModule,
     w2cCorrectionsAvailable,
     accountingHandoffAvailable,
     remittanceQueueAvailable,
