@@ -5060,6 +5060,10 @@ export interface CompanyListItem {
   hr_checklists_enabled?: boolean;
   form_941x_workspace_available?: boolean;
   firm_ops_enabled?: boolean;
+  /** Staff only: the phone clock has been on for this client at some point. */
+  timekeeping_used?: boolean;
+  /** Staff only: this client has an active AIRE connection. */
+  aire_source_active?: boolean;
   has_blocked_lifecycle_activation?: boolean;
   has_open_employee_verifications?: boolean;
   employee_lifecycle_mode?: import('@/services/clientEmployeeLifecycle').EmployeeLifecycleMode;

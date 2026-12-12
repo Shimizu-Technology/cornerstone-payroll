@@ -86,7 +86,8 @@ export function TimeTrackingSources({
 }
 
 function ClientTimeTrackingSources({ navigateToAuthorization }: Required<TimeTrackingSourcesProps>) {
-  const { activeCompany, activeCompanyId } = useCompany();
+  // The companies list tells the staff menu whether this client has AIRE (Review time history).
+  const { activeCompany, activeCompanyId, refreshCompanies } = useCompany();
   const [sources, setSources] = useState<TimeTrackingSource[]>([]);
   const [connectedPaused, setConnectedPaused] = useState(false);
   const pausedTitle = connectedPaused ? 'Connected payroll is paused' : undefined;
@@ -245,6 +246,7 @@ function ClientTimeTrackingSources({ navigateToAuthorization }: Required<TimeTra
         setSources((prev) => reconcileSavedSource(prev, savedSource));
         setForm(normalizeForm(savedSource));
         showSuccess('Time tracking source updated for this client.');
+        void refreshCompanies();
       } else {
         const payload: TimeTrackingSourceCreatePayload = {
           ...basePayload,
@@ -255,6 +257,7 @@ function ClientTimeTrackingSources({ navigateToAuthorization }: Required<TimeTra
         setSources((prev) => reconcileSavedSource(prev, res.time_tracking_source));
         setForm(normalizeForm(res.time_tracking_source));
         showSuccess('Time tracking source created for this client.');
+        void refreshCompanies();
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save time tracking source');
@@ -312,6 +315,7 @@ function ClientTimeTrackingSources({ navigateToAuthorization }: Required<TimeTra
       await loadSources();
       resetForm();
       showSuccess('Time tracking source deactivated for this client.');
+      void refreshCompanies();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to deactivate source');
     } finally {
