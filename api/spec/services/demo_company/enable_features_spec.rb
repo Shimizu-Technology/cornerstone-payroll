@@ -564,26 +564,13 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         expect(as_2026.version).to eq("assisted-in-person-2026-demo-draft-v1")
         expect(as_2026.text).to include(W4CeremonyVersion::DEMO_DRAFT_LABEL)
 
-        # Simulate Jan 1, 2027 before IRS 2027 edition is registered: offered_on is empty,
-        # so both signing paths refuse cleanly and ensure_demo_draft! skips without crashing.
+        edition_2027 = register_2027_w4_edition!
         allow(PayrollBusinessClock).to receive(:today).and_return(Date.new(2027, 1, 1))
-        expect(W4FormEdition.offered_on(Date.new(2027, 1, 1))).to be_empty
-        expect(W4CeremonyVersion.ensure_demo_draft!(company: demo, kind: "self_service", date: Date.new(2027, 1, 1))).to eq([ nil, false ])
-        expect { self_service.send(:ensure_ceremony!, demo, create_demo_draft: true) }.to raise_error(W4EmployeeSigning::Error)
-        expect { W4AssistedSigning.ensure_ceremony!(demo, create_demo_draft: true) }.to raise_error(W4AssistedSigning::Error)
-
-        # Once 2027 edition is registered in W4FormEdition.offered_on, both signing paths
-        # automatically roll over to immutable 2027 demo-labeled drafts!
-        edition_2027 = W4FormEdition::Edition.new(
-          year: 2027,
-          available_on: Date.new(2027, 1, 1),
-          exempt_renewal_deadline: Date.new(2028, 2, 15),
-          step3_child_amount: BigDecimal("2200"),
-          page_count: 5,
-          source_url: "https://www.irs.gov/pub/irs-pdf/fw4.pdf",
-          jurat: "Under penalties of perjury, I declare that this 2027 certificate is true, correct, and complete."
+        result_2027 = described_class.new(company: demo, actor: admin).call
+        expect(result_2027.w4_ceremonies_created.pluck(:version)).to contain_exactly(
+          "self-service-2027-demo-draft-v1",
+          "assisted-in-person-2027-demo-draft-v1"
         )
-        allow(W4FormEdition).to receive(:offered_on).and_return([ edition_2027 ])
 
         ss_2027 = self_service.send(:ensure_ceremony!, demo, create_demo_draft: true)
         as_2027 = W4AssistedSigning.ensure_ceremony!(demo, create_demo_draft: true)

@@ -37,12 +37,15 @@ class W4PaperEntryService
   end
 
   def self.editions_payload(as_of: PayrollBusinessClock.today)
-    offered = W4FormEdition.offered_on(as_of)
-    editions = offered.any? ? offered : W4FormEdition::EDITIONS.values.sort_by(&:year)
+    # Staff also need prior editions for historical paper forms and corrections.
+    editions = W4FormEdition.years.filter_map do |year|
+      edition = W4FormEdition.fetch(year)
+      edition if edition.paper_available_on <= as_of.to_date
+    end
     editions.map do |edition|
       {
         year: edition.year,
-        available_on: edition.available_on.iso8601,
+        available_on: edition.paper_available_on.iso8601,
         exempt_renewal_deadline: edition.exempt_renewal_deadline.iso8601,
         step3_child_amount: edition.step3_child_amount.to_f,
         source_url: edition.source_url
@@ -277,16 +280,18 @@ class W4PaperEntryService
   end
 
   def self.validate_edition!(form_year:, signed_on:, today:)
-    edition = form_year && W4FormEdition.for(form_year)
+    raise Error.new("Select a valid Form W-4 edition year from the registry", field: :w4_form_version) unless form_year
+
+    edition = W4FormEdition.for(form_year)
     unless edition
-      raise Error.new("Select a valid Form W-4 edition year from the registry", field: :w4_form_version)
+      raise Error.new("Form W-4 (#{form_year}) is not available for paper entry", field: :w4_form_version)
     end
-    if edition.available_on > today
+    if edition.paper_available_on > today
       raise Error.new("Form W-4 (#{edition.year}) is not available yet", field: :w4_form_version)
     end
-    if signed_on < edition.available_on
+    if signed_on < edition.paper_available_on
       raise Error.new(
-        "Form W-4 (#{edition.year}) was not available on #{signed_on.iso8601} (available #{edition.available_on.iso8601})",
+        "Form W-4 (#{edition.year}) was not available on #{signed_on.iso8601} (available #{edition.paper_available_on.iso8601})",
         field: :w4_form_version
       )
     end

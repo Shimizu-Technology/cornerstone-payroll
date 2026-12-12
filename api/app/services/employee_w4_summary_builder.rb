@@ -971,12 +971,12 @@ class EmployeeW4SummaryBuilder
   end
 
   def detect_possible_exempt_signal(elections:, exempt_election_ids:)
-    years = [ 2026, as_of_pay_date.year ].uniq.select { |year| year >= 2026 }.sort
-    pay_date_scope = if years.size == 1 || (years.size == 2 && years.last == years.first + 1)
-      PayPeriod.where(pay_date: Date.new(years.first, 1, 1)..Date.new(years.last, 12, 31))
-    else
-      years.map { |year| PayPeriod.where(pay_date: Date.new(year, 1, 1)..Date.new(year, 12, 31)) }.reduce(&:or)
-    end
+    override_years = [ 2026, as_of_pay_date.year ].select { |year| year >= 2026 }.uniq
+    other_registered_years = W4FormEdition.years.select { |year| year != 2026 && year <= as_of_pay_date.year }
+    years = override_years | other_registered_years
+    pay_date_scope = years.map do |year|
+      PayPeriod.where(pay_date: Date.new(year, 1, 1)..Date.new(year, 12, 31))
+    end.reduce(&:or)
 
     rows = PayrollItem
       .financially_reportable
@@ -1000,15 +1000,25 @@ class EmployeeW4SummaryBuilder
         PayPeriod.arel_table[:pay_date]
       )
 
+    valid_exemptions = {}
     flagged_rows = rows.filter_map do |id, override, fit_wages, gross_pay, non_taxable_pay, withholding_tax, additional_withholding, raw_pay_date|
       pay_date = raw_pay_date.to_date
-      zero_override = override.present? && override.to_d.zero?
+      year = pay_date.year
+      other_registered_year = other_registered_years.include?(year)
+      zero_override = override_years.include?(year) && override.present? && override.to_d.zero?
       taxable_wages = fit_wages.nil? ? (gross_pay.to_d - non_taxable_pay.to_d) : fit_wages.to_d
-      zero_fit_2026 = pay_date.year == 2026 &&
+      zero_fit = (year == 2026 || (other_registered_year && pay_date <= as_of_pay_date)) &&
         taxable_wages.positive? &&
         withholding_tax.to_d.zero? &&
         additional_withholding.to_d.zero?
-      next unless zero_override || zero_fit_2026
+      next unless zero_override || zero_fit
+
+      if other_registered_year
+        valid_exemption = valid_exemptions.fetch(pay_date) do
+          valid_exemptions[pay_date] = valid_exemption_on?(pay_date, exempt_election_ids: exempt_election_ids)
+        end
+        next if valid_exemption
+      end
 
       {
         id: id,
@@ -1033,7 +1043,7 @@ class EmployeeW4SummaryBuilder
     end
     return { detected: false } if cleared_by_later_election
 
-    has_zero_override = flagged_rows.any? { |row| row[:zero_override] }
+    has_zero_override = flagged_rows.any? { |row| row[:pay_date].year == signal_year && row[:zero_override] }
     {
       detected: true,
       year: signal_year,
@@ -1042,6 +1052,15 @@ class EmployeeW4SummaryBuilder
       zero_override: has_zero_override,
       pay_date: signal_pay_date.iso8601
     }
+  end
+
+  def valid_exemption_on?(pay_date, exempt_election_ids:)
+    election = employee.w4_election_on(pay_date)
+    return false unless election && exempt_election_ids.include?(election.id)
+
+    # A prior year's claim can still cover January and February paychecks.
+    exempt_year = election.exempt_tax_year || election_tax_year(election)
+    exempt_year <= pay_date.year && pay_date <= exempt_renewal_due_on(exempt_year)
   end
 
   def build_possible_exempt_notice(signal)
@@ -1059,11 +1078,11 @@ class EmployeeW4SummaryBuilder
     "Possible exempt, confirm against the signed paper Form W-4. #{reason} If the employee claimed exempt for #{signal[:year]}, collect a new signed paper Form W-4 by #{formatted_due} (#{signal[:renewal_year]} exempt renewals stay on paper)."
   end
 
-  def standard_2026_step3_amount?(amount)
+  def standard_step3_amount?(amount, child_amount:)
     return false if amount.negative? || (amount % 100).nonzero?
 
-    max_children = amount / 2200
-    (0..max_children).any? { |children| ((amount - (children * 2200)) % 500).zero? }
+    max_children = amount / child_amount
+    (0..max_children).any? { |children| ((amount - (children * child_amount)) % 500).zero? }
   end
 
   def build_election_hints(record, exempt_claim:)
@@ -1143,6 +1162,7 @@ class EmployeeW4SummaryBuilder
     end
 
     step3 = record.w4_dependent_credit.to_d
+    edition = W4FormEdition.for(record.w4_form_version)
     if step3.positive?
       if (step3 % 1).nonzero?
         hints << {
@@ -1156,11 +1176,12 @@ class EmployeeW4SummaryBuilder
           severity: "info",
           message: "Step 3 dependent credit ($#{step3.to_i}) is not a multiple of $500 (2020–2025 Form W-4 uses $2,000 per qualifying child and $500 per other dependent). Confirm whether other tax credits are included on the paper W-4."
         }
-      elsif record.w4_form_version >= 2026 && !standard_2026_step3_amount?(step3.to_i)
+      elsif edition && !standard_step3_amount?(step3.to_i, child_amount: edition.step3_child_amount.to_i)
+        child_amount = ActiveSupport::NumberHelper.number_to_delimited(edition.step3_child_amount.to_i)
         hints << {
           code: "step3_non_standard_increment",
           severity: "info",
-          message: "Step 3 dependent credit ($#{step3.to_i}) does not match standard 2026+ Form W-4 increments ($2,200 per qualifying child and $500 per other dependent). Confirm whether other tax credits are included on the paper W-4."
+          message: "Step 3 dependent credit ($#{step3.to_i}) does not match standard #{edition.year} Form W-4 increments ($#{child_amount} per qualifying child and $500 per other dependent). Confirm whether other tax credits are included on the paper W-4."
         }
       end
     end
@@ -1225,7 +1246,12 @@ class EmployeeW4SummaryBuilder
       end)
     end
 
-    if candidate
+    # A newer year's signal can coexist with an older lapsed claim in the election history.
+    newer_signal = candidate && possible_exempt_signal[:detected] &&
+      possible_exempt_signal[:year] != 2026 &&
+      possible_exempt_signal[:year] > candidate.dig(:exempt_claim, :exempt_year) &&
+      W4FormEdition.for(possible_exempt_signal[:year])
+    if candidate && !newer_signal
       claim = candidate[:exempt_claim]
       return {
         flagged: true,
