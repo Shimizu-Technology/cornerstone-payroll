@@ -352,6 +352,63 @@ RSpec.describe "Employee app rollout administration", type: :request do
       expect(access.reload).to have_attributes(revoked_by_id: client.id, revoked_reason: "Left the restaurant")
     end
 
+    it "turns off a signed-up employee's login and leaves re-inviting them to staff" do
+      access = invite!(employee, actor: staff, delivery: "email").link
+      login = create(:user, company: company, role: :portal_employee, clerk_id: "user_rollout_worker", email: employee.email)
+      access.update_columns(status: "active", user_id: login.id, activated_at: Time.current, invite_token_digest: nil)
+      get_panel(client)
+      expect(data).to include("can_revoke" => true, "reinvite_needs_staff" => true)
+
+      mutate(client, "revoke", access_id: access.id, reason: "R" * 501)
+      expect(response.parsed_body["error"]).to eq("Keep the reason under 500 characters")
+      mutate(client, "revoke", access_id: access.id, reason: "Lost phone")
+      expect(response).to have_http_status(:ok)
+      expect(login.reload).to have_attributes(active: false, deactivation_reason: "last_employee_link_closed")
+
+      mutate(client, "invite", delivery: "email", confirm_same_person_email: true)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to include(EmployeeContactValidator::CLIENT_GENERIC_LOGIN_EMAIL_ERROR)
+    end
+
+    it "keeps a client manager's own payroll login on when they turn off its employee app link" do
+      access = invite!(employee, actor: staff, delivery: "email").link
+      access.update_columns(status: "active", user_id: client.id, activated_at: Time.current, invite_token_digest: nil)
+
+      mutate(client, "revoke", access_id: access.id, reason: "Not using the app")
+      expect(response).to have_http_status(:ok)
+      expect(client.reload).to be_active
+    end
+
+    it "leaves ending a former employee's pay stub and tax form access to staff" do
+      access = invite!(employee, actor: staff, delivery: "email").link
+      login = create(:user, company: company, role: :portal_employee, clerk_id: "user_rollout_former", email: employee.email)
+      access.update_columns(status: "former", user_id: login.id, activated_at: 1.year.ago, former_at: 1.day.ago,
+        former_access_until: 3.years.from_now, invite_token_digest: nil)
+      get_panel(client)
+      expect(data).to include("can_revoke" => false)
+
+      mutate(client, "revoke", access_id: access.id, reason: "Left")
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["error"]).to eq(EmployeeLinks::Revoke::FORMER_STAFF_ONLY)
+      expect(access.reload).to be_former
+      mutate(staff, "revoke", access_id: access.id, reason: "Requested by the former employee")
+      expect(response).to have_http_status(:ok)
+      expect(access.reload).to be_revoked
+    end
+
+    it "refuses unlock and turn-off to an assigned accountant without Client management" do
+      accountant = create(:user, company: other_company, role: :accountant, clerk_id: "user_rollout_accountant2")
+      create(:company_assignment, user: accountant, company: company, client_management: false)
+      access = invite!(employee, actor: staff, delivery: "email").link
+      access.update!(failed_activation_attempts: 5, activation_locked_at: Time.current, activation_locked_until: 24.hours.from_now)
+
+      %w[unlock revoke].each do |action|
+        mutate(accountant, action, target: company, access_id: access.id, reason: "Test reason")
+        expect(response).to have_http_status(:forbidden), action
+      end
+      expect(access.reload).to have_attributes(status: "invited", failed_activation_attempts: 5)
+    end
+
     it "refuses unlock and turn-off to a client viewer and to another company's manager" do
       viewer = create(:user, company: company, role: :client, clerk_id: "user_rollout_viewer", client_access_level: "viewer")
       CompanyAssignment.create!(user: viewer, company: company)

@@ -277,7 +277,8 @@ class EmployeeAppInviteBatch
   end
 
   # Only an open email invite is resent here: a printed code stays with the
-  # person who has it, and a lock or a pending sign-up reset is staff's call.
+  # person who has it, a lock is cleared from the employee record first, and
+  # a pending sign-up reset is staff's call.
   def resend(link)
     raise EmployeeLinks::Error, "This person doesn't have an open invite to resend." unless link&.invited?
     raise EmployeeLinks::Error, "This person has a printed sign-up code. Cornerstone resends those." if link.invite_delivery == "code"

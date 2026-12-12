@@ -39,10 +39,17 @@ describe('Employee app panel', () => {
     expect(screen.queryByRole('button', { name: 'Reset sign-up' })).toBeNull();
     expect(screen.getByText('If they need to start their sign-up over, ask Cornerstone to reset this sign-up.')).toBeTruthy();
 
+    mocks.post.mockResolvedValueOnce({ data: { ...manager, status: 'invited', locked_until: null } });
+    await user.click(screen.getByRole('button', { name: 'Unlock sign-up' }));
+    await user.click(within(screen.getByRole('dialog', { name: 'Unlock sign-up' })).getByRole('button', { name: 'Unlock sign-up' }));
+    expect(mocks.post).toHaveBeenCalledWith('/client/employees/5/employee_app/unlock',
+      { access_id: 10, delivery: undefined, reason: undefined, confirm_same_person_email: false }, { companyId: 1 });
+    expect(await screen.findByText('Sign-up unlocked.')).toBeTruthy();
+
     mocks.post.mockResolvedValue({ data: { ...manager, status: 'revoked' } });
     await user.click(screen.getByRole('button', { name: 'Turn off app access' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Turn off app access' }));
-    expect(dialog.getByText(/including their pay stubs and tax forms there/)).toBeTruthy();
+    expect(dialog.getByText(/including their pay stubs and tax forms there.*You can invite them again later\./)).toBeTruthy();
     const confirm = dialog.getByRole('button', { name: 'Turn off app access' });
     expect(confirm).toHaveProperty('disabled', true);
     await user.type(dialog.getByRole('textbox', { name: 'Reason (required)' }), 'Left the restaurant');
@@ -50,6 +57,14 @@ describe('Employee app panel', () => {
     expect(mocks.post).toHaveBeenCalledWith('/client/employees/5/employee_app/revoke',
       { access_id: 10, delivery: undefined, reason: 'Left the restaurant', confirm_same_person_email: false }, { companyId: 1 });
     expect(await screen.findByText('App access turned off.')).toBeTruthy();
+  });
+
+  it('tells a manager when only Cornerstone can give a signed-up employee their access back', async () => {
+    const user = openPanel({ ...employee, status: 'active', invite_delivery: 'email', can_unlock: true, can_revoke: true, reinvite_needs_staff: true });
+    await user.click(await screen.findByRole('button', { name: 'Turn off app access' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Turn off app access' }));
+    expect(dialog.getByText(/To give it back later, ask Cornerstone to invite them again\./)).toBeTruthy();
+    expect(dialog.queryByText(/You can invite them again later/)).toBeNull();
   });
 
   it('tells a client manager to ask Cornerstone for a printed code when there is no email', async () => {

@@ -22,6 +22,8 @@ export interface EmployeeAppAccess extends EmployeeName {
   /** Staff and client managers unlock sign-ups and turn off access. Older responses omit these. */
   can_unlock?: boolean;
   can_revoke?: boolean;
+  /** Their own app login would be turned off, so only Cornerstone can invite them again. */
+  reinvite_needs_staff?: boolean;
   access_id: number | null;
   activated_at?: string | null;
   invited_by_name?: string | null;

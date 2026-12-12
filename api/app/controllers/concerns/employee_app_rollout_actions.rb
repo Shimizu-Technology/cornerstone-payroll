@@ -191,11 +191,16 @@ module EmployeeAppRolloutActions
   end
 
   def employee_payload(record)
-    rollout.employee_status(record, rollout.latest_access(record), include_issuer: current_user.staff_member?).merge(
+    access = rollout.latest_access(record)
+    manages_access = EmployeeLinks.access_management_allowed?(current_user, current_company)
+    rollout.employee_status(record, access, include_issuer: current_user.staff_member?).merge(
       enabled: rollout.enabled, can_manage_invites: can_manage_invites?,
       staff_actions: staff_actions?, can_print_codes: staff_actions?,
-      can_unlock: EmployeeLinks.access_management_allowed?(current_user, current_company),
-      can_revoke: EmployeeLinks.access_management_allowed?(current_user, current_company),
+      can_unlock: manages_access,
+      can_revoke: manages_access && (staff_actions? || !access&.former?),
+      # A client manager can't re-invite an employee whose own app login was
+      # turned off (EmployeeContactValidator); staff confirm that login.
+      reinvite_needs_staff: (!staff_actions? && access&.user&.portal_employee?) || false,
       agreements: agreements_payload(record)
     )
   end

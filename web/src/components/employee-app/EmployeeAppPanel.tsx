@@ -28,7 +28,7 @@ const operations: Record<EmployeeAppOperation, { label: string; description: str
   unlock: { label: 'Unlock sign-up', description: 'Let the employee try signing up again with their current invitation.' },
   revoke: {
     label: 'Turn off app access',
-    description: 'They lose the employee app right away, including their pay stubs and tax forms there, and any invite still open stops working. Their pay isn’t affected. You can invite them again later.',
+    description: 'They lose the employee app right away, including their pay stubs and tax forms there, and any invite still open stops working. Their pay isn’t affected.',
   },
   reset_sign_up: { label: 'Reset sign-up', description: 'Clear the unfinished sign-up and issue a new invitation. The employee will need to start again.' },
 };
@@ -119,7 +119,7 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
             {open && access.invite_expires_at && !access.reset_pending && (
               <p className="text-sm">Invitation {new Date(access.invite_expires_at).getTime() <= Date.now() ? 'expired' : 'expires'} {formatEmployeeAppDate(access.invite_expires_at)}.</p>
             )}
-            {access.status === 'locked' && access.locked_until && <p className="text-sm">Sign-up locked until {formatEmployeeAppDate(access.locked_until, true)} (Guam time). {!actions.includes('unlock') && audience === 'client' && 'A manager on your team can unlock it.'}</p>}
+            {access.status === 'locked' && access.locked_until && <p className="text-sm">Sign-up locked until {formatEmployeeAppDate(access.locked_until, true)} (Guam time). {!canUnlock && !access.reset_pending && audience === 'client' && 'A manager on your team can unlock it.'}</p>}
             {access.reset_pending && <p className="text-sm font-medium text-amber-800">
               Sign-up reset is waiting to finish. {actions.includes('reset_sign_up') ? 'Choose Reset sign-up to finish it.' : access.enabled && !access.staff_actions ? 'Ask Cornerstone to finish the reset.' : null}
             </p>}
@@ -195,7 +195,11 @@ function EmployeeAppAction({ access, operation, submit, onClose, onSuccess, refr
   const [alreadyRegistered, setAlreadyRegistered] = useState(false);
   const sendsInvite = operation === 'invite' || operation === 'resend' || operation === 'reset_sign_up';
   const needsReason = operation === 'revoke' || operation === 'reset_sign_up';
-  const { label, description } = operations[operation];
+  const { label } = operations[operation];
+  const description = operation !== 'revoke' ? operations[operation].description : `${operations.revoke.description} ${
+    access.status === 'former'
+      ? 'This also ends the access they kept as a former employee. It can’t be turned back on unless they’re rehired.'
+      : access.reinvite_needs_staff ? 'To give it back later, ask Cornerstone to invite them again.' : 'You can invite them again later.'}`;
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
