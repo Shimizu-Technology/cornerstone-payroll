@@ -170,6 +170,12 @@ class Rack::Attack
     throttle_ip(request) if PLACE_SEARCH_PATH.match?(throttle_path(request))
   end
 
+  # Legacy Tax URL redirector (p4.06): a person follows a bookmark or two; a
+  # bot walking legacy IDs is held to this per-IP ceiling.
+  throttle("legacy_tax_redirect/ip", limit: ENV.fetch("LEGACY_TAX_REDIRECT_THROTTLE_LIMIT", 30).to_i, period: 1.minute) do |request|
+    throttle_ip(request) if TaxMigration::LegacyRedirect::PATH.match?(throttle_path(request))
+  end
+
   # Public Website forms (#988): a person sends a handful of messages; a bot
   # sends many. Both limits are per IP across every site.
   def self.website_form_post?(request)

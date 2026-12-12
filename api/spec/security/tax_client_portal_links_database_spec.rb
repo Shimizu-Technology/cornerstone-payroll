@@ -131,7 +131,7 @@ RSpec.describe "Tax Client Portal links database guards", :rls do
     expect(RlsTables::PROTECTED_TABLES.size).to eq(275)
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(26)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(6)
-    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(10)
+    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(11)
 
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include("tax_client_account_links")
     expect(RlsTables::ISOLATED_PROTECTED_TABLES).to include("tax_client_account_links")

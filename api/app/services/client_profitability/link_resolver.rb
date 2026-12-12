@@ -29,7 +29,8 @@ module ClientProfitability
       @staff_links = staff_links.index_by(&:tax_user_id)
       return unless native
 
-      @client_links_by_native = client_links.select(&:native_tax_client_id).index_by(&:native_tax_client_id)
+      @client_links_by_native = client_links.select(&:native_tax_client_id).group_by(&:native_tax_client_id)
+                                            .transform_values { |links| links.min_by(&:tax_client_id) }
       @staff_links_by_native = staff_links.select(&:native_user_id).group_by(&:native_user_id)
                                           .transform_values { |links| links.min_by(&:tax_user_id) }
     end

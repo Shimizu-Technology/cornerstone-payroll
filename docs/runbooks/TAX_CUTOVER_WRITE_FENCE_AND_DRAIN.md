@@ -1,0 +1,120 @@
+# Tax cutover: write fence, upload drain, and legacy URL switch
+
+This runbook moves one accounting/tax firm from cornerstone-tax to Payroll Tax Practice (Phase 4, p4.06). It covers the two-step write fence on cornerstone-tax, the final data delta, the static site and legacy redirects, and the client portal invitations.
+
+Run it with one operator at the keyboard and one reviewer reading along. Write each step's start time, result and evidence in the cutover log. Never paste a client's name, email, return data or invite link into the log, a ticket or chat. Counts and record IDs only.
+
+## Before the window
+
+Have all of these ready before Step A. Any missing item means the window doesn't start.
+
+- **Software.** cornerstone-tax is running the build with `TAX_WRITE_FENCE_STAGE` support (the companion cornerstone-tax PR). Payroll is running a build that includes p4.02 through p4.06, with every migration applied and `DatabaseIntegrity.verify!` passing.
+- **Rehearsal.** A rehearsal against a copy of production finished with parity green on all 23 tables. Use the timing from that run to plan this window.
+- **Isolation.** `RlsDatabase.verify_isolated_runtime!` passes in the Payroll production console. Read the expected table and function counts from the release's PR, not from memory. Don't set `EXPECT_RLS` or other count variables by hand.
+- **Organization.** The firm's Payroll organization is active and not a demo. `org.tax_practice.workspace` is on. An active `tax_practice_counsel` compliance clearance exists. The firm has a `portal_host_label`.
+- **People.** At least one firm admin holds an active Tax admin grant (`tax_role: "admin"`). This is the `actor` for the campaign below.
+- **Website.** Website publishing is on for the organization. `WEBSITE_PUBLISHER`, `TENANT_SITES_BASE_DOMAIN`, `WEBSITE_PUBLIC_API_ORIGIN` and `FRONTEND_URL` are set on the Payroll web service. Each origin is a plain `https://` origin.
+- **Email.** Portal email delivery is on (`PORTAL_EMAIL_NOTIFICATIONS_ENABLED=true`) and the sender is configured.
+- **Notice.** The firm's staff know when the window starts and that the old app becomes read-only.
+
+## Step A: drain (65 minutes)
+
+Set `TAX_WRITE_FENCE_STAGE=drain` on the cornerstone-tax web service and deploy it.
+
+In drain, cornerstone-tax stops issuing new upload URLs and refuses new writes, but still accepts the completion of an upload that already has a URL. Staff and clients can still read. A presigned S3 upload URL issued just before the switch stays valid for up to 3,600 seconds, so the window has to outlast it.
+
+1. Record the time the deploy went live as `drain_started_at`.
+2. Confirm on the live app that an upload is refused and a page still loads.
+3. Wait **65 minutes** from `drain_started_at`. That is the one-hour presign TTL plus five minutes for clock skew and slow uploads. Don't shorten it.
+4. While you wait, run a dry run of the portal campaign (see "Portal onboarding" below) and record its counts.
+
+## Step B: lock
+
+After the 65 minutes, set `TAX_WRITE_FENCE_STAGE=locked` and deploy. cornerstone-tax now refuses every write, upload completion included.
+
+1. Record `locked_at`.
+2. Confirm on the live app that a write is refused.
+
+## Final delta, parity, and backfill
+
+All of this runs in the Payroll production console against the locked source.
+
+1. Run `TaxMigration::Runner` once more for the firm, using the final read-only snapshot. The run is idempotent. Rows already migrated are found again by legacy ID, and only the delta is written.
+2. Check that the report's parity is green on all 23 tables (`report.ok?` is `true`). Record the per-table counts.
+3. Run the p4.04 Payroll backfill exactly as described in its PR. Record its counts.
+
+If parity isn't green or the backfill fails, stop and roll back (below). Don't keep going with a partial import.
+
+## Rollback before the point of no return
+
+Until the point of no return, cornerstone-tax is still the system of record.
+
+1. Set `TAX_WRITE_FENCE_STAGE=off` on cornerstone-tax and deploy. Staff and clients can work in it again.
+2. Leave the Payroll rows as they are. A later run finds them by legacy ID and updates them.
+3. Don't publish the static site and don't send portal invitations.
+4. Record why you rolled back and pick a new window.
+
+## Point of no return
+
+You pass the point of no return when you publish the static site with the legacy redirects, or send the first portal invitation, whichever comes first. After that, clients and staff are in Payroll. Rolling back would mean rerunning the migration in reverse, which this runbook doesn't cover. Get the reviewer's go-ahead before crossing it.
+
+## Publish the static site and legacy redirects
+
+`TaxMigration::FirmWebsiteSeed` creates the firm's five-page site: Home, About, Services, Form 2848 (`/form-2848`) and Contact. Running it again brings the pages back to the seeded content. The site address can't change once the site is published.
+
+```ruby
+operator = User.find(<operator id>)
+seed = TaxMigration::FirmWebsiteSeed.new(
+  organization: organization, actor: operator, site_host_label: "<site label>",
+  profile: { phone: "...", email: "...", address: "...", hours: "...", form_2848_url: "<optional https URL>" }
+)
+seed.seed!
+release = seed.publish!   # queues WebsitePublishJob
+```
+
+The release's `_redirects` file (generated by `TaxMigration::LegacyRedirectManifest`) keeps the old URLs working:
+
+- `/admin/clients/:legacy_id`, `/admin/returns/:legacy_id`, `/portal/returns/:legacy_id`, `/staff/sign-in` and `/staff/sign-in/*` go to `GET /api/v1/public/legacy_tax_redirect`. That endpoint translates the ID through the crosswalk and redirects to the Payroll staff app or the firm's Tax Client Portal.
+- The other `/admin`, `/staff` and `/portal` pages go straight to their Payroll pages. `/intake` goes to Contact.
+- Home, About, Services, Form 2848 and Contact are static files. They load without the Payroll API.
+
+After the job finishes, check on the live site:
+
+1. Each of the five pages loads, along with `/sitemap.xml` and `/robots.txt`.
+2. `/admin/clients/<a known legacy client ID>` lands on that client in Payroll after sign-in.
+3. `/admin/clients/999999999` lands on the client list, the same answer an unknown ID always gets.
+4. `/staff/sign-in?return_to=/admin/returns/<a known legacy return ID>` lands on that return after sign-in. If the query string doesn't reach the redirector, the static host isn't forwarding query parameters. The visitor still lands on Tax home, so record it and carry on.
+5. `/portal/returns/<a known legacy return ID>` lands on the firm's portal.
+
+All of these answers are `302`, so a later fix takes effect for visitors right away.
+
+## Portal onboarding
+
+The migration stages each legacy portal login as an invited self link with no token. It never matches a link to a login by email. `TaxMigration::PortalOnboardingCampaign` sends each staged link a fresh single-use invitation. It converts the link in place, so no second link is created.
+
+Always start with a dry run. It changes nothing, sends nothing and writes no audit entry:
+
+```ruby
+admin = User.find(<Tax admin user id>)
+report = TaxMigration::PortalOnboardingCampaign.new(organization: organization, actor: admin).run!
+report.counts   # e.g. { "ready" => N, "no_email" => N, "staged" => N }
+```
+
+Then send it:
+
+```ruby
+report = TaxMigration::PortalOnboardingCampaign.new(
+  organization: organization, actor: admin, dry_run: false, confirm_live_onboarding: true
+).run!
+report.counts
+```
+
+The campaign refuses to send for a live firm unless the counsel clearance is active and you pass `confirm_live_onboarding: true`. It also refuses without the client portal switch, a portal host label, portal email delivery, an active Tax admin grant for `actor`, and a verified isolated runtime. In a demo organization, only allow-listed addresses get an invitation. Every other address is refused and recorded in the Tax audit log.
+
+Record the counts. Each invitation gets its own Tax audit entry and the run gets one summary entry. Neither holds an email address or a token. A client in `no_email` or `invite_refused` needs a staff invite from the client's Portal Access page. Running the campaign again only picks up links that are still staged.
+
+## Close the window
+
+1. Leave cornerstone-tax at `TAX_WRITE_FENCE_STAGE=locked`. It stays read-only until the firm signs off on decommissioning it.
+2. Tell the firm's staff the cutover is done and where things are now.
+3. Attach the cutover log to the program issue.

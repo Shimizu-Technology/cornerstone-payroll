@@ -11,11 +11,11 @@ RSpec.describe "Client profitability native reader switchover" do
   let(:acme) { create(:company, organization: organization, name: "Acme Bakery") }
   let(:beta) { create(:company, organization: organization, name: "Beta Builders") }
   let(:admin) { create(:user, organization: organization, company: practice, role: :org_admin) }
-  let(:mark) { create(:employee, company: practice, first_name: "Avery", last_name: "Sample") }
-  let(:benjo) { create(:employee, company: practice, first_name: "Blake", last_name: "Sample") }
+  let(:avery) { create(:employee, company: practice, first_name: "Avery", last_name: "Sample") }
+  let(:blake) { create(:employee, company: practice, first_name: "Blake", last_name: "Sample") }
   # Left the firm before the cutover: the crosswalk never bound their Tax
   # login, so every row and link of theirs keeps native_user_id nil.
-  let(:ana) { create(:employee, company: practice, first_name: "Pat", last_name: "Former", status: "terminated") }
+  let(:pat) { create(:employee, company: practice, first_name: "Pat", last_name: "Former", status: "terminated") }
   let(:settings) do
     ClientProfitabilitySetting.create!(organization: organization, practice_company: practice, tax_prep_service_names: [ "Tax Preparation" ])
   end
@@ -81,21 +81,21 @@ RSpec.describe "Client profitability native reader switchover" do
   before do
     FinanceBook.default_for!(organization)
     settings
-    paycheck(mark, gross: 3000)
-    paycheck(benjo, gross: 2000)
-    paycheck(ana, gross: 1500)
+    paycheck(avery, gross: 3000)
+    paycheck(blake, gross: 2000)
+    paycheck(pat, gross: 1500)
 
     WorkHourClientLink.create!(organization: organization, tax_client_id: 345, disposition: "company", company: acme)
     WorkHourClientLink.create!(organization: organization, tax_client_id: 346, disposition: "company", company: beta)
-    WorkHourStaffLink.create!(organization: organization, tax_user_id: 12, disposition: "employee", employee: mark)
-    WorkHourStaffLink.create!(organization: organization, tax_user_id: 13, disposition: "employee", employee: benjo)
-    WorkHourStaffLink.create!(organization: organization, tax_user_id: 16, disposition: "employee", employee: ana)
+    WorkHourStaffLink.create!(organization: organization, tax_user_id: 12, disposition: "employee", employee: avery)
+    WorkHourStaffLink.create!(organization: organization, tax_user_id: 13, disposition: "employee", employee: blake)
+    WorkHourStaffLink.create!(organization: organization, tax_user_id: 16, disposition: "employee", employee: pat)
 
     hours(12, 6, client_id: 345, category_id: 40)
     hours(12, 2, client_id: 346)
     hours(13, 4, client_id: 346)
     hours(13, 3, client_id: 999, client_name: "Gamma LLC")
-    hours(16, 5, client_id: 345, category_id: 40) # Ana, terminated
+    hours(16, 5, client_id: 345, category_id: 40) # Pat, terminated
     hours(16, 1, client_id: 346)
     hours(14, 3, client_id: 345) # not linked
   end
@@ -244,9 +244,9 @@ RSpec.describe "Client profitability native reader switchover" do
     expect(clients[346]).to include(native_tax_client_id: 345, link: nil)
     staff = queued[:staff].index_by { |person| person[:tax_user_id] }
     expect(staff[20]).to include(native_user_id: 900)
-    expect(staff[20][:link]).to include(employee_id: mark.id)
+    expect(staff[20][:link]).to include(employee_id: avery.id)
     expect(staff[16]).to include(native_user_id: nil)
-    expect(staff[16][:link]).to include(employee_id: ana.id)
+    expect(staff[16][:link]).to include(employee_id: pat.id)
   end
 
   def before_switch_cost(result, client_name, person_name)
