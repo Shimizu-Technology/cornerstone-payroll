@@ -148,6 +148,34 @@ describe('Employee app panel', () => {
     expect(screen.queryByRole('link', { name: 'Edit contact details' })).toBeNull();
   });
 
+  it('lets staff replace a phone login only after an in-person check and a reason, then prints the new code', async () => {
+    const active = { ...employee, status: 'active' as const, staff_actions: true, can_print_codes: true, activated_at: '2026-12-01T00:00:00Z',
+      sign_in_method: 'phone' as const, sign_in_phone_last4: '0123' };
+    const user = openPanel(active, 'admin');
+    mocks.post.mockResolvedValue({
+      data: { ...active, status: 'invited' },
+      print: { name: employee.name, code: 'ABCDEFGHJK', url: 'https://employees.example.test/activate', expires_at: employee.invite_expires_at },
+    });
+    expect(await screen.findByText('Signs in with phone ending 0123')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Replace phone login' }));
+    const dialog = screen.getByRole('dialog');
+    const submit = within(dialog).getByRole('button', { name: 'Replace and create code' });
+    await user.type(within(dialog).getByLabelText('Reason'), 'New number');
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    await user.click(within(dialog).getByRole('checkbox', { name: 'I checked who this employee is in person.' }));
+    await user.click(submit);
+
+    expect(await screen.findByRole('dialog', { name: 'Print sign-up code' })).toBeTruthy();
+    expect(mocks.post).toHaveBeenCalledWith('/admin/employees/5/employee_app/replace_phone_login',
+      expect.objectContaining({ access_id: 10, reason: 'New number', identity_check_method: 'in_person' }), { companyId: 1 });
+  });
+
+  it('never offers Replace phone login for an email login or to a client', async () => {
+    openPanel({ ...employee, status: 'active', staff_actions: true, sign_in_method: 'email' }, 'admin');
+    await screen.findByRole('button', { name: 'Revoke access' });
+    expect(screen.queryByRole('button', { name: 'Replace phone login' })).toBeNull();
+  });
+
   it('requires a reason before staff can revoke', async () => {
     const user = openPanel({ ...employee, staff_actions: true }, 'admin');
     mocks.post.mockResolvedValue({ data: { ...employee, staff_actions: true, status: 'revoked' } });

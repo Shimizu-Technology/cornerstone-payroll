@@ -23,7 +23,9 @@ class AddPhoneSignInToUsers < ActiveRecord::Migration[8.1]
       name: "index_users_on_sign_in_phone_e164"
     add_index :users, :pending_clerk_user_id, unique: true, where: "pending_clerk_user_id IS NOT NULL",
       name: "index_users_on_pending_clerk_user_id"
-    add_check_constraint :users, "sign_in_phone_e164 IS NULL OR sign_in_phone_e164 ~ '^\\+1[2-9][0-9]{2}[2-9][0-9]{6}$'",
+    # Any E.164 number; which regions new sign-ups may use is configuration
+    # (config/phone_sign_in_regions.yml, PHONE_SIGN_IN_REGIONS).
+    add_check_constraint :users, "sign_in_phone_e164 IS NULL OR sign_in_phone_e164 ~ '^\\+[1-9][0-9]{6,14}$'",
       name: "users_sign_in_phone_e164_format"
     add_check_constraint :users, "sign_in_phone_e164 IS NULL OR role = 7", name: "users_sign_in_phone_employee_only"
     # A phone sign-up that closed before anyone signed in may give up its
@@ -34,15 +36,22 @@ class AddPhoneSignInToUsers < ActiveRecord::Migration[8.1]
     # Email or phone, never both: an email on a phone login would turn off its
     # phone second-step rule.
     add_check_constraint :users, "email IS NULL OR sign_in_phone_e164 IS NULL", name: "users_email_or_sign_in_phone"
+    # A phone login staff replaced after a number change (EmployeeLinks::ReplacePhoneLogin).
+    replace_deactivation_reasons(%w[last_employee_link_closed pending_sign_up_closed deactivated phone_login_replaced])
   end
 
   def down
     execute "SET LOCAL lock_timeout = '5s'"
     if select_value("SELECT EXISTS (SELECT 1 FROM users WHERE email IS NULL)")
       raise ActiveRecord::IrreversibleMigration,
-        "Phone-only employee logins exist. Close them (or give each an email) before rolling back."
+        "Phone-only employee logins exist. Close them, or give each an email and clear its sign-in phone, before rolling back."
     end
 
+    if select_value("SELECT EXISTS (SELECT 1 FROM users WHERE deactivation_reason = 'phone_login_replaced')")
+      raise ActiveRecord::IrreversibleMigration, "Replaced phone logins exist; they can't be described without this migration."
+    end
+
+    replace_deactivation_reasons(%w[last_employee_link_closed pending_sign_up_closed deactivated])
     remove_check_constraint :users, name: "users_email_or_sign_in_phone", if_exists: true
     remove_check_constraint :users, name: "users_email_required_unless_phone_employee"
     remove_check_constraint :users, name: "users_sign_in_phone_employee_only"
@@ -53,5 +62,14 @@ class AddPhoneSignInToUsers < ActiveRecord::Migration[8.1]
     remove_column :users, :sign_in_phone_verified_at
     remove_column :users, :pending_clerk_user_id
     remove_column :users, :sign_in_phone_e164
+  end
+
+  private
+
+  def replace_deactivation_reasons(reasons)
+    remove_check_constraint :users, name: "users_deactivation_reason_check"
+    list = reasons.map { |reason| connection.quote(reason) }.join(", ")
+    add_check_constraint :users, "deactivation_reason IS NULL OR deactivation_reason IN (#{list})",
+      name: "users_deactivation_reason_check"
   end
 end

@@ -9730,13 +9730,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_140000) do
     t.check_constraint "NOT platform_owner OR role = 5 AND active = true AND lower(email::text) = 'shimizutechnology@gmail.com'::text", name: "users_platform_owner_identity"
     t.check_constraint "client_access_level::text = ANY (ARRAY['manager'::character varying::text, 'viewer'::character varying::text])", name: "users_client_access_level_check"
     t.check_constraint "company_id IS NOT NULL OR (role = ANY (ARRAY[8, 10]))", name: "users_company_required_unless_tax_only"
-    t.check_constraint "deactivation_reason IS NULL OR (deactivation_reason::text = ANY (ARRAY['last_employee_link_closed'::character varying::text, 'pending_sign_up_closed'::character varying::text, 'deactivated'::character varying::text]))", name: "users_deactivation_reason_check"
+    t.check_constraint "deactivation_reason IS NULL OR (deactivation_reason::text = ANY (ARRAY['last_employee_link_closed'::character varying, 'pending_sign_up_closed'::character varying, 'deactivated'::character varying, 'phone_login_replaced'::character varying]::text[]))", name: "users_deactivation_reason_check"
     t.check_constraint "email IS NOT NULL OR role = 7 AND (sign_in_phone_e164 IS NOT NULL OR active = false AND clerk_id IS NULL)", name: "users_email_required_unless_phone_employee"
     t.check_constraint "email IS NULL OR sign_in_phone_e164 IS NULL", name: "users_email_or_sign_in_phone"
     t.check_constraint "invite_email_status IS NULL OR (invite_email_status::text = ANY (ARRAY['queued'::character varying::text, 'sent'::character varying::text, 'captured'::character varying::text, 'refused'::character varying::text, 'skipped'::character varying::text, 'failed'::character varying::text]))", name: "users_invite_email_status_check"
     t.check_constraint "practice_company_id IS NULL OR company_id = practice_company_id AND role = 4", name: "users_practice_scope"
     t.check_constraint "sign_in_phone_e164 IS NULL OR role = 7", name: "users_sign_in_phone_employee_only"
-    t.check_constraint "sign_in_phone_e164 IS NULL OR sign_in_phone_e164::text ~ '^\\+1[2-9][0-9]{2}[2-9][0-9]{6}$'::text", name: "users_sign_in_phone_e164_format"
+    t.check_constraint "sign_in_phone_e164 IS NULL OR sign_in_phone_e164::text ~ '^\\+[1-9][0-9]{6,14}$'::text", name: "users_sign_in_phone_e164_format"
   end
 
   create_table "view_as_grants", force: :cascade do |t|

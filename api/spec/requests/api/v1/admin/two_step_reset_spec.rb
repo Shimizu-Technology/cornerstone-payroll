@@ -1161,6 +1161,14 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       expect(clerk).not_to have_received(:disable_mfa)
     end
 
+    it "keeps the sign-in phone even when Clerk has it (wrongly) reserved for the second step" do
+      accounts["user_phone"]["phone_numbers"].first["reserved_for_second_factor"] = true
+      reset(phone_login, identity_check_method: "in_person")
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(clerk).not_to have_received(:delete_phone_number).with("idn_sign_in")
+    end
+
     it "never removes the sign-in phone, only the second steps" do
       reset(phone_login, identity_check_method: "in_person")
 

@@ -4,7 +4,7 @@ import type { EmployeeAgreements } from '@/services/employee-app-status-api';
 export type EmployeeAppStatus = 'not_invited' | 'invited' | 'active' | 'locked' | 'former' | 'revoked';
 export type InviteDelivery = 'email' | 'code';
 export type EmailStatus = 'sent' | 'captured' | 'skipped' | 'failed';
-export type EmployeeAppOperation = 'invite' | 'resend' | 'unlock' | 'revoke' | 'reset_sign_up';
+export type EmployeeAppOperation = 'invite' | 'resend' | 'unlock' | 'revoke' | 'reset_sign_up' | 'replace_phone_login';
 
 interface EmployeeName {
   id: number;
@@ -82,6 +82,8 @@ export function employeeAppRolloutApi(companyId: number, audience: 'admin' | 'cl
       delivery?: InviteDelivery;
       reason?: string;
       confirm_same_person_email?: boolean;
+      /** Replace phone login: only an in-person check counts. */
+      identity_check_method?: 'in_person';
     }) => apiClient.post<{ data: EmployeeAppAccess } & InviteOutcome>(`${employeePath(employeeId)}/${operation}`, payload, options),
     inviteWave: (employeeIds: number[], delivery: InviteDelivery) => apiClient.post<{ data: WaveOutcome[] }>(
       `${path}/invite`, { employee_ids: employeeIds, delivery }, options,

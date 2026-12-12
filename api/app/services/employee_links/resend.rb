@@ -109,19 +109,25 @@ module EmployeeLinks
     # someone already signed in with is accepted, like an invitation; any
     # other is deleted, so the new invite starts clean. Returns its id for the
     # locked re-check.
+    #
+    # Under the login's lock (as PayrollInvitation#start_phone_sign_up holds
+    # it), so a binding can't commit between the look-up and the delete.
     def close_phone_sign_up!(pending)
       phone_user_id = pending&.pending_clerk_user_id
       return if phone_user_id.blank?
 
-      found = @clerk.lookup_user(phone_user_id)
-      raise Error, UNCONFIRMED if found.nil?
+      pending.with_lock(PayrollInvitation::LOGIN_LOCK) do
+        raise Error, CHANGED unless pending.awaiting_clerk_binding? && pending.pending_clerk_user_id == phone_user_id
 
-      account = found[:user]
-      return phone_user_id unless account
+        found = @clerk.lookup_user(phone_user_id)
+        raise Error, UNCONFIRMED if found.nil?
 
-      raise SignUpAccepted, bindable?(pending) ? ACCEPTED : ACCEPTED_STALE if account["last_sign_in_at"].present?
-      raise Error, UNCONFIRMED unless @clerk.delete_user(phone_user_id, email: nil)[:success]
+        account = found[:user]
+        next unless account
 
+        raise SignUpAccepted, bindable?(pending) ? ACCEPTED : ACCEPTED_STALE if account["last_sign_in_at"].present?
+        raise Error, UNCONFIRMED unless @clerk.delete_user(phone_user_id, email: nil)[:success]
+      end
       phone_user_id
     end
 

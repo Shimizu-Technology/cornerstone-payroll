@@ -138,7 +138,8 @@ class TwoStepSignInReset
         reserved = boolean(phone["reserved_for_second_factor"])
         next nil if reserved.nil?
 
-        !(keep_phone && reserved == false && phone["phone_number"] == keep_phone)
+        # Kept even if it was (wrongly) reserved: disable_mfa un-reserves it.
+        !(keep_phone && phone["phone_number"] == keep_phone)
       end,
       "authenticator_app" => boolean(account["totp_enabled"]),
       "backup_codes" => boolean(account["backup_code_enabled"]),

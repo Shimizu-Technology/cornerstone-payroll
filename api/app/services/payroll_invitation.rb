@@ -140,7 +140,8 @@ class PayrollInvitation
   # attach: the same person's earlier phone sign-up that closed unfinished
   # (inactive); the block re-checks and reattaches it under the locks, and it
   # turns active only together with its new Clerk user.
-  def start_phone_sign_up(user, phone:, metadata: {}, attach: false, &commit)
+  # name: the employee's current name, for a reattached login.
+  def start_phone_sign_up(user, phone:, metadata: {}, attach: false, name: nil, &commit)
     return { success: false, error: "Clerk API not configured" } unless @clerk.configured?
 
     created_id = nil
@@ -200,7 +201,7 @@ class PayrollInvitation
       next invitation_changed unless user.reload.attributes.slice(*INVITATION_FIELDS) == snapshot
       next invitation_changed if commit && !commit.call(user)
 
-      reopened = attach ? { active: true, deactivated_at: nil } : {}
+      reopened = attach ? { active: true, deactivated_at: nil, name: name || user.name } : {}
       user.update!(email: nil, sign_in_phone_e164: phone, pending_clerk_user_id: created_id, clerk_invitation_id: nil,
         invite_nonce_digest: Digest::SHA256.hexdigest(nonce), invite_nonce_expires_at: PHONE_NONCE_LIFETIME.from_now, **reopened)
       saved = true

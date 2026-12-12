@@ -340,7 +340,7 @@ export function ActivateScreen(): ReactElement {
     const found: { email?: string; phone?: string; terms?: string } = {};
     const phoneNumber = method === 'phone' ? signInPhone(phone) : null;
     if (method === 'email' && !EMAIL.test(email.trim())) found.email = 'Enter an email address like name@example.com.';
-    if (method === 'phone' && !phoneNumber) found.phone = 'Enter a 10-digit US or Guam mobile number, like 671 555 0123.';
+    if (method === 'phone' && !phoneNumber) found.phone = 'Enter your mobile number, like 671 555 0123. Outside +1, start with + and the country code.';
     if (!agreed) found.terms = 'To create your account, agree to the Terms and Privacy Notice.';
     setEmailProblems(found);
     if (Object.keys(found).length > 0) return;
@@ -364,6 +364,12 @@ export function ActivateScreen(): ReactElement {
       forgetInviteToken();
       window.location.assign(outcome.signUpUrl);
     } catch (error) {
+      if (error instanceof EmployeeApiError && error.kind === 'phone_number_unsupported') {
+        const places = Array.isArray(error.details?.regions) ? error.details.regions.filter((place) => typeof place === 'string') : [];
+        setEmailProblems({ phone: places.length > 0 ? `We can't text that number. Use a mobile number from: ${places.join(', ')}.` : "We can't text that number. Use a different mobile number." });
+        setWorking(false);
+        return;
+      }
       const result = failureOf(error);
       if (result === 'terms_updated') {
         setAgreed(false);
@@ -414,7 +420,7 @@ export function ActivateScreen(): ReactElement {
           {method === 'phone' ? (
             <Field
               label="Your mobile number"
-              hint="A US or Guam number."
+              hint="Your own mobile number. Outside +1, start with + and the country code."
               type="tel"
               inputMode="tel"
               autoComplete="tel"
@@ -534,7 +540,8 @@ export function FinishSignUpScreen(): ReactElement {
   const { getToken } = useEmployeeAuth();
   const brand = useBrand();
   const signOut = useSignOut();
-  const api = useMemo(() => createEmployeeApi({ baseUrl: API_BASE_URL, getToken }), [getToken]);
+  // A fresh token each time: a second step set up since the last try counts.
+  const api = useMemo(() => createEmployeeApi({ baseUrl: API_BASE_URL, getToken: () => getToken({ fresh: true }) }), [getToken]);
   const navigate = useNavigate();
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState<Failure | null>(null);
@@ -570,6 +577,13 @@ export function FinishSignUpScreen(): ReactElement {
         {failed === 'server' ? (
           <FormMessage tone="bad">
             <p>Your account was made, but we couldn't connect it to your pay yet. Try again in a minute.</p>
+          </FormMessage>
+        ) : failed === 'mfa_required' ? (
+          // Signing in again comes back here, so the sign-up still finishes.
+          <FormMessage tone="bad">
+            <p className="font-bold">Complete two-step sign-in</p>
+            <p>Sign in again and finish your second step. Then we'll connect your pay.</p>
+            <EmpButton variant="secondary" className="emp-btn-small mt-2" onClick={() => { void signOut('/sign-up/done'); }}>Sign in again</EmpButton>
           </FormMessage>
         ) : <FailureMessage failure={failed} />}
         {failed && <p className="text-neutral-700">{askManager(brand, 'Still not working? Sign out and ask your manager')} They can send you a new invite.</p>}

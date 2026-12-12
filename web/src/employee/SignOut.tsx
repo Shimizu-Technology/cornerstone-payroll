@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { CircleAlert } from 'lucide-react';
-import { SignOutContext, useEmployeeAuth, type SignOutValue } from './contexts';
+import { SignOutContext, useEmployeeAuth, type SignOutDestination, type SignOutValue } from './contexts';
 import { clearSigningOut, markSigningOut } from './routing';
 import { forgetInviteToken } from './signupState';
 import { forgetWorkLineDrafts } from './workLineDrafts';
@@ -16,9 +16,9 @@ import { clearPendingSentryReports } from '@/lib/sentry';
  */
 export function SignOutProvider({ children }: { children: ReactNode }): ReactElement {
   const { signOut: authSignOut } = useEmployeeAuth();
-  const [failedDestination, setFailedDestination] = useState<'/' | '/claim' | null>(null);
+  const [failedDestination, setFailedDestination] = useState<SignOutDestination | null>(null);
 
-  const signOut = useCallback(async (redirectTo: '/' | '/claim' = '/'): Promise<boolean> => {
+  const signOut = useCallback(async (redirectTo: SignOutDestination = '/'): Promise<boolean> => {
     setFailedDestination(null);
     if (redirectTo === '/') {
       markSigningOut();

@@ -29,8 +29,8 @@ RSpec.describe User, "phone sign-in" do
     expect(staff.errors[:sign_in_phone_e164]).to include("is only for employee app logins")
   end
 
-  it "accepts only US and Guam numbers in E.164, and each number once" do
-    %w[+447946095800 6715550123 +16710550123 +1671555012].each do |phone|
+  it "accepts only E.164 numbers, and each number once (regions are PhoneSignInRegions' call)" do
+    %w[6715550123 +0715550123 +1 abc].each do |phone|
       expect(employee_login(email: nil, sign_in_phone_e164: phone)).not_to be_valid
     end
     employee_login(email: nil, sign_in_phone_e164: "+16715550123").save!
@@ -46,11 +46,12 @@ RSpec.describe User, "phone sign-in" do
     expect { login.update_columns(email: "riley@example.net") }.to raise_error(ActiveRecord::StatementInvalid, /users_email_or_sign_in_phone/)
   end
 
-  it "normalizes typed numbers to +1 E.164 and refuses anything else" do
+  it "normalizes typed numbers to E.164 (+1 when no country code) and refuses anything else" do
     expect(described_class.normalize_sign_in_phone("(671) 555-0123")).to eq("+16715550123")
     expect(described_class.normalize_sign_in_phone("1 671 555 0123")).to eq("+16715550123")
     expect(described_class.normalize_sign_in_phone("+1 212 555 0123")).to eq("+12125550123")
-    [ nil, "", "555-0123", "+44 20 7946 0958", "671-055-0123", "abc" ].each do |raw|
+    expect(described_class.normalize_sign_in_phone("+44 20 7946 0958")).to eq("+442079460958")
+    [ nil, "", "555-0123", "abc" ].each do |raw|
       expect(described_class.normalize_sign_in_phone(raw)).to be_nil
     end
   end
@@ -67,7 +68,7 @@ RSpec.describe User, "phone sign-in" do
     end
 
     it "refuses a sign-in phone in another format" do
-      expect { login.update_columns(sign_in_phone_e164: "+447946095800") }.to raise_error(ActiveRecord::StatementInvalid, /users_sign_in_phone_e164_format/)
+      expect { login.update_columns(sign_in_phone_e164: "6715550123") }.to raise_error(ActiveRecord::StatementInvalid, /users_sign_in_phone_e164_format/)
     end
 
     it "refuses the same sign-in phone twice" do

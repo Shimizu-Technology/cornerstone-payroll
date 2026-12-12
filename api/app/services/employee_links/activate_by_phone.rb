@@ -10,7 +10,8 @@ module EmployeeLinks
   # (PayrollInvitation#start_phone_sign_up). The person then signs in with a
   # text code, and /auth/me binds the link as for an email sign-up.
   #
-  # Outcomes: :sign_in_phone (sign in with a text code to finish), :sign_in
+  # Outcomes: :phone_unsupported (before any check: the number isn't from a
+  # turned-on region, PhoneSignInRegions), :sign_in_phone (sign in with a text code to finish), :sign_in
   # (one answer for every reason a new account can't start with that phone),
   # :failed, :unavailable, and, only for someone who already passed the check,
   # :phone_sign_in_off and :phone_code_only (EmployeeLinks.sign_up_phone_refusal).
@@ -35,7 +36,8 @@ module EmployeeLinks
     end
 
     def call
-      return Result.new(outcome: :failed) unless @phone
+      # About the number alone, before the invite check, so it reveals nothing.
+      return Result.new(outcome: :phone_unsupported) unless @phone && PhoneSignInRegions.allowed?(@phone)
       # Staging Clerk changes go only to named testers, who are email addresses.
       return Result.new(outcome: :unavailable) if StagingOutboundPolicy.staging?
 
@@ -112,7 +114,7 @@ module EmployeeLinks
 
     def start_clerk_sign_up(prepared)
       link = prepared.link
-      result = @invitations.start_phone_sign_up(prepared.user, phone: @phone, attach: prepared.attach,
+      result = @invitations.start_phone_sign_up(prepared.user, phone: @phone, attach: prepared.attach, name: link.employee.display_name,
         metadata: { payroll_employee_link_id: link.id, payroll_invite_generation: prepared.generation }) do |user|
         still_open?(link.id, user, prepared)
       end

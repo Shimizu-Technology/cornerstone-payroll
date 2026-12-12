@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+# Probes a Clerk DEVELOPMENT instance for docs/EMPLOYEE_APP_PHONE_SIGN_IN.md §13:
+# can one phone number be a password sign-in identifier and also the SMS
+# second factor, with no text-code first factor?
+#
+#   CLERK_SECRET_KEY=sk_test_... CLERK_PUBLISHABLE_KEY=pk_test_... python3 -I scripts/clerk_phone_password_probe.py [--create]
+#
+# Without --create it only reads the instance's public sign-in settings. With
+# --create it makes one throwaway user (Clerk's test number +1 201 555 0142,
+# which is never texted), reserves the number for the second factor, starts a
+# sign-in, tries the password, and deletes the user. Refuses live keys and
+# never prints a key.
+import base64, json, os, secrets, sys, urllib.request, urllib.error
+
+sk = os.environ.get("CLERK_SECRET_KEY", "")
+pk = os.environ.get("CLERK_PUBLISHABLE_KEY", "")
+if not (sk.startswith("sk_test_") and pk.startswith("pk_test_")):
+    sys.exit("Set CLERK_SECRET_KEY and CLERK_PUBLISHABLE_KEY to a development instance (sk_test_/pk_test_).")
+fapi = base64.b64decode(pk.split("_", 2)[2] + "==").decode().rstrip("$")
+
+def call(method, url, body=None, headers=None, form=False):
+    data = None
+    h = dict(headers or {})
+    if body is not None:
+        if form:
+            data = "&".join(f"{k}={urllib.parse.quote(str(v))}" for k, v in body.items()).encode(); h["Content-Type"] = "application/x-www-form-urlencoded"
+        else:
+            data = json.dumps(body).encode(); h["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, method=method, headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try: return e.code, json.loads(e.read() or b"{}")
+        except Exception: return e.code, {}
+import urllib.parse
+B = {"Authorization": f"Bearer {sk}"}
+api = "https://api.clerk.com/v1"
+
+# 1. Instance settings as the frontend sees them.
+st, db = call("POST", f"https://{fapi}/v1/dev_browser")
+dbt = db.get("token") or db.get("id")
+q = f"?__clerk_db_jwt={dbt}" if dbt else ""
+st, env = call("GET", f"https://{fapi}/v1/environment{q}")
+us = env.get("user_settings", {})
+attrs = us.get("attributes", {})
+pn = attrs.get("phone_number", {}); pw = attrs.get("password", {}); em = attrs.get("email_address", {})
+print("phone_number:", {k: pn.get(k) for k in ("enabled","required","used_for_first_factor","first_factors","used_for_second_factor","second_factors","verifications","verify_at_sign_up")})
+print("password:", {k: pw.get(k) for k in ("enabled","required")})
+print("email:", {k: em.get(k) for k in ("enabled","required","used_for_first_factor","first_factors")})
+print("sign_up mode:", us.get("sign_up", {}).get("mode"), "| mfa required:", us.get("sign_up", {}).get("mfa", {}) if isinstance(us.get("sign_up"), dict) else None)
+
+if "--create" not in sys.argv:
+    sys.exit(0)
+
+# 2. Throwaway user: Clerk test number (never texted), random password.
+phone = "+12015550142"
+pwd = "Probe-" + secrets.token_urlsafe(18)
+st, u = call("POST", f"{api}/users", {"phone_number": [phone], "password": pwd, "skip_password_checks": True,
+    "public_metadata": {"payroll_probe": "phone_password_sms_mfa"}}, B)
+print("create user:", st, (u.get("errors") or [{}])[0].get("code") if st >= 300 else "ok")
+if st >= 300:
+    print(json.dumps(u.get("errors"), indent=1)[:800]); sys.exit(0)
+uid = u["id"]; pid = u["phone_numbers"][0]["id"]
+try:
+    # 3. Reserve that same phone for the second factor.
+    st, p = call("PATCH", f"{api}/phone_numbers/{pid}", {"reserved_for_second_factor": True}, B)
+    print("reserve for second factor:", st, (p.get("errors") or [{}])[0].get("code") if st >= 300 else {k: p.get(k) for k in ("reserved_for_second_factor","default_second_factor")})
+    st, u2 = call("GET", f"{api}/users/{uid}", None, B)
+    print("user after:", {"two_factor_enabled": u2.get("two_factor_enabled"), "primary_phone_is_it": u2.get("primary_phone_number_id") == pid,
+        "phones": [{k: x.get(k) for k in ("reserved_for_second_factor","default_second_factor")} for x in u2.get("phone_numbers", [])]})
+    # 4. What sign-in offers for that phone identifier.
+    st, si = call("POST", f"https://{fapi}/v1/client/sign_ins{q}", {"identifier": phone}, form=True)
+    resp = si.get("response", si)
+    print("sign-in start:", st, (si.get("errors") or [{}])[0].get("code") if st >= 300 else
+          {"status": resp.get("status"), "first_factors": [f.get("strategy") for f in resp.get("supported_first_factors") or []]})
+    if st < 300:
+        sid = resp["id"]
+        st, a = call("POST", f"https://{fapi}/v1/client/sign_ins/{sid}/attempt_first_factor{q}", {"strategy": "password", "password": pwd}, form=True)
+        r = a.get("response", a)
+        print("password attempt:", st, (a.get("errors") or [{}])[0].get("code") if st >= 300 else
+              {"status": r.get("status"), "second_factors": [f.get("strategy") for f in r.get("supported_second_factors") or []]})
+finally:
+    # 5. Clean up.
+    st, _ = call("DELETE", f"{api}/users/{uid}", None, B)
+    print("delete user:", st)

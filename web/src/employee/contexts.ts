@@ -9,6 +9,9 @@ export function useBrand(): EmployeeBrand {
   return useContext(BrandContext);
 }
 
+/** Where signing out lands; /sign-up/done signs in again and finishes a sign-up. */
+export type SignOutDestination = '/' | '/claim' | '/sign-up/done';
+
 export interface EmployeeAuthValue {
   isSignedIn: boolean;
   /** The signed-in account's email, or its phone number for a phone sign-in login. For display only. */
@@ -17,7 +20,7 @@ export interface EmployeeAuthValue {
   getToken: (options?: { fresh?: boolean }) => Promise<string | null>;
   /** The account has a second sign-in step set up (Clerk's twoFactorEnabled). Unknown in the preview. */
   secondStepSetUp?: boolean;
-  signOut: (redirectTo?: '/' | '/claim') => Promise<void>;
+  signOut: (redirectTo?: SignOutDestination) => Promise<void>;
   /**
    * The sign-in form. `redirectTo` is the app path to open after signing in.
    * `phoneNumber` fills in the phone for a phone sign-up's first sign-in.
@@ -119,7 +122,7 @@ export function useEmployeeSession(): EmployeeSessionValue {
 
 export interface SignOutValue {
   /** Signs out and resolves true, or shows "Couldn't sign you out" and resolves false. */
-  signOut: (redirectTo?: '/' | '/claim') => Promise<boolean>;
+  signOut: (redirectTo?: SignOutDestination) => Promise<boolean>;
 }
 
 export const SignOutContext = createContext<SignOutValue | null>(null);

@@ -14,9 +14,10 @@
 
 ## 2. Sign-up for a phone-only employee
 
-1. **The invite.** Staff print a sign-up code (unchanged), and hand over the sheet or the client manager reads that code aloud. **Only a staff-printed code can start a phone sign-up.** Staff checked the person in person, and a phone number proves nothing about who the employee is. A code a client created is refused (`code_retired`), and so is an emailed invite link: a person who got an email invite has an email and signs up with it.
+1. **The invite.** Staff print a sign-up code (unchanged), and hand over the sheet or the client manager reads that code aloud. **Only a staff-printed code can start a phone sign-up.** Staff checked the person in person, and a phone number proves nothing about who the employee is. A code a client created is refused (`phone_code_only`), and so is an emailed invite link: a person who got an email invite has an email and signs up with it.
 2. **Step 1 (unchanged).** Code or link, date of birth, SSN last 4.
-3. **Step 2.** Where the company allows it, the email step shows **Use my phone number instead**. The person enters a US or Guam mobile number (+1 only) and agrees to the terms. One request, the same rate limits and lockout as today.
+3. **Step 2.** Where the company allows it, the email step shows **Use my phone number instead** (not on an emailed invite link). The person enters a mobile number and agrees to the terms. One request, the same rate limits and lockout as today.
+   - **Allowed places are configuration, not code** (`config/phone_sign_in_regions.yml`, turned on by `PHONE_SIGN_IN_REGIONS`, default `US,GU,MP`): the United States, Guam and the Northern Mariana Islands today. A number from anywhere else is refused before the invite check (`phone_number_unsupported`, naming the allowed places), so it reveals nothing about the invite. Adding a country is a new entry in the file, the env value, and the same country on Clerk's SMS allowlist. Turning a region off only stops new sign-ups.
 4. **The API** (`EmployeeLinks::ActivateByPhone`) runs the same shared check (`EmployeeLinks::Verify`), then:
    - refuses if the company's phone setting is off, `REQUIRE_MFA` is off, or the company or its organization is a demo (`phone_sign_in_off`), or the invite isn't a staff-printed code (`phone_code_only`); only someone who already passed the check sees these;
    - answers `sign_in` (one generic message) when the phone already belongs to another Payroll login or the link already routes to an existing login;
@@ -64,7 +65,7 @@ How the code enforces it, without changing anything for email users:
 - **Lost phone, same number (new SIM or new handset):** sign in with the text code, then the authenticator. If the authenticator was on the lost handset, use a backup code, then set up the authenticator again.
 - **No backup codes:** staff use the existing **Reset two-step sign-in** tool (`TwoStepSignInReset`, admin users page). For a phone-only login it accepts only an **in-person** identity check: a call to the number on file proves nothing a swapped SIM couldn't. It removes the second steps but never the sign-in phone, which is the login itself. The person then signs in with a text code and sets the authenticator up again.
 - **New number before sign-up finished:** the person can simply sign up again with the new number (the old Clerk user is deleted), unless they already signed in with the old one. Otherwise staff use **Resend** or **Reset sign-up**, which delete the Clerk user made for the old number (Resend stops and tells staff if someone already signed in with it), and give a new printed code.
-- **New number on an active login: not built yet (follow-up).** Reset sign-up only works on an open invite, and revoking the link and printing a new code routes the new invite back to the old login (the rehire path), which signs in with the old number. Until a staff "Replace phone login" action ships (in-person check, close the old login and its Clerk user, fresh printed code), Shimizu handles this case by hand. Don't turn phone sign-in on for a client until that follow-up ships, or accept that a changed number needs our help.
+- **New number on an active login: Replace phone login** (staff, Employee app panel, `EmployeeLinks::ReplacePhoneLogin`). Staff check who the person is **in person** and give a reason. Payroll ends the old login's Clerk sessions and deletes its Clerk user, revokes the link, and closes the login as `phone_login_replaced` with its Clerk ID and number cleared, so the number is free and a new invite never routes back to it. Then it prints a fresh code, and the person signs up again with the new number. A Clerk failure changes nothing. A phone login that also opens another employer is refused (Shimizu handles that rare case).
 - Changing the number or adding an email from inside the app is not offered: the Profile phone section is hidden, and Clerk's sign-in phone stays the one on file.
 - **Adding an email later:** not in this release. A phone-only employee who gets an email keeps the phone login.
 
@@ -98,7 +99,7 @@ Apply on the **development** instance first and rehearse (§10), then production
    - **Require phone number at sign-up:** off.
    - **Use phone number for sign-in:** **on** (today it's off).
    - **Verification methods → SMS verification code:** on.
-   - **Allowed countries for SMS:** United States (+1) and Guam (+1 671). Guam is already on the SMS allowlist for MFA; confirm the US is too. Nothing else.
+   - **Allowed countries for SMS:** **United States, Guam and Northern Mariana Islands**, matching `PHONE_SIGN_IN_REGIONS` (default `US,GU,MP`). Guam is already on the list for MFA; add the US and the Northern Mariana Islands. Whenever a region is added to `PHONE_SIGN_IN_REGIONS`, add the same country here first.
 2. **User & authentication → Email:** **Require email address at sign-up:** off. Email stays on and stays an identifier. The instance stays invite-only, and every invitation is still an email, so staff and client sign-up doesn't change.
 3. **Multi-factor:** unchanged (SMS, authenticator, backup codes on; passkeys satisfy MFA on). Authenticator app must stay on, since it's the phone-only employee's usual second factor.
 4. **Sessions:** no change. The phone second-step rule reads the Clerk account through the Backend API, not a session claim.
@@ -107,7 +108,7 @@ Apply on the **development** instance first and rehearse (§10), then production
 7. **Effect on existing users:** turning on phone sign-in lets any Clerk user with a verified phone that is *not* reserved for two-step sign-in use a text code as a first factor. Phones added for two-step sign-in are reserved, so staff and clients who use text codes for their second step are unaffected. Before the change, check in the dashboard (Users, filter by phone) that no staff or client login has an unreserved phone; remove or reserve any you find. Afterwards, the apps hide Clerk's Profile phone section (staff, client, tax and employee apps), so nobody adds one by mistake; two-step text codes are still set up under Two-step verification. With `REQUIRE_MFA` on, an unreserved phone is only a first factor, and the second step is still required. Repeat the dashboard check at each MFA evidence review.
 8. **Require multi-factor authentication:** on (the G3 flip). Phone sign-in needs it.
 9. **Password:** no change. Payroll creates phone users with `skip_password_requirement`, so a required password at sign-up doesn't block them.
-10. **Allowed SMS countries vs. what Payroll accepts:** Payroll accepts any +1 (NANP) number. If Clerk's SMS allowlist stays US and Guam only, a CNMI (+1 670), Canadian or Caribbean number passes Payroll and then gets no text. Decide whether to allow CNMI (+1 670) in Clerk; the person will see Clerk's own "can't send to this number" message otherwise.
+10. **Allowed SMS countries vs. what Payroll accepts:** they must match. Payroll accepts only the regions in `PHONE_SIGN_IN_REGIONS` (Canada, the Caribbean, Puerto Rico, the US Virgin Islands, American Samoa, toll-free and service numbers are refused), so keep Clerk's list the same.
 
 `CLERK_AUTHORIZED_PARTIES` doesn't change: phone sign-in happens on the same employee app origins (the employee host and enabled client subdomains, which `TenantSubdomainRegistry` adds).
 
@@ -142,7 +143,47 @@ Apply on the **development** instance first and rehearse (§10), then production
 | Two-step reset | In-person check only for a phone login; never removes its sign-in phone. |
 | Resend | Deletes an unused phone sign-up's Clerk user, or stops with "already created their account" if someone signed in with it. |
 | Clerk profile | The Profile phone section is hidden in every app. |
+| Replace phone login | Staff action for a new number on an active phone login: in-person check, Clerk user removed, login closed and its number freed, new printed code. Deactivation reason `phone_login_replaced` (migration widens `users_deactivation_reason_check`). |
+| Regions | `PhoneSignInRegions` + `config/phone_sign_in_regions.yml` + `PHONE_SIGN_IN_REGIONS`; the database only checks E.164. |
 | Claim | A phone login adds another employer (or reactivates) only from a staff-printed code where that employer allows phone sign-in (`phone_code_only`, `phone_sign_in_off`). |
 | Employee app | Step 2 "Use my phone number instead"; phone sign-in screen with the number filled in. |
 
-Not in this release: replacing the number on an active phone login (follow-up, §5), in-app phone change, adding an email to a phone login, text-message invites, phone sign-up on demo companies, phone sign-up in staging (the staging tester gate is email-based).
+Not in this release: in-app phone change, adding an email to a phone login, text-message invites, phone sign-up on demo companies, phone sign-up in staging (the staging tester gate is email-based).
+
+## 13. Lead proposal (Dec 12): password plus a text code
+
+**Proposal:** a phone-only employee signs in with their phone number and a password they choose (first factor, knowledge), then a text code to the same phone (second step, possession). That is how email users work, and it needs no authenticator app.
+
+**What Clerk has to allow, all three at once:**
+
+1. The phone as a **sign-in identifier with a password** first factor.
+2. **No text code as a first factor.** Otherwise a SIM swap does text code, then text code, and the password never comes into it. This is an instance-wide setting, which is fine: nobody else signs in by phone.
+3. The **same number reserved for the second step** (`reserved_for_second_factor: true`) **and still the sign-in identifier.**
+
+**What I could verify (Dec 12):**
+
+- (1) and (2) are separate settings in Clerk's model. The production instance's public settings (`GET https://clerk.shimizu-technology.com/v1/environment`, read-only, what every browser loads) show the phone attribute as separate fields: `used_for_first_factor` (the identifier), `first_factors` (`phone_code` as a first factor) and `second_factors`. Today production has `used_for_first_factor: false`, `first_factors: []`, `second_factors: ["phone_code"]`, and password on. So "identifier on, `first_factors` empty, `second_factors: ["phone_code"]`" is a shape Clerk stores. The dashboard has to offer it as "use phone number for sign-in" on, with "SMS verification code" off as a sign-in method.
+- (3) is **not documented**. Clerk's docs define `reserved_for_second_factor` only as "reserved for multi-factor authentication" and never say whether a reserved number still works as an identifier. I couldn't test it: the development instance the local key points at has phone numbers turned off entirely (`phone_number.enabled: false`), and this task doesn't change Clerk configuration.
+
+**How to settle (3) in 10 minutes:**
+
+1. On the Clerk **development** instance, turn on: Phone number → use for sign-in; verification by SMS code; SMS as a second factor; and turn **off** SMS code as a sign-in method. Leave password on.
+2. Run `CLERK_SECRET_KEY=... CLERK_PUBLISHABLE_KEY=... python3 -I scripts/clerk_phone_password_probe.py --create` with the development keys. It refuses anything but `sk_test_`/`pk_test_` keys and never prints them. It:
+   - creates one throwaway user with Clerk's test number +1 201 555 0142 (never texted) and a random password;
+   - reserves that number for the second step;
+   - starts a sign-in with the number and reports which first factors Clerk offers (wanted: `password` only);
+   - tries the password and reports the second factors (wanted: `phone_code`);
+   - deletes the user.
+
+**If (3) holds, the code change** (about a day, all behind the same setting):
+
+- Sign-up step 2 also asks for a password. The backend creates the Clerk user with the phone and that password, then reserves the phone for the second step. Payroll never stores the password.
+- Binding (`phone_identity?`) requires `password_enabled: true` instead of false.
+- `PhoneSecondFactor` accepts the sign-in phone reserved for the second step **only together with a password**. An authenticator app or a second phone still count.
+- A fail-closed instance check (cached, read from the public environment) refuses phone logins whenever `phone_number.first_factors` includes `phone_code`, so a dashboard slip can't turn it back into text code plus text code.
+- Clerk settings change from §8 item 1: phone **used for sign-in: on**, **SMS verification code as a sign-in method: off**, SMS as a second factor: on.
+- Recovery: a forgotten password needs Clerk's reset flow. Clerk offers "Forgot password" by email or phone code: a phone-code reset is a single factor (possession) that reaches a new password. Either turn off password reset by phone, so staff reset it in person, or accept that a reset leaves the account on possession alone until the next sign-in.
+
+**If (3) doesn't hold,** a single number can't be both the identifier and the second step. Phone-only employees then need an authenticator app or a second phone, which is this PR's current design.
+
+**Until then this PR keeps the current design** (text code first, authenticator or another phone second), because it doesn't depend on (3).

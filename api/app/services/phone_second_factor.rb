@@ -33,10 +33,11 @@ module PhoneSecondFactor
     cached = read(cache, key)
     return cached unless cached.nil?
 
-    clerk_user = snapshot(subject) || clerk.fetch_user(subject)
-    return false unless clerk_user
-
-    remember(clerk_user)
+    known = Current.clerk_user_snapshots&.key?(subject)
+    clerk_user = known ? snapshot(subject) : clerk.fetch_user(subject)
+    # Remembered even when Clerk couldn't answer, so one request asks once.
+    remember(clerk_user, subject: subject) unless known
+    return false unless clerk_user.is_a?(Hash)
 
     # Only a pass is remembered, so setting up an authenticator counts at once.
     result = acceptable?(user, ClerkInvitationService.phone_summary(clerk_user))
@@ -45,10 +46,12 @@ module PhoneSecondFactor
   end
 
   # A Clerk user read earlier in this request (this request only).
-  def remember(clerk_user)
-    return unless clerk_user.is_a?(Hash) && clerk_user["id"].is_a?(String)
+  # subject: the id asked for, when Clerk had no answer (stored as nil).
+  def remember(clerk_user, subject: nil)
+    id = clerk_user.is_a?(Hash) ? clerk_user["id"] : subject
+    return unless id.is_a?(String)
 
-    Current.clerk_user_snapshots = (Current.clerk_user_snapshots || {}).merge(clerk_user["id"] => clerk_user)
+    Current.clerk_user_snapshots = (Current.clerk_user_snapshots || {}).merge(id => (clerk_user if clerk_user.is_a?(Hash)))
   end
 
   def snapshot(subject)

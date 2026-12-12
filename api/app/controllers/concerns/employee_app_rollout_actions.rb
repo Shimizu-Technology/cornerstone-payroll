@@ -53,7 +53,7 @@ module EmployeeAppRolloutActions
     skip_default_audit_log!
     operation = params[:operation]
     options = { actor: current_user, request: request }
-    EmployeeLinks.require_staff!(current_user, current_company) if %w[unlock revoke reset_sign_up].include?(operation)
+    EmployeeLinks.require_staff!(current_user, current_company) if %w[unlock revoke reset_sign_up replace_phone_login].include?(operation)
     access = access_for_change(record) unless operation == "invite"
     refuse_other_address!(record.email)
 
@@ -70,6 +70,11 @@ module EmployeeAppRolloutActions
       {}
     when "reset_sign_up"
       EmployeeLinks::ResetSignUp.call(link: access, reason: reason, **options, **delivery_options)
+    when "replace_phone_login"
+      raise EmployeeLinks::Error, APP_OFF unless rollout.enabled
+
+      EmployeeLinks::ReplacePhoneLogin.call(link: access, reason: reason,
+        identity_check_method: params[:identity_check_method], **options)
     end
     delivery = result.is_a?(EmployeeLinks::Invite::Result) ? delivery_result(result) : result
     render json: { data: employee_payload(record.reload), **delivery }

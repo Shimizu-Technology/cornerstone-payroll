@@ -91,7 +91,7 @@ describe('phone sign-up', () => {
     await passStepOne();
     await choosePhone('555-0123');
 
-    expect(await screen.findByText('Enter a 10-digit US or Guam mobile number, like 671 555 0123.')).toBeTruthy();
+    expect(await screen.findByText('Enter your mobile number, like 671 555 0123. Outside +1, start with + and the country code.')).toBeTruthy();
     expect(bodies).toHaveLength(0);
   });
 
@@ -122,6 +122,19 @@ describe('phone sign-up', () => {
   });
 });
 
+describe('phone numbers outside the allowed places', () => {
+  it('shows the places the API allows, at the number, without leaving step 2', async () => {
+    stubApi(() => ({ status: 422, body: { error: 'nope', code: 'phone_number_unsupported', regions: ['Guam', 'Northern Mariana Islands', 'United States'] } }));
+    render(<EmployeeApp />);
+
+    await passStepOne();
+    await choosePhone('+44 20 7946 0958');
+
+    expect(await screen.findByText("We can't text that number. Use a mobile number from: Guam, Northern Mariana Islands, United States.")).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: 'Your phone number' })).toBeTruthy();
+  });
+});
+
 describe('phone sign-up from an emailed invite link', () => {
   it('offers only the email: phone sign-up needs a printed code', async () => {
     window.history.pushState({}, '', '/activate#token=invite-token-g20-1234567890');
@@ -140,12 +153,31 @@ describe('phone sign-up from an emailed invite link', () => {
   });
 });
 
+describe('finishing a sign-up whose session still needs its second step', () => {
+  it('offers to sign in again, which comes back to finish, instead of moving on unbound', async () => {
+    sessionStorage.setItem('employee-dev-preview-signed-in', 'true');
+    window.history.pushState({}, '', '/sign-up/done');
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
+      const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/api\/v1/, '');
+      if (path === '/auth/me') return Response.json({ mfa_required: true, mfa_verified: false, code: 'mfa_required', error: 'Finish two-step sign-in.' });
+      return new Response(null, { status: 404 });
+    }));
+    render(<EmployeeApp />);
+
+    expect(await screen.findByText('Sign in again and finish your second step. Then we\'ll connect your pay.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Sign in again' })).toBeTruthy();
+    expect(window.location.pathname).toBe('/sign-up/done');
+  });
+});
+
 describe('phone sign-up helpers', () => {
-  it('normalizes US and Guam mobile numbers to +1 and refuses anything else', () => {
+  it('normalizes 10-digit numbers to +1, keeps international ones, and refuses anything else', () => {
     expect(signInPhone('671-555-0123')).toBe('+16715550123');
     expect(signInPhone('+1 (212) 555-0123')).toBe('+12125550123');
     expect(signInPhone('1 671 555 0123')).toBe('+16715550123');
-    for (const raw of ['', '555-0123', '+44 20 7946 0958', '671-055-0123', 'phone']) expect(signInPhone(raw)).toBeNull();
+    expect(signInPhone('670 555 0123')).toBe('+16705550123');
+    expect(signInPhone('+44 20 7946 0958')).toBe('+442079460958');
+    for (const raw of ['', '555-0123', '671-055-0123', 'phone', '+0 123']) expect(signInPhone(raw)).toBeNull();
   });
 
   it('reads sign_in_phone and the branding flag', () => {

@@ -1,0 +1,41 @@
+# Where an employee's sign-in phone may be from (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+# PHONE_SIGN_IN_REGIONS turns regions on by code (default "US,GU,MP"). Each
+# turned-on region must also be on Clerk's SMS country allowlist, or Clerk
+# can't text it. Adding a country is a new entry here plus the env value.
+#
+# A region is a calling code plus either:
+#   area_codes: only these (national numbers start with one of them), or
+#   excluded_area_codes: every number under the calling code except these.
+# national_length: the digits after the calling code.
+regions:
+  GU:
+    label: Guam
+    calling_code: "1"
+    national_length: 10
+    area_codes: ["671"]
+  MP:
+    label: Northern Mariana Islands
+    calling_code: "1"
+    national_length: 10
+    area_codes: ["670"]
+  US:
+    label: United States
+    calling_code: "1"
+    national_length: 10
+    # The rest of the North American Numbering Plan: Canada, the Caribbean
+    # countries, US territories Clerk lists as their own countries, toll-free
+    # and premium numbers, and N11/N9X service codes.
+    excluded_area_codes: [
+      # Canada
+      "204", "226", "236", "249", "250", "257", "263", "289", "306", "343", "354", "365", "367", "368", "382",
+      "387", "403", "416", "418", "428", "431", "437", "438", "450", "460", "468", "474", "506", "514", "519",
+      "548", "579", "581", "584", "587", "600", "604", "613", "622", "639", "647", "656", "672", "683", "705",
+      "709", "742", "753", "778", "780", "782", "807", "819", "825", "867", "873", "879", "902", "905", "942",
+      # Caribbean and Atlantic countries
+      "242", "246", "264", "268", "284", "345", "441", "473", "649", "658", "664", "721", "758", "767", "784",
+      "809", "829", "849", "868", "869", "876",
+      # US territories with their own Clerk country entry
+      "340", "670", "671", "684", "787", "939",
+      # Toll-free and premium
+      "800", "833", "844", "855", "866", "877", "888", "900"
+    ]

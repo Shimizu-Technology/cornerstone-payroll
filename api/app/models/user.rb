@@ -51,9 +51,9 @@ class User < ApplicationRecord
 
   enum :role, { admin: 0, manager: 1, employee: 2, accountant: 3, client: 4, super_admin: 5, org_admin: 6, portal_employee: 7, tax_only: 8, time_supervisor: 9, tax_client: 10 }
 
-  # US and Guam mobile numbers only (+1, NANP), as the users table's check
-  # constraint also holds (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
-  SIGN_IN_PHONE_PATTERN = /\A\+1[2-9]\d{2}[2-9]\d{6}\z/
+  # E.164, as the users table's check constraint also holds. Which regions a
+  # new sign-up may use is PhoneSignInRegions' call (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+  SIGN_IN_PHONE_PATTERN = PhoneSignInRegions::E164
 
   # Every login has an email except an employee-app login that signs in with
   # its phone instead (phone_sign_in?).
@@ -70,7 +70,9 @@ class User < ApplicationRecord
   # Why the login was last deactivated (M4-2). Only last_employee_link_closed
   # lets a rehired employee reactivate it themselves; an admin's deactivation
   # (any path that doesn't name a reason) never can.
-  DEACTIVATION_REASONS = %w[last_employee_link_closed pending_sign_up_closed deactivated].freeze
+  # phone_login_replaced: staff replaced a phone login after a number change
+  # (EmployeeLinks::ReplacePhoneLogin); it never reopens.
+  DEACTIVATION_REASONS = %w[last_employee_link_closed pending_sign_up_closed deactivated phone_login_replaced].freeze
   validates :deactivation_reason, inclusion: { in: DEACTIVATION_REASONS }, allow_nil: true
   validate :company_must_belong_to_organization
   validate :migration_rehearsal_company_requires_staff_role
@@ -206,7 +208,8 @@ class User < ApplicationRecord
     portal_employee? && !active? && clerk_id.blank? && email.blank? && sign_in_phone_e164.blank?
   end
 
-  # The normalized sign-in phone (E.164, +1 only), or nil when it isn't one.
+  # The typed number as E.164 (10 digits, or 11 starting with 1, are +1), or
+  # nil when it can't be one. Whether its region is allowed is separate.
   def self.normalize_sign_in_phone(raw)
     phone = TwoStepSignInReset.normalize_phone_number(raw)
     phone if phone && SIGN_IN_PHONE_PATTERN.match?(phone)

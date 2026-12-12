@@ -68,6 +68,12 @@ RSpec.describe PhoneSecondFactor do
       expect(described_class.verified?(phone_login, payload, clerk: clerk, cache: cache)).to be(true)
     end
 
+    it "asks Clerk only once in a request even when Clerk can't answer" do
+      allow(clerk).to receive(:fetch_user).and_return(nil)
+      3.times { expect(described_class.verified?(phone_login, payload, clerk: clerk, cache: cache)).to be(false) }
+      expect(clerk).to have_received(:fetch_user).once
+    end
+
     it "asks Clerk once per request, and not at all for a Clerk user the request already read" do
       allow(clerk).to receive(:fetch_user).with("user_phone").and_return(clerk_user)
       2.times { described_class.verified?(phone_login, payload, clerk: clerk, cache: cache) }

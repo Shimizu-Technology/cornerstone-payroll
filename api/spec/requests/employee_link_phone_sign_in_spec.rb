@@ -214,15 +214,25 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect(clerk).not_to have_received(:create_phone_user)
     end
 
-    it "fails a number that isn't a US or Guam mobile number like any other failed check" do
+    it "refuses a number from a region that isn't on before any check, naming the allowed places" do
       invite = printed_code!(employee)
 
-      [ "+44 20 7946 0958", "555-0123", "671-055-0123" ].each do |phone|
+      [ "+44 20 7946 0958", "555-0123", "671-055-0123", "416 555 0123" ].each do |phone|
         phone_activation(employee, code: invite.code, phone: phone)
         expect(response).to have_http_status(:unprocessable_content)
-        expect(response.parsed_body).to include("code" => "activation_failed")
+        expect(response.parsed_body).to include("code" => "phone_number_unsupported",
+          "regions" => [ "Guam", "Northern Mariana Islands", "United States" ])
       end
       expect(clerk).not_to have_received(:create_phone_user)
+      expect(invite.link.reload.failed_activation_attempts).to eq(0)
+    end
+
+    it "accepts a Northern Mariana Islands number" do
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code, phone: "670 555 0123")
+
+      expect_sign_in_phone
+      expect(clerk_phone_users.sole).to include(phone_number: "+16705550123")
     end
 
     it "removes a never-bound Clerk user Payroll made for that phone earlier, then tries once more" do
@@ -402,6 +412,88 @@ RSpec.describe "Employee app phone sign-in", type: :request do
 
       expect(response.parsed_body).to include("next" => "sign_in")
       expect(pending.reload).not_to be_active
+    end
+  end
+
+  describe "replacing a phone login after a number change" do
+    before do
+      allow_phone_sign_in!(company)
+      allow(clerk).to receive(:revoke_user_sessions).and_return(success: true, revoked: 1)
+    end
+
+    let!(:invite) { printed_code!(employee) }
+    let(:login) { invite.link.reload.user }
+
+    before do
+      phone_activation(employee, code: invite.code)
+      phone_clerk_user!("user_phone_1")
+      get "/api/v1/auth/me", headers: phone_session
+      expect(invite.link.reload).to be_active
+    end
+
+    def replace!(**options)
+      as_staff_in(company) do
+        EmployeeLinks::ReplacePhoneLogin.call(link: invite.link.reload, actor: staff, reason: "New number",
+          identity_check_method: "in_person", **options)
+      end
+    end
+
+    it "needs an in-person check and a reason" do
+      expect { replace!(identity_check_method: "phone_call_on_file") }.to raise_error(EmployeeLinks::Error, /in person/)
+      expect { replace!(reason: " ") }.to raise_error(EmployeeLinks::Error, /reason/)
+      expect(clerk).not_to have_received(:delete_user)
+    end
+
+    it "ends the old login, frees its number, and prints a code for a fresh sign-up with the new number" do
+      result = replace!
+
+      expect(clerk).to have_received(:revoke_user_sessions).with("user_phone_1")
+      expect(clerk).to have_received(:delete_user).with("user_phone_1", email: nil)
+      expect(invite.link.reload).to be_revoked
+      expect(login.reload).to have_attributes(active: false, deactivation_reason: "phone_login_replaced", clerk_id: nil,
+        sign_in_phone_e164: nil, email: nil)
+      expect(result.code).to be_present
+      expect(result.path).to eq("sign_up")
+      expect(result.link.claim_user_id).to be_nil
+      expect(AuditLog.where(action: "authentication#phone_login_replaced", record_id: login.id).sole.metadata)
+        .to include("clerk_id" => "user_phone_1", "identity_check_method" => "in_person")
+
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response).not_to have_http_status(:ok)
+
+      phone_activation(employee, code: result.code, phone: "671 555 0199")
+      expect_sign_in_phone
+      expect(result.link.reload.user).to have_attributes(sign_in_phone_e164: "+16715550199", active: true)
+      expect(result.link.user_id).not_to eq(login.id)
+    end
+
+    it "changes nothing when Clerk can't remove the old login" do
+      allow(clerk).to receive(:delete_user).and_return(success: false)
+
+      expect { replace! }.to raise_error(EmployeeLinks::Error, EmployeeLinks::ReplacePhoneLogin::CLERK_FAILED)
+      expect(invite.link.reload).to be_active
+      expect(login.reload).to have_attributes(active: true, clerk_id: "user_phone_1", sign_in_phone_e164: PHONE)
+    end
+
+    it "refuses an email login, and a phone login that also opens another employer" do
+      other = create(:employee, company: company, first_name: "Alex", last_name: "Cruz", email: nil, date_of_birth: Date.new(1988, 1, 2))
+      second = printed_code!(other)
+      second.link.update_columns(user_id: login.id, status: "active", activated_at: Time.current)
+
+      expect { replace! }.to raise_error(EmployeeLinks::Error, EmployeeLinks::ReplacePhoneLogin::OTHER_ACCESS)
+      expect(clerk).not_to have_received(:delete_user)
+    end
+
+    it "is a staff action on the employee app panel endpoint that prints the new code" do
+      staff.update_columns(clerk_id: "user_staff_admin")
+      post "/api/v1/admin/employees/#{employee.id}/employee_app/replace_phone_login",
+        params: { access_id: invite.link.id, reason: "New number", identity_check_method: "in_person" }.to_json,
+        headers: bearer("user_staff_admin", fva: [ 0, 0 ], two_factor_enabled: true)
+          .merge("CONTENT_TYPE" => "application/json", "X-Company-Id" => company.id.to_s)
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("print", "code")).to be_present
+      expect(invite.link.reload).to be_revoked
     end
   end
 

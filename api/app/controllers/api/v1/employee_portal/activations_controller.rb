@@ -62,8 +62,14 @@ module Api
         # Both a new phone sign-up and a retry of one answer sign_in_phone:
         # the person signs in with a text code, which binds the link.
         def create_with_phone(terms_version)
+          phone = link_body_param(:phone)
+          unless User.normalize_sign_in_phone(phone).then { |normalized| normalized && PhoneSignInRegions.allowed?(normalized) }
+            return render json: { error: "We can't text that number. Use a mobile number from: #{PhoneSignInRegions.labels.join(', ')}.",
+                                  code: "phone_number_unsupported", regions: PhoneSignInRegions.labels }, status: :unprocessable_content
+          end
+
           result = EmployeeLinks::ActivateByPhone.call(
-            **link_check_params, phone: link_body_param(:phone), request: request, terms_version: terms_version
+            **link_check_params, phone: phone, request: request, terms_version: terms_version
           )
           wait_for_response_floor unless result.outcome == :sign_in_phone
           case result.outcome

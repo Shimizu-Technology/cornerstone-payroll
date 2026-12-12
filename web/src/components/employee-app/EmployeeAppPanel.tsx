@@ -28,6 +28,10 @@ const operations: Record<EmployeeAppOperation, { label: string; description: str
   unlock: { label: 'Unlock sign-up', description: 'Let the employee try signing up again with their current invitation.' },
   revoke: { label: 'Revoke access', description: 'End this employee’s app access immediately. This also cancels any outstanding invitation.' },
   reset_sign_up: { label: 'Reset sign-up', description: 'Clear the unfinished sign-up and issue a new invitation. The employee will need to start again.' },
+  replace_phone_login: {
+    label: 'Replace phone login',
+    description: 'For an employee with a new phone number. Ends their current phone login and creates a printed code so they can sign up again with the new number. Check who they are in person first: a call or text to the old number proves nothing.',
+  },
 };
 
 export function EmployeeAppPanel({ companyId, companyName, employeeId, audience, canEditContact = true, onEditContact }: {
@@ -70,6 +74,7 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
   if (canInvite && open && !access.reset_pending) actions.push('resend');
   if (access?.staff_actions && access.status === 'locked' && !access.reset_pending) actions.push('unlock');
   if (canInvite && access.staff_actions && open) actions.push('reset_sign_up');
+  if (canInvite && access.staff_actions && access.status === 'active' && access.sign_in_method === 'phone') actions.push('replace_phone_login');
   if (access?.staff_actions && (open || access.status === 'active' || access.status === 'former')) actions.push('revoke');
 
   return (
@@ -185,8 +190,10 @@ function EmployeeAppAction({ access, operation, submit, onClose, onSuccess, refr
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const [alreadyRegistered, setAlreadyRegistered] = useState(false);
+  const [checkedInPerson, setCheckedInPerson] = useState(false);
+  const replacesPhone = operation === 'replace_phone_login';
   const sendsInvite = operation === 'invite' || operation === 'resend' || operation === 'reset_sign_up';
-  const needsReason = operation === 'revoke' || operation === 'reset_sign_up';
+  const needsReason = operation === 'revoke' || operation === 'reset_sign_up' || replacesPhone;
   const { label, description } = operations[operation];
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -199,6 +206,7 @@ function EmployeeAppAction({ access, operation, submit, onClose, onSuccess, refr
         access_id: access.access_id, delivery: sendsInvite ? delivery : undefined,
         reason: needsReason ? reason.trim() : undefined,
         confirm_same_person_email: sendsInvite && delivery === 'email' && confirmEmail,
+        identity_check_method: replacesPhone && checkedInPerson ? 'in_person' : undefined,
       }));
     } catch (caught) {
       setProblem(caught instanceof Error ? caught.message : 'Could not complete this action. Try again.');
@@ -240,13 +248,19 @@ function EmployeeAppAction({ access, operation, submit, onClose, onSuccess, refr
               <Textarea id={reasonId} required maxLength={500} className="text-base" value={reason} onChange={(event) => setReason(event.target.value)} disabled={busy} />
             </div>
           )}
+          {replacesPhone && (
+            <label className="flex min-h-11 items-center gap-2 text-sm">
+              <input type="checkbox" className="accent-primary-700" checked={checkedInPerson} disabled={busy} onChange={(event) => setCheckedInPerson(event.target.checked)} />
+              I checked who this employee is in person.
+            </label>
+          )}
           {problem && <p role={alreadyRegistered ? 'status' : 'alert'} className={alreadyRegistered ? 'rounded-lg bg-blue-50 p-3 text-sm text-blue-950' : 'text-sm text-danger-700'}>{problem}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy} onClick={onClose}>{alreadyRegistered ? 'Done' : 'Cancel'}</Button>
             {!alreadyRegistered && (
               <Button type="submit" variant={operation === 'revoke' ? 'danger' : 'primary'} loading={busy}
-                disabled={(needsReason && !reason.trim()) || (sendsInvite && delivery === 'email' && !access.email)}>
-                {sendsInvite && delivery === 'code' ? (operation === 'reset_sign_up' ? 'Reset and create code' : 'Create code') : label}
+                disabled={(needsReason && !reason.trim()) || (sendsInvite && delivery === 'email' && !access.email) || (replacesPhone && !checkedInPerson)}>
+                {replacesPhone ? 'Replace and create code' : sendsInvite && delivery === 'code' ? (operation === 'reset_sign_up' ? 'Reset and create code' : 'Create code') : label}
               </Button>
             )}
           </DialogFooter>
