@@ -28,6 +28,27 @@ RSpec.describe TenantRowGuard, :rls do
     end
   end
 
+  context "outside transactional fixtures" do
+    self.use_transactional_tests = false
+
+    it "releases the system scope and table locks before the example and after the final count" do
+      check_released = lambda do
+        expect(TenantScope.current).to be_nil
+        ApplicationRecord.with_connection do |connection|
+          expect(connection.open_transactions).to eq(0)
+          expect(connection.select_values(<<~SQL)).to be_empty
+            SELECT relation::regclass::text FROM pg_locks
+            WHERE pid = pg_backend_pid() AND relation = 'public.companies'::regclass
+          SQL
+        end
+      end
+
+      allow(probe).to receive(:run) { check_released.call }
+      described_class.check(probe)
+      check_released.call
+    end
+  end
+
   describe "RSpec hook" do
     # Subscribe outside the example so we can observe its initial snapshot.
     before(:context) do
