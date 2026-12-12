@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
   captureException: vi.fn(),
 }));
 
-vi.mock('@/lib/sentry', () => ({ Sentry: { captureException: mocks.captureException } }));
+vi.mock('@/lib/sentry', () => ({ captureException: mocks.captureException }));
 
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: { context: mocks.context } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: mocks.user, signOut: mocks.signOut, refreshUser: mocks.refreshUser }) }));

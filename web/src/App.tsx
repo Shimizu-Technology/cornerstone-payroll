@@ -3,7 +3,7 @@ import { WorksheetDraftPromptDialog } from '@/components/payroll/WorksheetDraftP
 // Staff surface entry. Vite resolves the employee surface to EmployeeApp.tsx.
 import { Suspense, useEffect, useRef, type ReactElement, type ReactNode } from 'react';
 import { AppErrorFallback } from '@/components/AppErrorFallback';
-import { Sentry } from '@/lib/sentry';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { createBrowserRouter, RouterProvider, Routes, Route, Navigate, useLocation } from 'react-router';
 import { ClerkProvider } from '@clerk/react';
 // Pinned so a Clerk CDN update can't change the sign-in markup our styles target.
@@ -333,14 +333,14 @@ export { PageLoader };
 
 function RouteErrorBoundary({ children }: { children: ReactNode }): ReactElement {
   return (
-    <Sentry.ErrorBoundary
+    <ErrorBoundary
       fallback={({ error }) => <AppErrorFallback error={error} />}
       onError={(error, componentStack) => {
         console.error('Route render failed:', error, { componentStack });
       }}
     >
       {children}
-    </Sentry.ErrorBoundary>
+    </ErrorBoundary>
   );
 }
 

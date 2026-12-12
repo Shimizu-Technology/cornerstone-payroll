@@ -1,7 +1,7 @@
 import { Component, type ErrorInfo, type ReactElement, type ReactNode } from 'react';
 import { AlertCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Sentry } from '@/lib/sentry';
+import { captureException } from '@/lib/sentry';
 
 export interface TaxPanelErrorBoundaryProps {
   children: ReactNode;
@@ -33,7 +33,7 @@ export class TaxPanelErrorBoundary extends Component<TaxPanelErrorBoundaryProps,
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
-    Sentry.captureException(error);
+    captureException(error);
     this.props.onError?.(error, info);
   }
 
