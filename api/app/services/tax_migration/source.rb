@@ -9,8 +9,9 @@ module TaxMigration
   #
   # Rows are frozen Hashes with String keys, in id order.
   class Source
-    # The 23 cornerstone-tax tables Phase 4 migrates (spec section 6). Tables
-    # 1-12 are TablesOneToTwelve's; 13-22 and users are p4.03's.
+    # The 23 cornerstone-tax tables Phase 4 migrates (spec section 6): Tables
+    # 1-12 are TablesOneToTwelve's, 13-22 TablesThirteenToTwentyTwo's and
+    # users LegacyUsers'.
     MIGRATED_TABLES = %w[
       clients client_contacts dependents service_types service_tasks client_service_types workflow_stages tax_returns
       income_sources workflow_events documents intake_submissions

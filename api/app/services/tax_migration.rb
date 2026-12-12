@@ -1,10 +1,11 @@
 # frozen_string_literal: true
 
 # Phase 4 historical migration from cornerstone-tax into Payroll Tax Practice
-# (#994). TaxMigration::Runner reads a read-only Source (and ObjectSource for
-# document files), refuses demo organizations and an unverified isolated Tax
-# runtime, and writes Tables 1-12 inside an audited Tax system scope, idempotently
-# by legacy ID (LegacyTaxIdMapping and each table's legacy_source_id).
+# (#994, #995). TaxMigration::Runner reads a read-only Source (and ObjectSource
+# for document files), refuses demo organizations and an unverified isolated
+# Tax runtime, and writes all 23 tables inside an audited Tax system scope,
+# idempotently by legacy ID (LegacyTaxIdMapping and each table's
+# legacy_source_id).
 #
 # Nothing here logs, reports or raises a taxpayer value: errors name the table,
 # the legacy row ID and the failing attribute or constraint only.

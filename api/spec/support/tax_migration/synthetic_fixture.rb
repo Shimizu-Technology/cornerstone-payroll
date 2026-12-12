@@ -6,11 +6,14 @@
 # name, email, address, routing and account number is invented.
 #
 # It covers spec Testing #5: active grant-linked staff, a payroll_only_*
-# placeholder and terminated/unlinked staff; documents over 25 MB and at the
+# placeholder, terminated/unlinked staff, staff pointing at an unlinked grant,
+# portal clients with and without a client; documents over 25 MB and at the
 # 50 MB limit (generated in 64 KB chunks, never held in memory); staff drafts
 # and client-visible files; encrypted and plaintext legacy bank rows (under a
-# synthetic legacy keyset); template-task ID arrays; audit logs mixing Tax
-# and timekeeping events; legacy intake submissions; Payroll work_hour_*
+# synthetic legacy keyset); template-task ID arrays with a forward
+# reference; a payroll template, assignment and cycle; audit logs mixing Tax
+# and timekeeping events (one carrying bank numbers); timekeeping and
+# unmapped settings; legacy intake submissions; Payroll work_hour_*
 # rows whose legacy IDs overlap native IDs; and messy legacy text (dashed bank
 # numbers, doubled spaces, a fee label over 120 characters, a padded document
 # type) that must import the same way twice.
@@ -60,13 +63,14 @@ module TaxMigrationFixture
     TaxMigration::LegacyBankDecryptor.new(primary_keys: [ LEGACY_PRIMARY_KEY ], key_derivation_salt: LEGACY_SALT)
   end
 
-  # payroll_user_ids: { admin:, employee:, placeholder: } Payroll users the
-  # grant-linked legacy staff point at. large_documents: false swaps the 26 MB
-  # and 50 MB files for small ones where a spec doesn't need them.
-  def build(payroll_user_ids: {}, large_documents: true)
+  # payroll_user_ids: { admin:, employee:, placeholder:, stale: } Payroll
+  # users the grant-linked legacy staff point at, and payroll_grant_ids the
+  # same keys' Payroll grants. large_documents: false swaps the 26 MB and
+  # 50 MB files for small ones where a spec doesn't need them.
+  def build(payroll_user_ids: {}, payroll_grant_ids: {}, large_documents: true)
     legacy = decryptor
     tables = {
-      "users" => users(payroll_user_ids), "clients" => clients(legacy), "client_contacts" => client_contacts,
+      "users" => users(payroll_user_ids, payroll_grant_ids), "clients" => clients(legacy), "client_contacts" => client_contacts,
       "dependents" => dependents, "service_types" => service_types, "service_tasks" => service_tasks,
       "client_service_types" => client_service_types, "workflow_stages" => workflow_stages, "tax_returns" => tax_returns,
       "income_sources" => income_sources, "workflow_events" => workflow_events, "documents" => documents,
@@ -87,33 +91,43 @@ module TaxMigrationFixture
     { "created_at" => at(days), "updated_at" => at(days, 1) }
   end
 
-  def users(ids)
+  # grants[:stale] is one the former reviewer (user 4) was unlinked from.
+  def users(ids, grants = {})
+    grants = { admin: 101, employee: 102, placeholder: 103, stale: 104 }.merge(grants)
     staff = { "phone" => nil, "flexible_hours" => false, "shared_staff_login_migrated_at" => nil, "client_id" => nil,
               "terminated_at" => nil, "terminated_by_id" => nil, "termination_effective_on" => nil,
               "termination_reason" => nil, "last_unlinked_payroll_user_id" => nil, "unlinked_payroll_grant_ids" => [] }
     [
       staff.merge("id" => 1, "clerk_id" => "user_fixture_admin", "email" => "preparer.alpha@example.test", "first_name" => "Preparer",
         "last_name" => "Alpha", "role" => "admin", "employment_status" => "active", "payroll_user_id" => ids[:admin],
-        "payroll_grant_id" => 101, "payroll_clerk_id" => "user_fixture_payroll_admin", "payroll_issuer" => "https://clerk.example.test",
+        "payroll_grant_id" => grants[:admin], "payroll_clerk_id" => "user_fixture_payroll_admin", "payroll_issuer" => "https://clerk.example.test",
         **stamps(-300)),
       staff.merge("id" => 2, "clerk_id" => "user_fixture_employee", "email" => "preparer.bravo@example.test", "first_name" => "Preparer",
         "last_name" => "Bravo", "role" => "employee", "employment_status" => "active", "payroll_user_id" => ids[:employee],
-        "payroll_grant_id" => 102, "payroll_clerk_id" => "user_fixture_payroll_employee",
+        "payroll_grant_id" => grants[:employee], "payroll_clerk_id" => "user_fixture_payroll_employee",
         "payroll_issuer" => "https://clerk.example.test", **stamps(-290)),
       # A Payroll-only placeholder login (cornerstone-tax PR #80).
       staff.merge("id" => 3, "clerk_id" => "payroll_only_fixture_3", "email" => "placeholder.staff@example.test",
         "first_name" => "Placeholder", "last_name" => "Staff", "role" => "employee", "employment_status" => "active",
-        "payroll_user_id" => ids[:placeholder], "payroll_grant_id" => 103, "payroll_clerk_id" => nil, "payroll_issuer" => nil,
+        "payroll_user_id" => ids[:placeholder], "payroll_grant_id" => grants[:placeholder], "payroll_clerk_id" => nil, "payroll_issuer" => nil,
         **stamps(-200)),
       # Terminated and unlinked: kept only as a historical name.
       staff.merge("id" => 4, "clerk_id" => "user_fixture_former", "email" => "former.reviewer@example.test", "first_name" => "Former",
         "last_name" => "Reviewer", "role" => "employee", "employment_status" => "terminated", "payroll_user_id" => nil,
         "payroll_grant_id" => nil, "payroll_clerk_id" => nil, "payroll_issuer" => nil, "terminated_at" => at(-30),
         "terminated_by_id" => 1, "termination_effective_on" => at(-30).to_date, "termination_reason" => "Fixture separation",
-        "last_unlinked_payroll_user_id" => 9_004, "unlinked_payroll_grant_ids" => [ 104, 105 ], **stamps(-280)),
-      staff.merge("id" => 5, "clerk_id" => "user_fixture_client", "email" => "taxpayer.one@example.test", "first_name" => "Taxpayer",
+        "last_unlinked_payroll_user_id" => 9_004, "unlinked_payroll_grant_ids" => [ grants[:stale], 105 ].uniq, **stamps(-280)),
+      staff.merge("id" => 5, "clerk_id" => "user_fixture_client", "email" => "Taxpayer.One@Example.test", "first_name" => "Taxpayer",
         "last_name" => "One", "role" => "client", "employment_status" => "active", "payroll_user_id" => nil,
-        "payroll_grant_id" => nil, "payroll_clerk_id" => nil, "payroll_issuer" => nil, "client_id" => 1, **stamps(-100))
+        "payroll_grant_id" => nil, "payroll_clerk_id" => nil, "payroll_issuer" => nil, "client_id" => 1, **stamps(-100)),
+      # Active, but linked to a grant user 4 was unlinked from: never re-bound.
+      staff.merge("id" => 6, "clerk_id" => "user_fixture_stale", "email" => "stale.link@example.test", "first_name" => "Stale",
+        "last_name" => "Link", "role" => "employee", "employment_status" => "active", "payroll_user_id" => ids[:stale],
+        "payroll_grant_id" => grants[:stale], "payroll_clerk_id" => nil, "payroll_issuer" => nil, **stamps(-150)),
+      # A pending portal invite that never reached a client.
+      staff.merge("id" => 7, "clerk_id" => "pending_fixture_7", "email" => "pending.client@example.test", "first_name" => nil,
+        "last_name" => nil, "role" => "client", "employment_status" => "active", "payroll_user_id" => nil,
+        "payroll_grant_id" => nil, "payroll_clerk_id" => nil, "payroll_issuer" => nil, "client_id" => nil, **stamps(-90))
     ]
   end
 
@@ -331,21 +345,24 @@ module TaxMigrationFixture
     ]
   end
 
+  # Task 1 depends on task 2, which comes after it (a forward reference).
   def operation_template_tasks
-    [ [ 1, 1, "Reconcile bank", [] ], [ 2, 1, "Close books", [ 1 ] ], [ 3, 2, "Run payroll", [] ], [ 4, 2, "File returns", [ 3, 1 ] ] ]
-      .map do |id, template_id, title, dependencies|
-        { "id" => id, "operation_template_id" => template_id, "title" => title, "description" => nil, "position" => id,
-          "is_active" => true, "evidence_required" => id == 4, "default_assignee_id" => 2,
-          "dependency_template_task_ids" => dependencies, "due_offset_from" => "period_end", "due_offset_unit" => "days",
-          "due_offset_value" => id, **stamps(-179) }
-      end
+    [
+      [ 1, 1, "Close books", [ 2 ], 2 ], [ 2, 1, "Reconcile bank", [], 4 ], [ 3, 2, "Run payroll", [], 2 ],
+      [ 4, 2, "File returns", [ 3 ], 1 ], [ 5, 1, "Send statements", [ 1, 2 ], nil ]
+    ].map do |id, template_id, title, dependencies, assignee|
+      { "id" => id, "operation_template_id" => template_id, "title" => title, "description" => nil, "position" => id,
+        "is_active" => true, "evidence_required" => id == 4, "default_assignee_id" => assignee,
+        "dependency_template_task_ids" => dependencies, "due_offset_from" => "period_end", "due_offset_unit" => "days",
+        "due_offset_value" => id == 5 ? nil : id, **stamps(-179) }
+    end
   end
 
   def client_operation_assignments
     [
       { "id" => 1, "client_id" => 3, "operation_template_id" => 1, "assignment_status" => "active", "auto_generate" => true,
         "cadence_type" => "monthly", "cadence_interval" => 1, "cadence_anchor" => Date.new(2026, 1, 1), "starts_on" => Date.new(2026, 1, 1),
-        "ends_on" => nil, "excluded_template_task_ids" => [ 2 ], "created_by_id" => 1, **stamps(-170) },
+        "ends_on" => nil, "excluded_template_task_ids" => [ 5, 1 ], "created_by_id" => 1, **stamps(-170) },
       { "id" => 2, "client_id" => 3, "operation_template_id" => 2, "assignment_status" => "active", "auto_generate" => true,
         "cadence_type" => "biweekly", "cadence_interval" => 1, "cadence_anchor" => Date.new(2026, 1, 2),
         "starts_on" => Date.new(2026, 1, 2), "ends_on" => nil, "excluded_template_task_ids" => [], "created_by_id" => 1,
@@ -364,14 +381,20 @@ module TaxMigrationFixture
 
   def operation_tasks
     [
-      { "id" => 1, "operation_cycle_id" => 1, "operation_template_task_id" => 1, "client_id" => 3, "title" => "Reconcile bank",
+      { "id" => 1, "operation_cycle_id" => 1, "operation_template_task_id" => 2, "client_id" => 3, "title" => "Reconcile bank",
         "status" => "done", "position" => 1, "assigned_to_id" => 2, "completed_by_id" => 2, "completed_at" => at(-15),
         "started_at" => at(-16), "due_at" => at(-14), "evidence_required" => false, "evidence_note" => nil, "proof_url" => nil,
         "linked_time_entry_id" => 1, "description" => nil, "notes" => nil, **stamps(-20) },
       { "id" => 2, "operation_cycle_id" => 2, "operation_template_task_id" => 3, "client_id" => 3, "title" => "Run payroll",
         "status" => "not_started", "position" => 1, "assigned_to_id" => 4, "completed_by_id" => nil, "completed_at" => nil,
         "started_at" => nil, "due_at" => at(-1), "evidence_required" => false, "evidence_note" => nil, "proof_url" => nil,
-        "linked_time_entry_id" => nil, "description" => nil, "notes" => nil, **stamps(-20) }
+        "linked_time_entry_id" => nil, "description" => nil, "notes" => nil, **stamps(-20) },
+      # Done before completion was stamped, with a plain-http proof link.
+      { "id" => 3, "operation_cycle_id" => 1, "operation_template_task_id" => 1, "client_id" => 3, "title" => "Close books",
+        "status" => "done", "position" => 2, "assigned_to_id" => 1, "completed_by_id" => 1, "completed_at" => nil,
+        "started_at" => nil, "due_at" => at(-13), "evidence_required" => true, "evidence_note" => nil,
+        "proof_url" => "http://files.example.test/close", "linked_time_entry_id" => nil, "description" => nil,
+        "notes" => "Closed", **stamps(-19) }
     ]
   end
 
@@ -385,7 +408,12 @@ module TaxMigrationFixture
       { "id" => 2, "task_date" => Date.new(2026, 1, 11), "title" => "Office supplies", "client_id" => nil, "tax_return_id" => nil,
         "service_type_id" => 3, "form_service" => nil, "status" => "done", "priority" => "normal", "position" => 2,
         "assigned_to_id" => 4, "created_by_id" => 1, "reviewed_by_id" => 1, "completed_by_id" => 4, "completed_at" => at(-4),
-        "status_changed_at" => at(-4), "status_changed_by_id" => 4, "due_date" => nil, "comments" => nil, **stamps(-6) }
+        "status_changed_at" => at(-4), "status_changed_by_id" => 4, "due_date" => nil, "comments" => nil, **stamps(-6) },
+      { "id" => 3, "task_date" => Date.new(2026, 1, 12), "title" => "Review  extension", "client_id" => nil, "tax_return_id" => 3,
+        "service_type_id" => nil, "form_service" => "7004", "status" => "partner_reviewing", "priority" => "urgent",
+        "position" => 3, "assigned_to_id" => 3, "created_by_id" => 2, "reviewed_by_id" => nil, "completed_by_id" => nil,
+        "completed_at" => nil, "status_changed_at" => nil, "status_changed_by_id" => nil, "due_date" => nil,
+        "comments" => "Waiting on books", **stamps(-5) }
     ]
   end
 
@@ -414,20 +442,33 @@ module TaxMigrationFixture
     [
       { "id" => 1, "key" => "firm_name", "value" => "Fixture Tax Practice", "description" => "Firm name", **stamps(-300) },
       { "id" => 2, "key" => "firm_phone", "value" => "671-555-0100", "description" => "Firm phone", **stamps(-300) },
-      { "id" => 3, "key" => "time_rounding_minutes", "value" => "15", "description" => "Timekeeping rounding", **stamps(-300) }
+      { "id" => 3, "key" => "time_rounding_minutes", "value" => "15", "description" => "Timekeeping rounding", **stamps(-300) },
+      { "id" => 4, "key" => "report_email", "value" => " Office@Fixture-Practice.example.test ", "description" => nil,
+        **stamps(-300) },
+      { "id" => 5, "key" => "notification_email", "value" => "alerts@fixture-practice.example.test", "description" => nil,
+        **stamps(-300) }
     ]
   end
 
-  # Tax events mixed with timekeeping-only ones p4.03 must filter out.
+  # Tax events mixed with timekeeping-only ones p4.03 must filter out
+  # (3, 4, 5, 7 and 8), and one carrying bank numbers (10).
   def audit_logs
-    [
+    rows = [
       [ 1, "Client", 1, "updated", 1 ], [ 2, "TaxReturn", 1, "created", 1 ], [ 3, "TimeEntry", 1, "created", 2 ],
       [ 4, "TimePeriodLock", 1, "locked", 1 ], [ 5, "User", 2, "schedule_updated", 1 ], [ 6, "Document", 2, "created", 2 ],
-      [ 7, "TimeEntry", 2, "approved", 4 ]
+      [ 7, "TimeEntry", 2, "approved", 4 ], [ 8, "User", 2, "updated", 1 ], [ 9, "User", 4, "updated", 1 ],
+      [ 10, "Client", 2, "updated", 5 ]
     ].map do |id, type, auditable_id, action, user_id|
       { "id" => id, "auditable_type" => type, "auditable_id" => auditable_id, "action" => action, "user_id" => user_id,
         "changes_made" => { "status" => [ "a", "b" ] }, "metadata" => "Fixture #{action}", **stamps(-10 + id) }
     end
+    rows[7]["changes_made"] = { "flexible_hours" => { "from" => false, "to" => true } }
+    rows[8]["changes_made"] = { "employment_status" => { "from" => "active", "to" => "terminated" } }
+    rows[9]["changes_made"] = { "bank_account_number_encrypted" => [ nil, "ciphertext" ],
+      "notes" => [ nil, "Refund to #{PLAINTEXT_ROUTING.scan(/.{3}/).join('-')} / #{PLAINTEXT_ACCOUNT}" ],
+      "due_on" => [ "2026-04-15", "2026-10-15" ] }
+    rows[9]["metadata"] = "Bank details updated: #{ENCRYPTED_ACCOUNT}"
+    rows
   end
 
   def time_categories

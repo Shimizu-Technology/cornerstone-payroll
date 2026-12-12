@@ -1,31 +1,50 @@
 # frozen_string_literal: true
 
 module TaxMigration
-  # Tables 1-12 parity between a source snapshot and one organization (#994):
-  # row counts per table, exact cent sums on fees, payments and outcomes,
-  # every migrated document's SHA-256 against its legacy file, and the
-  # crosswalk entries. Counts only; it reports no taxpayer value. Call it
-  # inside a Tax system scope (Runner does).
+  # Parity between a source snapshot and one organization across all 23
+  # tables (#994, #995): row counts per table, exact cent sums on fees,
+  # payments and outcomes, every migrated document's SHA-256 against its
+  # legacy file, the crosswalk entries, remapped template task ID arrays,
+  # transmittal numbers, and no long digit run left in imported audit
+  # metadata. Counts only; it reports no taxpayer value. Call it inside a
+  # Tax system scope (Runner does).
+  #
+  # A table is at parity when source == migrated + excluded, where excluded
+  # counts the rows the migration leaves out by rule, decided here from the
+  # source alone: timekeeping-only audit entries, settings that aren't firm
+  # branding, staff kept only as a historical name, and client logins with
+  # no migrated client (or a second login for one).
   class Parity
     CENT_FIELDS = %w[base_fee_cents fee_line_items_cents discount_amount_cents amount_paid_cents tax_outcome_amount_cents].freeze
     CROSSWALK_TABLES = {
       "clients" => [ TaxClient, "tax_client" ], "service_types" => [ PracticeServiceType, "practice_service_type" ],
-      "service_tasks" => [ PracticeServiceTask, "practice_service_task" ], "tax_returns" => [ TaxReturn, "tax_return" ]
+      "service_tasks" => [ PracticeServiceTask, "practice_service_task" ], "tax_returns" => [ TaxReturn, "tax_return" ],
+      "operation_template_tasks" => [ PracticeOperationTemplateTask, "practice_operation_template_task" ]
     }.freeze
     LEGACY_SOURCE_TABLES = {
       "client_contacts" => TaxClientContact, "dependents" => TaxDependent, "income_sources" => TaxReturnIncomeSource,
-      "workflow_events" => TaxReturnWorkflowEvent, "documents" => TaxReturnDocument, "intake_submissions" => TaxIntakeSubmission
+      "workflow_events" => TaxReturnWorkflowEvent, "documents" => TaxReturnDocument, "intake_submissions" => TaxIntakeSubmission,
+      "operation_templates" => PracticeOperationTemplate, "client_operation_assignments" => PracticeClientOperationAssignment,
+      "operation_cycles" => PracticeOperationCycle, "operation_tasks" => PracticeOperationTask, "daily_tasks" => PracticeDailyTask,
+      "transmittals" => TaxTransmittal, "notifications" => TaxPracticeNotification
     }.freeze
+    # TablesThirteenToTwentyTwo::DIGIT_RUN in PostgreSQL's regex syntax.
+    DIGIT_RUN_SQL = "(?<![0-9])(?![0-9]{4}-[0-9]{2}-[0-9]{2}(?![0-9]))[0-9]([ -]?[0-9]){7,}"
 
-    Result = Data.define(:tables, :cents, :documents, :crosswalk) do
+    Result = Data.define(:tables, :cents, :documents, :crosswalk, :users, :remapped, :transmittal_numbers,
+      :unredacted_digit_runs) do
       def ok?
-        tables.values.all? { |counts| counts["source"] == counts["migrated"] } &&
+        tables.values.all? { |counts| counts["source"] == counts["migrated"] + counts["excluded"] } &&
           cents.values.all? { |sums| sums["source"] == sums["migrated"] } &&
-          documents["mismatched"].zero? && documents["verified"] == documents["source"]
+          documents["mismatched"].zero? && documents["verified"] == documents["source"] &&
+          remapped.values.all? { |counts| counts["source"] == counts["matched"] } &&
+          transmittal_numbers["source"] == transmittal_numbers["matched"] && unredacted_digit_runs.zero?
       end
 
       def to_h
-        { "ok" => ok?, "tables" => tables, "cents" => cents, "documents" => documents, "crosswalk" => crosswalk }
+        { "ok" => ok?, "tables" => tables, "cents" => cents, "documents" => documents, "crosswalk" => crosswalk,
+          "users" => users, "remapped" => remapped, "transmittal_numbers" => transmittal_numbers,
+          "unredacted_digit_runs" => unredacted_digit_runs }
       end
     end
 
@@ -38,13 +57,14 @@ module TaxMigration
 
     def call
       Result.new(tables: tables, cents: cents, documents: documents,
-        crosswalk: LegacyTaxIdMapping.for_organization(@organization).group(:entity_type).count)
+        crosswalk: LegacyTaxIdMapping.for_organization(@organization).group(:entity_type).count, users: users,
+        remapped: remapped, transmittal_numbers: transmittal_numbers, unredacted_digit_runs: unredacted_digit_runs)
     end
 
     private
 
     def tables
-      counts = TablesOneToTwelve::TABLES.keys.index_with { |table| { "source" => @source.count(table), "migrated" => 0 } }
+      counts = Source::MIGRATED_TABLES.index_with { |table| { "source" => @source.count(table), "migrated" => 0, "excluded" => 0 } }
       CROSSWALK_TABLES.each do |table, (model, entity_type)|
         native = native_ids(entity_type, @source.rows(table).map { |row| row["id"] })
         counts[table]["migrated"] = model.for_organization(@organization).where(id: native).count
@@ -55,7 +75,101 @@ module TaxMigration
       end
       counts["client_service_types"]["migrated"] = client_service_type_count
       counts["workflow_stages"]["migrated"] = workflow_stage_count
+      counts["settings"].merge!(settings_counts)
+      counts["audit_logs"].merge!(audit_log_counts)
+      counts["users"].merge!("migrated" => users.values_at("active_staff", "invited_clients").sum,
+        "excluded" => users.values_at("historical_staff", "clients_without_client", "clients_sharing_client").sum)
       counts
+    end
+
+    # A firm setting is migrated when the organization's settings hold its
+    # normalized value; every other key is excluded by rule.
+    def settings_counts
+      setting = TaxPracticeSetting.for_organization(@organization).first
+      @source.rows("settings").each_with_object({ "migrated" => 0, "excluded" => 0 }) do |row, counts|
+        field = TablesThirteenToTwentyTwo::SETTINGS[row["key"].to_s]
+        next counts["excluded"] += 1 unless field
+
+        limit = TablesThirteenToTwentyTwo::SETTING_LIMITS.fetch(field)
+        expected = TaxPracticeSetting.new.assign_normalized(field => row["value"].to_s.strip.first(limit)).public_send(field)
+        counts["migrated"] += 1 if setting && setting.public_send(field) == expected
+      end
+    end
+
+    def audit_log_counts
+      excluded, included = @source.rows("audit_logs").partition { |row| TablesThirteenToTwentyTwo.timekeeping_audit_log?(row) }
+      migrated = TaxAuditLog.where(organization_id: @organization.id, legacy_source_id: included.map { |row| row["id"].to_s }).count
+      { "migrated" => migrated, "excluded" => excluded.size }
+    end
+
+    # Each legacy user in exactly one group: staff bound now and recorded in
+    # the tax_user crosswalk, staff kept as a historical name only, a client
+    # login staged on its migrated client's self link, or a client login
+    # with no migrated client (or a second one for the same client).
+    def users
+      @users ||= begin
+        unlinked = LegacyUsers.unlinked(@source)
+        links = TaxClientAccountLink.for_organization(@organization).where(relationship: "self").where.not(status: "revoked")
+          .distinct.pluck(:tax_client_id).to_set
+        seen = Set.new
+        groups = %w[active_staff historical_staff invited_clients clients_without_client clients_sharing_client].index_with { 0 }
+        @source.rows("users").each do |row|
+          group = if LegacyUsers::STAFF_ROLES.include?(row["role"])
+            payroll_user_id = LegacyUsers.eligible_payroll_user_id(row, organization: @organization, unlinked: unlinked)
+            next groups["historical_staff"] += 1 unless payroll_user_id
+            next unless crosswalk("tax_user")[Integer(row["id"])] == payroll_user_id
+
+            "active_staff"
+          else
+            tax_client_id = row["client_id"] && crosswalk("tax_client")[Integer(row["client_id"])]
+            next groups["clients_without_client"] += 1 unless row["role"] == "client" && tax_client_id
+            next groups["clients_sharing_client"] += 1 unless seen.add?(tax_client_id)
+            next unless links.include?(tax_client_id)
+
+            "invited_clients"
+          end
+          groups[group] += 1
+        end
+        groups
+      end
+    end
+
+    # Template task dependencies and assignment exclusions hold exactly the
+    # legacy IDs, remapped through the crosswalk.
+    def remapped
+      tasks = PracticeOperationTemplateTask.for_organization(@organization).pluck(:id, :dependency_template_task_ids).to_h
+      assignments = PracticeClientOperationAssignment.for_organization(@organization).where.not(legacy_source_id: nil)
+        .pluck(:legacy_source_id, :excluded_template_task_ids).to_h
+      {
+        "dependency_template_task_ids" => matched_lists(@source.rows("operation_template_tasks"), "dependency_template_task_ids") do |row|
+          tasks[crosswalk("practice_operation_template_task")[Integer(row["id"])]]
+        end,
+        "excluded_template_task_ids" => matched_lists(@source.rows("client_operation_assignments"), "excluded_template_task_ids") do |row|
+          assignments[row["id"].to_s]
+        end
+      }
+    end
+
+    def matched_lists(rows, column)
+      matched = rows.count do |row|
+        expected = Array(row[column]).map { |id| crosswalk("practice_operation_template_task")[Integer(id)] }.uniq
+        expected.none?(&:nil?) && yield(row) == expected
+      end
+      { "source" => rows.size, "matched" => matched }
+    end
+
+    def transmittal_numbers
+      numbers = TaxTransmittal.for_organization(@organization).where.not(legacy_source_id: nil)
+        .pluck(:legacy_source_id, :transmittal_number).to_h
+      rows = @source.rows("transmittals")
+      { "source" => rows.size, "matched" => rows.count { |row| numbers[row["id"].to_s] == row["transmittal_number"].to_s.strip } }
+    end
+
+    # Imported audit entries whose metadata still holds a run of eight or
+    # more digits (a possible bank number); always 0 after a migration.
+    def unredacted_digit_runs
+      TaxAuditLog.where(organization_id: @organization.id).where.not(legacy_source_id: nil)
+        .where("metadata::text ~ ?", DIGIT_RUN_SQL).count
     end
 
     def client_service_type_count

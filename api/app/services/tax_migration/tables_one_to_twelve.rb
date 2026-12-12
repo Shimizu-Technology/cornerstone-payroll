@@ -26,8 +26,11 @@ module TaxMigration
   #   staff resolve them before cutover.
   #
   # Assigned, reviewing, event and uploading users are named from the source
-  # users table (legacy_*_name); p4.03 binds active staff to Payroll users.
+  # users table (legacy_*_name), and a user LegacyUsers bound to an active
+  # Payroll staff login also fills the matching user column (#995).
   class TablesOneToTwelve
+    include TableWriter
+
     TABLES = {
       "clients" => "tax_clients", "client_contacts" => "tax_client_contacts", "dependents" => "tax_dependents",
       "service_types" => "practice_service_types", "service_tasks" => "practice_service_tasks",
@@ -54,8 +57,9 @@ module TaxMigration
 
     attr_reader :stats, :bank, :adjustments
 
-    def initialize(source:, objects:, organization:, operator:, bank_decryptor:, storage:, enqueue_scans:)
+    def initialize(source:, objects:, organization:, operator:, bank_decryptor:, storage:, enqueue_scans:, staff:)
       @source = source
+      @staff = staff
       @organization = organization
       @operator = operator
       @bank_decryptor = bank_decryptor
@@ -66,7 +70,7 @@ module TaxMigration
       @actors = LegacyActors.new(source)
       @crosswalk = {}
       @stage_ids = {}
-      @stats = TABLES.keys.index_with { { "created" => 0, "updated" => 0, "unchanged" => 0 } }
+      @stats = TableWriter.empty_stats(TABLES.keys)
       @bank = { "encrypted" => 0, "plaintext" => 0 }
       @adjustments = Hash.new(0)
     end
@@ -239,15 +243,24 @@ module TaxMigration
     # a custom stage has none. Each Payroll stage is claimed by at most one
     # legacy stage: a legacy default adopts the stage with its
     # platform_default_key (wherever an admin renamed it), and a custom slug
-    # adopts only a custom stage. When the slug is held by a stage it can't
-    # adopt, the legacy stage gets "<slug>_legacy", found again on a rerun.
+    # adopts only a custom stage. Every exact match is claimed before any
+    # fallback, so a legacy "<slug>_legacy" keeps its own stage rather than
+    # losing it to a legacy "<slug>" whose slug is taken. When the slug is
+    # held by a stage it can't adopt, the legacy stage gets "<slug>_legacy",
+    # found again on a rerun; when that is taken too, the row fails.
     def import_workflow_stages
       stages = TaxWorkflowStage.for_organization(@organization).to_a
       claimed = Set.new.compare_by_identity
+      exact = @source.rows("workflow_stages").to_h do |row|
+        slug = row.fetch("slug").to_s
+        stage = exact_stage(stages, claimed, slug, default_stage(slug))
+        claimed << stage if stage
+        [ row.fetch("id"), stage ]
+      end
       each_row("workflow_stages") do |row|
         slug = row.fetch("slug").to_s
-        default = TaxWorkflowStage::PLATFORM_DEFAULTS.find { |stage| stage[:platform_default_key] == slug }
-        stage = adoptable_stage(stages, claimed, slug, default) || new_stage(stages, row, slug, default)
+        default = default_stage(slug)
+        stage = exact[row["id"]] || fallback_stage(stages, claimed, slug, default) || new_stage(stages, row, slug, default)
         claimed << stage
         assign("workflow_stages", row, stage,
           name: squished(row["name"], 80).to_s, description: limited(row["description"], 500), color: color(row["color"]),
@@ -262,12 +275,26 @@ module TaxMigration
       end
     end
 
-    def adoptable_stage(stages, claimed, slug, default)
-      open = stages.reject { |stage| claimed.include?(stage) }
-      custom = ->(candidate) { open.find { |stage| stage.slug == candidate && stage.platform_default_key.nil? } }
-      return open.find { |stage| stage.platform_default_key == slug } || custom.call(slug) if default
+    def default_stage(slug)
+      TaxWorkflowStage::PLATFORM_DEFAULTS.find { |stage| stage[:platform_default_key] == slug }
+    end
 
-      stage_slugs(slug).lazy.filter_map { |candidate| custom.call(candidate) }.first
+    def exact_stage(stages, claimed, slug, default)
+      open = stages.reject { |stage| claimed.include?(stage) }
+      return open.find { |stage| stage.platform_default_key == slug } || custom_stage(open, slug) if default
+
+      custom_stage(open, slug)
+    end
+
+    # A custom legacy stage whose slug is taken falls back to "<slug>_legacy".
+    def fallback_stage(stages, claimed, slug, default)
+      return nil if default
+
+      custom_stage(stages.reject { |stage| claimed.include?(stage) }, stage_slugs(slug).last)
+    end
+
+    def custom_stage(stages, slug)
+      stages.find { |stage| stage.slug == slug && stage.platform_default_key.nil? }
     end
 
     def new_stage(stages, row, slug, default)
@@ -308,9 +335,8 @@ module TaxMigration
         tax_client_id: required_mapping("tax_client", row["client_id"]), tax_year: row["tax_year"],
         return_type: row["return_type"], form_type: text(row["form_type"])&.first(60) || "general",
         jurisdiction: row["jurisdiction"], source: row["source"], priority: row["priority"], due_on: row["due_on"],
-        # assigned_to_id and reviewed_by_id stay as they are: nil on a new
-        # return, and p4.03's active-staff binding on a rerun.
         tax_workflow_stage_id: stage&.id,
+        assigned_to_id: @staff.user_id(row["assigned_to_id"]), reviewed_by_id: @staff.user_id(row["reviewed_by_id"]),
         legacy_assigned_actor_name: @actors.name(row["assigned_to_id"]),
         legacy_reviewed_actor_name: @actors.name(row["reviewed_by_id"]),
         filing_status: row["filing_status"], filed_at: row["filed_at"], drt_confirmation: text(row["drt_confirmation"]),
@@ -363,7 +389,7 @@ module TaxMigration
 
     # 10. workflow_events -> tax_return_workflow_events (append-only, so an
     # event is written once and never rewritten). A user's event is
-    # attributed by name, never to a Payroll login.
+    # attributed by name, and to the Payroll login of bound active staff.
     def import_workflow_events
       existing = legacy_records(TaxReturnWorkflowEvent)
       each_row("workflow_events") do |row|
@@ -371,7 +397,7 @@ module TaxMigration
 
         actor = if row["user_id"]
           { actor_type: "legacy", legacy_actor_name: @actors.name(row["user_id"]) || "Former user ##{Integer(row['user_id'])}",
-            legacy_actor_email: @actors.email(row["user_id"]) }
+            legacy_actor_email: @actors.email(row["user_id"]), actor_user_id: @staff.user_id(row["user_id"]) }
         else
           { actor_type: "system" }
         end
@@ -412,7 +438,8 @@ module TaxMigration
           tax_client_id: tax_return.tax_client_id, tax_return_id: tax_return.id, category: category, filename: filename,
           content_type: content_type, byte_size: copy.byte_size, checksum_sha256: copy.checksum_sha256,
           client_visible: STAFF_DRAFT_CATEGORIES.exclude?(category), scan_status: "pending", quarantine_key: copy.key,
-          upload_source: "legacy_import", legacy_uploaded_by_name: uploaded_by_name(row), **legacy_keys(row),
+          upload_source: "legacy_import", legacy_uploaded_by_name: uploaded_by_name(row),
+          uploaded_by_id: @staff.user_id(row["uploaded_by_id"]), **legacy_keys(row),
           # Its pending scan starts now: the scan recovery sweep ages a pending
           # document from updated_at, so a legacy one would read as stuck.
           updated_at: Time.current
@@ -486,7 +513,7 @@ module TaxMigration
           tax_client_id: tax_return.tax_client_id, tax_return_id: tax_return.id,
           matched_tax_client_id: mapped("tax_client", row["matched_client_id"]), source: "public_intake",
           status: status, payload: intake_payload(row["payload"]), submitted_at: row["submitted_at"],
-          reviewed_at: reviewed_at, **legacy_keys(row)
+          reviewed_at: reviewed_at, reviewed_by_id: @staff.user_id(row["reviewed_by_id"]), **legacy_keys(row)
         )
         write("intake_submissions", submission)
       end
@@ -500,143 +527,9 @@ module TaxMigration
       payload.except(*TaxIntakeSubmission::BANK_FIELDS).merge("bank_details_scrubbed" => true)
     end
 
-    # Shared plumbing.
-
-    def each_row(table)
-      @source.rows(table).each do |row|
-        yield row
-      rescue ActiveRecord::RecordInvalid, ActiveRecord::StatementInvalid, ActiveRecord::RecordNotFound, ArgumentError,
-             TypeError => error
-        # cause: nil keeps PostgreSQL's DETAIL (row values) off the error chain.
-        raise TaxMigration.record_failed(table, row["id"], error), cause: nil
-      rescue DecryptionFailed, DocumentVerificationFailed, SourceError, TaxDocumentStorage::StorageError => error
-        # Already scrubbed; name the row and keep the class.
-        raise error.class, TaxMigration.row_failure(table, row["id"], error.message), cause: nil
-      end
-    end
-
-    # Saves record if it changed, and records its crosswalk entry in the
-    # same transaction.
-    def write(table, record, entity_type = nil, row = nil, validate: true)
-      outcome = if record.new_record? then "created"
-      elsif record.changed? then "updated"
-      else "unchanged"
-      end
-      ActiveRecord::Base.transaction(requires_new: true) do
-        record.save!(validate: validate) unless outcome == "unchanged"
-        map!(entity_type, row.fetch("id"), record.id) if entity_type
-      end
-      count(table, outcome)
-    end
-
-    def count(table, outcome)
-      @stats.fetch(table)[outcome] += 1
-    end
-
-    def crosswalk(entity_type)
-      @crosswalk[entity_type] ||= LegacyTaxIdMapping.native_ids(@organization, entity_type)
-    end
-
-    def mapped(entity_type, legacy_id)
-      legacy_id.nil? ? nil : crosswalk(entity_type)[Integer(legacy_id)]
-    end
-
-    def required_mapping(entity_type, legacy_id)
-      mapped(entity_type, legacy_id) || raise(RecordFailed, "Unmigrated #{entity_type} legacy row #{legacy_id.inspect}")
-    end
-
-    def map!(entity_type, legacy_id, native_id)
-      legacy_id = Integer(legacy_id)
-      current = crosswalk(entity_type)[legacy_id]
-      return if current == native_id
-      raise RecordFailed, "#{entity_type} legacy row #{legacy_id} is already mapped elsewhere" if current
-
-      LegacyTaxIdMapping.create!(organization: @organization, entity_type: entity_type, legacy_id: legacy_id, native_id: native_id)
-      crosswalk(entity_type)[legacy_id] = native_id
-    end
-
-    def mapped_records(model, entity_type)
-      model.for_organization(@organization).where(id: crosswalk(entity_type).values).index_by(&:id)
-    end
-
-    def legacy_records(model)
-      model.for_organization(@organization).where.not(legacy_source_id: nil).index_by(&:legacy_source_id)
-    end
-
-    # A row written earlier by legacy_source_id without a crosswalk entry
-    # (a live-migration CSV import) is adopted rather than duplicated.
-    def adopted(model, row)
-      model.for_organization(@organization).find_by(legacy_source_id: row["id"].to_s)
-    end
-
-    # Assigns attributes, leaving out a read-only column whose value is
-    # unchanged on a migrated row. A source change to one (a legacy return
-    # moved to another client) fails closed rather than diverging.
-    def assign(table, row, record, attributes)
-      if record.persisted?
-        readonly = attributes.slice(*record.class.readonly_attributes.map(&:to_sym))
-        changed = readonly.reject { |name, value| record.public_send(name) == record.class.type_for_attribute(name).cast(value) }
-        if changed.any?
-          raise RecordFailed, "#{table} legacy row #{Integer(row['id'])} failed: read-only #{changed.keys.sort.join(', ')} changed"
-        end
-        attributes = attributes.except(*readonly.keys)
-      end
-      record.assign_attributes(attributes)
-    end
-
-    def new_record(model)
-      model.new(organization_id: @organization.id)
-    end
-
-    def legacy_keys(row)
-      { legacy_source_id: row["id"].to_s, created_at: row["created_at"], updated_at: row["updated_at"] }.compact
-    end
-
-    def text(value)
-      value.to_s.strip.presence
-    end
-
-    # Squished like the models' name callbacks and cut to their length, so a
-    # rerun compares equal to what was saved.
-    def squished(value, limit)
-      value.to_s.squish.first(limit).strip.presence
-    end
-
-    def limited(value, limit)
-      text(value)&.first(limit)&.strip.presence
-    end
-
-    # A live snapshot hands over Times (keeping microseconds); a string is parsed.
-    def time(value)
-      value.is_a?(Time) ? value : Time.zone.parse(value.to_s)
-    end
-
-    def placeholder(value, fallback, adjustment)
-      return value if value
-
-      @adjustments[adjustment] += 1
-      fallback
-    end
-
-    def iso_date(value)
-      return nil if value.blank?
-
-      value.is_a?(Date) ? value.iso8601 : Date.iso8601(value.to_s.first(10)).iso8601
-    rescue Date::Error
-      value.to_s
-    end
-
     def filing_status(value)
       value = text(value)&.downcase
       FILING_STATUSES.fetch(value, value)
-    end
-
-    def color(value)
-      value.to_s.match?(/\A#\h{6}\z/) ? value : nil
-    end
-
-    def position(value)
-      Integer(value || 0).clamp(0, 10_000)
     end
   end
 end
