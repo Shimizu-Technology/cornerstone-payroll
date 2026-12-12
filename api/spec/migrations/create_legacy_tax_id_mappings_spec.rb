@@ -43,15 +43,15 @@ RSpec.describe CreateLegacyTaxIdMappings, :ddl do
   end
 
   it "refuses to roll back while a migrated row exists" do
-    organization = create(:organization)
+    # Every write, the organization included, rolls back with the transaction:
+    # this group runs without transactional tests.
     rolled_back do
+      organization = create(:organization)
       TenantScope.as_tax_system(reason: "Seed a crosswalk entry", actor: "spec") do
         LegacyTaxIdMapping.create!(organization: organization, entity_type: "tax_client", legacy_id: 1, native_id: 1)
       end
       expect { migration.down }.to raise_error(ActiveRecord::IrreversibleMigration, /Migrated legacy Tax rows exist/)
     end
-  ensure
-    organization&.destroy
   end
 
   it "fails closed instead of seeing no rows when row level security would filter the check" do
