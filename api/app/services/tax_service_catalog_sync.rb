@@ -22,6 +22,7 @@ module TaxServiceCatalogSync
   # Codes match case-insensitively, like idx_timekeeping_work_categories_active_code,
   # so a hand-typed "taxsvc-5" is treated as the synced category it collides with.
   SYNCED_CODE = /\A(?:#{TYPE_CODE_PREFIX}|#{TASK_CODE_PREFIX})\d+\z/i
+  SUPPRESSED_KEY = :tax_service_catalog_sync_suppressed
 
   Result = Data.define(:created, :renamed, :reactivated, :archived, :skipped)
 
@@ -37,8 +38,24 @@ module TaxServiceCatalogSync
     false
   end
 
+  # Runs the block with enqueue refusing every organization, so the Phase 4
+  # historical import (#994) never pushes a legacy catalog into live
+  # timekeeping before the native switchover, whatever enabled_for? says.
+  def suppressed
+    previous = ActiveSupport::IsolatedExecutionState[SUPPRESSED_KEY]
+    ActiveSupport::IsolatedExecutionState[SUPPRESSED_KEY] = true
+    yield
+  ensure
+    ActiveSupport::IsolatedExecutionState[SUPPRESSED_KEY] = previous
+  end
+
+  def suppressed?
+    ActiveSupport::IsolatedExecutionState[SUPPRESSED_KEY] == true
+  end
+
   # Called after a catalog change commits. Returns whether a sync was queued.
   def enqueue(organization, actor:)
+    return false if suppressed?
     return false unless enabled_for?(organization) && organization.primary_company_id && actor&.id
 
     TaxServiceCatalogSyncJob.perform_later(organization.id, actor.id)
