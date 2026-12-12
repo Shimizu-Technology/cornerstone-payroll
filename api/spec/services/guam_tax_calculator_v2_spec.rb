@@ -52,7 +52,16 @@ RSpec.describe GuamTaxCalculatorV2 do
 
     expect {
       described_class.new(tax_year: 2027, filing_status: "single", pay_frequency: "biweekly")
-    }.to raise_error(ArgumentError, /2027 withholding can't be verified yet.*Worksheet 1A/)
+    }.to raise_error(AnnualTaxConfig::UnverifiedTaxYearError, /2027 tax tables have not been verified/)
+  end
+
+  it "refuses live initialization for unsupported 2028 even when standard-only rules were marked verified directly" do
+    config = AnnualTaxConfig.create_from_previous(2028, source_year: 2025)
+    config.update_columns(verification_status: "verified", verified_at: Time.current, verified_by: "manual update")
+
+    expect {
+      described_class.new(tax_year: 2028, filing_status: "single", pay_frequency: "biweekly")
+    }.to raise_error(AnnualTaxConfig::UnverifiedTaxYearError, /2028 withholding can't be verified yet.*Worksheet 1A/)
   end
 
   it "rejects a bracketless 2027 seed marked verified outside the model" do
@@ -64,7 +73,7 @@ RSpec.describe GuamTaxCalculatorV2 do
     expect(AnnualTaxConfig.current("2027")).to be_nil
     expect {
       described_class.new(tax_year: 2027, filing_status: "single", pay_frequency: "biweekly")
-    }.to raise_error(AnnualTaxConfig::UnverifiedTaxYearError, /2027 withholding can't be verified yet.*Worksheet 1A/)
+    }.to raise_error(AnnualTaxConfig::UnverifiedTaxYearError, /2027 tax tables have not been verified/)
   end
 
   it "returns the committed taxable bases and separate Additional Medicare amount" do
