@@ -14,3 +14,4 @@ ops/staging-v2/runtime.env
 .staging-v2-state/
 backups-staging-v2/
 __pycache__/
+tmp/tax-2027/
