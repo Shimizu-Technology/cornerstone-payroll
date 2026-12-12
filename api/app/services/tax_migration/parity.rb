@@ -61,7 +61,9 @@ module TaxMigration
     def client_service_type_count
       clients = crosswalk("tax_client")
       types = crosswalk("practice_service_type")
-      pairs = @source.rows("client_service_types").map { |row| [ clients[row["client_id"]], types[row["service_type_id"]] ] }
+      pairs = @source.rows("client_service_types").map do |row|
+        [ clients[Integer(row["client_id"])], types[Integer(row["service_type_id"])] ]
+      end
       return 0 if pairs.empty? || pairs.flatten.include?(nil)
 
       existing = TaxClientServiceType.for_organization(@organization)
@@ -99,6 +101,13 @@ module TaxMigration
       TaxReturnDocument.for_organization(@organization).where(legacy_source_id: rows.keys).find_each do |document|
         legacy = rows.fetch(document.legacy_source_id)
         stored = stored_sha256(document)
+        # A scan may have promoted it to the vault since it was loaded: read
+        # it again once, at its current key. A missing object stays a failure.
+        if stored.nil? && (current = TaxReturnDocument.find_by(id: document.id)) &&
+            current.slice(:storage_key, :quarantine_key) != document.slice(:storage_key, :quarantine_key)
+          document = current
+          stored = stored_sha256(document)
+        end
         expected = DocumentCopier.source_sha256(@objects, legacy.fetch("s3_key"))
         result[stored == expected && stored == document.checksum_sha256 ? "verified" : "mismatched"] += 1
       end

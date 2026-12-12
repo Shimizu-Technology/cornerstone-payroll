@@ -23,6 +23,11 @@ RSpec.describe TaxMigration::S3ObjectSource do
   it "reports a failed read without the bucket's response" do
     client.stub_responses(:get_object, "AccessDenied")
 
-    expect { source.each_chunk("uploads/1/a.pdf") { nil } }.to raise_error(TaxMigration::SourceError, /GET failed: Aws::S3::Errors::AccessDenied/)
+    client.stub_responses(:head_object, "Forbidden")
+
+    expect { source.each_chunk("uploads/1/a.pdf") { nil } }
+      .to raise_error(TaxMigration::SourceError, /GET failed: Aws::S3::Errors::AccessDenied/) { |error| expect(error.cause).to be_nil }
+    expect { source.byte_size("uploads/1/a.pdf") }
+      .to raise_error(TaxMigration::SourceError, /HEAD failed/) { |error| expect(error.cause).to be_nil }
   end
 end

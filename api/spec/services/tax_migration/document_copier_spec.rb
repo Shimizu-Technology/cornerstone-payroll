@@ -72,6 +72,34 @@ RSpec.describe TaxMigration::DocumentCopier do
       .with(:warn, "tax_migration_quarantine_cleanup_failed", error_class: "TaxDocumentStorage::StorageError")
   end
 
+  it "discards a new copy whose readback fails, and leaves a reused one alone" do
+    allow(storage).to receive(:with_tempfile).and_raise(TaxDocumentStorage::StorageError, "Tax storage read failed")
+    allow(storage).to receive(:delete).and_call_original
+
+    expect { copier("legacy" => "same bytes").copy!(legacy_key: "legacy", destination_key: key, content_type: "application/pdf") }
+      .to raise_error(TaxDocumentStorage::StorageError, "Tax storage read failed")
+    expect(storage).to have_received(:delete).with(key)
+    expect(stored_files).to be_empty
+
+    allow(storage).to receive(:with_tempfile).and_call_original
+    copier("legacy" => "same bytes").copy!(legacy_key: "legacy", destination_key: key, content_type: "application/pdf")
+    allow(storage).to receive(:with_tempfile).and_raise(TaxDocumentStorage::StorageError, "Tax storage read failed")
+    expect { copier("legacy" => "same bytes").copy!(legacy_key: "legacy", destination_key: key, content_type: "application/pdf") }
+      .to raise_error(TaxDocumentStorage::StorageError)
+    expect(stored_files.size).to eq(1)
+  end
+
+  it "never leaves a partial local file when a write fails midway" do
+    allow(IO).to receive(:copy_stream).and_raise(IOError, "disk went away")
+
+    expect { storage.put_quarantine(key, StringIO.new("bytes"), content_type: "application/pdf", checksum: "a" * 64) }
+      .to raise_error(IOError)
+    expect(stored_files).to be_empty
+
+    allow(IO).to receive(:copy_stream).and_call_original
+    expect(storage.put_quarantine(key, StringIO.new("bytes"), content_type: "application/pdf", checksum: "a" * 64)).to eq(key)
+  end
+
   it "refuses a missing or empty legacy object" do
     expect { copier({}).copy!(legacy_key: "gone", destination_key: key, content_type: "application/pdf") }
       .to raise_error(TaxMigration::DocumentVerificationFailed, /missing/)

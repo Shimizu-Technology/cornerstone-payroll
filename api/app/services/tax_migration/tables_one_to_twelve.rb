@@ -48,6 +48,9 @@ module TaxMigration
     UNNAMED_DEPENDENT = "Unnamed dependent"
     UNKNOWN_PAYER = "Unknown payer"
     INTAKE_UPLOADER = "Public intake form"
+    LEGACY_STAGE_SUFFIX = "_legacy"
+    # Fixed at import (attr_readonly, and scan-owned in the database guard).
+    DOCUMENT_IDENTITY = %w[tax_return_id filename content_type byte_size].freeze
 
     attr_reader :stats, :bank, :adjustments
 
@@ -57,6 +60,7 @@ module TaxMigration
       @operator = operator
       @bank_decryptor = bank_decryptor
       @storage = storage
+      @objects = objects
       @copier = DocumentCopier.new(objects: objects, storage: storage)
       @enqueue_scans = enqueue_scans
       @actors = LegacyActors.new(source)
@@ -94,13 +98,13 @@ module TaxMigration
           client.legacy_source_id ||= row["id"].to_s
         else
           client = existing[mapped("tax_client", row["id"])] || adopted(TaxClient, row) || new_record(TaxClient)
-          assign("clients", row, client, client_attributes(row))
+          assign("clients", row, client, client_attributes(row, client))
         end
         write("clients", client, "tax_client", row)
       end
     end
 
-    def client_attributes(row)
+    def client_attributes(row, client)
       routing = bank_value(row["bank_routing_number_encrypted"])
       account = bank_value(row["bank_account_number_encrypted"])
       archived_at = row["archived_at"]
@@ -118,9 +122,19 @@ module TaxMigration
         other_income: text(row["other_income"]), comments: text(row["comments"]),
         wants_direct_deposit: row["wants_direct_deposit"] == true, bank_account_type: text(row["bank_account_type"])&.downcase,
         bank_routing_number: routing, bank_account_number: account,
-        archived_at: archived_at, archived_by_id: archived_at ? @operator.id : nil,
+        archived_at: archived_at, archived_by_id: archived_by_id(client, archived_at),
         legacy_source_id: row["id"].to_s, created_at: row["created_at"], updated_at: row["updated_at"]
       }
+    end
+
+    # The operator archives a newly archived client; a client still archived
+    # at the same moment keeps whoever archived it on an earlier run.
+    def archived_by_id(client, archived_at)
+      return nil if archived_at.nil?
+      return client.archived_by_id if client.persisted? && client.archived_by_id &&
+        client.archived_at == TaxClient.type_for_attribute(:archived_at).cast(archived_at)
+
+      @operator.id
     end
 
     # Decrypted (or legacy plaintext) strictly in memory, then handed to
@@ -222,18 +236,21 @@ module TaxMigration
 
     # 7. workflow_stages -> tax_workflow_stages, keyed by slug. A legacy
     # default slug takes that platform default's behavior flags explicitly;
-    # a custom stage has none.
+    # a custom stage has none. Each Payroll stage is claimed by at most one
+    # legacy stage: a legacy default adopts the stage with its
+    # platform_default_key (wherever an admin renamed it), and a custom slug
+    # adopts only a custom stage. When the slug is held by a stage it can't
+    # adopt, the legacy stage gets "<slug>_legacy", found again on a rerun.
     def import_workflow_stages
       stages = TaxWorkflowStage.for_organization(@organization).to_a
+      claimed = Set.new.compare_by_identity
       each_row("workflow_stages") do |row|
         slug = row.fetch("slug").to_s
         default = TaxWorkflowStage::PLATFORM_DEFAULTS.find { |stage| stage[:platform_default_key] == slug }
-        stage = stages.find { |candidate| candidate.slug == slug } ||
-          (default && stages.find { |candidate| candidate.platform_default_key == slug }) || new_record(TaxWorkflowStage)
-        stage.platform_default_key = slug if stage.new_record? && default
+        stage = adoptable_stage(stages, claimed, slug, default) || new_stage(stages, row, slug, default)
+        claimed << stage
         assign("workflow_stages", row, stage,
-          slug: stage.new_record? ? slug : stage.slug, name: squished(row["name"], 80).to_s,
-          description: limited(row["description"], 500), color: color(row["color"]),
+          name: squished(row["name"], 80).to_s, description: limited(row["description"], 500), color: color(row["color"]),
           position: position(row["position"]), is_active: row["is_active"] != false,
           notify_client: row["notify_client"] == true,
           requires_signature_before_entry: default&.dig(:requires_signature_before_entry) == true,
@@ -241,9 +258,33 @@ module TaxMigration
           is_terminal: default&.dig(:is_terminal) == true, portal_action_kind: default&.dig(:portal_action_kind) || "none"
         )
         write("workflow_stages", stage)
-        stages << stage unless stages.include?(stage)
         @stage_ids[Integer(row["id"])] = stage
       end
+    end
+
+    def adoptable_stage(stages, claimed, slug, default)
+      open = stages.reject { |stage| claimed.include?(stage) }
+      custom = ->(candidate) { open.find { |stage| stage.slug == candidate && stage.platform_default_key.nil? } }
+      return open.find { |stage| stage.platform_default_key == slug } || custom.call(slug) if default
+
+      stage_slugs(slug).lazy.filter_map { |candidate| custom.call(candidate) }.first
+    end
+
+    def new_stage(stages, row, slug, default)
+      taken = stages.map(&:slug)
+      candidate = stage_slugs(slug).find { |option| taken.exclude?(option) }
+      raise RecordFailed, "workflow_stages legacy row #{Integer(row['id'])} failed: slug conflict" unless candidate
+
+      @adjustments["workflow_stage_slug_disambiguated"] += 1 unless candidate == slug
+      stage = new_record(TaxWorkflowStage)
+      stage.slug = candidate
+      stage.platform_default_key = slug if default && stages.none? { |other| other.platform_default_key == slug }
+      stages << stage
+      stage
+    end
+
+    def stage_slugs(slug)
+      [ slug, "#{slug.first(60 - LEGACY_STAGE_SUFFIX.length)}#{LEGACY_STAGE_SUFFIX}" ]
     end
 
     # 8. tax_returns -> tax_returns (crosswalk tax_return). Written without
@@ -353,11 +394,15 @@ module TaxMigration
       each_row("documents") do |row|
         category = document_category(row)
         @adjustments["documents_hidden_staff_drafts"] += 1 if STAFF_DRAFT_CATEGORIES.include?(category)
-        next count("documents", "unchanged") if existing.key?(row["id"].to_s)
-
         tax_return = TaxReturn.for_organization(@organization).find(required_mapping("tax_return", row["tax_return_id"]))
         filename = document_filename(row["filename"])
         content_type = document_content_type(row, filename)
+        if (document = existing[row["id"].to_s])
+          verify_document_identity!(row, document, tax_return_id: tax_return.id, filename: filename, content_type: content_type,
+            byte_size: @objects.byte_size(row.fetch("s3_key")))
+          next count("documents", "unchanged")
+        end
+
         key = TaxDocumentStorage.key_for(TaxDocumentStorage::QUARANTINE_PREFIX, organization_id: @organization.id,
           tax_return_id: tax_return.id, filename: filename, token: DocumentCopier.token(row["id"]))
         copy = @copier.copy!(legacy_key: row.fetch("s3_key"), destination_key: key, content_type: content_type)
@@ -367,7 +412,10 @@ module TaxMigration
           tax_client_id: tax_return.tax_client_id, tax_return_id: tax_return.id, category: category, filename: filename,
           content_type: content_type, byte_size: copy.byte_size, checksum_sha256: copy.checksum_sha256,
           client_visible: STAFF_DRAFT_CATEGORIES.exclude?(category), scan_status: "pending", quarantine_key: copy.key,
-          upload_source: "legacy_import", legacy_uploaded_by_name: uploaded_by_name(row), **legacy_keys(row)
+          upload_source: "legacy_import", legacy_uploaded_by_name: uploaded_by_name(row), **legacy_keys(row),
+          # Its pending scan starts now: the scan recovery sweep ages a pending
+          # document from updated_at, so a legacy one would read as stuck.
+          updated_at: Time.current
         )
         begin
           write("documents", document)
@@ -378,6 +426,16 @@ module TaxMigration
         end
         ScanTaxReturnDocumentJob.perform_later(document.id, @organization.id) if @enqueue_scans
       end
+    end
+
+    # A migrated file never changes; a legacy row that now names another
+    # return or a different file fails closed rather than reading unchanged.
+    # (Parity re-checks the SHA-256.)
+    def verify_document_identity!(row, document, **expected)
+      drifted = DOCUMENT_IDENTITY.reject { |name| document.public_send(name) == expected.fetch(name.to_sym) }
+      return if drifted.empty?
+
+      raise RecordFailed, "documents legacy row #{Integer(row['id'])} failed: source changed #{drifted.join(', ')}"
     end
 
     def document_category(row)
@@ -451,6 +509,9 @@ module TaxMigration
              TypeError => error
         # cause: nil keeps PostgreSQL's DETAIL (row values) off the error chain.
         raise TaxMigration.record_failed(table, row["id"], error), cause: nil
+      rescue DecryptionFailed, DocumentVerificationFailed, SourceError, TaxDocumentStorage::StorageError => error
+        # Already scrubbed; name the row and keep the class.
+        raise error.class, TaxMigration.row_failure(table, row["id"], error.message), cause: nil
       end
     end
 

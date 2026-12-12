@@ -58,7 +58,7 @@ module TaxIntakeGuards
       LANGUAGE plpgsql
       SET search_path = pg_catalog, pg_temp
       AS $$
-      BEGIN
+      BEGIN#{legacy_key_pinned_sql if include_legacy_source_id}
         IF COALESCE(current_setting('app.rls_mode', true), '') = 'tax_system'
           AND #{target}.app_try_tax_scope() IS NOT DISTINCT FROM 'system' THEN
           IF TG_OP = 'DELETE' THEN
@@ -127,6 +127,17 @@ module TaxIntakeGuards
       "\n    END IF;"
   end
   private_class_method :legacy_insert_sql
+
+  # Even the Tax system scope can't change or clear a migrated row's
+  # legacy key; it may only set one that is still NULL.
+  def self.legacy_key_pinned_sql
+    "\n  IF TG_OP = 'UPDATE' AND OLD.legacy_source_id IS NOT NULL" \
+      "\n    AND NEW.legacy_source_id IS DISTINCT FROM OLD.legacy_source_id THEN" \
+      "\n    RAISE EXCEPTION '#{GUARD_ERROR}: a migrated submission''s legacy key never changes'" \
+      "\n      USING ERRCODE = 'insufficient_privilege';" \
+      "\n  END IF;"
+  end
+  private_class_method :legacy_key_pinned_sql
 
   def self.drop_sql(schema)
     target = PG::Connection.quote_ident(schema)

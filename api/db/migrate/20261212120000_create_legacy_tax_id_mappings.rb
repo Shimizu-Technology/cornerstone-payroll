@@ -58,6 +58,10 @@ class CreateLegacyTaxIdMappings < ActiveRecord::Migration[8.1]
 
   def down
     execute "SET LOCAL lock_timeout = '5s'"
+    # These Tax tables FORCE row level security, so a role without BYPASSRLS
+    # would see zero rows and drop migrated data. With row_security off,
+    # PostgreSQL raises instead of filtering, so the check fails closed.
+    execute "SET LOCAL row_security = off"
     migrated = LegacyTaxIdMappingGuards::LEGACY_SOURCE_TABLES.any? do |table|
       select_value("SELECT EXISTS (SELECT FROM #{table} WHERE legacy_source_id IS NOT NULL)")
     end

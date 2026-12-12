@@ -61,7 +61,8 @@ RSpec.describe "Legacy source ID guards", :rls do
     expect(snapshot).to include("only the Tax system scope imports a legacy submission",
       "OR NEW.legacy_uploaded_by_name IS NOT NULL OR NEW.legacy_source_id IS NOT NULL",
       "tax_return_workflow_events accept legacy_source_id only in the Tax system scope",
-      "OR NEW.legacy_source_id IS DISTINCT FROM OLD.legacy_source_id")
+      "OR NEW.legacy_source_id IS DISTINCT FROM OLD.legacy_source_id",
+      "a migrated submission''s legacy key never changes", "a migrated document''s legacy key never changes")
   end
 
   it "lets only the Tax system scope import an intake submission, and nobody change its legacy key" do
@@ -92,9 +93,20 @@ RSpec.describe "Legacy source ID guards", :rls do
       expect(imported.reload.legacy_source_id).to eq("44")
     end
     TenantScope.with_tax_staff(organization.id) do
-      refused(/identity and upload token never change/) do
+      refused(/a migrated submission's legacy key never changes/) do
         connection.execute("UPDATE tax_intake_submissions SET legacy_source_id = NULL WHERE legacy_source_id = '44'")
       end
+    end
+    # Not even the Tax system scope changes or clears an imported key.
+    tax_system do
+      refused(/a migrated submission's legacy key never changes/) do
+        connection.execute("UPDATE tax_intake_submissions SET legacy_source_id = '45' WHERE legacy_source_id = '44'")
+      end
+      refused(/a migrated submission's legacy key never changes/) do
+        connection.execute("UPDATE tax_intake_submissions SET legacy_source_id = NULL WHERE legacy_source_id = '44'")
+      end
+      # It may still record a key on a row that has none.
+      expect(connection.exec_update("UPDATE tax_intake_submissions SET legacy_source_id = '46' WHERE id = '#{submission.id}'")).to eq(1)
     end
   end
 
@@ -113,9 +125,19 @@ RSpec.describe "Legacy source ID guards", :rls do
       expect(TaxReturnDocument.for_organization(organization).where(legacy_source_id: "53").count).to eq(1)
     end
     TenantScope.with_tax_staff(organization.id) do
-      refused(/scan state and file identity change only in the Tax system scope/) do
+      refused(/a migrated document's legacy key never changes/) do
         connection.execute("UPDATE tax_return_documents SET legacy_source_id = NULL WHERE legacy_source_id = '53'")
       end
+    end
+    tax_system do
+      refused(/a migrated document's legacy key never changes/) do
+        connection.execute("UPDATE tax_return_documents SET legacy_source_id = '54' WHERE legacy_source_id = '53'")
+      end
+      refused(/a migrated document's legacy key never changes/) do
+        connection.execute("UPDATE tax_return_documents SET legacy_source_id = NULL WHERE legacy_source_id = '53'")
+      end
+      expect(connection.exec_update("UPDATE tax_return_documents SET legacy_source_id = '55' " \
+        "WHERE organization_id = #{organization.id} AND legacy_source_id IS NULL")).to eq(1)
     end
   end
 

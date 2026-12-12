@@ -19,14 +19,14 @@ module TaxMigration
     rescue Aws::S3::Errors::NotFound, Aws::S3::Errors::NoSuchKey
       nil
     rescue Aws::S3::Errors::ServiceError => error
-      raise SourceError, "Legacy document HEAD failed: #{error.class.name}"
+      raise SourceError, "Legacy document HEAD failed: #{error.class.name}", cause: nil
     end
 
     def each_chunk(key, &block)
       @client.get_object(bucket: @bucket, key: key.to_s, &block)
       nil
     rescue Aws::S3::Errors::ServiceError => error
-      raise SourceError, "Legacy document GET failed: #{error.class.name}"
+      raise SourceError, "Legacy document GET failed: #{error.class.name}", cause: nil
     end
 
     def inspect

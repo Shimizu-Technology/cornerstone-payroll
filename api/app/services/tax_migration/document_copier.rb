@@ -90,6 +90,10 @@ module TaxMigration
         end
       rescue TaxDocumentStorage::ObjectTooLarge
         nil
+      rescue TaxDocumentStorage::StorageError
+        # The readback itself failed: don't leave an unverified copy behind.
+        self.class.discard(@storage, key) unless reused
+        raise
       end
       return if stored == [ byte_size, checksum ]
 

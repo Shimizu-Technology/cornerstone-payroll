@@ -65,6 +65,13 @@ RSpec.describe TaxMigration::Runner, :rls do
     Rails.logger, ActiveRecord::Base.logger = previous
   end
 
+  # The snapshot with some tables' rows replaced (each row a Hash).
+  def changed(snapshot, decryptor: snapshot.decryptor, **tables)
+    rows = TaxMigration::Source::TABLES.to_h { |table| [ table, snapshot.source.rows(table) ] }
+    tables.each { |table, change| rows[table.to_s] = rows[table.to_s].map { |row| change.call(row.dup) } }
+    TaxMigrationFixture::Snapshot.new(TaxMigration::MemorySource.new(rows), snapshot.objects, decryptor)
+  end
+
   def work_hour_state
     [ WorkHourClientLink, WorkHourStaffLink, WorkHourRow ].to_h do |model|
       [ model.name, model.where(organization_id: organization.id).order(:id).map { |row| row.attributes.except("updated_at") } ]
@@ -306,6 +313,123 @@ RSpec.describe TaxMigration::Runner, :rls do
     operator.update_columns(active: true, role: User.roles.fetch("tax_client"))
     expect { runner(snapshot).run! }.to raise_error(TaxMigration::Refused, /active staff operator/)
     expect(row_counts.values).to all(eq(0))
+  end
+
+  it "starts an imported document's pending age now, not at its legacy timestamp" do
+    snapshot = changed(TaxMigrationFixture.build(large_documents: false),
+      documents: ->(row) { row.merge("created_at" => Time.utc(2024, 3, 1), "updated_at" => Time.utc(2024, 3, 2)) })
+    started = Time.current
+    runner(snapshot, enqueue_scans: false).run!
+
+    tax_system do
+      documents = TaxReturnDocument.for_organization(organization)
+      expect(documents.map(&:created_at)).to all(eq(Time.utc(2024, 3, 1)))
+      expect(documents.map(&:updated_at)).to all(be >= started.floor)
+      # What TaxDocumentScanRecoveryJob would treat as stuck right away: nothing.
+      expect(documents.where(scan_status: "pending", updated_at: ...(Time.current - TaxDocumentScanRecoveryJob::STALE_AFTER)))
+        .to be_empty
+    end
+    expect(runner(snapshot, enqueue_scans: false).run!.stats["documents"]).to eq("created" => 0, "updated" => 0, "unchanged" => 6)
+  end
+
+  it "keeps who archived a client when a later run is by another operator" do
+    snapshot = TaxMigrationFixture.build(large_documents: false)
+    runner(snapshot, enqueue_scans: false).run!
+    other = create(:user, organization: organization, company: nil, role: :tax_only)
+
+    second = described_class.new(organization: organization, operator: other, source: snapshot.source,
+      objects: snapshot.objects, bank_decryptor: snapshot.decryptor, enqueue_scans: false).run!
+    expect(second.stats["clients"]).to eq("created" => 0, "updated" => 0, "unchanged" => 7)
+    archived = tax_system { TaxClient.find(LegacyTaxIdMapping.native_ids(organization, "tax_client").fetch(4)) }
+    expect(archived.archived_by_id).to eq(operator.id)
+  end
+
+  it "never maps two legacy stages onto one Payroll stage when an admin renamed a default" do
+    renamed = tax_system do
+      TaxWorkflowStage.create!(organization: organization, slug: "closed", name: "Closed", platform_default_key: "complete",
+        requires_signature_before_entry: true, is_terminal: true, position: 90)
+    end
+    base = TaxMigrationFixture.build(large_documents: false)
+    rows = TaxMigration::Source::TABLES.to_h { |table| [ table, base.source.rows(table) ] }
+    rows["workflow_stages"] += [ { "id" => 9, "slug" => "closed", "name" => "Closed (legacy)", "description" => nil,
+      "color" => nil, "position" => 9, "is_active" => true, "notify_client" => false, **TaxMigrationFixture.stamps(-100) } ]
+    snapshot = TaxMigrationFixture::Snapshot.new(TaxMigration::MemorySource.new(rows), base.objects, base.decryptor)
+
+    first = runner(snapshot, enqueue_scans: false).run!
+    expect(first).to be_ok
+    expect(first.adjustments).to include("workflow_stage_slug_disambiguated" => 1)
+    tax_system do
+      stages = TaxWorkflowStage.for_organization(organization).index_by(&:slug)
+      # Legacy "complete" took the renamed default; the custom legacy "closed" got its own stage.
+      expect(stages.fetch("closed")).to have_attributes(id: renamed.id, platform_default_key: "complete", is_terminal: true)
+      expect(stages.fetch("closed_legacy")).to have_attributes(name: "Closed (legacy)", platform_default_key: nil,
+        is_terminal: false, requires_signature_before_entry: false)
+      expect(TaxReturn.find(LegacyTaxIdMapping.native_ids(organization, "tax_return").fetch(2)).tax_workflow_stage_id)
+        .to eq(renamed.id)
+    end
+    second = runner(snapshot, enqueue_scans: false).run!
+    expect(second.stats["workflow_stages"]).to eq("created" => 0, "updated" => 0, "unchanged" => 9)
+    expect(second.adjustments).not_to include("workflow_stage_slug_disambiguated")
+  end
+
+  it "fails closed when a migrated document's source file or return changes" do
+    snapshot = TaxMigrationFixture.build(large_documents: false)
+    runner(snapshot, enqueue_scans: false).run!
+    drifted = changed(snapshot, documents: ->(row) { row["id"] == 1 ? row.merge("filename" => "renamed.pdf") : row })
+
+    expect { runner(drifted, enqueue_scans: false).run! }.to raise_error(TaxMigration::RecordFailed) do |error|
+      expect(error.message).to eq("documents legacy row 1 failed: source changed filename")
+    end
+  end
+
+  it "names the legacy row in a bank decryption failure and keeps the error's class" do
+    wrong_keys = TaxMigration::LegacyBankDecryptor.new(primary_keys: [ "another-synthetic-key-0002" ],
+      key_derivation_salt: "another-synthetic-salt-0002")
+    snapshot = changed(TaxMigrationFixture.build(large_documents: false), decryptor: wrong_keys)
+
+    expect { runner(snapshot, enqueue_scans: false).run! }.to raise_error(TaxMigration::DecryptionFailed) do |error|
+      expect(error.message).to eq("clients legacy row 1 failed: A legacy bank value could not be decrypted with the legacy keys")
+      expect(error.cause).to be_nil
+    end
+  end
+
+  it "matches string legacy IDs in parity, and re-reads a document a scan promoted mid-check" do
+    snapshot = changed(TaxMigrationFixture.build(large_documents: false),
+      client_service_types: ->(row) { row.merge("client_id" => row["client_id"].to_s, "service_type_id" => row["service_type_id"].to_s) })
+    runner(snapshot, enqueue_scans: false).run!
+    storage = TaxDocumentStorage.new
+
+    result = tax_system do
+      parity = TaxMigration::Parity.new(source: snapshot.source, objects: snapshot.objects, organization: organization,
+        storage: storage)
+      original = parity.method(:stored_sha256)
+      promoted = false
+      allow(parity).to receive(:stored_sha256) do |document|
+        unless promoted || document.legacy_source_id != "1"
+          promoted = true
+          # A scan finishes between loading the row and reading its file.
+          vault_key = TaxDocumentStorage.key_for(TaxDocumentStorage::VAULT_PREFIX, organization_id: organization.id,
+            tax_return_id: document.tax_return_id, filename: document.filename)
+          storage.promote!(document.quarantine_key, vault_key, content_type: document.content_type,
+            checksum: document.checksum_sha256, byte_size: document.byte_size)
+          storage.delete(document.quarantine_key)
+          TaxReturnDocument.where(id: document.id)
+            .update_all(scan_status: "clean", scanned_at: Time.current, storage_key: vault_key, quarantine_key: nil)
+        end
+        original.call(document)
+      end
+      parity.call
+    end
+    expect(result.tables["client_service_types"]).to eq("source" => 3, "migrated" => 3)
+    expect(result.documents).to eq("source" => 6, "verified" => 6, "mismatched" => 0)
+
+    # A genuinely missing object is still a failure.
+    missing = tax_system { TaxReturnDocument.for_organization(organization).find_by!(legacy_source_id: "2") }
+    storage.delete(missing.quarantine_key)
+    after = tax_system do
+      TaxMigration::Parity.new(source: snapshot.source, objects: snapshot.objects, organization: organization, storage: storage).call
+    end
+    expect(after.documents).to eq("source" => 6, "verified" => 5, "mismatched" => 1)
   end
 
   it "refuses inactive organizations, other source adapters and unsaved operators" do

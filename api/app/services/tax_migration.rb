@@ -36,8 +36,13 @@ module TaxMigration
     else
       error.class.name
     end
+    RecordFailed.new(row_failure(table, legacy_id, detail))
+  end
+
+  # "<table> legacy row <id> failed: <detail>", the shape every row error takes.
+  def self.row_failure(table, legacy_id, detail)
     row = Integer(legacy_id, exception: false) || "with an unreadable ID"
-    RecordFailed.new("#{table} legacy row #{row} failed: #{detail}")
+    "#{table} legacy row #{row} failed: #{detail}"
   end
 
   def self.statement_detail(error)

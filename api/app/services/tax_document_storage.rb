@@ -305,13 +305,22 @@ class TaxDocumentStorage
     path
   end
 
+  # A copy that fails after the exclusive create is removed, so a partial
+  # file never stands in for the object.
   def write_locally(key, io, prefix)
     path = local_path(key, prefix)
     FileUtils.mkdir_p(File.dirname(path))
-    File.open(path, File::WRONLY | File::CREAT | File::EXCL | File::BINARY) { |file| IO.copy_stream(io, file) }
+    created = false
+    File.open(path, File::WRONLY | File::CREAT | File::EXCL | File::BINARY) do |file|
+      created = true
+      IO.copy_stream(io, file)
+    end
     key
   rescue Errno::EEXIST
     raise StorageError, "Tax storage object already exists"
+  rescue StandardError
+    FileUtils.rm_f(path) if created
+    raise
   end
 
   def delete_locally(key, prefix)
