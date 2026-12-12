@@ -26,7 +26,10 @@ class AddPhoneSignInToUsers < ActiveRecord::Migration[8.1]
     add_check_constraint :users, "sign_in_phone_e164 IS NULL OR sign_in_phone_e164 ~ '^\\+1[2-9][0-9]{2}[2-9][0-9]{6}$'",
       name: "users_sign_in_phone_e164_format"
     add_check_constraint :users, "sign_in_phone_e164 IS NULL OR role = 7", name: "users_sign_in_phone_employee_only"
-    add_check_constraint :users, "email IS NOT NULL OR (role = 7 AND sign_in_phone_e164 IS NOT NULL)",
+    # A phone sign-up that closed before anyone signed in may give up its
+    # number (inactive, never bound) so someone else can sign up with it.
+    add_check_constraint :users,
+      "email IS NOT NULL OR (role = 7 AND (sign_in_phone_e164 IS NOT NULL OR (active = false AND clerk_id IS NULL)))",
       name: "users_email_required_unless_phone_employee"
     # Email or phone, never both: an email on a phone login would turn off its
     # phone second-step rule.

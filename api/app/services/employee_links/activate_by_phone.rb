@@ -70,6 +70,8 @@ module EmployeeLinks
         # started by email moves to the phone only once Clerk confirms its
         # invitation closed (PayrollInvitation#start_phone_sign_up).
         return :sign_in unless pending.portal_employee? && pending.awaiting_clerk_binding? && pending.active?
+
+        EmployeeLinks.release_closed_phone_sign_ups!(@phone, keep_user_id: pending.id)
         return :sign_in if EmployeeLinks.login_phone_taken?(@phone, except_user_id: pending.id)
       else
         pending, attach = reusable_or_new_login(link)
@@ -93,10 +95,11 @@ module EmployeeLinks
     # transaction usable if another sign-up takes the phone at the same moment.
     def reusable_or_new_login(link)
       existing = User.find_by(sign_in_phone_e164: @phone)
-      if existing
-        reusable = EmployeeLinks.closed_pending_sign_up_for?(existing, link.employee) && existing.email.blank?
-        return reusable ? [ existing, true ] : nil
+      if existing && EmployeeLinks.closed_pending_sign_up_for?(existing, link.employee) && existing.email.blank?
+        return [ existing, true ]
       end
+      # Someone else's sign-up that closed unfinished doesn't keep the number.
+      return if existing && !EmployeeLinks.release_closed_phone_sign_ups!(@phone)
 
       User.transaction(requires_new: true) do
         user = User.create!(role: :portal_employee, company: link.company, organization: link.company.organization,

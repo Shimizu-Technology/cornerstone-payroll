@@ -253,10 +253,11 @@ class W9SigningService
     end
 
     now = Time.current
-    age = MfaPolicy.factor_age_minutes(@portal_claims, MfaPolicy.enabled? ? 1 : 0, now: now) if @portal_claims
+    second = MfaPolicy.enabled? || MfaPolicy.phone_login?(@actor)
+    age = MfaPolicy.factor_age_minutes(@portal_claims, second ? 1 : 0, now: now) if @portal_claims
     expires_at = @portal_claims&.fetch("exp", nil)
     unless @session_ref_sha256.present? && expires_at.is_a?(Integer) && expires_at > now.to_i &&
-        age && MfaPolicy.recently_step_up_verified?(@portal_claims, now: now)
+        age && MfaPolicy.recently_step_up_verified?(@portal_claims, now: now, user: @actor)
       raise PortalVerificationExpired, "Verify your sign-in again."
     end
 

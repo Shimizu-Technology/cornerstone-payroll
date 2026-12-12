@@ -10,6 +10,7 @@ require "rails_helper"
 # is a double.
 RSpec.describe "Employee app phone sign-in", type: :request do
   include EmployeeLinkHelpers
+  include ActiveSupport::Testing::TimeHelpers
 
   PHONE = "+16715550123"
 
@@ -31,6 +32,12 @@ RSpec.describe "Employee app phone sign-in", type: :request do
     end
     allow(clerk).to receive(:users_with_phone_number).and_return([])
     allow(clerk).to receive(:lookup_user).and_return(missing: true)
+    # A renewed nonce lands in the Clerk user's metadata, as Clerk merges it.
+    allow(clerk).to receive(:update_public_metadata) do |subject, metadata|
+      created = clerk_phone_users[subject.delete_prefix("user_phone_").to_i - 1]
+      created[:public_metadata] = created[:public_metadata].merge(metadata) if created
+      { success: true }
+    end
   end
 
   def allow_phone_sign_in!(company, allowed: true)
@@ -268,6 +275,61 @@ RSpec.describe "Employee app phone sign-in", type: :request do
 
   describe "the rest of a phone sign-up's life" do
     before { allow_phone_sign_in!(company) }
+
+    it "binds only within an hour of the last passing check; the same phone again opens a new hour" do
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+      allow(clerk).to receive(:lookup_user).with("user_phone_1")
+        .and_return(user: { "id" => "user_phone_1", "last_sign_in_at" => 1.minute.ago.to_i * 1000 })
+
+      travel 61.minutes do
+        phone_clerk_user!("user_phone_1")
+        get "/api/v1/auth/me", headers: phone_session
+        expect(response).to have_http_status(:unauthorized)
+        expect(invite.link.reload).to be_invited
+
+        # Holding the phone isn't enough; passing the check again is.
+        phone_activation(employee, code: invite.code)
+        expect_sign_in_phone
+        expect(clerk).to have_received(:update_public_metadata).with("user_phone_1", hash_including(:payroll_invite_nonce))
+        expect(clerk_phone_users.size).to eq(1)
+
+        phone_clerk_user!("user_phone_1")
+        get "/api/v1/auth/me", headers: phone_session
+        expect(response).to have_http_status(:ok)
+        expect(invite.link.reload).to be_active
+      end
+    end
+
+    it "frees a number held by someone else's phone sign-up that closed before anyone signed in" do
+      other = create(:employee, company: company, first_name: "Alex", last_name: "Cruz", email: nil, date_of_birth: Date.new(1988, 1, 2))
+      abandoned = printed_code!(other)
+      phone_activation(other, code: abandoned.code)
+      squatter = abandoned.link.reload.user
+      as_staff_in(company) { EmployeeLinks::Revoke.call(link: abandoned.link.reload, actor: staff, reason: "Wrong number") }
+
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+
+      expect_sign_in_phone
+      expect(squatter.reload).to have_attributes(sign_in_phone_e164: nil, active: false, clerk_id: nil)
+      expect(invite.link.reload.user).to have_attributes(sign_in_phone_e164: PHONE)
+      expect(invite.link.user_id).not_to eq(squatter.id)
+    end
+
+    it "keeps requiring the second step for a bound phone login even if REQUIRE_MFA is turned off" do
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+      phone_clerk_user!("user_phone_1")
+      get "/api/v1/auth/me", headers: phone_session
+      expect(invite.link.reload).to be_active
+
+      allow(MfaPolicy).to receive(:enabled?).and_return(false)
+      get "/api/v1/employee/links", headers: bearer("user_phone_1", sid: "sess_text_only")
+      expect(response).to have_http_status(:forbidden)
+      expect(MfaPolicy.step_up_level(user: invite.link.user)).to eq("second_factor")
+      expect(MfaPolicy.recently_step_up_verified?({ "fva" => [ 0, -1 ], "iat" => Time.current.to_i }, user: invite.link.user)).to be(false)
+    end
 
     it "never offers phone sign-up for a demo company or in staging" do
       demo = company.dup.tap { |copy| copy.demo = true }

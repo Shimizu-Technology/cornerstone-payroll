@@ -4,6 +4,11 @@ class PayrollInvitation
   class BindingRefused < StandardError; end
 
   NONCE_LIFETIME = 30.days
+  # A phone sign-up binds within this long of the last check that passed
+  # (printed code, date of birth, SSN last 4): after that, holding the phone
+  # alone (a SIM swap) can't finish someone's unfinished sign-up. Each retry
+  # with the same phone and a passing check starts a new window.
+  PHONE_NONCE_LIFETIME = 1.hour
   # A phone sign-up's Clerk user younger than this is never treated as
   # orphaned (remove_orphan_phone_user).
   ORPHAN_MIN_AGE = 15.minutes
@@ -156,16 +161,23 @@ class PayrollInvitation
         return { success: false, error: "Could not check the earlier phone sign-up" } if previous.nil?
 
         previous = previous[:user]
+        # The same phone again, after the check passed again: keep its Clerk
+        # user and start a new binding window with a new nonce.
+        if previous && !attach && user.email.blank? && user.sign_in_phone_e164 == phone
+          next invitation_changed if commit && !commit.call(user)
+
+          nonce = SecureRandom.hex(32)
+          unless @clerk.update_public_metadata(previous_id, payroll_invite_nonce: nonce)[:success]
+            return { success: false, error: "Could not renew the phone sign-up" }
+          end
+
+          user.update!(invite_nonce_digest: Digest::SHA256.hexdigest(nonce), invite_nonce_expires_at: PHONE_NONCE_LIFETIME.from_now)
+          next { success: true, existing: true }
+        end
         # Someone already signed in with it (they are finishing two-step
         # setup, say): like an accepted invitation, it finishes by signing
-        # in or staff reset it; a retry never replaces it.
+        # in or staff reset it; a retry never replaces it with another phone.
         return { success: false, error: ACCEPTED_MESSAGE, previous_invitation: :accepted } if previous&.dig("last_sign_in_at").present?
-
-        if previous && !attach && user.email.blank? && user.sign_in_phone_e164 == phone && user.invite_nonce_expires_at&.future?
-          next { success: true, existing: true } if !commit || commit.call(user)
-
-          next invitation_changed
-        end
         if previous
           deleted = @clerk.delete_user(previous_id, email: nil)
           return { success: false, error: "Could not close the earlier phone sign-up" } unless deleted[:success]
@@ -190,7 +202,7 @@ class PayrollInvitation
 
       reopened = attach ? { active: true, deactivated_at: nil } : {}
       user.update!(email: nil, sign_in_phone_e164: phone, pending_clerk_user_id: created_id, clerk_invitation_id: nil,
-        invite_nonce_digest: Digest::SHA256.hexdigest(nonce), invite_nonce_expires_at: NONCE_LIFETIME.from_now, **reopened)
+        invite_nonce_digest: Digest::SHA256.hexdigest(nonce), invite_nonce_expires_at: PHONE_NONCE_LIFETIME.from_now, **reopened)
       saved = true
       result
     end

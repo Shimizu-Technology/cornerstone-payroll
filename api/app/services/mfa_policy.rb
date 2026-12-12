@@ -25,26 +25,37 @@ class MfaPolicy
     TRUTHY_VALUES.include?(env.fetch("REQUIRE_MFA", "false").to_s.strip.downcase)
   end
 
+  # A phone sign-in login always needs one, whatever REQUIRE_MFA says: its
+  # first factor is a text code, so a SIM swap alone would otherwise open it
+  # (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
   def self.required_for?(user:, env: ENV, surface: nil)
     return false unless user.present?
     return true if surface == :tax_portal
-    return true if enabled?(env: env)
+    return true if enabled?(env: env) || phone_login?(user)
 
     (user.respond_to?(:tax_only?) && user.tax_only?) ||
       (user.respond_to?(:tax_client?) && user.tax_client?)
   end
 
-  # The Clerk reverification level a step-up action asks for.
-  def self.step_up_level(env: ENV)
-    enabled?(env: env) ? "second_factor" : "first_factor"
+  def self.phone_login?(user)
+    user.respond_to?(:phone_sign_in?) && user.phone_sign_in?
+  end
+
+  # The Clerk reverification level a step-up action asks for. A phone
+  # sign-in login always steps up with its second factor.
+  def self.step_up_level(env: ENV, user: nil)
+    enabled?(env: env) || phone_login?(user) ? "second_factor" : "first_factor"
   end
 
   # The one step-up check (employee app switch, early access, view-as and the
   # employee portal's protected changes). With MFA on, a second factor
   # verified within the window; with it off, a first factor (password or
   # email code) re-verified through Clerk within the window.
-  def self.recently_step_up_verified?(payload, env: ENV, max_age_minutes: STEP_UP_MAX_AGE_MINUTES, now: Time.current)
-    if enabled?(env: env)
+  #
+  # user: the signed-in login; a phone sign-in login always needs the second
+  # factor, since another text code would be its first factor again.
+  def self.recently_step_up_verified?(payload, env: ENV, max_age_minutes: STEP_UP_MAX_AGE_MINUTES, now: Time.current, user: nil)
+    if enabled?(env: env) || phone_login?(user)
       recently_verified_second_factor?(payload, max_age_minutes: max_age_minutes, now: now)
     else
       recently_verified_first_factor?(payload, max_age_minutes: max_age_minutes, now: now)

@@ -30,7 +30,7 @@ module EmployeeLinks
     def user_allowed?
       @user.is_a?(User) && @user.portal_employee? && !@user.active? &&
         @user.deactivation_reason == "last_employee_link_closed" && @user.deactivated_at.present? &&
-        !SessionFence.fenced?(@user, @session) && MfaPolicy.recently_step_up_verified?(@session)
+        !SessionFence.fenced?(@user, @session) && MfaPolicy.recently_step_up_verified?(@session, user: @user)
     end
 
     # The earlier link to this same employee record (or the record it

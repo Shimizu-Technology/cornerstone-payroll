@@ -25,10 +25,13 @@
 5. **The app** opens Clerk's sign-in with the phone filled in. Clerk texts a code; the person enters it. That code is the proof they hold the phone: the Clerk user has no email, no password and no social login, so a text code is the only way to get a session for it.
 6. **`/auth/me`** binds the account. For a phone sign-up it checks, under the same locks as today: the Clerk user is the exact one Payroll created (`users.pending_clerk_user_id`), the nonce matches and hasn't expired, the link is still open on the same generation and still passes the phone rule, its only sign-in identifier is the verified phone on file, it has no email, password, social or username login, and (with `REQUIRE_MFA` on) its second step isn't a text code to that same phone (§4). Then the link turns active, exactly as for email.
 
+**Binding window: 1 hour.** A phone sign-up binds only within an hour of the last check that passed (`PayrollInvitation::PHONE_NONCE_LIFETIME`). After that, holding the phone alone (a SIM swap, a borrowed phone, a recycled number) can't finish someone's unfinished sign-up; the person passes the check again, which renews the window.
+
 Retries:
 
-- **Same phone:** the person is sent to sign in again; no second Clerk user is made (if Clerk no longer has the first one, a new one is made).
+- **Same phone:** the person is sent to sign in again, with a new nonce written to the same Clerk user (a new hour); no second Clerk user is made (if Clerk no longer has the first one, a new one is made).
 - **Different phone:** the Clerk user Payroll made for the old phone is deleted and a new one made, **unless someone has already signed in with it** (Clerk's `last_sign_in_at`). Then a retry never replaces it: like an accepted email invitation, the sign-up finishes by signing in, or staff reset it. So someone else holding the code, date of birth and SSN last 4 can't swap the number under a person who is part-way through two-step setup.
+- **Phone held by someone else's closed sign-up:** a phone sign-up that closed before anyone signed in (never bound) gives up its number to the next sign-up with it (`EmployeeLinks.release_closed_phone_sign_ups!`). The same person's closed sign-up is reused instead.
 - **Phone taken in Clerk:** if the only holder is a phone sign-up Clerk user that Payroll made, older than 15 minutes, with no email, and no Payroll login is bound to it or pending on it, Payroll deletes it and tries once more. Otherwise the answer is `sign_in`.
 
 ## 3. Sign-in
@@ -52,7 +55,7 @@ How the code enforces it, without changing anything for email users:
 
 **Assumption to confirm in the dev rehearsal:** Clerk sends second-step text codes only to phones reserved for two-step sign-in (`reserved_for_second_factor`), which is how Clerk's own SMS two-step setup marks them. If Clerk ever sends a second-step code to an unreserved sign-in phone, this rule can't see it; the rehearsal checks that enrolling text codes on the sign-in number is either refused by Clerk or refused by Payroll.
 
-**Phone sign-in works only while `REQUIRE_MFA` is on** (`EmployeeLinks.phone_sign_in_allowed?`). With it off, a text code would be the whole sign-in and, through first-factor step-up, the whole step-up too, so a SIM swap alone would open the account and pass bank and W-4 changes. Production already runs with `REQUIRE_MFA=true`; anywhere it's off, the setting reads as off, sign-up answers `phone_sign_in_off`, and binding refuses.
+**Phone logins always need their second step, whatever `REQUIRE_MFA` says.** `MfaPolicy.required_for?` is true for a phone login, step-up always asks for its second factor (`step_up_level(user:)`, `recently_step_up_verified?(user:)`, including the W-9 signing check), so turning `REQUIRE_MFA` off later (an incident rollback, say) never leaves a phone login on a text code alone. New phone sign-ups additionally **work only while `REQUIRE_MFA` is on** (`EmployeeLinks.phone_sign_in_allowed?`). With it off, a text code would be the whole sign-in and, through first-factor step-up, the whole step-up too, so a SIM swap alone would open the account and pass bank and W-4 changes. Production already runs with `REQUIRE_MFA=true`; anywhere it's off, the setting reads as off, sign-up answers `phone_sign_in_off`, and binding refuses.
 
 **Decision for Leon:** once `REQUIRE_MFA` is on, phone-only employees need an authenticator app (or a second phone), while the rollout runbook keeps the authenticator optional for everyone else. I recommend the authenticator app plus a passkey for everyday use, with staff help at enrollment.
 
@@ -78,7 +81,9 @@ The risk: someone convinces the carrier to move the employee's number to their S
 
 **Accepted residual: leftover Clerk users.** Revoking or expiring an unfinished phone sign-up clears Payroll's pointer but doesn't call Clerk; the unused Clerk user is removed the next time anyone signs up with that number (after 15 minutes), or by Resend or Reset sign-up. It can't sign in to anything: no Payroll login points at it and its nonce is gone.
 
-**Accepted residual: phone squatting.** Clerk marks a Backend API phone verified, so someone who passed the check for *some* link (a staff-printed code, date of birth and SSN last 4) could start a phone sign-up with someone else's number. That blocks the real owner's own phone sign-up (`sign_in`) until staff reset it, and if the owner then signed in with a text code they would land in the squatter's own employee record, not anyone else's. Each start is audited with the number's last 4 digits.
+**Accepted residual: phone squatting.** Clerk marks a Backend API phone verified, so someone who passed the check for *some* link (a staff-printed code, date of birth and SSN last 4) could start a phone sign-up with someone else's number. That blocks the real owner's own phone sign-up (`sign_in`) while the squatter's sign-up stays open (staff Revoke, Resend or Reset it; a closed one frees the number), and if the owner signed in with a text code within the hour they would land in the squatter's own employee record, not anyone else's. Each start is audited with the number's last 4 digits.
+
+**Follow-up: a server-side guard on staff and client phones.** The apps hide Clerk's Profile phone section, but Clerk's own Frontend API and hosted account pages can still add an unreserved phone to a staff or client login, which then works as a first factor (the second step is still required with `REQUIRE_MFA` on). A Clerk `user.updated` webhook that alerts on, or removes, an unreserved verified phone on any login that isn't a phone sign-in would close it. Until then, the dashboard check in §8 item 7 is repeated at each MFA evidence review.
 
 ## 7. How staff and client managers see it
 
@@ -126,13 +131,13 @@ Apply on the **development** instance first and rehearse (§10), then production
 
 | Area | Change |
 | --- | --- |
-| Migration | `users.email` nullable; `users.sign_in_phone_e164` (unique, E.164, check constraint); `users.pending_clerk_user_id`; `users.sign_in_phone_verified_at`; a check that a login without an email is a `portal_employee` with a phone. |
+| Migration | `users.email` nullable; `users.sign_in_phone_e164` (unique, E.164, check constraint); `users.pending_clerk_user_id`; `users.sign_in_phone_verified_at`; checks that a login without an email is a `portal_employee` with a phone (or a closed, never-bound sign-up that gave its number up), and never has both. |
 | `User` | Email optional only for a `portal_employee` with a sign-in phone; phone must be +1 E.164 and unique; never both an email and a sign-in phone (validation and check constraint), so an admin can't add an email that would skip the phone second-step rule. `phone_sign_in?`. |
 | Setting | `employee_portal.phone_sign_in` (boolean, default off, per company, not a firm default), `CompanyFeatures#phone_sign_in?`, shown in the public tenant branding so the app knows to offer it. |
 | Sign-up | `EmployeeLinks::ActivateByPhone`; activation controller accepts `phone` and answers `next: "sign_in_phone"`. |
 | Clerk | `ClerkInvitationService#create_phone_user`, `.phone_summary`; `PayrollInvitation#start_phone_sign_up`; phone branch of `bind_from_metadata`. |
 | Binding | `EmployeeLinks::Bind` uses the phone rule (`sign_up_phone_refusal`) for a phone login and skips the contact-email save. |
-| MFA | `MfaPolicy.verified_for?` and `PhoneSecondFactor`; applied only to phone logins (`MfaEnforceable`, `/auth/me`, cable tickets, binding). |
+| MFA | `MfaPolicy.verified_for?` and `PhoneSecondFactor`; applied only to phone logins (`MfaEnforceable`, `/auth/me`, cable tickets, binding). Phone logins always need a second step and second-factor step-up, whatever `REQUIRE_MFA` says. |
 | Staff view | `sign_in_method` and `sign_in_phone_last4` on the employee app status row. |
 | Two-step reset | In-person check only for a phone login; never removes its sign-in phone. |
 | Resend | Deletes an unused phone sign-up's Clerk user, or stops with "already created their account" if someone signed in with it. |

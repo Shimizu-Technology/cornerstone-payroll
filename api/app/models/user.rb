@@ -57,7 +57,7 @@ class User < ApplicationRecord
 
   # Every login has an email except an employee-app login that signs in with
   # its phone instead (phone_sign_in?).
-  validates :email, presence: true, unless: :phone_sign_in?
+  validates :email, presence: true, unless: -> { phone_sign_in? || released_phone_sign_up? }
   validates :email, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }, allow_nil: true
   validates :sign_in_phone_e164, uniqueness: true, format: { with: SIGN_IN_PHONE_PATTERN }, allow_nil: true
   validate :sign_in_phone_only_for_employee_logins
@@ -198,6 +198,12 @@ class User < ApplicationRecord
   # sign-in phone (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
   def phone_sign_in?
     portal_employee? && sign_in_phone_e164.present? && email.blank?
+  end
+
+  # A phone sign-up that closed before anyone signed in, whose number was
+  # freed for someone else (EmployeeLinks.release_closed_phone_sign_ups!).
+  def released_phone_sign_up?
+    portal_employee? && !active? && clerk_id.blank? && email.blank? && sign_in_phone_e164.blank?
   end
 
   # The normalized sign-in phone (E.164, +1 only), or nil when it isn't one.

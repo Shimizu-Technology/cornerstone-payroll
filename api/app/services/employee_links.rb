@@ -129,6 +129,17 @@ module EmployeeLinks
     :phone_code_only
   end
 
+  # Frees a phone held only by phone sign-ups that closed before anyone ever
+  # signed in (never bound, closed with their link), so the number can sign
+  # up again anywhere. Their Clerk users can't bind (no nonce, no pointer).
+  # True when one was freed.
+  def self.release_closed_phone_sign_ups!(phone, keep_user_id: nil)
+    scope = User.portal_employee.where(sign_in_phone_e164: phone, active: false, clerk_id: nil, email: nil,
+      deactivation_reason: "pending_sign_up_closed")
+    scope = scope.where.not(id: keep_user_id) if keep_user_id
+    scope.update_all(sign_in_phone_e164: nil, updated_at: Time.current).positive?
+  end
+
   def self.login_phone_taken?(phone, except_user_id: nil)
     scope = User.where(sign_in_phone_e164: phone)
     scope = scope.where.not(id: except_user_id) if except_user_id

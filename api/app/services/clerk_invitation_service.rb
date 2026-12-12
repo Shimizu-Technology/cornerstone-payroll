@@ -128,6 +128,20 @@ class ClerkInvitationService
     { success: false, error: "Could not reach Clerk API" }
   end
 
+  # Merges into a Clerk user's public metadata (a phone sign-up's new nonce).
+  # Only the backend can write it. Returns { success: }.
+  def update_public_metadata(subject, public_metadata)
+    return { success: false, error: "Invalid Clerk user ID" } unless valid_subject?(subject)
+
+    StagingOutboundPolicy.clerk_target!(email: nil, id: nil)
+    return { success: false, error: "CLERK_SECRET_KEY not configured" } unless configured?
+
+    response = request_json("/users/#{subject}/metadata", Net::HTTP::Patch, { public_metadata: public_metadata })
+    response.is_a?(Net::HTTPSuccess) ? { success: true } : { success: false, status: response.code.to_i }
+  rescue *REQUEST_ERRORS => e
+    { success: false, error: e.class.name }
+  end
+
   # What a Clerk user can sign in with, for a phone sign-in login: its
   # verified phone numbers (sign-in ones, and ones reserved for two-step
   # sign-in), and whether it has any email, password, social, web3 or
