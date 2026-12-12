@@ -2,6 +2,8 @@ import { useId, type FormEvent, type RefObject } from 'react';
 import { ChevronDown, Clock, ShieldAlert, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
+import { ShiftHistory } from '@/components/timekeeping/ShiftReviewExtras';
+import { formatGuamInstant } from '@/lib/guam-instant';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
@@ -139,6 +141,12 @@ interface ShiftFixDrawerProps {
   onAttestEvidenceChange: (value: string) => void;
   onAttestSubmit: (e: FormEvent) => void;
 
+  // Locked-period override (p2.09)
+  canCorrectLocked?: boolean;
+  lockAcknowledged?: boolean;
+  onLockAcknowledgedChange?: (checked: boolean) => void;
+  lockBlocked?: boolean;
+
   isMutationBlocked: boolean;
 }
 
@@ -203,6 +211,10 @@ export function ShiftFixDrawer({
   attestEvidence,
   onAttestEvidenceChange,
   onAttestSubmit,
+  canCorrectLocked = false,
+  lockAcknowledged = false,
+  onLockAcknowledgedChange,
+  lockBlocked = false,
   isMutationBlocked,
 }: ShiftFixDrawerProps) {
   const noteId = useId();
@@ -255,6 +267,7 @@ export function ShiftFixDrawer({
     shift
       && shift.status === 'completed'
       && !isMutationBlocked
+      && !lockBlocked
       && !(staleCorrectionDraft && staleCorrectionDraft.shiftId === shift.id)
       && corrClockIn
       && corrClockOut
@@ -354,6 +367,9 @@ export function ShiftFixDrawer({
                     {reviewStatusLabel(shift.current_review_status)}
                   </Badge>
                   {stillClockedIn && <Badge variant="warning">Still clocked in</Badge>}
+                  {shift.stuck && <Badge variant="danger">Stuck (12+ hrs)</Badge>}
+                  {shift.auto_closure && <Badge variant="warning">Closed automatically</Badge>}
+                  {shift.period_lock && <Badge variant="outline">Locked period</Badge>}
                   {shift.effective.corrected && (
                     <Badge variant="outline">
                       Edited (revision {shift.source_revision.correction_revision})
@@ -430,6 +446,50 @@ export function ShiftFixDrawer({
                       Shifts must be clocked out before they can be approved.
                     </span>
                   </div>
+                </Alert>
+              )}
+
+              {shift.stuck && (
+                <Alert tone="warning">
+                  Open more than 12 hours without a clock-out. The system closes it into review at the 12-hour mark, or a reviewer can clock the worker out on Who&apos;s working.
+                </Alert>
+              )}
+
+              {shift.auto_closure && (
+                <Alert tone="warning">
+                  <p className="font-medium">Closed automatically by the system</p>
+                  <p className="mt-0.5">
+                    Open {shift.auto_closure.threshold_hours} hours without a clock-out, so it was closed at {formatGuamInstant(shift.auto_closure.closed_at)} (Guam time) for review.
+                    Correct it to the time the worker actually stopped.
+                  </p>
+                  {shift.auto_closure.required_details_missing && (shift.auto_closure.missing_details?.length ?? 0) > 0 && (
+                    <p className="mt-1">
+                      It is missing its {(shift.auto_closure.missing_details ?? []).join(' and ')}, so it is also listed in Work details &amp; Unassigned.
+                    </p>
+                  )}
+                </Alert>
+              )}
+
+              {shift.period_lock && (
+                <Alert tone="warning">
+                  <p>
+                    This shift is in the locked period {shift.period_lock.starts_on} to {shift.period_lock.ends_on}.
+                    {canCorrectLocked
+                      ? ' Acknowledge the lock below to make an authorized correction.'
+                      : ' Ask an organization admin to correct it or unlock the period.'}
+                  </p>
+                  {canCorrectLocked && (
+                    <label className="mt-2 flex items-start gap-2 text-sm font-medium text-neutral-900">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 h-4 w-4 shrink-0"
+                        checked={lockAcknowledged}
+                        disabled={isMutationBlocked}
+                        onChange={(e) => onLockAcknowledgedChange?.(e.target.checked)}
+                      />
+                      <span>I am making an authorized change to locked time. It is recorded with my name and reason.</span>
+                    </label>
+                  )}
                 </Alert>
               )}
 
@@ -931,7 +991,7 @@ export function ShiftFixDrawer({
                       type="submit"
                       variant="outline"
                       size="sm"
-                      disabled={isMutationBlocked || !attestReason.trim() || !attestEvidence.trim()}
+                      disabled={isMutationBlocked || lockBlocked || !attestReason.trim() || !attestEvidence.trim()}
                     >
                       Save employer confirmation
                     </Button>
@@ -952,6 +1012,9 @@ export function ShiftFixDrawer({
                   />
                 </summary>
                 <div className="space-y-4 border-t border-neutral-200 px-3.5 py-3 text-xs text-neutral-700">
+                  {/* Full chronological timeline (p2.09) */}
+                  {shift.history && <ShiftHistory events={shift.history} embedded />}
+
                   {/* Original punch */}
                   <section aria-label="Original punch" className="space-y-1">
                     <h4 className="font-semibold text-neutral-900">Original punch (saved permanently)</h4>

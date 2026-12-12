@@ -350,6 +350,7 @@ module Timekeeping
               end
 
               validate_work_date_window!(date)
+              Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: date, to: date, error_class: ConflictError)
 
               entry = TimekeepingTimeOnlyEntry.create!(
                 company: locked_company, grant: locked_grant, user: fresh_user, work_date: date, minutes: duration,

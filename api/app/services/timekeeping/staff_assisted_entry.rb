@@ -8,6 +8,15 @@ module Timekeeping
   # clock action), authored by the reviewer with their reason, plus attendance
   # evidence and an audit log row. It then goes through normal shift review.
   #
+  # The same reviewer can also punch for a worker live (p2.09): clock them in
+  # (#clock_in!) or clock out their open shift at the corrected time they
+  # actually stopped (#clock_out!). Each punch is a manual-recovery punch
+  # authored by the reviewer with their reason, and the shift is reviewed like
+  # any other. A clock-out takes the worker's clock subject and shift FOR
+  # UPDATE, so it can't also complete a shift the worker, a kiosk or the
+  # 12-hour automatic close already completed. No staff path writes time in a
+  # locked period.
+  #
   # Lock order matches ShiftReview's reviewer writes and PhoneClock:
   #   Organization (FOR SHARE) -> Company (FOR SHARE)
   #     -> CompanyModuleSwitch (FOR SHARE via ModuleSwitch.with_open!)
@@ -34,10 +43,7 @@ module Timekeeping
     # claim); like View As, it can never record time for a worker.
     def record!(company:, actor:, employee_id:, action_key:, clocked_in_at:, clocked_out_at:, reason:, recovery_source:,
       refused_clock_action_id: nil, impersonated: false)
-      if impersonated || Current.view_as_grant.present?
-        raise ForbiddenError.new("impersonation_forbidden", "Exit Sign in as or View As before recording time for workers.")
-      end
-
+      refuse_impersonation!(impersonated)
       key = normalize_action_key!(action_key)
       parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Choose a worker.")
       parsed_in = parse_instant!(clocked_in_at, code: "invalid_clock_in_time", message: "Enter when the worker started.")
@@ -85,6 +91,8 @@ module Timekeeping
           raise ValidationError.new("employee_terminated", "This worker was not employed on that date.")
         end
 
+        Timekeeping::PeriodLocks.assert_unlocked!(company_id: ctx[:company].id, from: PayrollBusinessClock.date_for(parsed_in),
+          to: PayrollBusinessClock.date_for(parsed_out), error_class: ConflictError)
         refused_action = validate_refused_action!(ctx, refused_id, clocked_in_at: parsed_in)
 
         overlapping = ctx[:subject].shifts.where(company_id: ctx[:company].id)
@@ -115,7 +123,249 @@ module Timekeeping
       raise ConflictError.new("overlapping_shift", "This time overlaps a shift the worker already has. Refresh and try again.")
     end
 
+    # Opens a shift for the worker at `clocked_in_at` (now, or earlier today
+    # when they forgot to clock in), authored by the reviewer with a reason.
+    def clock_in!(company:, actor:, employee_id:, action_key:, clocked_in_at:, reason:, impersonated: false)
+      refuse_impersonation!(impersonated)
+      key = normalize_action_key!(action_key)
+      parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Choose a worker.")
+      parsed_in = parse_instant!(clocked_in_at, code: "invalid_clock_in_time", message: "Enter when the worker started.")
+      normalized_reason = normalize_reason!(reason)
+
+      with_locked_context(company: company, actor: actor, employee_id: parsed_employee_id, clocked_in_at: parsed_in) do |ctx|
+        fingerprint = build_fingerprint(
+          company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id, actor_user_id: ctx[:actor].id,
+          params: { action: "clock_in", clocked_in_at: parsed_in.iso8601(6), reason: normalized_reason }
+        )
+        if (replayed = replay_or_conflict!(ctx, key, "clock_in", fingerprint))
+          next replayed
+        end
+
+        now = Time.current.floor(6)
+        raise ValidationError.new("future_clock_time", "A clock-in can't be in the future.") if parsed_in > now
+        if parsed_in < now - Timekeeping::PhoneClock::MAX_RECOVERY_SHIFT_SECONDS
+          raise ValidationError.new("invalid_clock_in_time", "Clock a worker in from the last 24 hours here. Record older time as a staff entry.")
+        end
+        termination = ctx[:employee].termination_date
+        if termination && termination <= PayrollBusinessClock.date_for(parsed_in)
+          raise ValidationError.new("employee_terminated", "This worker was not employed on that date.")
+        end
+        calendar = resolve_calendar(ctx[:company].id, parsed_in)
+        Timekeeping::PeriodLocks.assert_unlocked!(company_id: ctx[:company].id, from: calendar[:work_date], to: [ calendar[:work_date], PayrollBusinessClock.today ].max,
+          error_class: ConflictError)
+
+        subject_shifts = ctx[:subject].shifts.where(company_id: ctx[:company].id)
+        if (active = subject_shifts.active.first)
+          raise ConflictError.new("already_clocked_in", "This worker is already clocked in. Clock them out first.",
+            details: accessible_shift_details(ctx, active))
+        end
+        if (overlapping = subject_shifts.overlapping_raw_or_effective_interval(parsed_in, nil).order(:id).first)
+          raise ConflictError.new("overlapping_shift", "This clock-in overlaps a shift the worker already has. Correct that shift in review instead.",
+            details: accessible_shift_details(ctx, overlapping))
+        end
+
+        create_clock_in!(ctx, key: key, fingerprint: fingerprint, clocked_in_at: parsed_in, calendar: calendar, reason: normalized_reason)
+      end
+    rescue ActiveRecord::RecordNotUnique, ActiveRecord::StatementInvalid => error
+      handle_write_conflict!(error)
+    end
+
+    # Clocks the worker out of their open shift at `clocked_out_at`: now, or the
+    # corrected earlier time they actually stopped. An open break ends then too.
+    def clock_out!(company:, actor:, employee_id:, shift_id:, action_key:, clocked_out_at:, reason:, impersonated: false)
+      refuse_impersonation!(impersonated)
+      key = normalize_action_key!(action_key)
+      parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Choose a worker.")
+      parsed_shift_id = parse_positive_id!(shift_id, code: "invalid_shift_id", message: "Choose the open shift to clock out.")
+      parsed_out = parse_instant!(clocked_out_at, code: "invalid_clock_out_time", message: "Enter when the worker stopped.")
+      normalized_reason = normalize_reason!(reason)
+      # The shift is read and authorized under the subject and shift locks, by
+      # the review group the shift itself records. An unknown shift is
+      # reported only to a reviewer assigned to the worker today.
+      with_locked_context(company: company, actor: actor, employee_id: parsed_employee_id, clocked_in_at: nil) do |ctx|
+        shift = ctx[:subject].shifts.where(company_id: ctx[:company].id).lock("FOR UPDATE").find_by(id: parsed_shift_id)
+        unless shift
+          authorize_worker_group!(ctx[:company], ctx[:subject], ctx[:assigned_group_ids], Time.current)
+          raise NotFoundError.new("shift_not_found", "That shift wasn't found for this worker.")
+        end
+        unless Timekeeping::ShiftReview.shift_accessible_to_reviewer?(shift: shift, assigned_group_ids: ctx[:assigned_group_ids], lock: "FOR SHARE")
+          raise ForbiddenError.new("review_group_unauthorized", "You are not assigned to this worker's review group for that time.")
+        end
+        ctx = ctx.merge(review_group_id: Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: shift, lock: "FOR SHARE"))
+
+        fingerprint = build_fingerprint(
+          company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id, actor_user_id: ctx[:actor].id,
+          params: { action: "clock_out", shift_id: shift.id, clocked_out_at: parsed_out.iso8601(6), reason: normalized_reason }
+        )
+        if (replayed = replay_or_conflict!(ctx, key, "clock_out", fingerprint))
+          next replayed
+        end
+
+        unless shift.active?
+          auto_closed = TimekeepingShiftAutoClosure.where(company_id: ctx[:company].id, shift_id: shift.id).exists?
+          raise ConflictError.new(
+            "shift_not_active",
+            auto_closed ? "The system already closed this shift after 12 hours. Correct its clock-out in review." : "This shift was already clocked out. Refresh to see it.",
+            details: { "shift_id" => shift.id.to_s, "status" => shift.status, "auto_closed" => auto_closed }
+          )
+        end
+
+        now = Time.current.floor(6)
+        raise ValidationError.new("future_clock_time", "A clock-out can't be in the future.") if parsed_out > now
+        if parsed_out < Timekeeping::ShiftClosure.earliest_close_at(shift)
+          raise ValidationError.new("invalid_clock_out_time", "The clock-out must be after the clock-in and every recorded break.")
+        end
+        if parsed_out - shift.clocked_in_at > Timekeeping::PhoneClock::MAX_RECOVERY_SHIFT_SECONDS
+          raise ValidationError.new("invalid_clock_out_time", "A shift can't be longer than 24 hours. Enter when the worker actually stopped.")
+        end
+        out_date = PayrollBusinessClock.date_for(parsed_out)
+        Timekeeping::PeriodLocks.assert_unlocked!(company_id: ctx[:company].id, from: shift.clock_in_work_date, to: out_date, error_class: ConflictError)
+        if (overlapping = Timekeeping::ShiftClosure.overlapping_shift(shift, parsed_out))
+          raise ConflictError.new("overlapping_shift", "This clock-out overlaps a shift the worker already has. Correct that shift in review instead.",
+            details: accessible_shift_details(ctx, overlapping))
+        end
+
+        create_clock_out!(ctx, shift: shift, key: key, fingerprint: fingerprint, clocked_out_at: parsed_out, reason: normalized_reason, now: now)
+      end
+    rescue ActiveRecord::RecordNotUnique, ActiveRecord::StatementInvalid => error
+      handle_write_conflict!(error)
+    end
+
     private
+
+    def refuse_impersonation!(impersonated)
+      return unless impersonated || Current.view_as_grant.present?
+
+      raise ForbiddenError.new("impersonation_forbidden", "Exit Sign in as or View As before recording time for workers.")
+    end
+
+    def handle_write_conflict!(error)
+      raise error unless error.is_a?(ActiveRecord::RecordNotUnique) || error.cause.is_a?(PG::ExclusionViolation)
+      if error.message.include?("action_key")
+        raise ConflictError.new("action_key_conflict", "This action key was already used. Refresh and try again.")
+      end
+      if error.message.include?("one_active_per_subject")
+        raise ConflictError.new("already_clocked_in", "This worker is already clocked in. Refresh and try again.")
+      end
+
+      raise ConflictError.new("overlapping_shift", "This time overlaps a shift the worker already has. Refresh and try again.")
+    end
+
+    def replay_or_conflict!(ctx, key, action_type, fingerprint)
+      existing = TimekeepingClockAction.find_by(company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id, action_key: key)
+      return nil unless existing
+
+      unless existing.action_type == action_type && existing.capture_channel == CHANNEL && existing.actor_user_id == ctx[:actor].id &&
+          existing.request_fingerprint.is_a?(String) && ActiveSupport::SecurityUtils.secure_compare(existing.request_fingerprint, fingerprint)
+        raise ConflictError.new("action_key_conflict", "This action key was already used for a different entry.")
+      end
+
+      Result.new(status_code: existing.response_status, payload: existing.outcome_payload, replayed: true)
+    end
+
+    # Name another shift only when this reviewer could open it in review.
+    def accessible_shift_details(ctx, shift)
+      accessible = Timekeeping::ShiftReview.shift_accessible_to_reviewer?(shift: shift, assigned_group_ids: ctx[:assigned_group_ids])
+      accessible ? { "conflicting_shift_id" => shift.id.to_s } : {}
+    end
+
+    def create_clock_in!(ctx, key:, fingerprint:, clocked_in_at:, calendar:, reason:)
+      company = ctx[:company]
+      subject = ctx[:subject]
+      evaluation = Timekeeping::Attendance.evaluate_clock_in(company: company, clock_subject: subject, at: clocked_in_at, enforce_window: false)
+      shift = TimekeepingShift.create!(
+        company: company, clock_subject: subject, module_switch: ctx[:activation], status: "working", entry_source: "manual_recovery",
+        timezone: calendar[:timezone], clocked_in_at: clocked_in_at, clock_in_work_date: calendar[:work_date],
+        workweek_started_on: calendar[:workweek_started_on]
+      )
+      # A punch made by a clock action carries that action's key.
+      punch = create_punch!(ctx, shift, "clock_in", clocked_in_at, calendar, key,
+        { "staff_assisted" => true, "reason" => reason })
+      attendance = Timekeeping::Attendance.record!(
+        company: company, clock_subject: subject, shift: shift, evaluation: evaluation, capture_channel: "staff_assisted"
+      )
+      payload = {
+        "action" => "staff_assisted_clock_in",
+        "action_key" => key,
+        "saved" => true,
+        "employee_id" => ctx[:employee].id,
+        "reason" => reason,
+        "actor_name" => ctx[:actor].name.presence || ctx[:actor].email,
+        "shift" => punch_shift_payload(shift, [ punch ]),
+        "attendance" => Timekeeping::Attendance.shift_payload(attendance)
+      }
+      record_punch_action!(ctx, shift: shift, punch: punch, action_type: "clock_in", key: key, fingerprint: fingerprint, payload: payload,
+        status: 201, audit_action: "timekeeping_shift#staff_assisted_clock_in",
+        audit_metadata: { clocked_in_at: clocked_in_at.iso8601(6), reason: reason, attendance_status: attendance.attendance_status })
+    end
+
+    def create_clock_out!(ctx, shift:, key:, fingerprint:, clocked_out_at:, reason:, now:)
+      prior_status = shift.status
+      closed = Timekeeping::ShiftClosure.close!(shift: shift, clocked_out_at: clocked_out_at, break_end_key: derived_punch_key(key, "break"))
+      corrected = (now - clocked_out_at) > 60
+      punch = create_punch!(ctx, shift, "clock_out", clocked_out_at, closed[:calendar], key,
+        { "staff_assisted" => true, "reason" => reason, "corrected" => corrected })
+      recovery = TimekeepingRecoveryEvent.create!(
+        company: ctx[:company], clock_subject: ctx[:subject], employee: ctx[:employee], shift: shift, module_switch: ctx[:activation],
+        actor_user: ctx[:actor], employee_account_link: nil, recovery_kind: "missed_clock_out", recovery_source: "missed_punch",
+        reason: reason, occurred_at: now, work_date: shift.clock_in_work_date, workweek_started_on: shift.workweek_started_on,
+        timezone: shift.timezone, client_action_key: key,
+        changes_summary: {
+          "summary" => corrected ? "Staff clocked the worker out at a corrected time" : "Staff clocked the worker out",
+          "staff_assisted" => true,
+          "before" => { "status" => prior_status, "clocked_out_at" => nil },
+          "after" => {
+            "status" => "completed",
+            "clocked_out_at" => format_instant(shift.clocked_out_at),
+            "worked_seconds" => shift.worked_seconds,
+            "closed_break_id" => closed[:closed_break]&.id&.to_s
+          }
+        }
+      )
+      payload = {
+        "action" => "staff_assisted_clock_out",
+        "action_key" => key,
+        "saved" => true,
+        "employee_id" => ctx[:employee].id,
+        "reason" => reason,
+        "corrected" => corrected,
+        "actor_name" => ctx[:actor].name.presence || ctx[:actor].email,
+        "shift" => punch_shift_payload(shift, shift.punches.where(company_id: shift.company_id).order(:occurred_at, :id).to_a),
+        "recovery" => { "id" => recovery.id.to_s, "recovery_kind" => recovery.recovery_kind, "reason" => recovery.reason }
+      }
+      record_punch_action!(ctx, shift: shift, punch: punch, action_type: "clock_out", key: key, fingerprint: fingerprint, payload: payload,
+        status: 200, audit_action: "timekeeping_shift#staff_assisted_clock_out",
+        audit_metadata: { clocked_out_at: clocked_out_at.iso8601(6), corrected: corrected, reason: reason, recovery_event_id: recovery.id,
+                          closed_break_id: closed[:closed_break]&.id, worked_seconds: shift.worked_seconds })
+    end
+
+    def punch_shift_payload(shift, punches)
+      {
+        "id" => shift.id.to_s,
+        "status" => shift.status,
+        "entry_source" => shift.entry_source,
+        "clocked_in_at" => format_instant(shift.clocked_in_at),
+        "clocked_out_at" => format_instant(shift.clocked_out_at),
+        "clock_in_work_date" => shift.clock_in_work_date.iso8601,
+        "worked_seconds" => shift.worked_seconds,
+        "punch_ids" => punches.map { |punch| punch.id.to_s }
+      }
+    end
+
+    def record_punch_action!(ctx, shift:, punch:, action_type:, key:, fingerprint:, payload:, status:, audit_action:, audit_metadata:)
+      TimekeepingClockAction.create!(
+        company: ctx[:company], clock_subject: ctx[:subject], employee: ctx[:employee], shift: shift, punch: punch, actor_user: ctx[:actor],
+        employee_account_link: nil, capture_channel: CHANNEL, action_type: action_type, action_key: key, request_fingerprint: fingerprint,
+        outcome_kind: "succeeded", response_status: status, outcome_payload: payload
+      )
+      AuditLog.record!(
+        user: ctx[:actor], organization_id: ctx[:company].organization_id, company_id: ctx[:company].id, action: audit_action,
+        record_type: "TimekeepingShift", record_id: shift.id,
+        metadata: { shift_id: shift.id, clock_subject_id: ctx[:subject].id, employee_id: ctx[:employee].id, punch_id: punch.id,
+                    review_group_id: ctx[:review_group_id] }.merge(audit_metadata)
+      )
+      Result.new(status_code: status, payload: payload, replayed: false)
+    end
 
     def with_locked_context(company:, actor:, employee_id:, clocked_in_at:)
       raise ForbiddenError if Current.view_as_grant.present?
@@ -159,15 +409,7 @@ module Timekeeping
               end
 
               subject = lock_or_create_subject!(locked_company, locked_employee)
-              group_id = TimekeepingWorkerAssignment
-                .where(company_id: locked_company.id, clock_subject_id: subject.id)
-                .where("assigned_at <= ? AND (superseded_at IS NULL OR superseded_at > ?)", clocked_in_at, clocked_in_at)
-                .order(version: :desc, assigned_at: :desc, id: :desc)
-                .lock("FOR SHARE")
-                .pick(:review_group_id)
-              unless group_id && assigned_group_ids.include?(group_id)
-                raise ForbiddenError.new("review_group_unauthorized", "You are not assigned to this worker's review group for that time.")
-              end
+              group_id = clocked_in_at && authorize_worker_group!(locked_company, subject, assigned_group_ids, clocked_in_at)
 
               yield(
                 company: locked_company,
@@ -182,6 +424,22 @@ module Timekeeping
           end
         end
       end
+    end
+
+    # The review group the worker was assigned to at `at`, which the reviewer
+    # must hold. Reads the assignment under a FOR SHARE lock.
+    def authorize_worker_group!(company, subject, assigned_group_ids, at)
+      group_id = TimekeepingWorkerAssignment
+        .where(company_id: company.id, clock_subject_id: subject.id)
+        .where("assigned_at <= ? AND (superseded_at IS NULL OR superseded_at > ?)", at, at)
+        .order(version: :desc, assigned_at: :desc, id: :desc)
+        .lock("FOR SHARE")
+        .pick(:review_group_id)
+      unless group_id && assigned_group_ids.include?(group_id)
+        raise ForbiddenError.new("review_group_unauthorized", "You are not assigned to this worker's review group for that time.")
+      end
+
+      group_id
     end
 
     def lock_or_create_subject!(company, employee)

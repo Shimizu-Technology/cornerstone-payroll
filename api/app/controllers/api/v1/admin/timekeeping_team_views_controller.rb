@@ -13,7 +13,7 @@ module Api
 
         prepend_before_action :mark_private_no_store
         before_action :require_module_enabled!
-        before_action :forbid_impersonated_writes!, only: :create_staff_assisted_entry
+        before_action :forbid_impersonated_writes!, only: %i[create_staff_assisted_entry create_staff_assisted_clock_in create_staff_assisted_clock_out]
 
         def whos_working
           render json: activity.whos_working_payload(company: current_company, actor: current_user)
@@ -42,7 +42,44 @@ module Api
           render json: result.payload, status: result.status_code
         end
 
+        # A reviewer clocks a worker in, live or earlier today (p2.09).
+        def create_staff_assisted_clock_in
+          skip_default_audit_log!
+          input = request.request_parameters
+          render_result Timekeeping::StaffAssistedEntry.new.clock_in!(
+            company: current_company,
+            actor: current_user,
+            employee_id: input["employee_id"],
+            action_key: input["action_key"],
+            clocked_in_at: input["clocked_in_at"],
+            reason: input["reason"],
+            impersonated: impersonated_session?
+          )
+        end
+
+        # A reviewer clocks a worker out of their open shift, now or at the
+        # corrected time they actually stopped (p2.09).
+        def create_staff_assisted_clock_out
+          skip_default_audit_log!
+          input = request.request_parameters
+          render_result Timekeeping::StaffAssistedEntry.new.clock_out!(
+            company: current_company,
+            actor: current_user,
+            employee_id: input["employee_id"],
+            shift_id: input["shift_id"],
+            action_key: input["action_key"],
+            clocked_out_at: input["clocked_out_at"],
+            reason: input["reason"],
+            impersonated: impersonated_session?
+          )
+        end
+
         private
+
+        def render_result(result)
+          response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+          render json: result.payload, status: result.status_code
+        end
 
         def activity
           @activity ||= Timekeeping::TeamActivity.new

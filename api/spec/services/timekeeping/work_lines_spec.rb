@@ -69,4 +69,18 @@ RSpec.describe Timekeeping::WorkLines do
       expect(missing(work_date: work_date, client_id: 1, category_id: 2, category_source_id: 10)).to eq([])
     end
   end
+
+  describe ".session_lock_range" do
+    let(:overnight) { Struct.new(:clock_in_work_date, :clock_out_work_date).new(Date.new(2026, 12, 5), Date.new(2026, 12, 6)) }
+
+    it "spans an overnight session's raw dates, so a lock on the second day is caught" do
+      session = { clock_in_work_date: Date.new(2026, 12, 5), clock_out_work_date: Date.new(2026, 12, 6) }
+      expect(described_class.session_lock_range(overnight, session)).to eq([ Date.new(2026, 12, 5), Date.new(2026, 12, 6) ])
+    end
+
+    it "adds the corrected dates to the raw ones" do
+      session = { clock_in_work_date: Date.new(2026, 12, 3), clock_out_work_date: Date.new(2026, 12, 4) }
+      expect(described_class.session_lock_range(overnight, session)).to eq([ Date.new(2026, 12, 3), Date.new(2026, 12, 6) ])
+    end
+  end
 end

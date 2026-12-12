@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { controlClassName } from '@/components/ui/field-styles';
 import { WorkLinesCorrectionForm, type CorrectionSubmit } from '@/components/timekeeping/WorkLinesCorrection';
-import { CONFLICT_HELP, errorText, isConflict } from '@/lib/work-line-corrections';
+import { CONFLICT_HELP, LOCKED_HELP, errorText, isConflict, isPeriodLocked } from '@/lib/work-line-corrections';
 import { ApiError } from '@/services/api';
 import {
   timekeepingWorkDetailsApi,
@@ -24,6 +24,7 @@ function dayLabel(isoDay: string): string {
 
 function sourceLabel(item: WorkDetailItem): string {
   if (item.kind === 'day_log') return 'Log my day';
+  if (item.auto_closed) return 'Clock session closed automatically after 12 hours';
   return item.entry_source === 'manual_recovery' ? 'Manual record' : 'Clock session';
 }
 
@@ -90,7 +91,9 @@ function ItemRow({ item, catalog, rules, onChanged, onConflict, approve }: {
       await timekeepingWorkDetailsApi.approveDayLog(item.work_log_id, { expected_version: item.version });
       onChanged(`Approved ${item.employee.name}'s day for ${dayLabel(item.work_date)}.`);
     } catch (err) {
-      if (isConflict(err)) {
+      if (isPeriodLocked(err)) {
+        setApproveError(`${errorText(err, 'This time is in a locked period.')} ${LOCKED_HELP}`);
+      } else if (isConflict(err)) {
         setApproveError(`${errorText(err, 'This day log changed after you opened it.')} ${CONFLICT_HELP}`);
         onConflict();
       } else {

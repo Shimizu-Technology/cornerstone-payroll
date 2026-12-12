@@ -109,9 +109,10 @@ export function isShiftStillClockedIn(shift: TimekeepingShiftReviewItem): boolea
 
 /**
  * Only clean, completed, non-self-reviewed waiting shifts qualify for one-click Approve.
- * Overtime, location, exception, or active/incomplete shifts route through the Review drawer.
+ * Overtime, location, exception, locked-period, stuck/uncorrected auto-closed, or active shifts route through the Review drawer.
  */
 export function canOneClickApprove(shift: TimekeepingShiftReviewItem): boolean {
+  const uncorrectedAutoClose = Boolean(shift.auto_closure) && !shift.effective?.corrected;
   return (
     shift.current_review_status === 'pending'
     && shift.status === 'completed'
@@ -122,12 +123,28 @@ export function canOneClickApprove(shift: TimekeepingShiftReviewItem): boolean {
     && !shift.has_exceptions
     && shift.exceptions.length === 0
     && !shift.attendance?.unscheduled_review_required
+    && !shift.period_lock
+    && !shift.stuck
+    && !uncorrectedAutoClose
   );
 }
 
+/**
+ * Whether a shift may join a bulk review. A shift the system closed at the
+ * 12-hour mark has a guessed clock-out, so it needs a reviewer's correction
+ * before anyone can approve it in bulk.
+ */
+export function isBulkReviewEligible(shift: TimekeepingShiftReviewItem): boolean {
+  const uncorrectedAutoClose = Boolean(shift.auto_closure) && !shift.effective?.corrected;
+  return !shift.self_review_blocked && shift.status === 'completed' && !shift.period_lock && !uncorrectedAutoClose;
+}
+
 export function shiftNeedsAttention(shift: TimekeepingShiftReviewItem): boolean {
+  const uncorrectedAutoClose = Boolean(shift.auto_closure) && !shift.effective?.corrected;
   return (
     isShiftStillClockedIn(shift)
+    || Boolean(shift.stuck)
+    || uncorrectedAutoClose
     || shift.has_exceptions
     || shift.exceptions.length > 0
     || Boolean(shift.location_flagged)
@@ -286,8 +303,9 @@ export function decisionReasonRequired(
   status: ShiftDecisionStatus,
   overtimeStatus: OvertimeAuthorizationStatus,
   hasTimeEdits = false,
+  lockOverride = false,
 ): boolean {
-  return status !== 'approved' || overtimeStatus === 'denied_unauthorized' || hasTimeEdits;
+  return status !== 'approved' || overtimeStatus === 'denied_unauthorized' || hasTimeEdits || lockOverride;
 }
 
 export function decisionReasonLabel(required: boolean): string {

@@ -4,7 +4,7 @@ import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { controlClassName } from '@/components/ui/field-styles';
 import {
-  CONFLICT_HELP, EXPORT_CONFIRM_LABEL, EXPORT_CONFIRM_MISSING, createActionKey, errorText, isConflict, isExportAcknowledgementRequired,
+  CONFLICT_HELP, EXPORT_CONFIRM_LABEL, EXPORT_CONFIRM_MISSING, LOCKED_HELP, createActionKey, errorText, isConflict, isExportAcknowledgementRequired, isPeriodLocked,
 } from '@/lib/work-line-corrections';
 import type { WorkDetailLine } from '@/services/timekeeping-work-details';
 import {
@@ -171,6 +171,9 @@ export function WorkLinesCorrectionForm({ label, lines: savedLines, workDate, to
         // Nothing was saved. Show the confirmation and keep the lines, reason and action key for the next Save.
         setExportRequired(true);
         setError(`${errorText(err, 'This time is in a saved export.')} Tick the box below, then save again.`);
+      } else if (isPeriodLocked(err)) {
+        // Not a stale version: keep the form as typed and say where the lock can be lifted.
+        setError(`${errorText(err, 'This time is in a locked period.')} ${LOCKED_HELP}`);
       } else if (isConflict(err)) {
         // The version is stale: reload so a second Save carries the current one while keeping the conflict notice in view.
         const message = `${errorText(err, 'This work changed after you opened it.')} ${CONFLICT_HELP}`;
