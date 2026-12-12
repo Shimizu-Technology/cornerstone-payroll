@@ -59,6 +59,8 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
   const [savedMessage, setSavedMessage] = useState<string>();
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [busy, runSingle] = useSingleFlight();
+  // Fields lock while a save is in flight: the server's answer replaces what they hold, so nothing typed meanwhile is lost.
+  const locked = readOnly || busy;
   const dirty = !sameJson(state, saved);
 
   useEffect(() => {
@@ -178,29 +180,29 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
             <Segmented<WebsiteTemplateKey>
               label="Template"
               value={state.template_key}
-              disabled={readOnly}
+              disabled={locked}
               onChange={(template_key) => setState((current) => ({ ...current, template_key }))}
               options={(Object.keys(TEMPLATE_LABELS) as WebsiteTemplateKey[]).map((key) => ({ value: key, label: TEMPLATE_LABELS[key] }))}
             />
             <div className="grid gap-3 sm:grid-cols-2">
-              <Input label="Business name on the site" value={state.branding.display_name ?? ''} maxLength={200} disabled={readOnly} onChange={(event) => setBranding({ display_name: event.target.value })} />
-              <Input label="Tagline (optional)" value={state.branding.tagline ?? ''} maxLength={200} disabled={readOnly} onChange={(event) => setBranding({ tagline: event.target.value })} />
+              <Input label="Business name on the site" value={state.branding.display_name ?? ''} maxLength={200} disabled={locked} onChange={(event) => setBranding({ display_name: event.target.value })} />
+              <Input label="Tagline (optional)" value={state.branding.tagline ?? ''} maxLength={200} disabled={locked} onChange={(event) => setBranding({ tagline: event.target.value })} />
               <div className="sm:col-span-2">
-                <Input label="Logo web address (optional, https://)" value={state.branding.logo_url ?? ''} maxLength={500} inputMode="url" autoCapitalize="none" spellCheck={false} disabled={readOnly} onChange={(event) => setBranding({ logo_url: event.target.value })} />
+                <Input label="Logo web address (optional, https://)" value={state.branding.logo_url ?? ''} maxLength={500} inputMode="url" autoCapitalize="none" spellCheck={false} disabled={locked} onChange={(event) => setBranding({ logo_url: event.target.value })} />
               </div>
-              <ColorField label="Brand color (optional)" value={primary} placeholder={TEMPLATE_COLOR_DEFAULTS[state.template_key].primary} disabled={readOnly} onChange={(primary_color) => setBranding({ primary_color })}
+              <ColorField label="Brand color (optional)" value={primary} placeholder={TEMPLATE_COLOR_DEFAULTS[state.template_key].primary} disabled={locked} onChange={(primary_color) => setBranding({ primary_color })}
                 feedback={colorFeedback} />
-              <ColorField label="Accent color (optional)" value={accent} placeholder={TEMPLATE_COLOR_DEFAULTS[state.template_key].accent} disabled={readOnly} onChange={(accent_color) => setBranding({ accent_color })}
+              <ColorField label="Accent color (optional)" value={accent} placeholder={TEMPLATE_COLOR_DEFAULTS[state.template_key].accent} disabled={locked} onChange={(accent_color) => setBranding({ accent_color })}
                 feedback={accentProblem ? { tone: 'warn', text: accentProblem } : accent ? { tone: 'ok', text: 'Readable as lines and icons on white.' } : null} />
-              <Input label="Office phone (optional)" type="tel" value={state.branding.contact_phone ?? ''} maxLength={200} disabled={readOnly} onChange={(event) => setBranding({ contact_phone: event.target.value })} />
-              <Input label="Office email (optional)" type="email" value={state.branding.contact_email ?? ''} maxLength={200} autoCapitalize="none" spellCheck={false} disabled={readOnly} onChange={(event) => setBranding({ contact_email: event.target.value })} />
+              <Input label="Office phone (optional)" type="tel" value={state.branding.contact_phone ?? ''} maxLength={200} disabled={locked} onChange={(event) => setBranding({ contact_phone: event.target.value })} />
+              <Input label="Office email (optional)" type="email" value={state.branding.contact_email ?? ''} maxLength={200} autoCapitalize="none" spellCheck={false} disabled={locked} onChange={(event) => setBranding({ contact_email: event.target.value })} />
               <div className="space-y-1.5 sm:col-span-2">
                 <label htmlFor={`${ids}-address`} className={FIELD_LABEL}>Office address (optional)</label>
-                <Textarea id={`${ids}-address`} rows={2} maxLength={500} value={state.branding.address ?? ''} disabled={readOnly} onChange={(event) => setBranding({ address: event.target.value })} />
+                <Textarea id={`${ids}-address`} rows={2} maxLength={500} value={state.branding.address ?? ''} disabled={locked} onChange={(event) => setBranding({ address: event.target.value })} />
               </div>
               <div className="space-y-1.5 sm:col-span-2">
                 <label htmlFor={`${ids}-hours`} className={FIELD_LABEL}>Office hours (optional)</label>
-                <Textarea id={`${ids}-hours`} rows={2} maxLength={500} value={state.branding.business_hours ?? ''} disabled={readOnly} onChange={(event) => setBranding({ business_hours: event.target.value })} />
+                <Textarea id={`${ids}-hours`} rows={2} maxLength={500} value={state.branding.business_hours ?? ''} disabled={locked} onChange={(event) => setBranding({ business_hours: event.target.value })} />
               </div>
             </div>
           </section>
@@ -210,14 +212,14 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
               <h3 id={`${ids}-seo`} className="text-base font-bold text-neutral-950">Search and sharing</h3>
               <p className="text-sm text-neutral-600">What search engines and shared links show for your site.</p>
             </div>
-            <Input label="Site title (optional)" helperText="Shown on browser tabs and in search results. Write %s where each page’s name goes, like “%s | Example Firm”." value={state.seo_metadata.title_template ?? ''} maxLength={200} disabled={readOnly} onChange={(event) => setSeo({ title_template: event.target.value })} />
+            <Input label="Site title (optional)" helperText="Shown on browser tabs and in search results. Write %s where each page’s name goes, like “%s | Example Firm”." value={state.seo_metadata.title_template ?? ''} maxLength={200} disabled={locked} onChange={(event) => setSeo({ title_template: event.target.value })} />
             <div className="space-y-1.5">
               <label htmlFor={`${ids}-description`} className={FIELD_LABEL}>Site description (optional)</label>
-              <Textarea id={`${ids}-description`} rows={2} maxLength={500} value={state.seo_metadata.default_description ?? ''} disabled={readOnly} onChange={(event) => setSeo({ default_description: event.target.value })} />
+              <Textarea id={`${ids}-description`} rows={2} maxLength={500} value={state.seo_metadata.default_description ?? ''} disabled={locked} onChange={(event) => setSeo({ default_description: event.target.value })} />
             </div>
-            <Input label="Picture for shared links (optional, https://)" value={state.seo_metadata.og_image_url ?? ''} maxLength={500} inputMode="url" autoCapitalize="none" spellCheck={false} disabled={readOnly} onChange={(event) => setSeo({ og_image_url: event.target.value })} />
+            <Input label="Picture for shared links (optional, https://)" value={state.seo_metadata.og_image_url ?? ''} maxLength={500} inputMode="url" autoCapitalize="none" spellCheck={false} disabled={locked} onChange={(event) => setSeo({ og_image_url: event.target.value })} />
             <label className="flex min-h-11 items-center gap-3 text-sm font-medium text-neutral-800">
-              <input type="checkbox" className="h-5 w-5 rounded border-neutral-300" checked={state.seo_metadata.robots_index !== false} disabled={readOnly} onChange={(event) => setSeo({ robots_index: event.target.checked })} />
+              <input type="checkbox" className="h-5 w-5 rounded border-neutral-300" checked={state.seo_metadata.robots_index !== false} disabled={locked} onChange={(event) => setSeo({ robots_index: event.target.checked })} />
               Let search engines list this site
             </label>
           </section>
@@ -232,18 +234,18 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
                 options={state.pages.map((item) => ({ value: item.page_key, label: PAGE_LABELS[item.page_key] }))}
               />
               <div className="grid gap-3 sm:grid-cols-2">
-                <Input label="Page name in the menu" value={page.title} maxLength={200} disabled={readOnly} onChange={(event) => updatePage({ title: event.target.value })} />
+                <Input label="Page name in the menu" value={page.title} maxLength={200} disabled={locked} onChange={(event) => updatePage({ title: event.target.value })} />
                 <Input label="Page address" value={page.slug === '/' ? '/' : `/${page.slug}`} disabled readOnly helperText="Set by the template." />
-                <Input label="Search title for this page (optional)" value={page.seo_title} maxLength={200} disabled={readOnly} onChange={(event) => updatePage({ seo_title: event.target.value })} />
-                <Input label="Search description for this page (optional)" value={page.seo_description} maxLength={500} disabled={readOnly} onChange={(event) => updatePage({ seo_description: event.target.value })} />
+                <Input label="Search title for this page (optional)" value={page.seo_title} maxLength={200} disabled={locked} onChange={(event) => updatePage({ seo_title: event.target.value })} />
+                <Input label="Search description for this page (optional)" value={page.seo_description} maxLength={500} disabled={locked} onChange={(event) => updatePage({ seo_description: event.target.value })} />
               </div>
               {page.page_key !== 'home' && (
                 <label className="flex min-h-11 items-center gap-3 text-sm font-medium text-neutral-800">
-                  <input type="checkbox" className="h-5 w-5 rounded border-neutral-300" checked={page.visible} disabled={readOnly} onChange={(event) => updatePage({ visible: event.target.checked })} />
+                  <input type="checkbox" className="h-5 w-5 rounded border-neutral-300" checked={page.visible} disabled={locked} onChange={(event) => updatePage({ visible: event.target.checked })} />
                   Show this page on the site
                 </label>
               )}
-              <SectionListEditor sections={page.sections} template={state.template_key} disabled={readOnly} onChange={(sections) => updatePage({ sections })} />
+              <SectionListEditor sections={page.sections} template={state.template_key} disabled={locked} onChange={(sections) => updatePage({ sections })} />
             </section>
           )}
         </div>

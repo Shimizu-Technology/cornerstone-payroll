@@ -672,4 +672,30 @@ describe('WebsiteAdmin R1 follow-ups', () => {
     expect(within(dialog).getByRole('link', { name: 'visitor@example.test' }).className).toContain('min-h-11');
     expect(within(dialog).getByRole('link', { name: '671-555-0100' }).className).toContain('min-h-11');
   });
+
+  it('locks the editor while a save is pending, so nothing typed meanwhile is overwritten, and unlocks when it settles', async () => {
+    let finishSave: (value: unknown) => void = () => undefined;
+    mocks.website.savePage.mockReturnValue(new Promise((resolve) => { finishSave = resolve; }));
+    const user = userEvent.setup();
+    renderAt('/settings/website?tab=content');
+    const heading = await screen.findByLabelText('Heading');
+    await user.clear(heading);
+    await user.type(heading, 'Saved heading');
+    await user.click(screen.getByRole('button', { name: /Save changes/ }));
+    await waitFor(() => expect(mocks.website.savePage).toHaveBeenCalledTimes(1));
+    for (const label of ['Heading', 'Business name on the site', 'Site title (optional)', 'Page name in the menu']) {
+      expect((screen.getByLabelText(label) as HTMLInputElement).disabled).toBe(true);
+    }
+    expect((screen.getByRole('button', { name: 'Add section' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('radio', { name: 'Small business employer' }) as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      finishSave({ page: { ...pages()[0], sections: [{ id: 'hero-main', type: 'hero', heading: 'Saved heading', cta_label: 'Contact us', cta_url: '/contact' }] } });
+    });
+    expect(await screen.findByText('Everything is saved.')).toBeTruthy();
+    const unlocked = screen.getByLabelText('Heading') as HTMLInputElement;
+    expect(unlocked.disabled).toBe(false);
+    expect(unlocked.value).toBe('Saved heading');
+  });
 });
+
