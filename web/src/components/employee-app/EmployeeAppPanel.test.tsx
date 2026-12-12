@@ -32,6 +32,53 @@ function openPanel(access: EmployeeAppAccess, audience: 'client' | 'admin' = 'cl
 describe('Employee app panel', () => {
   afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); auth.isClientViewer = false; });
 
+  it('lets a client manager unlock and turn off access, and sends resets and printed codes to Cornerstone', async () => {
+    const manager = { ...employee, invite_delivery: 'email' as const, status: 'locked' as const, locked_until: '2099-06-30T09:00:00Z', can_unlock: true, can_revoke: true };
+    const user = openPanel(manager);
+    expect(await screen.findByRole('button', { name: 'Unlock sign-up' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Reset sign-up' })).toBeNull();
+    expect(screen.getByText('If they need to start their sign-up over, ask Cornerstone to reset this sign-up.')).toBeTruthy();
+
+    mocks.post.mockResolvedValueOnce({ data: { ...manager, status: 'invited', locked_until: null } });
+    await user.click(screen.getByRole('button', { name: 'Unlock sign-up' }));
+    await user.click(within(screen.getByRole('dialog', { name: 'Unlock sign-up' })).getByRole('button', { name: 'Unlock sign-up' }));
+    expect(mocks.post).toHaveBeenCalledWith('/client/employees/5/employee_app/unlock',
+      { access_id: 10, delivery: undefined, reason: undefined, confirm_same_person_email: false }, { companyId: 1 });
+    expect(await screen.findByText('Sign-up unlocked.')).toBeTruthy();
+
+    mocks.post.mockResolvedValue({ data: { ...manager, status: 'revoked' } });
+    await user.click(screen.getByRole('button', { name: 'Turn off app access' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Turn off app access' }));
+    expect(dialog.getByText(/including their pay stubs and tax forms there.*You can invite them again later\./)).toBeTruthy();
+    const confirm = dialog.getByRole('button', { name: 'Turn off app access' });
+    expect(confirm).toHaveProperty('disabled', true);
+    await user.type(dialog.getByRole('textbox', { name: 'Reason (required)' }), 'Left the restaurant');
+    await user.click(confirm);
+    expect(mocks.post).toHaveBeenCalledWith('/client/employees/5/employee_app/revoke',
+      { access_id: 10, delivery: undefined, reason: 'Left the restaurant', confirm_same_person_email: false }, { companyId: 1 });
+    expect(await screen.findByText('App access turned off.')).toBeTruthy();
+  });
+
+  it('tells a manager when only Cornerstone can give a signed-up employee their access back', async () => {
+    const user = openPanel({ ...employee, status: 'active', invite_delivery: 'email', can_unlock: true, can_revoke: true, reinvite_needs_staff: true });
+    await user.click(await screen.findByRole('button', { name: 'Turn off app access' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Turn off app access' }));
+    expect(dialog.getByText(/To give it back later, ask Cornerstone to invite them again\./)).toBeTruthy();
+    expect(dialog.queryByText(/You can invite them again later/)).toBeNull();
+  });
+
+  it('tells a client manager to ask Cornerstone for a printed code when there is no email', async () => {
+    openPanel({ ...employee, status: 'not_invited', access_id: null, email: null, can_invite: true, can_unlock: true, can_revoke: true });
+    expect(await screen.findByText('No personal email? Ask Cornerstone for a printed code.')).toBeTruthy();
+  });
+
+  it('gives a client viewer no unlock or turn-off actions', async () => {
+    auth.isClientViewer = true;
+    openPanel({ ...employee, status: 'locked', locked_until: '2099-06-30T09:00:00Z', can_manage_invites: false, can_unlock: false, can_revoke: false });
+    expect(await screen.findByText(/A manager on your team can unlock it/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Unlock sign-up|Turn off app access|Reset sign-up/ })).toBeNull();
+  });
+
   it('explains why an invite cannot be sent while the company is off', async () => {
     openPanel({ ...employee, enabled: false, status: 'not_invited', can_invite: true });
     expect(await screen.findByText("The employee app isn't turned on for this company yet.")).toBeTruthy();
@@ -73,7 +120,7 @@ describe('Employee app panel', () => {
     await user.click(done);
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('ABCDE-FGHJK')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Revoke access' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Turn off app access' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Reset sign-up' })).toBeNull();
   });
 
@@ -152,13 +199,13 @@ describe('Employee app panel', () => {
   it('requires a reason before staff can revoke', async () => {
     const user = openPanel({ ...employee, staff_actions: true }, 'admin');
     mocks.post.mockResolvedValue({ data: { ...employee, staff_actions: true, status: 'revoked' } });
-    await user.click(await screen.findByRole('button', { name: 'Revoke access' }));
+    await user.click(await screen.findByRole('button', { name: 'Turn off app access' }));
     const dialog = within(screen.getByRole('dialog'));
-    const revoke = dialog.getByRole('button', { name: 'Revoke access' });
+    const revoke = dialog.getByRole('button', { name: 'Turn off app access' });
     expect(revoke).toHaveProperty('disabled', true);
-    await user.type(dialog.getByRole('textbox', { name: 'Reason' }), 'Employee request');
+    await user.type(dialog.getByRole('textbox', { name: 'Reason (required)' }), 'Employee request');
     await user.click(revoke);
-    expect(await screen.findByText('App access revoked.')).toBeTruthy();
+    expect(await screen.findByText('App access turned off.')).toBeTruthy();
     expect(mocks.post).toHaveBeenCalledWith('/admin/employees/5/employee_app/revoke',
       { access_id: 10, delivery: undefined, confirm_same_person_email: false, reason: 'Employee request' }, { companyId: 1 });
   });
@@ -166,8 +213,8 @@ describe('Employee app panel', () => {
   it.each(['resolves', 'rejects'] as const)('ignores an older access refresh that %s after a successful retry', async (outcome) => {
     const access = { ...employee, staff_actions: true };
     const user = openPanel(access, 'admin');
-    await user.click(await screen.findByRole('button', { name: 'Revoke access' }));
-    const dialog = within(screen.getByRole('dialog', { name: 'Revoke access' }));
+    await user.click(await screen.findByRole('button', { name: 'Turn off app access' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Turn off app access' }));
 
     let resolveRefresh!: (value: { data: EmployeeAppAccess }) => void;
     let rejectRefresh!: (error: Error) => void;
@@ -178,8 +225,8 @@ describe('Employee app panel', () => {
     mocks.post.mockRejectedValueOnce(new Error('Could not revoke access.')).mockResolvedValueOnce({
       data: { ...access, status: 'revoked' },
     });
-    await user.type(dialog.getByRole('textbox', { name: 'Reason' }), 'Employee request');
-    const revoke = dialog.getByRole('button', { name: 'Revoke access' });
+    await user.type(dialog.getByRole('textbox', { name: 'Reason (required)' }), 'Employee request');
+    const revoke = dialog.getByRole('button', { name: 'Turn off app access' });
     await user.click(revoke);
     expect(await dialog.findByRole('alert')).toHaveProperty('textContent', 'Could not revoke access.');
     await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
@@ -196,20 +243,20 @@ describe('Employee app panel', () => {
 
   it('keeps a rejected action and its reason in the same dialog when the refresh fails', async () => {
     const user = openPanel({ ...employee, staff_actions: true }, 'admin');
-    await user.click(await screen.findByRole('button', { name: 'Revoke access' }));
-    const dialog = screen.getByRole('dialog', { name: 'Revoke access' });
+    await user.click(await screen.findByRole('button', { name: 'Turn off app access' }));
+    const dialog = screen.getByRole('dialog', { name: 'Turn off app access' });
     const form = within(dialog);
-    const reason = form.getByRole('textbox', { name: 'Reason' });
+    const reason = form.getByRole('textbox', { name: 'Reason (required)' });
     mocks.post.mockRejectedValueOnce(new Error('Could not revoke access.'));
     mocks.get.mockRejectedValueOnce(new Error('The status request failed.'));
 
     await user.type(reason, 'Employee request');
-    await user.click(form.getByRole('button', { name: 'Revoke access' }));
+    await user.click(form.getByRole('button', { name: 'Turn off app access' }));
 
     expect(await screen.findByText(/Could not refresh employee app status/)).toBeTruthy();
-    expect(screen.getByRole('dialog', { name: 'Revoke access' })).toBe(dialog);
+    expect(screen.getByRole('dialog', { name: 'Turn off app access' })).toBe(dialog);
     expect(form.getByRole('alert')).toHaveProperty('textContent', 'Could not revoke access.');
-    expect(form.getByRole('textbox', { name: 'Reason' })).toHaveProperty('value', 'Employee request');
+    expect(form.getByRole('textbox', { name: 'Reason (required)' })).toHaveProperty('value', 'Employee request');
     await user.click(form.getByRole('button', { name: 'Cancel' }));
     expect(screen.getByText('Invited')).toBeTruthy();
   });
@@ -318,7 +365,7 @@ describe('Employee app panel', () => {
     }, 'admin');
     expect(await screen.findByText('Deactivated')).toBeTruthy();
     expect(screen.queryByText('Active')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Revoke access' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Turn off app access' })).toBeTruthy();
   });
 
   it('sends the explicit company and employee IDs in its read and wave requests', async () => {

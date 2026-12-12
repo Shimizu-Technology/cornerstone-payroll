@@ -1109,7 +1109,7 @@ export function Users() {
                             {twoStepAction(user)}
                             {moveAction(user, 'compact')}
                             {!user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
-                            {user.invitation_pending && roleAssignable(user.role) && (
+                            {user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
                               <Button size="sm" variant="outline" onClick={() => handleResendInvitation(user)} disabled={resendingId === user.id}>
                                 <RefreshCw className={`mr-1 h-4 w-4 ${resendingId === user.id ? 'animate-spin' : ''}`} />
                                 Resend
@@ -1207,7 +1207,7 @@ export function Users() {
                             {twoStepAction(user)}
                             {moveAction(user, 'compact')}
                             {!user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
-                            {user.invitation_pending && roleAssignable(user.role) && (
+                            {user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
                               <Button
                                 size="sm"
                                 variant="outline"

@@ -1,10 +1,10 @@
 # frozen_string_literal: true
 
 module EmployeeLinks
-  # Staff clear a sign-up lock before its 24 hours are up.
+  # Staff or a Client manager clear a sign-up lock before its 24 hours are up.
   class Unlock
     def self.call(link:, actor:, request: nil)
-      EmployeeLinks.require_staff!(actor, link.company)
+      EmployeeLinks.require_access_management!(actor, link.company)
       link.with_lock do
         raise Error, "This sign-up isn't locked" unless link.activation_locked? || link.failed_activation_attempts.positive?
 
