@@ -439,6 +439,7 @@ class StaffRolePolicy
     "api/v1/admin/employee_verification_items#return_to_client" => :manage_client_configuration,
     "api/v1/admin/employee_app_rollouts#change" => :manage_client_configuration,
     "api/v1/admin/employee_app_rollouts#bulk_invite" => :manage_client_configuration,
+    "api/v1/admin/employee_app_rollouts#bulk_resend" => :manage_client_configuration,
     "api/v1/admin/employee_intake_settings#update" => :manage_client_administration,
     "api/v1/admin/reports#update_federal_deposit_schedule_determination" => :manage_filing_review,
     "api/v1/admin/reports#confirm_federal_deposit_schedule_determination" => :manage_client_administration,

@@ -109,9 +109,10 @@ describe('Employee app rollout', () => {
 
   it('polls a running group until it finishes, then reloads everyone’s status', async () => {
     const running = batch({ done: 1, sent: 1, results: [{ id: 21, name: 'Sample One', outcome: 'sent' }] });
-    const finished = batch({ state: 'finished', done: 2, sent: 1, problems: 1, finished_at: '2026-12-12T01:01:00Z', results: [
+    const finished = batch({ state: 'finished', total: 3, done: 3, sent: 1, problems: 1, already_sent: 1, finished_at: '2026-12-12T01:01:00Z', results: [
       { id: 21, name: 'Sample One', outcome: 'sent' },
       { id: 22, name: 'Sample Two', outcome: 'error', message: 'This employee already has an invite. Resend it instead.' },
+      { id: 23, name: 'Waiting Worker', outcome: 'already_sent', message: 'A new invite went out to this person in the last hour.' },
     ] });
     mocks.get.mockImplementation((path: string) => Promise.resolve({ data: path.includes('/batches/') ? finished : { ...rollout, people, invite_batch: running } }));
     render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
@@ -121,6 +122,9 @@ describe('Employee app rollout', () => {
     await waitFor(() => expect(within(progress).getByRole('heading', { name: 'Invites finished' })).toBeTruthy(), { timeout: 5000 });
     expect(mocks.get).toHaveBeenCalledWith('/client/employee_app_rollout/7/batches/90', undefined, expect.objectContaining({ companyId: 7 }));
     expect(within(progress).getByText('This employee already has an invite. Resend it instead.')).toBeTruthy();
+    expect(within(progress).getByRole('status').textContent).toBe('3 of 3 done · 1 sent · 1 skipped · 1 need a look');
+    expect(within(progress).getByText('Skipped (1)')).toBeTruthy();
+    expect(within(progress).getByText('Sent (1)')).toBeTruthy();
     await waitFor(() => expect(mocks.get.mock.calls.filter(([path]) => path === '/client/employee_app_rollout/7')).toHaveLength(2));
   });
 

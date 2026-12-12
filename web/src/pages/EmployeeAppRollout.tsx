@@ -97,7 +97,7 @@ function CompanyRollout({ companyId, companyName, audience, showSettings }: {
             </CardHeader>
             <CardContent className="space-y-4">
               {shownGroup && <InviteGroupProgress batch={shownGroup} companyId={companyId} audience={audience} recordPath={recordPath}
-                onFinished={refresh} onHide={() => setHiddenGroup(shownGroup.id)} />}
+                onFinished={(batch) => { setStarted(batch); refresh(); }} onHide={() => setHiddenGroup(shownGroup.id)} />}
               <InviteList people={rollout.people ?? []} companyId={companyId} audience={audience} enabled={rollout.enabled}
                 canManage={rollout.can_manage_invites} groupRunning={group?.state === 'running'} recordPath={recordPath} refresh={refresh}
                 onStarted={(batch) => { setStarted(batch); setHiddenGroup(null); }} />

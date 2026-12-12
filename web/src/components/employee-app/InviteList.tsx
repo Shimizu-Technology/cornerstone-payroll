@@ -140,11 +140,11 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
       {canAct && (
         <div className="space-y-2">
           <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-            <Button type="button" disabled={groupRunning || invitable.length === 0}
+            <Button type="button" wrap disabled={groupRunning || invitable.length === 0}
               onClick={() => confirm('invite', invitable.map((person) => person.id), 'everyone')}>
               Invite everyone not yet invited ({invitable.length})
             </Button>
-            <Button type="button" variant="outline" disabled={groupRunning || resendable.length === 0}
+            <Button type="button" variant="outline" wrap disabled={groupRunning || resendable.length === 0}
               onClick={() => confirm('resend', resendable.map((person) => person.id), 'everyone')}>
               Resend to everyone still pending ({resendable.length})
             </Button>
@@ -188,6 +188,7 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
         <ul aria-label="Employees" className="divide-y divide-neutral-100 rounded-xl border border-neutral-200 bg-white sm:max-h-[36rem] sm:overflow-y-auto">
           {shown.map((person) => (
             <PersonRow key={person.id} person={person} audience={audience} companyId={companyId} canAct={canAct} canEdit={canManage}
+              selectable={canAct && invitable.length > 0}
               checked={selectedIds.includes(person.id)} recordPath={recordPath}
               onToggle={() => setSelected((previous) => previous.includes(person.id) ? previous.filter((id) => id !== person.id) : [...previous, person.id])}
               editing={editing === person.id} onEdit={(open) => { setEditing(open ? person.id : null); if (open) setNotice(null); }}
@@ -236,12 +237,13 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
   );
 }
 
-function PersonRow({ person, audience, companyId, canAct, canEdit, checked, recordPath, onToggle, editing, onEdit, notice, onSaved }: {
+function PersonRow({ person, audience, companyId, canAct, canEdit, selectable, checked, recordPath, onToggle, editing, onEdit, notice, onSaved }: {
   person: RolloutPerson;
   audience: 'admin' | 'client';
   companyId: number;
   canAct: boolean;
   canEdit: boolean;
+  selectable: boolean;
   checked: boolean;
   recordPath: (employeeId: number) => string;
   onToggle: () => void;
@@ -252,15 +254,17 @@ function PersonRow({ person, audience, companyId, canAct, canEdit, checked, reco
 }) {
   const badge = BADGES[person.state];
   const note = detail(person, audience);
-  const checkboxId = useId();
   return (
-    <li className={`flex gap-3 px-3 py-1 ${checked ? 'bg-primary-50' : ''}`}>
-      <div className="flex w-6 shrink-0 justify-center pt-3.5">
-        {canAct && person.can_invite && (
-          <input id={checkboxId} type="checkbox" className="size-4 accent-primary-700" checked={checked} onChange={onToggle}
-            aria-label={`Select ${person.name}`} />
-        )}
-      </div>
+    <li className={`flex gap-1 py-1 pr-3 ${selectable ? '' : 'pl-3'} ${checked ? 'bg-primary-50' : ''}`}>
+      {selectable && (
+        <div className="flex w-11 shrink-0 justify-center">
+          {canAct && person.can_invite && (
+            <label className="flex size-11 cursor-pointer items-center justify-center">
+              <input type="checkbox" className="size-4 accent-primary-700" checked={checked} onChange={onToggle} aria-label={`Select ${person.name}`} />
+            </label>
+          )}
+        </div>
+      )}
       <div className="min-w-0 flex-1 sm:grid sm:grid-cols-[minmax(10rem,14rem)_1fr_auto] sm:items-start sm:gap-x-4">
         <div className="flex flex-wrap items-center justify-between gap-x-3 sm:contents">
           <Link className={`${textLink} sm:col-start-1 sm:row-start-1`} to={recordPath(person.id)}>{person.name}</Link>
@@ -298,6 +302,13 @@ function EmailEditor({ person, audience, companyId, onCancel, onSaved }: {
   const [error, setError] = useState('');
   const [samePersonRequired, setSamePersonRequired] = useState(false);
   const [samePerson, setSamePerson] = useState(false);
+
+  // A same-person confirmation covers only the address it was given for.
+  function change(next: string) {
+    setValue(next);
+    setSamePerson(false);
+    setSamePersonRequired(false);
+  }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -346,8 +357,8 @@ function EmailEditor({ person, audience, companyId, onCancel, onSaved }: {
         <label htmlFor={inputId} className="text-sm font-semibold">Email for {person.name}</label>
         <Input id={inputId} type="email" inputMode="email" autoComplete="off" className="text-base sm:max-w-md" value={value} autoFocus
           aria-invalid={error ? true : undefined}
-          onChange={(event) => setValue(event.target.value)}
-          onPaste={(event) => pasteCleanEmail(event, setValue)} />
+          onChange={(event) => change(event.target.value)}
+          onPaste={(event) => pasteCleanEmail(event, change)} />
         {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
       </div>
       {samePersonRequired && (

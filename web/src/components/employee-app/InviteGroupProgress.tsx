@@ -18,7 +18,7 @@ export function InviteGroupProgress({ batch: initial, companyId, audience, recor
   companyId: number;
   audience: 'admin' | 'client';
   recordPath: (employeeId: number) => string;
-  onFinished: () => void;
+  onFinished: (batch: InviteBatch) => void;
   onHide: () => void;
 }) {
   const [batch, setBatch] = useState(initial);
@@ -34,14 +34,16 @@ export function InviteGroupProgress({ batch: initial, companyId, audience, recor
       setBatch(data);
       if (data.state !== 'running' && !finishedRef.current) {
         finishedRef.current = true;
-        onFinished();
+        onFinished(data);
       }
     },
   });
 
   const resend = batch.operation === 'resend';
   const problems = batch.results.filter((row) => problem(row.outcome));
-  const others = batch.results.filter((row) => !problem(row.outcome));
+  const skipped = batch.results.filter((row) => row.outcome === 'already_sent');
+  const others = batch.results.filter((row) => !problem(row.outcome) && row.outcome !== 'already_sent');
+  const sentShown = others.length < batch.sent ? `${others.length} most recent shown` : null;
   const percent = batch.total ? Math.round((batch.done / batch.total) * 100) : 100;
   const heading = batch.state === 'running'
     ? (resend ? 'Resending invites' : 'Sending invites')
@@ -67,12 +69,13 @@ export function InviteGroupProgress({ batch: initial, companyId, audience, recor
         <p role="status" aria-live="polite" className="text-sm text-neutral-800">
           <span className="tabular-nums">{batch.done}</span> of <span className="tabular-nums">{batch.total}</span> done
           {' · '}<span className="tabular-nums">{batch.sent}</span> sent
+          {(batch.already_sent ?? 0) > 0 && <> · <span className="tabular-nums">{batch.already_sent}</span> skipped</>}
           {batch.problems > 0 && <> · <span className="tabular-nums text-danger-700">{batch.problems}</span> need a look</>}
         </p>
         {batch.state === 'stopped' && (
           <p className="text-sm text-neutral-700">
             {batch.total - batch.done} {batch.total - batch.done === 1 ? 'person didn’t' : 'people didn’t'} get an invite yet.
-            Use the same button again to send the rest. Nobody gets a second email from it.
+            Use the same button again to send the rest. Anyone who got an invite in the last hour is skipped.
           </p>
         )}
       </div>
@@ -82,10 +85,16 @@ export function InviteGroupProgress({ batch: initial, companyId, audience, recor
           <ResultList rows={problems} recordPath={recordPath} tone="problem" />
         </div>
       )}
+      {skipped.length > 0 && (
+        <details className="rounded-xl border border-neutral-200 px-3">
+          <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-neutral-800">Skipped ({skipped.length})</summary>
+          <ResultList rows={skipped} recordPath={recordPath} tone="ok" />
+        </details>
+      )}
       {others.length > 0 && (
         <details className="rounded-xl border border-neutral-200 px-3">
           <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-neutral-800">
-            {resend ? 'Resent' : 'Sent'} ({others.length})
+            {resend ? 'Resent' : 'Sent'} ({batch.sent}){sentShown && <span className="font-normal text-neutral-600">, {sentShown}</span>}
           </summary>
           <ResultList rows={others} recordPath={recordPath} tone="ok" />
         </details>

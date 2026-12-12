@@ -122,7 +122,8 @@ class EmployeeAppRollout
       email_review_required: review_email,
       invite_expires_at: (access.invite_expires_at&.iso8601 if access&.invited?), invite_expired: expired,
       invite_delivery: (access.invite_delivery if access&.invited?), reset_pending: access&.sign_up_reset_pending? || false,
-      can_invite: row[:can_invite] && email_ready && !review_email,
+      # Turned-off access is re-invited only on purpose, from the employee record.
+      can_invite: state == :not_invited && row[:can_invite] && email_ready && !review_email,
       can_resend: state == :invited && access.invite_delivery != "code" && !access.sign_up_reset_pending? && email_ready,
       needs_attention: state.in?(%i[missing_email locked]) || review_email || expired || (state == :invited && row[:reset_pending]),
       own_record: own

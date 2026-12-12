@@ -84,6 +84,8 @@ export interface InviteBatch {
   done: number;
   sent: number;
   problems: number;
+  /** Skipped because a new invite had just gone out. Older responses omit it. */
+  already_sent?: number;
   started_at: string;
   finished_at: string | null;
   started_by: string | null;

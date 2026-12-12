@@ -4,6 +4,7 @@ require "rails_helper"
 
 RSpec.describe "Employee app group invites", type: :request do
   include EmployeeLinkHelpers
+  include ActiveSupport::Testing::TimeHelpers
 
   let(:company) { create(:company, name: "Example Bakery") }
   let(:staff) { create(:user, company: company, role: :admin, clerk_id: "user_batch_staff") }
@@ -93,7 +94,8 @@ RSpec.describe "Employee app group invites", type: :request do
     expect(response).to have_http_status(:unprocessable_content)
     expect(response.parsed_body["error"]).to eq(EmployeeAppInviteBatch::ALREADY_RUNNING)
 
-    expect(enqueued_jobs.count { |job| job[:job] == EmployeeAppInviteBatchJob }).to eq(1)
+    # The replay queued the not-yet-started group again; the second run finds nothing left.
+    expect(enqueued_jobs.count { |job| job[:job] == EmployeeAppInviteBatchJob }).to eq(2)
     perform_enqueued_jobs
     EmployeeAppInviteBatchJob.perform_now(company.id, batch_id)
     expect(EmployeeLinks::InviteEmail).to have_received(:deliver).twice
@@ -119,6 +121,7 @@ RSpec.describe "Employee app group invites", type: :request do
     emailed, coded, locked, signed_up = workers(4)
     [ emailed, locked, signed_up ].each { |person| EmployeeLinks::Invite.call(employee: person, actor: staff, delivery: "email") }
     EmployeeLinks::Invite.call(employee: coded, actor: staff, delivery: "code")
+    EmployeeAccountLink.where(employee: [ emailed, coded, locked, signed_up ]).update_all(last_invited_at: 2.hours.ago)
     locked.employee_account_links.sole.update!(activation_locked_at: Time.current, activation_locked_until: 1.hour.from_now)
     signed_up.employee_account_links.sole.update!(status: "revoked", revoked_at: Time.current, revoked_reason: "worker_deactivated")
     first_generation = emailed.employee_account_links.sole.invite_generation
@@ -134,6 +137,80 @@ RSpec.describe "Employee app group invites", type: :request do
     expect(coded.employee_account_links.sole.invite_delivery).to eq("code")
     expect(AuditLog.where(company: company, action: "employee_links#invite_resent").pluck(:record_id))
       .to eq([ emailed.employee_account_links.sole.id ])
+
+    # Starting the same resend again (say, after a stall) skips who just got one.
+    perform_enqueued_jobs { start(manager, [ emailed.id ], path: "resend") }
+    progress(manager, data["id"])
+    expect(data).to include("sent" => 0, "problems" => 0, "already_sent" => 1)
+    expect(data["results"].sole).to include("outcome" => "already_sent", "message" => EmployeeAppInviteBatch::RECENTLY_SENT)
+    expect(emailed.employee_account_links.sole.invite_generation).to eq(first_generation + 1)
+  end
+
+  it "stops an older stalled group once a newer one starts" do
+    first, second = workers(2)
+    start(manager, [ first.id, second.id ])
+    older = data["id"]
+    ActiveJob::Base.queue_adapter.enqueued_jobs.clear
+
+    travel(EmployeeAppInviteBatch::STALLED_AFTER + 1.minute) do
+      progress(manager, older)
+      expect(data["state"]).to eq("stopped")
+      start(manager, [ first.id ])
+      expect(response).to have_http_status(:accepted)
+      newer = data["id"]
+
+      EmployeeAppInviteBatchJob.perform_now(company.id, older)
+      progress(manager, older)
+      expect(data["results"].map { |row| row["message"] }.uniq).to eq([ EmployeeAppInviteBatch::SUPERSEDED ])
+      perform_enqueued_jobs
+      progress(manager, newer)
+      expect(data).to include("state" => "finished", "sent" => 1)
+    end
+    expect(EmployeeLinks::InviteEmail).to have_received(:deliver).once
+  end
+
+  it "queues a lost group again on a replay or when someone looks at it" do
+    person = workers(1).first
+    key = SecureRandom.uuid
+    start(manager, [ person.id ], key: key)
+    batch_id = data["id"]
+    ActiveJob::Base.queue_adapter.enqueued_jobs.clear
+
+    start(manager, [ person.id ], key: key)
+    expect(response).to have_http_status(:ok)
+    expect(EmployeeAppInviteBatchJob).to have_been_enqueued.with(company.id, batch_id)
+    ActiveJob::Base.queue_adapter.enqueued_jobs.clear
+
+    progress(manager, batch_id)
+    expect(EmployeeAppInviteBatchJob).not_to have_been_enqueued
+    travel(EmployeeAppInviteBatch::NUDGE_AFTER + 1.second) do
+      progress(manager, batch_id)
+      expect(EmployeeAppInviteBatchJob).to have_been_enqueued.with(company.id, batch_id)
+    end
+  end
+
+  it "shows a client Cornerstone's group without staff names or staff-only reasons" do
+    login_match, missing = workers(2)
+    allow(EmployeeLinks::Invite).to receive(:call).and_call_original
+    allow(EmployeeLinks::Invite).to receive(:call).with(hash_including(employee: login_match))
+      .and_raise(EmployeeLinks::Error, "Email belongs to an existing payroll login for Sample Person (admin)")
+    missing.update_columns(email: nil)
+
+    perform_enqueued_jobs { start(staff, [ login_match.id, missing.id ]) }
+    batch_id = data["id"]
+    progress(staff, batch_id)
+    expect(data["started_by"]).to eq(staff.name)
+    expect(data["results"].first["message"]).to include("Sample Person")
+
+    [ manager, viewer ].each do |client|
+      progress(client, batch_id)
+      expect(data["started_by"]).to eq("Cornerstone")
+      expect(data["results"].map { |row| row["message"] }).to eq([
+        EmployeeAppInviteBatch::CLIENT_HIDDEN_ERROR, "Email is required to send an email invite"
+      ])
+      get rollout_path(client), headers: headers(client)
+      expect(response.body).not_to include("Sample Person")
+    end
   end
 
   it "lets viewers watch progress but not start a group, and refuses bad requests" do
@@ -191,6 +268,8 @@ RSpec.describe "Employee app group invites", type: :request do
     expect(people[no_email.id]).to include("email_problem" => "missing", "can_invite" => false)
     expect(people[ready.id]).to include("can_invite" => true, "can_resend" => false, "contact_revision" => ready.contact_revision)
     expect(people[invited.id]).to include("can_resend" => true, "can_invite" => false, "invite_delivery" => "email")
+    expect(people[turned_off.id]).to include("can_invite" => false)
+    expect(people[expired_unused.id]).to include("can_invite" => true)
   end
 
   it "marks a client manager's own record only where Cornerstone reviews their own changes" do

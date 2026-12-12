@@ -7,8 +7,10 @@
 # row per employee, then a "finished" row. The page polls #payload.
 #
 # Never sends twice: a repeated request key returns the batch it started; only
-# one batch runs per company at a time; the job skips anyone who already has a
-# result row; and a resend skips a link reissued since the batch started.
+# one batch runs per company at a time, and an older one stops once a newer
+# one starts; the job skips anyone who already has a result row; and a resend
+# skips anyone whose invite went out in the last RESEND_GAP (so starting the
+# same group again after a stall sends only the rest).
 class EmployeeAppInviteBatch
   QUEUED = "employee_app_invites#queued"
   RESULT = "employee_app_invites#result"
@@ -21,8 +23,25 @@ class EmployeeAppInviteBatch
   STALLED_AFTER = 30.minutes
   # How long the page keeps showing the latest batch.
   SHOWN_FOR = 1.day
+  # A running batch with no progress for this long gets its job queued again
+  # when someone looks at it (a lost or failed job); the job's lock and result
+  # rows make a second run harmless.
+  NUDGE_AFTER = 2.minutes
+  RESEND_GAP = 1.hour
+  # Results the page lists while a batch runs, besides every problem row.
+  SHOWN_RESULTS = 500
   ALREADY_RUNNING = "Invites are already going out for this company. Wait for them to finish, then try again."
   ALREADY_SENT = "A new invite already went out to this person after this group started."
+  RECENTLY_SENT = "A new invite went out to this person in the last hour, so they weren't sent another."
+  SUPERSEDED = "A newer group of invites started, so this one stopped here."
+  # Messages a client may see from a group Cornerstone staff started. Any other
+  # reason (say, which payroll login an email belongs to) is staff-only.
+  CLIENT_SAFE_ERRORS = [
+    EmployeeAppRolloutActions::EMPLOYEE_NOT_FOUND, "Only active employees can be invited",
+    "This employee already has an invite. Resend it instead.", "This employee already has employee app access",
+    "Only an open invite can be resent", "Email is required to send an email invite"
+  ].freeze
+  CLIENT_HIDDEN_ERROR = "Cornerstone couldn't send this invite. Ask them why."
   LOCK_NAMESPACE = 742_031_877
 
   Request = Data.define(:remote_ip, :user_agent, :request_id)
@@ -54,7 +73,8 @@ class EmployeeAppInviteBatch
         request_id: request&.request_id || Current.request_id
       ))
     end
-    EmployeeAppInviteBatchJob.perform_later(company.id, batch.id) unless replayed
+    # A replay of a group that never started (its job was lost) queues it again.
+    batch.enqueue! if !replayed || (batch.running? && batch.results.empty?)
     [ batch, replayed ]
   end
 
@@ -86,9 +106,30 @@ class EmployeeAppInviteBatch
     @actor ||= User.find_by(id: queued.metadata["actor_id"])
   end
 
+  Row = Data.define(:record_id, :subject_name, :metadata, :created_at)
+
   def results
     AuditLog.where(company_id: company_id, action: RESULT, created_at: started_at..)
-      .where("metadata ->> 'batch_id' = ?", id.to_s).order(:id).to_a
+      .where("metadata ->> 'batch_id' = ?", id.to_s).order(:id)
+      .pluck(:record_id, :subject_name, :metadata, :created_at).map { |values| Row.new(*values) }
+  end
+
+  def enqueue!
+    EmployeeAppInviteBatchJob.perform_later(company_id, id)
+  end
+
+  # Queues the job again for a running batch with no recent progress.
+  def nudge!
+    rows = results
+    return unless running?(rows)
+    return if [ started_at, rows.last&.created_at ].compact.max > NUDGE_AFTER.ago
+    return unless Rails.cache.write("employee_app_invites:nudge:#{id}", true, unless_exist: true, expires_in: NUDGE_AFTER)
+
+    enqueue!
+  end
+
+  def superseded?
+    self.class.recent(Company.new(id: company_id)).where("id > ?", id).exists?
   end
 
   def finished_row
@@ -108,7 +149,8 @@ class EmployeeAppInviteBatch
     last_progress > STALLED_AFTER.ago
   end
 
-  def payload
+  # for_staff: false hides staff names and staff-only reasons from a client.
+  def payload(for_staff: true)
     rows = results
     finished = finished_row
     state = if finished || remaining_ids(rows).empty? then "finished"
@@ -126,9 +168,11 @@ class EmployeeAppInviteBatch
       problems: outcomes.count { |outcome| %w[failed error skipped].include?(outcome) },
       started_at: started_at.iso8601,
       finished_at: finished&.created_at&.iso8601,
-      started_by: queued.actor_name,
-      results: rows.map do |row|
-        { id: row.record_id, name: row.subject_name, outcome: row.metadata["outcome"], message: row.metadata["message"] }.compact
+      already_sent: outcomes.count("already_sent"),
+      started_by: for_staff || queued.actor_type != "staff_user" ? queued.actor_name : "Cornerstone",
+      results: shown_results(rows).map do |row|
+        { id: row.record_id, name: row.subject_name, outcome: row.metadata["outcome"],
+          message: for_staff ? row.metadata["message"] : client_message(row.metadata) }.compact
       end
     }
   end
@@ -142,13 +186,38 @@ class EmployeeAppInviteBatch
 
     company = Company.find(company_id)
     records = company.employees.where(id: pending).index_by(&:id)
-    pending.each { |employee_id| record_result(employee_id, records[employee_id], company) }
-    return finish! if remaining_ids.empty?
+    links = EmployeeAppRollout.new(company).latest_accesses(pending)
+    pending.each do |employee_id|
+      if superseded?
+        record_result(employee_id, records[employee_id], company, links, stop: true)
+        next
+      end
+      record_result(employee_id, records[employee_id], company, links)
+    end
+    return finish! if remaining_ids(rows).size <= pending.size
 
     true
   end
 
   private
+
+  # Every problem row, and the latest SHOWN_RESULTS of the rest.
+  def shown_results(rows)
+    ok = rows.reject { |row| problem?(row.metadata["outcome"]) }
+    hidden = ok.first([ ok.size - SHOWN_RESULTS, 0 ].max).to_set(&:record_id)
+    rows.reject { |row| hidden.include?(row.record_id) }
+  end
+
+  def problem?(outcome)
+    %w[failed error skipped].include?(outcome)
+  end
+
+  def client_message(metadata)
+    message = metadata["message"]
+    return message if message.nil? || metadata["staff_only"] != true
+
+    CLIENT_SAFE_ERRORS.include?(message) ? message : CLIENT_HIDDEN_ERROR
+  end
 
   def finish!
     unless finished_row
@@ -162,26 +231,30 @@ class EmployeeAppInviteBatch
     false
   end
 
-  def record_result(employee_id, employee, company)
-    outcome, message = deliver(employee, company)
+  def record_result(employee_id, employee, company, links, stop: false)
+    outcome, message = stop ? [ "error", SUPERSEDED ] : deliver(employee, company, links[employee_id])
     AuditLog.record!(
       user: actor, actor: (AuditActor.system_job("Employee app invites") unless actor),
       organization_id: queued.organization_id, company_id: company_id,
       action: RESULT, record_type: "Employee", record_id: employee_id,
       subject_name: employee&.display_name || "Employee", event_category: "security",
-      metadata: { batch_id: id.to_s, operation: operation, outcome: outcome, message: message }.compact,
+      metadata: { batch_id: id.to_s, operation: operation, outcome: outcome, message: message,
+        staff_only: (true if message && actor&.staff_member?) }.compact,
       ip_address: queued.ip_address, user_agent: queued.user_agent, request_id: queued.request_id
     )
   end
 
   # [outcome, message]: an email status (sent, captured, skipped, failed), or
   # "error" with the reason, or "already_sent".
-  def deliver(employee, company)
+  def deliver(employee, company, link)
     return [ "error", EmployeeAppRolloutActions::EMPLOYEE_NOT_FOUND ] unless employee
     raise EmployeeLinks::Forbidden, "Employee invitation access required" unless actor
 
-    link = EmployeeAppRollout.new(company).latest_access(employee)
-    return [ "already_sent", ALREADY_SENT ] if link&.invited? && link.last_invited_at && link.last_invited_at >= started_at
+    if link&.invited? && link.last_invited_at
+      return [ "already_sent", ALREADY_SENT ] if link.last_invited_at >= started_at
+      # Wall clocks differ a little between servers; an hour's gap doesn't care.
+      return [ "already_sent", RECENTLY_SENT ] if operation == "resend" && link.last_invited_at > RESEND_GAP.ago
+    end
 
     result = operation == "invite" ? invite(employee) : resend(link)
     [ result.email_status.to_s, nil ]

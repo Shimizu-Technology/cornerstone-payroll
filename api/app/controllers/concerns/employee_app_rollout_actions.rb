@@ -43,14 +43,14 @@ module EmployeeAppRolloutActions
     summary = rollout.summary(actor: current_user)
     render json: { data: summary.merge(can_manage_invites: can_manage_invites?, can_print_codes: staff_actions?,
       max_wave_size: MAX_WAVE_SIZE, max_batch_size: EmployeeAppInviteBatch::MAX_SIZE,
-      invite_batch: EmployeeAppInviteBatch.latest(current_company)&.payload) }
+      invite_batch: batch_payload(EmployeeAppInviteBatch.latest(current_company))) }
   end
 
   def invite_batch
     batch = EmployeeAppInviteBatch.find(current_company, params[:batch_id].to_s[/\A\d{1,18}\z/])
     return render json: { error: "This group of invites wasn't found. Refresh the page." }, status: :not_found unless batch
 
-    render json: { data: batch.payload }
+    render json: { data: batch_payload(batch) }
   end
 
   def employee
@@ -143,7 +143,16 @@ module EmployeeAppRolloutActions
     skip_default_audit_log!
     batch, replayed = EmployeeAppInviteBatch.start!(company: current_company, actor: current_user, operation: operation,
       employee_ids: employee_ids, request_key: key, request: request)
-    render json: { data: batch.payload }, status: replayed ? :ok : :accepted
+    render json: { data: batch.payload(for_staff: current_user.staff_member?) }, status: replayed ? :ok : :accepted
+  end
+
+  # A client never sees which staff member started a group or a staff-only
+  # reason. Looking at a stuck group queues its job again.
+  def batch_payload(batch)
+    return unless batch
+
+    batch.nudge! unless Current.view_as_grant
+    batch.payload(for_staff: current_user.staff_member?)
   end
 
   def disable_response_caching
