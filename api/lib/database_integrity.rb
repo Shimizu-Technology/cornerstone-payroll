@@ -41,6 +41,7 @@ require_relative "../db/migrate/support/tax_client_portal_core_guards"
 require_relative "../db/migrate/support/certified_payroll_guards"
 require_relative "../db/migrate/support/tax_intake_guards"
 require_relative "../db/migrate/support/legacy_tax_id_mapping_guards"
+require_relative "../db/migrate/support/legacy_tax_redirect_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -80,7 +81,8 @@ module DatabaseIntegrity
     **CertifiedPayrollGuards::PROJECT_TRIGGER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     TaxIntakeGuards::GUARD_FUNCTION_NAME => TaxIntakeGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     LegacyTaxIdMappingGuards::GUARD_FUNCTION_NAME => LegacyTaxIdMappingGuards::TRIGGER_FUNCTION_ATTRIBUTES,
-    TimekeepingWorkLineGuards::NATIVE_ID_FUNCTION_NAME => TimekeepingWorkLineGuards::TRIGGER_FUNCTION_ATTRIBUTES
+    TimekeepingWorkLineGuards::NATIVE_ID_FUNCTION_NAME => TimekeepingWorkLineGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    LegacyTaxRedirectGuards::LOOKUP_NAME => LegacyTaxRedirectGuards::LOOKUP_ATTRIBUTES
   }.freeze
 
   def self.install!(connection = ActiveRecord::Base.connection)
@@ -187,7 +189,8 @@ module DatabaseIntegrity
       CertifiedPayrollGuards.schema_sql(schema) +
       CertifiedPayrollGuards.project_schema_sql +
       TaxIntakeGuards.schema_sql(schema, include_legacy_source_id: true) +
-      LegacyTaxIdMappingGuards.schema_sql(schema)
+      LegacyTaxIdMappingGuards.schema_sql(schema) +
+      LegacyTaxRedirectGuards.schema_sql(schema)
   end
 
   def self.normalize_trigger(definition, namespace)

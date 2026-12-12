@@ -8,7 +8,8 @@ require "json"
 # the release's immutable snapshot: one pre-rendered HTML page per visible
 # page (plus the Business Tax Inquiry page for tax firms), a 404 page, the
 # stylesheet and form script, sitemap.xml, robots.txt, the host's
-# _redirects/_headers files, and a static /portal fallback page.
+# _redirects/_headers files (with a migrated firm's legacy routes first), and
+# a static /portal fallback page.
 #
 # Pages load nothing from the API: every word is already in the HTML, so the
 # site stays up whatever happens to Rails. Only sending a form calls the API,
@@ -95,7 +96,7 @@ class WebsiteStaticBundle
     files["/sitemap.xml"] = sitemap(renderer)
     files["/robots.txt"] = robots
     files["/_headers"] = headers_file
-    files["/_redirects"] = WebsiteRedirectManifest.redirects_file(redirect_rules)
+    files["/_redirects"] = WebsiteRedirectManifest.redirects_file(redirect_rules(renderer))
     files["/portal/index.html"] = renderer.redirect_html(@portal_url) if @portal_url
     files = files.sort.to_h.freeze
     Result.new(files: files, sha256: self.class.digest(files))
@@ -114,8 +115,15 @@ class WebsiteStaticBundle
     url_path == "/" ? "/index.html" : "#{url_path.chomp('/')}/index.html"
   end
 
-  def redirect_rules
-    WebsiteRedirectManifest.portal_rules(@portal_url) + Array(@snapshot["redirects"])
+  # Platform rules (legacy routes, p4.06) are checked again here and may
+  # never cover a published page, so every page stays a static file.
+  def redirect_rules(renderer)
+    platform = WebsiteRedirectManifest.normalize_platform_rules(@snapshot["platform_redirects"])
+    pages = @pages.map { |page| renderer.page_path(page).chomp("/").presence || "/" }.to_set
+    covered = platform.map { |rule| rule.fetch("from").downcase.chomp("/").presence || "/" }.select { |from| pages.include?(from) }
+    raise Invalid, "Platform redirects cannot cover a published page: #{covered.sort.join(', ')}" if covered.any?
+
+    WebsiteRedirectManifest.ordered_rules(platform_rules: platform, portal_url: @portal_url, tenant_rules: @snapshot["redirects"])
   end
 
   def robots_index?
