@@ -1,14 +1,15 @@
 # frozen_string_literal: true
 
 module EmployeeLinks
-  # Staff end an employee's app access, recording who, why and when (D12).
+  # Staff or a Client manager end an employee's app access, recording who, why
+  # and when (D12); a reason is always required.
   # The link check on every request ends access at once; an employee-only
   # login with nothing else left is also deactivated and signed out.
   class Revoke
     REASON_MAX = 500
 
     def self.call(link:, actor:, reason:, request: nil)
-      EmployeeLinks.require_staff!(actor, link.company)
+      EmployeeLinks.require_access_management!(actor, link.company)
       reason = reason.to_s.strip
       raise Error, "Give a reason for ending this employee's app access" if reason.empty?
       raise Error, "Keep the reason under #{REASON_MAX} characters" if reason.length > REASON_MAX

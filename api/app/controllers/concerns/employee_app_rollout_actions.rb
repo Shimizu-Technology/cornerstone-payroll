@@ -31,7 +31,7 @@ module EmployeeAppRolloutActions
 
     rescue_from EmployeeLinks::SignUpAccepted do |error|
       message = if current_user.client? && error.message == EmployeeLinks::Resend::ACCEPTED_STALE
-        "This person already created their account, but that sign-up can no longer finish. Ask Cornerstone to reset it."
+        "This person already created their account, but that sign-up can no longer finish. Ask Cornerstone to reset this sign-up."
       else
         error.message
       end
@@ -63,7 +63,7 @@ module EmployeeAppRolloutActions
     skip_default_audit_log!
     operation = params[:operation]
     options = { actor: current_user, request: request }
-    EmployeeLinks.require_staff!(current_user, current_company) if %w[unlock revoke reset_sign_up].include?(operation)
+    EmployeeLinks.require_staff!(current_user, current_company) if operation == "reset_sign_up"
     access = access_for_change(record) unless operation == "invite"
     refuse_other_address!(record.email)
 
@@ -194,6 +194,8 @@ module EmployeeAppRolloutActions
     rollout.employee_status(record, rollout.latest_access(record), include_issuer: current_user.staff_member?).merge(
       enabled: rollout.enabled, can_manage_invites: can_manage_invites?,
       staff_actions: staff_actions?, can_print_codes: staff_actions?,
+      can_unlock: EmployeeLinks.access_management_allowed?(current_user, current_company),
+      can_revoke: EmployeeLinks.access_management_allowed?(current_user, current_company),
       agreements: agreements_payload(record)
     )
   end

@@ -318,14 +318,63 @@ RSpec.describe "Employee app rollout administration", type: :request do
       expect(access.reload).to be_invited
     end
 
-    it "refuses staff-only actions for an otherwise authorized client" do
+    it "keeps resetting a sign-up staff-only for an otherwise authorized client" do
       access = invite!(employee, actor: staff, delivery: "code").link
-      %w[unlock revoke reset_sign_up].each do |action|
-        mutate(client, action, access_id: access.id, delivery: "code", reason: "Test reason")
-        expect(response).to have_http_status(:forbidden), action
-      end
+      mutate(client, "reset_sign_up", access_id: access.id, delivery: "code", reason: "Test reason")
+      expect(response).to have_http_status(:forbidden)
+      mutate(client, "reset_sign_up", access_id: access.id, delivery: "email", reason: "Test reason")
+      expect(response).to have_http_status(:forbidden)
       expect(access.reload).to have_attributes(status: "invited", invite_generation: 1)
       expect(AuditLog.where(record_type: EmployeeLinks::AUDIT_RECORD_TYPE, user_id: client.id)).to be_empty
+    end
+
+    it "lets a client manager unlock a sign-up and turn off app access with a reason" do
+      access = invite!(employee, actor: staff, delivery: "email").link
+      access.update!(failed_activation_attempts: 5, activation_locked_at: Time.current, activation_locked_until: 24.hours.from_now)
+      get_panel(client)
+      expect(data).to include("status" => "locked", "can_unlock" => true, "can_revoke" => true, "staff_actions" => false)
+
+      mutate(client, "unlock", access_id: access.id)
+      expect(response).to have_http_status(:ok)
+      expect(data["status"]).to eq("invited")
+      expect(link_audits(access, "activation_unlocked").sole.user_id).to eq(client.id)
+
+      mutate(client, "revoke", access_id: access.id, reason: "  ")
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq("Give a reason for ending this employee's app access")
+      expect(access.reload).to be_invited
+      mutate(client, "revoke", access_id: access.id, reason: "Left the restaurant")
+      expect(response).to have_http_status(:ok)
+      expect(data["status"]).to eq("revoked")
+      audit = link_audits(access, "revoked").sole
+      expect(audit).to have_attributes(user_id: client.id, event_category: "security")
+      expect(audit.metadata).to include("reason" => "Left the restaurant")
+      expect(access.reload).to have_attributes(revoked_by_id: client.id, revoked_reason: "Left the restaurant")
+    end
+
+    it "refuses unlock and turn-off to a client viewer and to another company's manager" do
+      viewer = create(:user, company: company, role: :client, clerk_id: "user_rollout_viewer", client_access_level: "viewer")
+      CompanyAssignment.create!(user: viewer, company: company)
+      access = invite!(employee, actor: staff, delivery: "email").link
+      access.update!(failed_activation_attempts: 5, activation_locked_at: Time.current, activation_locked_until: 24.hours.from_now)
+      get_panel(viewer)
+      expect(data).to include("can_unlock" => false, "can_revoke" => false)
+
+      %w[unlock revoke].each do |action|
+        mutate(viewer, action, access_id: access.id, reason: "Test reason")
+        expect(response).to have_http_status(:forbidden), action
+
+        post "/api/v1/client/employees/#{employee.id}/employee_app/#{action}", headers: headers(outsider),
+          params: { access_id: access.id, reason: "Test reason" }, as: :json
+        expect(response).to have_http_status(:not_found), action
+        post "/api/v1/client/employees/#{employee.id}/employee_app/#{action}", headers: headers(outsider, target: company),
+          params: { access_id: access.id, reason: "Test reason" }, as: :json
+        expect(response.status).to be_in([ 403, 404 ]), action
+      end
+      expect(access.reload).to have_attributes(status: "invited", failed_activation_attempts: 5)
+      expect(AuditLog.where(record_type: EmployeeLinks::AUDIT_RECORD_TYPE, user_id: [ viewer.id, outsider.id ])).to be_empty
+      expect { EmployeeLinks::Unlock.call(link: access, actor: outsider) }.to raise_error(EmployeeLinks::Forbidden)
+      expect { EmployeeLinks::Revoke.call(link: access, actor: viewer, reason: "Test") }.to raise_error(EmployeeLinks::Forbidden)
     end
 
     it "unlocks and revokes through their staff services" do
@@ -375,7 +424,7 @@ RSpec.describe "Employee app rollout administration", type: :request do
       mutate(client, "resend", access_id: issued.link.id, delivery: "email")
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body).to include("code" => "sign_up_accepted",
-        "error" => "This person already created their account, but that sign-up can no longer finish. Ask Cornerstone to reset it.")
+        "error" => "This person already created their account, but that sign-up can no longer finish. Ask Cornerstone to reset this sign-up.")
 
       mutate(staff, "resend", access_id: issued.link.id, delivery: "code")
       expect(response).to have_http_status(:conflict)

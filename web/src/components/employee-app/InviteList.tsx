@@ -45,11 +45,15 @@ const EMAIL_PROBLEMS: Record<NonNullable<RolloutPerson['email_problem']>, string
 
 const textLink = 'inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline underline-offset-2 [overflow-wrap:anywhere]';
 
-function detail(person: RolloutPerson, audience: 'admin' | 'client'): string | null {
+function detail(person: RolloutPerson, audience: 'admin' | 'client', canManage: boolean): string | null {
   const cornerstone = audience === 'client' ? 'Cornerstone' : 'Staff';
   switch (person.state) {
-    case 'missing_email': return person.email_problem ? EMAIL_PROBLEMS[person.email_problem] : null;
-    case 'locked': return `Too many wrong sign-up tries. ${cornerstone} can unlock it.`;
+    case 'missing_email': {
+      const problem = person.email_problem ? EMAIL_PROBLEMS[person.email_problem] : null;
+      return problem && audience === 'client' && canManage ? `${problem} Or ask Cornerstone for a printed code.` : problem;
+    }
+    case 'locked':
+      return `Too many wrong sign-up tries. ${canManage ? 'Open their record to unlock it.' : 'A manager can unlock it from their record.'}`;
     case 'turned_off': return 'Their app access is turned off.';
     case 'set_up': return null;
     case 'not_invited':
@@ -253,7 +257,7 @@ function PersonRow({ person, audience, companyId, canAct, canEdit, selectable, c
   onSaved: (text: string) => void;
 }) {
   const badge = BADGES[person.state];
-  const note = detail(person, audience);
+  const note = detail(person, audience, canEdit);
   return (
     <li className={`flex gap-1 py-1 pr-3 ${selectable ? '' : 'pl-3'} ${checked ? 'bg-primary-50' : ''}`}>
       {selectable && (

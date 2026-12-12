@@ -26,7 +26,10 @@ const operations: Record<EmployeeAppOperation, { label: string; description: str
   invite: { label: 'Invite', description: 'Give this employee a one-time invitation to set up the app.' },
   resend: { label: 'Resend invite', description: 'Issue a new invitation. The previous email or printed code will stop working.' },
   unlock: { label: 'Unlock sign-up', description: 'Let the employee try signing up again with their current invitation.' },
-  revoke: { label: 'Revoke access', description: 'End this employee’s app access immediately. This also cancels any outstanding invitation.' },
+  revoke: {
+    label: 'Turn off app access',
+    description: 'They lose the employee app right away, including their pay stubs and tax forms there, and any invite still open stops working. Their pay isn’t affected. You can invite them again later.',
+  },
   reset_sign_up: { label: 'Reset sign-up', description: 'Clear the unfinished sign-up and issue a new invitation. The employee will need to start again.' },
 };
 
@@ -68,9 +71,13 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
   const actions: EmployeeAppOperation[] = [];
   if (canInvite && access.can_invite) actions.push('invite');
   if (canInvite && open && !access.reset_pending) actions.push('resend');
-  if (access?.staff_actions && access.status === 'locked' && !access.reset_pending) actions.push('unlock');
+  const canUnlock = !viewOnly && (access?.can_unlock ?? access?.staff_actions) === true;
+  const canRevoke = !viewOnly && (access?.can_revoke ?? access?.staff_actions) === true;
+  if (canUnlock && access?.status === 'locked' && !access.reset_pending) actions.push('unlock');
   if (canInvite && access.staff_actions && open) actions.push('reset_sign_up');
-  if (access?.staff_actions && (open || access.status === 'active' || access.status === 'former')) actions.push('revoke');
+  if (canRevoke && (open || access?.status === 'active' || access?.status === 'former')) actions.push('revoke');
+  // Resetting a sign-up and printed codes stay with Cornerstone.
+  const askCornerstone = access && audience === 'client' && access.enabled && !viewOnly && access.can_manage_invites && !access.staff_actions;
 
   return (
     <Card>
@@ -112,10 +119,16 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
             {open && access.invite_expires_at && !access.reset_pending && (
               <p className="text-sm">Invitation {new Date(access.invite_expires_at).getTime() <= Date.now() ? 'expired' : 'expires'} {formatEmployeeAppDate(access.invite_expires_at)}.</p>
             )}
-            {access.status === 'locked' && access.locked_until && <p className="text-sm">Sign-up locked until {formatEmployeeAppDate(access.locked_until, true)} (Guam time). {!access.staff_actions && "Ask Cornerstone if this employee needs help unlocking sign-up."}</p>}
+            {access.status === 'locked' && access.locked_until && <p className="text-sm">Sign-up locked until {formatEmployeeAppDate(access.locked_until, true)} (Guam time). {!actions.includes('unlock') && audience === 'client' && 'A manager on your team can unlock it.'}</p>}
             {access.reset_pending && <p className="text-sm font-medium text-amber-800">
               Sign-up reset is waiting to finish. {actions.includes('reset_sign_up') ? 'Choose Reset sign-up to finish it.' : access.enabled && !access.staff_actions ? 'Ask Cornerstone to finish the reset.' : null}
             </p>}
+            {askCornerstone && open && !access.reset_pending && (
+              <p className="text-sm text-neutral-700">If they need to start their sign-up over, ask Cornerstone to reset this sign-up.</p>
+            )}
+            {askCornerstone && access.can_invite && !access.email && (
+              <p className="text-sm text-neutral-700">No personal email? Ask Cornerstone for a printed code.</p>
+            )}
             {access.agreements && <AgreementFacts agreements={access.agreements} />}
             <div className="flex flex-wrap items-center gap-3 text-sm">
               <span className="[overflow-wrap:anywhere]">{access.email || 'No email on file'}</span>
@@ -147,7 +160,7 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
                 setOperation(null);
                 if (result.print) setPrinted([result.print]);
                 else if (result.email_status) setFeedback(inviteEmailMessages[result.email_status]);
-                else setFeedback(operation === 'unlock' ? 'Sign-up unlocked.' : 'App access revoked.');
+                else setFeedback(operation === 'unlock' ? 'Sign-up unlocked.' : 'App access turned off.');
               }}
             />}
           </>
@@ -231,7 +244,8 @@ function EmployeeAppAction({ access, operation, submit, onClose, onSuccess, refr
           </>}
           {needsReason && (
             <div className="space-y-1.5">
-              <label htmlFor={reasonId} className="text-sm font-semibold">Reason</label>
+              <label htmlFor={reasonId} className="text-sm font-semibold">Reason (required)</label>
+              {operation === 'revoke' && <p className="text-sm text-neutral-600">Saved in the activity log with your name.</p>}
               <Textarea id={reasonId} required maxLength={500} className="text-base" value={reason} onChange={(event) => setReason(event.target.value)} disabled={busy} />
             </div>
           )}

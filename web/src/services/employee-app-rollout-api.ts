@@ -19,6 +19,9 @@ export interface EmployeeAppAccess extends EmployeeName {
   staff_actions: boolean;
   /** Printed sign-up codes are for Cornerstone staff only; clients invite by email. */
   can_print_codes?: boolean;
+  /** Staff and client managers unlock sign-ups and turn off access. Older responses omit these. */
+  can_unlock?: boolean;
+  can_revoke?: boolean;
   access_id: number | null;
   activated_at?: string | null;
   invited_by_name?: string | null;

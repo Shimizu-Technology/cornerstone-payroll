@@ -260,7 +260,7 @@ class EmployeeAppInviteBatch
     [ result.email_status.to_s, nil ]
   rescue EmployeeLinks::SignUpAccepted => error
     message = if actor&.client? && error.message == EmployeeLinks::Resend::ACCEPTED_STALE
-      "This person already created their account, but that sign-up can no longer finish. Ask Cornerstone to reset it."
+      "This person already created their account, but that sign-up can no longer finish. Ask Cornerstone to reset this sign-up."
     else
       error.message
     end
@@ -281,7 +281,7 @@ class EmployeeAppInviteBatch
   def resend(link)
     raise EmployeeLinks::Error, "This person doesn't have an open invite to resend." unless link&.invited?
     raise EmployeeLinks::Error, "This person has a printed sign-up code. Cornerstone resends those." if link.invite_delivery == "code"
-    raise EmployeeLinks::Error, "This person's sign-up is locked. Cornerstone can unlock it." if link.activation_locked?
+    raise EmployeeLinks::Error, "This person's sign-up is locked. Unlock it from their employee record first." if link.activation_locked?
     raise EmployeeLinks::Error, EmployeeLinks::Resend::RESET_PENDING if link.sign_up_reset_pending?
 
     EmployeeLinks::Resend.call(link: link, actor: actor, delivery: "email", request: request)

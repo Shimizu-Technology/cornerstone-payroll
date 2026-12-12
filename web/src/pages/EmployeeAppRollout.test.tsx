@@ -76,8 +76,8 @@ describe('Employee app rollout', () => {
       'Everyone 7', 'Needs attention 2', 'Not invited 2', 'Invited, waiting 1', 'Set up 1', 'Missing email 1', 'Locked out 1', 'Turned off 1',
     ]);
     expect(screen.getByText(/Invite sent. Waiting for them to set up. Expires Dec 21, 2026/)).toBeTruthy();
-    expect(screen.getByText('No email on file. Add one to invite them.')).toBeTruthy();
-    expect(screen.getByText('Too many wrong sign-up tries. Cornerstone can unlock it.')).toBeTruthy();
+    expect(screen.getByText('No email on file. Add one to invite them. Or ask Cornerstone for a printed code.')).toBeTruthy();
+    expect(screen.getByText('Too many wrong sign-up tries. Open their record to unlock it.')).toBeTruthy();
 
     await user.click(filters.getByRole('button', { name: /Needs attention/ }));
     const list = within(screen.getByRole('list', { name: 'Employees' }));
