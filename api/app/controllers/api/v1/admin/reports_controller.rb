@@ -2784,7 +2784,29 @@ module Api
           row
         end
 
+        # The year's paychecks and every line on them are summed in Ruby (about
+        # 1.2 s for 2,400 paychecks), and the answer only changes when payroll
+        # data does, so it is cached under a digest of the rows it reads. The
+        # key also carries what else shapes the answer: this controller (the
+        # client portal reports a narrower set of runs), the year, and the
+        # release, so a deploy that changes the arithmetic never reads an
+        # older build's numbers. The TTL only bounds how long unused entries live.
+        YTD_COMPANY_TOTALS_CACHE_VERSION = "v1"
+        YTD_COMPANY_TOTALS_CACHE_TTL = 1.hour
+
         def ytd_company_totals(year = PayrollBusinessClock.today.year)
+          Rails.cache.fetch(ytd_company_totals_cache_key(year), expires_in: YTD_COMPANY_TOTALS_CACHE_TTL) do
+            compute_ytd_company_totals(year)
+          end
+        end
+
+        def ytd_company_totals_cache_key(year)
+          release = ENV["RENDER_GIT_COMMIT"].presence || ENV["GIT_COMMIT"].presence || "unknown"
+          [ "reports/ytd_company_totals", YTD_COMPANY_TOTALS_CACHE_VERSION, release, self.class.name,
+            current_company_id, year, PayrollTotalsFingerprint.for_company(current_company_id) ].join("/")
+        end
+
+        def compute_ytd_company_totals(year)
           period = PayrollReportingPeriod.new(
             start_date: Date.new(year, 1, 1),
             end_date: Date.new(year, 12, 31),

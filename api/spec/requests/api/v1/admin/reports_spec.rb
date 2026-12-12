@@ -234,6 +234,170 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
         expect(response).to have_http_status(:ok)
         expect(response.parsed_body.dig("stats", "ytd_totals", "bonus").to_d).to eq(50)
       end
+
+      # The year-to-date block sums every paycheck of the year in Ruby (1.2 s for
+      # 2,400 paychecks), so it is cached under a digest of the rows it reads.
+      context "with the year-to-date cache" do
+        # What a repeat visit may still ask the database: the headline counts, the
+        # current run, the recent and last payrolls, and the digest. It must stay
+        # flat however large the year is.
+        let(:warm_query_budget) { 20 }
+
+        before { allow(Rails).to receive(:cache).and_return(ActiveSupport::Cache::MemoryStore.new) }
+
+        def ytd
+          response.parsed_body.dig("stats", "ytd_totals")
+        end
+
+        # A separate request commits in its own transaction, which is what moves
+        # a row's xmin. The spec's one outer transaction would otherwise leave a
+        # write made right after the insert with the same xmin.
+        def committed_separately(&block)
+          ActiveRecord::Base.transaction(requires_new: true, &block)
+        end
+
+        def read_dashboard
+          get "/api/v1/admin/reports/dashboard"
+          expect(response).to have_http_status(:ok)
+          ytd
+        end
+
+        it "answers a repeat visit with the same body and without re-reading the year's paychecks" do
+          add_dashboard_paychecks(3)
+          cold = dashboard_queries
+          cold_body = response.body
+          warm = dashboard_queries
+
+          expect(response.body).to eq(cold_body)
+          year_loads = [ /FROM "payroll_items" INNER JOIN "pay_periods"/, /FROM "payroll_item_earnings"/, /FROM "payroll_item_field_entries"/,
+                         /FROM "payroll_item_deductions"/, /FROM "payroll_field_definitions"/, /FROM "deduction_types"/ ]
+          year_loads.each do |load|
+            expect(cold.grep(load)).not_to be_empty, load.inspect
+            expect(warm.grep(load)).to be_empty, load.inspect
+          end
+          expect(warm.size).to be < cold.size
+          expect(warm.size).to be <= warm_query_budget
+        end
+
+        it "keeps the repeat-visit query count the same however many paychecks the year holds" do
+          add_dashboard_paychecks(2)
+          dashboard_queries
+          small = dashboard_queries.size
+          add_dashboard_paychecks(10)
+          dashboard_queries
+          large = dashboard_queries.size
+
+          expect(large).to eq(small)
+        end
+
+        it "returns exactly what an uncached read returns" do
+          add_dashboard_paychecks(3)
+          create(:payroll_item_field_entry, payroll_item: PayrollItem.last, label: "Retention bonus", amount: 500, active: false)
+          cached = nil
+          2.times { get "/api/v1/admin/reports/dashboard"; cached = response.body }
+          allow(Rails).to receive(:cache).and_return(ActiveSupport::Cache::NullStore.new)
+          get "/api/v1/admin/reports/dashboard"
+
+          expect(response.body).to eq(cached)
+        end
+
+        it "reads again after a paycheck's amounts change by a direct update" do
+          item = add_dashboard_paychecks(2).first
+          before_gross = read_dashboard.fetch("gross_pay")
+          read_dashboard
+
+          committed_separately { item.update_columns(gross_pay: item.gross_pay + 125) }
+
+          expect(read_dashboard.fetch("gross_pay")).to eq(before_gross + 125)
+        end
+
+        it "reads again after a paycheck is added or removed" do
+          add_dashboard_paychecks(2)
+          base = read_dashboard.fetch("gross_pay")
+          read_dashboard
+
+          added = committed_separately do
+            create(:payroll_item, pay_period: native_period, employee: create(:employee, company: company, department: department),
+              company: company, gross_pay: 1000, net_pay: 800)
+          end
+          expect(read_dashboard.fetch("gross_pay")).to eq(base + 1000)
+          expect(ytd.fetch("employee_count")).to eq(4)
+
+          committed_separately { PayrollItem.where(id: added.id).delete_all }
+          expect(read_dashboard.fetch("gross_pay")).to eq(base)
+        end
+
+        it "reads again after a run leaves the reportable set" do
+          add_dashboard_paychecks(2)
+          base = read_dashboard
+          read_dashboard
+
+          committed_separately { earlier_period.update_columns(status: "draft") }
+
+          after = read_dashboard
+          expect(after.fetch("gross_pay")).to be < base.fetch("gross_pay")
+          expect(after.fetch("payroll_count")).to eq(base.fetch("payroll_count") - 1)
+        end
+
+        it "reads again after a line on a paycheck changes" do
+          item = add_dashboard_paychecks(2).first
+          read_dashboard
+          read_dashboard
+          expect(ytd.fetch("bonus").to_d).to eq(50)
+
+          committed_separately { item.payroll_item_field_entries.update_all(active: false) }
+
+          expect(read_dashboard.fetch("bonus").to_d).to eq(25)
+        end
+
+        it "reads again after imported QuickBooks history changes" do
+          before_gross = read_dashboard.fetch("gross_pay")
+          read_dashboard
+
+          committed_separately { HistoricalPaycheck.where(company_id: company.id).update_all(gross_pay: 900, adjusted_gross: 900) }
+
+          expect(read_dashboard.fetch("gross_pay")).to eq(before_gross + 400)
+        end
+
+        it "never shows one company the figures cached for another" do
+          add_dashboard_paychecks(2)
+          own = read_dashboard
+          read_dashboard
+
+          other = create(:company)
+          other_employee = create(:employee, company: other, department: create(:department, company: other))
+          other_period = create(:pay_period, :committed, company: other,
+            start_date: Date.new(2026, 9, 1), end_date: Date.new(2026, 9, 14), pay_date: Date.new(2026, 9, 18))
+          create(:payroll_item, pay_period: other_period, employee: other_employee, company: other, gross_pay: 77, net_pay: 70)
+          other_admin = User.create!(company: other, email: "admin-other-#{other.id}@example.com", name: "Other Admin", role: "admin", active: true)
+          allow_any_instance_of(Api::V1::Admin::ReportsController).to receive(:current_company_id).and_return(other.id)
+          allow_any_instance_of(Api::V1::Admin::ReportsController).to receive(:current_user).and_return(other_admin)
+
+          others = read_dashboard
+          expect(others.fetch("gross_pay")).to eq(77)
+          expect(others.fetch("employee_count")).to eq(1)
+
+          allow_any_instance_of(Api::V1::Admin::ReportsController).to receive(:current_company_id).and_return(company.id)
+          allow_any_instance_of(Api::V1::Admin::ReportsController).to receive(:current_user).and_return(admin_user)
+          expect(read_dashboard).to eq(own)
+        end
+
+        it "fingerprints every table the year-to-date totals read" do
+          add_dashboard_paychecks(2)
+          read = []
+          allow_any_instance_of(Api::V1::Admin::ReportsController).to receive(:compute_ytd_company_totals).and_wrap_original do |original, *args|
+            callback = lambda do |_name, _start, _finish, _id, payload|
+              read.concat(payload[:sql].scan(/(?:FROM|JOIN)\s+"(\w+)"/).flatten)
+            end
+            ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { original.call(*args) }
+          end
+
+          get "/api/v1/admin/reports/dashboard"
+
+          expect(read.uniq).to include("payroll_items", "payroll_item_earnings", "historical_paychecks")
+          expect(read.uniq - PayrollTotalsFingerprint::TABLES - %w[companies]).to be_empty
+        end
+      end
     end
 
     it "selects the current regular workflow before a later empty draft or adjustment" do
