@@ -122,6 +122,14 @@ export function companyPackagePath(companyId: number): string {
 
 export const ORGANIZATION_PACKAGE_PATH = '/settings/organization-package';
 
+/** The firm's own website (org.website): address, pages, publishing, domains and leads. */
+export const FIRM_WEBSITE_PATH = '/settings/website';
+
+/** A client company's own website (company.website). */
+export function companyWebsitePath(companyId: number): string {
+  return `${companyPath(companyId)}/website`;
+}
+
 /** Organization Package & Firm Defaults: one tab per area, kept in ?tab= (the first tab has none). */
 export function organizationPackagePath(tab?: string): string {
   return tab ? `${ORGANIZATION_PACKAGE_PATH}?${new URLSearchParams({ tab })}` : ORGANIZATION_PACKAGE_PATH;
