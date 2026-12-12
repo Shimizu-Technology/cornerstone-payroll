@@ -23,6 +23,12 @@ Set `TAX_WRITE_FENCE_STAGE=drain` on the cornerstone-tax web service and deploy 
 
 In drain, cornerstone-tax stops issuing new upload URLs and refuses new writes, but still accepts the completion of an upload that already has a URL. Staff and clients can still read. A presigned S3 upload URL issued just before the switch stays valid for up to 3,600 seconds, so the window has to outlast it.
 
+While `TAX_WRITE_FENCE_STAGE` is `drain` or `locked`:
+
+- Report export downloads that write `report_exports` rows (`GET`/`HEAD` on `/api/v1/payroll/time_summary` and `/api/v1/admin/hours_report/{pdf,timesheet_pdf,detailed_csv,summary_csv}`) and scheduled writers (`operations:auto_generate`, `time_entries:flag_stale`, recurring cycle jobs, and notification jobs) are automatically fenced.
+- Skipped background jobs are **dropped, not deferred**. Upload and status notification emails suppressed while fenced will not be sent later if you roll back to `off`.
+- **Do not run manual operator rake tasks** (`tax_staff_identity:link_legacy_identity`, `employment_recovery:*`, `users:populate_names`, `daily_tasks:seed_from_spreadsheet`) while the fence is on. Those tasks are not gated by `TAX_WRITE_FENCE_STAGE`.
+
 1. Record the time the deploy went live as `drain_started_at`.
 2. Confirm on the live app that an upload is refused and a page still loads.
 3. Wait **65 minutes** from `drain_started_at`. That is the one-hour presign TTL plus five minutes for clock skew and slow uploads. Don't shorten it.
@@ -49,7 +55,7 @@ If parity isn't green or the backfill fails, stop and roll back (below). Don't k
 
 Until the point of no return, cornerstone-tax is still the system of record.
 
-1. Set `TAX_WRITE_FENCE_STAGE=off` on cornerstone-tax and deploy. Staff and clients can work in it again.
+1. Set `TAX_WRITE_FENCE_STAGE=off` on cornerstone-tax and deploy. Staff and clients can work in it again. (Background upload and status emails skipped during the fence were dropped, not queued, so they are not replayed.)
 2. Leave the Payroll rows as they are. A later run finds them by legacy ID and updates them.
 3. Don't publish the static site and don't send portal invitations.
 4. Record why you rolled back and pick a new window.
