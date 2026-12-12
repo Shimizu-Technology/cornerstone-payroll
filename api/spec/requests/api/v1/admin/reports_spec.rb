@@ -359,6 +359,36 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
           expect(read_dashboard.fetch("gross_pay")).to eq(before_gross + 400)
         end
 
+        # A saved employer field and deduction pair counts as one benefit only while
+        # the run has no liability posting; a posting turns the same rows ambiguous.
+        # That branch reads payroll_liability_postings, so a posting must end the
+        # cached answer too.
+        it "reads again when a liability posting changes how a saved employer benefit is read" do
+          worker = create(:employee, company: company, department: department)
+          legacy = create(:payroll_item, pay_period: earlier_period, employee: worker, company: company, gross_pay: 1000, net_pay: 800)
+          benefit = DeductionType.create!(company: company, category: "employer_contribution", sub_category: "other", name: "Employer benefit", active: true)
+          PayrollItemDeduction.create!(payroll_item: legacy, deduction_type: benefit, category: "employer_contribution", label: "Employer benefit", amount: 50)
+          legacy.payroll_item_field_entries.create!(label: "Employer benefit", kind: "employer_contribution", tax_treatment: "employer_contribution",
+            category: "other", source: "manual", employee_paid: false, employer_paid: true, amount: 50)
+          get "/api/v1/admin/reports/dashboard"
+          expect(response).to have_http_status(:ok)
+          cached = response.body
+          get "/api/v1/admin/reports/dashboard"
+          expect(response.body).to eq(cached)
+
+          committed_separately do
+            PayrollLiabilityPosting.create!(company: company, pay_period: earlier_period, posting_type: "commit",
+              liability_date: earlier_period.pay_date, posted_at: Time.current, idempotency_key: "dashboard-cache:#{company.id}")
+          end
+          get "/api/v1/admin/reports/dashboard"
+          after_posting = [ response.status, response.body ]
+          allow(Rails).to receive(:cache).and_return(ActiveSupport::Cache::NullStore.new)
+          get "/api/v1/admin/reports/dashboard"
+
+          expect(after_posting).to eq([ response.status, response.body ])
+          expect(after_posting).not_to eq([ 200, cached ])
+        end
+
         it "never shows one company the figures cached for another" do
           add_dashboard_paychecks(2)
           own = read_dashboard

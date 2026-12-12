@@ -72,6 +72,19 @@ RSpec.describe PayrollTotalsFingerprint do
     end
   end
 
+  it "moves when a liability posting or one of its entries changes" do
+    posting = PayrollLiabilityPosting.create!(company: company, pay_period: pay_period, posting_type: "commit",
+      liability_date: pay_period.pay_date, posted_at: Time.current, idempotency_key: "fingerprint:#{company.id}")
+    entry = posting.entries.create!(company: company, payroll_item: item, category: "guam_income_tax_withheld",
+      authority: PayrollLiabilityPostingService::GUAM_DRT, amount: 100, component_key: "guam_income_tax_withheld")
+
+    [ posting, entry ].each do |record|
+      before = digest
+      committed_separately { record.class.where(id: record.id).update_all(updated_at: Time.current + 1.minute) }
+      expect(digest).not_to eq(before), record.class.name
+    end
+  end
+
   it "moves when imported history changes" do
     batch = HistoricalImportBatch.create!(company: company, source_label: "QuickBooks", source_system: "quickbooks_online",
       bundle_digest: "fingerprint-#{company.id}", importer_version: "quickbooks-online-payroll-v5", status: "locked",

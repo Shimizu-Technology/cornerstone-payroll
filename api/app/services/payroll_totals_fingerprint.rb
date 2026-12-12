@@ -7,12 +7,12 @@ require "digest"
 # none of those rows has changed: an edit, a new or removed row, or a restore
 # gives a new key, and nothing has to remember to clear the old entry.
 #
-# Each table contributes its row count, the sum of its ids and the sum of its
-# rows' xmin. xmin is the transaction that last wrote the row, so the digest
-# moves for any write however it was made (save, update_columns, update_all,
-# raw SQL), which updated_at alone does not promise. A vacuum that freezes old
-# rows can only change it spuriously, which costs one recompute and is never
-# wrong.
+# Each table contributes its row count, the sum of its ids, and the sum and the
+# highest of its rows' xmin. xmin is the transaction that last wrote the row, so
+# the digest moves for any write however it was made (save, update_columns,
+# update_all, raw SQL), which updated_at alone does not promise. A new write
+# always carries the newest xmin, so the maximum moves even if a vacuum that
+# froze old rows happened to lower the sum by the same amount.
 #
 # Keep TABLES in step with what ReportsController#ytd_company_totals reads. The
 # spec for this class fails when that computation touches a table not listed.
@@ -33,6 +33,8 @@ class PayrollTotalsFingerprint
     payroll_item_field_entries
     payroll_item_legacy_dispositions
     payroll_items
+    payroll_liability_entries
+    payroll_liability_postings
   ].freeze
 
   def self.for_company(company_id)
@@ -59,6 +61,6 @@ class PayrollTotalsFingerprint
   end
 
   def summary(table, condition)
-    "SELECT '#{table}', count(*), coalesce(sum(id), 0), coalesce(sum(xmin::text::bigint), 0) FROM #{table} WHERE #{condition}"
+    "SELECT '#{table}', count(*), coalesce(sum(id), 0), coalesce(sum(xmin::text::bigint), 0), coalesce(max(xmin::text::bigint), 0) FROM #{table} WHERE #{condition}"
   end
 end

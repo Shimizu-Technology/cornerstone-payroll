@@ -2790,7 +2790,9 @@ module Api
         # key also carries what else shapes the answer: this controller (the
         # client portal reports a narrower set of runs), the year, and the
         # release, so a deploy that changes the arithmetic never reads an
-        # older build's numbers. The TTL only bounds how long unused entries live.
+        # older build's numbers (Render sets RENDER_GIT_COMMIT on every deploy; a
+        # host without it must bump the version below when the arithmetic changes).
+        # The TTL only bounds how long unused entries live.
         YTD_COMPANY_TOTALS_CACHE_VERSION = "v1"
         YTD_COMPANY_TOTALS_CACHE_TTL = 1.hour
 
