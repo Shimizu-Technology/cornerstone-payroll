@@ -89,9 +89,12 @@ RSpec.describe StaffRolePolicy do
       end
     end
 
-    it "lets payroll operations read certified payroll setup and leaves every change to client configuration (CP-0.3)" do
-      reads = { "projects" => %w[index show], "classifications" => %w[index] }
-      writes = { "projects" => %w[create update], "regimes" => %w[create update destroy], "classifications" => %w[create update] }
+    it "lets payroll operations read certified payroll setup and leaves every change to client configuration (CP-0.3, CP-0.4)" do
+      reads = { "projects" => %w[index show], "classifications" => %w[index], "wage_determinations" => %w[index download_document] }
+      writes = {
+        "projects" => %w[create update], "regimes" => %w[create update destroy], "classifications" => %w[create update],
+        "wage_determinations" => %w[create update upload_document], "wd_rates" => %w[create update destroy import]
+      }
       reads.each do |controller, actions|
         actions.each do |action|
           expect(described_class.capability_for(controller_path: "api/v1/admin/certified_payroll/#{controller}", action_name: action))

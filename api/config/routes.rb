@@ -1038,6 +1038,16 @@ Rails.application.routes.draw do
         namespace :certified_payroll do
           resources :projects, only: [ :index, :show, :create, :update ] do
             resources :regimes, only: [ :create, :update, :destroy ]
+            # Wage determination revisions with their trade rates and PDF (CP-0.4).
+            resources :wage_determinations, only: [ :index, :create, :update ] do
+              member do
+                post :document, action: :upload_document
+                get :document, action: :download_document
+              end
+              resources :rates, only: [ :create, :update, :destroy ], controller: :wd_rates do
+                post :import, on: :collection
+              end
+            end
           end
           resources :classifications, only: [ :index, :create, :update ]
         end

@@ -5,10 +5,16 @@ import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import api, { ApiError } from '@/services/api';
+import { saveBlob } from '@/lib/save-blob';
 import type {
   CertifiedPayrollClassificationRecord,
   CertifiedPayrollOptions,
   CertifiedPayrollProjectRecord,
+  CertifiedPayrollRegime,
+  RateImportPreview,
+  WageDeterminationRecord,
+  WageDeterminationsResponse,
+  WdRateRecord,
 } from '@/services/certified-payroll';
 import { CertifiedPayrollClassifications } from './CertifiedPayrollClassifications';
 import { CertifiedPayrollProject } from './CertifiedPayrollProject';
@@ -31,8 +37,10 @@ vi.mock('@/components/layout/Header', () => ({
 
 vi.mock('@/services/api', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/services/api')>(),
-  default: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
+  default: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn(), postForm: vi.fn(), getBlobWithParams: vi.fn() },
 }));
+
+vi.mock('@/lib/save-blob', () => ({ saveBlob: vi.fn() }));
 
 const options: CertifiedPayrollOptions = {
   regimes: [
@@ -54,12 +62,26 @@ function project(overrides: Partial<CertifiedPayrollProjectRecord> = {}): Certif
     weighted_ot_floor_mode: 'per_classification_wd_floor', excess_cash_fringe_ot_treatment: 'include_full_cash_rate',
     ccpwr_offsets_fringe: false, submission_channel: 'wh347_pdf', requires_no_work_reports: false, starts_on: '2026-01-02',
     subcontract_completed_on: null, prime_contract_completed_on: null, next_payroll_sequence_number: 1, archived_at: null,
-    regimes: [{
-      id: 91, project_id: 21, regime_key: 'federal_dbra', regime_label: 'Federal Davis-Bacon (DBRA)',
-      paid_holidays_per_year_required: 0, effective_on: '2026-01-02', ends_on: null,
-    }],
+    regimes: [layer()],
     ...overrides,
   };
+}
+
+function layer(overrides: Partial<CertifiedPayrollRegime> = {}): CertifiedPayrollRegime {
+  return {
+    id: 91, project_id: 21, regime_key: 'federal_dbra', regime_label: 'Federal Davis-Bacon (DBRA)',
+    paid_holidays_per_year_required: 0, effective_on: '2026-01-02', ends_on: null,
+    takes_wage_determination: true, wage_determination_count: 0, ...overrides,
+  };
+}
+
+const noDeterminations: WageDeterminationsResponse = { can_manage: true, wage_determinations: [], classifications: [] };
+
+/** The project page reads the project and then its wage determinations; answer each by its path. */
+function mockProjectPage(record: CertifiedPayrollProjectRecord, determinations: WageDeterminationsResponse = noDeterminations, canManage = true) {
+  vi.mocked(api.get).mockImplementation(async (endpoint: string) => (
+    endpoint.includes('/wage_determinations') ? determinations : { can_manage: canManage, options, project: record }
+  ));
 }
 
 function classification(overrides: Partial<CertifiedPayrollClassificationRecord> = {}): CertifiedPayrollClassificationRecord {
@@ -188,15 +210,12 @@ describe('certified payroll setup screens', () => {
 
   describe('project detail', () => {
     it('shows the contract facts and its regimes with what each one requires', async () => {
-      vi.mocked(api.get).mockResolvedValue({
-        can_manage: true, options,
-        project: project({
-          regimes: [
-            { id: 91, project_id: 21, regime_key: 'federal_dbra', regime_label: 'Federal Davis-Bacon (DBRA)', paid_holidays_per_year_required: 0, effective_on: '2026-01-02', ends_on: null },
-            { id: 92, project_id: 21, regime_key: 'govguam_5gca_5801', regime_label: 'GovGuam 5 GCA §§ 5801–5805 (DOA Form 295)', paid_holidays_per_year_required: 10, effective_on: '2026-01-02', ends_on: '2026-12-31' },
-          ],
-        }),
-      });
+      mockProjectPage(project({
+        regimes: [
+          layer(),
+          layer({ id: 92, regime_key: 'govguam_5gca_5801', regime_label: 'GovGuam 5 GCA §§ 5801–5805 (DOA Form 295)', paid_holidays_per_year_required: 10, ends_on: '2026-12-31' }),
+        ],
+      }));
       renderAt('/companies/7/certified-payroll/projects/21');
 
       expect(await screen.findByRole('heading', { name: 'NDAA Building' })).toBeTruthy();
@@ -210,7 +229,7 @@ describe('certified payroll setup screens', () => {
     });
 
     it('adds a regime layer, ends one, and removes one', async () => {
-      vi.mocked(api.get).mockResolvedValue({ can_manage: true, options, project: project() });
+      mockProjectPage(project());
       vi.mocked(api.post).mockResolvedValue({ regime: { id: 93, regime_label: 'GovGuam 5 GCA Chapter 55 public works' } });
       vi.mocked(api.patch).mockResolvedValue({ regime: {} });
       vi.mocked(api.delete).mockResolvedValue(undefined);
@@ -240,7 +259,7 @@ describe('certified payroll setup screens', () => {
     });
 
     it('offers the paid-holiday requirement only for a regime that has one, and sends an override', async () => {
-      vi.mocked(api.get).mockResolvedValue({ can_manage: true, options, project: project() });
+      mockProjectPage(project());
       vi.mocked(api.post).mockResolvedValue({ regime: { id: 94, regime_label: 'GovGuam 5 GCA §§ 5801–5805 (DOA Form 295)' } });
       const user = userEvent.setup();
       renderAt('/companies/7/certified-payroll/projects/21');
@@ -261,15 +280,15 @@ describe('certified payroll setup screens', () => {
     });
 
     it('describes the H-2B layer from the project’s own setting', async () => {
-      const h2b = { id: 95, project_id: 21, regime_key: 'guam_h2b_ccpwr' as const, regime_label: 'Guam H-2B prevailing wage (CCPWR)', paid_holidays_per_year_required: 0, effective_on: '2026-01-02', ends_on: null };
-      vi.mocked(api.get).mockResolvedValue({ can_manage: true, options, project: project({ regimes: [h2b], ccpwr_offsets_fringe: true }) });
+      const h2b = layer({ id: 95, regime_key: 'guam_h2b_ccpwr', regime_label: 'Guam H-2B prevailing wage (CCPWR)', takes_wage_determination: false });
+      mockProjectPage(project({ regimes: [h2b], ccpwr_offsets_fringe: true }));
       renderAt('/companies/7/certified-payroll/projects/21');
       expect(await screen.findByText(/Cash paid because of the H-2B wage counts toward/)).toBeTruthy();
       expect(screen.getByText('H-2B wage counts toward fringes')).toBeTruthy();
     });
 
     it('shows why a layer couldn’t be added', async () => {
-      vi.mocked(api.get).mockResolvedValue({ can_manage: true, options, project: project() });
+      mockProjectPage(project());
       vi.mocked(api.post).mockRejectedValue(new ApiError('Effective on overlaps another layer of the same regime on this project', 422));
       const user = userEvent.setup();
       renderAt('/companies/7/certified-payroll/projects/21');
@@ -283,7 +302,7 @@ describe('certified payroll setup screens', () => {
     });
 
     it('archives a project and, once archived, offers only Restore', async () => {
-      vi.mocked(api.get).mockResolvedValue({ can_manage: true, options, project: project() });
+      mockProjectPage(project());
       vi.mocked(api.patch).mockResolvedValue({ project: project({ status: 'archived' }) });
       const user = userEvent.setup();
       renderAt('/companies/7/certified-payroll/projects/21');
@@ -292,7 +311,7 @@ describe('certified payroll setup screens', () => {
       await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/admin/certified_payroll/projects/21', { status: 'archived' }, { companyId: 7 }));
 
       cleanup();
-      vi.mocked(api.get).mockResolvedValue({ can_manage: true, options, project: project({ status: 'archived', archived_at: '2026-03-01T00:00:00Z' }) });
+      mockProjectPage(project({ status: 'archived', archived_at: '2026-03-01T00:00:00Z' }));
       renderAt('/companies/7/certified-payroll/projects/21');
       expect(await screen.findByText(/This project is archived and can’t be edited/)).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Restore' })).toBeTruthy();
@@ -352,7 +371,7 @@ describe('certified payroll setup screens', () => {
 
   describe('review follow-ups', () => {
     it('refuses an empty payroll number instead of sending 1, and keeps an explicit one', async () => {
-      vi.mocked(api.get).mockResolvedValue({ can_manage: true, options, project: project({ next_payroll_sequence_number: 25 }) });
+      mockProjectPage(project({ next_payroll_sequence_number: 25 }));
       vi.mocked(api.patch).mockResolvedValue({ project: project() });
       const user = userEvent.setup();
       renderAt('/companies/7/certified-payroll/projects/21');
@@ -374,10 +393,7 @@ describe('certified payroll setup screens', () => {
     });
 
     it('keeps a linked site that has since been archived selectable in the edit form', async () => {
-      vi.mocked(api.get).mockResolvedValue({
-        can_manage: true, options,
-        project: project({ timekeeping_site_id: 99, timekeeping_site_name: 'Old Yard' }),
-      });
+      mockProjectPage(project({ timekeeping_site_id: 99, timekeeping_site_name: 'Old Yard' }));
       const user = userEvent.setup();
       renderAt('/companies/7/certified-payroll/projects/21');
 
@@ -431,7 +447,7 @@ describe('certified payroll setup screens', () => {
     });
 
     it('sends one request when a project’s status or a layer’s Remove is clicked twice', async () => {
-      vi.mocked(api.get).mockResolvedValue({ can_manage: true, options, project: project() });
+      mockProjectPage(project());
       vi.mocked(api.patch).mockImplementation(() => new Promise(() => undefined));
       vi.mocked(api.delete).mockImplementation(() => new Promise(() => undefined));
       const user = userEvent.setup();
@@ -446,6 +462,381 @@ describe('certified payroll setup screens', () => {
       await user.click(remove);
       await user.click(remove);
       expect(api.delete).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('wage determinations and rates', () => {
+    function rate(overrides: Partial<WdRateRecord> = {}): WdRateRecord {
+      return {
+        id: 301, wage_determination_id: 201, classification_id: 41, classification_code: 'CARP', classification_name: 'Carpenter (Form Work Only)',
+        classification_archived: false, basic_hourly_rate: '17.48', fringe_hourly_rate: '1.25', is_conformance: false,
+        conformance_sf1444_status: 'none', conformance_retroactive_from: null, ...overrides,
+      };
+    }
+
+    function revision(overrides: Partial<WageDeterminationRecord> = {}): WageDeterminationRecord {
+      return {
+        id: 201, project_id: 21, project_regime_id: 91, label: 'GU20260002 Mod 1', wd_number: 'GU20260002', modification_number: '1',
+        wd_source_type: 'sam_dba', construction_type: 'building', effective_on: '2026-05-18', ends_on: null, change_reason: 'option_exercise',
+        source_url: null, document: null, rates: [rate()], ...overrides,
+      };
+    }
+
+    const mod0 = () => revision({ id: 200, label: 'GU20260002 Mod 0', modification_number: '0', effective_on: '2026-01-02', ends_on: '2026-05-17',
+      change_reason: 'initial_award', rates: [rate({ id: 300, wage_determination_id: 200, basic_hourly_rate: '17.00', fringe_hourly_rate: '1.00' })] });
+    const laborer = () => classification({ id: 42, code: 'LAB', name: 'Laborer: Common or General', timekeeping_work_category_id: null, timekeeping_work_category_name: null });
+
+    function page(determinations: Partial<WageDeterminationsResponse> = {}, record = project({ regimes: [layer({ wage_determination_count: 2 })] }), canManage = true) {
+      mockProjectPage(record, { can_manage: true, wage_determinations: [mod0(), revision()], classifications: [classification(), laborer()], ...determinations }, canManage);
+    }
+
+    it('lists each layer’s revisions with their dates and rates, the latest open and the earlier one folded', async () => {
+      page();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      expect(await screen.findByRole('heading', { name: 'GU20260002 Mod 1' })).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'GU20260002 Mod 0' })).toBeTruthy();
+      expect(screen.getByText(/From May 18, 2026, no end date · Building construction/)).toBeTruthy();
+      expect(screen.getByText(/From Jan 2, 2026 to May 17, 2026/)).toBeTruthy();
+      expect(screen.getByText('Option exercised')).toBeTruthy();
+      expect(screen.getByText('Initial award')).toBeTruthy();
+
+      const table = screen.getByRole('table', { name: 'Rates for GU20260002 Mod 1' });
+      expect(within(table).getByText('Carpenter (Form Work Only)')).toBeTruthy();
+      expect(within(table).getByText('$17.48')).toBeTruthy();
+      expect(within(table).getByText('$1.25')).toBeTruthy();
+      expect(within(table).getByText('$18.73')).toBeTruthy();
+      expect(screen.queryByRole('table', { name: 'Rates for GU20260002 Mod 0' })).toBeNull();
+
+      await userEvent.setup().click(screen.getByRole('button', { name: 'Show rates for GU20260002 Mod 0' }));
+      expect(within(screen.getByRole('table', { name: 'Rates for GU20260002 Mod 0' })).getByText('$18.00')).toBeTruthy();
+      expect(api.get).toHaveBeenCalledWith('/admin/certified_payroll/projects/21/wage_determinations', undefined, expect.objectContaining({ companyId: 7 }));
+    });
+
+    it('tells the operator the layer’s regime and why Remove is unavailable once it has a wage determination', async () => {
+      page();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      expect(await screen.findByText(/Has 2 wage determination revisions, so it can’t be removed/)).toBeTruthy();
+      expect((screen.getByRole('button', { name: 'Remove Federal Davis-Bacon (DBRA)' }) as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.getByRole('button', { name: 'Set end date for Federal Davis-Bacon (DBRA)' })).toBeTruthy();
+    });
+
+    it('shows the server’s reason when a layer’s dates would leave a revision uncovered', async () => {
+      page();
+      vi.mocked(api.patch).mockRejectedValue(new ApiError('Ends on can’t be before GU20260002 Mod 1 is over (from 2026-05-18); change that revision first', 422));
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      await user.click(await screen.findByRole('button', { name: 'Set end date for Federal Davis-Bacon (DBRA)' }));
+      await user.type(screen.getByLabelText('Ends on'), '2026-03-01');
+      await user.click(screen.getByRole('button', { name: 'Save end date' }));
+      expect(await screen.findByText(/can’t be before GU20260002 Mod 1 is over/)).toBeTruthy();
+    });
+
+    it('says an H-2B layer has no wage determination', async () => {
+      page({ wage_determinations: [], classifications: [] },
+        project({ regimes: [layer(), layer({ id: 95, regime_key: 'guam_h2b_ccpwr', regime_label: 'Guam H-2B prevailing wage (CCPWR)', takes_wage_determination: false })] }));
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      expect(await screen.findByText(/takes its rates from the Guam H-2B prevailing wage schedule/)).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Add a wage determination revision to Federal Davis-Bacon (DBRA)' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Add a wage determination revision to Guam H-2B prevailing wage (CCPWR)' })).toBeNull();
+    });
+
+    it('adds a revision to a layer, saying the earlier open one ends the day before', async () => {
+      page({ wage_determinations: [revision({ id: 200, label: 'GU20260002 Mod 0', modification_number: '0', effective_on: '2026-01-02', ends_on: null })] });
+      vi.mocked(api.post).mockResolvedValue({ wage_determination: revision() });
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      await user.click(await screen.findByRole('button', { name: 'Add a wage determination revision to Federal Davis-Bacon (DBRA)' }));
+      const form = screen.getByRole('form', { name: 'Add wage determination revision' });
+      expect(within(form).getByText(/The earlier revision with no end date ends the day before this one starts/)).toBeTruthy();
+      await user.type(within(form).getByLabelText('Wage determination number'), 'GU20260002');
+      await user.type(within(form).getByLabelText('Modification'), '1');
+      await user.type(within(form).getByLabelText('Takes effect on'), '2026-05-18');
+      await user.selectOptions(within(form).getByLabelText('Why it changed'), 'option_exercise');
+      await user.selectOptions(within(form).getByLabelText('Construction type (optional)'), 'building');
+      await user.click(within(form).getByRole('button', { name: 'Add revision' }));
+
+      await waitFor(() => expect(api.post).toHaveBeenCalledWith('/admin/certified_payroll/projects/21/wage_determinations', {
+        wd_number: 'GU20260002', modification_number: '1', effective_on: '2026-05-18', ends_on: null, change_reason: 'option_exercise',
+        construction_type: 'building', source_url: null, project_regime_id: 91,
+      }, { companyId: 7 }));
+      await waitFor(() => expect(vi.mocked(api.get).mock.calls.filter(([path]) => String(path).includes('/wage_determinations')).length).toBeGreaterThan(1));
+    });
+
+    it('shows why a revision couldn’t be added and keeps the form', async () => {
+      page({ wage_determinations: [] });
+      vi.mocked(api.post).mockRejectedValue(new ApiError('Effective on overlaps GU20260002 Mod 0, which applies from 2026-01-02 with no end date on this regime layer', 422));
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      await user.click(await screen.findByRole('button', { name: 'Add a wage determination revision to Federal Davis-Bacon (DBRA)' }));
+      const form = screen.getByRole('form', { name: 'Add wage determination revision' });
+      await user.type(within(form).getByLabelText('Wage determination number'), 'GU20260002');
+      await user.type(within(form).getByLabelText('Modification'), '1');
+      await user.type(within(form).getByLabelText('Takes effect on'), '2026-03-01');
+      await user.click(within(form).getByRole('button', { name: 'Add revision' }));
+
+      expect(await screen.findByText(/overlaps GU20260002 Mod 0/)).toBeTruthy();
+      expect((within(form).getByLabelText('Modification') as HTMLInputElement).value).toBe('1');
+    });
+
+    it('corrects a revision’s details', async () => {
+      page();
+      vi.mocked(api.patch).mockResolvedValue({ wage_determination: revision() });
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      await user.click(await screen.findByRole('button', { name: 'Edit GU20260002 Mod 1' }));
+      const form = screen.getByRole('form', { name: 'Edit GU20260002 Mod 1' });
+      expect((within(form).getByLabelText('Modification') as HTMLInputElement).value).toBe('1');
+      await user.clear(within(form).getByLabelText('Published at (optional web address)'));
+      await user.type(within(form).getByLabelText('Published at (optional web address)'), 'https://sam.gov/wd/GU20260002/1');
+      await user.click(within(form).getByRole('button', { name: 'Save revision' }));
+      await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/admin/certified_payroll/projects/21/wage_determinations/201',
+        expect.objectContaining({ modification_number: '1', source_url: 'https://sam.gov/wd/GU20260002/1', ends_on: null }), { companyId: 7 }));
+    });
+
+    it('uploads a PDF and downloads the one on file', async () => {
+      page({ wage_determinations: [revision({ document: { filename: 'GU20260002-mod1.pdf', byte_size: 20480, sha256: 'a'.repeat(64), uploaded_at: '2026-12-12T00:00:00Z' } })] });
+      vi.mocked(api.postForm).mockResolvedValue({ wage_determination: revision() });
+      vi.mocked(api.getBlobWithParams).mockResolvedValue({ blob: new Blob(['%PDF-1.4']), filename: 'GU20260002-mod1.pdf' });
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      expect(await screen.findByText(/PDF on file: GU20260002-mod1.pdf \(20 KB\)/)).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: 'Download the PDF for GU20260002 Mod 1' }));
+      await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(expect.any(Blob), 'GU20260002-mod1.pdf'));
+      expect(api.getBlobWithParams).toHaveBeenCalledWith('/admin/certified_payroll/projects/21/wage_determinations/201/document', undefined, { companyId: 7 });
+
+      const file = new File(['%PDF-1.4'], 'replacement.pdf', { type: 'application/pdf' });
+      await user.upload(screen.getByLabelText('Replace the PDF for GU20260002 Mod 1'), file);
+      await waitFor(() => expect(api.postForm).toHaveBeenCalledTimes(1));
+      const [path, form, options] = vi.mocked(api.postForm).mock.calls[0];
+      expect(path).toBe('/admin/certified_payroll/projects/21/wage_determinations/201/document');
+      expect((form as FormData).get('file')).toBe(file);
+      expect(options).toEqual({ companyId: 7 });
+    });
+
+    it('shows the reason an upload was refused', async () => {
+      page();
+      vi.mocked(api.postForm).mockRejectedValue(new ApiError('The file isn’t a PDF. Save or export it again as a PDF file.', 422));
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      await user.upload(await screen.findByLabelText('Upload the PDF for GU20260002 Mod 1'), new File(['x'], 'scan.pdf', { type: 'application/pdf' }));
+      expect(await screen.findByText(/isn’t a PDF/)).toBeTruthy();
+    });
+
+    it('adds a rate for a trade that has none, and offers only trades without one', async () => {
+      page();
+      vi.mocked(api.post).mockResolvedValue({ rate: rate({ id: 302 }) });
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      await user.click(await screen.findByRole('button', { name: 'Add a rate to GU20260002 Mod 1' }));
+      const form = screen.getByRole('form', { name: 'Add rate to GU20260002 Mod 1' });
+      const trade = within(form).getByLabelText('Trade') as HTMLSelectElement;
+      expect(within(trade).queryByRole('option', { name: 'Carpenter (Form Work Only)' })).toBeNull();
+      await user.selectOptions(trade, 'Laborer: Common or General');
+      await user.type(within(form).getByLabelText('Basic hourly rate'), '11.45');
+      await user.click(within(form).getByRole('button', { name: 'Save rate' }));
+
+      await waitFor(() => expect(api.post).toHaveBeenCalledWith('/admin/certified_payroll/projects/21/wage_determinations/201/rates', {
+        classification_id: 42, basic_hourly_rate: '11.45', fringe_hourly_rate: '0.00', is_conformance: false,
+        conformance_sf1444_status: 'none', conformance_retroactive_from: null,
+      }, { companyId: 7 }));
+    });
+
+    it('edits a rate as a conformed one, with its SF-1444 status', async () => {
+      page();
+      vi.mocked(api.patch).mockResolvedValue({ rate: rate() });
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      await user.click(await screen.findByRole('button', { name: 'Edit the Carpenter (Form Work Only) rate on GU20260002 Mod 1' }));
+      const form = screen.getByRole('form', { name: 'Edit rate for Carpenter (Form Work Only) on GU20260002 Mod 1' });
+      expect(within(form).queryByLabelText('SF-1444 status')).toBeNull();
+      await user.click(within(form).getByLabelText(/This trade isn’t on the wage determination/));
+      await user.selectOptions(within(form).getByLabelText('SF-1444 status'), 'pending_dol');
+      await user.type(within(form).getByLabelText('Retroactive from (optional)'), '2026-05-18');
+      await user.click(within(form).getByRole('button', { name: 'Save rate' }));
+
+      await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/admin/certified_payroll/projects/21/wage_determinations/201/rates/301', {
+        basic_hourly_rate: '17.48', fringe_hourly_rate: '1.25', is_conformance: true, conformance_sf1444_status: 'pending_dol',
+        conformance_retroactive_from: '2026-05-18',
+      }, { companyId: 7 }));
+    });
+
+    it('marks a conformed rate and shows its pending status', async () => {
+      page({ wage_determinations: [revision({ rates: [rate({ is_conformance: true, conformance_sf1444_status: 'pending_dol', conformance_retroactive_from: '2026-05-18' })] })] });
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      expect(await screen.findByText('Conformed · Pending DOL (SF-1444)')).toBeTruthy();
+      expect(screen.getByText(/Retroactive from/)).toBeTruthy();
+    });
+
+    it('removes a rate, and shows why a rate couldn’t be saved', async () => {
+      page();
+      vi.mocked(api.delete).mockResolvedValue(undefined);
+      vi.mocked(api.post).mockRejectedValue(new ApiError('Basic hourly rate can have at most 4 decimal places', 422));
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      await user.click(await screen.findByRole('button', { name: 'Remove the Carpenter (Form Work Only) rate from GU20260002 Mod 1' }));
+      await waitFor(() => expect(api.delete).toHaveBeenCalledWith('/admin/certified_payroll/projects/21/wage_determinations/201/rates/301', { companyId: 7 }));
+
+      await user.click(screen.getByRole('button', { name: 'Add a rate to GU20260002 Mod 1' }));
+      const form = screen.getByRole('form', { name: 'Add rate to GU20260002 Mod 1' });
+      await user.selectOptions(within(form).getByLabelText('Trade'), 'Laborer: Common or General');
+      await user.type(within(form).getByLabelText('Basic hourly rate'), '11.45678');
+      await user.click(within(form).getByRole('button', { name: 'Save rate' }));
+      expect(await screen.findByText(/at most 4 decimal places/)).toBeTruthy();
+    });
+
+    describe('importing rates', () => {
+      const good: RateImportPreview = {
+        can_import: true, counts: { add: 1, update: 1, unchanged: 0 }, errors: [],
+        rows: [
+          { line: 2, classification_id: 42, classification_code: 'LAB', classification_name: 'Laborer: Common or General', action: 'add', error: null,
+            basic_hourly_rate: '11.45', fringe_hourly_rate: '0.00', previous_basic_hourly_rate: null, previous_fringe_hourly_rate: null },
+          { line: 3, classification_id: 41, classification_code: 'CARP', classification_name: 'Carpenter (Form Work Only)', action: 'update', error: null,
+            basic_hourly_rate: '18.00', fringe_hourly_rate: '1.25', previous_basic_hourly_rate: '17.48', previous_fringe_hourly_rate: '1.25' },
+        ],
+      };
+      const bad: RateImportPreview = {
+        can_import: false, counts: { add: 0, update: 0, unchanged: 0 },
+        errors: [{ line: 3, message: 'doesn’t match any classification: “Electrician”. Add it on the Classifications page first, or fix the spelling.' }],
+        rows: [
+          { line: 2, classification_id: 42, classification_code: 'LAB', classification_name: 'Laborer: Common or General', action: 'add', error: null,
+            basic_hourly_rate: '11.45', fringe_hourly_rate: '0.00', previous_basic_hourly_rate: null, previous_fringe_hourly_rate: null },
+          { line: 3, classification_id: null, classification_code: null, classification_name: 'Electrician', action: null,
+            error: 'doesn’t match any classification: “Electrician”. Add it on the Classifications page first, or fix the spelling.',
+            basic_hourly_rate: null, fringe_hourly_rate: null, previous_basic_hourly_rate: null, previous_fringe_hourly_rate: null },
+        ],
+      };
+
+      async function openImport(user: ReturnType<typeof userEvent.setup>) {
+        await user.click(await screen.findByRole('button', { name: 'Import rates for GU20260002 Mod 1' }));
+        return screen.getByRole('group', { name: 'Import rates for GU20260002 Mod 1' });
+      }
+
+      it('checks the pasted rows first, then imports them all', async () => {
+        page();
+        vi.mocked(api.post).mockImplementation(async (_path: string, payload?: unknown) => (
+          (payload as { commit?: boolean }).commit
+            ? { import: good, committed: true, wage_determination: revision() }
+            : { import: good, committed: false }
+        ));
+        const user = userEvent.setup();
+        renderAt('/companies/7/certified-payroll/projects/21');
+
+        const panel = await openImport(user);
+        expect(within(panel).queryByRole('button', { name: /^Import \d/ })).toBeNull();
+        const csv = 'classification,basic,fringe\nLAB,11.45,0.00\nCARP,18.00,1.25';
+        await user.click(within(panel).getByLabelText('Rates to import for GU20260002 Mod 1'));
+        await user.paste(csv);
+        await user.click(within(panel).getByRole('button', { name: 'Check rates' }));
+
+        expect(await within(panel).findByText('1 new, 1 changed, 0 unchanged.')).toBeTruthy();
+        expect(within(panel).getByText('New')).toBeTruthy();
+        expect(within(panel).getByText('Changed')).toBeTruthy();
+        expect(within(panel).getByText('was $17.48')).toBeTruthy();
+        expect(api.post).toHaveBeenCalledWith('/admin/certified_payroll/projects/21/wage_determinations/201/rates/import', { text: csv }, { companyId: 7 });
+
+        await user.click(within(panel).getByRole('button', { name: 'Import 2 rates' }));
+        await waitFor(() => expect(api.post).toHaveBeenCalledWith('/admin/certified_payroll/projects/21/wage_determinations/201/rates/import', { text: csv, commit: true }, { companyId: 7 }));
+        await waitFor(() => expect(screen.queryByRole('group', { name: 'Import rates for GU20260002 Mod 1' })).toBeNull());
+      });
+
+      it('names each bad row, offers no import, and drops the check when the text changes', async () => {
+        page();
+        vi.mocked(api.post).mockResolvedValue({ import: bad, committed: false });
+        const user = userEvent.setup();
+        renderAt('/companies/7/certified-payroll/projects/21');
+
+        const panel = await openImport(user);
+        await user.click(within(panel).getByLabelText('Rates to import for GU20260002 Mod 1'));
+        await user.paste('LAB,11.45\nElectrician,30');
+        await user.click(within(panel).getByRole('button', { name: 'Check rates' }));
+
+        expect(await within(panel).findByText('1 row needs a fix. Nothing will be saved until every row is good.')).toBeTruthy();
+        expect(within(panel).getByText(/Line 3 doesn’t match any classification: “Electrician”/)).toBeTruthy();
+        expect(within(panel).queryByRole('button', { name: /^Import/ })).toBeNull();
+
+        await user.type(within(panel).getByLabelText('Rates to import for GU20260002 Mod 1'), '!');
+        expect(within(panel).queryByRole('region', { name: 'What the import will do' })).toBeNull();
+      });
+
+      it('shows the rows when the server refuses the import, so nothing looks saved', async () => {
+        page();
+        vi.mocked(api.post).mockImplementation(async (_path: string, payload?: unknown) => {
+          if ((payload as { commit?: boolean }).commit) {
+            throw new ApiError('Some rows could not be imported. Nothing was changed.', 422, undefined, { error: 'Some rows could not be imported. Nothing was changed.', import: bad });
+          }
+          return { import: good, committed: false };
+        });
+        const user = userEvent.setup();
+        renderAt('/companies/7/certified-payroll/projects/21');
+
+        const panel = await openImport(user);
+        await user.click(within(panel).getByLabelText('Rates to import for GU20260002 Mod 1'));
+        await user.paste('LAB,11.45\nCARP,18.00,1.25');
+        await user.click(within(panel).getByRole('button', { name: 'Check rates' }));
+        await user.click(await within(panel).findByRole('button', { name: 'Import 2 rates' }));
+
+        expect(await within(panel).findByText(/Nothing was changed/)).toBeTruthy();
+        expect(within(panel).getByText(/Line 3 doesn’t match any classification/)).toBeTruthy();
+        expect(within(panel).queryByRole('button', { name: /^Import \d/ })).toBeNull();
+      });
+
+      it('reads a chosen CSV file into the box', async () => {
+        page();
+        const user = userEvent.setup();
+        renderAt('/companies/7/certified-payroll/projects/21');
+
+        const panel = await openImport(user);
+        await user.upload(within(panel).getByLabelText('Choose a CSV file of rates for GU20260002 Mod 1'),
+          new File(['LAB,11.45\n'], 'rates.csv', { type: 'text/csv' }));
+        await waitFor(() => expect((within(panel).getByLabelText('Rates to import for GU20260002 Mod 1') as HTMLTextAreaElement).value).toBe('LAB,11.45\n'));
+      });
+    });
+
+    it('lets someone who can only read see the revisions, rates and PDF but change nothing', async () => {
+      page({ can_manage: false, wage_determinations: [revision({ document: { filename: 'wd.pdf', byte_size: 100, sha256: 'a'.repeat(64), uploaded_at: null } })] },
+        project({ regimes: [layer({ wage_determination_count: 1 })] }), false);
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      expect(await screen.findByRole('heading', { name: 'GU20260002 Mod 1' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Download the PDF for GU20260002 Mod 1' })).toBeTruthy();
+      for (const name of [/^Add a wage determination revision/, /^Edit /, /^Add a rate/, /^Import rates/, /^Remove the /]) {
+        expect(screen.queryByRole('button', { name })).toBeNull();
+      }
+      expect(screen.queryByLabelText(/^(Upload|Replace) the PDF/)).toBeNull();
+    });
+
+    it('keeps an archived project’s determinations readable but not editable', async () => {
+      page({}, project({ status: 'archived', archived_at: '2026-03-01T00:00:00Z', regimes: [layer({ wage_determination_count: 2 })] }));
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      expect(await screen.findByRole('heading', { name: 'GU20260002 Mod 1' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /^Add a wage determination revision/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /^Edit GU20260002/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /^Add a rate/ })).toBeNull();
+    });
+
+    it('shows a load failure inside the card without hiding the rest of the page', async () => {
+      vi.mocked(api.get).mockImplementation(async (endpoint: string) => {
+        if (endpoint.includes('/wage_determinations')) throw new ApiError('The wage determinations could not be loaded right now.', 500);
+        return { can_manage: true, options, project: project() };
+      });
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      expect(await screen.findByText('The wage determinations could not be loaded right now.')).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'Wage regimes' })).toBeTruthy();
     });
   });
 });

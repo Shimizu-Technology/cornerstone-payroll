@@ -13,7 +13,8 @@ module CertifiedPayroll
 
     module_function
 
-    def project(record, regimes: record.regimes.ordered)
+    def project(record, regimes: record.regimes.ordered, determination_counts: nil)
+      counts = determination_counts || determination_counts_for(regimes)
       {
         id: record.id,
         code: record.code,
@@ -38,11 +39,19 @@ module CertifiedPayroll
         prime_contract_completed_on: record.prime_contract_completed_on&.iso8601,
         next_payroll_sequence_number: record.next_payroll_sequence_number,
         archived_at: record.archived_at&.iso8601,
-        regimes: regimes.map { |regime| self.regime(regime) }
+        regimes: regimes.map { |regime| self.regime(regime, wage_determination_count: counts.fetch(regime.id, 0)) }
       }
     end
 
-    def regime(record)
+    # Wage determinations per regime layer, in one query.
+    def determination_counts_for(regimes)
+      ids = regimes.map(&:id)
+      return {} if ids.empty?
+
+      CertifiedPayrollWageDetermination.where(project_regime_id: ids).group(:project_regime_id).count
+    end
+
+    def regime(record, wage_determination_count: nil)
       {
         id: record.id,
         project_id: record.project_id,
@@ -50,8 +59,77 @@ module CertifiedPayroll
         regime_label: REGIME_LABELS.fetch(record.regime_key),
         paid_holidays_per_year_required: record.paid_holidays_per_year_required,
         effective_on: record.effective_on.iso8601,
-        ends_on: record.ends_on&.iso8601
+        ends_on: record.ends_on&.iso8601,
+        takes_wage_determination: CertifiedPayrollWageDetermination::SOURCE_BY_REGIME.key?(record.regime_key),
+        wage_determination_count: wage_determination_count || CertifiedPayrollWageDetermination.where(project_regime_id: record.id).count
       }
+    end
+
+    # A wage determination revision with its trade rates (CP-0.4).
+    def wage_determination(record, rates:)
+      {
+        id: record.id,
+        project_id: record.project_id,
+        project_regime_id: record.project_regime_id,
+        label: record.label,
+        wd_number: record.wd_number,
+        modification_number: record.modification_number,
+        wd_source_type: record.wd_source_type,
+        construction_type: record.construction_type,
+        effective_on: record.effective_on.iso8601,
+        ends_on: record.ends_on&.iso8601,
+        change_reason: record.change_reason,
+        source_url: record.source_url,
+        document: record.document? ? document(record) : nil,
+        rates: rates.map { |rate| wd_rate(rate) }
+      }
+    end
+
+    def document(record)
+      { filename: record.source_document_filename, byte_size: record.source_document_byte_size,
+        sha256: record.source_document_sha256, uploaded_at: record.source_document_uploaded_at&.iso8601 }
+    end
+
+    def wd_rate(record)
+      {
+        id: record.id,
+        wage_determination_id: record.wage_determination_id,
+        classification_id: record.classification_id,
+        classification_code: record.classification.code,
+        classification_name: record.classification.name,
+        classification_archived: record.classification.archived?,
+        basic_hourly_rate: money(record.basic_hourly_rate),
+        fringe_hourly_rate: money(record.fringe_hourly_rate),
+        is_conformance: record.is_conformance,
+        conformance_sf1444_status: record.conformance_sf1444_status,
+        conformance_retroactive_from: record.conformance_retroactive_from&.iso8601
+      }
+    end
+
+    # What a rate import found, row by row, for the preview.
+    def rate_import(import)
+      {
+        can_import: import.valid?,
+        counts: import.counts,
+        errors: import.errors,
+        rows: import.rows.map do |row|
+          {
+            line: row.line, classification_id: row.classification_id, classification_code: row.classification_code,
+            classification_name: row.classification_name, action: row.action, error: row.error,
+            basic_hourly_rate: row.basic_hourly_rate && money(row.basic_hourly_rate),
+            fringe_hourly_rate: row.fringe_hourly_rate && money(row.fringe_hourly_rate),
+            previous_basic_hourly_rate: row.previous_basic_hourly_rate && money(row.previous_basic_hourly_rate),
+            previous_fringe_hourly_rate: row.previous_fringe_hourly_rate && money(row.previous_fringe_hourly_rate)
+          }
+        end
+      }
+    end
+
+    # Dollars as a plain string with at least cents, up to the four places stored ("11.45", "0.00", "17.4825").
+    def money(value)
+      text = value.to_d.to_s("F")
+      text += "0" if text.match?(/\.\d\z/)
+      text
     end
 
     def classification(record)

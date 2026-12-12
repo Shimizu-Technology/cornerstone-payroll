@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_174524) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_12_195350) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -499,6 +499,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_174524) do
     t.datetime "updated_at", null: false
     t.index ["company_id", "project_id"], name: "idx_certified_payroll_project_regimes_project"
     t.index ["created_by_user_id"], name: "idx_certified_payroll_project_regimes_created_by"
+    t.index ["id", "company_id", "project_id"], name: "idx_certified_payroll_project_regimes_project_key", unique: true
     t.index ["id", "company_id"], name: "idx_certified_payroll_project_regimes_tenant_key", unique: true
     t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "certified_payroll_project_regimes_range_check"
     t.check_constraint "paid_holidays_per_year_required >= 0 AND paid_holidays_per_year_required <= 366", name: "certified_payroll_project_regimes_holidays_check"
@@ -573,6 +574,68 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_174524) do
     t.check_constraint "regime_key::text = ANY (ARRAY['federal_dbra'::character varying::text, 'govguam_5gca_5801'::character varying::text, 'govguam_ch55'::character varying::text, 'guam_h2b_ccpwr'::character varying::text])", name: "certified_payroll_rule_sets_regime_key_check"
     t.check_constraint "version > 0", name: "certified_payroll_rule_sets_version_positive"
     t.exclusion_constraint "regime_key WITH =, daterange(effective_from, effective_to, '[]'::text) WITH &&", using: :gist, name: "certified_payroll_rule_sets_no_overlap"
+  end
+
+  create_table "certified_payroll_wage_determinations", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "project_id", null: false
+    t.bigint "project_regime_id", null: false
+    t.string "wd_number", limit: 80, null: false
+    t.string "modification_number", limit: 40, null: false
+    t.string "wd_source_type", limit: 30, null: false
+    t.string "construction_type", limit: 30
+    t.date "effective_on", null: false
+    t.date "ends_on"
+    t.string "change_reason", limit: 30, default: "initial_award", null: false
+    t.string "source_url", limit: 500
+    t.string "source_document_storage_key", limit: 255
+    t.string "source_document_filename", limit: 255
+    t.string "source_document_content_type", limit: 100
+    t.bigint "source_document_byte_size"
+    t.string "source_document_sha256", limit: 64
+    t.datetime "source_document_uploaded_at"
+    t.bigint "source_document_uploaded_by_user_id"
+    t.bigint "created_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "project_regime_id, lower(btrim((wd_number)::text)), lower(btrim((modification_number)::text))", name: "idx_certified_payroll_wds_revision", unique: true
+    t.index ["company_id", "project_id"], name: "idx_certified_payroll_wds_project"
+    t.index ["created_by_user_id"], name: "idx_certified_payroll_wds_created_by"
+    t.index ["id", "company_id"], name: "idx_certified_payroll_wds_tenant_key", unique: true
+    t.index ["source_document_storage_key"], name: "idx_certified_payroll_wds_document_key", unique: true, where: "(source_document_storage_key IS NOT NULL)"
+    t.index ["source_document_uploaded_by_user_id"], name: "idx_certified_payroll_wds_document_uploaded_by", where: "(source_document_uploaded_by_user_id IS NOT NULL)"
+    t.check_constraint "change_reason::text = ANY (ARRAY['initial_award'::character varying, 'option_exercise'::character varying, 'annual_anniversary'::character varying, 'renewal'::character varying, 'scope_modification'::character varying, 'conformance'::character varying]::text[])", name: "certified_payroll_wds_change_reason_check"
+    t.check_constraint "construction_type IS NULL OR (construction_type::text = ANY (ARRAY['building'::character varying, 'heavy'::character varying, 'highway'::character varying, 'residential'::character varying, 'multi'::character varying, 'service_procurement'::character varying]::text[]))", name: "certified_payroll_wds_construction_type_check"
+    t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "certified_payroll_wds_range_check"
+    t.check_constraint "modification_number::text = btrim(modification_number::text) AND char_length(modification_number::text) >= 1 AND modification_number::text !~ '[[:cntrl:]]'::text", name: "certified_payroll_wds_modification_shape"
+    t.check_constraint "source_document_storage_key IS NULL AND source_document_filename IS NULL AND source_document_content_type IS NULL AND source_document_byte_size IS NULL AND source_document_sha256 IS NULL AND source_document_uploaded_at IS NULL AND source_document_uploaded_by_user_id IS NULL OR source_document_storage_key IS NOT NULL AND char_length(source_document_storage_key::text) >= 1 AND source_document_filename IS NOT NULL AND char_length(source_document_filename::text) >= 1 AND source_document_content_type::text = 'application/pdf'::text AND source_document_byte_size >= 1 AND source_document_byte_size <= 10485760 AND source_document_sha256::text ~ '^[0-9a-f]{64}$'::text AND source_document_uploaded_at IS NOT NULL AND source_document_uploaded_by_user_id IS NOT NULL", name: "certified_payroll_wds_document_check"
+    t.check_constraint "source_url IS NULL OR source_url::text ~ '^https?://[^[:space:][:cntrl:]]+$'::text", name: "certified_payroll_wds_source_url_check"
+    t.check_constraint "wd_number::text = btrim(wd_number::text) AND char_length(wd_number::text) >= 1 AND wd_number::text !~ '[[:cntrl:]]'::text", name: "certified_payroll_wds_number_shape"
+    t.check_constraint "wd_source_type::text = ANY (ARRAY['sam_dba'::character varying, 'sam_sca_govguam'::character varying, 'gdol_ch55'::character varying]::text[])", name: "certified_payroll_wds_source_type_check"
+    t.exclusion_constraint "project_regime_id WITH =, daterange(effective_on, ends_on, '[]'::text) WITH &&", using: :gist, name: "certified_payroll_wds_no_overlap"
+  end
+
+  create_table "certified_payroll_wd_rates", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "wage_determination_id", null: false
+    t.bigint "classification_id", null: false
+    t.decimal "basic_hourly_rate", precision: 12, scale: 4, null: false
+    t.decimal "fringe_hourly_rate", precision: 12, scale: 4, default: "0.0", null: false
+    t.boolean "is_conformance", default: false, null: false
+    t.string "conformance_sf1444_status", limit: 20, default: "none", null: false
+    t.date "conformance_retroactive_from"
+    t.bigint "created_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["classification_id", "company_id"], name: "idx_certified_payroll_wd_rates_classification"
+    t.index ["company_id"], name: "idx_certified_payroll_wd_rates_company"
+    t.index ["created_by_user_id"], name: "idx_certified_payroll_wd_rates_created_by"
+    t.index ["id", "company_id"], name: "idx_certified_payroll_wd_rates_tenant_key", unique: true
+    t.index ["wage_determination_id", "classification_id"], name: "idx_certified_payroll_wd_rates_trade", unique: true
+    t.check_constraint "basic_hourly_rate > 0::numeric AND basic_hourly_rate <= 10000::numeric", name: "certified_payroll_wd_rates_basic_check"
+    t.check_constraint "conformance_sf1444_status::text = ANY (ARRAY['none'::character varying, 'pending_dol'::character varying, 'approved'::character varying, 'denied'::character varying]::text[])", name: "certified_payroll_wd_rates_conformance_status_check"
+    t.check_constraint "fringe_hourly_rate >= 0::numeric AND fringe_hourly_rate <= 10000::numeric", name: "certified_payroll_wd_rates_fringe_check"
+    t.check_constraint "is_conformance OR conformance_sf1444_status::text = 'none'::text AND conformance_retroactive_from IS NULL", name: "certified_payroll_wd_rates_conformance_check"
   end
 
   create_table "check_events", force: :cascade do |t|
@@ -10330,6 +10393,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_174524) do
   add_foreign_key "certified_payroll_projects", "users", column: "archived_by_user_id", name: "fk_certified_payroll_projects_archived_by", on_delete: :restrict
   add_foreign_key "certified_payroll_projects", "users", column: "created_by_user_id", name: "fk_certified_payroll_projects_created_by", on_delete: :restrict
   add_foreign_key "certified_payroll_rule_sets", "users", column: "approved_by_id", on_delete: :restrict
+  add_foreign_key "certified_payroll_wage_determinations", "certified_payroll_project_regimes", column: ["project_regime_id", "company_id", "project_id"], primary_key: ["id", "company_id", "project_id"], name: "fk_certified_payroll_wds_regime", on_delete: :restrict
+  add_foreign_key "certified_payroll_wage_determinations", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_wage_determinations", "users", column: "created_by_user_id", name: "fk_certified_payroll_wds_created_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_wage_determinations", "users", column: "source_document_uploaded_by_user_id", name: "fk_certified_payroll_wds_document_uploaded_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_wd_rates", "certified_payroll_classifications", column: ["classification_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_wd_rates_classification", on_delete: :restrict
+  add_foreign_key "certified_payroll_wd_rates", "certified_payroll_wage_determinations", column: ["wage_determination_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_wd_rates_wd", on_delete: :restrict
+  add_foreign_key "certified_payroll_wd_rates", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_wd_rates", "users", column: "created_by_user_id", name: "fk_certified_payroll_wd_rates_created_by", on_delete: :restrict
   add_foreign_key "check_events", "payroll_items"
   add_foreign_key "check_events", "payroll_items", column: ["payroll_item_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_check_events_company_parent"
   add_foreign_key "check_events", "users", on_delete: :restrict

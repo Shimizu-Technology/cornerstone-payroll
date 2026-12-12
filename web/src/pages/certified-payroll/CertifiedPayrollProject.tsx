@@ -21,6 +21,7 @@ import {
   type CertifiedPayrollRegimeKey,
 } from '@/services/certified-payroll';
 import { ProjectForm } from './ProjectForm';
+import { WageDeterminationsCard } from './WageDeterminationsCard';
 import { CertifiedPayrollOffState } from './CertifiedPayrollOffState';
 import { boolLabel, contractorRoleLabels, excessCashLabels, projectStatusLabels, projectStatusVariants, submissionChannelLabels, weightedOtFloorLabels } from './labels';
 
@@ -146,14 +147,8 @@ export function CertifiedPayrollProject() {
             <RegimesCard companyId={companyId} project={project} options={data.options}
               canManage={data.can_manage && !archived} onChanged={reload} />
 
-            <Card>
-              <CardHeader><CardTitle>Wage determinations and rates</CardTitle></CardHeader>
-              <CardContent>
-                <p className="text-sm text-neutral-600">
-                  Adding wage determinations and each trade’s rates comes in a later release. Until then this project holds only its contract details and wage regimes.
-                </p>
-              </CardContent>
-            </Card>
+            <WageDeterminationsCard companyId={companyId} project={project} canManage={data.can_manage && !archived}
+              onChanged={(done) => reload(done)} />
           </>
         )}
       </div>
@@ -267,6 +262,8 @@ function RegimeRow({ companyId, projectId, regime, ccpwrOffsetsFringe, option, c
 }) {
   const [ending, setEnding] = useState(false);
   const [endsOn, setEndsOn] = useState(regime.ends_on ?? '');
+  // A layer with a wage determination can't be removed, and its dates can't leave one uncovered.
+  const hasDeterminations = regime.wage_determination_count > 0;
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -307,12 +304,18 @@ function RegimeRow({ companyId, projectId, regime, ccpwrOffsetsFringe, option, c
           {regime.paid_holidays_per_year_required > 0 && (
             <p className="text-sm text-neutral-600">{regime.paid_holidays_per_year_required} paid holidays a year required.</p>
           )}
+          {hasDeterminations && (
+            <p className="text-sm text-neutral-600">
+              Has {regime.wage_determination_count} wage determination {regime.wage_determination_count === 1 ? 'revision' : 'revisions'}, so it can’t be removed.
+              Its dates can change only while they still cover every revision.
+            </p>
+          )}
         </div>
         {canManage && !ending && (
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" className="min-h-11" onClick={() => setEnding(true)}
               aria-label={`Set end date for ${regime.regime_label}`}>End date</Button>
-            <Button type="button" variant="outline" className="min-h-11" onClick={onRemove} disabled={removing}
+            <Button type="button" variant="outline" className="min-h-11" onClick={onRemove} disabled={removing || hasDeterminations}
               aria-label={`Remove ${regime.regime_label}`}>Remove</Button>
           </div>
         )}
@@ -321,7 +324,7 @@ function RegimeRow({ companyId, projectId, regime, ccpwrOffsetsFringe, option, c
         <form onSubmit={(event) => void saveEnd(event)} className="space-y-2" aria-label={`End date for ${regime.regime_label}`}>
           {error && <Alert tone="error">{error}</Alert>}
           <Input label="Ends on" type="date" value={endsOn} onChange={(event) => setEndsOn(event.target.value)}
-            helperText="Leave blank if it has no end date. Remove only a layer added by mistake; once something refers to it, set an end date instead." />
+            helperText="Leave blank if it has no end date. It can’t end before a wage determination revision on this layer starts or ends. Remove only a layer added by mistake; once something refers to it, set an end date instead." />
           <div className="flex flex-wrap gap-2">
             <Button type="submit" className="min-h-11" disabled={saving}>{saving ? 'Saving…' : 'Save end date'}</Button>
             <Button type="button" variant="outline" className="min-h-11" onClick={() => setEnding(false)} disabled={saving}>Cancel</Button>

@@ -1,8 +1,11 @@
 import type {
   CertifiedPayrollProjectStatus,
+  ConformanceStatus,
   ContractorRole,
   ExcessCashFringeOtTreatment,
   SubmissionChannel,
+  WdChangeReason,
+  WdConstructionType,
   WeightedOtFloorMode,
 } from '@/services/certified-payroll';
 
@@ -44,4 +47,51 @@ export const submissionChannelLabels: Record<SubmissionChannel, string> = {
 
 export function boolLabel(value: boolean): string {
   return value ? 'Yes' : 'No';
+}
+
+export const wdChangeReasonLabels: Record<WdChangeReason, string> = {
+  initial_award: 'Initial award',
+  option_exercise: 'Option exercised',
+  annual_anniversary: 'Annual anniversary',
+  renewal: 'Renewal',
+  scope_modification: 'Scope modification',
+  conformance: 'Conformance',
+};
+
+export const wdConstructionTypeLabels: Record<WdConstructionType, string> = {
+  building: 'Building',
+  heavy: 'Heavy',
+  highway: 'Highway',
+  residential: 'Residential',
+  multi: 'Multi-type',
+  service_procurement: 'Service procurement',
+};
+
+export const conformanceStatusLabels: Record<ConformanceStatus, string> = {
+  none: 'Not conformed',
+  pending_dol: 'Pending DOL (SF-1444)',
+  approved: 'Approved by DOL',
+  denied: 'Denied by DOL',
+};
+
+/** "$11.45" from a plain decimal string. */
+export function dollars(value: string | null | undefined): string {
+  return value ? `$${value}` : '—';
+}
+
+export function fileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function toTenThousandths(value: string): number {
+  const [whole, fraction = ''] = value.split('.');
+  return Number(whole) * 10_000 + Number(fraction.padEnd(4, '0').slice(0, 4));
+}
+
+/** Basic plus fringe as a plain decimal string with at least cents, without floating-point drift. */
+export function addRates(basic: string, fringe: string): string {
+  const total = toTenThousandths(basic) + toTenThousandths(fringe);
+  return (total / 10_000).toFixed(4).replace(/(\.\d\d)00$/, '$1').replace(/(\.\d\d\d)0$/, '$1');
 }

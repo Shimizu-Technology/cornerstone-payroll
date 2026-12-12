@@ -5,11 +5,17 @@
 # treats each active regime as its own set of floors. regime_key and project
 # never change after creation (add a new layer instead); effective_on and
 # ends_on bound when the layer applies, and one regime can't apply twice on the
-# same date. Written only through CertifiedPayroll::Setup.
+# same date. A layer holding a wage determination can't be deleted (the foreign
+# key), and can't change its dates so that the determination is left uncovered
+# (CP-0.4). Written only through CertifiedPayroll::Setup.
 class CertifiedPayrollProjectRegime < ApplicationRecord
   belongs_to :company
   belongs_to :project, class_name: "CertifiedPayrollProject", inverse_of: :regimes
   belongs_to :created_by, class_name: "User", foreign_key: :created_by_user_id
+  # No dependent option: deleting a layer with a determination is refused by the
+  # foreign key, which CertifiedPayroll::Setup.remove_regime! turns into a Conflict.
+  has_many :wage_determinations, class_name: "CertifiedPayrollWageDetermination", foreign_key: :project_regime_id,
+    inverse_of: false, validate: false
 
   validates :regime_key, inclusion: { in: CertifiedPayrollRuleSet::REGIME_KEYS }
   validates :effective_on, presence: true
@@ -17,6 +23,7 @@ class CertifiedPayrollProjectRegime < ApplicationRecord
   validate :ends_on_follows_effective_on
   validate :project_belongs_to_company
   validate :layer_does_not_overlap
+  validate :keeps_wage_determinations_covered, on: :update
 
   scope :ordered, -> { order(:effective_on, :regime_key, :id) }
 
@@ -39,6 +46,28 @@ class CertifiedPayrollProjectRegime < ApplicationRecord
   end
 
   private
+
+  # A wage determination lives inside its layer, so a layer's dates can't move
+  # past one: it can't start after a determination does, or end before one starts
+  # or ends. (An open-ended determination runs to the layer's end.)
+  def keeps_wage_determinations_covered
+    return unless effective_on_changed? || ends_on_changed?
+    return if effective_on.blank? || (ends_on && ends_on < effective_on)
+
+    determinations = CertifiedPayrollWageDetermination.where(project_regime_id: id)
+    started_early = determinations.where("effective_on < ?", effective_on).order(:effective_on, :id).first
+    if started_early
+      errors.add(:effective_on, "can't be after #{started_early.effective_on.iso8601}, when #{started_early.label} takes effect on this layer")
+      return
+    end
+    return unless ends_on
+
+    ended_late = determinations.where("effective_on > :end_on OR ends_on > :end_on", end_on: ends_on).order(:effective_on, :id).first
+    return unless ended_late
+
+    span = ended_late.ends_on ? "#{ended_late.effective_on.iso8601} to #{ended_late.ends_on.iso8601}" : "from #{ended_late.effective_on.iso8601}"
+    errors.add(:ends_on, "can't be before #{ended_late.label} is over (#{span}); change that revision first")
+  end
 
   def ends_on_follows_effective_on
     return unless effective_on && ends_on
