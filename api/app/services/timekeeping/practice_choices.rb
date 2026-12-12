@@ -14,9 +14,18 @@ module Timekeeping
   # The lists name Tax's taxpayer clients, so only the organization's practice
   # company (ClientProfitabilitySetting#effective_practice_company) ever gets
   # them: every path below refuses any other company, whatever modules it has.
+  #
+  # Once the organization's Tax Practice timekeeping master is on (p4.05,
+  # TaxPracticeNativeMaster), the lists come from its own Tax Practice
+  # clients, service types and tasks instead (NativeFeed, source
+  # NATIVE_SOURCE), and those are the only choices offered and accepted for
+  # new time. Choices mirrored from Cornerstone Tax stay on work already
+  # recorded with them. Tax Practice has no internal categories, so any of
+  # its categories fits any of its clients.
   module PracticeChoices
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     SOURCE = TimekeepingPracticeChoice::DEFAULT_SOURCE
+    NATIVE_SOURCE = TaxPracticeNativeMaster::CHOICE_SOURCE
     BUSINESS_TIMEZONE = "Pacific/Guam"
 
     class Error < StandardError
@@ -53,9 +62,25 @@ module Timekeeping
       end
     end
 
+    # The Tax Practice timekeeping master changed while a refresh was under
+    # way, so its list is no longer the one this company reads. Nothing was
+    # written.
+    class SourceChanged < Error
+      def initialize
+        super("work_choices_source_changed", "Where client and task choices come from changed. Refresh again.", status: :conflict)
+      end
+    end
+
     Selection = Data.define(:client, :category, :task, :catalog_revision)
 
     class << self
+      # Which list the company's choices come from now: the native Tax
+      # Practice records once the organization's timekeeping master is on,
+      # Cornerstone Tax's feed until then.
+      def source_for(company)
+        TaxPracticeNativeMaster.enabled?(company.organization_id) ? NATIVE_SOURCE : SOURCE
+      end
+
       # True only for the company its organization names as the practice
       # company (and still owns), the one place Tax's client list may go.
       def practice_company?(company)
@@ -70,10 +95,11 @@ module Timekeeping
       def staff_payload(company:, now: Time.current)
         return nil unless practice_company?(company)
 
-        sync = TimekeepingPracticeChoiceSync.for(company)
+        source = source_for(company)
+        sync = TimekeepingPracticeChoiceSync.for(company, source_instance: source)
         return nil unless sync&.last_succeeded_at
 
-        rows = TimekeepingPracticeChoice.active.where(company_id: company.id, source_instance: SOURCE).ordered.to_a
+        rows = TimekeepingPracticeChoice.active.where(company_id: company.id, source_instance: source).ordered.to_a
         categories = rows.select(&:category?)
         categories_by_source = categories.index_by(&:source_id)
         {
@@ -89,8 +115,9 @@ module Timekeeping
 
       # Everything mirrored, every status, for the staff console. Read-only.
       def admin_payload(company:, now: Time.current)
-        sync = TimekeepingPracticeChoiceSync.for(company)
-        rows = TimekeepingPracticeChoice.where(company_id: company.id, source_instance: SOURCE).ordered.to_a
+        source = source_for(company)
+        sync = TimekeepingPracticeChoiceSync.for(company, source_instance: source)
+        rows = TimekeepingPracticeChoice.where(company_id: company.id, source_instance: source).ordered.to_a
         by_key = rows.index_by { |row| [ row.kind, row.source_id ] }
         uses = TimekeepingWorkAttribution.where(company_id: company.id).group(:client_choice_id).count
         {
@@ -101,7 +128,11 @@ module Timekeeping
             "last_error_message" => sync.last_error_message,
             "counts" => sync.counts
           ) : nil,
-          "master" => { "name" => "Cornerstone Tax", "note" => "Add, rename, archive and merge clients, categories and tasks in Cornerstone Tax. Payroll only reads them." },
+          "master" => if source == NATIVE_SOURCE
+                        { "name" => "Tax Practice", "note" => "Add, rename and archive clients, service types and tasks in Tax Practice. Payroll only reads them." }
+                      else
+                        { "name" => "Cornerstone Tax", "note" => "Add, rename, archive and merge clients, categories and tasks in Cornerstone Tax. Payroll only reads them." }
+                      end,
           "choices" => rows.map { |row| serialize_choice(row, uses, by_key) }
         }
       end
@@ -123,13 +154,14 @@ module Timekeeping
         unavailable = ConflictError.new("work_choices_unavailable", "Client choices aren't available for this company yet. Ask an administrator to refresh them.")
         raise unavailable unless practice_company?(company)
 
-        sync = TimekeepingPracticeChoiceSync.where(company_id: company.id, source_instance: SOURCE).lock("FOR SHARE").first
+        source = source_for(company)
+        sync = TimekeepingPracticeChoiceSync.where(company_id: company.id, source_instance: source).lock("FOR SHARE").first
         raise unavailable unless sync&.last_succeeded_at
 
-        client, category, task = lock_choices!(company, client: client_id, category: category_id, task: task_id)
+        client, category, task = lock_choices!(company, source, retired_ok_ids, client: client_id, category: category_id, task: task_id)
         [ client, category, task ].compact.each { |row| require_current!(row) unless retired_ok_ids.include?(row.id) }
         require_task_in_category!(task, category)
-        require_category_fits_client!(client, category)
+        require_category_fits_client!(client, category) unless client.source_instance == NATIVE_SOURCE
 
         Selection.new(client: client, category: category, task: task, catalog_revision: sync.catalog_revision)
       end
@@ -197,14 +229,20 @@ module Timekeeping
       end
 
       # Share-locks every picked row in one statement, in ascending id order.
-      def lock_choices!(company, picks)
+      # A choice from the list the company no longer reads (its Tax Practice
+      # timekeeping master changed) is retired for new time, and counts only
+      # where it is kept unchanged on work already recorded with it
+      # (retired_ok_ids).
+      def lock_choices!(company, source, retired_ok_ids, picks)
         ids = picks.values.compact.uniq
-        rows = TimekeepingPracticeChoice.where(company_id: company.id, source_instance: SOURCE, id: ids).order(:id).lock("FOR SHARE").index_by(&:id)
+        rows = TimekeepingPracticeChoice.where(company_id: company.id, source_instance: [ SOURCE, NATIVE_SOURCE ], id: ids).order(:id)
+          .lock("FOR SHARE").index_by(&:id)
         picks.map do |kind, id|
           next nil if id.nil?
 
           row = rows[id]
           raise ValidationError.new("invalid_work_choice", "That #{kind} isn't one of this company's choices.") unless row&.kind == kind.to_s
+          raise_retired!(row) unless row.source_instance == source || retired_ok_ids.include?(row.id)
 
           row
         end
@@ -220,6 +258,11 @@ module Timekeeping
           raise ConflictError.new("work_choice_merged", "#{row.name} was merged into another client. Choose the current client; your time was not started.", details: details)
         end
 
+        raise_retired!(row)
+      end
+
+      def raise_retired!(row)
+        details = { "kind" => row.kind, "id" => row.id.to_s, "name" => row.name, "status" => row.status }
         raise ConflictError.new("work_choice_retired", "#{row.name} is no longer available. Choose again; your time was not started.", details: details)
       end
 

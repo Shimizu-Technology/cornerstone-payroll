@@ -197,6 +197,19 @@ RSpec.describe "Api::V1::TaxPractice::Clients", type: :request do
     expect(as_tax_staff(organization) { client.reload.comments }).to be_nil
   end
 
+  it "queues the practice company's choices refresh after a client change commits, only once the Tax Practice timekeeping master is on" do
+    client = create_client!
+    expect { post "#{clients_path}/#{client.id}/archive", headers: tax_sign_in(preparer) }
+      .not_to have_enqueued_job(TimekeepingNativePracticeChoicesSyncJob)
+
+    native_clock_master_on!(organization)
+    expect { post "#{clients_path}/#{client.id}/unarchive", headers: tax_sign_in(preparer) }
+      .to have_enqueued_job(TimekeepingNativePracticeChoicesSyncJob).with(organization.id)
+    expect(response).to have_http_status(:ok)
+    expect { patch "#{clients_path}/#{client.id}", headers: tax_sign_in(preparer), as: :json, params: { client: { last_name: "Renamed" } } }
+      .to have_enqueued_job(TimekeepingNativePracticeChoicesSyncJob).with(organization.id)
+  end
+
   it "archives and unarchives a client, and protects the internal firm client" do
     client = create_client!
 
