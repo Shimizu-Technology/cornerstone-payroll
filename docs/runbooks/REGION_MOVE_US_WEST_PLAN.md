@@ -666,12 +666,24 @@ R=/Users/leonshimizu/Desktop/ShimizuTechnology/cornerstone-payroll; SHA=<product
 NEW_WEB_HOST=cornerstone-payroll-usw.onrender.com; NEW_EMP_HOST=cornerstone-payroll-usw-employee-api.onrender.com
 RM=/private/tmp/cornerstone-region-move; WT=/private/tmp/cornerstone-region-move-wt
 umask 077; mkdir -p "$RM" && chmod 700 "$RM"; rm -rf "$RM/site1" "$RM/site2"; mkdir -p "$RM/site1" "$RM/site2" "$RM/secrets"; chmod 700 "$RM/secrets"
-ENVF="$RM/secrets/site2.env"; trap 'rm -f "$ENVF"; git -C "$R" worktree remove --force "$WT" 2>/dev/null || true' EXIT
+ENVF="$RM/secrets/site2.env"; ENV1="$RM/secrets/site1.env"; trap 'rm -f "$ENVF" "$ENV1"; git -C "$R" worktree remove --force "$WT" 2>/dev/null || true' EXIT
 git -C "$R" worktree remove --force "$WT" 2>/dev/null || true; rm -rf "$WT"
 git -C "$R" worktree add -q --detach "$WT" "$SHA"; (cd "$WT/web" && npm ci --silent)
 # site1 (staff): the shell env overrides the site env during netlify build
 (cd "$WT" && VITE_API_URL="https://$NEW_WEB_HOST/api/v1" NETLIFY_SITE_ID=1b8a6258-1c42-4257-aed5-84616b44b504 \
   npx -y netlify-cli@27.16.2 build --context production > "$RM/site1-build.log" 2>&1)
+# netlify build lets the site's VITE_API_URL (all contexts) win over the shell, so it still bakes in the old host (Dec 12).
+# Keep its edge bundle (host-independent), but rebuild dist with npm and the site's build-scoped vars, VITE_API_URL last.
+npx -y netlify-cli@27.16.2 api getEnvVars --data '{"account_id":"<Netlify account ID>","site_id":"1b8a6258-1c42-4257-aed5-84616b44b504"}' \
+  | python3 -c 'import json,sys,shlex
+for v in json.load(sys.stdin):
+    if v.get("is_secret") or "builds" not in (v.get("scopes") or []): continue
+    vals={x.get("context"):x.get("value") for x in v.get("values",[])}
+    val=vals.get("production", vals.get("all"))
+    if val is not None: print("export "+v["key"]+"="+shlex.quote(str(val)))' > "$ENV1"
+[ "$(grep -c ^export "$ENV1")" -ge 5 ] || { echo "site1 env list came back short; rerun"; exit 1; }
+echo "export VITE_API_URL=https://$NEW_WEB_HOST/api/v1" >> "$ENV1"
+rm -rf "$WT/web/dist"; (cd "$WT/web" && source "$ENV1" && npm run build > "$RM/site1-npm-build.log" 2>&1); rm -f "$ENV1"
 mkdir -p "$RM/site1/web" "$RM/site1/.netlify"; cp -R "$WT/web/dist" "$RM/site1/web/"
 cp -R "$WT/web/.netlify/edge-functions-dist" "$RM/site1/.netlify/"; cp "$WT/web/.netlify/edge-functions-import-map.json" "$RM/site1/.netlify/"
 # site2 (employee): production env from Netlify, then VITE_API_URL overridden last
@@ -699,7 +711,7 @@ DRAFT=$(cd "$RM/site1" && NETLIFY_SITE_ID=1b8a6258-1c42-4257-aed5-84616b44b504 n
 echo PREBUILD_OK
 ```
 
-If the site1 JS assertion fails, `netlify build` didn't honor the shell override. In that case, set `VITE_API_URL` on the staff site in Netlify first and run the script again. That is safe: the env var only takes effect on the next deploy, and nothing auto-publishes, because deploys run only through `deploy.sh`. The draft deploy is never published. Its context is `draft`, so the edge function skips signing there (it requires `production`); the check only proves the bundle shipped.
+`netlify build` does **not** honor the shell override: on Dec 12 the site's `VITE_API_URL` (set for all contexts) won, and the JS, `_headers` and `_redirects` named the old host. The script therefore rebuilds site1's `dist` with `npm run build` and the site's build-scoped variables (from `getEnvVars`, secrets and function-only variables skipped), with `VITE_API_URL` last, the same way site2 is built. The edge bundle from `netlify build` is kept, since the edge function names no API host. Don't set `VITE_API_URL` on the staff site before C10 instead: any production deploy before the window would then publish a staff site pointing at Oregon. The draft deploy is never published. Its context is `draft`, so the edge function skips signing there (it requires `production`); the check only proves the bundle shipped.
 
 ### 4.2 The window (every step names its owner: **L** = Leon at the keyboard, **V** = an independent verifier, Benjo or Mark)
 
@@ -1367,6 +1379,7 @@ Done Dec 12, 04:55–06:30 UTC, for a window the same evening. Nothing changed o
 | S3 bulk copy | A (lead, admin CloudShell); no copy-user keys exist. | See §4.4: all three pairs `problems=0`, 1,965 s. |
 | R2 bulk copy | `rclone copy` + `rclone check --download --one-way` from the runner, with the existing R2 credentials. | 924 objects, 143,480,130 bytes, 0 differences. Copy 56 s, check 45 s. |
 | `postcheck_emp.sh` | Created in `tmp/deploy/` from the first six lines of `postcheck.sh` (§3.2). | No `MIGRATION_DATABASE_URL` line. |
+| Netlify D-1 pre-build | `tmp/deploy/region-move/prebuild.sh 673d53315…` (the §4.1 script) into `/private/tmp/cornerstone-region-move/site1` and `site2`. First run: `FAIL site1 JS has new host`, because `netlify build` kept the site's own `VITE_API_URL`. Fixed in §4.1 by rebuilding site1's `dist` with `npm run build` and the site's build-scoped vars. No Netlify setting changed and nothing was published. | Second run `PREBUILD_OK` in 550 s: all 7 assertions `OK`, draft deploy `edge_functions_present=True`. Neither build names a Singapore host. Don't reboot the Mac before the window. |
 | Netlify rollback IDs | Published deploys before the window: staff site `6b1cbc8ec985247e1bfec348`, employee site `6b1cbd0a13be074690a53b47`. | Re-record if production deploys again. |
 
 ---
