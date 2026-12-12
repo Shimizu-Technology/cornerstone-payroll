@@ -961,7 +961,19 @@ Plain list for the first window. **L** = Leon at the keyboard (his logins or his
 **Changes from §4.2 for tonight:**
 - **No Oregon service runs before C13.** All three Oregon services stay suspended on their hold builds of the pinned SHA. The C8 checks run as one-off jobs on those builds, the way the D-3 dry run did (§10.7). At C13, `WRITE_MAINTENANCE` is removed and the worker command is set while they are suspended, then all three resume together.
 - **C6 needs no suspend and no recreate.** The Oregon database is empty and nothing can connect to it. The C6 job starts at C3: it builds the restore list during the drain, waits until it sees the C5 lock, then copies and fingerprints.
-- **S3 copy and delta:** A (lead, CloudShell), with the D-3 manifests in `$HOME`. **R2 delta:** A, with `r2_copy.sh` on the runner.
+- **S3 copy and delta:** A (lead, CloudShell), with the manifests in `$HOME`. The bulk copy is done (below), so C7 copies about one night of new backup versions. **R2 delta:** A, with `r2_copy.sh` on the runner; the bulk copy is done.
+
+**Bulk object copies, done Dec 12 before the window:**
+
+| Pair | Who | Copied | Verify | Time |
+|---|---|---|---|---|
+| Tax documents `-sg1` → `-usw2` | A (lead, admin CloudShell) | 2 objects (`aws s3 sync`) | `verify_copy.py` `problems=0` | |
+| Tax backups `-sg1` → `-usw2` | A (lead, admin CloudShell) | 2 versions (`copy_versions.py`) | `--versions --lock` `problems=0` | |
+| Payroll backups → `-usw2` | A (lead, admin CloudShell) | 924 versions | `--versions --lock` `problems=0` | 1,500 s |
+| S3 total | | | | **1,965 s**, done 05:41Z |
+| R2 `cornerstone-payroll` → `cornerstone-payroll-wnam` | A (runner) | 924 objects, 143,480,130 bytes, server-side | `rclone check --download --one-way`: 0 differences, 924 matching | copy 56 s, check 45 s |
+
+The manifests (`$HOME/m_tax_backups.json`, `$HOME/m_payroll_backups.json`) and both scripts stay in that CloudShell for C7. No copy-user access key was created.
 
 | Step | What happens | Who | Leon at keyboard? | Expected time |
 |---|---|---|---|---|
@@ -971,7 +983,7 @@ Plain list for the first window. **L** = Leon at the keyboard (his logins or his
 | C4 | Render maintenance mode on the old web and employee API. **Outage starts (T0)** | A | **yes**, go | under 1 min |
 | C5 | `c5_lock.sh` on the runner: source database read-only, app sessions ended | A | no | under 1 min |
 | C6 | The waiting C6 job sees the lock, copies, fingerprints: needs `FINGERPRINT_MATCH` | A | no | 4 min (copy 207 s) |
-| C7 | S3: Tax documents sync, `copy_versions.py` with the same manifests, `verify_copy.py` × 3. R2: `r2_copy.sh` (copy + byte check). Runs in parallel with C6 | A (lead, CloudShell) for S3; A for R2 | no | 3–6 min |
+| C7 | S3: Tax documents sync, `copy_versions.py` with the same manifests, `verify_copy.py` × 3. R2: `r2_copy.sh` (copy + byte check). Runs in parallel with C6 | A (lead, CloudShell) for S3; A for R2 | no | S3 about 2 min, R2 about 2 min, in parallel |
 | C8 | `c8_web.sh` job on NEW_WEB and `c8_emp.sh` job on NEW_EMP (suspended services, pinned build). Gate per §4.2 C8. V compares the C1 pay period totals with the copy | A runs, **V reads** | **yes**, with V: pass or R1 | 5–8 min |
 | C10 | Set `VITE_API_URL` on both Netlify sites, publish the D-1 pre-builds, check bundle, CSP and edge function | A | **yes**, go | 3–4 min |
 | C11 | `aire-services` and `cornerstone-tax` env + deploy (A). Resend webhook URL change and Clerk check (dashboards) | A + **L** | **yes**, Resend and Clerk dashboards | 3–5 min, parallel with C10 |
