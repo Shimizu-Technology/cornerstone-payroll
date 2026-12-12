@@ -374,9 +374,10 @@ class ApiClient {
   }
 
   private financeHeaders(endpoint: string, financeBookId?: number): Record<string, string> {
-    // Client profitability and admin release notes are organization-wide
-    // without a finance-book header, so they get only the selected organization.
-    if (/^\/admin\/(client_profitability|release_notes)(\/|$)/.test(endpoint)) {
+    // Client profitability, admin release notes and Tax Practice are
+    // organization-wide without a finance-book header, so they get only the
+    // selected organization.
+    if (/^(\/admin\/(client_profitability|release_notes)|\/tax_practice)(\/|$)/.test(endpoint)) {
       return this.activeOrganizationId ? { 'X-Organization-Id': String(this.activeOrganizationId) } : {};
     }
     if (!/^\/admin\/(invoice|expense|finance_)/.test(endpoint)) return {};
@@ -5059,6 +5060,10 @@ export interface CompanyListItem {
   hr_checklists_enabled?: boolean;
   form_941x_workspace_available?: boolean;
   firm_ops_enabled?: boolean;
+  /** Staff only: the phone clock has been on for this client at some point. */
+  timekeeping_used?: boolean;
+  /** Staff only: this client has an active AIRE connection. */
+  aire_source_active?: boolean;
   has_blocked_lifecycle_activation?: boolean;
   has_open_employee_verifications?: boolean;
   employee_lifecycle_mode?: import('@/services/clientEmployeeLifecycle').EmployeeLifecycleMode;
@@ -8159,6 +8164,8 @@ const STAFF_DRAFT_STORAGE_PREFIXES = [
   'firm-defaults-draft:',
   'firm-checklist-draft:',
   'company-checklist-draft:',
+  // Unsaved Website editor drafts (pages, brand and search details).
+  'website-draft:',
 ] as const;
 
 // Auth

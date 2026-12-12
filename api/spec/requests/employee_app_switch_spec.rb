@@ -157,6 +157,22 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
       expect(audit.metadata.fetch("readiness")).to all(include("status" => "passed"))
     end
 
+    it "says whether the company's web address opens yet, so links wait for it" do
+      get path, headers: auth
+      expect(response.parsed_body.dig("data", "company")).to include("subdomain_host" => "example-grill.shimizu-technology.com",
+        "subdomain_ready" => nil)
+
+      allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(false)
+      switch!({ "employee_portal_enabled" => true })
+      switch!({ "subdomain_enabled" => true })
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("data", "company", "subdomain_ready")).to be(false)
+
+      allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(true)
+      get path, headers: auth
+      expect(response.parsed_body.dig("data", "company", "subdomain_ready")).to be(true)
+    end
+
     it "keeps operating_profiles:parity explaining every version it writes" do
       switch!({ "employee_portal_enabled" => true })
       switch!({ "employee_portal.features.stubs" => true })

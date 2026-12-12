@@ -74,6 +74,9 @@ RSpec.describe "Live employee app runtime protection gate (G-20)", type: :reques
     enable_employee_app!(live_company, subdomain: true)
     enable_employee_app!(demo_company, subdomain: true)
     allow(Rails.env).to receive(:production?).and_return(true)
+    # Hosted production checks each company web address over HTTPS before
+    # inviting (EmployeeLinks::SubdomainReadiness); these addresses are live.
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:probe).and_return(true)
     allow(enforcement).to receive(:database_state).and_return(enforced_db_state)
     allow(RlsDatabase).to receive(:verify_runtime!).and_return(true)
     allow(RlsDatabase).to receive(:bypass_state).and_return(false)

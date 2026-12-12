@@ -151,7 +151,7 @@ export function CommandPalette({
   );
   const remittanceQueueAvailable = remittanceQueueAvailableProp ?? fetchedRemittanceQueueAvailable;
   // Same /auth/me rules as the sidebar: shortcuts leave only when an enforced plan lacks the module.
-  const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule } = useEntitlements();
+  const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule } = useEntitlements();
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -178,6 +178,7 @@ export function CommandPalette({
       staffEntitlements,
       permitsCompanyModule,
       permitsOrganizationModule,
+      entitlesCompanyModule,
       w2cCorrectionsAvailable,
       accountingHandoffAvailable,
       remittanceQueueAvailable,
@@ -266,7 +267,7 @@ export function CommandPalette({
     }
 
     return items;
-  }, [user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability, canManageClientConfiguration, canManageClientAdministration, canViewClientManagement, activeCompany, activeCompanyId, activeOrganizationId, companies, staffEntitlements, permitsCompanyModule, permitsOrganizationModule, w2cCorrectionsAvailable, accountingHandoffAvailable, remittanceQueueAvailable, canSwitchCompany]);
+  }, [user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability, canManageClientConfiguration, canManageClientAdministration, canViewClientManagement, activeCompany, activeCompanyId, activeOrganizationId, companies, staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule, w2cCorrectionsAvailable, accountingHandoffAvailable, remittanceQueueAvailable, canSwitchCompany]);
 
   const visibleCommands = useMemo(
     () => mode === 'companies' ? commands.filter((command) => command.kind === 'company') : commands,

@@ -1109,7 +1109,7 @@ export function Users() {
                             {twoStepAction(user)}
                             {moveAction(user, 'compact')}
                             {!user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
-                            {user.invitation_pending && roleAssignable(user.role) && (
+                            {user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
                               <Button size="sm" variant="outline" onClick={() => handleResendInvitation(user)} disabled={resendingId === user.id}>
                                 <RefreshCw className={`mr-1 h-4 w-4 ${resendingId === user.id ? 'animate-spin' : ''}`} />
                                 Resend
@@ -1207,7 +1207,7 @@ export function Users() {
                             {twoStepAction(user)}
                             {moveAction(user, 'compact')}
                             {!user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
-                            {user.invitation_pending && roleAssignable(user.role) && (
+                            {user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
                               <Button
                                 size="sm"
                                 variant="outline"
@@ -1321,11 +1321,11 @@ const INVITE_EMAIL_NOT_SENT = new Set(['skipped', 'failed', 'refused']);
 function StatusBadges({ user }: { user: User }) {
   return (
     <span className="flex flex-wrap items-center gap-1.5">
-      {user.active === false ? <Badge>Inactive</Badge> : <Badge variant="success">Active</Badge>}
-      {user.invitation_pending && (
-        <Badge variant="warning"><Mail className="mr-1 h-3 w-3" aria-hidden="true" />Pending invite</Badge>
-      )}
-      {user.invitation_pending && INVITE_EMAIL_NOT_SENT.has(user.invite_email_status ?? '') && (
+      {/* One status: an invited login isn't active for the person until they accept. */}
+      {user.active === false ? <Badge>Inactive</Badge>
+        : user.invitation_pending ? <Badge variant="warning"><Mail className="mr-1 h-3 w-3" aria-hidden="true" />Invited</Badge>
+          : <Badge variant="success">Active</Badge>}
+      {user.active !== false && user.invitation_pending && INVITE_EMAIL_NOT_SENT.has(user.invite_email_status ?? '') && (
         <Badge variant="danger"><MailX className="mr-1 h-3 w-3" aria-hidden="true" />Invite email not sent</Badge>
       )}
     </span>

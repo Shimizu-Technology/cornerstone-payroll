@@ -19,6 +19,11 @@ export interface EmployeeAppAccess extends EmployeeName {
   staff_actions: boolean;
   /** Printed sign-up codes are for Cornerstone staff only; clients invite by email. */
   can_print_codes?: boolean;
+  /** Staff and client managers unlock sign-ups and turn off access. Older responses omit these. */
+  can_unlock?: boolean;
+  can_revoke?: boolean;
+  /** Their own app login would be turned off, so only Cornerstone can invite them again. */
+  reinvite_needs_staff?: boolean;
   access_id: number | null;
   activated_at?: string | null;
   invited_by_name?: string | null;
@@ -50,11 +55,57 @@ export interface WaveOutcome extends InviteOutcome {
 }
 
 export type RolloutCount = 'ready_to_invite' | 'invited' | 'active' | 'needs_contact_details' | 'locked' | 'former';
+
+/** Where one active employee is with the app (EmployeeAppRollout#person). */
+export type PersonState = 'set_up' | 'invited' | 'not_invited' | 'missing_email' | 'locked' | 'turned_off';
+export type EmailProblem = 'missing' | 'invalid' | 'shared_inbox' | 'placeholder' | 'placeholder_pattern' | 'shared_with_coworker';
+
+export interface RolloutPerson extends EmployeeName {
+  email: string | null;
+  contact_revision: string | null;
+  state: PersonState;
+  access_id: number | null;
+  email_problem: EmailProblem | null;
+  email_review_required: boolean;
+  invite_expires_at: string | null;
+  invite_expired: boolean;
+  invite_delivery: InviteDelivery | null;
+  reset_pending: boolean;
+  can_invite: boolean;
+  can_resend: boolean;
+  needs_attention: boolean;
+  /** A client manager's own record: Cornerstone reviews changes to it. */
+  own_record: boolean;
+}
+
+export type InviteOutcomeCode = EmailStatus | 'error' | 'already_sent';
+
+/** A group of email invites or resends sent in the background (EmployeeAppInviteBatch). */
+export interface InviteBatch {
+  id: number;
+  operation: 'invite' | 'resend';
+  state: 'running' | 'finished' | 'stopped';
+  total: number;
+  done: number;
+  sent: number;
+  problems: number;
+  /** Skipped because a new invite had just gone out. Older responses omit it. */
+  already_sent?: number;
+  started_at: string;
+  finished_at: string | null;
+  started_by: string | null;
+  results: { id: number; name: string; outcome: InviteOutcomeCode; message?: string }[];
+}
+
 export interface EmployeeAppRollout {
   enabled: boolean;
   can_manage_invites: boolean;
   can_print_codes?: boolean;
+  /** Printed codes per wave; email invites have no wave limit. */
   max_wave_size: number;
+  /** Older API responses may omit the fields below. */
+  people?: RolloutPerson[];
+  invite_batch?: InviteBatch | null;
   counts: Record<RolloutCount, number>;
   candidates: (EmployeeName & { email: string | null; email_ready: boolean; email_review_required: boolean })[];
   todo: {
@@ -83,7 +134,22 @@ export function employeeAppRolloutApi(companyId: number, audience: 'admin' | 'cl
     inviteWave: (employeeIds: number[], delivery: InviteDelivery) => apiClient.post<{ data: WaveOutcome[] }>(
       `${path}/invite`, { employee_ids: employeeIds, delivery }, options,
     ),
+    // The same request key returns the group it already started, so a
+    // repeated click or a retry never sends twice.
+    startGroup: (operation: InviteBatch['operation'], employeeIds: number[], requestKey: string) => apiClient.post<{ data: InviteBatch }>(
+      `${path}/${operation}`, { employee_ids: employeeIds, delivery: 'email', request_key: requestKey }, options,
+    ),
+    group: (batchId: number, signal?: AbortSignal) => apiClient.get<{ data: InviteBatch }>(
+      `${path}/batches/${batchId}`, undefined, { ...options, ...(signal ? { signal } : {}) },
+    ),
   };
+}
+
+export function newRequestKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 export const employeeAppOff = "The employee app isn't turned on for this company yet.";
@@ -94,6 +160,12 @@ export const inviteEmailMessages: Record<EmailStatus, string> = {
   skipped: 'Invite created. No email was sent. Resend it from the employee record when email is available.',
   failed: 'Invite created, but the email could not be sent. Resend it from the employee record.',
 };
+
+export function inviteOutcomeMessage(row: InviteBatch['results'][number]): string {
+  if (row.message) return row.message;
+  if (row.outcome === 'error' || row.outcome === 'already_sent') return 'Check this person’s app status.';
+  return inviteEmailMessages[row.outcome];
+}
 
 export function formatEmployeeAppDate(value: string, includeTime = false): string {
   // Date-only values represent a calendar day. Timestamps use Guam time.

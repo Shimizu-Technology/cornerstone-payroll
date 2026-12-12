@@ -44,6 +44,18 @@ RSpec.describe "Employee app rollout administration", type: :request do
       params: { employee_ids: ids, delivery: delivery }, as: :json
   end
 
+  # An email group goes out in the background: start it, run its job, and
+  # leave the finished group's progress as the response.
+  def email_wave(actor, ids, target: actor.company, path: "invite")
+    perform_enqueued_jobs do
+      post "#{rollout_path(actor, target: target)}/#{path}", headers: headers(actor, target: target),
+        params: { employee_ids: ids, delivery: "email", request_key: SecureRandom.uuid }, as: :json
+    end
+    return unless response.status == 202
+
+    get "#{rollout_path(actor, target: target)}/batches/#{data.fetch('id')}", headers: headers(actor, target: target)
+  end
+
   def get_panel(actor)
     get panel_path(actor), headers: headers(actor)
   end
@@ -70,6 +82,54 @@ RSpec.describe "Employee app rollout administration", type: :request do
       expect(response).to have_http_status(:unprocessable_content)
     end
     expect(employee.employee_account_links).to be_empty
+  end
+
+  it "holds every invite while the company's web address is on but not live, in plain words for each audience" do
+    company.update_columns(subdomain_slug: "example-bakery")
+    enable_employee_app!(company, subdomain: true)
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(false)
+
+    mutate(staff, "invite", delivery: "code")
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to eq("error" => EmployeeLinks::AppUrl::NOT_LIVE)
+    invite_wave(staff, [ employee.id ], delivery: "email")
+    expect(response.parsed_body).to eq("error" => EmployeeLinks::AppUrl::NOT_LIVE)
+
+    invite_wave(client, [ employee.id ], delivery: "email")
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body).to eq("error" => EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT)
+    expect(employee.employee_account_links).to be_empty
+  end
+
+  it "words a per-row refusal for the audience when the address stops being live mid-wave" do
+    company.update_columns(subdomain_slug: "example-bakery")
+    enable_employee_app!(company, subdomain: true)
+    # Live for the wave's check, not by the time the row's invite checks again.
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(true, false, true, false)
+
+    # Email groups go out in the background (#1254); the row's result carries the refusal.
+    email_wave(client, [ employee.id ])
+    expect(response).to have_http_status(:ok), response.body
+    expect(data["results"]).to eq([ { "id" => employee.id, "name" => employee.display_name, "outcome" => "error",
+      "message" => EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT } ])
+
+    email_wave(staff, [ employee.id ])
+    expect(data["results"].sole).to include("outcome" => "error", "message" => EmployeeLinks::AppUrl::NOT_LIVE)
+    # A client looking at the group staff started reads it in their own words.
+    get "#{rollout_path(client)}/batches/#{data.fetch('id')}", headers: headers(client)
+    expect(data["results"].sole).to include("outcome" => "error", "message" => EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT)
+    expect(employee.employee_account_links).to be_empty
+  end
+
+  it "prints the address it checked before issuing, even if that check expires meanwhile" do
+    company.update_columns(subdomain_slug: "example-bakery")
+    enable_employee_app!(company, subdomain: true)
+    # Live for the request's check and the invite's, then the remembered answer lapses.
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(true, true, false)
+
+    mutate(staff, "invite", delivery: "code")
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.dig("print", "url")).to eq("https://example-bakery.shimizu-technology.com/activate")
   end
 
   context "with a fictional enabled company" do
@@ -183,14 +243,14 @@ RSpec.describe "Employee app rollout administration", type: :request do
         no_email = create(:employee, company: company, email: nil)
         other = create(:employee, company: other_company)
         allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_return(:failed)
-        post "#{rollout_path(actor)}/invite", headers: headers(actor),
-          params: { employee_ids: [ other.id, employee.id, no_email.id, employee.id ], delivery: "email" }, as: :json
+        email_wave(actor, [ other.id, employee.id, no_email.id, employee.id ])
 
         expect(response).to have_http_status(:ok)
-        expect(data).to eq([
-          { "id" => other.id, "error" => "Employee not found in this company." },
-          { "id" => employee.id, "email_status" => "failed" },
-          { "id" => no_email.id, "error" => "Email is required to send an email invite" }
+        expect(data).to include("state" => "finished", "total" => 3, "done" => 3, "sent" => 0, "problems" => 3)
+        expect(data["results"]).to eq([
+          { "id" => other.id, "name" => "Employee", "outcome" => "error", "message" => "Employee not found in this company." },
+          { "id" => employee.id, "name" => employee.display_name, "outcome" => "failed" },
+          { "id" => no_email.id, "name" => no_email.display_name, "outcome" => "error", "message" => "Email is required to send an email invite" }
         ])
         expect(link_audits(employee.employee_account_links.sole, "invited").sole.user_id).to eq(actor.id)
         expect(other.employee_account_links).to be_empty
@@ -264,12 +324,12 @@ RSpec.describe "Employee app rollout administration", type: :request do
         allow(DemoOutbound).to receive(:permit?).and_call_original
         allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_return(:sent)
 
-        invite_wave(staff, [ employee.id, other.id ], delivery: "email")
+        email_wave(staff, [ employee.id, other.id ])
 
         expect(response).to have_http_status(:ok), response.body
-        expect(data).to eq([
-          { "id" => employee.id, "error" => Company::DEMO_RECIPIENT_REFUSED_MESSAGE },
-          { "id" => other.id, "error" => "Employee not found in this company." }
+        expect(data["results"]).to eq([
+          { "id" => employee.id, "name" => employee.display_name, "outcome" => "error", "message" => Company::DEMO_RECIPIENT_REFUSED_MESSAGE },
+          { "id" => other.id, "name" => "Employee", "outcome" => "error", "message" => "Employee not found in this company." }
         ])
         expect(DemoOutbound).to have_received(:permit?).with(company: company, email: employee.email, channel: "employee_link_invite")
         expect(employee.employee_account_links).to be_empty
@@ -306,14 +366,120 @@ RSpec.describe "Employee app rollout administration", type: :request do
       expect(access.reload).to be_invited
     end
 
-    it "refuses staff-only actions for an otherwise authorized client" do
+    it "keeps resetting a sign-up staff-only for an otherwise authorized client" do
       access = invite!(employee, actor: staff, delivery: "code").link
-      %w[unlock revoke reset_sign_up].each do |action|
-        mutate(client, action, access_id: access.id, delivery: "code", reason: "Test reason")
-        expect(response).to have_http_status(:forbidden), action
-      end
+      mutate(client, "reset_sign_up", access_id: access.id, delivery: "code", reason: "Test reason")
+      expect(response).to have_http_status(:forbidden)
+      mutate(client, "reset_sign_up", access_id: access.id, delivery: "email", reason: "Test reason")
+      expect(response).to have_http_status(:forbidden)
       expect(access.reload).to have_attributes(status: "invited", invite_generation: 1)
       expect(AuditLog.where(record_type: EmployeeLinks::AUDIT_RECORD_TYPE, user_id: client.id)).to be_empty
+    end
+
+    it "lets a client manager unlock a sign-up and turn off app access with a reason" do
+      access = invite!(employee, actor: staff, delivery: "email").link
+      access.update!(failed_activation_attempts: 5, activation_locked_at: Time.current, activation_locked_until: 24.hours.from_now)
+      get_panel(client)
+      expect(data).to include("status" => "locked", "can_unlock" => true, "can_revoke" => true, "staff_actions" => false)
+
+      mutate(client, "unlock", access_id: access.id)
+      expect(response).to have_http_status(:ok)
+      expect(data["status"]).to eq("invited")
+      expect(link_audits(access, "activation_unlocked").sole.user_id).to eq(client.id)
+
+      mutate(client, "revoke", access_id: access.id, reason: "  ")
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq("Give a reason for ending this employee's app access")
+      expect(access.reload).to be_invited
+      mutate(client, "revoke", access_id: access.id, reason: "Left the restaurant")
+      expect(response).to have_http_status(:ok)
+      expect(data["status"]).to eq("revoked")
+      audit = link_audits(access, "revoked").sole
+      expect(audit).to have_attributes(user_id: client.id, event_category: "security")
+      expect(audit.metadata).to include("reason" => "Left the restaurant")
+      expect(access.reload).to have_attributes(revoked_by_id: client.id, revoked_reason: "Left the restaurant")
+    end
+
+    it "turns off a signed-up employee's login and leaves re-inviting them to staff" do
+      access = invite!(employee, actor: staff, delivery: "email").link
+      login = create(:user, company: company, role: :portal_employee, clerk_id: "user_rollout_worker", email: employee.email)
+      access.update_columns(status: "active", user_id: login.id, activated_at: Time.current, invite_token_digest: nil)
+      get_panel(client)
+      expect(data).to include("can_revoke" => true, "reinvite_needs_staff" => true)
+
+      mutate(client, "revoke", access_id: access.id, reason: "R" * 501)
+      expect(response.parsed_body["error"]).to eq("Keep the reason under 500 characters")
+      mutate(client, "revoke", access_id: access.id, reason: "Lost phone")
+      expect(response).to have_http_status(:ok)
+      expect(login.reload).to have_attributes(active: false, deactivation_reason: "last_employee_link_closed")
+
+      mutate(client, "invite", delivery: "email", confirm_same_person_email: true)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to include(EmployeeContactValidator::CLIENT_GENERIC_LOGIN_EMAIL_ERROR)
+    end
+
+    it "keeps a client manager's own payroll login on when they turn off its employee app link" do
+      access = invite!(employee, actor: staff, delivery: "email").link
+      access.update_columns(status: "active", user_id: client.id, activated_at: Time.current, invite_token_digest: nil)
+
+      mutate(client, "revoke", access_id: access.id, reason: "Not using the app")
+      expect(response).to have_http_status(:ok)
+      expect(client.reload).to be_active
+    end
+
+    it "leaves ending a former employee's pay stub and tax form access to staff" do
+      access = invite!(employee, actor: staff, delivery: "email").link
+      login = create(:user, company: company, role: :portal_employee, clerk_id: "user_rollout_former", email: employee.email)
+      access.update_columns(status: "former", user_id: login.id, activated_at: 1.year.ago, former_at: 1.day.ago,
+        former_access_until: 3.years.from_now, invite_token_digest: nil)
+      get_panel(client)
+      expect(data).to include("can_revoke" => false)
+
+      mutate(client, "revoke", access_id: access.id, reason: "Left")
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["error"]).to eq(EmployeeLinks::Revoke::FORMER_STAFF_ONLY)
+      expect(access.reload).to be_former
+      mutate(staff, "revoke", access_id: access.id, reason: "Requested by the former employee")
+      expect(response).to have_http_status(:ok)
+      expect(access.reload).to be_revoked
+    end
+
+    it "refuses unlock and turn-off to an assigned accountant without Client management" do
+      accountant = create(:user, company: other_company, role: :accountant, clerk_id: "user_rollout_accountant2")
+      create(:company_assignment, user: accountant, company: company, client_management: false)
+      access = invite!(employee, actor: staff, delivery: "email").link
+      access.update!(failed_activation_attempts: 5, activation_locked_at: Time.current, activation_locked_until: 24.hours.from_now)
+
+      %w[unlock revoke].each do |action|
+        mutate(accountant, action, target: company, access_id: access.id, reason: "Test reason")
+        expect(response).to have_http_status(:forbidden), action
+      end
+      expect(access.reload).to have_attributes(status: "invited", failed_activation_attempts: 5)
+    end
+
+    it "refuses unlock and turn-off to a client viewer and to another company's manager" do
+      viewer = create(:user, company: company, role: :client, clerk_id: "user_rollout_viewer", client_access_level: "viewer")
+      CompanyAssignment.create!(user: viewer, company: company)
+      access = invite!(employee, actor: staff, delivery: "email").link
+      access.update!(failed_activation_attempts: 5, activation_locked_at: Time.current, activation_locked_until: 24.hours.from_now)
+      get_panel(viewer)
+      expect(data).to include("can_unlock" => false, "can_revoke" => false)
+
+      %w[unlock revoke].each do |action|
+        mutate(viewer, action, access_id: access.id, reason: "Test reason")
+        expect(response).to have_http_status(:forbidden), action
+
+        post "/api/v1/client/employees/#{employee.id}/employee_app/#{action}", headers: headers(outsider),
+          params: { access_id: access.id, reason: "Test reason" }, as: :json
+        expect(response).to have_http_status(:not_found), action
+        post "/api/v1/client/employees/#{employee.id}/employee_app/#{action}", headers: headers(outsider, target: company),
+          params: { access_id: access.id, reason: "Test reason" }, as: :json
+        expect(response.status).to be_in([ 403, 404 ]), action
+      end
+      expect(access.reload).to have_attributes(status: "invited", failed_activation_attempts: 5)
+      expect(AuditLog.where(record_type: EmployeeLinks::AUDIT_RECORD_TYPE, user_id: [ viewer.id, outsider.id ])).to be_empty
+      expect { EmployeeLinks::Unlock.call(link: access, actor: outsider) }.to raise_error(EmployeeLinks::Forbidden)
+      expect { EmployeeLinks::Revoke.call(link: access, actor: viewer, reason: "Test") }.to raise_error(EmployeeLinks::Forbidden)
     end
 
     it "unlocks and revokes through their staff services" do
@@ -363,7 +529,7 @@ RSpec.describe "Employee app rollout administration", type: :request do
       mutate(client, "resend", access_id: issued.link.id, delivery: "email")
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body).to include("code" => "sign_up_accepted",
-        "error" => "This person already created their account, but that sign-up can no longer finish. Ask Cornerstone to reset it.")
+        "error" => "This person already created their account, but that sign-up can no longer finish. Ask Cornerstone to reset this sign-up.")
 
       mutate(staff, "resend", access_id: issued.link.id, delivery: "code")
       expect(response).to have_http_status(:conflict)
@@ -464,9 +630,9 @@ RSpec.describe "Employee app rollout administration", type: :request do
         )
       end
 
-      invite_wave(client, [ employee.id ], delivery: "email")
+      email_wave(client, [ employee.id ])
       expect(response).to have_http_status(:ok)
-      expect(data.sole).to include("id" => employee.id, "error" => include('Confirm "this is me"'))
+      expect(data["results"].sole).to include("id" => employee.id, "outcome" => "error", "message" => include('Confirm "this is me"'))
       expect(employee.employee_account_links).to be_empty
 
       mutate(client, "invite", delivery: "email", confirm_same_person_email: true)

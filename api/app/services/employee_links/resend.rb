@@ -41,6 +41,7 @@ module EmployeeLinks
       EmployeeLinks.require_code_issuer!(@actor, @link.company) if @delivery == "code"
       raise Error, "The employee app isn't turned on for this company" unless @link.portal_enabled?
       raise Error, RESET_PENDING if EmployeeAccountLink.where(id: @link.id).pick(:sign_up_reset_requested_at)
+      AppUrl.require_live_address!(@link.company)
 
       employee = @link.employee
       # Clerk first, outside the transaction; the locked block re-checks that

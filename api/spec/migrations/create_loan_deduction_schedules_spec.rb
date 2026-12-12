@@ -20,14 +20,14 @@ RSpec.describe CreateLoanDeductionSchedules, :ddl do
   # the suite that can be autovacuum on a table earlier examples churned (payroll_items failed
   # this way in the merge queue). Taking the same locks first with a normal wait cancels a
   # blocking autovacuum and waits out anything else brief, so the migration's NOWAIT then finds
-  # them already held. The NOWAIT examples pass wait_for_locks: false to meet the held lock.
-  def rolled_back(wait_for_locks: true)
+  # them already held. The NOWAIT examples leave out the one table they contend (`except:`),
+  # so that table is the only lock the migration can fail on.
+  def rolled_back(except: nil)
     ApplicationRecord.transaction do
       TenantScope.as_system(reason: "Migration spec") do
-        if wait_for_locks
-          connection.execute("SET LOCAL lock_timeout = '30s'")
-          connection.execute("LOCK TABLE #{described_class::ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE")
-        end
+        connection.execute("SET LOCAL lock_timeout = '30s'")
+        tables = described_class::ROLLBACK_LOCK_ORDER.map(&:to_s) - [ except.to_s ]
+        connection.execute("LOCK TABLE #{tables.join(', ')} IN ACCESS EXCLUSIVE MODE")
         yield
       end
       raise ActiveRecord::Rollback
@@ -153,7 +153,7 @@ RSpec.describe CreateLoanDeductionSchedules, :ddl do
         SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = #{pid.to_i} AND relation = '#{table}'::regclass
           AND mode = 'RowShareLock' AND granted)
       SQL
-      rolled_back(wait_for_locks: false) do
+      rolled_back(except: table) do
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         expect { create_tables.down }.to raise_error(ActiveRecord::LockWaitTimeout, /could not obtain lock on relation "#{table}"/)
         # lock_timeout is 5s; NOWAIT doesn't wait for it.

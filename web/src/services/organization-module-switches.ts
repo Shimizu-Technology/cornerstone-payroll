@@ -7,7 +7,7 @@ import { trackedFetch } from '@/lib/tracked-fetch';
 // Organization admins and platform admins only; a contained (demo or
 // practice) client selected in the switcher makes every write fail closed.
 
-export type OrganizationSwitchKey = 'org.firm_ops.enabled' | 'org.tax_staff_shared_login';
+export type OrganizationSwitchKey = 'org.firm_ops.enabled' | 'org.tax_staff_shared_login' | 'org.website.publishing';
 
 export interface OrganizationReadinessCheck {
   key: string;

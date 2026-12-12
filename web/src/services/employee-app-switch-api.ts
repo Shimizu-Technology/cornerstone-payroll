@@ -36,7 +36,13 @@ export interface EarlyAccessWindow {
 }
 
 export interface EmployeeAppSwitchState {
-  company: { id: number; name: string; demo: boolean; live: boolean; subdomain_slug: string | null };
+  company: {
+    id: number; name: string; demo: boolean; live: boolean; subdomain_slug: string | null;
+    /** <slug>.shimizu-technology.com, or null with no slug. */
+    subdomain_host?: string | null;
+    /** null while the web address is off; false until the host opens the employee app, and invites and sign-up codes wait until then. */
+    subdomain_ready?: boolean | null;
+  };
   switches: SwitchRow[];
   stays_off: { key: string; label: string; description: string }[];
   readiness: {
