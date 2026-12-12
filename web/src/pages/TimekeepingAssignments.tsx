@@ -34,6 +34,7 @@ interface WorkerDraft {
   siteIds: number[];
   primarySiteId: number | null;
   categoryIds: number[];
+  flexibleHours: boolean;
 }
 
 function buildDraftFromDetail(detail: TimekeepingWorkerDetail): WorkerDraft {
@@ -48,6 +49,7 @@ function buildDraftFromDetail(detail: TimekeepingWorkerDetail): WorkerDraft {
     siteIds: activeSites.map((s) => s.id),
     primarySiteId: primary ? primary.id : null,
     categoryIds: activeCategories.map((c) => c.id),
+    flexibleHours: current?.flexible_hours === true,
   };
 }
 
@@ -804,6 +806,7 @@ export default function TimekeepingAssignments() {
                           site_ids: validSiteIds,
                           primary_site_id: validPrimarySiteId,
                           work_category_ids: validCategoryIds,
+                          flexible_hours: draft.flexibleHours,
                         });
                       }, `Updated assignment for ${targetName}.`);
                     }}
@@ -855,6 +858,25 @@ export default function TimekeepingAssignments() {
                         </select>
                       </label>
                     </div>
+
+                    <label className="flex min-h-11 items-start gap-3 text-sm">
+                      <input
+                        type="checkbox"
+                        className="mt-1 h-4 w-4"
+                        disabled={!detailReady || saving}
+                        checked={draft.flexibleHours}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setDraft((prev) => (prev && prev.employeeId === selectedEmployeeId ? { ...prev, flexibleHours: checked } : prev));
+                        }}
+                      />
+                      <span>
+                        <span className="block font-medium">Flexible hours</span>
+                        <span className="block text-neutral-600">
+                          Time worked outside a scheduled shift skips the unscheduled-work review. Early and after-shift clock-in limits still apply on scheduled days.
+                        </span>
+                      </span>
+                    </label>
 
                     <div className="grid gap-4 sm:grid-cols-2">
                       <div>

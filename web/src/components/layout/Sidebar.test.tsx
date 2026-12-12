@@ -142,6 +142,21 @@ describe('Accountant personal connection navigation', () => {
     view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
     expect(screen.queryByRole('link', { name: 'Recurring pay changes' })).toBeNull();
   });
+  it('shows the weekly schedule and team views for a demo client with their own icons', () => {
+    actor.delegated = true;
+    const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.queryByRole('link', { name: 'Weekly schedule' })).toBeNull();
+    actor.demo = true;
+    view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+    const weekly = screen.getByRole('link', { name: 'Weekly schedule' });
+    const team = screen.getByRole('link', { name: "Who's working & team activity" });
+    expect(weekly.getAttribute('href')).toContain('/companies/7/timekeeping-schedule');
+    expect(team.getAttribute('href')).toContain('/companies/7/timekeeping-team');
+    const iconOf = (link: HTMLElement) => link.querySelector('svg')?.getAttribute('class') ?? '';
+    // Each item has its own icon, distinct from its neighbours.
+    expect(iconOf(weekly)).not.toBe(iconOf(screen.getByRole('link', { name: 'Work schedules' })));
+    expect(iconOf(team)).not.toBe(iconOf(screen.getByRole('link', { name: 'Review shifts' })));
+  });
 
 });
 

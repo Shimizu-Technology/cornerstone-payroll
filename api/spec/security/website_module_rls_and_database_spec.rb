@@ -112,7 +112,7 @@ RSpec.describe "Universal Website module RLS and database guards", :rls do
   end
 
   it "registers 6 isolated Website tables outside Payroll sets and passes integrity and runtime checks under payroll_app" do
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(267)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(270)
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(25)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(6)
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(10)

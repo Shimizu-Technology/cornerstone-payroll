@@ -53,6 +53,7 @@ require Rails.root.join("db/migrate/20261209140050_validate_payroll_register_imp
 require Rails.root.join("db/migrate/20261209153000_add_kiosk_pin_self_set_and_worker_undo")
 require Rails.root.join("db/migrate/20261211020000_create_timekeeping_practice_choices")
 require Rails.root.join("db/migrate/20261211030000_create_timekeeping_work_lines")
+require Rails.root.join("db/migrate/20261211070000_create_timekeeping_schedule_board")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
@@ -112,6 +113,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         practice_choices = CreateTimekeepingPracticeChoices.new
         work_lines = CreateTimekeepingWorkLines.new
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        schedule_board = CreateTimekeepingScheduleBoard.new
+        schedule_board.suppress_messages { schedule_board.down }
         work_lines.suppress_messages { work_lines.down }
         practice_choices.suppress_messages { practice_choices.down }
         later_kiosk = later_kiosk_migrations
@@ -227,6 +230,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         validate_register_import_key.suppress_messages { validate_register_import_key.up }
         practice_choices.suppress_messages { practice_choices.up }
         work_lines.suppress_messages { work_lines.up }
+        schedule_board.suppress_messages { schedule_board.up }
         expect(connection.select_value(<<~SQL)).to include("payroll.register_import", "timekeeping.phone_clock", "payroll.filing_corrections_and_notices")
           SELECT pg_get_constraintdef(oid) FROM pg_constraint
           WHERE conrelid = 'company_module_switches'::regclass AND conname = 'company_module_switches_key_check' AND convalidated
@@ -266,7 +270,7 @@ RSpec.describe CreateCompanyModuleSwitches do
       tables = CreateTimekeepingPhoneClockTables::TABLES
       child_tables = CreateTimekeepingBreaksAndRecoveryTables::NEW_TABLES
       migration = CreateTimekeepingPhoneClockTables.new
-      dependent_migrations = [ CreateTimekeepingWorkLines.new, CreateTimekeepingPracticeChoices.new ] + later_kiosk_migrations + [
+      dependent_migrations = [ CreateTimekeepingScheduleBoard.new, CreateTimekeepingWorkLines.new, CreateTimekeepingPracticeChoices.new ] + later_kiosk_migrations + [
         CreateTimekeepingShiftReviewTables.new,
         KioskPlainIndexMigration.wrap(IndexKioskCredentialsPinLookup.new),
         AddPinLookupDigestToKioskCredentials.new,
@@ -279,6 +283,7 @@ RSpec.describe CreateCompanyModuleSwitches do
       ]
       all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES +
         CreateTimekeepingKioskTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES +
+        CreateTimekeepingScheduleBoard::TABLES +
         CreateTimekeepingWorkLines::TABLES +
         CreateTimekeepingPracticeChoices::TABLES +
         [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s, AddSiteLocationRules::TABLE.to_s ]

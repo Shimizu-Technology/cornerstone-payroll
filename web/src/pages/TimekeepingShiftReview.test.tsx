@@ -671,6 +671,70 @@ describe('TimekeepingShiftReview', () => {
     ).toBeTruthy();
   });
 
+  it('flags unscheduled work for review in the queue and drawer, and marks a Flexible hours worker exempt', async () => {
+    const unscheduled = {
+      status: 'unscheduled' as const, capture_channel: 'phone' as const, scheduled_shift_id: null, scheduled_starts_at: null,
+      scheduled_ends_at: null, early_clock_in_minutes: null, minutes_from_scheduled_start: null,
+    };
+    const cleanBase = buildShift();
+    const cleanOverrides = {
+      has_exceptions: false,
+      exceptions: [],
+      location_flagged: false,
+      compensable_time: { ...cleanBase.compensable_time, overtime_flagged: false, weekly_overtime_seconds: 0 },
+    };
+    const ana = buildShift({ ...cleanOverrides, attendance: { ...unscheduled, flexible_hours: false, unscheduled_review_required: true } });
+    const jo = buildShift({
+      ...cleanOverrides,
+      id: '70',
+      employee: { id: 26, full_name: 'Jo Reyes', status: 'active' },
+      attendance: { ...unscheduled, flexible_hours: true, unscheduled_review_required: false },
+    });
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([ana, jo]));
+    vi.mocked(timekeepingReviewsApi.getShiftDetail)
+      .mockResolvedValueOnce({ shift: ana })
+      .mockResolvedValueOnce({ shift: jo });
+
+    render(<TimekeepingShiftReview />);
+    const anaRow = await screen.findByTestId('shift-row-101');
+    const joRow = screen.getByTestId('shift-row-70');
+    expect(within(anaRow).getByText('Unscheduled – needs review')).toBeTruthy();
+    expect(within(joRow).getByText('Unscheduled – flexible hours')).toBeTruthy();
+    expect(within(joRow).queryByText('Unscheduled – needs review')).toBeNull();
+    // Unscheduled work needing review opens Review (blocks one-click approve); Flexible hours allows Approve.
+    expect(within(anaRow).queryByRole('button', { name: "Approve Ana Cruz's shift" })).toBeNull();
+    expect(within(joRow).getByRole('button', { name: "Approve Jo Reyes's shift" })).toBeTruthy();
+
+    const anaDialog = await openDrawerFor('Ana Cruz', 'Review');
+    const anaDetail = within(anaDialog).getByTestId('shift-attendance');
+    expect(within(anaDetail).getByText('Unscheduled – needs review')).toBeTruthy();
+    expect(within(anaDetail).getByText(/Confirm this time was approved before approving the shift/)).toBeTruthy();
+
+    fireEvent.click(within(anaDialog).getByRole('button', { name: 'Close shift details' }));
+    const joDialog = await openDrawerFor('Jo Reyes', 'Fix');
+    const joDetail = within(joDialog).getByTestId('shift-attendance');
+    expect(within(joDetail).getByText('Unscheduled – flexible hours')).toBeTruthy();
+    expect(within(joDetail).getByText(/Flexible hours, so no schedule review is needed/)).toBeTruthy();
+    expect(within(joDetail).queryByText('Unscheduled – needs review')).toBeNull();
+  });
+
+  it('shows scheduled attendance as text in the drawer detail', async () => {
+    const late = buildShift({
+      attendance: {
+        status: 'late', capture_channel: 'phone', flexible_hours: false, unscheduled_review_required: false, scheduled_shift_id: '9',
+        scheduled_starts_at: '2026-12-05T08:00:00+10:00', scheduled_ends_at: '2026-12-05T16:00:00+10:00', early_clock_in_minutes: 5,
+        minutes_from_scheduled_start: 12,
+      },
+    });
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([late]));
+    vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift: late });
+    render(<TimekeepingShiftReview />);
+    const dialog = await openDrawerFor('Ana Cruz');
+    const detail = within(dialog).getByTestId('shift-attendance');
+    expect(within(detail).getByText('Late')).toBeTruthy();
+    expect(within(detail).getByText('12 min after the scheduled start')).toBeTruthy();
+  });
+
   it('keeps the newest drawer selection when an older detail request fails late', async () => {
     const first = buildShift();
     const second = buildShift({ id: '102', employee: { id: 12, full_name: 'Ben Santos', status: 'active' } });

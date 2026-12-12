@@ -1,6 +1,7 @@
 import { useId, type FormEvent, type RefObject } from 'react';
 import { ChevronDown, Clock, ShieldAlert, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
+import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
@@ -371,6 +372,22 @@ export function ShiftFixDrawer({
                   ))}
                 </div>
               </div>
+
+              {shift.attendance && (
+                <div className="flex flex-wrap items-center gap-2" data-testid="shift-attendance">
+                  <span className="text-xs font-medium uppercase text-neutral-500">Attendance</span>
+                  <AttendanceBadge attendance={shift.attendance} />
+                  <span className="text-xs text-neutral-600">
+                    {shift.attendance.status === 'unscheduled'
+                      ? (shift.attendance.unscheduled_review_required
+                        ? 'No shift was scheduled. Confirm this time was approved before approving the shift.'
+                        : 'No shift was scheduled; the worker has Flexible hours, so no schedule review is needed.')
+                      : shift.attendance.minutes_from_scheduled_start !== null
+                        ? `${Math.abs(shift.attendance.minutes_from_scheduled_start)} min ${shift.attendance.minutes_from_scheduled_start < 0 ? 'before' : 'after'} the scheduled start`
+                        : ''}
+                  </span>
+                </div>
+              )}
 
               {error && <Alert tone="error">{error}</Alert>}
 

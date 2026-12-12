@@ -121,6 +121,7 @@ export function canOneClickApprove(shift: TimekeepingShiftReviewItem): boolean {
     && !shift.location_flagged
     && !shift.has_exceptions
     && shift.exceptions.length === 0
+    && !shift.attendance?.unscheduled_review_required
   );
 }
 
@@ -131,6 +132,7 @@ export function shiftNeedsAttention(shift: TimekeepingShiftReviewItem): boolean 
     || shift.exceptions.length > 0
     || Boolean(shift.location_flagged)
     || (shift.compensable_time.overtime_flagged && shift.current_review_status !== 'approved')
+    || (Boolean(shift.attendance?.unscheduled_review_required) && shift.current_review_status !== 'approved')
     || shift.current_review_status === 'needs_correction'
   );
 }

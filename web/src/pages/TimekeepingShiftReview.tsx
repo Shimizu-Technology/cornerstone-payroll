@@ -3,6 +3,7 @@ import { useInRouterContext, useSearchParams } from 'react-router';
 import { AlertCircle, BarChart3, Check, ClipboardCheck, Clock, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
+import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1552,6 +1553,7 @@ function TimekeepingShiftReviewContent({
                                     {label}
                                   </Badge>
                                 ))}
+                                <AttendanceBadge attendance={shift.attendance} />
                               </div>
                             </div>
                           </div>
