@@ -11,7 +11,15 @@ export function isPublicPath(pathname: string): boolean {
   return PUBLIC_PATHS.has(normalized);
 }
 
-/** The curated public Website templates, which mount outside the signed-in app. */
+/** Public Personal Tax Intake and Business Tax Inquiry at a site's root (#991). */
+export function isPublicIntakePath(pathname: string): boolean {
+  return pathname === '/intake' || pathname.startsWith('/intake/');
+}
+
+/**
+ * The public Website surface, which mounts outside the signed-in app with no
+ * service worker or analytics: the curated templates and the intake forms.
+ */
 export function isPublicWebsitePath(pathname: string): boolean {
-  return pathname === '/website-preview' || pathname.startsWith('/website-preview/');
+  return pathname === '/website-preview' || pathname.startsWith('/website-preview/') || isPublicIntakePath(pathname);
 }

@@ -28,9 +28,18 @@ Rails.application.routes.draw do
               file: /v\d+-[0-9a-f]{16}(?:-[0-9a-f]{6})?-(?:apple-touch-180|icon-192|icon-512|maskable-512|favicon-32|favicon-48)\.png/
             }
         get "tenant_branding/manifest", to: "tenant_branding#manifest", format: false
+        # Staged Public Personal Tax Intake (#987): anonymous, host-resolved,
+        # non-credentialed CORS, never Clerk.
+        if payroll_routes
+          post "tax_intake/submissions", to: "tax_intake#create", format: false
+          post "tax_intake/submissions/:submission_id/documents", to: "tax_intake#upload", format: false,
+              constraints: { submission_id: /\h{8}-\h{4}-\h{4}-\h{4}-\h{12}/ }
+        end
         get "tenant_branding/manifest/:file", to: "tenant_branding#manifest", format: false,
             constraints: { file: /[a-z0-9-]+\.webmanifest/ }
         post :website_forms, to: "website_forms#create", format: false if payroll_routes
+        # Firm name for a branded Tax Client Portal host, before sign-in (#990).
+        get :tax_portal_branding, to: "tax_portal_branding#show", format: false if payroll_routes
         scope "w9_invites", controller: :w9_invites, format: false do
           get "/", action: :show
           post :send_otp
@@ -201,6 +210,15 @@ Rails.application.routes.draw do
           end
         end
         resource :settings, controller: "practice_settings", only: %i[show update]
+        # The Intake Match Review queue for staged public intake (#987).
+        resources :intake_submissions, only: %i[index show] do
+          member do
+            post :approve_new
+            post :merge
+            post :keep_separate
+            post :reject
+          end
+        end
         resources :compliance_templates, only: %i[index show create update destroy] do
           member { post :publish }
         end
@@ -656,8 +674,13 @@ Rails.application.routes.draw do
             match "pages/:page_key", action: :upsert_page, via: %i[put patch]
             get :domains, action: :domains_index
             post :domains, action: :create_domain
+            get "domains/:id", action: :show_domain
+            post "domains/:id/verify", action: :verify_domain
             delete "domains/:id", action: :destroy_domain
             get :releases, action: :releases_index
+            post "releases/:id/rollback", action: :rollback_release
+            get :publishing, action: :publishing_status
+            post :publish, action: :publish
             get :submissions, action: :submissions_index
             patch "submissions/:id", action: :update_submission
             post "submissions/:id/purge", action: :purge_submission
@@ -706,8 +729,13 @@ Rails.application.routes.draw do
             match "pages/:page_key", action: :upsert_page, via: %i[put patch]
             get :domains, action: :domains_index
             post :domains, action: :create_domain
+            get "domains/:id", action: :show_domain
+            post "domains/:id/verify", action: :verify_domain
             delete "domains/:id", action: :destroy_domain
             get :releases, action: :releases_index
+            post "releases/:id/rollback", action: :rollback_release
+            get :publishing, action: :publishing_status
+            post :publish, action: :publish
             get :submissions, action: :submissions_index
             patch "submissions/:id", action: :update_submission
             post "submissions/:id/purge", action: :purge_submission
@@ -1018,6 +1046,12 @@ Rails.application.routes.draw do
         end
         get "timekeeping_practice_choices", to: "timekeeping_practice_choices#index"
         post "timekeeping_practice_choices/refresh", to: "timekeeping_practice_choices#refresh"
+        get "timekeeping_staff_time_history", to: "timekeeping_staff_time_history#show"
+        get "timekeeping_staff_time_history/entries/:source_entry_id", to: "timekeeping_staff_time_history#entry"
+        post "timekeeping_staff_time_history/imports", to: "timekeeping_staff_time_history#create_import"
+        post "timekeeping_staff_time_history/imports/:import_id/chunks", to: "timekeeping_staff_time_history#apply_chunk"
+        post "timekeeping_staff_time_history/imports/:import_id/stop", to: "timekeeping_staff_time_history#stop_import"
+        post "timekeeping_staff_time_history/items/:item_id/disposition", to: "timekeeping_staff_time_history#dispose_item"
         get "timekeeping_assignments", to: "timekeeping_assignments#index"
         get "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#show_worker"
         put "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#assign_worker"
@@ -1033,6 +1067,21 @@ Rails.application.routes.draw do
         post "timekeeping_assignments/work_categories/:id/archive", to: "timekeeping_assignments#archive_work_category"
         post "timekeeping_assignments/schedules", to: "timekeeping_assignments#create_schedule"
         post "timekeeping_assignments/schedules/:id/archive", to: "timekeeping_assignments#archive_schedule"
+        get  "timekeeping_schedule_board", to: "timekeeping_schedule_boards#show"
+        post "timekeeping_schedule_board/presets", to: "timekeeping_schedule_boards#create_preset"
+        patch "timekeeping_schedule_board/presets/:id", to: "timekeeping_schedule_boards#update_preset"
+        post "timekeeping_schedule_board/presets/:id/archive", to: "timekeeping_schedule_boards#archive_preset"
+        post "timekeeping_schedule_board/shifts", to: "timekeeping_schedule_boards#create_shifts"
+        post "timekeeping_schedule_board/shifts/:id/clear", to: "timekeeping_schedule_boards#clear_shift"
+        post "timekeeping_schedule_board/clear_week", to: "timekeeping_schedule_boards#clear_week"
+        get  "timekeeping_team/whos_working", to: "timekeeping_team_views#whos_working"
+        get  "timekeeping_team/activity", to: "timekeeping_team_views#activity_summary"
+        post "timekeeping_team/staff_assisted_entries", to: "timekeeping_team_views#create_staff_assisted_entry"
+        post "timekeeping_team/staff_assisted_clock_ins", to: "timekeeping_team_views#create_staff_assisted_clock_in"
+        post "timekeeping_team/staff_assisted_clock_outs", to: "timekeeping_team_views#create_staff_assisted_clock_out"
+        get  "timekeeping_period_locks", to: "timekeeping_period_locks#index"
+        post "timekeeping_period_locks", to: "timekeeping_period_locks#create"
+        post "timekeeping_period_locks/:id/unlock", to: "timekeeping_period_locks#unlock"
         get "timekeeping_policy_settings", to: "timekeeping_policy_settings#show"
         put "timekeeping_policy_settings", to: "timekeeping_policy_settings#update"
         post "timekeeping_policy_settings/wording_approval", to: "timekeeping_policy_settings#wording_approval"
@@ -1067,6 +1116,7 @@ Rails.application.routes.draw do
         delete "timekeeping_location_rules/sites/:id/pin", to: "timekeeping_location_rules#clear_site"
         get  "timekeeping_reviews", to: "timekeeping_reviews#index"
         get  "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
+        post "timekeeping_reviews/bulk_decisions", to: "timekeeping_reviews#bulk_decisions"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
         post "timekeeping_reviews/shifts/:shift_id/exceptions/attest", to: "timekeeping_reviews#attest_exception", format: false
@@ -1491,6 +1541,9 @@ Rails.application.routes.draw do
           delete "staff_links/:tax_user_id", action: :unlink_staff
           get "report", action: :report
           get "export", action: :export
+          get "switch_dates", action: :switch_dates
+          post "switch_dates", action: :create_switch_date
+          post "switch_dates/:id/retire", action: :retire_switch_date, as: :retire_switch_date
         end
 
         # Invoice Center and bounded accounts receivable

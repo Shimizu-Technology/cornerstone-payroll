@@ -368,11 +368,12 @@ module RlsDatabase
   #   check and update_condition to both UPDATE clauses. organization_wide: true
   #   (no client_column) is for organization configuration a portal may read,
   #   such as workflow stages.
-  # - intake: { submission_column:, commands: [:select, :insert],
+  # - intake: { submission_column:, commands: [:select, :insert], condition: nil,
   #   insert_condition: nil, update_condition: nil }: tax_intake_select/insert/
-  #   update for the one submission; the conditions are trusted SQL fragments
-  #   added to the INSERT check and to both UPDATE clauses, so an update can't
-  #   move a row out of its own condition.
+  #   update for the one submission; the conditions are trusted SQL fragments.
+  #   condition applies to every command; insert_condition is added to the
+  #   INSERT check and update_condition to both UPDATE clauses, so an update
+  #   can't move a row out of its own condition.
   TAX_POLICY_NAMES = %w[
     tax_isolation tax_system tax_staff tax_staff_select tax_portal_select tax_portal_insert tax_portal_update
     tax_intake_select tax_intake_insert tax_intake_update
@@ -438,8 +439,18 @@ module RlsDatabase
     FROM fn JOIN pg_roles o ON o.oid = fn.proowner
   SQL
 
+  # With no options, installs the registered ones. A registered intake
+  # policy waits for its submission column (#987): an earlier migration that
+  # reinstalls the registry on a fresh database runs before the column
+  # exists, and the column's own migration installs the policy. Leaving it
+  # out only withholds access, and verify_isolated_runtime! reports the
+  # missing policy until it is installed.
   def self.install_tax_policy!(connection, table, **options)
-    options = RlsTables::RLS_TAX_POLICY_OPTIONS.fetch(table, {}) if options.empty?
+    if options.empty?
+      options = RlsTables::RLS_TAX_POLICY_OPTIONS.fetch(table, {})
+      column = options.dig(:intake, :submission_column)
+      options = options.except(:intake) if column && !connection.column_exists?(table, column)
+    end
     connection.execute(install_tax_policy_sql(connection.select_value("SELECT current_schema()"), table, **options))
   end
 
@@ -505,8 +516,10 @@ module RlsDatabase
       policies << [ "tax_portal_update", "UPDATE", true, update, update ] if commands.include?(:update)
     end
     if intake
-      intake = tax_context_options(intake, %i[submission_column commands insert_condition update_condition], required: :submission_column)
+      intake = tax_context_options(intake, %i[submission_column commands condition insert_condition update_condition],
+        required: :submission_column)
       own = "#{scoped.call('intake_write')} AND #{column.call(intake[:submission_column])} = #{helper.call('app_try_tax_intake_submission_id')}"
+      own += " AND (#{intake[:condition]})" if intake[:condition]
       commands = tax_commands(intake.fetch(:commands, %i[select insert]))
       insert = [ own, intake[:insert_condition] ].compact.map { |part| "(#{part})" }.join(" AND ")
       update = [ own, intake[:update_condition] ].compact.map { |part| "(#{part})" }.join(" AND ")

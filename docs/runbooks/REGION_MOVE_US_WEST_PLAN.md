@@ -1,6 +1,6 @@
 # Region move: Singapore to US West (Oregon) — cutover plan
 
-**Status:** Plan, corrected after a staging rehearsal on Dec 11, 2026 (§10). No production change has been made. The rehearsal used only the Oregon staging copy, plus the Singapore staging web for speed measurements.
+**Status:** Plan, corrected after a staging rehearsal on Dec 11, 2026 (§10). Leon approved the move on Dec 12, 2026, for **Sat Dec 19, 18:00–20:00 ChST** (or earlier if ready). The Oregon services, Key Value and Neon project were created empty and suspended on Dec 12 (§11). No existing production service, env var, DNS record or database has been changed. The rehearsal used only the Oregon staging copy, plus the Singapore staging web for speed measurements.
 **Approved by Leon:** Dec 11, 2026: move the whole stack to US West (Oregon, `us-west-2`) before any real tax-return data lands.
 **Why:** IRS §7216 rules restrict hosting tax return information outside the United States. Tax tables share the Payroll Neon database, so the database, the app servers and every bucket that holds payroll or tax files move together.
 **Related docs:** [Write maintenance](WRITE_MAINTENANCE.md) · [Backups and alerts](BACKUPS_AND_ALERTS.md) · [Recovery drill](RECOVERY_DRILL.md) · [Tax storage and malware scanning](TAX_STORAGE_AND_MALWARE_SCANNING.md) · [Staging environment](../STAGING_ENVIRONMENT.md) · local deploy kit `tmp/deploy/README.md` (git-ignored)
@@ -36,7 +36,7 @@ Status key: **MUST MOVE** = holds or processes Payroll/Tax data at rest in Singa
 | 3 | Render employee API | `cornerstone-payroll-employee-api` `srv-dc39dufavr4c73eoiavg`, Starter, `APP_PROCESS_ROLE=employee_web` | Singapore | **MUST MOVE** | Serves pay stubs and W-2GU copies to employees. |
 | 4 | Render staging web | `cornerstone-payroll-staging` `srv-dbemoodg1s2s7383eea0`, Starter, **suspended** | Singapore | **MUST MOVE** | Runs on a production clone (real PII). |
 | 5 | Render staging worker | `cornerstone-payroll-staging-worker` `srv-dbemopdg1s2s7383egog`, 1c-2g, **suspended** | Singapore | **MUST MOVE** | Same as above. |
-| 6 | Render Key Value (rate limit) | `cornerstone-payroll-ratelimit` `red-dc39djnavr4c73eohb3g`, Free | Singapore | **MUST MOVE** | `RACK_ATTACK_REDIS_URL` on web and employee API uses its internal hostname. Render's private network does not cross regions ([Render regions](https://render.com/docs/regions)). Holds only rate-limit counters, so it starts empty. |
+| 6 | Render Key Value (rate limit) | `cornerstone-payroll-ratelimit`, Free | Singapore | **MUST MOVE** | `RACK_ATTACK_REDIS_URL` on web and employee API uses its internal hostname. Render's private network does not cross regions ([Render regions](https://render.com/docs/regions)). Holds only rate-limit counters, so it starts empty. |
 | 7 | Neon production | project `royal-haze-68941541` "Cornerstone Payroll", endpoint `ep-bold-lab-a17qgpmw` (pooled `-pooler` + direct), PG 17, 7-day restore window | `aws-ap-southeast-1` | **MUST MOVE** | Primary, cache, queue and cable all share one database (`api/config/database.yml`). Payroll and Tax tables both live here. |
 | 8 | Neon staging branch | endpoint `ep-summer-bird-a13f6coa` (pooled + direct). Likely a child branch of `royal-haze-68941541` **(confirm)** | `aws-ap-southeast-1` | **MUST MOVE** | Production clone. |
 | 9 | S3 Tax documents | `cornerstone-tax-documents-prod-sg1` (`TAX_DOCUMENTS_BUCKET`) | `ap-southeast-1` | **MUST MOVE** | Tax vault and quarantine. |
@@ -66,10 +66,10 @@ Status key: **MUST MOVE** = holds or processes Payroll/Tax data at rest in Singa
 
 | # | Target | How it gets created |
 |---|---|---|
-| 1–3 | Render Oregon: `cornerstone-payroll-usw` (Standard), `cornerstone-payroll-usw-worker` (Standard), `cornerstone-payroll-usw-employee-api` (Starter). Same build, start and pre-deploy commands, `rootDir: api`, health check `/up`, auto-deploy **off**. Expected hostnames are `cornerstone-payroll-usw.onrender.com` and `cornerstone-payroll-usw-employee-api.onrender.com`; Render adds a suffix if a name is taken, so record the real ones. | Render cannot change a service's region ([render.com/docs/regions](https://render.com/docs/regions)), so these are new services. **Reserve them at D-14** so the prep PR knows the exact hostnames. Create them in the dashboard (New → Web Service / Background Worker → Region **Oregon**) or with the Render API, auto-deploy off, on the **pinned branch `region-move/pinned`** (see the note below this table), then **suspend all three before any deploy finishes**. Their env must not point at a database yet. The first real deploy happens at D-3, **after** the dry-run restore (§3.1), because the pre-deploy `db:safe_prepare` runs `db:prepare` and `solid_queue:setup` (`api/lib/database_predeploy.rb:15`). On an empty database that would load the schema and make `pg_restore` fail. Boot also runs `RlsDatabase.verify_runtime!` (`api/config/initializers/rls.rb`), which fails until `rls_admin.rls_kill_switch` exists. Copy env with the script in §2.3. Deploy the same SHA that production runs. Web and employee API start with `WRITE_MAINTENANCE=true`. The worker is **built** at D-3 on the production SHA with a hold start command, then suspended until C13 (§4.1 D-3). This is the same idea as the guarded command in [WRITE_MAINTENANCE.md](WRITE_MAINTENANCE.md), but this service's real command is `bundle exec ruby bin/jobs`, not that runbook's `bundle exec bin/jobs` example. |
+| 1–3 | Render Oregon: `cornerstone-payroll-usw` (Standard), `cornerstone-payroll-usw-worker` (Standard), `cornerstone-payroll-usw-employee-api` (Starter). Same build, start and pre-deploy commands, `rootDir: api`, health check `/up`, auto-deploy **off**. **Reserved Dec 12 (§11). Real hostnames, no suffix: `cornerstone-payroll-usw.onrender.com` (`srv-dce6fot6e07s73dkclig`), worker `srv-dce6fpo473hc73brjpeg`, `cornerstone-payroll-usw-employee-api.onrender.com` (`srv-dce6fql6e07s73dkcs6g`).** | Render cannot change a service's region ([render.com/docs/regions](https://render.com/docs/regions)), so these are new services. **Reserve them at D-14** so the prep PR knows the exact hostnames. Create them in the dashboard (New → Web Service / Background Worker → Region **Oregon**) or with the Render API, auto-deploy off, on the **pinned branch `region-move/pinned`** (see the note below this table), then **suspend all three before any deploy finishes**. Their env must not point at a database yet. The first real deploy happens at D-3, **after** the dry-run restore (§3.1), because the pre-deploy `db:safe_prepare` runs `db:prepare` and `solid_queue:setup` (`api/lib/database_predeploy.rb:15`). On an empty database that would load the schema and make `pg_restore` fail. Boot also runs `RlsDatabase.verify_runtime!` (`api/config/initializers/rls.rb`), which fails until `rls_admin.rls_kill_switch` exists. Copy env with the script in §2.3. Deploy the same SHA that production runs. Web and employee API start with `WRITE_MAINTENANCE=true`. The worker is **built** at D-3 on the production SHA with a hold start command, then suspended until C13 (§4.1 D-3). This is the same idea as the guarded command in [WRITE_MAINTENANCE.md](WRITE_MAINTENANCE.md), but this service's real command is `bundle exec ruby bin/jobs`, not that runbook's `bundle exec bin/jobs` example. |
 | 4–5 | Render Oregon staging pair `cornerstone-payroll-staging-usw` (Starter) and `-worker`, kept suspended between uses. | Created during the rehearsal (§9). Delete the Singapore pair afterwards. |
-| 6 | Render Key Value Oregon `cornerstone-payroll-usw-ratelimit` (**Starter, $10/mo**) | New instance. It cannot be Free: Render allows one Free Key Value per workspace, and the Singapore one stays until D+14. Starter also lifts Free's memory, connection and no-persistence limits. Copy its **internal** URL into `RACK_ATTACK_REDIS_URL` on the new web and employee API. |
-| 7 | Neon project **"Cornerstone Payroll (us-west-2)"**, region `aws-us-west-2`, PG 17, history retention 7 days. Owner role and database name **identical** to production's. Same compute sizing and scale-to-zero setting as `royal-haze` **(confirm)**. Logical replication stays off. | Neon cannot change a project's region ([neon.com/docs/introduction/regions](https://neon.com/docs/introduction/regions)); create a project and migrate ([region migration](https://neon.com/docs/import/region-migration)). API call below. Then run the `payroll_app` role step in §3.1. |
+| 6 | Render Key Value Oregon `cornerstone-payroll-usw-ratelimit` (**Starter, $10/mo**). **Created Dec 12**, external access off (empty IP allow list). Its instance ID and internal URL stay out of Git: read the internal URL from Render (dashboard → the Key Value → Connect → Internal) at D-3 when setting env, or keep it in the git-ignored `tmp/deploy` kit. | New instance. It cannot be Free: Render allows one Free Key Value per workspace, and the Singapore one stays until D+14. Starter also lifts Free's memory, connection and no-persistence limits. Copy its **internal** URL into `RACK_ATTACK_REDIS_URL` on the new web and employee API. |
+| 7 | Neon project **"Cornerstone Payroll (us-west-2)"**, region `aws-us-west-2`, PG 17, history retention 7 days. **Created empty Dec 12: `autumn-mouse-51694980`, branch `production` (`br-fragrant-dawn-bf2ii4c6`), endpoint `ep-wandering-surf-bftjy256` (direct `ep-wandering-surf-bftjy256.c-5.us-west-2.aws.neon.tech`, pooled `ep-wandering-surf-bftjy256-pooler.c-5.us-west-2.aws.neon.tech`), owner `neondb_owner`, database `neondb`.** Owner role and database name **identical** to production's. Same compute sizing and scale-to-zero setting as `royal-haze` **(confirm)**. Logical replication stays off. | Neon cannot change a project's region ([neon.com/docs/introduction/regions](https://neon.com/docs/introduction/regions)); create a project and migrate ([region migration](https://neon.com/docs/import/region-migration)). API call below. Then run the `payroll_app` role step in §3.1. |
 | 8 | Staging becomes a child branch of the new production project, plus its own endpoint. | After cutover, follow the clone procedure in [STAGING_ENVIRONMENT.md](../STAGING_ENVIRONMENT.md) against the new project. |
 | 9–12 | `cornerstone-tax-documents-prod-usw2`, `cornerstone-tax-backups-prod-usw2`, `cornerstone-tax-upload-scan-prod-usw2`, `cornerstone-payroll-backups-usw2`, all in `us-west-2`. Same posture as today (table below). | AWS CLI below. Copy any bucket policy from the old bucket with the ARNs swapped (`aws s3api get-bucket-policy --bucket <old>`). |
 | 13 | GuardDuty Malware Protection plan in `us-west-2` on `cornerstone-tax-upload-scan-prod-usw2`, prefix `scan/`, tagging on | New IAM service role from the AWS console template (its EventBridge permissions are region-specific), then `create-malware-protection-plan`. Confirm Malware Protection for S3 is offered in `us-west-2` in the console before creating buckets. |
@@ -82,7 +82,8 @@ Status key: **MUST MOVE** = holds or processes Payroll/Tax data at rest in Singa
 - At D-3, create `region-move/pinned` at the production SHA (`git push origin <SHA>:refs/heads/region-move/pinned`) and set all three Oregon services to that branch with auto-deploy off.
 - At C2, also set the **old** worker's branch to `region-move/pinned` before suspending it, so an R1 resume rebuilds the production SHA and not whatever `main` holds by then: `RAPI -X PATCH https://api.render.com/v1/services/$OLD_WORKER -d '{"branch":"region-move/pinned"}'`.
 - Don't move the branch until after C15. Then set the services back to `main`.
-- Render keeps the build and pre-deploy commands under `serviceDetails.envSpecificDetails` (`startCommand`, `preDeployCommand`). PATCH and read them there.
+- Render keeps the build and pre-deploy commands under `serviceDetails.envSpecificDetails` (`startCommand`, `preDeployCommand`). Read them there. To change `preDeployCommand`, PATCH it at the **top level** of `serviceDetails` (`{"serviceDetails":{"preDeployCommand":"…"}}`): on Dec 12 a PATCH under `envSpecificDetails` returned 200 and silently changed nothing. `POST /services` also drops a `preDeployCommand` given under `envSpecificDetails`. Read the value back after every PATCH.
+- Creating a service through the API always starts a first deploy. On Dec 12 each was suspended in the same second and the deploy ended `canceled`, before the build ran.
 
 Neon project creation (fill the two names from production's `MIGRATION_DATABASE_URL` user and database; do not paste the URL):
 
@@ -96,7 +97,7 @@ curl -sS -X POST https://console.neon.tech/api/v2/projects \
   | python3 -c 'import json,sys;d=json.load(sys.stdin);p=d["project"];print(p["id"],p["region_id"],p["pg_version"]);[print(e["host"]) for e in d["endpoints"]]'
 ```
 
-Read the three compute values from `GET /api/v2/projects/royal-haze-68941541/endpoints`, for the endpoint `ep-bold-lab-a17qgpmw`, before running the create call. Without `default_endpoint_settings` the new project gets Neon's defaults, which may be smaller (less RAM, fewer direct connections for `RLS_DATABASE_URL`) or use a different autosuspend. Also check that the plan allows one more project; there are three during the rehearsal. After the create, confirm the session timezone is UTC-equivalent on the new endpoint. Neon reports `GMT`, not `UTC` (both Oregon and Singapore staging did), which is the same offset; the §3.2 fingerprint checks equivalence, not the name.
+Read the three compute values from `GET /api/v2/projects/royal-haze-68941541/endpoints`, for the endpoint `ep-bold-lab-a17qgpmw`, before running the create call. (Dec 12: min 0.25 CU, max 8 CU, `suspend_timeout_seconds` 0, which means Neon's default; owner `neondb_owner`, database `neondb`. The project was created with exactly these values and production's maintenance window, Fri 19:00–20:00 UTC.) Without `default_endpoint_settings` the new project gets Neon's defaults, which may be smaller (less RAM, fewer direct connections for `RLS_DATABASE_URL`) or use a different autosuspend. Also check that the plan allows one more project; there are three during the rehearsal. After the create, confirm the session timezone is UTC-equivalent on the new endpoint. Neon reports `GMT`, not `UTC` (both Oregon and Singapore staging did), which is the same offset; the §3.2 fingerprint checks equivalence, not the name.
 
 The owner role name must match production's. `pg_dump` writes `ALTER DEFAULT PRIVILEGES FOR ROLE <owner>` and the SECURITY DEFINER functions belong to the owner.
 
@@ -210,8 +211,8 @@ Other services and sites:
 | Netlify employee site `bb4a2a1d-…` | `VITE_API_URL` | `https://<new employee API host>/api/v1` (step C10) |
 | `aire-services` (`srv-d76a676dqaus73csasm0`) | `CORNERSTONE_PAYROLL_EVENTS_URL` | same path, new web host (step C11) |
 | `cornerstone-tax` (`srv-d5nle894tr6s73da0450`) | `PAYROLL_API_BASE_URL` | new web host (step C11) |
-| Staging pair (both services; these lists **deny** staging from touching production) | `PRODUCTION_DATABASE_HOSTS` | **add** the new prod pooled and direct hosts and keep the old ones until decommission. Do this **before** any staging service starts again. |
-| Staging pair | `PRODUCTION_INTEGRATION_HOSTS` | **add** the two new `-usw` hosts |
+| Staging pair (both services; these lists **deny** staging from touching production) | `PRODUCTION_DATABASE_HOSTS` | **add** the new prod pooled and direct hosts and keep the old ones until decommission. Do this **before** any staging service starts again. **Done Dec 12** on both the Singapore and Oregon staging pairs (`ep-wandering-surf-bftjy256` and its `-pooler`). |
+| Staging pair | `PRODUCTION_INTEGRATION_HOSTS` | **add** the two new `-usw` hosts. **Done Dec 12** on both pairs, plus `cornerstone-payroll-employee-api.onrender.com`, which the Singapore pair was missing. |
 | Staging pair | `PRODUCTION_STORAGE_BUCKET`, `STAGING_STORAGE_BUCKET`, `R2_BUCKET_NAME` | `cornerstone-payroll-wnam` once R2 moves |
 | Staging pair | `STAGING_DATABASE_HOSTS`, `DATABASE_URL`, `MIGRATION_DATABASE_URL` | new staging branch hosts (§9) |
 
@@ -390,7 +391,30 @@ ssh -o BatchMode=yes $NEW_WEB@ssh.oregon.render.com 'bash -s' < $D/postcheck.sh
 # NEW_EMP is Starter (512 MB): do NOT run Rails over its SSH shell (see the warning below).
 ```
 
-**OOM warning (rehearsal finding).** Running `bin/rails` tasks over SSH on a 512 MB Starter instance OOM-killed the Oregon staging web: Render logged `server_failed … oomKilled memoryLimit 512Mi`, and the service returned 502 until it restarted. NEW_EMP is Starter, so running `postcheck_emp.sh` over its SSH shell could take the employee API down during the window. Run the employee checks as a Render **one-off job** instead. A job runs in its own instance with the service's build and env: `RAPI -X POST https://api.render.com/v1/services/$NEW_EMP/jobs -d '{"startCommand":"bash -lc \"<the six postcheck_emp.sh lines>\""}'`, then read the job's logs. Prove this at D-3, when NEW_EMP first deploys. If jobs don't work there, raise NEW_EMP to Standard for the window and lower it after C15. NEW_WEB (Standard, 2 GB) and the worker (2 GB) are safe for SSH checks.
+**OOM warning (rehearsal finding).** Running `bin/rails` tasks over SSH on a 512 MB Starter instance OOM-killed the Oregon staging web: Render logged `server_failed … oomKilled memoryLimit 512Mi`, and the service returned 502 until it restarted. NEW_EMP is Starter, so running `postcheck_emp.sh` over its SSH shell could take the employee API down during the window. Run the employee checks as a Render **one-off job** instead. NEW_WEB (Standard, 2 GB) and the worker (2 GB) are safe for SSH checks.
+
+**NEW_EMP checks as a one-off job (proven on staging Dec 12).** A job runs in its **own** instance, from the service's latest successful build and with the service's env. It never shares memory with the running web process. Tested on `cornerstone-payroll-staging-usw` (Starter, **suspended**) with the six `postcheck_emp.sh` lines, using `staging:readiness` in place of `production:readiness`:
+
+- The job ran while the service was suspended, on the live deploy's commit (`cb9e3306d`), and took **46 s** from create to `succeeded`.
+- Memory peaked at 312 MB of the 512 MiB limit for the whole sequence, so Starter is enough. If it is ever not, add `"planId"` with a larger plan to the job body.
+- `rls:status`, `isolated_runtime` and `db:integrity` printed exactly as over SSH. `staging:readiness` prints one JSON line, so the `^(FAIL|WARN)` filter shows nothing on staging; `production:readiness` prints `FAIL`/`WARN` lines, so the filter is correct for NEW_EMP.
+- `git rev-parse` works in the job (`rev=cb9e330`). The block below also prints `RENDER_GIT_COMMIT` and `APP_PROCESS_ROLE` first, so the log shows which build and role ran.
+- The block below was run verbatim on the same staging service (`job-dce6o48u01pc73eb57g0`, `succeeded`, log ended `POSTCHECK_EMP_DONE`). It takes the log window from the job's own timestamps, because `date -v` is BSD-only and the Mac's `date` may be GNU coreutils.
+
+Run it from the operator shell (§4.2 defines `RAPI` and `RENDER_OWNER_ID`). Base64 avoids quoting problems in the job's start command:
+
+```bash
+{ echo 'echo "commit=$RENDER_GIT_COMMIT role=$APP_PROCESS_ROLE"'; cat $D/postcheck_emp.sh; echo 'echo POSTCHECK_EMP_DONE'; } | base64 | tr -d '\n' > /tmp/emp_job.b64
+JOB=$(RAPI -X POST https://api.render.com/v1/services/$NEW_EMP/jobs \
+  -d "$(python3 -c 'import json,sys;print(json.dumps({"startCommand":"bash -c \"echo "+open(sys.argv[1]).read()+" | base64 -d | bash\""}))' /tmp/emp_job.b64)" \
+  | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])'); rm -f /tmp/emp_job.b64; echo "job $JOB"
+until ST=$(RAPI https://api.render.com/v1/services/$NEW_EMP/jobs/$JOB | python3 -c 'import json,sys;print(json.load(sys.stdin)["status"])'); [ "$ST" != pending ] && [ "$ST" != running ]; do sleep 5; done; echo "job $ST"
+read T0 T1 < <(RAPI https://api.render.com/v1/services/$NEW_EMP/jobs/$JOB | python3 -c 'import json,sys,datetime as d;j=json.load(sys.stdin);t=lambda k,m:(d.datetime.strptime(j[k][:19],"%Y-%m-%dT%H:%M:%S")+d.timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ");print(t("createdAt",-1),t("finishedAt",2))')
+RAPI "https://api.render.com/v1/logs?ownerId=$RENDER_OWNER_ID&resource=$JOB&startTime=$T0&endTime=$T1&direction=forward&limit=200" \
+  | python3 -c 'import json,sys;[print(l["message"]) for l in json.load(sys.stdin,strict=False)["logs"]]'
+```
+
+Pass: `job succeeded`, the log ends with `POSTCHECK_EMP_DONE`, `role=employee_web`, `commit=` is the production SHA, and the lines meet the gate below. Logs can take a few seconds to appear after `succeeded`; rerun the last command if the list is empty. Prove it once on NEW_EMP at D-3 (§4.1); a Standard upgrade for the window is no longer needed.
 
 Expected on both:
 
@@ -594,8 +618,8 @@ Moto 5.2.7 has two bugs that the test harness works around. It returns HTTP 500 
 
 | When | Step |
 |---|---|
-| D-14 | **Leon's decisions** in §8.3. |
-| D-14 | **Reserve the Oregon services** (§2.1 rows 1–3): create them in Oregon with auto-deploy off, suspend them, and give them no database env. Record the exact `onrender.com` hostnames, since Render adds a suffix if a name is taken. The prep PR needs these. |
+| D-14 | **Leon's decisions** in §8.3. **Done Dec 12:** move approved; Q2 = R2 `wnam`, no code change; backups to AWS `us-west-2`. |
+| D-14 | **Done Dec 12 (§11).** **Reserve the Oregon services** (§2.1 rows 1–3): create them in Oregon with auto-deploy off, suspend them, and give them no database env. Record the exact `onrender.com` hostnames, since Render adds a suffix if a name is taken. The prep PR needs these. |
 | D-14 | **Prep PR**, written with the hostnames just recorded and merged and deployed through the normal `deploy_and_record.sh` flow. Changes: add both new hosts **and the current `cornerstone-payroll-employee-api.onrender.com`** (missing today) to `StagingOutboundPolicy::KNOWN_PRODUCTION_HOSTS` (`api/lib/staging_outbound_policy.rb:20`). Add the new hosts to `EmployeeEmails::Brand::HOSTED_API_HOSTS` (`api/app/services/employee_emails/brand.rb:30`), or email logos fall back to initials. Set `DEFAULT_STAFF_API_ORIGIN` (`web/scripts/finalize-surface-dist.mjs:13`), a single fallback constant, to the new web host. Builds normally take the host from `VITE_API_URL`; this is only the fallback. Add the new host to the report-only CSP in `web/public/_headers` and keep the old one there until decommission, and set `region: oregon` in `ops/render/employee-web.render.yaml`. Fix the probe base URL in `WRITE_MAINTENANCE.md`, which says `cornerstone-payroll-api.onrender.com` while the real host is `cornerstone-payroll.onrender.com`. |
 | D-14 | **Privacy policy PR, user-facing, merged at cutover:** `web/src/pages/legal/PrivacyPolicy.tsx` says the servers and database are in Singapore. Change it to the United States (Oregon), and update `docs/legal` and `docs/security` drafts that name Singapore. The release note goes to Leon. |
 | D-10 | Create the Neon project (with `default_endpoint_settings`), the Oregon Key Value (Starter), the S3 buckets with copied lifecycle rules, the GuardDuty plan, the R2 bucket and the IAM stage 1 changes (§2). Build and smoke-test the runner image (§3.1). Create `tmp/deploy/postcheck_emp.sh` (§3.2). Add the new prod hosts to the **staging** deny-lists (§2.3). Ask Cornerstone whether any outside party (bank, agency portal, client firewall) allowlists Render Singapore's outbound IPs; Oregon's are different. |
@@ -618,7 +642,7 @@ Don't reboot the Mac between D-1 and the window, because `/private/tmp` may be c
 #!/usr/bin/env bash
 set -euo pipefail
 R=/Users/leonshimizu/Desktop/ShimizuTechnology/cornerstone-payroll; SHA=<production SHA>
-NEW_WEB_HOST=<…>; NEW_EMP_HOST=<…>
+NEW_WEB_HOST=cornerstone-payroll-usw.onrender.com; NEW_EMP_HOST=cornerstone-payroll-usw-employee-api.onrender.com
 RM=/private/tmp/cornerstone-region-move; WT=/private/tmp/cornerstone-region-move-wt
 umask 077; mkdir -p "$RM" && chmod 700 "$RM"; rm -rf "$RM/site1" "$RM/site2"; mkdir -p "$RM/site1" "$RM/site2" "$RM/secrets"; chmod 700 "$RM/secrets"
 ENVF="$RM/secrets/site2.env"; trap 'rm -f "$ENVF"; git -C "$R" worktree remove --force "$WT" 2>/dev/null || true' EXIT
@@ -663,11 +687,12 @@ Set once in the operator shell:
 ```bash
 D=/Users/leonshimizu/Desktop/ShimizuTechnology/cornerstone-payroll/tmp/deploy
 OLD_WEB=srv-d74hd8v5r7bs73ctg8a0 OLD_WORKER=srv-d75lj8muk2gs73dbg5og OLD_EMP=srv-dc39dufavr4c73eoiavg
-NEW_WEB=<srv-…> NEW_WORKER=<srv-…> NEW_EMP=<srv-…>
-NEW_WEB_HOST=<cornerstone-payroll-usw.onrender.com> NEW_EMP_HOST=<…-employee-api.onrender.com>
+NEW_WEB=srv-dce6fot6e07s73dkclig NEW_WORKER=srv-dce6fpo473hc73brjpeg NEW_EMP=srv-dce6fql6e07s73dkcs6g
+NEW_WEB_HOST=cornerstone-payroll-usw.onrender.com NEW_EMP_HOST=cornerstone-payroll-usw-employee-api.onrender.com
 SHA=<full production SHA, the one deployed on all three Oregon services at D-3>
 EMP_SITE=<employee site's production address, for example https://mosas.shimizu-technology.com>
 RAPI() { curl -sS -H "Authorization: Bearer $RENDER_API_KEY" -H 'Content-Type: application/json' "$@"; }
+RENDER_OWNER_ID=$(RAPI https://api.render.com/v1/services/$OLD_WEB | python3 -c 'import json,sys;print(json.load(sys.stdin,strict=False)["ownerId"])')   # workspace ID for the logs API
 ```
 
 **C1. Quiet gate (L), T-20.** This is the same gate `deploy_and_record.sh` uses: no claimed jobs and no staff audit activity in the last 2 hours.
@@ -740,7 +765,7 @@ Target time: 3–6 min.
 for s in $NEW_WEB $NEW_EMP; do RAPI -X POST https://api.render.com/v1/services/$s/resume; done
 # after both are Live:
 ssh -o BatchMode=yes $NEW_WEB@ssh.oregon.render.com 'bash -s' < $D/postcheck.sh
-# NEW_EMP checks run as a one-off job, never over its 512 MB SSH shell (§3.2 OOM warning)
+# NEW_EMP checks: run the §3.2 one-off job block (never over its 512 MB SSH shell)
 ssh -o BatchMode=yes $NEW_WEB@ssh.oregon.render.com 'cd /opt/render/project/src/api && bundle exec rails runner "puts EncryptedDataReadiness.verify!" && bundle exec rails operations:tax_document_backup:readiness'
 ```
 
@@ -1008,7 +1033,7 @@ Guam's income tax is a mirror of the US Internal Revenue Code. Under 48 USC 1421
 
 | # | Question | Recommendation |
 |---|---|---|
-| Q1 | The legacy `cornerstone-tax` app keeps its database in Neon `ap-southeast-2` (Sydney), stores files in S3 bucket `cornerstone-accounting-documents` (`ap-southeast-2`) and runs on Render Singapore. Does it hold client tax documents or intake data? | If yes, it needs its own move plan (separate repo) before Tax season. Check what is in that bucket and database without opening any files. |
+| Q1 | The legacy `cornerstone-tax` app keeps its database in Neon `ap-southeast-2` (Sydney), stores files in S3 bucket `cornerstone-accounting-documents` (`ap-southeast-2`) and runs on Render Singapore. Does it hold client tax documents or intake data? | **Database checked Dec 12: yes, it holds tax return records and document metadata** (§11.2). It needs its own move plan (separate repo) before Tax season. The bucket itself is still to be checked, without opening files. |
 | Q2 | R2 location hints are best-effort. Is "best-effort western US" enough for §7216, or must Payroll PDFs be in a guaranteed US region? | For this cutover, use R2 `wnam`, which needs no code change. If counsel wants a guarantee, move Payroll documents to S3 `us-west-2` in a follow-up. That needs a small code change because `r2_storage_service.rb` and `storage.yml` hard-code `region: auto`, and `StagingStoragePolicy` checks the endpoint. Decide before the rehearsal so documents move only once. |
 | Q3 | Which window? | A Saturday 18:00–20:00 ChST, at least 48 h before any payday, deposit or filing deadline, and after the rehearsal. |
 | Q4 | Custom API domains (for example `api.payroll.shimizu-technology.com`) instead of new `onrender.com` names? | Not for this cutover, because they add DNS and TLS steps to the window. Add them later so any future move is a DNS-only change. |
@@ -1144,14 +1169,50 @@ Answer each before approving a date. Any "no" moves the date.
 | # | Check | Owner | Status Dec 12 |
 |---|---|---|---|
 | 1 | Speed work merged and deployed to production (#1201–#1205, #1212) | Lead | merged; measured on staging at `cb9e3306d` |
-| 2 | Q2 decided (R2 `wnam` or S3 for Payroll PDFs) and Q1 checked (legacy `cornerstone-tax` data) | Leon | open |
-| 3 | Prep PR merged: hosts, deny-lists, CSP, `region: oregon` (§4.1 D-14) | Lead | open |
+| 2 | Q2 decided (R2 `wnam` or S3 for Payroll PDFs) and Q1 checked (legacy `cornerstone-tax` data) | Leon | Q2 decided Dec 12: R2 `wnam`. Q1: database checked (§11.2), holds tax data; S3 bucket still to check |
+| 3 | Prep PR merged: hosts, deny-lists, CSP, `region: oregon` (§4.1 D-14) | Lead | PR open Dec 12; staging deny-list env done |
 | 4 | Staging clone refreshed from production, and §9 rehearsal re-run end to end with §10 fixes | Lead | first partial run done (§10) |
 | 5 | Latency measured from the Cornerstone office and one phone (§7), with the per-page cost accepted (about +0.3–0.5 s per page from Leon's Mac) | Leon | Leon's Mac only |
 | 6 | Home dashboard report cost understood: fix before the move, or accept it | Leon | measured, not fixed |
 | 7 | D-3 dry run: production copy into Oregon, `FINGERPRINT_MATCH`, RLS `isolated_runtime` ready, cross-region copy time recorded (≤ 8 min, or §4.3 updated) | Lead | not started |
-| 8 | NEW_EMP checks proven without SSH Rails (one-off job or Standard plan) | Lead | not started |
+| 8 | NEW_EMP checks proven without SSH Rails (one-off job or Standard plan) | Lead | one-off job proven on Oregon staging Dec 12 (§3.2); confirm on NEW_EMP at D-3 |
 | 9 | `region-move/pinned` branch on the production SHA; all Oregon services on it | Lead | not started |
 | 10 | Verifier (Benjo or Mark) booked; staff, MoSa's, JMC and AIRE told; no payday, deposit or filing deadline within 48 h | Leon | open |
-| 11 | New paid resources approved: Oregon Key Value Starter (+$10/mo), four `us-west-2` buckets, GuardDuty plan, runner | Leon | open; none created |
+| 11 | New paid resources approved: Oregon Key Value Starter (+$10/mo), four `us-west-2` buckets, GuardDuty plan, runner | Leon | approved Dec 12. Render services, Key Value and Neon project created (§11); AWS buckets, GuardDuty, IAM and R2 `wnam` bucket are with the lead |
 
+---
+
+## 11. Resources created (Dec 12)
+
+### 11.1 Created
+
+Created Dec 12, 2026 (ChST) through the Render and Neon APIs. All are empty: no database URL, secret env var, data copy or connection. Nothing connected to the production Neon project `royal-haze-68941541`; its endpoint settings, role names and database name were read as API metadata only.
+
+| Resource | ID | Region | Plan | State | Notes |
+|---|---|---|---|---|---|
+| Render web `cornerstone-payroll-usw` | `srv-dce6fot6e07s73dkclig` | oregon | Standard, 1 instance | **suspended** | `https://cornerstone-payroll-usw.onrender.com`. Branch `main` (moves to `region-move/pinned` at D-3), auto-deploy off, `rootDir: api`, `bundle install` / `bundle exec puma`, pre-deploy `bundle exec rails db:safe_prepare`, health `/up`. 0 env vars. First deploy `dep-dce6fp56e07s73dkcn1g` canceled before build. |
+| Render worker `cornerstone-payroll-usw-worker` | `srv-dce6fpo473hc73brjpeg` | oregon | Standard | **suspended** | `bundle exec ruby bin/jobs`, auto-deploy off. 0 env vars. First deploy `dep-dce6fq0473hc73brjq80` canceled. |
+| Render employee API `cornerstone-payroll-usw-employee-api` | `srv-dce6fql6e07s73dkcs6g` | oregon | Starter | **suspended** | `https://cornerstone-payroll-usw-employee-api.onrender.com`. No pre-deploy (same as Singapore), build filter `api/**`, auto-deploy off, health `/up`. 0 env vars. First deploy `dep-dce6fr56e07s73dkctig` canceled. |
+| Render Key Value `cornerstone-payroll-usw-ratelimit` | not recorded here; see the Render dashboard | oregon | Starter ($10/mo) | available | `maxmemoryPolicy` `volatile_lru` (same as Singapore). External access off (empty IP allow list). Nothing points at it yet. Read its internal URL from Render at D-3 (§2.1 row 6); never commit it. |
+| Neon project "Cornerstone Payroll (us-west-2)" | `autumn-mouse-51694980` | aws-us-west-2 | org `org-solitary-king-39142378` | empty | PG 17, 7-day history, logical replication off, maintenance window Fri 19:00–20:00 UTC (production's). Branch `production` `br-fragrant-dawn-bf2ii4c6`. Endpoint `ep-wandering-surf-bftjy256` (0.25–8 CU, `suspend_timeout_seconds` 0, same as `ep-bold-lab`). Owner `neondb_owner`, database `neondb`. `payroll_app` is **not** created yet (§3.1 step 1, D-3). |
+
+Changed (staging only): `PRODUCTION_DATABASE_HOSTS` and `PRODUCTION_INTEGRATION_HOSTS` on `cornerstone-payroll-staging-usw` (`srv-dcdnkua9lscs73fhs7u0`), `cornerstone-payroll-staging-usw-worker` (`srv-dcdnmgq9lscs73fi1e40`), `cornerstone-payroll-staging` (`srv-dbemoodg1s2s7383eea0`) and `cornerstone-payroll-staging-worker` (`srv-dbemopdg1s2s7383egog`), all still suspended (§2.3). One-off jobs `job-dce6jpo473hc73bs3mhg`, `job-dce6nirncjis73b90djg` (log fetch failed on `date -v`, fixed) and `job-dce6o48u01pc73eb57g0` ran on `cornerstone-payroll-staging-usw` against the Oregon staging copy (`ep-soft-dream-are1lh2g`), not production (§3.2).
+
+Before D-3, the services must stay suspended. Resuming one now would deploy `main` with no env, and the boot would fail.
+
+### 11.2 Q1: legacy `cornerstone-tax` data (metadata only)
+
+The Render service `srv-d5nle894tr6s73da0450` uses Neon project `summer-breeze-59661890` "Cornerstone Tax" (`aws-ap-southeast-2`, endpoint `ep-jolly-sky-a7fhpdom`) and S3 bucket `cornerstone-accounting-documents` in `ap-southeast-2` (from its env var names and the bucket name). A read-only transaction (`default_transaction_read_only=on`, `begin read only`) listed table names, row counts and column names only. No row contents were read.
+
+| Table | Rows | What it means |
+|---|---|---|
+| `tax_returns` | 11 (created Jan 21 – Nov 28, 2026) | Return records: `tax_year`, `filing_status`, `irs_confirmation`, `drt_confirmation`, `tax_outcome_amount_cents`, fees and notes columns |
+| `documents` | 8 (all uploaded May 6, 2026) | Document metadata: `filename`, `content_type`, `file_size`, `document_type`, **`s3_key`**, `tax_return_id`. The files themselves are in the Sydney bucket. |
+| `clients` / `client_contacts` | 17 / 6 | Client records |
+| `dependents` / `income_sources` | 6 / 27 | Intake-style tax data |
+| `intake_submissions` | 0 | Table exists, empty |
+| `time_entries`, `schedules`, `users`, `audit_logs` | 445, 74, 11, 660 | Staff operations data |
+
+A second, older Neon project `aged-grass-61147453` "cornerstone-tax" (`aws-ap-southeast-1`, Singapore) was last active Apr 9, 2026, the day the Sydney project was created. It still holds an older copy: 5 `tax_returns`, 6 `dependents`, 8 `income_sources`, 5 `clients`, 0 `documents`. A third, `orange-smoke-24424899` "cornerstone-payroll" (`aws-us-east-1`), was last active Aug 23, 2026 and reports 0 bytes.
+
+**Answer:** yes. The legacy app holds tax return records, tax intake data (dependents, income sources) and metadata for 8 tax documents stored in the Sydney bucket. These rows may be test entries; telling would mean reading row contents, which this check did not do. Either way, it needs its own move or deletion plan before Tax season, and so does the stale Singapore copy. The S3 bucket check (object count and total size, no file contents) is still open.

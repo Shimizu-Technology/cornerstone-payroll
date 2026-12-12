@@ -20,6 +20,7 @@ const actor = vi.hoisted(() => ({
   accountingHandoff: false,
   employeeAppUrl: null as string | null,
   timeEntryUrl: null as string | null,
+  taxPortals: [] as { organization_id: number; organization_name: string; portal_url: string }[],
   demo: false,
 }));
 const getBlobMock = vi.hoisted(() => vi.fn());
@@ -49,6 +50,7 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
     email: 'accountant@example.test',
     employee_app_url: actor.employeeAppUrl,
     time_entry_url: actor.timeEntryUrl,
+    tax_portal_workspaces: actor.taxPortals,
   },
   isAccountant: true, signOut: signOutMock,
   hasCapability: (capability: string) => actor.allowed && ['manage_own_aire_account_link', 'payroll_operations'].includes(capability),
@@ -77,6 +79,7 @@ vi.mock('@/hooks/useAccountingHandoffAvailability', () => ({
 vi.mock('./CompanySwitcher', () => ({ CompanySwitcher: () => null }));
 vi.mock('./OrganizationSwitcher', () => ({ OrganizationSwitcher: () => null }));
 beforeEach(() => {
+  actor.taxPortals = [];
   clearClientBrandLogoCache();
   getBlobMock.mockReset();
   signOutMock.mockReset().mockResolvedValue(undefined);
@@ -139,6 +142,21 @@ describe('Accountant personal connection navigation', () => {
     view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
     expect(screen.queryByRole('link', { name: 'Recurring pay changes' })).toBeNull();
   });
+  it('shows the weekly schedule and team views for a demo client with their own icons', () => {
+    actor.delegated = true;
+    const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    expect(screen.queryByRole('link', { name: 'Weekly schedule' })).toBeNull();
+    actor.demo = true;
+    view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+    const weekly = screen.getByRole('link', { name: 'Weekly schedule' });
+    const team = screen.getByRole('link', { name: "Who's working & team activity" });
+    expect(weekly.getAttribute('href')).toContain('/companies/7/timekeeping-schedule');
+    expect(team.getAttribute('href')).toContain('/companies/7/timekeeping-team');
+    const iconOf = (link: HTMLElement) => link.querySelector('svg')?.getAttribute('class') ?? '';
+    // Each item has its own icon, distinct from its neighbours.
+    expect(iconOf(weekly)).not.toBe(iconOf(screen.getByRole('link', { name: 'Work schedules' })));
+    expect(iconOf(team)).not.toBe(iconOf(screen.getByRole('link', { name: 'Review shifts' })));
+  });
 
 });
 
@@ -182,6 +200,7 @@ describe('Similar timekeeping choice pages', () => {
     expect(clients.getAttribute('href')).toBe('/companies/7/timekeeping-practice-choices');
     expect(schedules.textContent).toContain('Sites and work categories for hourly staff');
     expect(clients.textContent).toContain('The practice’s clients, categories and tasks');
+    expect(screen.getByRole('link', { name: /Tax time history/ }).getAttribute('href')).toBe('/companies/7/timekeeping-staff-time-history');
   });
 
   it('links Staff hours for a demo client only, so live clients see no change while it ships dark', () => {
@@ -217,6 +236,19 @@ describe('Account menu', () => {
       expect(screen.getByRole('link', { name }).className).toContain('min-h-11');
     }
     expect(screen.getByRole('button', { name: 'Log out' }).className).toContain('min-h-11');
+  });
+
+  it('offers each firm’s tax portal to a login that also has a tax profile', () => {
+    const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    expect(screen.queryByRole('link', { name: /My tax portal/ })).toBeNull();
+
+    actor.taxPortals = [{ organization_id: 1, organization_name: 'Sample Tax Firm', portal_url: 'https://sample-firm.portal.portal-base.example.test' }];
+    view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+    const portal = screen.getByRole('link', { name: /My tax portal/ });
+    expect(portal.getAttribute('href')).toBe('https://sample-firm.portal.portal-base.example.test');
+    expect(portal.textContent).toContain('Sample Tax Firm');
+    expect(portal.className).toContain('min-h-11');
   });
 
   it('never turns an unsafe server link into a menu entry', () => {

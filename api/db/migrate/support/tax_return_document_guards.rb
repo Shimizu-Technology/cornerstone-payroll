@@ -17,6 +17,10 @@ require "pg"
 #   only be cleared once the document is deleted; a deletion is never undone;
 #   and rows are never hard-deleted. So no runtime caller, staff included,
 #   can mark a file clean, point it at another object, or erase its trail.
+# - With include_intake (p3.06, #987): a staged public intake document never
+#   leaves its submission, and Tax staff may attach a live, non-infected one
+#   once (client and return from NULL) to the client and return its reviewed
+#   submission now records.
 module TaxReturnDocumentGuards
   TABLE = "tax_return_documents"
   TABLES = [ TABLE ].freeze
@@ -38,9 +42,14 @@ module TaxReturnDocumentGuards
     "#{table}_organization_pinned"
   end
 
-  def self.schema_sql(schema)
+  # Columns staff change when attaching a staged intake document.
+  ATTACH_COLUMNS = %w[tax_client_id tax_return_id].freeze
+
+  def self.schema_sql(schema, include_intake: false)
     target = PG::Connection.quote_ident(schema)
-    changed = SCAN_OWNED_COLUMNS.map { |column| "NEW.#{column} IS DISTINCT FROM OLD.#{column}" }.join("\n          OR ")
+    owned = include_intake ? SCAN_OWNED_COLUMNS - ATTACH_COLUMNS + %w[tax_intake_submission_id] : SCAN_OWNED_COLUMNS
+    changed = owned.map { |column| "NEW.#{column} IS DISTINCT FROM OLD.#{column}" }.join("\n          OR ")
+    changed += "\n          OR (#{attach_columns_changed} AND NOT #{attach_allowed(target)})" if include_intake
     <<~SQL
       CREATE OR REPLACE TRIGGER #{organization_trigger_name}
         BEFORE UPDATE OF organization_id ON #{TABLE}
@@ -99,6 +108,31 @@ module TaxReturnDocumentGuards
         FOR EACH ROW EXECUTE FUNCTION #{GUARD_FUNCTION_NAME}();
     SQL
   end
+
+  def self.attach_columns_changed
+    "(#{ATTACH_COLUMNS.map { |column| "NEW.#{column} IS DISTINCT FROM OLD.#{column}" }.join(' OR ')})"
+  end
+  private_class_method :attach_columns_changed
+
+  # Staff attach a live, non-infected staged document once, to the client and
+  # return its reviewed (token-revoked) submission records.
+  def self.attach_allowed(target)
+    <<~SQL.squish
+      (
+        #{target}.app_try_tax_scope() IS NOT DISTINCT FROM 'staff'
+        AND OLD.tax_intake_submission_id IS NOT NULL AND OLD.tax_return_id IS NULL AND OLD.tax_client_id IS NULL
+        AND OLD.deleted_at IS NULL AND OLD.scan_status IS DISTINCT FROM 'infected'
+        AND NEW.tax_return_id IS NOT NULL AND NEW.tax_client_id IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM #{target}.tax_intake_submissions s
+          WHERE s.id = OLD.tax_intake_submission_id AND s.organization_id = OLD.organization_id
+            AND s.upload_token_revoked_at IS NOT NULL
+            AND s.tax_client_id = NEW.tax_client_id AND s.tax_return_id = NEW.tax_return_id
+        )
+      )
+    SQL
+  end
+  private_class_method :attach_allowed
 
   def self.drop_sql(schema)
     target = PG::Connection.quote_ident(schema)

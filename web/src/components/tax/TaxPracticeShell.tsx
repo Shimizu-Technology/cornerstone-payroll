@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { Link, Navigate, Outlet, useLocation } from 'react-router';
 import {
-  ArrowLeft, CalendarCheck, ClipboardList, Clock, FileSpreadsheet, FileStack, Home, Landmark, ListOrdered, LogOut, ScrollText, Send, Settings2, SlidersHorizontal, Tags,
+  ArrowLeft, CalendarCheck, ClipboardList, Clock, FileSpreadsheet, FileStack, Home, Inbox, Landmark, ListOrdered, LogOut, ScrollText, Send, Settings2, SlidersHorizontal, Tags,
   Users,
 } from 'lucide-react';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
@@ -17,6 +17,7 @@ import {
   TAX_IMPORT_PATH, TAX_OPERATIONS_PATH, TAX_RETURNS_PATH, TAX_SERVICE_TYPES_PATH, TAX_SETTINGS_PATH, TAX_STAGES_PATH, TAX_TRANSMITTALS_PATH,
   taxSetupPath, type TaxAccessProblem,
 } from '@/lib/tax-practice';
+import { TAX_INTAKE_PATH } from './intake/intakeCopy';
 import { TaxAccessNotice } from './TaxAccessNotice';
 import { TaxPanelErrorBoundary } from './TaxPanelErrorBoundary';
 import { TaxPracticeContextProvider, useIsTaxAdmin } from './TaxPracticeContext';
@@ -110,6 +111,8 @@ export function TaxPracticeShell(): ReactElement {
     { id: 'daily-tasks', label: 'Daily tasks', href: TAX_DAILY_TASKS_PATH, icon: CalendarCheck },
     { id: 'operations', label: 'Recurring work', href: TAX_OPERATIONS_PATH, icon: ClipboardList },
     { id: 'transmittals', label: 'Transmittals', href: TAX_TRANSMITTALS_PATH, icon: Send },
+    // Dark until Public Personal Tax Intake is on (#991).
+    ...(context?.public_intake_active ? [{ id: 'intake', label: 'Intake review', href: TAX_INTAKE_PATH, icon: Inbox }] : []),
     ...(isAdmin ? [
       { id: 'settings', label: 'Settings', href: TAX_SETTINGS_PATH, icon: SlidersHorizontal, matchPaths: ADMIN_SETTINGS_PATHS },
     ] : []),

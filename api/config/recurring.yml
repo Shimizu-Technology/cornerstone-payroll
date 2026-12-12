@@ -172,6 +172,12 @@ production:
     queue: default
     schedule: every 15 minutes
 
+  # Closes shifts left open 12 hours into manager review (p2.09). Only
+  # companies with Phone clock on; a no-op everywhere else.
+  close_overdue_timekeeping_shifts:
+    class: TimekeepingStuckShiftsSweepJob
+    queue: default
+    schedule: every 10 minutes
   # Operations Board cycles for the new ChST day (#977). No-op, touching no
   # Tax table, until an organization turns on org.tax_practice.workspace.
   generate_practice_operation_cycles:
@@ -221,6 +227,14 @@ production:
     class: TaxDocumentScanRecoveryJob
     queue: default
     schedule: every 5 minutes
+
+  # Daily purge of abandoned public intake uploads and leftover infected Tax
+  # quarantine objects (#987). Inert until Tax storage is configured; fails
+  # closed if the isolated Tax runtime isn't verified.
+  purge_tax_quarantine:
+    class: TaxQuarantineCleanupJob
+    queue: default
+    schedule: "15 4 * * * Pacific/Guam"
 
   # Records portal alert outcomes. Email sends only when
   # PORTAL_EMAIL_NOTIFICATIONS_ENABLED=true; otherwise due rows are skipped.

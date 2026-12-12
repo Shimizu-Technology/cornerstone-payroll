@@ -1,0 +1,131 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TaxClientDetail } from '@/services/tax-practice';
+import type { StaffPortalLink } from '@/services/tax-portal-access';
+
+// Every person and address here is fictional.
+
+const mocks = vi.hoisted(() => ({
+  access: { list: vi.fn(), invite: vi.fn(), revoke: vi.fn() },
+  practice: { listClientReturns: vi.fn(), listDocuments: vi.fn(), listConsents: vi.fn() },
+}));
+vi.mock('@/services/tax-portal-access', () => ({ taxPortalAccessApi: mocks.access }));
+vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: mocks.practice }));
+
+import { ApiError } from '@/services/api';
+import { TaxPortalAccessPanel } from './TaxPortalAccessPanel';
+
+const client = {
+  id: 5, client_type: 'individual', display_name: 'Sample Taxpayer', filing_status: 'single', archived: false, internal: false,
+} as TaxClientDetail;
+
+function link(overrides: Partial<StaffPortalLink> = {}): StaffPortalLink {
+  return {
+    id: 21, tax_client_id: 5, relationship: 'self', authorization_basis: 'self', status: 'active', invited_email: 'sample.taxpayer@example.test',
+    notification_preference: 'email', authority_document_id: null, tax_return_consent_id: null, authorization_notes: null, user_id: 9,
+    invited_by_id: 3, invited_at: '2026-12-01T00:00:00Z', invite_expires_at: '2026-12-15T00:00:00Z', invite_expired: false,
+    accepted_at: '2026-12-02T00:00:00Z', revoked_at: null, revoked_by_id: null, revocation_reason: null, ...overrides,
+  };
+}
+
+function renderPanel(portalActive = true) {
+  return render(<MemoryRouter><TaxPortalAccessPanel client={client} portalActive={portalActive} /></MemoryRouter>);
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocks.access.list.mockResolvedValue([link()]);
+  mocks.practice.listClientReturns.mockResolvedValue({ returns: [{ id: 71, tax_year: 2026, return_type: 'individual' }] });
+  mocks.practice.listDocuments.mockResolvedValue({ documents: [
+    { id: 601, filename: 'signed-form-2848.pdf', category: 'other', downloadable: true },
+    { id: 602, filename: 'still-scanning.pdf', category: 'other', downloadable: false },
+  ], nextAfterId: null });
+  mocks.practice.listConsents.mockResolvedValue([]);
+});
+afterEach(cleanup);
+
+describe('Staff Portal Access', () => {
+  it('lists links with their status and the reason access was allowed', async () => {
+    mocks.access.list.mockResolvedValue([
+      link(),
+      link({ id: 22, relationship: 'spouse', authorization_basis: 'form_8821', status: 'invited', invited_email: 'sample.spouse@example.test', accepted_at: null, user_id: null }),
+      link({ id: 23, relationship: 'parent', authorization_basis: 'form_2848_poa', status: 'revoked', revoked_at: '2026-12-04T00:00:00Z', revocation_reason: 'No longer needed' }),
+    ]);
+    renderPanel();
+    const spouse = (await screen.findByText('sample.spouse@example.test')).closest('li') as HTMLElement;
+    expect(within(spouse).getByText('Invited')).toBeTruthy();
+    expect(within(spouse).getByText('Allowed as: Tax information authorization (Form 8821)')).toBeTruthy();
+    expect(within(spouse).getByRole('button', { name: 'Cancel invitation' })).toBeTruthy();
+    const parent = screen.getByText('Parent').closest('li') as HTMLElement;
+    expect(within(parent).getByText('Access ended')).toBeTruthy();
+    expect(within(parent).queryByRole('button')).toBeNull();
+  });
+
+  it('needs a reason and the signed form before inviting someone other than the taxpayer', async () => {
+    mocks.access.invite.mockResolvedValue({
+      link: link({ id: 24, relationship: 'parent', authorization_basis: 'form_2848_poa', status: 'invited', invited_email: 'sample.parent@example.test', accepted_at: null, user_id: null, authority_document_id: 601 }),
+      invite_token: 'e'.repeat(64),
+      invite_url: `https://sample-firm.portal.portal-base.example.test/invite#token=${'e'.repeat(64)}`,
+    });
+    renderPanel();
+    await userEvent.click(await screen.findByRole('button', { name: 'Invite someone' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.selectOptions(within(dialog).getByLabelText('Who is this?'), 'parent');
+    await userEvent.type(within(dialog).getByLabelText('Their email'), 'sample.parent@example.test');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create invitation' }));
+    expect(within(dialog).getByText('Choose why this person is allowed access.')).toBeTruthy();
+    expect(mocks.access.invite).not.toHaveBeenCalled();
+
+    // A joint-return basis isn't offered to a parent, and a single filer has no joint spouse.
+    const basis = within(dialog).getByLabelText('Why are they allowed access?');
+    expect(within(basis).queryByRole('option', { name: 'Spouse on a joint return' })).toBeNull();
+    await userEvent.selectOptions(basis, 'form_2848_poa');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create invitation' }));
+    expect(within(dialog).getByText('Choose the signed authority document.')).toBeTruthy();
+
+    const documentSelect = within(dialog).getByLabelText('Signed authority document');
+    await waitFor(() => expect(within(documentSelect).getAllByRole('option')).toHaveLength(2));
+    expect(within(documentSelect).queryByRole('option', { name: /still-scanning/ })).toBeNull();
+    await userEvent.selectOptions(documentSelect, '601');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create invitation' }));
+    await waitFor(() => expect(mocks.access.invite).toHaveBeenCalledWith(5, {
+      relationship: 'parent', invited_email: 'sample.parent@example.test', authorization_basis: 'form_2848_poa', authority_document_id: 601,
+    }));
+
+    const ready = await screen.findByRole('dialog', { name: 'Invitation ready' });
+    expect((within(ready).getByLabelText('Invitation link') as HTMLInputElement).value).toBe(`https://sample-firm.portal.portal-base.example.test/invite#token=${'e'.repeat(64)}`);
+    expect(within(ready).getByText(/It won’t be shown again/)).toBeTruthy();
+  });
+
+  it('explains a refusal in plain words', async () => {
+    mocks.access.invite.mockRejectedValue(new ApiError('exists', 409, undefined, { code: 'portal_self_link_exists', error: 'exists' }));
+    renderPanel();
+    await userEvent.click(await screen.findByRole('button', { name: 'Invite someone' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Their email'), 'sample.taxpayer@example.test');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create invitation' }));
+    expect(await within(dialog).findByText(/already has an active taxpayer link/)).toBeTruthy();
+  });
+
+  it('ends access right away after confirming', async () => {
+    mocks.access.revoke.mockResolvedValue(link({ status: 'revoked', revoked_at: '2026-12-05T00:00:00Z' }));
+    renderPanel();
+    const row = (await screen.findByText('sample.taxpayer@example.test')).closest('li') as HTMLElement;
+    await userEvent.click(within(row).getByRole('button', { name: 'End access' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText(/Reason/), 'Client asked');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'End access' }));
+    await waitFor(() => expect(mocks.access.revoke).toHaveBeenCalledWith(5, 21, 'Client asked'));
+    expect(await screen.findByText(/Access ended for sample.taxpayer@example.test/)).toBeTruthy();
+  });
+
+  it('sends no invitations while the portal is off, but still lists and ends access', async () => {
+    renderPanel(false);
+    expect(await screen.findByText(/The tax portal is off for your firm/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Invite someone' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'End access' })).toBeTruthy();
+  });
+});

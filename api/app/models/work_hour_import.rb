@@ -119,7 +119,7 @@ class WorkHourImport < ApplicationRecord
 
   def as_status_json
     stuck = abandoned?
-    {
+    json = {
       id: id,
       status: stuck ? "failed" : status,
       trigger: trigger,
@@ -137,6 +137,9 @@ class WorkHourImport < ApplicationRecord
       error_code: stuck ? "interrupted" : error_code,
       error_message: stuck ? INTERRUPTED_MESSAGE : error_message
     }
+    # Only refreshes bounded by native-time switch dates (p2.07) carry one.
+    json[:reconciliation] = reconciliation if reconciliation.present?
+    json
   end
 
   private

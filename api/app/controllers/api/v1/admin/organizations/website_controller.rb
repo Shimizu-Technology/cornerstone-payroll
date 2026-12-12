@@ -11,7 +11,9 @@ module Api
         # without ever setting app.current_company_id or entering CompanyRlsScoped.
         class WebsiteController < Api::V1::Admin::Website::BaseController
           before_action :load_and_authorize_organization!
-          around_action :with_website_scope
+          # Rollback and domain checks call DNS and the static host, so they
+          # open their own short Website scopes instead.
+          around_action :with_website_scope, except: %i[rollback_release verify_domain]
 
           private
 
@@ -73,6 +75,12 @@ module Api
 
           def scoped_site
             TenantSite.org_scoped.for_organization(@website_organization.id).first
+          end
+
+          # /portal on the firm's site sends visitors to its branded Tax Client
+          # Portal host, when the firm has set a portal host label.
+          def website_portal_url
+            TaxPortalOriginRegistry.portal_origin(@website_organization.portal_host_label)
           end
 
           def claim_scoped_domain!(site:, hostname:)

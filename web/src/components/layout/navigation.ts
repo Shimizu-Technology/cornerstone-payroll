@@ -20,6 +20,7 @@ import {
   CalendarCheck,
   CalendarClock,
   CalendarDays,
+  CalendarPlus,
   CalendarRange,
   ChartLine,
   ClipboardCheck,
@@ -35,6 +36,7 @@ import {
   FileSpreadsheet,
   FileWarning,
   Fingerprint,
+  FolderClock,
   FolderOpen,
   HandCoins,
   History,
@@ -80,6 +82,7 @@ import {
   UserCheck,
   UserCog,
   Users,
+  UsersRound,
   WalletCards,
   FileCheck2,
   type LucideIcon,
@@ -703,6 +706,30 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     matchesTab: (tab) => tab !== 'report',
   },
   {
+    id: 'timekeeping-schedule',
+    label: 'Weekly schedule',
+    description: 'Plan and publish weekly employee shifts and schedule presets.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-schedule` : '/timekeeping-schedule',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
+    icon: CalendarPlus,
+    keywords: ['timekeeping', 'weekly schedule', 'shifts', 'presets', 'roster'],
+  },
+  {
+    id: 'timekeeping-team',
+    label: "Who's working & team activity",
+    description: 'See who is currently clocked in and monitor recent team activity.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-team` : '/timekeeping-team',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    icon: UsersRound,
+    keywords: ['timekeeping', 'team', 'whos working', 'attendance', 'activity'],
+  },
+  {
     id: 'timekeeping-work-details',
     label: 'Work details',
     hint: 'Required client, category and task',
@@ -762,6 +789,21 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
     icon: ListTree,
     keywords: ['timekeeping', 'practice', 'clients', 'categories', 'tasks', 'choices'],
+  },
+  {
+    id: 'timekeeping-staff-time-history',
+    label: 'Tax time history',
+    hint: 'Imported Tax staff time and what didn’t reconcile',
+    description: 'Import and reconcile historical Cornerstone Tax staff time.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId
+        ? `/companies/${ctx.activeCompanyId}/timekeeping-staff-time-history`
+        : '/timekeeping-staff-time-history',
+    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
+    icon: FolderClock,
+    keywords: ['timekeeping', 'tax', 'history', 'import', 'reconcile', 'staff time'],
   },
   {
     id: 'timekeeping-kiosks',

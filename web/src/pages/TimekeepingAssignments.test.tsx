@@ -234,7 +234,31 @@ describe('TimekeepingAssignments', () => {
         site_ids: [11],
         primary_site_id: 11,
         work_category_ids: [13],
+        flexible_hours: false,
       });
+    });
+  });
+
+  it('saves the Flexible hours exemption with the worker assignment', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace').mockResolvedValue(workspaceFixture);
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkerDetail').mockResolvedValue({
+      ...workerBDetail,
+      current_assignment: { ...workerBDetail.current_assignment!, flexible_hours: false },
+    });
+    const assignSpy = vi.spyOn(timekeepingAssignmentsApi, 'assignWorker').mockResolvedValue({
+      assignment: { ...workerBDetail.current_assignment!, flexible_hours: true },
+    });
+
+    render(<TimekeepingAssignments />);
+    await screen.findByText('Morgan Santos');
+    await user.click(screen.getAllByRole('button', { name: 'Manage' })[1]);
+    const flexible = await screen.findByRole('checkbox', { name: /Flexible hours/ });
+    expect((flexible as HTMLInputElement).checked).toBe(false);
+    await user.click(flexible);
+    await user.click(screen.getByRole('button', { name: 'Save worker assignment' }));
+    await waitFor(() => {
+      expect(assignSpy).toHaveBeenCalledWith(66, expect.objectContaining({ flexible_hours: true }));
     });
   });
 

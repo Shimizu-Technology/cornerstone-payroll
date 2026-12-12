@@ -3,7 +3,7 @@ import { WorksheetDraftPromptDialog } from '@/components/payroll/WorksheetDraftP
 // Staff surface entry. Vite resolves the employee surface to EmployeeApp.tsx.
 import { Suspense, useEffect, useRef, type ReactElement, type ReactNode } from 'react';
 import { AppErrorFallback } from '@/components/AppErrorFallback';
-import { Sentry } from '@/lib/sentry';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { createBrowserRouter, RouterProvider, Routes, Route, Navigate, useLocation } from 'react-router';
 import { ClerkProvider } from '@clerk/react';
 // Pinned so a Clerk CDN update can't change the sign-in markup our styles target.
@@ -19,12 +19,13 @@ import { isAssistedW4Path, registerAnalyticsContext, resetAnalytics, stopAnalyti
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { Layout } from '@/components/layout/Layout';
 import { CompanyScopedRoute } from '@/components/routing/CompanyScopedRoute';
-import { isPublicPath, isPublicWebsitePath } from '@/lib/public-routes';
+import { isPublicIntakePath, isPublicPath, isPublicWebsitePath } from '@/lib/public-routes';
 import { readStoredAuthReturnPath } from '@/lib/auth-return-url';
 import { LegacyCompanyRedirect } from '@/components/routing/LegacyCompanyRedirect';
 import { EmployeeAppAccessNotice } from '@/components/auth/EmployeeAppAccessNotice';
 import { SignOutScreen } from '@/components/auth/SignOutScreen';
 import { TaxOnlyEntry } from '@/components/tax/TaxOnlyEntry';
+import { taxPortalHost } from '@/lib/tax-portal-host';
 
 const ClientOperatingProfile = lazyPage(() => import('@/pages/ClientOperatingProfile').then(module => ({ default: module.ClientOperatingProfile })));
 const CompanyCloseoutChecklist = lazyPage(() => import('@/pages/CompanyCloseoutChecklist').then(module => ({ default: module.CompanyCloseoutChecklist })));
@@ -36,8 +37,11 @@ const EmployeeAppStatus = lazyPage(() => import('@/pages/EmployeeAppStatus').the
 const EmployeeAppSettings = lazyPage(() => import('@/pages/EmployeeAppSettings').then(module => ({ default: module.EmployeeAppSettings })));
 const TimekeepingAssignments = lazyPage(() => import('@/pages/TimekeepingAssignments'));
 const TimekeepingPracticeChoices = lazyPage(() => import('@/pages/TimekeepingPracticeChoices'));
+const TimekeepingStaffTimeHistory = lazyPage(() => import('@/pages/TimekeepingStaffTimeHistory'));
 const TimekeepingKiosks = lazyPage(() => import('@/pages/TimekeepingKiosks'));
 const TimekeepingShiftReview = lazyPage(() => import('@/pages/TimekeepingShiftReview'));
+const TimekeepingSchedule = lazyPage(() => import('@/pages/TimekeepingSchedule'));
+const TimekeepingTeam = lazyPage(() => import('@/pages/TimekeepingTeam'));
 const TimekeepingWorkDetails = lazyPage(() => import('@/pages/TimekeepingWorkDetails'));
 const TimekeepingHoursReport = lazyPage(() => import('@/pages/TimekeepingHoursReport'));
 const TimekeepingRolesAccess = lazyPage(() => import('@/pages/TimekeepingRolesAccess'));
@@ -144,6 +148,8 @@ const TaxDailyTasks = lazyPage(() => import('@/pages/tax/TaxDailyTasks').then((m
 const TaxTransmittals = lazyPage(() => import('@/pages/tax/TaxTransmittals').then((module) => ({ default: module.TaxTransmittals })));
 const TaxTransmittalDetail = lazyPage(() => import('@/pages/tax/TaxTransmittalDetail').then((module) => ({ default: module.TaxTransmittalDetail })));
 const TaxPracticeSettings = lazyPage(() => import('@/pages/tax/TaxPracticeSettings').then((module) => ({ default: module.TaxPracticeSettings })));
+const TaxIntakeReview = lazyPage(() => import('@/pages/tax/TaxIntakeReview').then((module) => ({ default: module.TaxIntakeReview })));
+const TaxIntakeSubmissionDetail = lazyPage(() => import('@/pages/tax/TaxIntakeSubmissionDetail').then((module) => ({ default: module.TaxIntakeSubmissionDetail })));
 const TaxAuditLogs = lazyPage(() => import('@/pages/tax/TaxAuditLogs').then((module) => ({ default: module.TaxAuditLogs })));
 const TaxPracticeSetup = lazyPage(() => import('@/pages/TaxPracticeSetup').then((module) => ({ default: module.TaxPracticeSetup })));
 const Login = lazyPage(() => import('@/pages/Login').then((module) => ({ default: module.Login })));
@@ -151,9 +157,15 @@ const Invite = lazyPage(() => import('@/pages/Invite').then((module) => ({ defau
 const PublicW9SignPage = lazyPage(() => import('@/pages/PublicW9SignPage').then((module) => ({ default: module.PublicW9SignPage })));
 const AssistedW4SignPage = lazyPage(() => import('@/pages/AssistedW4SignPage').then((module) => ({ default: module.AssistedW4SignPage })));
 const PublicWebsitePreview = lazyPage(() => import('@/pages/website/PublicWebsitePreview').then((module) => ({ default: module.PublicWebsitePreview })));
+const PublicTaxIntake = lazyPage(() => import('@/pages/website/PublicTaxIntake').then((module) => ({ default: module.PublicTaxIntake })));
 const PublicHome = lazyPage(() => import('@/pages/PublicHome').then((module) => ({ default: module.PublicHome })));
 const PrivacyPolicy = lazyPage(() => import('@/pages/legal/PrivacyPolicy').then((module) => ({ default: module.PrivacyPolicy })));
 const TermsOfService = lazyPage(() => import('@/pages/legal/TermsOfService').then((module) => ({ default: module.TermsOfService })));
+const TaxPortalApp = lazyPage(() => import('@/pages/tax-portal/TaxPortalApp'));
+
+// A branded Tax Client Portal host (<label>.portal.<base domain>, #990) serves
+// only the portal: never Payroll's workspace, sign-in or analytics.
+const portalHost = taxPortalHost(window.location, import.meta.env.DEV);
 
 function CallbackRedirect(): ReactElement {
   const destination = readStoredAuthReturnPath() ?? '/app';
@@ -324,14 +336,14 @@ export { PageLoader };
 
 function RouteErrorBoundary({ children }: { children: ReactNode }): ReactElement {
   return (
-    <Sentry.ErrorBoundary
+    <ErrorBoundary
       fallback={({ error }) => <AppErrorFallback error={error} />}
       onError={(error, componentStack) => {
         console.error('Route render failed:', error, { componentStack });
       }}
     >
       {children}
-    </Sentry.ErrorBoundary>
+    </ErrorBoundary>
   );
 }
 
@@ -355,6 +367,8 @@ const taxPracticeRoutes = (
     <Route path="daily-tasks" element={<TaxDailyTasks />} />
     <Route path="transmittals" element={<TaxTransmittals />} />
     <Route path="transmittals/:transmittalId" element={<TaxTransmittalDetail />} />
+    <Route path="intake" element={<TaxIntakeReview />} />
+    <Route path="intake/:submissionId" element={<TaxIntakeSubmissionDetail />} />
     <Route path="settings" element={<TaxAdminRoute><TaxPracticeSettings /></TaxAdminRoute>} />
     <Route path="audit-logs" element={<TaxAdminRoute><TaxAuditLogs /></TaxAdminRoute>} />
     <Route path="*" element={<Navigate to="/tax" replace />} />
@@ -436,8 +450,11 @@ function AppRoutes() {
           <Route path="employee-app/switch" element={<StaffOnlyRoute><CapabilityRoute capability="manage_employee_app_switch"><EmployeeAppSwitch /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-assignments" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingAssignments /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-practice-choices" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingPracticeChoices /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-staff-time-history" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingStaffTimeHistory /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-kiosks" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingKiosks /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-review" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingShiftReview /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-schedule" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingSchedule /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-team" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingTeam /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-work-details" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingWorkDetails /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-hours-report" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingHoursReport /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-roles-access" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration"><TimekeepingRolesAccess /></CapabilityRoute></StaffOnlyRoute>} />
@@ -608,6 +625,13 @@ function StaffWorkspace(): ReactElement {
 
 function AppContents() {
   const { pathname } = useLocation();
+  if (portalHost) {
+    return (
+      <RouteErrorBoundary>
+        <TaxPortalApp host={portalHost} />
+      </RouteErrorBoundary>
+    );
+  }
   // Isolate /assisted-w4 completely from Clerk, AuthProvider, CompanyProvider,
   // Layout, and PostHog so zero manager state or telemetry mounts on the shared device.
   if (isAssistedW4Path(pathname)) {
@@ -616,6 +640,16 @@ function AppContents() {
         <Suspense fallback={<PageLoader />}>
           <AssistedW4SignPage />
         </Suspense>
+      </RouteErrorBoundary>
+    );
+  }
+
+  // Public Personal Tax Intake (with its front-desk kiosk) and the Business
+  // Tax Inquiry at a site's root (#991): same isolation as the templates.
+  if (isPublicIntakePath(pathname)) {
+    return (
+      <RouteErrorBoundary>
+        <PublicTaxIntake />
       </RouteErrorBoundary>
     );
   }

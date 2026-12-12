@@ -186,6 +186,9 @@ Rails.application.config.filter_parameters += [
   :passw, :email, :secret, :token, :ticket, :_key, :crypt, :salt, :certificate, :otp, :ssn, :cvv, :cvc,
   :invite_nonce, :code, :state, :birth, :upload, :tin_fingerprint, :tin_encrypted, :review_notes, :w4_original_location, :w4_entries, :typed_name, :launch_grant, /\Afiles?\z/i,
   /\Anote\z/,
+  # Tax staff time history imports send a whole export manifest and chunks of
+  # up to 2,000 entries (hours, work dates, client ids and descriptions).
+  /\A(?:chunk|manifest)\z/i,
   :before_values, :after_values, :delta_values, :baseline_adjustments, :suffix,
   /\Avalues\z|(?:\A|\.)baseline_adjustments?(?:\.\d+)*\.values\z/i,
   SENSITIVE_EXACT_PARAM_PATTERN,
@@ -284,11 +287,14 @@ end
 
 Rails.application.config.middleware.insert_before Rails::Rack::Logger, W2cForm8508WaiverLogPrivacy
 
-# Tax Practice requests carry taxpayer details under ordinary keys (a client
-# search's `q`, CSV rows, notes), so every string parameter value on those
-# endpoints, body or query string, is masked in request logs (#971).
+# Tax Practice and Tax Client Portal requests carry taxpayer details under
+# ordinary keys (a client search's `q`, CSV rows, notes, document names), so
+# every string parameter value on those endpoints, body or query string, is
+# masked in request logs (#971, #983). Public Personal Tax Intake (#987) sends
+# a taxpayer's whole questionnaire (names, birth dates, bank numbers,
+# dependents) anonymously, so it is masked too.
 class TaxPracticeLogPrivacy
-  PATH = %r{\A/api/v1/tax_practice/}
+  PATH = %r{\A/api/v1/(?:tax_(?:practice|portal)|public/tax_intake)/}
   FILTERS = [ ->(_key, value) { value.replace("[FILTERED]") if value.is_a?(String) } ].freeze
 
   def initialize(app)

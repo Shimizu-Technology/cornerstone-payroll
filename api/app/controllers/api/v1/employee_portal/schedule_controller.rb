@@ -13,14 +13,21 @@ module Api
         rescue_from ModuleSwitch::Off, with: :module_switched_off
 
         def show
-          response.headers["Cache-Control"] = "no-store"
-          render json: service.worker_portal_payload(
+          response.headers["Cache-Control"] = "private, no-store"
+          payload = service.worker_portal_payload(
             context: @employee_link,
             actor: current_user,
             link: @employee_link,
             impersonated: impersonated_session?,
             page: params[:page],
             per_page: params[:per_page]
+          )
+          render json: payload.merge(
+            Timekeeping::ScheduleBoard.new.worker_shifts_payload(
+              company: @employee_link.company,
+              employee: @employee_link.employee,
+              week_start: params[:week_start]
+            )
           )
         end
 

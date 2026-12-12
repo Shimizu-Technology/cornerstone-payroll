@@ -486,7 +486,7 @@ function ChangePackage({ companyId, entitlement, catalog, onCancel, onSaved }: {
           <CardHeader><CardTitle>Add-ons</CardTitle></CardHeader>
           <CardContent className="grid gap-3 sm:grid-cols-3">
             {addons.map((addon) => {
-              const placeholder = catalog?.modules.modules.find((item) => item.key === addon.key)?.placeholder ?? addon.key === 'company.certified_payroll';
+              const placeholder = catalog?.modules.modules.find((item) => item.key === addon.key)?.placeholder === true;
               return <ChoiceCard key={addon.key} type="checkbox" name="addon_module_keys" value={addon.key} title={addon.label}
                 detail={placeholder ? 'Reserved. No features use it yet.' : undefined}
                 checked={draft.addon_module_keys.includes(addon.key)}

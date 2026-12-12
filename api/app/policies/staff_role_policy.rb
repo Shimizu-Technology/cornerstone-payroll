@@ -161,6 +161,7 @@ class StaffRolePolicy
     "api/v1/admin/timekeeping_assignments" => :manage_client_administration,
     "api/v1/admin/timekeeping_kiosks" => :manage_client_administration,
     "api/v1/admin/timekeeping_practice_choices" => :manage_client_administration,
+    "api/v1/admin/timekeeping_staff_time_history" => :manage_client_administration,
     # Explicit firm authorization for time-only contributors (p2.01).
     "api/v1/admin/timekeeping_time_only_grants" => :manage_organization,
     "api/v1/admin/timekeeping_policy_settings" => :manage_client_administration,
@@ -171,6 +172,9 @@ class StaffRolePolicy
     "api/v1/admin/timekeeping_roles_access" => :manage_client_configuration,
     "api/v1/admin/timekeeping_location_rules" => :manage_client_configuration,
     "api/v1/admin/timekeeping_native_hours_previews" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_schedule_boards" => :manage_client_administration,
+    "api/v1/admin/timekeeping_team_views" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_period_locks" => :manage_client_configuration,
     "api/v1/admin/timekeeping_activity_history" => :manage_client_configuration,
     "api/v1/admin/timekeeping_workforce_exports" => :manage_client_configuration,
     "api/v1/admin/employee_tax_forms" => :manage_client_administration,

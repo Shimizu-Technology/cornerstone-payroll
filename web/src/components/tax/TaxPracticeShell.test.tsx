@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
   captureException: vi.fn(),
 }));
 
-vi.mock('@/lib/sentry', () => ({ Sentry: { captureException: mocks.captureException } }));
+vi.mock('@/lib/sentry', () => ({ captureException: mocks.captureException }));
 
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: { context: mocks.context } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: mocks.user, signOut: mocks.signOut, refreshUser: mocks.refreshUser }) }));
@@ -92,6 +92,18 @@ describe('Tax Practice shell access', () => {
     }
     expect(screen.getByText('Demo')).toBeTruthy();
     expect(screen.getByRole('link', { name: /Payroll/ }).getAttribute('href')).toBe('/app');
+  });
+
+  it('shows Intake review only while online tax intake is on (#991)', async () => {
+    renderShell('/tax/settings');
+    await screen.findByText('Settings page');
+    expect(screen.getByRole('navigation', { name: 'Tax Practice' }).textContent).not.toContain('Intake review');
+    cleanup();
+
+    mocks.context.mockResolvedValue({ ...granted, tax_role: 'employee', public_intake_active: true });
+    renderShell('/tax/settings');
+    const nav = await screen.findByRole('navigation', { name: 'Tax Practice' });
+    expect(within(nav).getByRole('link', { name: 'Intake review' }).getAttribute('href')).toBe('/tax/intake');
   });
 
   it('shows who is signed in with a plain role, for admins and for tax_only staff', async () => {

@@ -11,8 +11,7 @@ import type { TimeOnlyEntry, TimeOnlyGrant, TimeOnlyState, WorkspaceDestinations
 import { BrandMark, Card, DemoPill, EmpButton, Field, FormMessage, Page, Placeholder, SkeletonRows } from './ui';
 import { TimeOnlySummary } from './work-summary';
 
-/** Time entry for costing (p2.01): outside the employee link session, so a time-only contributor can open it. */
-export const TIME_ONLY_PATH = '/time';
+export { TIME_ONLY_PATH } from './routing';
 
 type LoadState =
   | { status: 'loading' }

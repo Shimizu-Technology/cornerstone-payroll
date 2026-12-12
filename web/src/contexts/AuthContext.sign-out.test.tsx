@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest
 import { hasDraft, writeDraft } from '@/components/client-portal/messageDrafts';
 import { readStoredAuthReturnPath, rememberAuthReturnPath } from '@/lib/auth-return-url';
 import { takeEarlyCompanyList } from '@/lib/company-list-bootstrap';
-import { authApi, companiesApi, type CompanyListResponse } from '@/services/api';
+import { ApiError, authApi, companiesApi, type CompanyListResponse } from '@/services/api';
 
 type SignOutCallback = () => void | Promise<unknown>;
 
@@ -35,6 +35,13 @@ vi.mock('@clerk/react', async () => {
   };
 });
 
+// Error reports still waiting for Sentry to load must not outlive the session.
+const sentry = vi.hoisted(() => ({ clear: vi.fn() }));
+vi.mock('@/lib/sentry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/sentry')>()),
+  clearPendingSentryReports: sentry.clear,
+}));
+
 /** clerk-js: ends the session, then runs the callback in place of its own page change. */
 const confirmSignOut = async (callback: SignOutCallback): Promise<void> => {
   clerk.set({ isLoaded: false, isSignedIn: undefined });
@@ -42,6 +49,7 @@ const confirmSignOut = async (callback: SignOutCallback): Promise<void> => {
 };
 
 beforeEach(() => {
+  sentry.clear.mockReset();
   clerk.set({ isLoaded: true, isSignedIn: true });
   clerk.getToken.mockReset().mockResolvedValue('synthetic-token');
   clerk.signOut.mockReset();
@@ -158,13 +166,13 @@ it('clears everything, then opens /login itself, once Clerk confirms', async () 
   const { assign, logout } = await renderWorkspace();
   const seenAtNavigation: unknown[] = [];
   assign.mockImplementation((url) => {
-    seenAtNavigation.push(url, hasDraft('thread:7'), readStoredAuthReturnPath(), logout.mock.calls.length);
+    seenAtNavigation.push(url, hasDraft('thread:7'), readStoredAuthReturnPath(), logout.mock.calls.length, sentry.clear.mock.calls.length > 0);
   });
 
   fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
 
   await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
-  expect(seenAtNavigation).toEqual(['/login', false, null, 1]);
+  expect(seenAtNavigation).toEqual(['/login', false, null, 1, true]);
   expect(clerk.signOut).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
   expect(screen.queryByText('Login page')).toBeNull();
 });
@@ -199,6 +207,7 @@ it('keeps the person signed in with their drafts, company and return page when C
   expect(screen.getByTestId('account').textContent).toBe('Payroll User');
   expect(logout).not.toHaveBeenCalled();
   expect(hasDraft('thread:7')).toBe(true);
+  expect(sentry.clear).not.toHaveBeenCalled();
   expect(readStoredAuthReturnPath()).toBe('/app/payroll');
   expect(assign).not.toHaveBeenCalled();
   expect(screen.queryByText('Login page')).toBeNull();
@@ -209,6 +218,17 @@ it('keeps the person signed in with their drafts, company and return page when C
   await waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith('/login'));
   expect(logout).toHaveBeenCalledTimes(1);
   expect(hasDraft('thread:7')).toBe(false);
+  expect(sentry.clear).toHaveBeenCalled();
+});
+
+it('drops error reports waiting for Sentry when the API rejects the session and signs it out', async () => {
+  vi.spyOn(authApi, 'me').mockRejectedValue(new ApiError('Session expired', 401));
+  clerk.signOut.mockResolvedValue(undefined);
+  const auth = await import('./AuthContext');
+  render(<MemoryRouter><auth.AuthProvider><p>App</p></auth.AuthProvider></MemoryRouter>);
+
+  await waitFor(() => expect(clerk.signOut).toHaveBeenCalled());
+  expect(sentry.clear).toHaveBeenCalled();
 });
 
 it('reports a sign-out Clerk never answers as failed, with a retry', async () => {

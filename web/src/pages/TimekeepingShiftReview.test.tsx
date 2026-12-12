@@ -17,6 +17,7 @@ import {
   type TimekeepingShiftExceptionItem,
   type TimekeepingShiftReviewItem,
 } from '@/services/timekeeping-reviews';
+import { timekeepingPeriodLocksApi } from '@/services/timekeeping-period-locks';
 
 vi.mock('@/services/timekeeping-reviews', async () => {
   const actual = await vi.importActual<typeof import('@/services/timekeeping-reviews')>(
@@ -27,9 +28,24 @@ vi.mock('@/services/timekeeping-reviews', async () => {
     timekeepingReviewsApi: {
       getWorkspace: vi.fn(),
       getShiftDetail: vi.fn(),
+      bulkDecide: vi.fn(),
       createDecision: vi.fn(),
       createCorrection: vi.fn(),
       attestException: vi.fn(),
+    },
+  };
+});
+
+vi.mock('@/services/timekeeping-period-locks', async () => {
+  const actual = await vi.importActual<typeof import('@/services/timekeeping-period-locks')>(
+    '@/services/timekeeping-period-locks',
+  );
+  return {
+    ...actual,
+    timekeepingPeriodLocksApi: {
+      list: vi.fn(),
+      lock: vi.fn(),
+      unlock: vi.fn(),
     },
   };
 });
@@ -221,6 +237,13 @@ describe('TimekeepingShiftReview', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(timekeepingPeriodLocksApi.list).mockResolvedValue({
+      timezone: 'Pacific/Guam',
+      can_lock: false,
+      can_unlock: false,
+      can_correct_locked_time: false,
+      locks: [],
+    });
   });
 
   it('formats short (<30 min) meal breaks, qualifying unpaid meals, and rest breaks in plain English (p1.12 nit #4)', () => {
@@ -669,6 +692,70 @@ describe('TimekeepingShiftReview', () => {
     expect(
       within(within(dialog).getByRole('region', { name: 'Original recovery events' })).getByText('Confirmed with on-site crew lead'),
     ).toBeTruthy();
+  });
+
+  it('flags unscheduled work for review in the queue and drawer, and marks a Flexible hours worker exempt', async () => {
+    const unscheduled = {
+      status: 'unscheduled' as const, capture_channel: 'phone' as const, scheduled_shift_id: null, scheduled_starts_at: null,
+      scheduled_ends_at: null, early_clock_in_minutes: null, minutes_from_scheduled_start: null,
+    };
+    const cleanBase = buildShift();
+    const cleanOverrides = {
+      has_exceptions: false,
+      exceptions: [],
+      location_flagged: false,
+      compensable_time: { ...cleanBase.compensable_time, overtime_flagged: false, weekly_overtime_seconds: 0 },
+    };
+    const ana = buildShift({ ...cleanOverrides, attendance: { ...unscheduled, flexible_hours: false, unscheduled_review_required: true } });
+    const jo = buildShift({
+      ...cleanOverrides,
+      id: '70',
+      employee: { id: 26, full_name: 'Jo Reyes', status: 'active' },
+      attendance: { ...unscheduled, flexible_hours: true, unscheduled_review_required: false },
+    });
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([ana, jo]));
+    vi.mocked(timekeepingReviewsApi.getShiftDetail)
+      .mockResolvedValueOnce({ shift: ana })
+      .mockResolvedValueOnce({ shift: jo });
+
+    render(<TimekeepingShiftReview />);
+    const anaRow = await screen.findByTestId('shift-row-101');
+    const joRow = screen.getByTestId('shift-row-70');
+    expect(within(anaRow).getByText('Unscheduled – needs review')).toBeTruthy();
+    expect(within(joRow).getByText('Unscheduled – flexible hours')).toBeTruthy();
+    expect(within(joRow).queryByText('Unscheduled – needs review')).toBeNull();
+    // Unscheduled work needing review opens Review (blocks one-click approve); Flexible hours allows Approve.
+    expect(within(anaRow).queryByRole('button', { name: "Approve Ana Cruz's shift" })).toBeNull();
+    expect(within(joRow).getByRole('button', { name: "Approve Jo Reyes's shift" })).toBeTruthy();
+
+    const anaDialog = await openDrawerFor('Ana Cruz', 'Review');
+    const anaDetail = within(anaDialog).getByTestId('shift-attendance');
+    expect(within(anaDetail).getByText('Unscheduled – needs review')).toBeTruthy();
+    expect(within(anaDetail).getByText(/Confirm this time was approved before approving the shift/)).toBeTruthy();
+
+    fireEvent.click(within(anaDialog).getByRole('button', { name: 'Close shift details' }));
+    const joDialog = await openDrawerFor('Jo Reyes', 'Fix');
+    const joDetail = within(joDialog).getByTestId('shift-attendance');
+    expect(within(joDetail).getByText('Unscheduled – flexible hours')).toBeTruthy();
+    expect(within(joDetail).getByText(/Flexible hours, so no schedule review is needed/)).toBeTruthy();
+    expect(within(joDetail).queryByText('Unscheduled – needs review')).toBeNull();
+  });
+
+  it('shows scheduled attendance as text in the drawer detail', async () => {
+    const late = buildShift({
+      attendance: {
+        status: 'late', capture_channel: 'phone', flexible_hours: false, unscheduled_review_required: false, scheduled_shift_id: '9',
+        scheduled_starts_at: '2026-12-05T08:00:00+10:00', scheduled_ends_at: '2026-12-05T16:00:00+10:00', early_clock_in_minutes: 5,
+        minutes_from_scheduled_start: 12,
+      },
+    });
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([late]));
+    vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift: late });
+    render(<TimekeepingShiftReview />);
+    const dialog = await openDrawerFor('Ana Cruz');
+    const detail = within(dialog).getByTestId('shift-attendance');
+    expect(within(detail).getByText('Late')).toBeTruthy();
+    expect(within(detail).getByText('12 min after the scheduled start')).toBeTruthy();
   });
 
   it('keeps the newest drawer selection when an older detail request fails late', async () => {
@@ -2887,5 +2974,214 @@ describe('TimekeepingShiftReview', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save time edits only' }));
     await waitFor(() => expect(timekeepingReviewsApi.createCorrection).toHaveBeenCalledTimes(2));
     expect(vi.mocked(timekeepingReviewsApi.createCorrection).mock.calls[1][1]).toMatchObject({ reason: 'Forgot to clock out', export_acknowledged: true });
+  });
+
+  describe('p2.09 + p1.18c bulk review, period locks, stuck/auto-closed shifts, and shift history', () => {
+    it('shows bulk review controls for staff, skips ineligible shifts, and submits bulk approvals with a reason', async () => {
+      const cleanShift = buildShift({
+        id: '301',
+        employee: { id: 10, full_name: 'Ana Cruz', status: 'active' },
+        has_exceptions: false,
+        exceptions: [],
+        compensable_time: {
+          ...buildShift().compensable_time,
+          overtime_flagged: false,
+          overtime_authorization_status: 'not_applicable',
+        },
+      });
+      const autoClosedShift = buildShift({
+        id: '302',
+        employee: { id: 11, full_name: 'Ben Diaz', status: 'active' },
+        has_exceptions: false,
+        exceptions: [],
+        auto_closure: {
+          id: '51',
+          author: 'system',
+          threshold_hours: 12,
+          original_clocked_in_at: '2026-12-05T08:00:00+10:00',
+          closed_at: '2026-12-05T20:00:00+10:00',
+          detected_at: '2026-12-05T20:05:00+10:00',
+          prior_status: 'working',
+          required_details_missing: true,
+          missing_details: ['client', 'category'],
+          period_locked: false,
+          reason: 'Auto-closed after 12 hours',
+        },
+      });
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([cleanShift, autoClosedShift]));
+      vi.mocked(timekeepingReviewsApi.bulkDecide).mockResolvedValue({
+        action: 'bulk_decide',
+        action_key: 'bulk-1',
+        review_status: 'approved',
+        summary: { requested: 1, saved: 1, replayed: 0, refused: 0 },
+        results: [{ shift_id: '301', outcome: 'saved', decision_id: '901' }],
+      });
+
+      render(<TimekeepingShiftReview />);
+      const bulkBar = await screen.findByTestId('bulk-review-bar');
+      expect(bulkBar.hasAttribute('data-scroll-row')).toBe(true);
+
+      // Uncorrected auto-closed shift cannot be selected for bulk review or one-click approved
+      const benCheckbox = screen.getByLabelText('Select Ben Diaz on 2026-12-05') as HTMLInputElement;
+      expect(benCheckbox.disabled).toBe(true);
+      expect(screen.queryByRole('button', { name: "Approve Ben Diaz's shift" })).toBeNull();
+      expect(screen.getAllByText('Closed automatically').length).toBeGreaterThan(0);
+
+      // Select eligible shift and submit bulk approve
+      const anaCheckbox = screen.getByLabelText('Select Ana Cruz on 2026-12-05') as HTMLInputElement;
+      expect(anaCheckbox.disabled).toBe(false);
+      fireEvent.click(anaCheckbox);
+      expect(within(bulkBar).getByText('1 selected')).toBeTruthy();
+
+      fireEvent.click(within(bulkBar).getByRole('button', { name: 'Approve selected' }));
+      const dialog = await screen.findByRole('dialog');
+      const submitBtn = within(dialog).getByRole('button', { name: 'Approve 1' }) as HTMLButtonElement;
+      expect(submitBtn.disabled).toBe(true);
+
+      fireEvent.change(within(dialog).getByLabelText('Bulk review reason'), { target: { value: 'Verified weekly roster' } });
+      expect(submitBtn.disabled).toBe(false);
+      fireEvent.click(submitBtn);
+
+      await waitFor(() => expect(timekeepingReviewsApi.bulkDecide).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(timekeepingReviewsApi.bulkDecide).mock.calls[0][0]).toMatchObject({
+        review_status: 'approved',
+        reason: 'Verified weekly roster',
+        items: [expect.objectContaining({ shift_id: '301' })],
+      });
+      expect(await within(dialog).findByText('1 saved, 0 already saved, 0 not saved.')).toBeTruthy();
+    });
+
+    it('hides bulk review and period locks from company time supervisors', async () => {
+      const shift = buildShift();
+      const supervisorApi = {
+        getWorkspace: vi.fn().mockResolvedValue(buildWorkspace([shift])),
+        getShiftDetail: vi.fn().mockResolvedValue({ shift }),
+        createDecision: vi.fn(),
+        createCorrection: vi.fn(),
+        attestException: vi.fn(),
+      };
+
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={supervisorApi} />);
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+      expect(screen.queryByTestId('bulk-review-bar')).toBeNull();
+      expect(screen.queryByText('Locked periods')).toBeNull();
+      expect(timekeepingPeriodLocksApi.list).not.toHaveBeenCalled();
+    });
+
+    it('shows auto-closure notice, locked-period acknowledgement, and full timeline inside ShiftFixDrawer', async () => {
+      const lockedShift = buildShift({
+        id: '401',
+        has_exceptions: false,
+        exceptions: [],
+        compensable_time: {
+          ...buildShift().compensable_time,
+          overtime_flagged: false,
+          overtime_authorization_status: 'not_applicable',
+        },
+        period_lock: {
+          id: '12',
+          starts_on: '2026-12-01',
+          ends_on: '2026-12-07',
+        },
+        history: [
+          {
+            kind: 'auto_close',
+            occurred_at: '2026-12-05T20:00:00+10:00',
+            actor: 'System',
+            channel: 'system',
+            summary: 'Closed automatically at 12 hours',
+            reason: 'Left open past 12h',
+          },
+        ],
+      });
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue({
+        ...buildWorkspace([lockedShift]),
+        can_correct_locked_time: true,
+      });
+      vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({
+        shift: lockedShift,
+        can_correct_locked_time: true,
+      });
+      vi.mocked(timekeepingReviewsApi.createDecision).mockResolvedValue({
+        action: 'decide_shift',
+        decision: {
+          id: '955', shift_id: '401', decision_number: 1, supersedes_decision_id: null, shift_correction_id: null,
+          target_source_revision: 0, review_group_id: 3, actor_user_id: 7, actor_name: 'Admin User',
+          review_status: 'approved', overtime_authorization_status: 'not_applicable',
+          compensable_worked_seconds: 36000, reason: 'Payroll correction approved',
+          decided_at: '2026-12-08T10:00:00+10:00', metadata: {},
+        },
+        shift: { ...lockedShift, current_review_status: 'approved' },
+      });
+
+      render(<TimekeepingShiftReview />);
+      expect(await screen.findByText('Locked period')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: "Approve Ana Cruz's shift" })).toBeNull();
+
+      const dialog = await openDrawerFor('Ana Cruz', 'Review');
+      expect(within(dialog).getByText(/This shift is in the locked period 2026-12-01 to 2026-12-07/)).toBeTruthy();
+
+      // Save & approve stays disabled until both lock acknowledgement and note are filled
+      const saveBtn = within(dialog).getByRole('button', { name: 'Save & approve' }) as HTMLButtonElement;
+      expect(saveBtn.disabled).toBe(true);
+      fireEvent.click(within(dialog).getByLabelText(/I am making an authorized change to locked time/));
+      expect(saveBtn.disabled).toBe(true);
+      fireEvent.change(within(dialog).getByLabelText(/Note for employee/), { target: { value: 'Payroll correction approved' } });
+      expect(saveBtn.disabled).toBe(false);
+
+      openHistoryIn(dialog);
+      expect(within(dialog).getByText('Full timeline (1)')).toBeTruthy();
+      expect(within(dialog).getByText('Closed automatically at 12 hours')).toBeTruthy();
+
+      fireEvent.click(saveBtn);
+      await waitFor(() => expect(timekeepingReviewsApi.createDecision).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(timekeepingReviewsApi.createDecision).mock.calls[0][1]).toMatchObject({
+        review_status: 'approved',
+        reason: 'Payroll correction approved',
+        locked_period_override: true,
+      });
+    });
+
+    it('renders PeriodLocksPanel for staff, locks a period, and passes flag/sort filters to getWorkspace', async () => {
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([buildShift()]));
+      vi.mocked(timekeepingPeriodLocksApi.list).mockResolvedValue({
+        timezone: 'Pacific/Guam',
+        can_lock: true,
+        can_unlock: true,
+        can_correct_locked_time: true,
+        locks: [],
+      });
+      vi.mocked(timekeepingPeriodLocksApi.lock).mockResolvedValue({
+        lock: {
+          id: '15',
+          starts_on: '2026-12-01',
+          ends_on: '2026-12-07',
+          status: 'locked',
+          lock_reason: 'Closed pay week',
+          locked_by: 'Admin User',
+          locked_at: '2026-12-08T10:00:00+10:00',
+          unlock_reason: null,
+          unlocked_at: null,
+          unlocked_by: null,
+        },
+      });
+
+      render(<TimekeepingShiftReview />);
+      expect(await screen.findByText('Locked periods')).toBeTruthy();
+
+      fireEvent.change(screen.getByLabelText('Filter by flag'), { target: { value: 'auto_closed' } });
+      fireEvent.change(screen.getByLabelText('Sort order'), { target: { value: 'oldest' } });
+      await waitFor(() =>
+        expect(timekeepingReviewsApi.getWorkspace).toHaveBeenLastCalledWith(
+          expect.objectContaining({ flag: 'auto_closed', sort: 'oldest' }),
+        ),
+      );
+
+      fireEvent.change(screen.getByLabelText('Lock from'), { target: { value: '2026-12-01' } });
+      fireEvent.change(screen.getByLabelText('Lock through'), { target: { value: '2026-12-07' } });
+      fireEvent.change(screen.getByLabelText('Lock reason'), { target: { value: 'Closed pay week' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Lock period' }));
+      await waitFor(() => expect(timekeepingPeriodLocksApi.lock).toHaveBeenCalledTimes(1));
+    });
   });
 });

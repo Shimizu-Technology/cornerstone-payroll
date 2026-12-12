@@ -288,10 +288,20 @@ module Timekeeping
         {
           minutes: (seconds.to_i / 60.0).round,
           work_date: correction ? correction.corrected_clock_in_work_date : shift.clock_in_work_date,
+          clock_in_work_date: correction ? correction.corrected_clock_in_work_date : shift.clock_in_work_date,
+          clock_out_work_date: correction ? correction.corrected_clock_out_work_date : shift.clock_out_work_date,
           clocked_in_at: correction ? correction.corrected_clocked_in_at : shift.clocked_in_at,
           clocked_out_at: correction ? correction.corrected_clocked_out_at : shift.clocked_out_at,
           timezone: correction ? correction.timezone : shift.timezone
         }
+      end
+
+      # Every work date a session counts on: its raw dates and its effective
+      # (corrected) dates, so an overnight session touching a locked day is caught.
+      def session_lock_range(shift, session)
+        Timekeeping::PeriodLocks.shift_dates(
+          shift, { clock_in_work_date: session[:clock_in_work_date], clock_out_work_date: session[:clock_out_work_date] }
+        )
       end
 
       def current_lines_by_log(logs)
@@ -348,24 +358,93 @@ module Timekeeping
       # Each row says how far the work is from settled, so reporting can tell
       # approved from pending from unresolved without a second lookup:
       # review_status is the day log's own (pending or approved) and, for a
-      # split session, the shift review's latest decision (pending until one).
-      def profitability_rows(company:, from:, to:)
+      # clock session, the shift review in force (effective_shift_review_statuses).
+      #
+      # A completed session never split counts as one implicit line under its
+      # clock-in choice (or none), the way Review#shift_items reads it, so a
+      # phone-clock session is never left out for want of a work log. A split
+      # whose session has since been corrected to a different length (the
+      # lines no longer add up) is one unresolved row for the whole session,
+      # hold: "split_total_changed", never the stale split minutes.
+      def profitability_rows(company:, from:, to:, now: Time.current)
         rows = current_lines_scope(company: company, from: from, to: to)
           .order("timekeeping_work_lines.work_date", "timekeeping_work_lines.work_log_id", "timekeeping_work_lines.position")
           .pluck("timekeeping_work_logs.employee_id", "timekeeping_work_logs.kind", "timekeeping_work_lines.work_date",
             "timekeeping_work_lines.minutes", "timekeeping_work_lines.client_source_id", "timekeeping_work_lines.client_name_snapshot",
             "timekeeping_work_lines.internal_client", "timekeeping_work_lines.category_source_id", "timekeeping_work_lines.task_source_id",
             "timekeeping_work_lines.period_type", "timekeeping_work_lines.period_start", "timekeeping_work_logs.id",
-            "timekeeping_work_logs.shift_id", "timekeeping_work_logs.current_revision_number", "timekeeping_work_logs.review_status")
-        shift_status = shift_review_statuses(company, rows.filter_map { |row| row[12] })
-        rows.map do |employee_id, kind, work_date, minutes, client_source_id, client_name, internal, category_source_id, task_source_id,
-                     period_type, period_start, work_log_id, shift_id, revision_number, log_status|
-          {
+            "timekeeping_work_logs.shift_id", "timekeeping_work_logs.current_revision_number", "timekeeping_work_logs.review_status",
+            "timekeeping_work_lines.category_name_snapshot", "timekeeping_work_lines.task_name_snapshot",
+            "timekeeping_work_logs.total_minutes")
+        split_shifts = TimekeepingShift.where(company_id: company.id, id: rows.filter_map { |row| row[12] }.uniq)
+          .preload(:corrections).index_by(&:id)
+        unsplit = unsplit_shifts(company, from, to)
+        shift_status = effective_shift_review_statuses(company, split_shifts.values + unsplit, now: now)
+        sessions = split_shifts.transform_values { |shift| effective_session(shift, now: now) }
+
+        changed = {}
+        result = []
+        rows.each do |employee_id, kind, work_date, minutes, client_source_id, client_name, internal, category_source_id, task_source_id,
+                      period_type, period_start, work_log_id, shift_id, revision_number, log_status, category_name, task_name, log_minutes|
+          if kind == "shift_split" && sessions[shift_id] && sessions[shift_id][:minutes] != log_minutes
+            changed[shift_id] ||= { employee_id: employee_id, work_log_id: work_log_id, revision_number: revision_number }
+            next
+          end
+
+          result << {
             employee_id: employee_id, source: kind, work_date: work_date, minutes: minutes, client_source_id: client_source_id,
             client_name: client_name, internal_client: internal, category_source_id: category_source_id, task_source_id: task_source_id,
+            category_name: category_name, task_name: task_name,
             period_type: period_type, period_start: period_start, work_log_id: work_log_id, shift_id: shift_id,
             revision_number: revision_number, review_status: kind == "shift_split" ? shift_status.fetch(shift_id, "pending") : log_status
           }
+        end
+        changed.each do |shift_id, log|
+          session = sessions.fetch(shift_id)
+          next unless session[:minutes] >= 1 && session[:work_date].between?(from, to)
+
+          result << session_row(log[:employee_id], "shift_split", session, nil).merge(
+            work_log_id: log[:work_log_id], shift_id: shift_id, revision_number: log[:revision_number],
+            review_status: shift_status.fetch(shift_id, "pending"), hold: "split_total_changed"
+          )
+        end
+        unsplit.each do |shift|
+          employee_id = shift.clock_subject&.employee_id
+          session = effective_session(shift, now: now)
+          next unless employee_id && session[:minutes] >= 1 && session[:work_date].between?(from, to)
+
+          result << session_row(employee_id, "shift", session, shift.work_attribution).merge(
+            work_log_id: nil, shift_id: shift.id, revision_number: nil, review_status: shift_status.fetch(shift.id, "pending")
+          )
+        end
+        result.each_with_index.sort_by { |row, index| [ row[:work_date], row[:work_log_id].to_i, row[:shift_id].to_i, index ] }.map(&:first)
+      end
+
+      # Completed sessions dated around the window that were never split. The
+      # window is a day wider each side, as a correction can move a session's
+      # work date by one; the caller keeps only those whose effective date is
+      # in range.
+      def unsplit_shifts(company, from, to)
+        TimekeepingShift.where(company_id: company.id, status: "completed", clock_in_work_date: (from - 1)..(to + 1))
+          .where("NOT EXISTS (SELECT 1 FROM timekeeping_work_logs wl WHERE wl.company_id = timekeeping_shifts.company_id " \
+                 "AND wl.shift_id = timekeeping_shifts.id)")
+          .preload(:corrections, :work_attribution, :clock_subject).order(:clock_in_work_date, :id).to_a
+      end
+
+      # The review in force for each shift. A decision counts only while it
+      # still covers the shift's latest correction and the evidence it was made
+      # on (the same freshness test shift review itself applies); a later
+      # correction or changed evidence puts the shift back to pending, whether
+      # the old decision approved or denied it. No decision is pending too.
+      # Shifts need their corrections loaded.
+      def effective_shift_review_statuses(company, shifts, now: Time.current)
+        return {} if shifts.empty?
+
+        latest = TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: shifts.map(&:id).uniq).latest_first
+          .to_a.group_by(&:shift_id)
+        shifts.to_h do |shift|
+          decision = latest[shift.id]&.first
+          [ shift.id, decision && review_decision_current?(company, shift, decision, now) ? decision.review_status : "pending" ]
         end
       end
 
@@ -379,11 +458,24 @@ module Timekeeping
 
       private
 
-      def shift_review_statuses(company, shift_ids)
-        return {} if shift_ids.empty?
+      def review_decision_current?(company, shift, decision, now)
+        correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
+        return false unless decision.target_source_revision == (correction&.revision_number || 0) && decision.shift_correction_id == correction&.id
+        # A decision with no recorded evidence fingerprint has nothing more to compare.
+        return true if decision.metadata&.dig("material_evidence_fingerprint").blank?
 
-        TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: shift_ids.uniq).chronological
-          .pluck(:shift_id, :review_status).to_h
+        ShiftReview.new.effective_review_snapshot_for_shift(company: company, shift: shift, now: now)[:decision_current]
+      end
+
+      # One report row for a clock session, under its clock-in choice if any.
+      def session_row(employee_id, source, session, attribution)
+        {
+          employee_id: employee_id, source: source, work_date: session[:work_date], minutes: session[:minutes],
+          client_source_id: attribution&.client_source_id, client_name: attribution&.client_name_snapshot,
+          internal_client: attribution&.internal_client || false, category_source_id: attribution&.category_source_id,
+          task_source_id: attribution&.task_source_id, category_name: attribution&.category_name_snapshot,
+          task_name: attribution&.task_name_snapshot, period_type: nil, period_start: nil
+        }
       end
 
       def parse_line!(entry, position, work_date)
