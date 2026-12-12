@@ -79,7 +79,8 @@ module DatabaseIntegrity
     CertifiedPayrollGuards::TRIGGER_FUNCTION_NAME => CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     **CertifiedPayrollGuards::PROJECT_TRIGGER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     TaxIntakeGuards::GUARD_FUNCTION_NAME => TaxIntakeGuards::TRIGGER_FUNCTION_ATTRIBUTES,
-    LegacyTaxIdMappingGuards::GUARD_FUNCTION_NAME => LegacyTaxIdMappingGuards::TRIGGER_FUNCTION_ATTRIBUTES
+    LegacyTaxIdMappingGuards::GUARD_FUNCTION_NAME => LegacyTaxIdMappingGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    TimekeepingWorkLineGuards::NATIVE_ID_FUNCTION_NAME => TimekeepingWorkLineGuards::TRIGGER_FUNCTION_ATTRIBUTES
   }.freeze
 
   def self.install!(connection = ActiveRecord::Base.connection)
@@ -160,7 +161,7 @@ module DatabaseIntegrity
       TimekeepingShiftReviewGuards.schema_sql +
       TimekeepingTimeOnlyGuards.schema_sql +
       TimekeepingPracticeChoiceGuards.schema_sql +
-      TimekeepingWorkLineGuards.schema_sql +
+      TimekeepingWorkLineGuards.schema_sql(include_native_ids: true) +
       TimekeepingHoursReportExportGuards.schema_sql +
       TimekeepingStaffTimeHistoryGuards.schema_sql +
       TimekeepingTimeAuthorityGuards.schema_sql +
