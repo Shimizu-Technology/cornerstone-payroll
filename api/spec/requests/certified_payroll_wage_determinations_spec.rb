@@ -244,6 +244,47 @@ RSpec.describe "Certified payroll wage determinations", type: :request do
       expect(CertifiedPayrollWageDetermination.where(id: created["id"])).to exist
     end
 
+    it "loads the classifications' work categories once, however many there are" do
+      3.times do |index|
+        category = TimekeepingWorkCategory.create!(company: company, name: "Category #{index}", created_by_user: admin)
+        CertifiedPayrollClassification.create!(company: company, code: "K#{index}", name: "Trade #{index}", timekeeping_work_category_id: category.id, created_by: admin)
+      end
+      queries = []
+      callback = ->(*, payload) { queries << payload[:sql] if payload[:sql].match?(/FROM "timekeeping_work_categories"/) }
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { get wds_path, headers: headers(admin) }
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("classifications").filter_map { |row| row["timekeeping_work_category_name"] }.size).to eq(3)
+      expect(queries.size).to eq(1)
+    end
+
+    describe "an end date that can't be read" do
+      let!(:created) { create_wd!(ends_on: "2026-05-31") }
+
+      it "is refused on edit, leaving the saved end date as it was" do
+        ["not-a-date", "2026-13-45", "05/31/2026"].each do |text|
+          patch "#{wds_path}/#{created['id']}", params: { ends_on: text }, headers: headers(admin), as: :json
+          expect(response).to have_http_status(:unprocessable_entity), -> { "#{text}: #{response.status} #{response.body}" }
+          expect(response.parsed_body.dig("details", "ends_on").join).to include("isn't a valid date")
+          expect(CertifiedPayrollWageDetermination.find(created["id"]).ends_on).to eq(Date.new(2026, 5, 31))
+        end
+        expect(AuditLog.where(action: "certified_payroll_wage_determination#update")).to be_empty
+      end
+
+      it "is refused on create, and an explicit null or blank end date still means no end date" do
+        post wds_path, params: wd_body(modification_number: "1", effective_on: "2026-06-01", ends_on: "next week"), headers: headers(admin), as: :json
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(CertifiedPayrollWageDetermination.count).to eq(1)
+
+        patch "#{wds_path}/#{created['id']}", params: { ends_on: nil }, headers: headers(admin), as: :json
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body.dig("wage_determination", "ends_on")).to be_nil
+        patch "#{wds_path}/#{created['id']}", params: { ends_on: "2026-05-31" }, headers: headers(admin), as: :json
+        patch "#{wds_path}/#{created['id']}", params: { ends_on: "" }, headers: headers(admin), as: :json
+        expect(response.parsed_body.dig("wage_determination", "ends_on")).to be_nil
+      end
+    end
+
     describe "the hand-off from CP-0.3" do
       let!(:created) { create_wd!(effective_on: "2026-03-01") }
 
@@ -311,6 +352,28 @@ RSpec.describe "Certified payroll wage determinations", type: :request do
         expect(CertifiedPayrollWdRate.count).to eq(0)
       end
 
+      it "answers a validation error, not a server error, for an id that isn't a number" do
+        post "#{wd_path}/rates", params: { classification_id: laborer.id, basic_hourly_rate: "11.45" }, headers: headers(admin), as: :json
+        rate_id = response.parsed_body.dig("rate", "id")
+
+        [ [ laborer.id ], { id: laborer.id }, "abc", "1; DROP", -1 ].each do |bad|
+          patch "#{wd_path}/rates/#{rate_id}", params: { classification_id: bad, basic_hourly_rate: "12" }, headers: headers(admin), as: :json
+          expect(response).to have_http_status(:unprocessable_entity), -> { "#{bad.inspect}: #{response.status} #{response.body}" }
+          expect(response.parsed_body["error"]).to include("must be a number")
+          post "#{wd_path}/rates", params: { classification_id: bad, basic_hourly_rate: "12" }, headers: headers(admin), as: :json
+          expect(response).to have_http_status(:unprocessable_entity)
+        end
+        patch "#{wds_path}/#{wd['id']}", params: { project_regime_id: [ layer.id ] }, headers: headers(admin), as: :json
+        expect(response).to have_http_status(:ok)
+
+        # The rate's own classification, as an integer or a numeric string, is still accepted.
+        patch "#{wd_path}/rates/#{rate_id}", params: { classification_id: laborer.id.to_s, basic_hourly_rate: "12" }, headers: headers(admin), as: :json
+        expect(response).to have_http_status(:ok)
+        patch "#{wd_path}/rates/#{rate_id}", params: { classification_id: laborer.id, basic_hourly_rate: "13" }, headers: headers(admin), as: :json
+        expect(response).to have_http_status(:ok)
+        expect(CertifiedPayrollWdRate.find(rate_id).basic_hourly_rate).to eq(BigDecimal("13"))
+      end
+
       it "refuses a duplicate trade, bad amounts, an unknown or archived classification, and a classification change" do
         post "#{wd_path}/rates", params: { classification_id: laborer.id, basic_hourly_rate: "11.45" }, headers: headers(admin), as: :json
         rate_id = response.parsed_body.dig("rate", "id")
@@ -323,7 +386,7 @@ RSpec.describe "Certified payroll wage determinations", type: :request do
           expect(response).to have_http_status(:unprocessable_entity), -> { "#{bad}: #{response.status}" }
         end
 
-        post "#{wd_path}/rates", params: { classification_id: 0, basic_hourly_rate: "11" }, headers: headers(admin), as: :json
+        post "#{wd_path}/rates", params: { classification_id: 999_999_999, basic_hourly_rate: "11" }, headers: headers(admin), as: :json
         expect(response).to have_http_status(:unprocessable_entity)
         expect(response.parsed_body["error"]).to include("Choose one of this company's classifications")
         foreign = CertifiedPayrollClassification.create!(company: other_company, code: "X", name: "Theirs", created_by: admin)
@@ -452,6 +515,30 @@ RSpec.describe "Certified payroll wage determinations", type: :request do
         expect { post "#{wd_path}/document", params: { file: pdf_upload }, headers: headers(admin) }.to raise_error(ActiveRecord::StatementInvalid)
         expect(deleted.sole).to start_with("certified_payroll/company_#{company.id}/wage_determinations/")
         expect(storage).to be_a(R2StorageService)
+      end
+
+      it "answers 503, not a server error, when storage can't be reached for a download" do
+        post "#{wd_path}/document", params: { file: pdf_upload }, headers: headers(admin)
+        allow_any_instance_of(R2StorageService).to receive(:download_with_limit).and_raise(Seahorse::Client::NetworkingError.new(StandardError.new("timeout")))
+        get "#{wd_path}/document", headers: headers(admin)
+        expect(response).to have_http_status(:service_unavailable)
+        expect(response.parsed_body["error"]).to include("could not be retrieved")
+      end
+
+      it "removes an object the upload may have stored when the upload itself raises, but never one that already existed" do
+        deleted = []
+        allow_any_instance_of(R2StorageService).to receive(:delete) { |_service, stored| deleted << stored }
+        allow_any_instance_of(R2StorageService).to receive(:upload_immutable_private).and_raise(R2StorageService::UploadError, "File upload failed. Please try again.")
+        post "#{wd_path}/document", params: { file: pdf_upload }, headers: headers(admin)
+        expect(response).to have_http_status(:service_unavailable)
+        expect(deleted.sole).to start_with("certified_payroll/company_#{company.id}/wage_determinations/")
+
+        deleted.clear
+        allow_any_instance_of(R2StorageService).to receive(:upload_immutable_private).and_raise(R2StorageService::ObjectAlreadyExistsError, "Storage object already exists")
+        post "#{wd_path}/document", params: { file: pdf_upload }, headers: headers(admin)
+        expect(response).to have_http_status(:service_unavailable)
+        expect(deleted).to be_empty
+        expect(CertifiedPayrollWageDetermination.find(wd["id"])).not_to be_document
       end
 
       it "answers 404 when there is no document, and 503 when the stored bytes no longer match their digest" do

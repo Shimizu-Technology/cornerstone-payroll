@@ -85,11 +85,17 @@ export function WageDeterminationRevision({ companyId, projectId, wageDeterminat
   }
 
   async function saveRate(rate: WdRateRecord | null, payload: WdRateInput) {
-    if (rate) await certifiedPayrollApi.updateRate(companyId, projectId, wd.id, rate.id, payload);
-    else await certifiedPayrollApi.addRate(companyId, projectId, wd.id, payload);
-    setAddingRate(false);
-    setEditingRateId(null);
-    onChanged(rate ? `Saved the ${rate.classification_name} rate.` : 'Added the rate.');
+    // Busy while saving, so another editor can't be opened and then closed by this save finishing.
+    setBusy(true);
+    try {
+      if (rate) await certifiedPayrollApi.updateRate(companyId, projectId, wd.id, rate.id, payload);
+      else await certifiedPayrollApi.addRate(companyId, projectId, wd.id, payload);
+      setAddingRate(false);
+      setEditingRateId(null);
+      onChanged(rate ? `Saved the ${rate.classification_name} rate.` : 'Added the rate.');
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -188,7 +194,7 @@ export function WageDeterminationRevision({ companyId, projectId, wageDeterminat
                       {canManage && (
                         <td className="py-2">
                           <div className="flex flex-wrap gap-2">
-                            <Button type="button" variant="outline" className="min-h-11" onClick={() => setEditingRateId(rate.id)}
+                            <Button type="button" variant="outline" className="min-h-11" onClick={() => setEditingRateId(rate.id)} disabled={busy}
                               aria-label={`Edit the ${rate.classification_name} rate on ${wd.label}`}>Edit</Button>
                             <Button type="button" variant="outline" className="min-h-11" onClick={() => void removeRate(rate)} disabled={busy}
                               aria-label={`Remove the ${rate.classification_name} rate from ${wd.label}`}>Remove</Button>
@@ -205,7 +211,7 @@ export function WageDeterminationRevision({ companyId, projectId, wageDeterminat
           {canManage && editingRateId !== null && (() => {
             const rate = wd.rates.find((candidate) => candidate.id === editingRateId);
             return rate ? (
-              <WdRateForm rate={rate} revisionLabel={wd.label} onCancel={() => setEditingRateId(null)} onSubmit={(payload) => saveRate(rate, payload)} />
+              <WdRateForm key={rate.id} rate={rate} revisionLabel={wd.label} onCancel={() => setEditingRateId(null)} onSubmit={(payload) => saveRate(rate, payload)} />
             ) : null;
           })()}
           {canManage && addingRate && (

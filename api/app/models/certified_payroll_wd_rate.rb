@@ -24,6 +24,7 @@ class CertifiedPayrollWdRate < ApplicationRecord
   validates :classification_id, uniqueness: { scope: :wage_determination_id, message: "already has a rate on this wage determination" }
   validate :rates_have_at_most_four_decimals
   validate :conformance_fields_consistent
+  validate :retroactive_date_is_a_date
   validate :scoped_to_company
   validate :classification_active_when_added, on: :create
 
@@ -51,6 +52,13 @@ class CertifiedPayrollWdRate < ApplicationRecord
 
     errors.add(:conformance_sf1444_status, "applies only to a conformed rate") if conformance_sf1444_status != "none"
     errors.add(:conformance_retroactive_from, "applies only to a conformed rate") if conformance_retroactive_from.present?
+  end
+
+  def retroactive_date_is_a_date
+    raw = read_attribute_before_type_cast("conformance_retroactive_from")
+    return if raw.nil? || raw.to_s.strip.empty?
+
+    errors.add(:conformance_retroactive_from, "isn't a valid date (use YYYY-MM-DD)") if conformance_retroactive_from.nil?
   end
 
   def scoped_to_company

@@ -21,6 +21,8 @@ module CertifiedPayroll
     CLASSIFICATION_HEADERS = %w[classification classification_code classification_name code trade craft occupation job_classification name].freeze
     BASIC_HEADERS = %w[basic basic_rate basic_hourly_rate basic_hourly base base_rate wage wage_rate rate].freeze
     FRINGE_HEADERS = %w[fringe fringe_rate fringe_hourly_rate fringe_benefits fringes].freeze
+    # A dollar amount as typed: digits with optional cents, or correctly grouped thousands ("1,017.48").
+    AMOUNT = /\A(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\z/
 
     class Invalid < StandardError; end
 
@@ -106,7 +108,8 @@ module CertifiedPayroll
     # [[line number, cells]], skipping blank lines. A malformed quote is reported against its line.
     def read_records(text)
       delimiter = text.lines.find { |line| line.strip.present? }.to_s.include?("\t") ? "\t" : ","
-      csv = CSV.new(text, col_sep: delimiter, skip_blanks: true, liberal_parsing: true)
+      # Blank lines are read as empty rows (not skipped by the parser), so the line count stays physical.
+      csv = CSV.new(text, col_sep: delimiter, liberal_parsing: true)
       records = []
       loop do
         cells = csv.shift
@@ -122,14 +125,18 @@ module CertifiedPayroll
 
     # A header row is recognised by its names; without one the columns are classification, basic, fringe.
     def locate_columns(records)
-      headers = records.first.last.map { |cell| cell.downcase.gsub(/[^a-z0-9]+/, "_").gsub(/\A_|_\z/, "") }
+      first = records.first.last
+      headers = first.map { |cell| cell.downcase.gsub(/[^a-z0-9]+/, "_").gsub(/\A_|_\z/, "") }
       named = headers.any? { |header| CLASSIFICATION_HEADERS.include?(header) || BASIC_HEADERS.include?(header) || FRINGE_HEADERS.include?(header) }
-      return [ { classification: 0, basic: 1, fringe: 2 }, records ] unless named
+      # A row with an amount in it is data, even when a classification code such as TRADE reads like a header name.
+      named &&= first.none? { |cell| AMOUNT.match?(cell.delete("$").strip) }
+      return [ { classification: 0, basic: 1, fringe: 2, width: 3 }, records ] unless named
 
       columns = {
         classification: headers.index { |header| CLASSIFICATION_HEADERS.include?(header) },
         basic: headers.index { |header| BASIC_HEADERS.include?(header) },
-        fringe: headers.index { |header| FRINGE_HEADERS.include?(header) }
+        fringe: headers.index { |header| FRINGE_HEADERS.include?(header) },
+        width: first.size
       }
       unless columns[:classification] && columns[:basic]
         raise Invalid, "Line #{records.first.first}: the header needs a classification column and a basic rate column."
@@ -146,6 +153,9 @@ module CertifiedPayroll
     def build_row(row, cells, columns, lookup, existing, seen)
       label = cells[columns[:classification]].to_s
       row.classification_name = label
+      if cells.size > columns[:width]
+        return row.error = "has #{cells.size} values but the rows take #{columns[:width]}. Put an amount that contains a comma in quotes, like \"1,017.48\"."
+      end
       return row.error = "has no classification." if label.empty?
 
       match = find_classification(label, lookup)
@@ -196,12 +206,14 @@ module CertifiedPayroll
     end
 
     def parse_rate(raw, name, required:)
-      text = raw.to_s.delete("$,").strip
-      if text.empty?
+      shown = raw.to_s.strip.delete_prefix("$").strip
+      if shown.empty?
         return required ? "has no #{name}." : BigDecimal("0")
       end
 
-      return "has a #{name} that isn't a dollar amount: “#{raw}”. Use a number such as 11.45." unless text.match?(/\A\d+(\.\d+)?\z/)
+      return "has a #{name} that isn't a dollar amount: “#{raw}”. Use a number such as 11.45." unless AMOUNT.match?(shown)
+
+      text = shown.delete(",")
       return "has a #{name} with more than 4 decimal places: “#{raw}”." if text.include?(".") && text.split(".").last.length > 4
 
       value = BigDecimal(text)

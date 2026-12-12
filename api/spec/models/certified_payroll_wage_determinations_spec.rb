@@ -143,6 +143,23 @@ RSpec.describe "Certified payroll wage determinations and rates" do
       expect(wd_new(project_regime: later, modification_number: "Rev 27", effective_on: Date.new(2027, 1, 2), ends_on: nil)).to be_valid
     end
 
+    it "refuses a date it can't read instead of treating it as no date" do
+      %w[not-a-date 2026-13-45 05/18/2026].each do |text|
+        record = wd_new(ends_on: text)
+        expect(record).not_to be_valid, -> { "expected #{text.inspect} to be refused" }
+        expect(record.errors[:ends_on].join).to include("isn't a valid date")
+      end
+      record = wd_new(effective_on: "tomorrow")
+      expect(record).not_to be_valid
+      expect(record.errors[:effective_on].join).to include("isn't a valid date")
+      expect(wd_new(ends_on: ["2026-05-31"])).not_to be_valid
+
+      # Null and a blank string both mean no end date, and a real date text is read as a date.
+      expect(wd_new(ends_on: nil)).to be_valid
+      expect(wd_new(ends_on: "")).to be_valid
+      expect(wd_new(ends_on: "2026-05-31").ends_on).to eq(Date.new(2026, 5, 31))
+    end
+
     it "keeps the end date after the start" do
       record = wd_new(ends_on: Date.new(2026, 1, 1))
       expect(record).not_to be_valid
@@ -170,7 +187,7 @@ RSpec.describe "Certified payroll wage determinations and rates" do
       record = wd!
       expect { record.destroy }.not_to change(described_class, :count)
       db_error(ActiveRecord::StatementInvalid, /kept, never deleted/) { described_class.where(id: record.id).delete_all }
-      db_error(ActiveRecord::StatementInvalid, /kept, never deleted|cannot be truncated/) do
+      db_error(ActiveRecord::StatementInvalid, /certified_payroll_wage_determinations are kept, never deleted/) do
         ApplicationRecord.connection.execute("TRUNCATE certified_payroll_wage_determinations CASCADE")
       end
       other_layer = CertifiedPayrollProjectRegime.create!(company: company, project: project, regime_key: "govguam_ch55",
@@ -207,6 +224,9 @@ RSpec.describe "Certified payroll wage determinations and rates" do
       db_error(ActiveRecord::StatementInvalid, /certified_payroll_wds_document_check/) { record.update_columns(source_document_sha256: "xyz") }
       db_error(ActiveRecord::StatementInvalid, /certified_payroll_wds_document_check/) { record.update_columns(source_document_content_type: "image/png") }
       db_error(ActiveRecord::StatementInvalid, /certified_payroll_wds_document_check/) { record.update_columns(source_document_byte_size: 11.megabytes) }
+      %i[source_document_sha256 source_document_byte_size source_document_content_type].each do |column|
+        db_error(ActiveRecord::StatementInvalid, /certified_payroll_wds_document_check/) { record.update_columns(column => nil) }
+      end
       db_error(ActiveRecord::RecordNotUnique, /idx_certified_payroll_wds_document_key/) do
         wd!(modification_number: "1", effective_on: Date.new(2026, 6, 1), ends_on: nil).update_columns(document.merge(source_document_uploaded_at: Time.current))
       end
@@ -266,6 +286,13 @@ RSpec.describe "Certified payroll wage determinations and rates" do
       expect(conformed.reload).to have_attributes(is_conformance: true, conformance_sf1444_status: "pending_dol")
       expect(conformed.tap { |record| record.conformance_sf1444_status = "maybe" }).not_to be_valid
       db_error(ActiveRecord::StatementInvalid, /certified_payroll_wd_rates_conformance_status_check/) { conformed.update_columns(conformance_sf1444_status: "maybe") }
+    end
+
+    it "refuses a retroactive date it can't read" do
+      record = described_class.new(company: company, wage_determination: wd, classification: classification!, basic_hourly_rate: "11", created_by: actor,
+        is_conformance: true, conformance_sf1444_status: "pending_dol", conformance_retroactive_from: "someday")
+      expect(record).not_to be_valid
+      expect(record.errors[:conformance_retroactive_from].join).to include("isn't a valid date")
     end
 
     it "takes only this company's classifications and an active one for a new rate" do
@@ -372,6 +399,12 @@ RSpec.describe "Certified payroll wage determinations and rates" do
       end
       db_error(ActiveRecord::StatementInvalid, /must keep covering/) do
         ApplicationRecord.connection.execute("UPDATE certified_payroll_project_regimes SET ends_on = '2026-03-01' WHERE id = #{layer.id}")
+      end
+      # Only a revision's own end date can refuse this one: both revisions still start inside the layer.
+      layer.reload
+      mod1.reload.update!(ends_on: Date.new(2026, 12, 31))
+      db_error(ActiveRecord::StatementInvalid, /must keep covering its wage determinations \(GU20260002 mod 1\)/) do
+        layer.update_columns(ends_on: Date.new(2026, 12, 30))
       end
       layer.update_columns(effective_on: Date.new(2025, 6, 1), ends_on: Date.new(2027, 6, 1))
       expect(layer.reload).to have_attributes(effective_on: Date.new(2025, 6, 1), ends_on: Date.new(2027, 6, 1))

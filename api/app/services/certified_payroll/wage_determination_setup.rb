@@ -32,7 +32,8 @@ module CertifiedPayroll
       attrs = Setup.normalize(attrs)
       Setup.with_open_switch!(project.company, revalidate: revalidate) do |locked, switch|
         project = lock_project!(locked, project.id)
-        layer = CertifiedPayrollProjectRegime.where(company_id: locked.id, project_id: project.id).lock.find_by(id: attrs[:project_regime_id])
+        layer = CertifiedPayrollProjectRegime.where(company_id: locked.id, project_id: project.id).lock
+          .find_by(id: scalar_id(attrs[:project_regime_id], "The regime layer"))
         raise Setup::Invalid, "Choose one of this project's regime layers." unless layer
 
         wd = CertifiedPayrollWageDetermination.new(Setup.slice(attrs, WD_ATTRIBUTES))
@@ -55,7 +56,8 @@ module CertifiedPayroll
       attrs = Setup.normalize(attrs)
       Setup.with_open_switch!(wage_determination.company, revalidate: revalidate) do |locked, switch|
         wd = lock_wd!(locked, wage_determination.id)
-        if attrs[:project_regime_id].present? && attrs[:project_regime_id].to_i != wd.project_regime_id
+        layer_id = scalar_id(attrs[:project_regime_id], "The regime layer")
+        if layer_id && layer_id != wd.project_regime_id
           raise Setup::Invalid, "A revision stays on its regime layer. Add a new revision on the other layer instead."
         end
 
@@ -71,6 +73,7 @@ module CertifiedPayroll
     # replaced document stays in storage (it is a retained record); the audit row
     # names the one it replaced.
     def attach_document!(wage_determination:, actor:, file:, revalidate: nil, storage: R2StorageService.new, ip_address: nil, user_agent: nil)
+      attempted_key = nil
       Current.prevent_view_as_side_effects!
       company = wage_determination.company
       # Checked before anything is stored; the locked check inside still decides.
@@ -86,10 +89,11 @@ module CertifiedPayroll
       key = StagingStoragePolicy.new_key(
         "certified_payroll/company_#{company.id}/wage_determinations/#{Time.current.utc.strftime('%Y/%m')}/#{SecureRandom.uuid}.pdf"
       )
-      stored_key = nil
+      # The key is fresh to this request, so anything found under it afterwards was written by it. Noted
+      # before the upload: a timeout can drop the response after the object is stored.
+      attempted_key = key
       # Written before the transaction so the company lock isn't held across the upload.
       storage.upload_immutable_private(key, validated.bytes, content_type: validated.content_type)
-      stored_key = key
       Setup.with_open_switch!(company, revalidate: revalidate) do |locked, switch|
         wd = lock_wd!(locked, wage_determination.id)
         previous = wd.document? ? { storage_key: wd.source_document_storage_key, sha256: wd.source_document_sha256, filename: wd.source_document_filename } : nil
@@ -106,8 +110,11 @@ module CertifiedPayroll
         }.compact, subject: wd.label)
         wd
       end
-    rescue StandardError
-      reconcile_failed_upload!(storage, wage_determination.company_id, stored_key) if stored_key
+    rescue StandardError => error
+      # Never remove an object this request didn't write: a key that already existed was someone else's.
+      unless attempted_key.nil? || error.is_a?(R2StorageService::ObjectAlreadyExistsError)
+        reconcile_failed_upload!(storage, wage_determination.company_id, attempted_key)
+      end
       raise
     end
 
@@ -115,7 +122,7 @@ module CertifiedPayroll
       attrs = Setup.normalize(attrs)
       Setup.with_open_switch!(wage_determination.company, revalidate: revalidate) do |locked, switch|
         wd = lock_wd!(locked, wage_determination.id)
-        classification = CertifiedPayrollClassification.where(company_id: locked.id).find_by(id: attrs[:classification_id])
+        classification = CertifiedPayrollClassification.where(company_id: locked.id).find_by(id: scalar_id(attrs[:classification_id], "The classification"))
         raise Setup::Invalid, "Choose one of this company's classifications." unless classification
 
         rate = CertifiedPayrollWdRate.new(Setup.slice(attrs, RATE_ATTRIBUTES))
@@ -135,7 +142,8 @@ module CertifiedPayroll
       Setup.with_open_switch!(rate.company, revalidate: revalidate) do |locked, switch|
         wd = lock_wd!(locked, rate.wage_determination_id)
         rate = CertifiedPayrollWdRate.where(company_id: locked.id, wage_determination_id: wd.id).lock.find(rate.id)
-        if attrs[:classification_id].present? && attrs[:classification_id].to_i != rate.classification_id
+        classification_id = scalar_id(attrs[:classification_id], "The classification")
+        if classification_id && classification_id != rate.classification_id
           raise Setup::Invalid, "A rate stays on its classification. Remove it and add a rate for the other classification instead."
         end
 
@@ -188,6 +196,16 @@ module CertifiedPayroll
 
     def persist!(record)
       Setup.persist!(record, overlap_message: OVERLAP)
+    end
+
+    # An id as sent: an integer or a string of digits. An array, hash or text that
+    # isn't a number is refused, not coerced; nil when nothing was sent.
+    def scalar_id(value, name)
+      return nil if value.nil? || (value.is_a?(String) && value.strip.empty?)
+      return value if value.is_a?(Integer) && value.positive?
+      return value.strip.to_i if value.is_a?(String) && value.strip.match?(/\A\d+\z/)
+
+      raise Setup::Invalid, "#{name} must be a number."
     end
 
     def lock_project!(company, project_id)

@@ -43,6 +43,7 @@ class CertifiedPayrollWageDetermination < ApplicationRecord
   validates :change_reason, inclusion: { in: CHANGE_REASONS }
   validates :effective_on, presence: true
   validate :no_control_characters
+  validate :dates_are_real_dates
   validate :source_url_is_web_address
   validate :ends_on_follows_effective_on
   validate :scoped_to_company_and_project
@@ -76,6 +77,23 @@ class CertifiedPayrollWageDetermination < ApplicationRecord
     end
   end
 
+  # A date that can't be read is cast to nil, which would silently clear an end date
+  # (an open-ended revision) or blank a start date. Say so instead. A blank string
+  # is the same as null: no end date.
+  def dates_are_real_dates
+    %i[effective_on ends_on].each do |attribute|
+      raw = read_attribute_before_type_cast(attribute.to_s)
+      next if raw.nil? || raw.to_s.strip.empty?
+
+      errors.add(attribute, "isn't a valid date (use YYYY-MM-DD)") unless self[attribute].is_a?(Date)
+    end
+  end
+
+  # The date rules below compare dates; they wait until both are dates or blank.
+  def dates_usable?
+    [ effective_on, ends_on ].all? { |value| value.nil? || value.is_a?(Date) }
+  end
+
   def source_url_is_web_address
     return if source_url.blank?
 
@@ -83,7 +101,7 @@ class CertifiedPayrollWageDetermination < ApplicationRecord
   end
 
   def ends_on_follows_effective_on
-    return unless effective_on && ends_on
+    return unless dates_usable? && effective_on && ends_on
 
     errors.add(:ends_on, "can't be before the revision takes effect") if ends_on < effective_on
   end
@@ -110,7 +128,7 @@ class CertifiedPayrollWageDetermination < ApplicationRecord
   # start after it ends, or run past its end. An open-ended revision runs to the
   # end of the layer, so it is fine under a layer that has an end date.
   def falls_inside_layer
-    return if project_regime.nil? || effective_on.blank?
+    return if project_regime.nil? || effective_on.blank? || !dates_usable?
 
     layer_start = project_regime.effective_on
     layer_end = project_regime.ends_on
@@ -131,7 +149,7 @@ class CertifiedPayrollWageDetermination < ApplicationRecord
   end
 
   def revision_does_not_overlap
-    return if project_regime_id.blank? || effective_on.blank?
+    return if project_regime_id.blank? || effective_on.blank? || !dates_usable?
     return if ends_on && ends_on < effective_on
 
     scope = self.class.where(project_regime_id: project_regime_id)

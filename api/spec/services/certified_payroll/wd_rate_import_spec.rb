@@ -89,6 +89,39 @@ RSpec.describe CertifiedPayroll::WdRateImport do
       expect(CertifiedPayrollWdRate.count).to eq(0)
     end
 
+    it "reports the physical line of a row after blank lines" do
+      result = import("classification,basic\nLAB,11\n\nOPR,oops\n")
+      expect(result.errors.sole).to include(line: 4)
+      expect(result.rows.map(&:line)).to eq([ 2, 4 ])
+      expect(import("LAB,11\n\n\n\nOPR,oops").errors.sole).to include(line: 5)
+    end
+
+    it "treats a row with an amount as data even when the classification code reads like a header name" do
+      CertifiedPayrollClassification.create!(company: company, code: "TRADE", name: "General trade", created_by: actor)
+      result = import("TRADE,11.45\n")
+      expect(result).to be_valid
+      expect(result.rows.sole).to have_attributes(classification_code: "TRADE", basic_hourly_rate: BigDecimal("11.45"), line: 1)
+      expect { import("Fringe,Trade\n1.25,LAB\n") }.to raise_error(described_class::Invalid, /header needs a classification column and a basic rate column/)
+    end
+
+    it "rejects extra cells that would shift the amounts, but keeps a quoted thousands amount and the two-cell form" do
+      expect(import("LAB,1,017.48,1.25").errors.sole[:message]).to include("has 4 values but the rows take 3", "Put an amount that contains a comma in quotes")
+      expect(import("classification,basic\nLAB,11.45,0.50\n").errors.sole[:message]).to include("has 3 values but the rows take 2")
+      expect(import("LAB,\"1,017.48\",1.25")).to be_valid
+      expect(import("LAB,\"1,017.48\"").rows.sole.basic_hourly_rate).to eq(BigDecimal("1017.48"))
+      expect(import("LAB,11.45")).to be_valid
+    end
+
+    it "rejects an amount whose commas aren't thousands separators" do
+      ["\"11,45\"", "\"1,01,748\"", "\"1,0174\"", "\",5\"", "\"1.234,56\""].each do |amount|
+        result = import("LAB,#{amount},1")
+        expect(result).not_to be_valid, -> { "expected #{amount} to be refused" }
+        expect(result.errors.sole[:message]).to include("isn't a dollar amount")
+      end
+      expect(import("LAB,\"1,017.48\",\"$1,000\"")).to be_valid
+      expect(import("LAB,$11.45,$0.50").rows.sole.fringe_hourly_rate).to eq(BigDecimal("0.5"))
+    end
+
     it "rejects negative, zero, oversized and over-precise amounts, naming the problem" do
       {
         "LAB,0,0" => "must be more than 0",

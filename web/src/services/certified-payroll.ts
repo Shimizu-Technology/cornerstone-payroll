@@ -1,4 +1,4 @@
-import api, { ApiError } from '@/services/api';
+import api, { ApiError, type BlobDownload } from '@/services/api';
 
 export type CertifiedPayrollRegimeKey = 'federal_dbra' | 'govguam_5gca_5801' | 'govguam_ch55' | 'guam_h2b_ccpwr';
 export type CertifiedPayrollProjectStatus = 'active' | 'completed' | 'archived';
@@ -199,7 +199,7 @@ export interface CertifiedPayrollClassificationInput {
 }
 
 const BASE = '/admin/certified_payroll';
-const wdPath = (projectId: number, wdId?: number) => `${BASE}/projects/${projectId}/wage_determinations${wdId === undefined ? '' : `/${wdId}`}`;
+const wdPath = (projectId: number, wdId?: number): string => `${BASE}/projects/${projectId}/wage_determinations${wdId === undefined ? '' : `/${wdId}`}`;
 
 /** The server answers 403 with this code on every endpoint while the module is off for the company. */
 export function isCertifiedPayrollOff(problem: unknown): boolean {
@@ -230,38 +230,38 @@ export const certifiedPayrollApi = {
   removeRegime(companyId: number, projectId: number, regimeId: number) {
     return api.delete<void>(`${BASE}/projects/${projectId}/regimes/${regimeId}`, { companyId });
   },
-  listWageDeterminations(companyId: number, projectId: number, signal?: AbortSignal) {
+  listWageDeterminations(companyId: number, projectId: number, signal?: AbortSignal): Promise<WageDeterminationsResponse> {
     return api.get<WageDeterminationsResponse>(wdPath(projectId), undefined, { companyId, signal });
   },
-  createWageDetermination(companyId: number, projectId: number, payload: WageDeterminationInput) {
+  createWageDetermination(companyId: number, projectId: number, payload: WageDeterminationInput): Promise<{ wage_determination: WageDeterminationRecord }> {
     return api.post<{ wage_determination: WageDeterminationRecord }>(wdPath(projectId), payload, { companyId });
   },
-  updateWageDetermination(companyId: number, projectId: number, wdId: number, payload: WageDeterminationInput) {
+  updateWageDetermination(companyId: number, projectId: number, wdId: number, payload: WageDeterminationInput): Promise<{ wage_determination: WageDeterminationRecord }> {
     return api.patch<{ wage_determination: WageDeterminationRecord }>(wdPath(projectId, wdId), payload, { companyId });
   },
-  uploadWageDeterminationDocument(companyId: number, projectId: number, wdId: number, file: File) {
+  uploadWageDeterminationDocument(companyId: number, projectId: number, wdId: number, file: File): Promise<{ wage_determination: WageDeterminationRecord }> {
     const form = new FormData();
     form.append('file', file);
     return api.postForm<{ wage_determination: WageDeterminationRecord }>(`${wdPath(projectId, wdId)}/document`, form, { companyId });
   },
-  downloadWageDeterminationDocument(companyId: number, projectId: number, wdId: number) {
+  downloadWageDeterminationDocument(companyId: number, projectId: number, wdId: number): Promise<BlobDownload> {
     return api.getBlobWithParams(`${wdPath(projectId, wdId)}/document`, undefined, { companyId });
   },
-  addRate(companyId: number, projectId: number, wdId: number, payload: WdRateInput) {
+  addRate(companyId: number, projectId: number, wdId: number, payload: WdRateInput): Promise<{ rate: WdRateRecord }> {
     return api.post<{ rate: WdRateRecord }>(`${wdPath(projectId, wdId)}/rates`, payload, { companyId });
   },
-  updateRate(companyId: number, projectId: number, wdId: number, rateId: number, payload: WdRateInput) {
+  updateRate(companyId: number, projectId: number, wdId: number, rateId: number, payload: WdRateInput): Promise<{ rate: WdRateRecord }> {
     return api.patch<{ rate: WdRateRecord }>(`${wdPath(projectId, wdId)}/rates/${rateId}`, payload, { companyId });
   },
-  removeRate(companyId: number, projectId: number, wdId: number, rateId: number) {
+  removeRate(companyId: number, projectId: number, wdId: number, rateId: number): Promise<void> {
     return api.delete<void>(`${wdPath(projectId, wdId)}/rates/${rateId}`, { companyId });
   },
   /** Reads and checks pasted rates without saving anything. */
-  previewRateImport(companyId: number, projectId: number, wdId: number, text: string) {
+  previewRateImport(companyId: number, projectId: number, wdId: number, text: string): Promise<{ import: RateImportPreview; committed: false }> {
     return api.post<{ import: RateImportPreview; committed: false }>(`${wdPath(projectId, wdId)}/rates/import`, { text }, { companyId });
   },
   /** Saves every row, or none when any row has an error. */
-  commitRateImport(companyId: number, projectId: number, wdId: number, text: string) {
+  commitRateImport(companyId: number, projectId: number, wdId: number, text: string): Promise<{ import: RateImportPreview; committed: true; wage_determination: WageDeterminationRecord }> {
     return api.post<{ import: RateImportPreview; committed: true; wage_determination: WageDeterminationRecord }>(
       `${wdPath(projectId, wdId)}/rates/import`, { text, commit: true }, { companyId },
     );

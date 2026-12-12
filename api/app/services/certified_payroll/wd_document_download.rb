@@ -29,7 +29,7 @@ module CertifiedPayroll
       end
 
       Result.new(bytes: bytes, filename: wd.source_document_filename, content_type: wd.source_document_content_type)
-    rescue R2StorageService::DownloadError => error
+    rescue R2StorageService::DownloadError, Seahorse::Client::NetworkingError => error
       Rails.error.report(error, handled: true)
       raise IntegrityError, "The stored file could not be retrieved. Please try again or contact Cornerstone."
     end

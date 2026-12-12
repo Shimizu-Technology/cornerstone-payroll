@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent } from 'react';
+import { useRef, useState, type ChangeEvent } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -41,8 +41,11 @@ export function WdRateImport({ companyId, projectId, wageDetermination, onImport
   const [preview, setPreview] = useState<RateImportPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // Bumped on every edit, so a check that finishes after the text changed is dropped.
+  const inputVersion = useRef(0);
 
   function edit(value: string) {
+    inputVersion.current += 1;
     setText(value);
     setError('');
     if (value !== checkedText) setPreview(null);
@@ -60,13 +63,16 @@ export function WdRateImport({ companyId, projectId, wageDetermination, onImport
   }
 
   async function check() {
+    const version = inputVersion.current;
     setBusy(true);
     setError('');
     try {
       const result = await certifiedPayrollApi.previewRateImport(companyId, projectId, wageDetermination.id, text);
+      if (version !== inputVersion.current) return;
       setPreview(result.import);
       setCheckedText(text);
     } catch (problem) {
+      if (version !== inputVersion.current) return;
       setPreview(null);
       setError(problem instanceof Error && problem.message ? problem.message : 'The rates could not be checked.');
     } finally {

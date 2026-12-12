@@ -24,7 +24,8 @@ module Api
             render json: {
               can_manage: can_manage?,
               wage_determinations: determinations.map { |record| present(record) },
-              classifications: CertifiedPayrollClassification.where(company_id: current_company.id, status: "active").ordered
+              classifications: CertifiedPayrollClassification.where(company_id: current_company.id, status: "active")
+                .includes(:timekeeping_work_category).ordered
                 .map { |record| ::CertifiedPayroll::SetupPresenter.classification(record) }
             }
           end

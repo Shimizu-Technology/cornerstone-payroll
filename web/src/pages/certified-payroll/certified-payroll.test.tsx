@@ -671,6 +671,38 @@ describe('certified payroll setup screens', () => {
       }, { companyId: 7 }));
     });
 
+    it('shows each rate’s own values when another rate’s editor is opened, and saves them to that rate', async () => {
+      page({ wage_determinations: [revision({ rates: [rate(), rate({ id: 302, classification_id: 42, classification_code: 'LAB', classification_name: 'Laborer: Common or General', basic_hourly_rate: '11.45', fringe_hourly_rate: '0.00' })] })] });
+      vi.mocked(api.patch).mockResolvedValue({ rate: rate({ id: 302 }) });
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      await user.click(await screen.findByRole('button', { name: 'Edit the Carpenter (Form Work Only) rate on GU20260002 Mod 1' }));
+      expect((screen.getByLabelText('Basic hourly rate') as HTMLInputElement).value).toBe('17.48');
+      await user.click(screen.getByRole('button', { name: 'Edit the Laborer: Common or General rate on GU20260002 Mod 1' }));
+
+      const form = screen.getByRole('form', { name: 'Edit rate for Laborer: Common or General on GU20260002 Mod 1' });
+      expect((within(form).getByLabelText('Basic hourly rate') as HTMLInputElement).value).toBe('11.45');
+      expect((within(form).getByLabelText('Fringe hourly rate') as HTMLInputElement).value).toBe('0.00');
+      await user.click(within(form).getByRole('button', { name: 'Save rate' }));
+      await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/admin/certified_payroll/projects/21/wage_determinations/201/rates/302',
+        expect.objectContaining({ basic_hourly_rate: '11.45', fringe_hourly_rate: '0.00' }), { companyId: 7 }));
+    });
+
+    it('can’t open another rate editor while a save is in flight', async () => {
+      page({ wage_determinations: [revision({ rates: [rate(), rate({ id: 302, classification_id: 42, classification_name: 'Laborer: Common or General' })] })] });
+      let release: (value: unknown) => void = () => undefined;
+      vi.mocked(api.patch).mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+      const user = userEvent.setup();
+      renderAt('/companies/7/certified-payroll/projects/21');
+
+      await user.click(await screen.findByRole('button', { name: 'Edit the Carpenter (Form Work Only) rate on GU20260002 Mod 1' }));
+      await user.click(screen.getByRole('button', { name: 'Save rate' }));
+      await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(1));
+      expect((screen.getByRole('button', { name: 'Edit the Laborer: Common or General rate on GU20260002 Mod 1' }) as HTMLButtonElement).disabled).toBe(true);
+      release({ rate: rate() });
+    });
+
     it('marks a conformed rate and shows its pending status', async () => {
       page({ wage_determinations: [revision({ rates: [rate({ is_conformance: true, conformance_sf1444_status: 'pending_dol', conformance_retroactive_from: '2026-05-18' })] })] });
       renderAt('/companies/7/certified-payroll/projects/21');
@@ -790,6 +822,26 @@ describe('certified payroll setup screens', () => {
 
         expect(await within(panel).findByText(/Nothing was changed/)).toBeTruthy();
         expect(within(panel).getByText(/Line 3 doesn’t match any classification/)).toBeTruthy();
+        expect(within(panel).queryByRole('button', { name: /^Import \d/ })).toBeNull();
+      });
+
+      it('drops a check that finishes after the text was changed', async () => {
+        page();
+        let release: (value: unknown) => void = () => undefined;
+        vi.mocked(api.post).mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+        const user = userEvent.setup();
+        renderAt('/companies/7/certified-payroll/projects/21');
+
+        const panel = await openImport(user);
+        const box = within(panel).getByLabelText('Rates to import for GU20260002 Mod 1');
+        await user.click(box);
+        await user.paste('LAB,11.45');
+        await user.click(within(panel).getByRole('button', { name: 'Check rates' }));
+        await user.type(box, '0');
+        release({ import: good, committed: false });
+
+        await waitFor(() => expect((within(panel).getByRole('button', { name: 'Check rates' }) as HTMLButtonElement).disabled).toBe(false));
+        expect(within(panel).queryByRole('region', { name: 'What the import will do' })).toBeNull();
         expect(within(panel).queryByRole('button', { name: /^Import \d/ })).toBeNull();
       });
 

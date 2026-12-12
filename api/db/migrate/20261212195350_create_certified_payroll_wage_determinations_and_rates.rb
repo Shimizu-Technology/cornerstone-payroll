@@ -112,9 +112,9 @@ class CreateCertifiedPayrollWageDeterminationsAndRates < ActiveRecord::Migration
           AND source_document_uploaded_at IS NULL AND source_document_uploaded_by_user_id IS NULL)
         OR (source_document_storage_key IS NOT NULL AND char_length(source_document_storage_key) >= 1
           AND source_document_filename IS NOT NULL AND char_length(source_document_filename) >= 1
-          AND source_document_content_type = 'application/pdf'
-          AND source_document_byte_size BETWEEN 1 AND #{MAX_DOCUMENT_BYTES}
-          AND source_document_sha256 ~ '^[0-9a-f]{64}$'
+          AND source_document_content_type IS NOT NULL AND source_document_content_type = 'application/pdf'
+          AND source_document_byte_size IS NOT NULL AND source_document_byte_size BETWEEN 1 AND #{MAX_DOCUMENT_BYTES}
+          AND source_document_sha256 IS NOT NULL AND source_document_sha256 ~ '^[0-9a-f]{64}$'
           AND source_document_uploaded_at IS NOT NULL AND source_document_uploaded_by_user_id IS NOT NULL)
       SQL
       # Two revisions of one layer never apply on the same date.
