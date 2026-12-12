@@ -1,7 +1,7 @@
 # Follow-up: set up a client's web address from the app
 
 **Status:** future goal, not scheduled. Leon asked for it on December 12, 2026, after the MoSa's go-live demo.
-**Today:** turning on **Company web address** (Turn employee app on or off) only sets `subdomain_enabled`. Shimizu Technology then sets up DNS, the Netlify alias and Clerk by hand, following [Activate a client employee subdomain](../CLIENT_SUBDOMAIN_ACTIVATION.md). Until `<slug>.shimizu-technology.com` actually opens the employee app, `EmployeeLinks::SubdomainReadiness` keeps invites and emails on the main employee app address, and the switch page says "Not live yet".
+**Today:** turning on **Company web address** (Turn employee app on or off) only sets `subdomain_enabled`. Shimizu Technology then sets up DNS, the Netlify alias and Clerk by hand, following [Activate a client employee subdomain](../CLIENT_SUBDOMAIN_ACTIVATION.md). Until `<slug>.shimizu-technology.com` actually opens the employee app, `EmployeeLinks::SubdomainReadiness` holds back invites and printed sign-up codes, and the switch page says "Not live yet".
 
 ## Goal
 

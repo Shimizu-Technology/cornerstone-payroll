@@ -175,7 +175,8 @@ module EmployeeAppRolloutActions
     # Printed codes are staff-only (EmployeeLinks.require_code_issuer!),
     # refused here as a 403 before any invite in a wave is attempted.
     EmployeeLinks.require_code_issuer!(current_user, current_company) if delivery == "code"
-    if delivery == "code" && !EmployeeLinks::AppUrl.origin_for(current_company)
+    EmployeeLinks::AppUrl.require_live_address!(current_company)
+    if delivery == "code" && !EmployeeLinks::AppUrl.link_origin_for(current_company)
       raise EmployeeLinks::Error, "The employee app address isn't set up for this company."
     end
 

@@ -12,7 +12,7 @@ RSpec.describe EmployeeLinks::SubdomainReadiness do
   let(:cache) { ActiveSupport::Cache::MemoryStore.new }
 
   before do
-    allow(Rails).to receive(:cache).and_return(cache)
+    allow(RequestPathCache).to receive(:store).and_return(cache)
     allow(described_class).to receive(:probing?).and_return(true)
   end
 
@@ -53,6 +53,12 @@ RSpec.describe EmployeeLinks::SubdomainReadiness do
       end
     end
 
+    it "never checks a malformed or reserved slug" do
+      expect(described_class.ready?("evil.example/x#")).to be(false)
+      expect(described_class.ready?("payroll")).to be(false)
+      expect(a_request(:get, /.*/)).not_to have_been_made
+    end
+
     it "treats an enabled address as live in tests and a local production copy, without a request" do
       allow(described_class).to receive(:probing?).and_call_original
 
@@ -66,31 +72,40 @@ RSpec.describe EmployeeLinks::SubdomainReadiness do
 
     before { enable_employee_app!(company, subdomain: true) }
 
-    it "uses the shared employee app until the company's address opens, then the address" do
+    it "has no invite link while the company's address is on but not live, then uses the address" do
       stub_request(:get, host_url).to_raise(SocketError)
       expect(EmployeeLinks::AppUrl.subdomain_live?(company)).to be(true)
       expect(EmployeeLinks::AppUrl.subdomain_ready?(company)).to be(false)
-      expect(EmployeeLinks::AppUrl.invite_url(company, path: "activate", secret: "s3cret"))
-        .to eq("#{EmployeeLinkHelpers::APP_URL}/activate#token=s3cret")
-      expect(EmployeeLinks::AppUrl.sign_up_redirect_url(company)).to eq("#{EmployeeLinkHelpers::APP_URL}/sign-up")
+      expect(EmployeeLinks::AppUrl.invite_url(company, path: "activate", secret: "s3cret")).to be_nil
+      expect(EmployeeLinks::AppUrl.entry_url(company, path: "activate")).to be_nil
+      expect { EmployeeLinks::AppUrl.require_live_address!(company) }
+        .to raise_error(EmployeeLinks::Error, EmployeeLinks::AppUrl::NOT_LIVE)
+      # Signed-in employees and sign-up redirects keep the address: those requests come from it.
+      expect(EmployeeLinks::AppUrl.origin_for(company)).to eq("https://coral-ready.shimizu-technology.com")
 
       cache.clear
       stub_request(:get, host_url).to_return(status: 200, body: app_html)
       expect(EmployeeLinks::AppUrl.invite_url(company, path: "activate", secret: "s3cret"))
         .to eq("https://coral-ready.shimizu-technology.com/activate#token=s3cret")
+      expect { EmployeeLinks::AppUrl.require_live_address!(company) }.not_to raise_error
+    end
+
+    it "refuses an invite before writing anything while the address isn't live" do
+      stub_request(:get, host_url).to_raise(SocketError)
+      staff = create(:user, role: :admin, company: company)
+      employee = create(:employee, company: company, email: "tala@example.net")
+
+      expect { invite!(employee, actor: staff) }.to raise_error(EmployeeLinks::Error, EmployeeLinks::AppUrl::NOT_LIVE)
+      expect { invite!(employee, actor: staff, delivery: "code") }.to raise_error(EmployeeLinks::Error, EmployeeLinks::AppUrl::NOT_LIVE)
+      expect(EmployeeAccountLink.where(employee: employee)).to be_empty
     end
 
     it "never checks an address that is turned off" do
       company.client_operating_profiles.sole.update_columns(options: { "subdomain_enabled" => false })
 
-      expect(EmployeeLinks::AppUrl.origin_for(company)).to eq(EmployeeLinkHelpers::APP_URL)
+      expect(EmployeeLinks::AppUrl.entry_url(company, path: "activate")).to eq("#{EmployeeLinkHelpers::APP_URL}/activate")
+      expect { EmployeeLinks::AppUrl.require_live_address!(company) }.not_to raise_error
       expect(a_request(:get, host_url)).not_to have_been_made
-    end
-
-    it "accepts sign-up from the shared employee app or the company's own address, never another client's" do
-      expect(EmployeeLinks.activation_origin_allowed?(company, EmployeeLinkHelpers::APP_URL)).to be(true)
-      expect(EmployeeLinks.activation_origin_allowed?(company, "https://coral-ready.shimizu-technology.com")).to be(true)
-      expect(EmployeeLinks.activation_origin_allowed?(company, "https://other-client.shimizu-technology.com")).to be(false)
     end
   end
 end

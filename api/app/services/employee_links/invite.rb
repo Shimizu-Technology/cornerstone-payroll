@@ -36,6 +36,7 @@ module EmployeeLinks
       EmployeeLinks.require_invitation_management!(@actor, company)
       EmployeeLinks.require_code_issuer!(@actor, company) if @delivery == "code"
       EmployeeAppSwitch::Enforcement.warm_attestation!(company)
+      AppUrl.require_live_address!(company)
 
       result = ApplicationRecord.transaction do
         EmployeeLinks.lock_for_issuance!(company)
@@ -114,7 +115,7 @@ module EmployeeLinks
         end
         raise Error, messages.uniq.join("; ")
       end
-      raise Error, "The employee app address isn't set up for this company" unless AppUrl.origin_for(@employee.company)
+      raise Error, "The employee app address isn't set up for this company" unless AppUrl.link_origin_for(@employee.company)
 
       EmployeeContactValidator.record_same_person_confirmation_audit!(
         employee: @employee, result: validation, actor: @actor, company: @employee.company,

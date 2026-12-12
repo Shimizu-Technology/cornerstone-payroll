@@ -25,11 +25,12 @@ const TAX_FORMS = 'employee_portal.features.tax_forms';
 const MASTER = 'employee_portal_enabled';
 const SUBDOMAIN = 'subdomain_enabled';
 
-// Turning the web address on doesn't set it up: DNS, hosting and sign-in are done by hand.
+// Turning the web address on doesn't set it up: DNS, hosting and sign-in are done by hand,
+// and invites wait until the address opens the employee app.
 function subdomainSetupNote(host: string | null | undefined): string {
   return `Shimizu Technology also has to set up ${host ?? "the company's web address"} before employees can use it. `
     + "Let Shimizu Technology know when you turn this on. They'll confirm when it's live, usually within a business day. "
-    + 'Until then, invites and emails use the main employee app address.';
+    + "Until then, invites and sign-up codes can't go out.";
 }
 
 function formatDateTime(value: string | null): string {
@@ -416,11 +417,11 @@ function SwitchItem({ row, names, company, masterOn, taxFormsOn, onChange }: {
         {subdomain && !row.on && <p className="mt-1 text-sm text-neutral-700">{subdomainSetupNote(company.subdomain_host)}</p>}
         {notLiveYet && (
           <p className="mt-1 text-sm text-neutral-700">
-            {company.subdomain_host ?? "The company's web address"} doesn't open the employee app yet. Until it does, invites and emails use the main employee app address.
+            {company.subdomain_host ?? "The company's web address"} doesn't open the employee app yet, so invites and sign-up codes can't go out. If you haven't already, let Shimizu Technology know.
           </p>
         )}
         {subdomain && row.on && company.subdomain_ready === true && company.subdomain_host && (
-          <p className="mt-1 text-sm text-neutral-700">Live. New invites and emails use {company.subdomain_host}.</p>
+          <p className="mt-1 text-sm text-neutral-700">Live. Invites and sign-up codes use {company.subdomain_host}.</p>
         )}
         {!row.on && !needsMaster && needsTaxForms && <p className="mt-1 text-sm text-neutral-700">Turn on Tax forms first.</p>}
         {!row.on && needsMaster && <p className="mt-1 text-sm text-neutral-600">Turn on the employee app first.</p>}
@@ -455,7 +456,7 @@ function ChangeDialog({ row, on, state, names, mutate, showDiagnostics, onClose,
     <ReasonDialog
       title={`${on ? 'Turn on' : 'Turn off'} ${row.label}`}
       description={on
-        ? `${row.description} This takes effect today for ${state.company.name}.${row.key === SUBDOMAIN ? ` ${subdomainSetupNote(state.company.subdomain_host)}` : ''}`
+        ? row.key === SUBDOMAIN ? `${row.description} ${subdomainSetupNote(state.company.subdomain_host)}` : `${row.description} This takes effect today for ${state.company.name}.`
         : `Employees lose this right away. ${alsoOff.length ? `This also turns off: ${alsoOff.join(', ')}.` : ''}`}
       confirmLabel={on ? 'Turn on' : 'Turn off'}
       danger={!on}
