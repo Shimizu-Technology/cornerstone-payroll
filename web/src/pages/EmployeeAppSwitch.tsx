@@ -2,7 +2,7 @@ import { formatGuamDateTime } from '@/lib/utils';
 import { formatDate } from '@/lib/display-date';
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
 import { isReverificationCancelledError } from '@clerk/react/errors';
-import { CheckCircle2, ChevronDown, CircleAlert, Lock, ShieldAlert, XCircle } from 'lucide-react';
+import { CheckCircle2, ChevronDown, CircleAlert, CircleMinus, Lock, ShieldAlert, XCircle } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { Alert } from '@/components/ui/alert';
@@ -22,6 +22,7 @@ import {
 
 const SELF_SERVICE_W4 = 'employee_portal.features.w4_requests';
 const TAX_FORMS = 'employee_portal.features.tax_forms';
+const DELIVERY_CONSENT = 'employee_portal.features.delivery_consent';
 const MASTER = 'employee_portal_enabled';
 const SUBDOMAIN = 'subdomain_enabled';
 
@@ -122,6 +123,13 @@ function CompanySwitch({ companyId }: { companyId: number }) {
   const names = Object.fromEntries(checks.map((check) => [check.key, plainName(check)]));
   const master = state.switches.find((item) => item.key === MASTER);
   const taxFormsOn = state.switches.some((item) => item.key === TAX_FORMS && item.on);
+  // A check only one optional feature needs isn't a problem while that feature is off.
+  const offFeature = (check: ReadinessCheck): string | null => {
+    const feature = state.readiness.w4_checks?.includes(check) ? SELF_SERVICE_W4 : check.key === 'consent' ? DELIVERY_CONSENT : null;
+    const row = feature ? state.switches.find((item) => item.key === feature) : undefined;
+    return row && !row.on ? row.label : null;
+  };
+  const inUse = checks.filter((check) => !offFeature(check));
 
   return (
     <>
@@ -137,7 +145,7 @@ function CompanySwitch({ companyId }: { companyId: number }) {
           </Alert>
         )}
 
-        {master && <ReadinessSummary master={master} checks={checks} names={names} />}
+        {master && <ReadinessSummary master={master} checks={inUse} names={names} />}
 
         <Card>
           <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -149,7 +157,8 @@ function CompanySwitch({ companyId }: { companyId: number }) {
           </CardHeader>
           <CardContent>
             <ul className="divide-y divide-neutral-100">
-              {checks.map((check) => <CheckRow key={check.key} check={check} scope={state.readiness.w4_checks?.includes(check) ? 'Needed for self-service Form W-4' : scopeOf(check.key)} showDiagnostics={isSuperAdmin} />)}
+              {checks.map((check) => <CheckRow key={check.key} check={check} scope={state.readiness.w4_checks?.includes(check) ? 'Needed for self-service Form W-4' : scopeOf(check.key)}
+                offFeature={offFeature(check)} showDiagnostics={isSuperAdmin} />)}
             </ul>
           </CardContent>
         </Card>
@@ -304,27 +313,34 @@ function hasPlainCheckDetail(check: ReadinessCheck): boolean {
   return copy?.owner === 'Cornerstone' || copy?.showDetail === true || check.status === 'waived';
 }
 
-function CheckRow({ check, scope, showDiagnostics }: { check: ReadinessCheck; scope: string | null; showDiagnostics: boolean }) {
+function CheckRow({ check, scope, offFeature, showDiagnostics }: {
+  check: ReadinessCheck; scope: string | null; offFeature: string | null; showDiagnostics: boolean;
+}) {
   const owner = CHECK_COPY[check.key]?.owner ?? 'Shimizu Technology';
+  // Unfinished, but only needed to turn on a feature that's off: not a problem today.
+  const notNeeded = check.status === 'failed' && offFeature !== null;
   // Cornerstone's own checks and waivers explain themselves in plain words;
   // the platform checks name server settings, so they stay in the details.
   const plainDetail = hasPlainCheckDetail(check);
   const icon = check.status === 'passed'
     ? <CheckCircle2 className="h-5 w-5 text-success-700" aria-hidden="true" />
-    : check.status === 'waived'
+    : notNeeded
+      ? <CircleMinus className="h-5 w-5 text-neutral-500" aria-hidden="true" />
+      : check.status === 'waived'
       ? <ShieldAlert className="h-5 w-5 text-warning-700" aria-hidden="true" />
       : <XCircle className="h-5 w-5 text-danger-700" aria-hidden="true" />;
-  const label = check.status === 'passed' ? 'Passed' : check.status === 'waived' ? waivedLabel(check.key) : 'Not ready';
+  const label = check.status === 'passed' ? 'Passed' : notNeeded ? 'Not needed' : check.status === 'waived' ? waivedLabel(check.key) : 'Not ready';
   return (
     <li className="flex gap-3 py-3">
       <span className="mt-0.5 shrink-0">{icon}</span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <p className="font-medium text-neutral-900 [overflow-wrap:anywhere]">{plainName(check)}</p>
-          <Badge variant={check.status === 'passed' ? 'success' : check.status === 'waived' ? 'warning' : 'danger'}>{label}</Badge>
+          <Badge variant={check.status === 'passed' ? 'success' : notNeeded ? 'default' : check.status === 'waived' ? 'warning' : 'danger'}>{label}</Badge>
         </div>
         {scope && <p className="text-xs font-medium text-neutral-500">{scope}</p>}
-        {check.status === 'failed' && <p className="mt-1 text-xs font-semibold text-neutral-600">{owner} fixes this</p>}
+        {notNeeded && <p className="mt-1 text-sm text-neutral-700">Not needed while {offFeature} is off.</p>}
+        {check.status === 'failed' && !notNeeded && <p className="mt-1 text-xs font-semibold text-neutral-600">{owner} fixes this</p>}
         {check.detail && plainDetail && <p className="mt-1 text-sm text-neutral-700 [overflow-wrap:anywhere]">{check.detail}</p>}
         {showDiagnostics && check.status !== 'passed' && check.detail && !plainDetail && (
           <details className="mt-1 text-sm">

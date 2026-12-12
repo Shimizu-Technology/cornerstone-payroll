@@ -117,13 +117,20 @@ RSpec.describe EmployeeLinks::Invite, type: :request do
   end
 
   describe EmployeeLinks::Unlock do
-    it "is staff only" do
+    it "is for staff and the company's client managers, not viewers or unassigned clients" do
       link = invite!(employee, actor: staff).link
       link.update_columns(failed_activation_attempts: 5, activation_locked_until: 1.day.from_now)
-      client = create(:user, role: :client, company: company)
+      unassigned = create(:user, role: :client, company: company)
+      viewer = create(:user, role: :client, company: company, client_access_level: "viewer")
+      manager = create(:user, role: :client, company: company)
+      [ viewer, manager ].each { |user| CompanyAssignment.create!(user: user, company: company) }
 
-      expect { as_staff_in(company) { described_class.call(link: link, actor: client) } }.to raise_error(EmployeeLinks::Forbidden)
+      [ unassigned, viewer ].each do |actor|
+        expect { as_staff_in(company) { described_class.call(link: link, actor: actor) } }.to raise_error(EmployeeLinks::Forbidden)
+      end
       expect(link.reload.failed_activation_attempts).to eq(5)
+      as_staff_in(company) { described_class.call(link: link, actor: manager) }
+      expect(link.reload).to have_attributes(failed_activation_attempts: 0, activation_locked_until: nil)
     end
   end
 end

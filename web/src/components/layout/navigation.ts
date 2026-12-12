@@ -151,6 +151,10 @@ export interface NavigationCompany {
   organization_id?: number;
   historical_payroll_enabled?: boolean;
   firm_ops_enabled?: boolean;
+  /** Staff only: the phone clock has been on for this client at some point. */
+  timekeeping_used?: boolean;
+  /** Staff only: this client has an active AIRE connection. */
+  aire_source_active?: boolean;
   practice_portal?: boolean;
   test_workspace?: boolean;
   payroll_environment?: string;
@@ -277,6 +281,13 @@ const TAX_INELIGIBLE_ROLES = new Set(['client', 'employee', 'portal_employee', '
 
 const isDemoCompanyStaff = (ctx: NavigationContext) =>
   Boolean(ctx.activeCompanyId) && ctx.activeCompany?.demo === true && !ctx.isClient;
+
+/**
+ * The timekeeping pages, for a demo client whose phone clock has been on (its history stays
+ * reviewable after it's turned off). A missing hint leaves them visible.
+ */
+const usesTimekeeping = (ctx: NavigationContext) =>
+  permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.activeCompany?.timekeeping_used !== false;
 
 /** Mirrors Company#practice_copy?: a test workspace that isn't a demo company. */
 const isPracticeCopy = (ctx: NavigationContext) =>
@@ -708,7 +719,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'client',
     href: (ctx) =>
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-review` : '/timekeeping-review',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientConfiguration,
     icon: Clock,
     keywords: ['timekeeping', 'shift review', 'corrections', 'punches', 'missed punch', 'clock in', 'timecard'],
     matchesTab: (tab) => tab !== 'report',
@@ -721,7 +732,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'client',
     href: (ctx) =>
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-schedule` : '/timekeeping-schedule',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
+    visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientAdministration,
     icon: CalendarPlus,
     keywords: ['timekeeping', 'weekly schedule', 'shifts', 'presets', 'roster'],
   },
@@ -733,7 +744,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'client',
     href: (ctx) =>
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-team` : '/timekeeping-team',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientConfiguration,
     icon: UsersRound,
     keywords: ['timekeeping', 'team', 'whos working', 'attendance', 'activity'],
   },
@@ -749,7 +760,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
       ctx.activeCompanyId
         ? `/companies/${ctx.activeCompanyId}/timekeeping-work-details`
         : '/timekeeping-work-details',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientConfiguration,
     icon: ClipboardPen,
     keywords: ['timekeeping', 'work details', 'unassigned', 'day logs', 'split work', 'log my day'],
   },
@@ -765,7 +776,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
       ctx.activeCompanyId
         ? `/companies/${ctx.activeCompanyId}/timekeeping-hours-report`
         : '/timekeeping-hours-report',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientConfiguration,
     icon: Clock3,
     keywords: ['timekeeping', 'hours report', 'staff hours', 'exports', 'data quality'],
   },
@@ -779,7 +790,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'client',
     href: (ctx) =>
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-assignments` : '/timekeeping-assignments',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
+    visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientAdministration,
     icon: CalendarRange,
     keywords: ['timekeeping', 'schedules', 'assignments', 'work choices'],
   },
@@ -794,7 +805,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
       ctx.activeCompanyId
         ? `/companies/${ctx.activeCompanyId}/timekeeping-practice-choices`
         : '/timekeeping-practice-choices',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
+    visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientAdministration,
     icon: ListTree,
     keywords: ['timekeeping', 'practice', 'clients', 'categories', 'tasks', 'choices'],
   },
@@ -809,7 +820,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
       ctx.activeCompanyId
         ? `/companies/${ctx.activeCompanyId}/timekeeping-staff-time-history`
         : '/timekeeping-staff-time-history',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
+    visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientAdministration,
     icon: FolderClock,
     keywords: ['timekeeping', 'tax', 'history', 'import', 'reconcile', 'staff time'],
   },
@@ -822,7 +833,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'client',
     href: (ctx) =>
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-kiosks` : '/timekeeping-kiosks',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientAdministration,
+    visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientAdministration,
     icon: Tablet,
     keywords: ['timekeeping', 'kiosks', 'site kiosks', 'clock', 'tablet'],
   },
@@ -837,7 +848,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
         ? `/companies/${ctx.activeCompanyId}/timekeeping-review?tab=report`
         : '/timekeeping-review?tab=report',
     alsoAt: ['/companies/:companyId/timekeeping-workforce-exports', '/timekeeping-workforce-exports'],
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientConfiguration,
     icon: FileDown,
     keywords: ['timekeeping', 'hours', 'hours report', 'exports', 'workforce'],
     matchesTab: (tab) => tab === 'report',
@@ -852,7 +863,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
       ctx.activeCompanyId
         ? `/companies/${ctx.activeCompanyId}/timekeeping-activity-history`
         : '/timekeeping-activity-history',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientConfiguration,
     icon: History,
     keywords: ['timekeeping', 'activity', 'history', 'audit'],
   },
@@ -864,7 +875,8 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     group: 'time',
     scope: 'client',
     href: () => '/app/aire-history-approval',
-    visible: (ctx) => (ctx.isAdmin || ctx.isAccountant) && ctx.hasCapability('payroll_operations'),
+    visible: (ctx) =>
+      (ctx.isAdmin || ctx.isAccountant) && ctx.hasCapability('payroll_operations') && ctx.activeCompany?.aire_source_active !== false,
     icon: FileClock,
     keywords: ['aire', 'review aire history', 'history', 'approval', 'time tracking', 'old time app'],
   },
@@ -1019,7 +1031,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'client',
     href: (ctx) =>
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-roles-access` : '/timekeeping-roles-access',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientConfiguration,
     icon: KeyRound,
     keywords: ['timekeeping', 'roles', 'access', 'supervisors'],
   },
@@ -1033,7 +1045,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
       ctx.activeCompanyId
         ? `/companies/${ctx.activeCompanyId}/timekeeping-location-rules`
         : '/timekeeping-location-rules',
-    visible: (ctx) => permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.canManageClientConfiguration,
+    visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientConfiguration,
     icon: MapPin,
     keywords: ['timekeeping', 'location', 'location rules', 'site location rules', 'geofence', 'pins', 'phone'],
   },

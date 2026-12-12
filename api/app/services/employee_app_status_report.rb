@@ -232,7 +232,8 @@ class EmployeeAppStatusReport
     when "not_signed_up" then !row.dig(:account, :signed_up)
     when "signed_up_no_opens" then row.dig(:account, :signed_up) && row.dig(:account, :last_opened_at).nil?
     when "invite_expired" then row.dig(:account, :invite_expired)
-    when "terms_not_accepted" then !row.dig(:terms, :current)
+    # Only people who were invited or have an account: nobody else has been asked yet.
+    when "terms_not_accepted" then row.dig(:account, :status) != :not_invited && !row.dig(:terms, :current)
     when "no_paperless_answer" then answers.include?(DeliveryConsents::Answers::NOT_ANSWERED)
     when "kept_paper" then answers.include?(DeliveryConsents::Answers::KEEP_PAPER)
     end
@@ -244,7 +245,7 @@ class EmployeeAppStatusReport
       row[:name], row.dig(:department, :name), row[:role], account[:label],
       day(account[:invite_sent_at]), day(account[:invite_expires_at]), day(account[:signed_up_at]),
       day(account[:last_opened_at]) || "No recorded opens",
-      row.dig(:terms, :version) || "Not accepted", day(row.dig(:terms, :accepted_at)),
+      row.dig(:terms, :version) || (account[:status] == :not_invited ? "Not asked yet" : "Not accepted"), day(row.dig(:terms, :accepted_at)),
       ANSWER_LABELS.fetch(row.dig(:pay_statements, :answer)), day(row.dig(:pay_statements, :answered_at)),
       ANSWER_LABELS.fetch(row.dig(:w2gu, :answer)), day(row.dig(:w2gu, :answered_at))
     ]

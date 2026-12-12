@@ -29,6 +29,22 @@ RSpec.describe RevokePayrollAccessJob, type: :job do
     expect(PayrollAccess::SessionRevoker).not_to have_received(:disconnect_user)
   end
 
+  it "disconnects a still-active practice client whose practice copy closed, without writing outside a tenant scope" do
+    source = create(:company)
+    admin = create(:user, company: source, role: "admin")
+    workspace = create(:company, organization: source.organization, payroll_environment: "migration_rehearsal",
+      test_workspace_purpose: "sandbox", migration_source_company: source, migration_rehearsal_status: "ready",
+      test_workspace_expires_at: 1.day.from_now)
+    client = create(:user, company: workspace, practice_company: workspace, role: "client")
+    CompanyAssignment.create!(user: client, company: workspace, granted_by: admin)
+    workspace.update_columns(test_workspace_expires_at: 1.minute.ago)
+    allow(PayrollAccess::SessionRevoker).to receive(:disconnect_user)
+
+    described_class.perform_now(client.id)
+
+    expect(PayrollAccess::SessionRevoker).to have_received(:disconnect_user).with(client)
+  end
+
   it "re-enqueues adapter failures through the Active Job retry policy" do
     user = create(:user, active: false)
     allow(PayrollAccess::SessionRevoker).to receive(:disconnect_user).and_raise(StandardError, "adapter unavailable")

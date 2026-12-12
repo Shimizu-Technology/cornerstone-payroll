@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
+import { useCompany } from '@/contexts/CompanyContext';
 import { announceRemittanceQueueChange } from '@/hooks/useRemittanceQueueAvailability';
 import { companyPackagePath } from '@/lib/routes';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
@@ -73,6 +74,7 @@ function neededModules(item: CompanyModule): string {
 }
 
 export function CompanyModules({ companyId, canManage }: { companyId: number; canManage: boolean }) {
+  const { refreshCompanies } = useCompany();
   const [status, setStatus] = useState<ModuleSwitchStatus>();
   const [loadError, setLoadError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -162,6 +164,8 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
       setSaved(`${item.label} turned ${item.on ? 'off' : 'on'}.`);
       // The layout's "Withheld money" answer depends on which clients have the queue.
       announceRemittanceQueueChange();
+      // So do the companies list's menu hints, such as Time & shifts after the phone clock.
+      void refreshCompanies();
     } catch (problem) {
       if (isReverificationCancelledError(problem)) {
         setError({ message: 'Sign-in check cancelled. Nothing was changed.', conflict: false });

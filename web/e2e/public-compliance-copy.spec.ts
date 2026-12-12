@@ -24,3 +24,10 @@ test('phone home keeps the inquiry action in the first screen', async ({ page })
   expect(actionBounds!.y + actionBounds!.height).toBeLessThan(700);
   expect(heroBounds!.height).toBeLessThan(1050);
 });
+
+test('public home says two-step sign-in is required for every account', async ({ page }) => {
+  await page.goto('/');
+
+  await expect(page.getByText('Two-step sign-in is required for every account.', { exact: false })).toBeVisible();
+  await expect(page.getByText(/rolling out/i)).toHaveCount(0);
+});

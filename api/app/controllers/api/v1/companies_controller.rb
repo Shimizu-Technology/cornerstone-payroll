@@ -41,6 +41,7 @@ module Api
         @hr_checklists_company_ids = hr_checklists_enabled_company_ids(companies)
         @form_941x_company_ids = form_941x_workspace_company_ids(companies)
         @firm_ops_company_ids = firm_ops_enabled_company_ids(companies)
+        @time_menu_company_ids = time_menu_company_ids(companies)
 
         render json: {
           companies: companies.map do |company|
@@ -129,6 +130,10 @@ module Api
         summary[:hr_checklists_enabled] = true if @hr_checklists_company_ids&.include?(company.id)
         summary[:form_941x_workspace_available] = true if @form_941x_company_ids&.include?(company.id)
         summary[:firm_ops_enabled] = true if @firm_ops_company_ids&.include?(company.id)
+        if @time_menu_company_ids
+          summary[:timekeeping_used] = @time_menu_company_ids[:timekeeping].include?(company.id)
+          summary[:aire_source_active] = @time_menu_company_ids[:aire].include?(company.id)
+        end
         if @active_employee_lifecycle_company_ids
           if preloaded_profile&.client_portal_enabled? && preloaded_profile.lifecycle_mode_activation_failed_at.present? &&
               preloaded_profile.lifecycle_mode_activated_at.nil? && preloaded_profile.option_value("client_portal.employee_lifecycle_mode") == "client_managed"
@@ -269,6 +274,20 @@ module Api
         return Set.new if live_companies.empty?
 
         ModuleSwitch.enabled_company_ids(live_companies, HrTaskSources::KEY).to_set
+      end
+
+      # Display hint for the staff Time & shifts menu: the timekeeping pages
+      # once the phone clock has ever been on (its history stays reviewable),
+      # and time history review while an AIRE connection is active.
+      def time_menu_company_ids(companies)
+        return nil if current_user.client? || Current.view_as_grant
+
+        key = Timekeeping::PhoneClock::SWITCH_KEY
+        eligible_ids = companies.filter_map { |company| company.id if ModuleSwitch.key_allowed_for_company?(company, key) }
+        {
+          timekeeping: CompanyModuleSwitch.where(company_id: eligible_ids, key: key).distinct.pluck(:company_id).to_set,
+          aire: TimeTrackingSource.active.where(company_id: companies.map(&:id), source_type: "aire_services").distinct.pluck(:company_id).to_set
+        }
       end
 
       # Display hint for client Team Access and the staff Client Inbox Payroll Run
