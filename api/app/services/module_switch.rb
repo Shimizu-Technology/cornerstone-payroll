@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
 module ModuleSwitch
+  # docs/certified-payroll/BUILD_PLAN.md CP-0.1. Parent switch for the
+  # certified payroll add-on; demo-only until the real-client release (CP-5.3).
+  CERTIFIED_PAYROLL_KEY = "payroll.certified_payroll"
   FILING_CORRECTIONS_AND_NOTICES_KEY = "payroll.filing_corrections_and_notices"
   FIRM_OPS_KEY = "payroll.firm_ops"
   # docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8. A general client feature, so
@@ -10,6 +13,8 @@ module ModuleSwitch
   # default; history recorded while it is on keeps needing client
   # administration to activate or reverse after it is turned off.
   REGISTER_IMPORT_KEY = "payroll.register_import"
+  WEBSITE_PUBLISHING_KEY = "company.website.publishing"
+  WEBSITE_ISOLATION_BLOCKER = "Website data isolation isn't ready, so Website publishing can't be turned on."
 
   KEYS = %w[
     hr.checklists
@@ -35,6 +40,8 @@ module ModuleSwitch
     timekeeping.phone_clock
     payroll.firm_ops
     payroll.loan_deduction_schedules
+    company.website.publishing
+    payroll.certified_payroll
   ].freeze
 
   # Switch keys acquired in canonical sorted order at payroll commit, corrective
@@ -66,14 +73,17 @@ module ModuleSwitch
     "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue",
     "Corrected filings, notices & commit receipts", "Register import across tax years", "Phone clock",
-    "Run deadlines & cycle reminders", "Scheduled loan deductions"
+    "Run deadlines & cycle reminders", "Scheduled loan deductions", "Website publishing", "Certified payroll"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
   LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER =
     "Confirm an automatic pay schedule for this client before turning on scheduled loan deductions."
-  DEMO_ONLY_KEYS = %w[timekeeping.phone_clock].freeze
-  DEMO_ONLY_KEY_BLOCKER = "Phone clock is available for demo companies only during Phase 1."
+  DEMO_ONLY_KEY_BLOCKERS = {
+    "timekeeping.phone_clock" => "Phone clock is available for demo companies only during Phase 1.",
+    CERTIFIED_PAYROLL_KEY => "Certified payroll is available for demo companies only until release."
+  }.freeze
+  DEMO_ONLY_KEYS = DEMO_ONLY_KEY_BLOCKERS.keys.freeze
   DEMO_SETUP_REASON = "Demo company setup"
   DEMO_ONLY_ACTIVATION_ERROR = "Demo activation is allowed only for demo companies"
   NEW_SHAPE_DEMO_ONLY_KEYS = [ FILING_CORRECTIONS_AND_NOTICES_KEY, FIRM_OPS_KEY, REGISTER_IMPORT_KEY ].freeze
@@ -83,12 +93,13 @@ module ModuleSwitch
   # MfaPolicy::STEP_UP_MAX_AGE_MINUTES, with no first-factor fallback while
   # REQUIRE_MFA is off. Not an activation blocker: the admin can verify and
   # retry (CompanyModuleSwitchesController answers with Clerk's prompt).
-  SECOND_FACTOR_KEYS = %w[hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads].freeze
+  SECOND_FACTOR_KEYS = %W[hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads #{CERTIFIED_PAYROLL_KEY}].freeze
 
   # Keys whose behaviour ships in a later update. They can be turned on, and
   # the status shows this note until the behaviour arrives.
   NOTES = {
-    LOAN_DEDUCTION_SCHEDULES_KEY => "Not usable yet: screens and calculations arrive in follow-up releases."
+    LOAN_DEDUCTION_SCHEDULES_KEY => "Not usable yet: screens and calculations arrive in follow-up releases.",
+    CERTIFIED_PAYROLL_KEY => "Not usable yet: screens arrive in follow-up releases."
   }.freeze
 
   CHECKS = {
@@ -116,6 +127,12 @@ module ModuleSwitch
     LOAN_DEDUCTION_SCHEDULES_KEY => {
       "pay_schedule" => "Confirmed automatic pay schedule reviewed for this client",
       "demo_script" => "Demo test payroll script passed (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §10)"
+    },
+    CERTIFIED_PAYROLL_KEY => {
+      "pay_schedule" => "Confirmed pay schedule meets each project regime's weekly-pay rule",
+      "workweek" => "Confirmed workweek",
+      "certifying_official" => "Named certifying official with two-step sign-in set up",
+      "demo_script" => "Certified payroll demo rehearsal passed"
     }
   }.freeze
 
@@ -139,6 +156,10 @@ module ModuleSwitch
   class << self
     def demo_only_key?(key)
       DEMO_ONLY_KEYS.include?(key)
+    end
+
+    def demo_only_blocker(key)
+      DEMO_ONLY_KEY_BLOCKERS.fetch(key)
     end
 
     def key_allowed_for_company?(company, key)
@@ -387,6 +408,16 @@ module ModuleSwitch
       LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER
     end
 
+    def website_publishing_activation_blocker(company)
+      return "Modules stay off in practice copies." if company.practice_copy?
+
+      RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
+      nil
+    rescue RlsDatabase::IsolatedRuntimeNotReadyError, ActiveRecord::ActiveRecordError => error
+      Rails.logger.warn("[ModuleSwitch] Website isolation not ready: #{error.class}")
+      WEBSITE_ISOLATION_BLOCKER
+    end
+
     # Acquires module-switch family advisory locks in strictly deterministic
     # sorted (company_id, root_key) order matching #transition.
     def acquire_family_advisory_locks!(company_and_keys)
@@ -493,7 +524,7 @@ module ModuleSwitch
     end
 
     def validate_turn_on_prerequisites!(company, key)
-      raise Invalid, DEMO_ONLY_KEY_BLOCKER if demo_only_key?(key) && !company.demo?
+      raise Invalid, demo_only_blocker(key) if demo_only_key?(key) && !company.demo?
       raise Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER unless kiosk_wording_ready?(company, key)
 
       parent = PARENTS[key]
@@ -502,6 +533,9 @@ module ModuleSwitch
       end
       raise Invalid, "PTO handoff requires an effective payroll PTO setting" if key == "hr.pto_handoff"
       if key == LOAN_DEDUCTION_SCHEDULES_KEY && (blocker = loan_schedules_activation_blocker(company))
+        raise Invalid, blocker
+      end
+      if key == WEBSITE_PUBLISHING_KEY && (blocker = website_publishing_activation_blocker(company))
         raise Invalid, blocker
       end
     end

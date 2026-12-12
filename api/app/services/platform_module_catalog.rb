@@ -28,8 +28,8 @@ module PlatformModuleCatalog
       description: "Import payroll registers from another provider."
     },
     "company.certified_payroll" => {
-      scope: :company, label: "Certified Payroll", kind: :addon, placeholder: true,
-      description: "Reserved for certified payroll."
+      scope: :company, label: "Certified Payroll", kind: :addon,
+      description: "Prevailing-wage projects, wage determinations, weekly certified payroll reports (WH-347), and Guam government contract rules."
     },
     "company.website" => {
       scope: :company, label: "Website", kind: :addon,
@@ -81,13 +81,16 @@ module PlatformModuleCatalog
     "payroll.register_import" => {
       registry: :module_switch, owning_module: "company.register_import", also_entitled_by: %w[org.firm_ops]
     },
+    "company.website.publishing" => { registry: :module_switch, owning_module: "company.website" },
+    "payroll.certified_payroll" => { registry: :module_switch, owning_module: "company.certified_payroll" },
     **EMPLOYEE_APP_SWITCH_KEYS.index_with { { registry: :employee_app_switch, owning_module: "company.portals_and_hr" } },
     "client_portal_enabled" => { registry: :operating_profile, owning_module: "company.portals_and_hr" },
     "org.firm_ops.enabled" => { registry: :organization_module_switch, owning_module: "org.firm_ops" },
     "org.tax_staff_shared_login" => { registry: :organization_module_switch, owning_module: "org.tax_practice" },
     "org.tax_practice.workspace" => { registry: :organization_module_switch, owning_module: "org.tax_practice" },
     "org.tax_practice.client_portal" => { registry: :organization_module_switch, owning_module: "org.tax_practice" },
-    "org.tax_practice.public_intake" => { registry: :organization_module_switch, owning_module: "org.tax_practice" }
+    "org.tax_practice.public_intake" => { registry: :organization_module_switch, owning_module: "org.tax_practice" },
+    "org.website.publishing" => { registry: :organization_module_switch, owning_module: "org.website" }
   }.transform_values { |definition| { also_entitled_by: [], forthcoming: false }.merge(definition).freeze }.freeze
 
   REGISTRIES = %i[module_switch employee_app_switch operating_profile organization_module_switch].freeze

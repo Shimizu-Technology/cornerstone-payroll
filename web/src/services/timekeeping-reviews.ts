@@ -154,7 +154,7 @@ export interface TimekeepingShiftReviewDecisionItem {
   review_status: ShiftDecisionStatus;
   overtime_authorization_status: OvertimeAuthorizationStatus;
   compensable_worked_seconds: number;
-  reason: string;
+  reason: string | null;
   decided_at: string;
   metadata: Record<string, unknown>;
 }
@@ -327,7 +327,7 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
         action_key: string;
         review_status: ShiftDecisionStatus;
         overtime_authorization_status?: OvertimeAuthorizationStatus;
-        reason: string;
+        reason?: string | null;
         expected_correction_revision: number;
         expected_decision_number: number;
         expected_revision_token: string;

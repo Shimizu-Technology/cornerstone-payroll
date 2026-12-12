@@ -538,16 +538,26 @@ module Timekeeping
     end
 
     def decide_shift!(
-      company:, actor:, shift_id:, action_key:, review_status:, reason:,
+      company:, actor:, shift_id:, action_key:, review_status:,
       expected_correction_revision:, expected_decision_number:,
       expected_revision_token:,
+      reason: nil,
       overtime_authorization_status: nil
     )
       key = normalize_action_key!(action_key)
       parsed_shift_id = parse_required_positive_id(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
       normalized_status = normalize_review_status!(review_status)
       normalized_ot_status = normalize_optional_ot_status!(overtime_authorization_status)
-      normalized_reason = normalize_required_text!(reason, code: "invalid_reason", message: "Provide a reason for this review decision.")
+      reason_required = TimekeepingShiftReviewDecision.reason_required_for?(
+        review_status: normalized_status,
+        overtime_authorization_status: normalized_ot_status
+      )
+      normalized_reason = normalize_decision_reason!(
+        reason,
+        review_status: normalized_status,
+        overtime_authorization_status: normalized_ot_status,
+        required: reason_required
+      )
       exp_corr = parse_non_negative_int!(expected_correction_revision, code: "invalid_expected_revision", message: "Supply expected_correction_revision as a non-negative integer.")
       exp_dec = parse_non_negative_int!(expected_decision_number, code: "invalid_expected_revision", message: "Supply expected_decision_number as a non-negative integer.")
       exp_token = normalize_revision_token!(expected_revision_token)
@@ -2926,6 +2936,44 @@ module Timekeeping
       raise ValidationError.new(code, message) if text.empty? || text.length > MAX_REASON_LENGTH
 
       text
+    end
+
+    def normalize_decision_reason!(raw, review_status:, overtime_authorization_status:, required:)
+      if !raw.nil? && !raw.is_a?(String)
+        raise ValidationError.new("invalid_reason", "Decision reason must be text (#{MAX_REASON_LENGTH} characters or fewer).")
+      end
+
+      text = raw.is_a?(String) ? raw.strip : ""
+      if text.empty?
+        if required
+          raise ValidationError.new(
+            "invalid_reason",
+            decision_reason_required_message(
+              review_status: review_status,
+              overtime_authorization_status: overtime_authorization_status
+            )
+          )
+        end
+
+        return nil
+      end
+
+      if text.length > MAX_REASON_LENGTH
+        raise ValidationError.new(
+          "invalid_reason",
+          "Decision reason must be #{MAX_REASON_LENGTH} characters or fewer."
+        )
+      end
+
+      text
+    end
+
+    def decision_reason_required_message(review_status:, overtime_authorization_status:)
+      return "Provide a reason for Needs correction so the worker and payroll team know what to fix." if review_status == "needs_correction"
+      return "Provide a reason when denying a shift so the audit record shows why." if review_status == "denied"
+      return "Provide a reason when denying overtime authorization so the audit record shows why." if overtime_authorization_status == "denied_unauthorized"
+
+      "Provide a reason for this review decision."
     end
 
     def parse_required_positive_id(raw, code:, message:)

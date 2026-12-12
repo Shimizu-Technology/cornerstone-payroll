@@ -118,9 +118,10 @@ export interface CorrectionSubmit {
  * With confirm, a checkbox the reviewer must tick before saving (exported time). When the server answers
  * that the time is in a saved export (the screen didn't know), the same checkbox appears and nothing is lost.
  */
-export function WorkLinesCorrectionForm({ label, lines: savedLines, workDate, totalMinutes, catalog, rules, save, onDone, onConflict, confirm, children }: {
+export function WorkLinesCorrectionForm({ label, lines: savedLines, workDate, totalMinutes, catalog, rules, save, onDone, onConflict, conflictNotice, onClearConflict, confirm, children }: {
   label: string; lines: WorkDetailLine[]; workDate: string; totalMinutes: number; catalog: WorkChoiceCatalog; rules: WorkRules;
-  save: (body: CorrectionSubmit, confirmed: boolean) => Promise<void>; onDone: () => void; onConflict: () => void;
+  save: (body: CorrectionSubmit, confirmed: boolean) => Promise<void>; onDone: () => void; onConflict: (message: string) => void;
+  conflictNotice?: string; onClearConflict?: () => void;
   confirm?: { label: string; missing: string }; children?: ReactNode;
 }) {
   // Choices Tax archived or merged since stay on the lines already holding them, so fixing one line doesn't mean rewriting another.
@@ -142,6 +143,7 @@ export function WorkLinesCorrectionForm({ label, lines: savedLines, workDate, to
   const change = (next: WorkLineDraft[]) => {
     setActionKey(null);
     setError('');
+    onClearConflict?.();
     setLines(next);
   };
 
@@ -149,6 +151,7 @@ export function WorkLinesCorrectionForm({ label, lines: savedLines, workDate, to
     event.preventDefault();
     setTried(true);
     setError('');
+    onClearConflict?.();
     if (!check.ok || !reason.trim()) {
       setError(!reason.trim() ? 'Enter a reason for the correction.' : 'Fix the lines marked above. They must add up to the recorded time.');
       return;
@@ -169,10 +172,11 @@ export function WorkLinesCorrectionForm({ label, lines: savedLines, workDate, to
         setExportRequired(true);
         setError(`${errorText(err, 'This time is in a saved export.')} Tick the box below, then save again.`);
       } else if (isConflict(err)) {
-        // The version is stale: reload so a second Save carries the current one.
+        // The version is stale: reload so a second Save carries the current one while keeping the conflict notice in view.
+        const message = `${errorText(err, 'This work changed after you opened it.')} ${CONFLICT_HELP}`;
         setActionKey(null);
-        setError(`${errorText(err, 'This work changed after you opened it.')} ${CONFLICT_HELP}`);
-        onConflict();
+        setError(message);
+        onConflict(message);
       } else {
         setError(errorText(err, 'Could not save the correction.'));
       }
@@ -182,6 +186,7 @@ export function WorkLinesCorrectionForm({ label, lines: savedLines, workDate, to
   }
 
   const remaining = check.remainingMinutes ?? 0;
+  const visibleError = error || conflictNotice;
   return (
     <form className="mt-3 space-y-3" onSubmit={(event) => { void submit(event); }} noValidate aria-label={label}>
       <StaffLinesEditor lines={lines} onChange={change} catalog={catalog} workDate={workDate} problems={tried ? check.problems : {}} retired={retired} />
@@ -194,17 +199,17 @@ export function WorkLinesCorrectionForm({ label, lines: savedLines, workDate, to
         </p>
       </div>
       <label className="block text-sm font-medium text-neutral-800">Reason for the correction
-        <textarea className="mt-1 block w-full rounded-xl border p-3 text-base sm:text-sm" rows={2} maxLength={500} value={reason} onChange={(event) => setReason(event.target.value)} />
+        <textarea className="mt-1 block w-full rounded-xl border p-3 text-base sm:text-sm" rows={2} maxLength={500} value={reason} onChange={(event) => { onClearConflict?.(); setReason(event.target.value); }} />
       </label>
       {children}
       {needsConfirm && (
         <label className="flex items-start gap-2 text-sm font-medium text-neutral-800">
-          <input type="checkbox" className="mt-0.5 size-4" checked={confirmed} onChange={(event) => { setConfirmed(event.target.checked); setError(''); }} />
+          <input type="checkbox" className="mt-0.5 size-4" checked={confirmed} onChange={(event) => { onClearConflict?.(); setConfirmed(event.target.checked); setError(''); }} />
           {needsConfirm.label}
         </label>
       )}
       <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save correction'}</Button>
-      <div className="min-h-12">{error && <Alert tone="error">{error}</Alert>}</div>
+      <div className="min-h-12">{visibleError && <Alert tone="error">{visibleError}</Alert>}</div>
     </form>
   );
 }

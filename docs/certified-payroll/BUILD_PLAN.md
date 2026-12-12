@@ -1,0 +1,453 @@
+# Certified Payroll — Build Plan
+
+**Status:** Draft for spec approval, revision 3 (review fixes, see the end of this file). No application code yet.
+**Date:** December 11, 2026
+**Inputs:** [SPEC.md](SPEC.md), [RESEARCH.md](RESEARCH.md), [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md), [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md)
+
+This plan turns the spec into PR-sized slices that agents can start now. Most of the module can be built **dark**: on demo companies only, behind a switch that real clients cannot turn on. The JMC discovery call decides order and a few formats, not the foundations.
+
+Ground rules that apply to every slice:
+
+- **Module, not client code.** No JMC-specific branches, craft lists, rates or forms in code. Anything that varies by contract, agency or client is data (section 4).
+- **Off by default.** `company.certified_payroll` stays an unassigned add-on, and every certified-payroll switch is demo-only until the product owner says a real client may turn it on (slice CP-5.3). Building, merging and deploying a slice never turns anything on for a real company.
+- **Outside reviews never block.** Each open legal or agency point ships with the conservative default named in [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md) and a setting to change it. Slices list SR items under "Defaults from", never under "Blocked by".
+- **Switch off means unchanged payroll.** With the switch off (or no certified hours on a paycheck), payroll output is byte-for-byte what it is today. The existing golden and parity suites prove it on every money slice.
+
+---
+
+## 1. How the platform builds modules today
+
+The plan follows the patterns below. Paths are relative to the repo root.
+
+### 1.1 Entitlement vs. operational switch
+
+| Concern | Where it lives | What certified payroll does with it |
+|---|---|---|
+| Module catalog | `api/app/services/platform_module_catalog.rb` — `MODULES` (scope, kind, `requires`, `placeholder`), `SWITCHES` (switch → owning module and registry) | `company.certified_payroll` already exists as `kind: :addon, placeholder: true`. CP-0.1 drops `placeholder`, writes a real description, and maps the new switch keys to it. No `requires`: native timekeeping is optional (spec §2.1). |
+| Plans and add-ons | `api/app/services/platform_plan_catalog.rb` — `COMPANY_ADDON_KEYS` already lists `company.certified_payroll` | No change. It stays an add-on outside every plan tier. |
+| Entitlement checks | `api/app/services/platform_entitlements.rb` — `require_switch!` re-reads entitlements inside the lock and raises `ModuleNotEntitled` (403, `module_not_entitled`) | Every certified-payroll write goes through `require_switch!` after taking its locks, like loan schedules. |
+| Switch registry | `api/app/services/module_switch.rb` — `KEYS`, `PARENTS`, `LABELS`, `CHECKS`, `NOTES`, `DEMO_ONLY_KEYS`, `DEMO_ONLY_KEY_BLOCKER`, `NEW_SHAPE_DEMO_ONLY_KEYS`, `SECOND_FACTOR_KEYS`, `PAYROLL_LIFECYCLE_LOCK_KEYS` | Parent `payroll.certified_payroll` lands in CP-0.1. Each child switch lands with the first slice that gives it behaviour (an empty switch is a switch someone can turn on for nothing). |
+| Switch rows | `api/app/models/company_module_switch.rb` (`turned_on_at`, `turned_off_at`, `.open`) | Reused as-is. Calculation rows record the open switch row id, as `payroll_item_loan_schedule_lines.company_module_switch_id` does. |
+| Locks | `ModuleSwitch.with_open_locks` takes the canonical chain (Organization → Company → open switch rows in key order); `with_open_family` locks only the switch rows (`FOR SHARE`) | Writers that touch `Company`, `PayPeriod`, `PayrollItem` or reports use `with_open_locks`. Read-only screens and writers that touch only certified-payroll setup rows may use `with_open_family(parent_key: "payroll.certified_payroll", ...)`. Payroll commit adds the key to `PAYROLL_LIFECYCLE_LOCK_KEYS` in CP-1.4. |
+| Admin UI | `web/src/pages/CompanyPackage.tsx` (add-on cards; line ~489 hard-codes `company.certified_payroll` as "Reserved"), `web/src/pages/CompanyModules.tsx` (switches) | CP-0.1 removes the hard-coded placeholder fallback so the catalog flag drives it. |
+| Tests that pin the catalog | `api/spec/services/platform_module_catalog_spec.rb`, `module_switch_spec.rb`, `module_switch_demo_activation_spec.rb`, `module_switch_lock_order_concurrency_spec.rb`, `module_switch_payroll_regression_spec.rb`, `company_entitlement_enforcement_spec.rb` | Updated in the slice that adds each key. |
+
+The closest finished analog is **scheduled loan deductions** (`payroll.loan_deduction_schedules`): design doc `docs/payroll/LOAN_DEDUCTION_SCHEDULES.md`, migration `api/db/migrate/20261208200000_create_loan_deduction_schedules.rb`, DB guards `api/db/migrate/support/loan_schedule_guards.rb`, per-paycheck frozen lines `payroll_item_loan_schedule_lines` (built by the calculator, saved by `LoanSchedules::Lines.sync!` in `PayrollItem#calculate!`, `api/app/models/payroll_item.rb:890`), an approval guard (`PayPeriodLifecycleService#validate_loan_schedule_lines!`, `api/app/services/pay_period_lifecycle_service.rb:47`), and fixtures `api/spec/fixtures/loan_schedules/`. Certified payroll copies this shape.
+
+### 1.2 Tables, tenancy and DB guards
+
+- Every company table is listed in `RlsTables::RLS_PROTECTED_TABLES` (`api/lib/rls_tables.rb`); child-only tables can use `RLS_PARENT_PROTECTED_TABLES`; platform-wide reference data goes in `RLS_GLOBAL_TABLES` (for example `tax_tables`, `annual_tax_configs`).
+- Creation migrations install the company policy the way the loan-schedule migration does (`install_rls_policies`: load `db/rls_policies.sql`, call `pg_temp.install_company_policy(...)`, and `ENABLE`/`FORCE` row level security when the database already enforces it).
+- Composite tenant foreign keys (`column: %i[x_id company_id], primary_key: %i[id company_id]`) and `on_delete: :restrict`, as in the loan-schedule migration.
+- Append-only and immutability triggers live in a `db/migrate/support/*_guards.rb` module and are registered in `api/lib/database_integrity.rb` so `db/integrity.sql` restores them.
+- New admin controllers need entries in `api/app/policies/staff_role_policy.rb` (and `test_workspace_safety_policy.rb` if they write).
+
+### 1.3 Web routes
+
+Pages load through `lazyPage(...)` in `web/src/App.tsx` (117 today) and company-scoped pages are child routes wrapped in `StaffOnlyRoute` and `CapabilityRoute` (for example `timekeeping-review` at `web/src/App.tsx:434`). Certified payroll adds child routes under the same company route, staff-only at first:
+
+| Route (company child) | Page | Slice |
+|---|---|---|
+| `certified-payroll/projects` | `CertifiedPayrollProjects` | CP-0.3 |
+| `certified-payroll/projects/:projectId` | `CertifiedPayrollProject` (regimes, WDs, rates) | CP-0.3, CP-0.4 |
+| `certified-payroll/classifications` | `CertifiedPayrollClassifications` | CP-0.3 |
+| `certified-payroll/hours` | `CertifiedPayrollHours` (weekly grid + CSV import) | CP-1.1 |
+| `certified-payroll/reports` | `CertifiedPayrollReports` (weekly reports, sign, download, revise) | CP-1.6–CP-1.8b |
+
+Client-portal exposure waits for the operating-model answer (B1).
+
+### 1.4 How a paycheck is calculated today
+
+- `PayPeriod` (`api/app/models/pay_period.rb`) moves through approve, unapprove and commit in `api/app/services/pay_period_lifecycle_service.rb` (`approve!`, `unapprove!`, `commit!`), which locks switches in `PAYROLL_LIFECYCLE_LOCK_KEYS` order.
+- Hours reach a paycheck as `DailyTimeRecord` → `PayrollTimeAllocation` (`api/app/models/payroll_time_allocation.rb`) → `PayrollItem#wage_rate_hours` buckets (`label`, `rate`, `regular_hours`, `overtime_hours`, `holiday_hours`, `pto_hours`). Native clock days are projected by `api/app/services/timekeeping/native_hours_worksheet_preview.rb` (`ledger_key: "native_clock"`).
+- `PayrollCalculator.for(...)` (`api/app/services/payroll_calculator.rb`) picks `HourlyPayrollCalculator` (`api/app/services/hourly_payroll_calculator.rb`). `#calculate` runs `calculate_gross_pay` **twice**: once inside `calculate_base_gross_for_payroll_fields` (`payroll_calculator.rb:275`) and again directly. `#calculate_multi_rate_gross_pay` pays `overtime_hours × rate × BigDecimal("1.5")` **per bucket** (the 1.5 is hard-coded there and in `#calculate_single_rate_gross_pay`; `OvertimePremium::EMPLOYEE_MULTIPLIER` in `api/app/services/overtime_premium.rb` is used elsewhere). There is no weighted-average regular rate, no fringe exclusion and no WD floor. This is the main money change (CP-1.3a/b).
+- `PayrollCalculator#historical_calculation?` (`payroll_calculator.rb:1284`) marks recalculation of history; certified resolution must not run there.
+- Earnings rows are `PayrollItemEarning` with a closed `CATEGORIES` list (`api/app/models/payroll_item_earning.rb:6`), written by `HourlyPayrollCalculator#record_earnings_breakdown`. Deductions and employer contributions are `PayrollItemDeduction` keyed by `DeductionType` (`api/app/models/deduction_type.rb`, sub-categories include `loan`, `rent`, `phone`, `reimbursement`, `other`). Component tax treatment comes from `PayComponentTaxRule` (`api/app/models/pay_component_tax_rule.rb`), consumed through `PayComponentRuleSnapshotBuilder` (`api/app/services/pay_component_rule_snapshot_builder.rb`).
+- Pre-commit warnings come from `api/app/services/payroll_wage_warnings.rb` (`warning(code, inputs, message)`, reviewed with `record_review!`; minimum wage from `MINIMUM_WAGES`, loaded from `api/config/guam_minimum_wages.yml`). `api/app/services/payroll_readiness_policy.rb` covers onboarding readiness and honors overrides, so it is **not** a place for certified blockers.
+- Corrections run two ways: `PayPeriodCorrectionService` (`api/app/services/pay_period_correction_service.rb`, void and replace) and `IssueCorrectivePaycheckService` (`api/app/services/issue_corrective_paycheck_service.rb`, single-employee supplemental runs holding deltas, where original + active supplementals = corrected).
+- Official forms are drawn over the agency PDF with `api/app/services/official_pdf_overlay.rb` and templates in `api/lib/assets/` (for example `irs_form_w2gu_2026.pdf`).
+- The e-signature pattern to copy is `api/app/models/employee_w4_signature.rb` (ceremony version, SHA-256 payload/PDF/session digests, `auth_level`, immutable). Note `MfaPolicy.step_up_level` (`api/app/services/mfa_policy.rb:38`) falls back to `first_factor` while `REQUIRE_MFA` is off; signing must not use that fallback.
+- Golden tests to copy: `api/spec/requests/golden_payroll_regression_spec.rb` with `api/spec/fixtures/golden_payroll/biweekly_2026.yml`, and the byte-exact file goldens `api/spec/fixtures/efw2_2026_golden.txt` and `pub1220_2026_golden.txt`.
+- Parallel runs: `payroll_parallel_run_reviews` has a check constraint `source_system = 'quickbooks'` (`api/db/schema.rb:5550`).
+
+---
+
+## 2. Design decisions this plan adds to the spec
+
+These are now written into [SPEC.md](SPEC.md) (sections cited).
+
+1. **Separate hours input from frozen calculation** (SPEC §4.2). `certified_payroll_time_entries` holds the input (employee, work date, ordering key, project, classification, hours, source), editable until the pay period is approved. `payroll_item_certified_lines` holds the frozen output written by the calculator (resolved WD and rule versions, binding regime, applied rates, ST/OT split per day, cash fringe, plan credits, trace). Same lifecycle as `payroll_item_loan_schedule_lines`. Reports read only frozen lines.
+2. **A versioned rule library** (SPEC §4.1 item 0). Statutory parameters are rows in a global, effective-dated `certified_payroll_rule_sets` table per regime: weekly-pay requirement, whether excess cash may offset fringe, OT thresholds, probation limit, retention years, damages rate, holiday count, H-2B lodging cap and report days. Every frozen line stores the rule-set version used. Guam minimum wage stays in `config/guam_minimum_wages.yml` (one source).
+3. **Versioned report formats** (SPEC §6). Each output format (WH-347 Jan 2025, each portal template, GovGuam invoice certification, GDOL report) is a registered format with a version, a template file and a field map. A report stores the format version it was rendered with.
+4. **Child switches arrive with their behaviour**, not all in CP-0.1 (SPEC §2.2).
+5. **Salaried workers on covered work** (SPEC §5.3). Default: a salaried employee with covered hours blocks approval until staff confirm hourly treatment for that worker (Q17, SR-16).
+6. **Holiday and PTO hours on covered weeks** (SPEC §5.2). Default: not hours worked (no OT, no WH-347 hours), paid at the employee's base rate, included in All Work gross only (Q18, SR-17). GovGuam's 10 paid holidays stay in CP-2.4.
+7. **Layered regimes are resolved constraint by constraint** (SPEC §5.1). Each active regime is a separate set of floors; excess cash may offset fringe only in regimes whose rule set allows it (DBRA yes, SCA-style GovGuam `5 GCA §§ 5801–5805` no). Replaces the old `governing_wd_fringe = max(...)` formula.
+8. **Overtime settings have a defined scope** (SPEC §5.2). The overtime method is chosen per employee per workweek (rate-in-effect only with a recorded advance agreement covering that week); the OT floor mode and excess-cash treatment apply per line from that line's project. Same-day entries carry an ordering key so OT attribution is deterministic.
+9. **Deductions fail closed on covered paychecks** (SPEC §5.3). Any non-statutory deduction type without a Copeland Act classification is treated as restricted on a paycheck with covered hours. The guard ships in Phase 1, before signing.
+10. **Reports have revisions** (SPEC §4.4). A report is identified by project, sequence number and revision number; corrections and non-money fixes create a new revision that needs a new signature.
+
+---
+
+## 3. Phases and slices
+
+Each slice is one PR. "Money" marks slices that change what someone is paid or what a certified report says; they follow the money review rules in section 7. "Dark" means it can be built and merged now without any JMC answer.
+
+Legend: `Q#`/`B#` = [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md); `SR-#` = [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md), always a default, never a blocker.
+
+### Phase 0 — Foundations (all dark)
+
+#### CP-0.1 Register the module and parent switch
+- **Scope:** Make `company.certified_payroll` a real add-on (drop `placeholder`, real description). Add `payroll.certified_payroll` to `ModuleSwitch::KEYS`, `LABELS`, `SECOND_FACTOR_KEYS` and `PlatformModuleCatalog::SWITCHES` (owning module `company.certified_payroll`). Add it to `DEMO_ONLY_KEYS`, and turn `DEMO_ONLY_KEY_BLOCKER` (today a single phone-clock string, used at `module_switch.rb:496`) into a per-key map that keeps the phone clock's message word for word and adds "Certified payroll is available for demo companies only until release." `NOTES`: "Not usable yet: screens arrive in follow-up releases." `CHECKS`: `pay_schedule` (confirmed pay schedule meeting each project regime's weekly-pay rule), `workweek` (confirmed workweek), `certifying_official` (named certifying official with MFA), `demo_script` (demo rehearsal passed).
+- **Files:** `api/app/services/platform_module_catalog.rb`, `api/app/services/module_switch.rb`, `web/src/pages/CompanyPackage.tsx` (remove the hard-coded placeholder fallback), specs listed in 1.1.
+- **Migration / RLS:** adds the key to `company_module_switches_key_check` (NOT VALID, then validated, as for `payroll.register_import`). No new table.
+- **Acceptance:** catalog spec lists the switch under `company.certified_payroll`; turning it on for a non-demo company fails with its own blocker, and the phone clock blocker is unchanged; turning it on without entitlement returns `module_not_entitled` when the company is enforced; turning it on needs a fresh second factor; Company Package shows the add-on without "Reserved".
+- **Depends on:** nothing. **Blocked by:** nothing.
+
+#### CP-0.2 Rule library (versioned statutory parameters)
+- **Scope:** Global `certified_payroll_rule_sets` table: `regime_key`, `version`, `effective_from`, `effective_to`, `params` (jsonb validated against a Ruby schema per regime), `source_citations` (jsonb), `review_refs` (SR ids), `approved_by_id`, `approved_at`. Model, schema validator, and seed rows for all four regimes — `federal_dbra`, `govguam_5gca_5801`, `govguam_ch55`, `guam_h2b_ccpwr` — with the keys in section 4. Read API: `CertifiedPayroll::Rules.for(regime_key, on: date)`. No edit UI; changes by migration or a platform-admin rake task with audit log, like tax tables.
+- **Files:** new `api/app/models/certified_payroll_rule_set.rb`, `api/app/services/certified_payroll/rules.rb`, migration, `api/lib/rls_tables.rb`.
+- **Migration / RLS:** one table in `RLS_GLOBAL_TABLES`. Append-only guard (new version instead of update) in `db/migrate/support/certified_payroll_guards.rb`, registered in `database_integrity.rb`.
+- **Acceptance:** lookup returns the version effective on a date; overlapping ranges for one regime are rejected; updating `params` of a used version is refused by the DB; every seeded value cites its source; `govguam_5gca_5801` seeds `requires_weekly_pay: false` and `excess_cash_offsets_fringe_allowed: false`; no rule set carries a minimum wage.
+- **Depends on:** CP-0.1. **Blocked by:** nothing. **Defaults from:** SR-06, SR-07, SR-08.
+
+#### CP-0.3 Projects, layered regimes and classifications
+- **Scope:** `certified_payroll_projects`, `certified_payroll_project_regimes`, `certified_payroll_classifications` as in SPEC §4.1, including per-project line settings `weighted_ot_floor_mode`, `excess_cash_fringe_ot_treatment`, `ccpwr_offsets_fringe`, plus `submission_channel`, `requires_no_work_reports`, `next_payroll_sequence_number`, `contractor_role`. Admin API (create, edit, archive; no hard delete once used) and staff pages `certified-payroll/projects`, `.../projects/:projectId`, `certified-payroll/classifications`. Optional links: project → `timekeeping_sites`, classification → `timekeeping_work_categories`.
+- **Files:** models, `api/app/controllers/api/v1/admin/certified_payroll/*`, `staff_role_policy.rb`, `web/src/pages/certified-payroll/*`, `web/src/services/certified-payroll.ts`, lazyPage routes in `web/src/App.tsx`.
+- **Migration / RLS:** three tables in `RLS_PROTECTED_TABLES`, composite tenant FKs, unique `(company_id, code)`.
+- **Acceptance:** with the switch off, every endpoint answers 403/"module is off" and the routes show the off state; a project can hold zero, one or several regimes; settings default to the conservative values in SR-02/SR-08; audit log entries on every change.
+- **Depends on:** CP-0.1. **Blocked by:** nothing. (Q3 and Q6 only change which regimes JMC configures.)
+
+#### CP-0.4 Wage determinations and trade rates
+- **Scope:** `certified_payroll_wage_determinations` and `certified_payroll_wd_rates` (SPEC §4.1). Add a revision (new modification number with `effective_on`) without touching earlier ones. Upload the WD PDF to private storage (same private-bucket path as signed form uploads). Paste or CSV import of rates for one WD with a preview and per-row errors. Conformance fields stored; the SF-1444 workflow is CP-2.5.
+- **Files:** models, controllers, `CertifiedPayroll::WdRateImport`, project detail page tabs.
+- **Migration / RLS:** two tables, `RLS_PROTECTED_TABLES`. The "used WD can't change" trigger arrives with `payroll_item_certified_lines` in CP-1.3a.
+- **Acceptance:** J1 data set loads (`GU20260002` Mod 0 and Mod 1; layered `GU20260001` + `2015-5693` Rev. 27); revision effective dates cannot overlap inside one regime; import rejects unknown classifications with row numbers.
+- **Depends on:** CP-0.3. **Blocked by:** nothing.
+
+#### CP-0.5 Rate resolver (pure service) — Money
+- **Scope:** `CertifiedPayroll::RateResolver.resolve(company:, employee:, project:, classification:, work_date:, employee_base_rate:, plan_credit: 0, overrides: {})` returning an immutable result per SPEC §5.1: each active regime's base, fringe and offset rule; applied basic; actual and applied plan credit; cash fringe; the binding regime(s); the rule-set and WD ids used; and a readable trace. Raises a typed error for a missing rate. No database writes, no payroll integration. Apprentice and H-2B inputs are accepted as nil and arrive in Phases 3–4.
+- **Files:** `api/app/services/certified_payroll/rate_resolver.rb`, table-driven spec with fixture `api/spec/fixtures/certified_payroll/resolver_cases.yml`.
+- **Migration / RLS:** none.
+- **Acceptance:** every worked example in RESEARCH §1.9 and J1/J2 resolves to the documented cents; two DBRA regimes `$16+$0` and `$14+$3` resolve to `$16` basic + `$1` cash fringe (`$17`); DBRA `$16+$2` layered with SCA-style `$15+$4.50` and employee base `$18` resolves to `$18` basic + `$4.50` cash fringe (excess cash may not offset the SCA fringe); applied basic never falls below any regime's base; missing rate raises; same inputs give the same result.
+- **Depends on:** CP-0.2, CP-0.4. **Blocked by:** nothing. **Defaults from:** SR-02, SR-07, SR-08.
+
+### Phase 1 — Weekly certified payroll with WH-347 (dark until CP-5.3)
+
+#### CP-1.1 Certified hours entry (manual grid and CSV)
+- **Scope:** `certified_payroll_time_entries` (input only, SPEC §4.2): `company_id`, `pay_period_id`, `employee_id`, `work_date` (company workweek timezone), `started_at` (optional), `sequence_in_day` (integer, required, unique per pay period, employee and work date), `project_id` (nullable = non-covered), `classification_id`, `hours_worked` (OT is derived), `source_type`, `source_reference_ids`, `entered_by_id`. Weekly grid page (employee × day × project/classification, rows in day order) and CSV import with preview; CSV requires a sequence column when a day has more than one line. Validation: pay period meets each covered regime's weekly-pay rule; work date inside the pay period; classification has a rate on that date (warning here, blocker at approval).
+- **Files:** model, controller, `CertifiedPayroll::HoursImport`, `web/src/pages/certified-payroll/CertifiedPayrollHours.tsx`.
+- **Migration / RLS:** one table, `RLS_PROTECTED_TABLES`. Lock trigger checks the pay period's **current** status (`approved` or `committed`), so `unapprove!` reopens entries before commit.
+- **Acceptance:** J2 week (20h Laborer, 16h Carpenter with a Wednesday split, 10h private) can be entered by grid and by CSV and produces identical rows with the same order; edits while approved are refused and allowed again after unapprove; a duplicate `(pay_period, employee, work_date, sequence_in_day)` is refused, while a void-and-replace correction can re-enter the same days.
+- **Depends on:** CP-0.4. **Blocked by:** nothing. Q12 and Q8 decide whether this or CP-1.2 is JMC's main path.
+
+#### CP-1.2 Native timekeeping bridge
+- **Scope:** Project approved native clock days into certified time entries: site → project and work category → classification mapping (from CP-0.3 links), one entry per shift from `TimekeepingWorkChoiceRecord`, with `started_at` from the shift and `sequence_in_day` in clock order. Add `timekeeping_work_lines` (SPEC §4.2) for **reviewer splits** in shift review. Meal-break and split-shift rules stay at shift level (`Timekeeping::PolicyEvaluator` untouched). Phone and kiosk mid-shift switching is CP-2.7.
+- **Files:** `api/app/services/timekeeping/native_day_projection.rb` (new certified projection beside it), shift review page, migration.
+- **Migration / RLS:** `timekeeping_work_lines` in `RLS_PROTECTED_TABLES`; exclusion constraint on `tsrange` inside the shift, mirroring `timekeeping_breaks`.
+- **Acceptance:** a company without the switch sees no change in shift review or the hours worksheet (existing timekeeping specs pass unchanged); a split shift produces two ordered entries whose hours sum to the shift's payable hours.
+- **Depends on:** CP-1.1. **Blocked by:** nothing; Q12 sets its priority.
+
+#### CP-1.3a Calculation: straight time and cash fringe — Money
+- **Prerequisite:** `docs/certified-payroll/CALCULATION_DESIGN.md` reviewed (section 7): data flow, lock order, rounding and penny allocation (SPEC §5.2 step 7), bonus treatment, and how frozen lines map to `PayrollItemEarning` rows.
+- **Scope:** `payroll_item_certified_lines` (frozen output). `CertifiedPayroll::WeeklyCalculation` groups a paycheck's entries by workweek, resolves each line (CP-0.5), and computes ST basic and cash in lieu on all hours. `HourlyPayrollCalculator#calculate_gross_pay` delegates to it only when the switch is open, the item has certified entries, and `historical_calculation?` is false; otherwise today's path runs. The calculator only **builds** lines in memory (`calculator.certified_lines`), so the double `calculate_gross_pay` call is harmless; `PayrollItem#calculate!` saves them with `CertifiedPayroll::Lines.sync!` next to `LoanSchedules::Lines.sync!` (`payroll_item.rb:890`). Historical recalculation reads frozen lines and never re-resolves. Holiday and PTO hours keep flowing through today's buckets (decision 6). Add earning category `prevailing_wage_cash_fringe` to `PayrollItemEarning::CATEGORIES`, write it in `record_earnings_breakdown`, add its `PayComponentTaxRule` row (taxable for FIT, SS, Medicare; SR-11) and cover it in `PayComponentRuleSnapshotBuilder` and every report that switches on earning category (register, stub, summaries; list them in the PR). **Interim blocker:** while CP-1.3b is unmerged, approval is blocked when the employee's total hours worked in any workweek touched by the paycheck (covered, private, and hours on other paychecks in that workweek) exceed the rule set's weekly OT threshold and any of those hours are covered.
+- **Files:** `api/app/services/hourly_payroll_calculator.rb`, `api/app/models/payroll_item.rb`, `api/app/models/payroll_item_earning.rb`, `api/app/services/certified_payroll/weekly_calculation.rb`, `api/app/services/certified_payroll/lines.rb`, `api/app/services/pay_component_rule_snapshot_builder.rb`, migration, tax-rule seed.
+- **Migration / RLS:** `payroll_item_certified_lines` in `RLS_PROTECTED_TABLES`; append-only after commit. Adds the trigger function and triggers that refuse updates or deletes of a WD revision or rate referenced by any frozen line.
+- **Acceptance:** golden cases (section 6) match to the cent; `golden_payroll_regression_spec.rb` and `api/spec/parity/*` pass unchanged; the cash fringe shows as its own stub line; recalculating an unchanged item writes identical lines once; a 35h covered + 10h private week is blocked by the interim rule; a historical recalculation does not touch frozen lines.
+- **Depends on:** CP-0.5, CP-1.1. **Blocked by:** nothing. **Defaults from:** SR-11, SR-17.
+
+#### CP-1.3b Calculation: CWHSSA/FLSA overtime — Money
+- **Scope:** OT attribution per employee per workweek across all of the employee's lines (covered and private), in order of `(work_date, started_at nulls last, sequence_in_day, pay_period_id, id)`, skipping voided pay periods; hours past the weekly threshold (and past `daily_ot_threshold` when a rule set sets one) are OT. Overtime method per employee per workweek (SPEC §5.2): weighted average on basic cash only (29 CFR 778.115, 5.32) unless an advance agreement in `certified_payroll_ot_agreements` (employee, effective dates, document) covers the whole workweek, in which case rate in effect. Per-line settings from each line's project: `weighted_ot_floor_mode` (`per_classification_wd_floor` default, `weekly_weighted_only`) and `excess_cash_fringe_ot_treatment`. Non-discretionary bonuses and shift differentials join the regular rate for the workweeks they were earned in (29 CFR 778.208–778.211); discretionary bonuses stay out. Fringe never enters the 0.5× premium. Rounding and penny allocation per SPEC §5.2 step 7. Removes the CP-1.3a interim blocker.
+- **Files:** `weekly_calculation.rb`, `api/app/services/certified_payroll/overtime_allocation.rb`, migration for agreements.
+- **Migration / RLS:** `certified_payroll_ot_agreements`, `RLS_PROTECTED_TABLES`.
+- **Acceptance:** J2 OT figures match hand-computed goldens for each setting combination; the two-covered-projects case (section 6.3) is deterministic and matches; invariants in section 6.2 hold over generated weeks; non-certified hourly employees in the same pay period are untouched.
+- **Depends on:** CP-1.3a. **Blocked by:** nothing. **Defaults from:** SR-02. (Q8 tells us whether JMC needs `rate_in_effect` soon.)
+
+#### CP-1.4 Certified approval guard and warnings — Money
+- **Scope:** `CertifiedPayroll::ApprovalGuard`, called from `PayPeriodLifecycleService#approve!` next to `validate_loan_schedule_lines!` and re-checked in `commit!`. Not part of `PayrollReadinessPolicy`, and no override can bypass it. Hard blockers (SPEC §5.3): missing WD rate; pay period not meeting a covered regime's weekly-pay rule; paid below any regime's floors; salaried employee with covered hours (decision 5); interim OT rule from CP-1.3a. Reviewable warnings through `PayrollWageWarnings`: missing worker contact details, approaching submission deadline, pending conformance. Add `payroll.certified_payroll` to `PAYROLL_LIFECYCLE_LOCK_KEYS`.
+- **Files:** `api/app/services/certified_payroll/approval_guard.rb`, `pay_period_lifecycle_service.rb`, `payroll_wage_warnings.rb`, `module_switch.rb`.
+- **Acceptance:** each blocker stops approval with a plain message naming the worker and the fix; an org-admin readiness override does not lift it; switch turn-off racing a commit follows `module_switch_lock_order_concurrency_spec.rb` (no deadlock, no half-written lines).
+- **Depends on:** CP-1.3a (CP-1.3b removes the interim rule). **Blocked by:** nothing. **Defaults from:** SR-16.
+
+#### CP-1.4b Copeland Act deduction guard — Money (moved from CP-2.1)
+- **Scope:** Add `copeland_category` (`statutory`, `permitted_3_5`, `dol_approved_3_6`, `restricted`, `unclassified`), `written_authorization_required`, `dol_approval_reference`, `dol_approval_expires_on` to `deduction_types`. **Fail closed:** on any paycheck with covered hours, a deduction whose type is `unclassified` or `restricted` (without a current DOL approval) blocks approval through `ApprovalGuard`. Taxes and court-ordered garnishments and support are `statutory`. `permitted_3_5` types need, where 29 CFR 3.5 requires it, the worker's written authorization on file; loan and advance repayments (`DeductionType` sub-category `loan`, including scheduled loans under `payroll.loan_deduction_schedules`) must show no interest, fee or other profit to the employer (29 CFR 3.5(b)). Deductions for items mainly for the employer's benefit (tools, uniforms, required equipment, housing on the job) are `restricted` unless DOL-approved, and may never take pay below the required wages (29 CFR 3.5, 531.35). A one-time classification screen lists each company's existing deduction types. WH-347 "Other" deductions are itemized (CP-1.6 handles overflow).
+- **Files:** `api/app/models/deduction_type.rb`, `approval_guard.rb`, deduction type admin screen, migration.
+- **Migration / RLS:** columns on `deduction_types` (already RLS), default `unclassified`.
+- **Acceptance:** J5 passes; an unclassified tool deduction on a covered paycheck blocks with the regulation named; a loan with interest blocks; a non-covered paycheck is unaffected; existing deduction behaviour off the module is unchanged.
+- **Depends on:** CP-1.4. **Must merge before CP-1.7.** **Blocked by:** nothing (Q10 classifies JMC's deductions as data). **Defaults from:** SR-12.
+
+#### CP-1.5 Weekly reports: numbering, revisions, No Work, Final, snapshot — Money
+- **Scope:** `certified_payroll_reports` (SPEC §4.4) built from frozen lines after commit: one report per project per workweek; `payroll_sequence_number` from `next_payroll_sequence_number`; `revision_number` (starts at 0); No Work reports for idle weeks when the project asks for them; Final flag; `calculation_snapshot` with per-row figures and All Work gross/deductions/net from the committed paycheck(s), plus tie-out hashes. Rows are one per worker per classification per applied basic rate, so a mid-week WD modification gives two rows; the header WD field lists every WD and modification used that week. A paycheck spanning two workweeks maps each week separately.
+- **Files:** model, `CertifiedPayroll::ReportBuilder`, reports page list.
+- **Migration / RLS:** one table, `RLS_PROTECTED_TABLES`; unique `(project_id, payroll_sequence_number, revision_number)` and a partial unique index on `(project_id, payroll_sequence_number) WHERE status <> 'superseded'`.
+- **Acceptance:** J2 report has two rows for the split worker; All Work figures equal the paycheck to the cent; No Work and Final reports number correctly (J3); a mid-week Mod 0 → Mod 1 week produces two rows and both mods in the header; snapshot is identical when rebuilt from the same committed data.
+- **Depends on:** CP-1.3b, CP-1.4. **Blocked by:** nothing (Q16 only sets JMC's starting sequence numbers). **Defaults from:** SR-15.
+
+#### CP-1.6 WH-347 PDF (Jan 2025 edition)
+- **Scope:** Download the official DOL WH-347 (OMB 1235-0008, rev. Jan 2025, exp. 01/31/2028) into `api/lib/assets/` (a federal form, public domain) and verify headers against it (SR-15, done in this slice by inspection). Register format `wh347_2025_01` with a field map. Render with `OfficialPdfOverlay`: page 1 rows (last 4 of SSN or worker ID only), continuation pages, page 2 Statement of Compliance with boxes and the fringe credit table, an unsigned "DRAFT" watermark until signed (reuse `pdf_preview_watermark.rb`). When a worker has more itemized "Other" deductions than the form has columns, the form shows the total in "Other" and the itemization prints on a continuation page referenced from the row.
+- **Files:** `api/app/services/certified_payroll/wh347_pdf.rb`, `api/lib/assets/dol_wh347_2025_01.pdf`, format registry.
+- **Acceptance:** golden field-value files for J2 and J3 match; no full SSN, address, phone or email appears in extracted PDF text (test asserts it); a 30-worker week paginates; a worker with five "Other" deductions renders the overflow page.
+- **Depends on:** CP-1.5. **Blocked by:** nothing (B3 is a courtesy check).
+
+#### CP-1.7 Statement of Compliance e-signature
+- **Scope:** Certifying-official designation per company (user, title, phone, email; MFA enrolled). `certified_payroll_signatures` on the `EmployeeW4Signature` pattern (ceremony version, payload/PDF/session SHA-256, `auth_level: second_factor`, typed name and title, IP, user agent). Signing requires a verified second factor within `MfaPolicy::STEP_UP_MAX_AGE_MINUTES` **with no first-factor fallback**, the same rule as `ModuleSwitch::SECOND_FACTOR_KEYS`, whatever `REQUIRE_MFA` says. Signing freezes the snapshot, stamps the verification footer, stores the signed PDF privately. Wet-signature path: download a DRAFT PDF, upload the signed scan, mark as wet-signed.
+- **Files:** model, ceremony service, controller, reports page actions.
+- **Migration / RLS:** `certified_payroll_signatures`, `certified_payroll_certifying_officials` in `RLS_PROTECTED_TABLES`; immutability trigger on signatures.
+- **Acceptance:** J3 passes; a non-designated user, a stale second factor, or a session with only a first factor while `REQUIRE_MFA` is off gets 403; signed PDF digest matches the stored digest; the signed report cannot be edited; signing is refused while CP-1.4b is not merged (feature check in the ceremony).
+- **Depends on:** CP-1.6, CP-1.4b. **Blocked by:** nothing (Q5 and B2 set who JMC designates and whether wet ink is the default). **Defaults from:** SR-01, SR-12.
+
+#### CP-1.8a Retention lock
+- **Scope:** Retention date per SPEC §6.4, enforced by DB triggers on reports, signatures, frozen lines, time entries, WDs and their PDFs, project contract and modification documents, OT agreements, and (when Phase 3 lands) apprentice enrollments and ratio evidence. Employee delete paths (and any future anonymization) refuse to remove basic-record fields (name, full SSN, address, phone, email, classification history) for an employee who appears on a retained report. Object storage: a `CertifiedPayroll::RetentionHold.held?(storage_key)` check that every cleanup job deleting stored files must call (today `portal_upload_cleanup_job.rb` and `release_note_screenshot_cleanup_job.rb`; a lint spec fails if a new cleanup job deletes objects without it), and retained files written under a dedicated key prefix so a bucket lock rule can be added in production config.
+- **Files:** `db/migrate/support/certified_payroll_guards.rb`, `database_integrity.rb`, retention hold service, cleanup jobs, lint spec.
+- **Acceptance:** delete attempts before the lock date fail at the DB; deleting an employee on a retained report fails; a cleanup job cannot delete a held object.
+- **Depends on:** CP-1.7.
+
+#### CP-1.8b Corrections and report revisions — Money
+- **Scope:** Three paths, each producing a new revision (same sequence number, `revision_number + 1`, a "Revised" note, new signature) and marking the previous revision `superseded`:
+  1. **Void and replace** through `PayPeriodCorrectionService`: rebuild from the replacement paycheck.
+  2. **Supplemental corrective paycheck** through `IssueCorrectivePaycheckService`: rebuild from the original plus all active supplemental deltas for that employee and workweek, so the restated row equals the corrected totals.
+  3. **Non-money revision** (wrong classification label, WD modification number, Statement of Compliance box, worker ID): staff edit the report header or row labels with a required reason; amounts are untouched and recomputed tie-out hashes must match the prior revision's money figures.
+  Multi-week retroactive conformance revisions (CP-2.5) reuse path 2.
+- **Files:** report builder, both correction services (hook points), revision controller and page actions.
+- **Acceptance:** each path produces a revision whose All Work figures match the corrected paycheck(s); the original stays readable; the partial unique index allows exactly one non-superseded revision; a non-money revision that changes an amount is refused.
+- **Depends on:** CP-1.8a.
+
+#### CP-1.9 Demo data set and end-to-end journeys
+- **Scope:** Synthetic demo company seed (weekly schedule, Guam workweek, projects on `GU20260002`, `GU20260010`, layered `GU20260001` + `2015-5693`, classifications, workers with no real data). Browser journeys J1–J3 and J5 in `web/e2e/`. Operator script in `docs/certified-payroll/DEMO_SCRIPT.md` that the `demo_script` check points to.
+- **Acceptance:** journeys pass in CI's `browser` job on demo data; an independent `application-qa` walkthrough is recorded before the product owner tests.
+- **Depends on:** CP-1.8b.
+
+### Phase 2 — Exports, GovGuam, field workflow
+
+| Slice | Scope | Migration / RLS | Depends on | Dark now? | Blocked by | Defaults from |
+|---|---|---|---|---|---|---|
+| **CP-2.1** | Moved to CP-1.4b. | — | — | — | — | — |
+| **CP-2.2** Export framework + `custom_csv` | Child switch `payroll.certified_payroll.portal_exports`; `certified_payroll_portal_mappings`; format registry entries with header lists, code maps, PII opt-in, `max_rows_per_file` splitting (J4). | One table, `RLS_PROTECTED_TABLES` | CP-1.5 | Yes | — | SR-14 |
+| **CP-2.3** LCPtracker and eMars templates | Exact column specs as versioned formats. | none | CP-2.2 | **No** | Q4, sample reports | SR-13 |
+| **CP-2.4** GovGuam invoice certification + 10 holidays | `5 GCA § 5805` certification export per invoice period; holiday tracker per `paid_holidays_per_year_required`. | One table for holiday entries | CP-1.5 | Partly (framework yes, layout after a real DOA Form 295 contract) | Q3, sample contract | SR-07, SR-17 |
+| **CP-2.5** SF-1444 conformance and retro pay — Money | Pending conformance rate → retro supplemental paychecks when approved → report revisions via CP-1.8b path 2. | Adjustment link table | CP-1.8b | Yes | — (Q7 sets priority) | — |
+| **CP-2.6** Field tickets | Child switch `payroll.certified_payroll.field_tickets`; daily crew report and/or T&M ticket. | TBD | CP-1.1 | **No** | Q13, field ticket sample | — |
+| **CP-2.7** Phone and kiosk mid-shift switch | Worker picks a new project/classification mid-shift; writes `timekeeping_work_lines` with `phone_switch` / `kiosk_switch`. | none | CP-1.2 | Yes (build); priority waits | — (Q8, Q12 set priority) | — |
+
+### Phase 3 — Fringe plans and apprentices
+
+| Slice | Scope | Migration / RLS | Depends on | Dark now? | Blocked by | Defaults from |
+|---|---|---|---|---|---|---|
+| **CP-3.1** Fringe plans and annualized credits — Money | Child switch `...fringe_plans`; `certified_payroll_fringe_plans` (with `contributes_on_overtime_hours` and an optional craft scope for apprenticeship training plans, 29 CFR 5.29(g)), `certified_payroll_fringe_credits`; annualization across all hours, DCPP exemption with attestation, admin-cost exclusion (J6). Frozen lines store `actual_plan_fringe_credit` and `applied_wd_fringe_credit` (SPEC §5.1). When a plan pays only on straight-time hours, the fringe owed on OT hours is paid as cash (29 CFR 5.32(b)). | Two tables, `RLS_PROTECTED_TABLES` | CP-1.3b | Yes | — (Q9 sets priority) | SR-04 |
+| **CP-3.2** WH-347 page 2 fringe table | Hourly credit table from actual plan credits; column 6B weekly totals. | none | CP-3.1, CP-1.6 | Yes | — | SR-15 |
+| **CP-3.3** Employer fringe deposit tracker | Deposit cadence separate from the 5-day withheld-remittance queue. | One table | CP-3.1 | Yes | — | SR-10 |
+| **CP-3.4** Apprentice enrollments | Child switch `...apprentices`; `employee_apprentice_enrollments` with 90-day probation validation, step percent, fringe rule, ratio tiers (SPEC §4.3), and an optional per-project override for ratio and wage schedule where the program's standards for that locality apply. Records join the retention lock. | One table + override table | CP-0.5, CP-1.8a | Yes | — (Q11 sets priority) | SR-05 |
+| **CP-3.5** Daily ratio check and promotion — Money | Per project/classification/day ratio from the tiers; with zero journeyworkers on site no apprentice hours qualify (no division); excess or unregistered hours paid at journeyworker rate; operator picks which apprentice is promoted, audited (J7). | none | CP-3.4, CP-1.3b | Yes | — | SR-05 |
+
+### Phase 4 — Guam H-2B pack
+
+| Slice | Scope | Migration / RLS | Depends on | Dark now? | Blocked by | Defaults from |
+|---|---|---|---|---|---|---|
+| **CP-4.1** CCPWR schedule | Global effective-dated `guam_ccpwr_schedules` seeded from the GDOL 8/24/2026 table. | `RLS_GLOBAL_TABLES` | CP-0.2 | Yes | — | — |
+| **CP-4.2** H-2B profiles and site lock | Child switch `...h2b_guam`; `employee_h2b_profiles`, `employee_h2b_approved_projects`; clock-in and entry refusal outside approved project/trade. | Two tables | CP-4.1, CP-1.2 | Yes | — (Q2 sets priority) | — |
+| **CP-4.3** CCPWR floor and local parity — Money | Resolver and weekly calculation take `ccpwr_floor`, `parity_floor`; `ccpwr_offsets_fringe` off by default (J8). | none | CP-4.2, CP-0.5, CP-1.3b | Yes | — | SR-08 |
+| **CP-4.4** Board and lodging cap, remittance ban — Money | Lodging cap and exit-notice days from the `guam_h2b_ccpwr` rule set; consent upload; off-island remittance deduction blocked through `ApprovalGuard`. | Columns on profiles / deduction types | CP-4.2, CP-1.4b | Yes | — | SR-09 |
+| **CP-4.5** GDOL monthly workplace report | CSV + printable PDF, due-day reminder from the rule set. | none | CP-4.2 | Yes (CSV and fields); printable layout adjusts if GDOL names a format | — | SR-09 |
+
+### Phase 5 — Client cutover (waits for JMC)
+
+| Slice | Scope | Blocked by |
+|---|---|---|
+| **CP-5.1** Historical carry-over | Starting sequence numbers per project; read-only archive of prior certified reports (upload as documents under the retention hold); YTD via the existing register import path. | Q15, Q16 |
+| **CP-5.2** Parallel run | Use `payroll_parallel_run_reviews` to compare weekly results against the client's current system until the agreed bar is met. Needs a small migration to widen the `source_system = 'quickbooks'` check constraint for other source systems and to store WH-347 comparison diffs. | B5, sample documents |
+| **CP-5.3** Real-client release | Remove `payroll.certified_payroll` (and each ready child) from the demo-only list; assign the add-on to the client. **Hard gates:** CP-1.4b and CP-1.8a merged, CP-1.9 journeys green, the product owner's explicit go-ahead. | Product owner; B1, B2 |
+
+---
+
+## 4. Rules and rates that must be data, not code
+
+| What | Stored in | Scope | Versioning | Maintained by |
+|---|---|---|---|---|
+| Statutory parameters per regime (keys below) | `certified_payroll_rule_sets` | Global per regime | Effective-dated rows; used versions are immutable; each frozen line stores the version | Platform admin via migration/rake, cited source required |
+| Guam minimum wage | `api/config/guam_minimum_wages.yml` via `PayrollWageWarnings::MINIMUM_WAGES` (existing) | Global | Existing effective-dated file | Platform admin |
+| Wage determinations and modifications | `certified_payroll_wage_determinations` | Project regime | Revision rows with `effective_on`; never edited once used | Staff or client per B4 |
+| Trade rates (basic, fringe) | `certified_payroll_wd_rates` | WD revision × classification | Immutable once used | Same as WDs |
+| Classifications (craft list) | `certified_payroll_classifications` | Company | Archive, never delete | Staff |
+| Project line policy: OT floor mode, excess-cash OT treatment, CCPWR-offsets-fringe, No Work reports, submission channel | `certified_payroll_projects` columns | Project (applies per line) | Audit log; frozen lines record the values used | Staff |
+| Overtime method (rate in effect) | `certified_payroll_ot_agreements` | Employee, whole workweeks | Effective-dated, document required | Staff |
+| Fringe handling: plans, funding type, annualization period, OT-hour contributions, DCPP exemption, per-worker credits | `certified_payroll_fringe_plans`, `..._fringe_credits` | Company / employee | Effective-dated | Staff |
+| Apprentice programs: step percent, fringe rule, ratio tiers, probation dates, locality overrides | `employee_apprentice_enrollments` + project overrides | Employee / project | Effective-dated | Staff |
+| Guam CCPWR rates | `guam_ccpwr_schedules` | Global | Effective-dated biennial schedules | Platform admin |
+| Deduction rules (Copeland category, authorization, DOL approval, H-2B flags) | `deduction_types` columns | Company | Audit log | Staff |
+| Tax treatment of cash in lieu | `pay_component_tax_rules` | Global (company override allowed) | Existing versioning | Platform admin |
+| Report formats (WH-347 edition, portal templates, GovGuam certification, GDOL report) | Format registry (code + template file + field map), keyed `name@version` | Global | New edition = new version; reports store the version used | Engineering (a reviewed file, not free-form data) |
+| Portal code maps, PII columns, file row limits | `certified_payroll_portal_mappings` | Project | Audit log | Staff |
+
+**Rule-set keys** (seeded in CP-0.2; values cite RESEARCH and the SR list):
+
+| Key | `federal_dbra` | `govguam_5gca_5801` | `govguam_ch55` | `guam_h2b_ccpwr` |
+|---|---|---|---|---|
+| `requires_weekly_pay` | true | false (biweekly or semimonthly allowed) | true | n/a (inherits the project's other regimes) |
+| `excess_cash_offsets_fringe_allowed` | true (29 CFR 5.31) | false (29 CFR 4.170(a), 4.177(a)(1)) | true | configurable, default false (SR-08) |
+| `weekly_ot_threshold_hours` / `ot_multiplier` | 40 / 1.5 | 40 / 1.5 | 40 / 1.5 | 40 / 1.5 |
+| `daily_ot_threshold_hours` | null | null | null | null |
+| `apprentice_probation_max_days` | 90 | n/a | 90 | n/a |
+| `certified_report_due_days_after_payday` | 7 | n/a (invoice certification) | 7 | n/a |
+| `retention` | 3 years after prime completion | per contract (default federal rule) | per contract | 6 years (GDOL) |
+| `liquidated_damages_per_day` | 33 (SR-06) | n/a | n/a | n/a |
+| `paid_holidays_per_year` | 0 | 10 | 0 | 0 |
+| `board_lodging_weekly_cap` | n/a | n/a | n/a | 80.00 (17 GAR § 7108) |
+| `monthly_report_due_day` | n/a | n/a | n/a | 7 (17 GAR § 7110) |
+| `exit_clearance_notice_days` | n/a | n/a | n/a | 15 |
+
+Report formats are the one place where "configurable" means a versioned, reviewed file in the repo rather than a settings screen: an agency form layout is not something an operator should edit, but adding a new edition must not touch old reports.
+
+---
+
+## 5. What can start now vs. what waits
+
+**Start now (no JMC answer needed):** CP-0.1 through CP-0.5; CP-1.1 through CP-1.9 (including CP-1.4b); CP-2.2, CP-2.5, CP-2.7 (build); all of Phase 3; CP-4.1 through CP-4.5. Order follows the dependency column; Phase 3 and 4 money slices start after CP-1.3b.
+
+**Waits for JMC:**
+
+| Slice | Question(s) | What the answer changes |
+|---|---|---|
+| CP-2.3 LCPtracker / eMars templates | Q4, sample reports | Which templates to build at all, and exact columns |
+| CP-2.4 GovGuam certification layout | Q3, sample contract | Whether it is needed early; field layout |
+| CP-2.6 Field tickets | Q13, field ticket sample | Whether it is a crew report, a T&M ticket, or both |
+| CP-5.1 Historical carry-over | Q15, Q16 | Sequence numbers and history to carry |
+| CP-5.2 Parallel run | B5 | The pass bar |
+| CP-5.3 Release | B1, B2, product owner | Who does what; who signs; go decision |
+| Client-portal screens (not yet sliced) | B1 | Whether JMC's own operator uses the screens or bureau staff do |
+
+**Priority only (built either way, the answer reorders):** Q2 (Phase 4 earlier), Q8 and Q12 (CP-1.2 vs. CP-2.7 emphasis; `rate_in_effect` need), Q9 (Phase 3 earlier), Q11 (CP-3.4/3.5 earlier), Q7 (CP-2.5 earlier), Q5 (wet ink as the default), Q17 (salaried foremen handling).
+
+**Configuration only (no code effect):** Q1, Q6, Q10, Q14, Q18, B4, B6, B7.
+
+---
+
+## 6. Test strategy
+
+### 6.1 Layers
+
+| Layer | What | Where |
+|---|---|---|
+| Unit, table-driven | Resolver and OT allocation cases from RESEARCH examples and J1/J2/J6/J7/J8, each row citing its source | `api/spec/services/certified_payroll/*`, `api/spec/fixtures/certified_payroll/*.yml` |
+| Invariants | Generated weeks (random hours, classifications, private lines, regimes, rates) checked against the rules in 6.2 | Same, using a seeded generator so failures reproduce |
+| Golden payroll | Full pay period through `PayPeriodLifecycleService` for named weeks; expected paycheck and report snapshot | `api/spec/requests/certified_payroll_golden_spec.rb` + `api/spec/fixtures/certified_payroll/golden/<case>/` |
+| Golden files | WH-347 field values, portal CSV bytes, GovGuam certification, GDOL report | Same fixture folders |
+| No-change guard | Existing `golden_payroll_regression_spec.rb`, `api/spec/parity/*`, `module_switch_payroll_regression_spec.rb` pass untouched on every money slice | Existing |
+| DB guards | RLS registration (existing table-classification checks), immutability, revision uniqueness and retention triggers, composite tenant FKs | `api/spec/db/*`, `api/spec/migrations/*` |
+| Concurrency | Switch turn-off during approve/commit/sign; two staff editing the same week | Pattern of `module_switch_lock_order_concurrency_spec.rb` |
+| Authorization | 403 for switch off, not entitled, wrong role, stale or first-factor-only MFA | Request specs |
+| Browser | J1–J5 on the demo company | `web/e2e/certified-payroll-*.spec.ts` |
+| Real-user audit | Independent `application-qa` walkthrough before the product owner tests | QA notes in the PR |
+
+### 6.2 Invariants every calculation must satisfy
+
+1. For every covered hour and every active regime: applied basic ≥ that regime's base; if the regime allows offset, basic + applied plan credit + cash fringe ≥ base + fringe; if not, applied plan credit + cash fringe ≥ fringe.
+2. Cash in lieu is paid on every hour, ST and OT, and never enters the 0.5× premium.
+3. With `per_classification_wd_floor`, each OT hour's premium ≥ 0.5 × the highest base among the regimes on that hour's line.
+4. OT hours in a workweek = max(total hours − weekly threshold, daily excess where a daily threshold applies, 0), attributed in the documented order.
+5. Sum of line earnings = the paycheck's wage earnings to the cent; WH-347 All Work gross, deductions and net = the paycheck(s).
+6. Same inputs and versions give byte-identical frozen lines, including same-day splits.
+7. Switch off, or no certified entries: the paycheck equals the pre-module result.
+8. No deduction on a covered paycheck is `unclassified`, and no `restricted` deduction appears without a current DOL approval.
+
+### 6.3 Golden files
+
+- One folder per case: `input.yml` (company settings, project, WDs, rule-set versions, hours with ordering keys), `expected_paycheck.yml`, `expected_snapshot.json`, `expected_wh347_fields.json` (field name → printed value, read back from the rendered PDF), and for exports `expected_<format>.csv` (byte-exact).
+- Starting cases:
+  - `j1_wd_revision_mid_period` (mid-week Mod 0 → Mod 1: two rows, both mods in the header)
+  - `j1_layered_regimes` (DBRA + SCA-style GovGuam, employee base above both bases, no offset of the SCA fringe)
+  - `layered_two_dbra_regimes` (`$16+$0` and `$14+$3` → `$17`)
+  - `j2_split_trades_private_ot` (each OT setting combination)
+  - `two_covered_projects_same_week` (one worker, two covered projects with different floor and excess-cash settings, a same-day split ordered by `sequence_in_day`, 48 hours)
+  - `mixed_week_covered_under_40_total_over_40` (35h covered + 10h private)
+  - `nondiscretionary_bonus_in_regular_rate`
+  - `j3_no_work_and_final`
+  - `cash_fringe_only_no_ot`
+  - `thirty_workers_pagination`, `other_deductions_overflow`
+  - `corrected_paycheck_void_replace`, `corrected_paycheck_supplemental`, `non_money_revision`
+  - Later phases add J4–J8.
+- Expected values are **computed by hand** in a worksheet committed beside the case (`expected_workings.md`), not produced by the code under test. A reviewer from a second model family recomputes them independently (section 7).
+- Regeneration only through `bin/rails certified_payroll:golden:regenerate CASE=...` with `CONFIRM_GOLDEN_REGENERATION=1`; a regenerated file must be explained line by line in the PR.
+- WH-347 checks compare field values and assert each value sits inside its field box, rather than comparing pixels, so a font update doesn't break every test.
+- When JMC's redacted sample reports arrive, add them as cases with synthetic names and IDs; never commit real worker data (the repo is public).
+
+---
+
+## 7. Review plan
+
+- **Spec approval first.** This plan plus SPEC decisions go through `shimizu-program`'s spec review (one Opus and one Gemini reviewer; add a GPT reviewer because the module touches money). Nothing in Phase 1 merges before spec approval. CP-0.1 to CP-0.4 carry no money logic and can merge once their own PR review passes.
+- **Design notes for deep phases.** Before CP-1.3a, `docs/certified-payroll/CALCULATION_DESIGN.md` (data flow, lock order, line persistence and `historical_calculation?` behaviour, earnings categories and every consumer of them, bonus treatment, rounding and penny allocation) reviewed by a GPT and a second-family reviewer.
+- **Money slices** (CP-0.5, CP-1.3a, CP-1.3b, CP-1.4, CP-1.4b, CP-1.5, CP-1.8b, CP-2.5, CP-3.1, CP-3.5, CP-4.3, CP-4.4):
+  - At least two reviewers from model families different from the author's; one of them recomputes every new golden case by hand from `input.yml` before reading the code.
+  - Reviewers check the no-change guard ran and passed on the final head.
+  - Any change to a golden expected value needs a stated reason tied to a rule or SR item.
+- **Security-sensitive slices** (CP-1.6 PII stripping, CP-1.7 signatures, CP-1.8a retention, CP-2.2 PII opt-in): one reviewer runs `security-review` against the diff.
+- **Other slices:** normal `shimizu-pr-workflow` review.
+- **Specialist reviews** run in parallel and update [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md). A confirmed answer that changes a default becomes a settings or rule-set change with a golden case, never a blocker on an in-flight slice.
+
+---
+
+## 8. Mapping questions to slices
+
+| Question | Blocks | Reorders | Config only |
+|---|---|---|---|
+| Sample WH-347s / portal files | CP-2.3, CP-5.2 | | adds golden cases |
+| Sample field ticket | CP-2.6 | | |
+| Sample WDs and craft list | | | demo/golden realism; JMC setup |
+| Q1 headcount, sites | | | rollout size |
+| Q2 H-2B | | Phase 4 | |
+| Q3 project mix | CP-2.4 layout | CP-2.4 | regimes per project |
+| Q4 submission channel | CP-2.3 | | `submission_channel` |
+| Q5 signer, wet ink | | | certifying official, wet-sign default |
+| Q6 contract count, WD churn | | | |
+| Q7 conformances | | CP-2.5 | |
+| Q8 split days | | CP-1.2 vs. CP-2.7; `rate_in_effect` | |
+| Q9 fringe practice | | Phase 3 | |
+| Q10 deductions | | | Copeland categories (CP-1.4b) |
+| Q11 apprentices | | CP-3.4, CP-3.5 | |
+| Q12 time capture | | CP-1.2 vs. CP-2.7 | |
+| Q13 field ticket meaning | CP-2.6 | | |
+| Q14 workweek, payday | | | workweek, pay schedule |
+| Q15 current process | CP-5.1 | | |
+| Q16 open contracts, sequence numbers | CP-5.1 | | `next_payroll_sequence_number` |
+| Q17 salaried foremen | | CP-1.4 rule | |
+| Q18 holiday/PTO on covered weeks | | | holiday handling (SR-17) |
+| B1 operating model | CP-5.3; client-portal screens | | roles |
+| B2 signing responsibility | CP-5.3 | | |
+| B3 WH-347 template | | | courtesy check (SR-15 self-verified in CP-1.6) |
+| B4 WD maintenance owner | | | permissions |
+| B5 parallel-run bar | CP-5.2 | | |
+| B6 packaging | | | commercial, outside code |
+| B7 pipeline | | Phases 2–4 | |
+
+---
+
+## 9. Starting the work
+
+1. Open the program: `/kickoff` for certified payroll so `program-state` tracks it (no program record exists yet), with this file and [SPEC.md](SPEC.md) as inputs.
+2. Spec review round on SPEC and this plan.
+3. In parallel, non-overlapping write slices: CP-0.1 (catalog and switch), then CP-0.2 and CP-0.3 in separate worktrees (different files), then CP-0.4, then CP-0.5.
+4. Phase 1 after spec approval, in dependency order; CP-1.1 and CP-1.2 can run in parallel once CP-0.4 lands; `CALCULATION_DESIGN.md` can be drafted while Phase 0 is in review.
+5. The JMC call can happen at any point; its answers update section 5 and reorder Phases 2–5.
+
+---
+
+## Revision 2 changes (review of PR #1217)
+
+- Layered regimes resolved per regime with `excess_cash_offsets_fringe_allowed` (no offset under SCA-style GovGuam rules); removed the `governing_wd_fringe = max(...)` formula. SPEC §4.1, §5.1.
+- Overtime method scoped to the employee's workweek; floor mode and excess-cash treatment applied per line; `sequence_in_day` / `started_at` ordering; new golden cases. SPEC §4.1, §4.2, §5.2.
+- Copeland guard moved into Phase 1 as CP-1.4b, fail-closed, with loan and consent rules; hard gate on signing and release. SPEC §5.3.
+- Report revisions (`revision_number`, partial unique index), both correction services, non-money revisions (CP-1.8b). SPEC §4.4, §6.
+- Calculator integration: line persistence in `PayrollItem#calculate!`, `historical_calculation?`, earning category and consumers, interim OT blocker on total weekly hours, bonuses, rounding. SPEC §5.2.
+- Per-regime `requires_weekly_pay`; `guam_h2b_ccpwr` rule keys; `daily_ot_threshold_hours`; minimum wage kept in its existing file. Section 4.
+- Actual vs. applied plan credit; OT-hour fringe for straight-time-only plans; craft-scoped training plans; wider retention scope, employee record protection and storage cleanup holds. SPEC §4.3, §6.4.
+- Dedicated `ApprovalGuard` instead of `PayrollReadinessPolicy`.
+- Cited internals corrected; SR items moved to "Defaults from"; CP-4.5 added to §5; CP-4.3 dependencies; apprentice ratio tiers and zero-journeyworker rule; mid-week WD rows; "Other" deduction overflow.
+- Personal names removed from the docs; client software detail removed from the question list.
+
+### Revision 3 changes (second review)
+
+- `exclude_up_to_wd_fringe` subtracts the cash fringe already paid (`fringe_r − P_i − C_i`), so a fringe covered by explicit cash isn't excluded from the regular rate twice. SPEC §5.2.
+- `sequence_in_day` is unique per pay period, employee and work date, so void-and-replace corrections and second paychecks for the same day work; voided pay periods' entries are excluded. SPEC §4.2, CP-1.1.
+- Penny allocation starts from floored cents and hands out the remaining cents by largest remainder. WH-347 Column 6A's OT rate is `applied_basic_rate + premium`, so the row ties to project gross. SPEC §5.2 step 7.
+- CP-1.4b cross-references corrected: overflow is CP-1.6, and it merges before CP-1.7.
+- The OT ordering key includes `pay_period_id` and skips voided pay periods everywhere it appears (SPEC §4.2, §5.2 step 1; CP-1.3b).

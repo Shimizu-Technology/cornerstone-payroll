@@ -127,6 +127,10 @@ class Rack::Attack
     throttle_ip(request) if TenantSubdomainRegistry::BRANDING_PATH.match?(throttle_path(request))
   end
 
+  throttle("tax_portal_branding/ip", limit: 120, period: 1.minute) do |request|
+    throttle_ip(request) if TaxPortalOriginRegistry::BRANDING_PATH.match?(throttle_path(request))
+  end
+
   # Dedicated buckets for PWA install assets so ~60 employees on one restaurant
   # Wi-Fi can install at once (1 manifest + up to 4-6 icons per phone) without
   # crowding ordinary branding/logo loads, while keeping R2 reads bounded.
@@ -164,6 +168,20 @@ class Rack::Attack
 
   throttle("place_search/ip", limit: 20, period: 1.minute) do |request|
     throttle_ip(request) if PLACE_SEARCH_PATH.match?(throttle_path(request))
+  end
+
+  # Public Website forms (#988): a person sends a handful of messages; a bot
+  # sends many. Both limits are per IP across every site.
+  def self.website_form_post?(request)
+    request.post? && WebsiteHostRegistry::PUBLIC_FORMS_PATH.match?(throttle_path(request))
+  end
+
+  throttle("website_forms/ip", limit: ENV.fetch("WEBSITE_FORM_THROTTLE_LIMIT", 5).to_i, period: 1.minute) do |request|
+    throttle_ip(request) if website_form_post?(request)
+  end
+
+  throttle("website_forms/ip_hourly", limit: ENV.fetch("WEBSITE_FORM_HOURLY_THROTTLE_LIMIT", 20).to_i, period: 1.hour) do |request|
+    throttle_ip(request) if website_form_post?(request)
   end
 
   EMPLOYEE_ACTIVATION_PATH = %r{\A/api/v1/employee/(?:activate|activation|invites|invitations|links/(?:claim|reactivate))(?:[/.]|\z)}
@@ -348,6 +366,12 @@ class Rack::Attack
         headers["access-control-allow-credentials"] = "true"
         headers["access-control-expose-headers"] = PayrollCors::EXPOSED_HEADERS.join(", ")
       end
+    elsif TaxPortalOriginRegistry.portal_origin?(origin) && PayrollCors.tax_portal_origin_allowed?(origin, request.env)
+      headers["access-control-allow-origin"] = origin
+      headers["access-control-allow-credentials"] = "true"
+      headers["access-control-expose-headers"] = PayrollCors::EXPOSED_HEADERS.join(", ")
+    elsif PayrollCors.website_form_origin_allowed?(origin, request.env)
+      headers["access-control-allow-origin"] = origin
     end
 
     headers

@@ -227,9 +227,21 @@ module EmployeeLinks
   # company: a demo company's links are open only to a login whose home is a
   # demo, and a live company's only to a login whose home is live. A leftover
   # assignment (say, from before a role change) never decides it.
+  # A standalone tax_only login has no home company (#970); its organization's
+  # immutable demo flag decides its side of the boundary within its own
+  # organization (p2.12).
   def self.demo_boundary_allows?(user, company)
-    home = user&.company
-    return false unless home && company
+    return false unless user && company
+
+    if user.tax_only?
+      return false unless user.organization && company.organization_id == user.organization_id
+      return false if user.company && user.company.demo? != user.organization.demo?
+
+      return company.demo? ? user.organization.demo? : !user.organization.demo?
+    end
+
+    home = user.company
+    return false unless home
 
     company.demo? ? home.demo? : !home.demo?
   end

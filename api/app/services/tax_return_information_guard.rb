@@ -18,6 +18,12 @@
 # under row level security anyway. With lock: true (inside a transaction) the consent row
 # is held FOR SHARE, so a concurrent revoke waits for the read to finish and
 # every later read sees it.
+#
+# A portal e-signed consent counts only when its signer could sign it (#985):
+# when it was signed, signer_user_id held a Tax Client Portal link to that
+# client (accepted by then and not yet revoked) whose
+# TaxPortal::ActingLinkAuthority allowed a consent of that scope. Every
+# candidate is checked, so an unauthorized one never hides a valid one.
 module TaxReturnInformationGuard
   # Modules that may receive tax return information across the boundary.
   TARGETS = %w[payroll hr firm_ops ai external_api].freeze
@@ -61,8 +67,28 @@ module TaxReturnInformationGuard
       .where(organization_id: organization_id, tax_client_id: client_id, purpose_key: purpose.to_s, consent_kind: kind),
       tax_year: tax_return&.tax_year || tax_year, tax_return: tax_return)
     scope = scope.lock("FOR SHARE") if lock
-    TaxReturnConsent.uncached { scope.order(:id).first }
+    TaxReturnConsent.uncached { scope.order(:id).to_a }.find { |consent| authorized_signer?(consent) }
   end
+
+  def authorized_signer?(consent)
+    return true unless consent.signature_method == "portal_esign"
+    return false if consent.signer_user_id.nil?
+
+    tax_client = TaxClient.find_by(id: consent.tax_client_id, organization_id: consent.organization_id)
+    return false unless tax_client
+
+    links = TaxClientAccountLink.uncached do
+      TaxClientAccountLink.where(organization_id: consent.organization_id, tax_client_id: consent.tax_client_id,
+        user_id: consent.signer_user_id).where.not(status: "invited")
+        .where(TaxClientAccountLink.arel_table[:accepted_at].lteq(consent.granted_at))
+        .where("revoked_at IS NULL OR revoked_at > ?", consent.granted_at).to_a
+    end
+    client_wide = consent.tax_year.nil? && consent.tax_return_id.nil?
+    links.any? do |link|
+      TaxPortal::ActingLinkAuthority.new(link: link, tax_client: tax_client).consent_decision(client_wide: client_wide).allowed?
+    end
+  end
+  private_class_method :authorized_signer?
 
   ORGANIZATION_SETTING = TenantScope::ISOLATED_SETTING_KEYS.keys.index(:organization_id)
 

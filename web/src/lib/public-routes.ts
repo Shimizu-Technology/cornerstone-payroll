@@ -10,3 +10,8 @@ export function isPublicPath(pathname: string): boolean {
   if (/^\/login\/invite\/[1-9]\d*$/.test(normalized)) return true;
   return PUBLIC_PATHS.has(normalized);
 }
+
+/** The curated public Website templates, which mount outside the signed-in app. */
+export function isPublicWebsitePath(pathname: string): boolean {
+  return pathname === '/website-preview' || pathname.startsWith('/website-preview/');
+}

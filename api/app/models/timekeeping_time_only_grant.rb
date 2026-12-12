@@ -17,7 +17,9 @@ class TimekeepingTimeOnlyGrant < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
   validates :grant_reason, presence: true, length: { maximum: 500 }
   validates :granted_at, presence: true
-  validates :revocation_reason, length: { maximum: 500 }, allow_nil: true
+  validates :revocation_reason, presence: true, length: { maximum: 500 }, if: -> { status == "revoked" }
+  validates :revoked_at, :revoked_by_user_id, presence: true, if: -> { status == "revoked" }
+  validates :revoked_at, :revoked_by_user_id, :revocation_reason, absence: true, if: :active?
 
   def active?
     status == "active"

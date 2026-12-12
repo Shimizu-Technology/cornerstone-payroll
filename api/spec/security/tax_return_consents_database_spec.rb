@@ -73,16 +73,18 @@ RSpec.describe "Tax return consents database guards", :rls do
 
   it "registers the table and its guards as isolated Tax objects, outside every Payroll set" do
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include("tax_return_consents")
-    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(22)
+    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(24)
     expect(RlsTables::PROTECTED_TABLES.size).to eq(270)
-    expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES).to be_empty
+    expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(6)
     expect(RlsTables::PROTECTED_TABLES).not_to include("tax_return_consents")
     expect(RlsTables::RLS_ORG_PROTECTED_TABLES).not_to include("tax_return_consents")
     expect(RlsDatabase.table_status(connection).pluck("table")).not_to include("tax_return_consents")
-    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(5)
+    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(10)
     status = RlsDatabase.isolated_table_status(connection).find { |row| row["table"] == "tax_return_consents" }
+    # A portal session reads, e-signs and revokes its own client's consents (p3.04, #985).
     expect(status).to include("installed" => true, "enabled" => true, "forced" => true, "policy" => true,
-      "policies" => %w[tax_isolation:*:restrictive tax_staff:*:permissive tax_system:*:permissive])
+      "policies" => %w[tax_isolation:*:restrictive tax_portal_insert:a:permissive tax_portal_select:r:permissive
+        tax_portal_update:w:permissive tax_staff:*:permissive tax_system:*:permissive])
     foreign_keys = connection.select_values("SELECT conname FROM pg_constraint " \
       "WHERE conrelid = 'tax_return_consents'::regclass AND contype = 'f'")
     expect(foreign_keys).to include("fk_tax_return_consents_tax_client_tenant", "fk_tax_return_consents_tax_return_tenant",

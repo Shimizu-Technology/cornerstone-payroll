@@ -427,14 +427,14 @@ RSpec.describe "Staff module switches", type: :request do
       expect(module_status).to include(
         "key" => "timekeeping.phone_clock",
         "on" => false,
-        "activation_blocker" => ModuleSwitch::DEMO_ONLY_KEY_BLOCKER
+        "activation_blocker" => ModuleSwitch.demo_only_blocker("timekeeping.phone_clock")
       )
 
       expect do
         toggle_module(on: true, expected_id: nil)
       end.not_to change(CompanyModuleSwitch, :count)
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.fetch("error")).to eq(ModuleSwitch::DEMO_ONLY_KEY_BLOCKER)
+      expect(response.parsed_body.fetch("error")).to eq(ModuleSwitch.demo_only_blocker("timekeeping.phone_clock"))
 
       demo_path = "/api/v1/admin/companies/#{demo.id}/module_switches"
       demo_headers = { "X-Company-Id" => demo.id.to_s }

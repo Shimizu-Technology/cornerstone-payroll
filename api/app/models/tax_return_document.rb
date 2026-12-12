@@ -3,9 +3,10 @@
 # A file in the private Tax Documents Vault (#973), on one Tax return and its
 # client. Staff uploads start hidden from the client (client_visible false)
 # and pending in quarantine; ScanTaxReturnDocumentJob moves a clean file into
-# the vault. Only a clean, undeleted file is ever downloadable, and a portal
-# session sees only the client's clean, client_visible, undeleted files (the
-# tax_portal_select policy enforces the same in SQL).
+# the vault. Only a clean, undeleted file is ever downloadable. A portal
+# session sees only the client's client_visible, undeleted files that scanned
+# clean, plus its own portal uploads in any scan state so it can follow their
+# scan (the tax_portal_select policy enforces the same in SQL, #984).
 #
 # Deleting tombstones the row (deleted_at) and removes its stored objects;
 # the row itself is never removed. TaxReturnDocumentGuards keeps scan state
@@ -44,8 +45,12 @@ class TaxReturnDocument < ApplicationRecord
 
   scope :live, -> { where(deleted_at: nil) }
   scope :ordered, -> { order(:id) }
-  # What a portal session may see; the database policy adds the same rule.
+  # What a portal session may download.
   scope :portal_visible, -> { live.where(client_visible: true, scan_status: DOWNLOADABLE_STATUS) }
+  # What a portal session may list; the database policy adds the same rule.
+  scope :portal_listed, lambda {
+    live.where(client_visible: true).merge(where(scan_status: DOWNLOADABLE_STATUS).or(where(upload_source: "portal")))
+  }
 
   def deleted?
     deleted_at.present?

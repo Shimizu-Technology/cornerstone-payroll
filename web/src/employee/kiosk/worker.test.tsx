@@ -284,7 +284,8 @@ describe('immediate tap-time save and audited Undo (Item 5)', () => {
     await flush();
     expect(undoSpy).toHaveBeenCalledWith('dev-1', 'ses-luis', { actionKey: key });
     expect(greeting()).toBeTruthy();
-    expect(screen.getByText('Undone.')).toBeTruthy();
+    expect(screen.getByText('Undone. Your clock-out was taken back.')).toBeTruthy();
+    expect(screen.getByText("You're still clocked in.")).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
   });
 
@@ -378,7 +379,7 @@ describe('immediate tap-time save and audited Undo (Item 5)', () => {
     await flush();
     expect(undoSpy).toHaveBeenCalledTimes(2);
     expect(undoSpy.mock.calls[1]).toEqual(['dev-1', 'ses-luis', { actionKey: key }]);
-    expect(screen.getByText('Undone.')).toBeTruthy();
+    expect(screen.getByText('Undone. Your clock-out was taken back.')).toBeTruthy();
   });
 
   it('an Undo still unanswered after two resends says it couldn\'t be confirmed and stops offering Undo', async () => {

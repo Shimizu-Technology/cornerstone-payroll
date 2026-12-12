@@ -1,11 +1,11 @@
 # Key and Credential Procedure (WISP Gap G-3)
 
-**Status:** **DRAFT for Dafne and counsel review** (not yet adopted).
+**Status:** **DRAFT for Cornerstone's CPA / Qualified Individual and counsel review** (not yet adopted).
 **Date:** December 6, 2026.
 **Covers:** Cornerstone Payroll production encryption keys, signing secrets, and runtime provider credentials (`cornerstone-payroll`, `cornerstone-payroll-background-worker`, and `cornerstone-payroll-employee-api`).
-**Related docs:** [WISP Platform Security Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_DRAFT_2026-12-06.md) (§4.2, §12 G-3) · [Technical Recovery Drill Runbook](../runbooks/RECOVERY_DRILL.md) · [Payroll Write Maintenance](../runbooks/WRITE_MAINTENANCE.md) · [August 24, 2026 Encryption Incident](../PRODUCTION_ENCRYPTION_INCIDENT_2026-08-24.md) · [Provider Access Review (G-9)](G9_PROVIDER_ACCESS_REVIEW_DRAFT.md)
+**Related docs:** [WISP Platform Security Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) (§4.2, §12 G-3) · [Technical Recovery Drill Runbook](../runbooks/RECOVERY_DRILL.md) · [Payroll Write Maintenance](../runbooks/WRITE_MAINTENANCE.md) · [August 24, 2026 Encryption Incident](../PRODUCTION_ENCRYPTION_INCIDENT_2026-08-24.md) · [Provider Access Review (G-9)](G9_PROVIDER_ACCESS_REVIEW_DRAFT.md)
 
-This is an operational security procedure, not legal advice. Once Dafne (Cornerstone) and Leon (Shimizu Technology) approve it and counsel completes gate G1, it attaches to the WISP platform addendum and closes Gap G-3.
+This is an operational security procedure, not legal advice. Once Cornerstone's CPA / Qualified Individual and Shimizu Technology's Qualified Individual approve it, it attaches to the WISP platform addendum and closes Gap G-3.
 
 ---
 
@@ -13,7 +13,7 @@ This is an operational security procedure, not legal advice. Once Dafne (Corners
 
 | Key or secret | What it protects | Where the running app reads it |
 |---|---|---|
-| `RAILS_MASTER_KEY` | Decrypts `api/config/credentials.yml.enc`, which holds the production Active Record Encryption key set (`primary_key`, `deterministic_key`, `key_derivation_salt`; `api/lib/active_record_encryption_configuration.rb:4-8,54-58`) protecting all 13 encrypted columns across 10 models (`api/app/services/encrypted_data_readiness.rb:10-21`; listed in [WISP Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_DRAFT_2026-12-06.md) §4.2), plus the versioned HMAC/lookup keys: W-4 SSN fingerprint (`W4_SSN_FINGERPRINT_KEY_V1`, `api/app/services/w4_ssn_fingerprint.rb:18`), W-9 TIN fingerprint (`W9_TIN_FINGERPRINT_KEY_V1`, `api/app/services/w9_tin_fingerprint.rb:71`), and timekeeping kiosk PIN/code lookup (`TIMEKEEPING_KIOSK_PIN_LOOKUP_KEY_V1`, `api/app/services/timekeeping/kiosk_lookup_key.rb:20,39`). | Render environment variable on all three production services. In production, a complete Rails credentials key set takes precedence over environment `ACTIVE_RECORD_ENCRYPTION_*` variables, and conflicting sources fail `production:readiness` (`api/config/initializers/000_active_record_encryption.rb:22-38`, `api/app/services/production_readiness.rb:265-274`). |
+| `RAILS_MASTER_KEY` | Decrypts `api/config/credentials.yml.enc`, which holds the production Active Record Encryption key set (`primary_key`, `deterministic_key`, `key_derivation_salt`; `api/lib/active_record_encryption_configuration.rb:4-8,54-58`) protecting all 13 encrypted columns across 10 models (`api/app/services/encrypted_data_readiness.rb:10-21`; listed in [WISP Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) §4.2), plus the versioned HMAC/lookup keys: W-4 SSN fingerprint (`W4_SSN_FINGERPRINT_KEY_V1`, `api/app/services/w4_ssn_fingerprint.rb:18`), W-9 TIN fingerprint (`W9_TIN_FINGERPRINT_KEY_V1`, `api/app/services/w9_tin_fingerprint.rb:71`), and timekeeping kiosk PIN/code lookup (`TIMEKEEPING_KIOSK_PIN_LOOKUP_KEY_V1`, `api/app/services/timekeeping/kiosk_lookup_key.rb:20,39`). | Render environment variable on all three production services. In production, a complete Rails credentials key set takes precedence over environment `ACTIVE_RECORD_ENCRYPTION_*` variables, and conflicting sources fail `production:readiness` (`api/config/initializers/000_active_record_encryption.rb:22-38`, `api/app/services/production_readiness.rb:265-274`). |
 | `SECRET_KEY_BASE` | Signs Rails sessions and cookies, and derives the HMAC-SHA256 keys for persisted `TaxIdDigest` (`api/app/services/tax_id_digest.rb:12-24`) and `FilingFileDigest` (`api/app/services/filing_file_digest.rb:16-73`). | Render environment variable on all three production services. Must be identical across web, worker, and employee API. |
 | Provider and database runtime secrets | Database URLs (`DATABASE_URL`, `RLS_DATABASE_URL`, `MIGRATION_DATABASE_URL`), Clerk (`CLERK_SECRET_KEY`), Cloudflare R2 (`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`), AWS S3 backup (`BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY`), Resend (`RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`), Redis (`RACK_ATTACK_REDIS_URL`), integration secrets (`PAYROLL_SHARED_SECRET`), and optional AI key (`OPENROUTER_API_KEY` if enabled). | Render environment variables scoped to the services that need them (`docs/runbooks/BACKUPS_AND_ALERTS.md` §1, `docs/rollout/M4_EMPLOYEE_PLATFORM_RUNBOOK.md`). |
 
@@ -49,9 +49,9 @@ Rotate immediately (same day) when any of these occurs:
 
 - **Staff or operator departure / role change:** Anyone who had access to Render, Neon, the password manager vault, or the recovery binder leaves or moves to a role that no longer requires access. Revoke console access first, then rotate exposed credentials.
 - **Suspected or confirmed exposure:** A key is accidentally logged, pasted into chat/email, committed to a repository, stored on a lost/stolen device, or implicated in a vendor security notice.
-- **Routine review (counsel/Dafne to confirm cadence):**
+- **Routine review (counsel / Cornerstone's CPA / Qualified Individual to confirm cadence):**
   - Verify `RAILS_MASTER_KEY` and `SECRET_KEY_BASE` binder copies during every annual recovery drill (`docs/runbooks/RECOVERY_DRILL.md` Phase 1) and review active provider keys every quarter ([G-9](G9_PROVIDER_ACCESS_REVIEW_DRAFT.md)).
-  - **Open decision for Dafne and counsel:** Confirm whether non-encryption provider API tokens (Resend, R2, S3 backup IAM, Clerk) should also rotate on a fixed annual schedule or on event triggers only.
+  - **Open decision for Cornerstone's CPA / Qualified Individual and counsel:** Confirm whether non-encryption provider API tokens (Resend, R2, S3 backup IAM, Clerk) should also rotate on a fixed annual schedule or on event triggers only.
 
 ---
 
@@ -108,7 +108,7 @@ Treat `SECRET_KEY_BASE` rotation as a coordinated event because `TaxIdDigest` (`
 3. Generate a new 128-hex-character `SECRET_KEY_BASE` (`bin/rails secret`) and save it in the offline MFA-protected recovery binder. If historical `FilingFileDigest` offline verification may be needed later and the old key was **not** compromised, archive the old key in a separate retired-verification binder entry with its active date range (delete it if rotated due to compromise).
 4. Update `SECRET_KEY_BASE` identically on all three Render services, deploy, and run `bundle exec rails production:readiness`.
 5. Exit write maintenance and record the exact rotation timestamp in private WISP records.
-6. *Engineering follow-up (for Dafne/Leon to prioritize):* If routine periodic rotation of `SECRET_KEY_BASE` is required, move `TaxIdDigest` and `FilingFileDigest` to dedicated versioned keys (matching `W4SsnFingerprint`) so historical audit digests stay verifiable without retaining old `SECRET_KEY_BASE` values.
+6. *Engineering follow-up (for Cornerstone's QI and Shimizu's QI to prioritize):* If routine periodic rotation of `SECRET_KEY_BASE` is required, move `TaxIdDigest` and `FilingFileDigest` to dedicated versioned keys (matching `W4SsnFingerprint`) so historical audit digests stay verifiable without retaining old `SECRET_KEY_BASE` values.
 
 ---
 
@@ -124,7 +124,7 @@ Full step-by-step restore instructions live in the [Technical Recovery Drill Run
 
 ---
 
-## 7. Open questions for Dafne and counsel
+## 7. Open questions for Cornerstone's CPA / Qualified Individual and counsel
 
 1. **Backup custodian:** Confirm the named backup operator who will hold break-glass recovery-binder access for the February 2–6, 2027 recovery tabletop (WISP §13).
 2. **Scheduled rotation cadence:** Confirm whether event-driven rotation (departure or suspected exposure) plus annual drill verification is sufficient for `RAILS_MASTER_KEY` / `SECRET_KEY_BASE`, and whether provider API tokens should rotate on an annual calendar schedule.

@@ -437,5 +437,138 @@ RSpec.describe "Staff and time-only entry paths", type: :request do
         params: { reason: "Wrong company" }.to_json, headers: staff_headers(staff_only)
       expect(response).to have_http_status(:not_found)
     end
+
+    it "excludes tax_client logins from time-only grants, candidates, /auth/me entry links, and employee time-only routes" do
+      tax_client = create(:user, role: :tax_client, organization: organization, company: nil,
+        email: "tax.client@entry-demo.example", clerk_id: "user_entry_tax_client")
+
+      post "/api/v1/admin/timekeeping_time_only_grants",
+        params: { user_id: tax_client.id, reason: "Costing" }.to_json, headers: staff_headers(staff_only)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("code" => "invalid_user")
+
+      get "/api/v1/admin/timekeeping_time_only_grants", headers: staff_headers(staff_only)
+      expect(response).to have_http_status(:ok)
+      candidate_ids = response.parsed_body.fetch("candidates").map { |candidate| candidate.fetch("id") }
+      expect(candidate_ids).not_to include(tax_client.id.to_s)
+      expect(WorkspaceDestinations.time_entry_url(tax_client)).to be_nil
+
+      get "/api/v1/auth/me", headers: bearer(tax_client.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true)
+      expect(response).to have_http_status(:ok)
+      body = response.parsed_body
+      expect(body.fetch("roles")).to include("tax_client" => true, "employee_links_count" => 0, "tax_staff" => false)
+      expect(body.fetch("user")).not_to have_key("employee_app_url")
+      expect(body.fetch("user")).not_to have_key("time_entry_url")
+
+      get "/api/v1/employee/workspaces", headers: demo_headers(tax_client)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "tax_client_route_forbidden")
+
+      get "/api/v1/employee/time_only", headers: grant_headers(tax_client, 1)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "tax_client_route_forbidden")
+    end
+
+    it "scans ordered batches so eligible candidates are not hidden behind preceding ineligible users" do
+      stub_const("Api::V1::Admin::TimekeepingTimeOnlyGrantsController::CANDIDATE_BATCH_SIZE", 2)
+      live_home = create(:company, organization: organization, name: "Harbor Live Batch")
+      3.times do |i|
+        create(:user, role: :portal_employee, organization: organization, company: live_home,
+          name: "AAA Ineligible #{i}", email: "ineligible#{i}@entry-live.example", clerk_id: "user_ineligible_#{i}")
+      end
+      TenantScope.with_company(company.id) do
+        DemoEmailApproval.create!(company: company, email: "zoe.eligible@entry-demo.example", source: "admin_added", created_by: staff_only)
+      end
+      zoe = create(:user, role: :portal_employee, organization: organization, company: company,
+        name: "ZZZ Zoe Eligible", email: "zoe.eligible@entry-demo.example", clerk_id: "user_zoe_eligible")
+
+      get "/api/v1/admin/timekeeping_time_only_grants", headers: staff_headers(staff_only)
+      expect(response).to have_http_status(:ok)
+      candidate_ids = response.parsed_body.fetch("candidates").map { |candidate| candidate.fetch("id") }
+      expect(candidate_ids).to include(zoe.id.to_s)
+    end
+
+    it "enforces the granting demo company's approved-address list independently of the user's home demo" do
+      enable_phone_clock!(other_company)
+      TenantScope.with_company(company.id) do
+        DemoEmailApproval.create!(company: company, email: "cross.demo@entry-demo.example", source: "admin_added", created_by: staff_only)
+      end
+      TenantScope.with_company(other_company.id) do
+        DemoEmailApproval.create!(company: other_company, email: "cross.demo@entry-demo.example", source: "admin_added", created_by: staff_only)
+      end
+      cross_demo = create(:user, role: :portal_employee, organization: organization, company: company,
+        name: "Cross Demo Contributor", email: "cross.demo@entry-demo.example", clerk_id: "user_cross_demo")
+
+      grant_id = grant_time_only!(cross_demo, target_company: other_company)
+      get "/api/v1/employee/workspaces", headers: demo_headers(cross_demo, azp: other_origin)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("time_only_grants").map { |row| row.fetch("id") }).to eq([ grant_id ])
+
+      get "/api/v1/employee/time_only", headers: grant_headers(cross_demo, grant_id, azp: other_origin)
+      expect(response).to have_http_status(:ok)
+
+      # Removing the address from demo B cuts off demo B time-only access even though demo A still approves it.
+      TenantScope.with_company(other_company.id) do
+        DemoEmailApproval.where(company: other_company, email: cross_demo.email).delete_all
+      end
+
+      expect(WorkspaceDestinations.time_entry_url(cross_demo)).to be_nil
+      get "/api/v1/employee/workspaces", headers: demo_headers(cross_demo, azp: other_origin)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("time_only_grants")).to eq([])
+
+      get "/api/v1/employee/time_only", headers: grant_headers(cross_demo, grant_id, azp: other_origin)
+      expect(response).to have_http_status(:not_found)
+
+      submit_entry(cross_demo, grant_id, key: "after-demo-b-removal", azp: other_origin)
+      expect(response).to have_http_status(:not_found)
+
+      post "/api/v1/admin/timekeeping_time_only_grants/#{grant_id}/revoke",
+        params: { reason: "Cleanup" }.to_json, headers: staff_headers(staff_only, target_company: other_company)
+      expect(response).to have_http_status(:ok)
+
+      post "/api/v1/admin/timekeeping_time_only_grants",
+        params: { user_id: cross_demo.id, reason: "Re-grant" }.to_json, headers: staff_headers(staff_only, target_company: other_company)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("code" => "invalid_user")
+    end
+
+    it "returns retained entry_count and entry_minutes when revoking a grant" do
+      grant_id = grant_time_only!
+      submit_entry(contributor, grant_id, key: "rev-1", minutes: 90, description: "Initial close")
+      expect(response).to have_http_status(:created)
+      submit_entry(contributor, grant_id, key: "rev-2", minutes: 30, description: "Follow-up")
+      expect(response).to have_http_status(:created)
+
+      post "/api/v1/admin/timekeeping_time_only_grants/#{grant_id}/revoke",
+        params: { reason: "Project complete" }.to_json, headers: staff_headers(staff_only)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("grant")).to include(
+        "id" => grant_id,
+        "status" => "revoked",
+        "revocation_reason" => "Project complete",
+        "entry_count" => 2,
+        "entry_minutes" => 120
+      )
+    end
+
+    it "replays an already-committed entry the next day even after its work_date ages past the rolling window" do
+      grant_id = grant_time_only!
+      oldest_date = (Date.new(2026, 12, 8) - Timekeeping::TimeOnly::MAX_PAST_DAYS).iso8601
+      submit_entry(contributor, grant_id, key: "rollover-replay-1", work_date: oldest_date, minutes: 60, description: "Boundary day work")
+      expect(response).to have_http_status(:created)
+      original_id = response.parsed_body.dig("entry", "id")
+
+      travel_to(Time.find_zone("Pacific/Guam").local(2026, 12, 9, 10)) do
+        submit_entry(contributor, grant_id, key: "rollover-replay-1", work_date: oldest_date, minutes: 60, description: "Boundary day work")
+        expect(response).to have_http_status(:ok)
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        expect(response.parsed_body.dig("entry", "id")).to eq(original_id)
+
+        submit_entry(contributor, grant_id, key: "rollover-new-1", work_date: oldest_date, minutes: 60, description: "Boundary day work")
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body).to include("code" => "invalid_work_date")
+      end
+    end
   end
 end

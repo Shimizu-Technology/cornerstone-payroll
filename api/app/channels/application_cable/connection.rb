@@ -25,6 +25,7 @@ module ApplicationCable
       payload = cable_ticket_payload
       user = User.find_by(id: payload&.dig("user_id"))
       reject_unauthorized_connection unless user&.payroll_access_allowed?
+      reject_unauthorized_connection if user.tax_client?
       reject_unauthorized_connection unless StagingOutboundPolicy.tester?(user_id: user.id, email: user.email, id: user.clerk_id)
 
       session_ref_sha256 = payload&.dig("session_ref_sha256")

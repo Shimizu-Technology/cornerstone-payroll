@@ -28,16 +28,75 @@ export interface SentryHookOptions {
 
 const REDACTED = '[REDACTED]';
 
-// Digit lookarounds catch prefixed/suffixed identifiers (ssn123456789,
-// emp_123456789, acct_123456789012), space-separated SSNs/EINs, URL-encoded
-// SSNs (aligned with backend SSN_SHAPED_PARAM_VALUE_PATTERN), 18+ digit runs,
-// and email addresses.
-const URL_ENCODED_SSN_PATTERN = /(?<!\d)\d{3}(?:%20|%2D|\+)\d{2}(?:%20|%2D|\+)\d{4}(?!\d)/gi;
-const SSN_PATTERN = /(?<!\d)\d{3}[-\s]?\d{2}[-\s]?\d{4}(?!\d)/g;
-const EIN_PATTERN = /(?<!\d)\d{2}[-\s]?\d{7}(?!\d)/g;
-const LONG_DIGIT_PATTERN = /(?<!\d)\d{8,}(?!\d)/g;
+// Keep these text patterns and REDACTION_ORDER identical to
+// api/lib/sensitive_text_patterns.rb; an RSpec example compares the sources,
+// flags and order. Both sides' tests read
+// api/spec/fixtures/files/sentry_redaction_vectors.json.
+//
+// Emails and secrets (auth schemes, key/value secrets even when cut off before
+// the closing quote, JWTs, vendor-prefixed keys) run first. Hex runs of 32+
+// characters cover Tax Client Portal invite tokens and SHA-256 digests;
+// base64url runs of 32+ mixing upper case, lower case and digits cover urlsafe
+// tokens, except CamelCase class names. Document file names (any letters, up
+// to four words before them) keep only their extension. Digit lookarounds catch
+// prefixed, dotted and URL-encoded SSNs, EINs, 4-4-4 grouped account numbers
+// (all-year runs excepted), phone numbers and 8+ digit runs. Every pattern
+// stays linear on long inputs.
 const EMAIL_PATTERN =
   /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
+const AUTH_SCHEME_PATTERN =
+  /\b(?:Bearer|Basic|Token)\s+[A-Za-z0-9_\-.~+/=]{8,}/gi;
+const KEY_VALUE_SECRET_PATTERN =
+  /["']?\b(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|password|passwd|pwd|token|auth(?:orization)?|cookie|session[_-]?id|ssn|ein|tin|routing(?:[_-]?number)?|account(?:[_-]?number)?)["']?\s*[:=]\s*(?!\[REDACTED)(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|[^\s"',;}\]]+)/gi;
+const JWT_PATTERN =
+  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
+const TOKEN_PREFIX_PATTERN =
+  /\b(?:(?:sk|pk|re|whsec|ghp|gho|ghu|ghs|ghr|xox[baprs]|sess|inv|user)_[A-Za-z0-9_-]{6,}|(?:AKIA|ASIA)[A-Z0-9]{12,})\b/g;
+const HEX_TOKEN_PATTERN =
+  /(?<![0-9A-Za-z])(?:0x)?[0-9A-Fa-f]{32,}(?![0-9A-Za-z])/g;
+const BASE64URL_TOKEN_PATTERN =
+  /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*[A-Z])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-])/g;
+const DOCUMENT_FILENAME_PATTERN =
+  /(?<![\p{L}\p{N}._()-])(?:(?!(?:for|of|from|to|in|on|at|by|the|a|an|and|or|with|file|named|upload|uploaded|uploading|failed|scan|scanning|could|not|document|attachment|is|was)\s)[\p{L}\p{N}._()-]+ ){0,4}[\p{L}\p{N}._()-]+\.(pdf|jpe?g|png|gif|heic|heif|tiff?|webp|bmp|docx?|xlsx?|csv|txt|rtf|zip|qbo|qfx|ofx)(?![\p{L}\p{N}])/giu;
+const URL_ENCODED_SSN_PATTERN =
+  /(?<!\d)\d{3}(?:%20|%2D|%2E|\+)\d{2}(?:%20|%2D|%2E|\+)\d{4}(?!\d)/gi;
+const SSN_PATTERN =
+  /(?<!\d)(?:\d{3}[-\s]?\d{2}[-\s]?\d{4}|\d{3}\.\d{2}\.\d{4})(?!\d)/g;
+const EIN_PATTERN =
+  /(?<!\d)\d{2}[-\s]?\d{7}(?!\d)/g;
+const GROUPED_ACCOUNT_PATTERN =
+  /(?<!\d)\d{4}(?:[-\s]\d{4}){2,}(?!\d)/g;
+const PHONE_PATTERN =
+  /(?:\+?1[-.\s]?)?(?:\(\d{3}\)[-.\s]?|\b\d{3}[-.\s])\d{3}[-.\s]\d{4}\b/g;
+const LONG_DIGIT_PATTERN =
+  /(?<!\d)\d{8,}(?!\d)/g;
+const DOCUMENT_EXTENSION_PATTERN =
+  /\.(?:pdf|jpe?g|png|gif|heic|heif|tiff?|webp|bmp|docx?|xlsx?|csv|txt|rtf|zip|qbo|qfx|ofx)(?![\p{L}\p{N}])/iu;
+const YEAR_RUN_PATTERN =
+  /^(?:19|20)\d{2}(?:[-\s](?:19|20)\d{2})*$/;
+
+// Tax Practice and Tax Client Portal fields (#983-#985). Keep identical to
+// CornerstoneSentry::TAX_SENSITIVE_KEYS in api/config/initializers/sentry.rb.
+export const TAX_SENSITIVE_KEYS = [
+  'filename',
+  'file_name',
+  'client_display_name',
+  'dependents',
+  'income_sources',
+  'other_income',
+  'balance_due',
+  'balance_due_cents',
+  'filing_status',
+  'irs_confirmation',
+  'drt_confirmation',
+  'notice_number',
+  'checksum_sha256',
+  'disclosure_text_sha256',
+  'digest',
+  'q',
+  'search',
+  'comments',
+] as const;
 
 // Normalized snake_case exact keys aligned with api/config/initializers/filter_parameter_logging.rb
 // plus common frontend PII/compensation/banking/auth fields.
@@ -296,6 +355,11 @@ const SENSITIVE_EXACT_KEYS = new Set([
   'cookies',
   'set_cookie',
   'ip_address',
+  'location',
+  'latitude',
+  'longitude',
+  'accuracy_meters',
+  ...TAX_SENSITIVE_KEYS,
 ]);
 
 const SENSITIVE_KEY_SEGMENTS = new Set([
@@ -345,7 +409,7 @@ const SENSITIVE_KEY_SEGMENTS = new Set([
 const SENSITIVE_KEY_SUBSTRING_PATTERN =
   /(?:passw|email|secret|token|ticket|crypt|salt|certificate|ssn|cvv|cvc|birth|iban|fein|withholding|salary|wages|gross_pay|net_pay|pay_rate|bank_name|bank_account|routing_number|account_number)/;
 
-const BREADCRUMB_URL_KEYS = new Set(['url', 'from', 'to']);
+const BREADCRUMB_URL_KEYS = new Set(['url', 'path', 'from', 'to']);
 const BREADCRUMB_DROPPED_KEYS = new Set([
   'headers',
   'request_headers',
@@ -424,18 +488,104 @@ export function shouldEnableSentry(options: SentryGateOptions = {}): boolean {
   return true;
 }
 
+// CamelCase class names (EmployeeW4AssistedSessionsController) are letters and
+// digits only, with long lower-case runs (averaging 4+ letters); random tokens
+// aren't.
+export function isIdentifierLike(match: string): boolean {
+  if (/[^A-Za-z0-9]/.test(match)) return false;
+  const runs = match.match(/[a-z]+/g) ?? [];
+  return runs.length > 0 && runs.reduce((sum, run) => sum + run.length, 0) >= 4 * runs.length;
+}
+
+export const REDACTION_ORDER = [
+  ['EMAIL_PATTERN', EMAIL_PATTERN],
+  ['AUTH_SCHEME_PATTERN', AUTH_SCHEME_PATTERN],
+  ['KEY_VALUE_SECRET_PATTERN', KEY_VALUE_SECRET_PATTERN],
+  ['JWT_PATTERN', JWT_PATTERN],
+  ['TOKEN_PREFIX_PATTERN', TOKEN_PREFIX_PATTERN],
+  ['HEX_TOKEN_PATTERN', HEX_TOKEN_PATTERN],
+  ['BASE64URL_TOKEN_PATTERN', BASE64URL_TOKEN_PATTERN],
+  ['DOCUMENT_FILENAME_PATTERN', DOCUMENT_FILENAME_PATTERN],
+  ['URL_ENCODED_SSN_PATTERN', URL_ENCODED_SSN_PATTERN],
+  ['SSN_PATTERN', SSN_PATTERN],
+  ['EIN_PATTERN', EIN_PATTERN],
+  ['GROUPED_ACCOUNT_PATTERN', GROUPED_ACCOUNT_PATTERN],
+  ['PHONE_PATTERN', PHONE_PATTERN],
+  ['LONG_DIGIT_PATTERN', LONG_DIGIT_PATTERN],
+] as const;
+
+
+// Applies one shared pattern. A few keep part of their match: CamelCase class
+// names, a run of years, and a document's extension.
+function applyPattern(text: string, name: string, pattern: RegExp): string {
+  switch (name) {
+    case 'BASE64URL_TOKEN_PATTERN':
+      return text.replace(pattern, (match) => (isIdentifierLike(match) ? match : REDACTED));
+    case 'DOCUMENT_FILENAME_PATTERN':
+      return DOCUMENT_EXTENSION_PATTERN.test(text) ? text.replace(pattern, `${REDACTED}.$1`) : text;
+    case 'GROUPED_ACCOUNT_PATTERN':
+      return text.replace(pattern, (match) => (YEAR_RUN_PATTERN.test(match) ? match : REDACTED));
+    default:
+      return text.replace(pattern, REDACTED);
+  }
+}
+
 export function redactSensitiveText(value: string): string {
-  return value
-    .replace(URL_ENCODED_SSN_PATTERN, REDACTED)
-    .replace(SSN_PATTERN, REDACTED)
-    .replace(EIN_PATTERN, REDACTED)
-    .replace(LONG_DIGIT_PATTERN, REDACTED)
-    .replace(EMAIL_PATTERN, REDACTED);
+  return REDACTION_ORDER.reduce((text, [name, pattern]) => applyPattern(text, name, pattern), value);
 }
 
 export function stripUrlQuery(rawUrl: string): string {
   const withoutQuery = rawUrl.split(/[?#]/, 1)[0] ?? '';
   return redactSensitiveText(withoutQuery);
+}
+
+/**
+ * Keeps the path and query keys; every query value becomes [REDACTED] and the
+ * fragment (which can carry an invite #token=) is dropped.
+ */
+export function redactUrlQuery(rawUrl: string): string {
+  const withoutFragment = rawUrl.split('#', 1)[0] ?? '';
+  const queryStart = withoutFragment.indexOf('?');
+  if (queryStart === -1) return redactSensitiveText(withoutFragment);
+
+  const path = redactSensitiveText(withoutFragment.slice(0, queryStart));
+  const query = withoutFragment.slice(queryStart + 1);
+  if (!query) return path;
+
+  const redactedQuery = query
+    .split('&')
+    .map((pair) => {
+      const separator = pair.indexOf('=');
+      return separator === -1 ? REDACTED : `${redactSensitiveText(pair.slice(0, separator))}=${REDACTED}`;
+    })
+    .join('&');
+  return `${path}?${redactedQuery}`;
+}
+
+const TRACE_CONTEXT_ID_PATTERNS: Record<string, RegExp> = {
+  trace_id: /^[0-9a-f]{32}$/,
+  span_id: /^[0-9a-f]{16}$/,
+  parent_span_id: /^[0-9a-f]{16}$/,
+};
+
+// Trace and span IDs are opaque hex that the token pattern would otherwise
+// redact; keep well-formed ones so Sentry can still link events.
+function restoreTraceIds(scrubbed: unknown, original: unknown): unknown {
+  if (!scrubbed || typeof scrubbed !== 'object' || !original || typeof original !== 'object') {
+    return scrubbed;
+  }
+  const originalTrace = (original as Record<string, unknown>).trace;
+  const scrubbedTrace = (scrubbed as Record<string, unknown>).trace;
+  if (!originalTrace || typeof originalTrace !== 'object' || !scrubbedTrace || typeof scrubbedTrace !== 'object') {
+    return scrubbed;
+  }
+  for (const [key, pattern] of Object.entries(TRACE_CONTEXT_ID_PATTERNS)) {
+    const value = (originalTrace as Record<string, unknown>)[key];
+    if (typeof value === 'string' && pattern.test(value)) {
+      (scrubbedTrace as Record<string, unknown>)[key] = value;
+    }
+  }
+  return scrubbed;
 }
 
 function scrubUnknown(value: unknown, depth = 0, ancestors = new Set<object>()): unknown {
@@ -561,7 +711,7 @@ export function createBeforeBreadcrumb(
           if (BREADCRUMB_DROPPED_KEYS.has(key.toLowerCase())) continue;
           if (BREADCRUMB_URL_KEYS.has(key) && typeof value === 'string') {
             if (isAssistedW4Url(value)) return null;
-            cleanedData[key] = stripUrlQuery(value);
+            cleanedData[key] = redactUrlQuery(value);
           } else if (isSensitiveKey(key)) {
             cleanedData[key] = REDACTED;
           } else {
@@ -694,7 +844,7 @@ export function createBeforeSend(
       if (next.request) {
         const cleanedRequest: NonNullable<ErrorEvent['request']> = {};
         if (typeof next.request.url === 'string') {
-          cleanedRequest.url = stripUrlQuery(next.request.url);
+          cleanedRequest.url = redactUrlQuery(next.request.url);
         }
         if (typeof next.request.method === 'string') {
           cleanedRequest.method = next.request.method;
@@ -714,7 +864,7 @@ export function createBeforeSend(
       }
 
       if (next.contexts) {
-        next.contexts = scrubUnknown(next.contexts) as ErrorEvent['contexts'];
+        next.contexts = restoreTraceIds(scrubUnknown(next.contexts), next.contexts) as ErrorEvent['contexts'];
       }
 
       if (Array.isArray(next.breadcrumbs)) {

@@ -160,4 +160,44 @@ describe('Employee list lifecycle modes', () => {
     expect(screen.queryByRole('button', { name: 'Add Employee' })).toBeNull();
     expect(screen.queryByText('Organize employees')).toBeNull();
   });
+
+  it('keeps the list on screen, marked as updating, while a search loads', async () => {
+    const dina = { id: 2, first_name: 'Dina', last_name: 'Deposit', employment_type: 'hourly', pay_rate: 20, status: 'active', payment_delivery_method: 'direct_deposit' };
+    const meta = { current_page: 1, total_pages: 1, total_count: 1, per_page: 500 };
+    apiMocks.listDepartments.mockResolvedValue({ data: [] });
+    apiMocks.listEmployees.mockResolvedValueOnce({ data: [dina], meta });
+    let finishSearch!: (value: unknown) => void;
+    apiMocks.listEmployees.mockReturnValueOnce(new Promise((resolve) => { finishSearch = resolve; }));
+    render(<MemoryRouter initialEntries={['/companies/1/employees']}><Routes><Route path="/companies/:companyId/employees" element={<EmployeeList />} /></Routes></MemoryRouter>);
+    expect((await screen.findAllByRole('button', { name: 'Dina Deposit' })).length).toBeGreaterThan(0);
+
+    fireEvent.change(screen.getByLabelText('Search employees'), { target: { value: 'Din' } });
+    await waitFor(() => expect(apiMocks.listEmployees).toHaveBeenCalledTimes(2));
+    expect(screen.getAllByRole('button', { name: 'Dina Deposit' }).length).toBeGreaterThan(0);
+    expect(screen.getByText('Updating…')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Dina Deposit' })[0].closest('[aria-busy="true"]')).not.toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Dina Deposit' })[0].closest('[inert]')).not.toBeNull();
+
+    finishSearch({ data: [dina], meta });
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Dina Deposit' })[0].closest('[aria-busy="true"]')).toBeNull());
+  });
+
+  it('clears the list when a search fails, so old rows never look current', async () => {
+    const dina = { id: 2, first_name: 'Dina', last_name: 'Deposit', employment_type: 'hourly', pay_rate: 20, status: 'active', payment_delivery_method: 'direct_deposit' };
+    apiMocks.listDepartments.mockResolvedValue({ data: [] });
+    apiMocks.listEmployees.mockResolvedValueOnce({ data: [dina], meta: { current_page: 1, total_pages: 2, total_count: 600, per_page: 500 } });
+    let failSearch!: (error: Error) => void;
+    apiMocks.listEmployees.mockReturnValueOnce(new Promise((_, reject) => { failSearch = reject; }));
+    render(<MemoryRouter initialEntries={['/companies/1/employees']}><Routes><Route path="/companies/:companyId/employees" element={<EmployeeList />} /></Routes></MemoryRouter>);
+    expect((await screen.findAllByRole('button', { name: 'Dina Deposit' })).length).toBeGreaterThan(0);
+    const pager = screen.getByText('600 employees total').parentElement!;
+    expect(within(pager).getAllByRole('button').some((button) => !(button as HTMLButtonElement).disabled)).toBe(true);
+
+    fireEvent.change(screen.getByLabelText('Search employees'), { target: { value: 'Din' } });
+    await waitFor(() => expect(apiMocks.listEmployees).toHaveBeenCalledTimes(2));
+    for (const button of within(pager).getAllByRole('button')) expect(button).toHaveProperty('disabled', true);
+
+    failSearch(new Error('Network unavailable'));
+    await waitFor(() => expect(screen.queryAllByRole('button', { name: 'Dina Deposit' })).toHaveLength(0));
+  });
 });

@@ -178,7 +178,7 @@ module Api
         def activation_blocker_for(key, practice:, w4_readiness:)
           return "PTO handoff requires an effective payroll PTO setting." if key == "hr.pto_handoff"
           return if practice
-          return ModuleSwitch::DEMO_ONLY_KEY_BLOCKER if ModuleSwitch.demo_only_key?(key) && !@module_company.demo?
+          return ModuleSwitch.demo_only_blocker(key) if ModuleSwitch.demo_only_key?(key) && !@module_company.demo?
           if key == Timekeeping::PhoneClock::SWITCH_KEY && !@module_company.demo? &&
               !Timekeeping::PolicySettings.for(@module_company).kiosk_wording_approved?
             return Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER
@@ -193,6 +193,10 @@ module Api
 
           if key == "hr.credentials" && !CompanyCredentialType.where(company_id: @module_company.id, status: "active").exists?
             return ModuleSwitch::CREDENTIALS_BLOCKER
+          end
+
+          if key == ModuleSwitch::WEBSITE_PUBLISHING_KEY
+            return ModuleSwitch.website_publishing_activation_blocker(@module_company)
           end
 
           ModuleSwitch.loan_schedules_activation_blocker(@module_company) if key == ModuleSwitch::LOAN_DEDUCTION_SCHEDULES_KEY

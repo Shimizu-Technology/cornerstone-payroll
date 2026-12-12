@@ -6,17 +6,27 @@ import type {
   TaxScanStatus, TaxSignatureStatus,
 } from '@/services/tax-practice';
 
-export const TAX_HOME_PATH = '/tax/clients';
+export const TAX_HOME_PATH = '/tax';
+export const TAX_CLIENTS_PATH = '/tax/clients';
 export const taxClientPath = (id: number, tab?: string) => `/tax/clients/${id}${tab ? `/${tab}` : ''}`;
 export const TAX_SETUP_PATH = '/settings/tax-practice';
 export const TAX_RETURNS_PATH = '/tax/returns';
 export const TAX_STAGES_PATH = '/tax/stages';
+export const TAX_SERVICE_TYPES_PATH = '/tax/service-types';
+export const TAX_IMPORT_PATH = '/tax/import';
 export const TAX_OPERATIONS_PATH = '/tax/operations';
 export const TAX_DAILY_TASKS_PATH = '/tax/daily-tasks';
 export const TAX_TRANSMITTALS_PATH = '/tax/transmittals';
 export const TAX_SETTINGS_PATH = '/tax/settings';
 export const TAX_AUDIT_LOG_PATH = '/tax/audit-logs';
+export const PAYROLL_RUN_BOARD_PATH = '/app/client-inbox?view=runs';
 export const taxTransmittalPath = (id: number) => `${TAX_TRANSMITTALS_PATH}/${id}`;
+/** Opens New transmittal with the client (and return) already chosen. */
+export function newTransmittalPath(clientId: number, returnId?: number): string {
+  const params = new URLSearchParams({ new: '1', client: String(clientId) });
+  if (returnId) params.set('return', String(returnId));
+  return `${TAX_TRANSMITTALS_PATH}?${params.toString()}`;
+}
 export const taxReturnPath = (id: number, tab?: string) => `${TAX_RETURNS_PATH}/${id}${tab ? `/${tab}` : ''}`;
 /** The returns pipeline filtered to one client, optionally opening a new return for them. */
 export const clientReturnsPipelinePath = (clientId: number, create?: 'return' | 'notice') =>
@@ -78,9 +88,9 @@ export function returnListReturnPath(scope: TaxStorageScope): string {
 export function clientListReturnPath(scope: TaxStorageScope): string {
   try {
     const search = globalThis.sessionStorage?.getItem(clientListReturnKey(scope));
-    return `${TAX_HOME_PATH}${search ?? ''}`;
+    return `${TAX_CLIENTS_PATH}${search ?? ''}`;
   } catch {
-    return TAX_HOME_PATH;
+    return TAX_CLIENTS_PATH;
   }
 }
 export const taxSetupPath = (organizationId?: number | null) =>
@@ -155,11 +165,11 @@ export const DOCUMENT_CATEGORY_LABELS: Record<TaxDocumentCategory, string> = {
 };
 
 export const SCAN_STATUS_LABELS: Record<TaxScanStatus, { label: string; detail: string; variant: 'success' | 'warning' | 'danger' | 'default' }> = {
-  clean: { label: 'Safe to open', detail: 'The malware scan found it clean.', variant: 'success' },
-  pending: { label: 'Checking for viruses', detail: 'It opens once the malware scan finds it clean, usually within a minute.', variant: 'warning' },
-  not_scanned: { label: 'Waiting for scan', detail: 'It opens once the malware scan finds it clean.', variant: 'warning' },
-  infected: { label: 'Blocked: virus found', detail: 'The malware scan found a threat, so nobody can open it. Delete it and ask for a clean copy.', variant: 'danger' },
-  error: { label: 'Scan failed', detail: 'The malware scan couldn’t finish, so it can’t be opened. Delete it and upload it again.', variant: 'danger' },
+  clean: { label: 'Safe to open', detail: 'The virus check found it clean.', variant: 'success' },
+  pending: { label: 'Checking for viruses', detail: 'It opens once the virus check finds it clean, usually within a minute.', variant: 'warning' },
+  not_scanned: { label: 'Waiting for scan', detail: 'It opens once the virus check finds it clean.', variant: 'warning' },
+  infected: { label: 'Blocked: virus found', detail: 'The virus check found a threat, so nobody can open it. Delete it and ask for a clean copy.', variant: 'danger' },
+  error: { label: 'Scan failed', detail: 'The virus check couldn’t finish, so it can’t be opened. Delete it and upload it again.', variant: 'danger' },
 };
 
 export const PORTAL_ACTION_LABELS: Record<TaxPortalActionKind, string> = {
@@ -190,15 +200,106 @@ export const COPY_DELIVERY_LABELS: Record<TaxCopyDeliveryChannel, string> = {
   email: 'By email', portal: 'In the client portal', in_person: 'In person', mail: 'By mail',
 };
 
-/** A due date is a calendar day in Guam (ChST); say so wherever it shows (UX-05). */
+/** A due date is a calendar day in Guam time (noted once per page subtitle). */
 export function guamDueLabel(day?: string | null): string {
   const label = formatDate(day);
-  return label ? `${label} (Guam, ChST)` : 'No due date';
+  return label || 'No due date';
+}
+
+/** Whether an open (non-terminal) return is past its due date in Guam time. */
+export function isReturnLate(
+  item: { due_on?: string | null; stage?: { is_terminal?: boolean } | null },
+  today = guamToday(),
+): boolean {
+  return Boolean(item.due_on && !item.stage?.is_terminal && item.due_on < today);
+}
+
+/** Whether an open (non-terminal) return is due from today through the next `days` days in Guam time. */
+export function isReturnDueWithinDays(
+  item: { due_on?: string | null; stage?: { is_terminal?: boolean } | null },
+  days = 7,
+  today = guamToday(),
+): boolean {
+  return Boolean(item.due_on && !item.stage?.is_terminal && item.due_on >= today && item.due_on <= addDays(today, days));
+}
+
+export interface WorkflowStageLike {
+  id?: number | null;
+  name?: string | null;
+  slug?: string | null;
+  is_terminal?: boolean;
+  portal_action_kind?: string | null;
+  platform_default_key?: string | null;
+}
+
+/**
+ * Resolve a return's embedded stage reference against the full workflow-stage
+ * list by ID so immutable `platform_default_key` and `portal_action_kind` stay
+ * intact even when a practice renames a default stage's name and slug.
+ */
+export function resolveWorkflowStage<T extends WorkflowStageLike>(
+  stage: T | null | undefined,
+  stagesById?: ReadonlyMap<number, WorkflowStageLike>,
+): T | null | undefined {
+  if (!stage || stage.id == null || !stagesById) return stage;
+  const full = stagesById.get(stage.id);
+  if (!full) return stage;
+  return {
+    ...stage,
+    platform_default_key: stage.platform_default_key ?? full.platform_default_key,
+    portal_action_kind: stage.portal_action_kind ?? full.portal_action_kind,
+  };
+}
+
+/** Whether a workflow stage is the practice's "In Review" stage. */
+export function isInReviewStage(
+  stage?: WorkflowStageLike | null,
+): boolean {
+  if (!stage) return false;
+  if (stage.slug === 'in_review' || stage.platform_default_key === 'in_review') return true;
+  return (stage.name ?? '').trim().toLowerCase() === 'in review';
+}
+
+/** Whether a workflow stage is the practice's "Ready for Pickup" stage. */
+export function isReadyForPickupStage(
+  stage?: WorkflowStageLike | null,
+): boolean {
+  if (!stage) return false;
+  if (stage.slug === 'ready_for_pickup' || stage.platform_default_key === 'ready_for_pickup' || stage.portal_action_kind === 'ready_for_pickup') return true;
+  return (stage.name ?? '').trim().toLowerCase() === 'ready for pickup';
+}
+
+/** Whether a return currently has an unpaid balance due. */
+export function hasUnpaidBalance(item: { balance_due_cents?: number | null; payment_status?: string | null }): boolean {
+  return (item.balance_due_cents ?? 0) > 0 && item.payment_status !== 'waived';
+}
+
+/** Whether a return is currently waiting for a specific user to review it. */
+export function isWaitingForReviewer(
+  item: { stage?: WorkflowStageLike | null; reviewed_by?: { id: number | null } | null },
+  userId: number,
+  stagesById?: ReadonlyMap<number, WorkflowStageLike>,
+): boolean {
+  const stage = resolveWorkflowStage(item.stage, stagesById);
+  return !stage?.is_terminal && isInReviewStage(stage) && item.reviewed_by?.id === userId;
+}
+
+/** Auto-generate a valid internal stage code from a plain-English stage name. */
+export function stageSlugFromName(name: string): string {
+  const normalized = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  const prefixed = /^[a-z]/.test(normalized) ? normalized : `stage_${normalized || 'custom'}`;
+  return prefixed.slice(0, 60).replace(/_+$/, '') || 'stage';
 }
 
 /** Today's calendar date in Guam (ChST), as YYYY-MM-DD. */
 export function guamToday(now = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Guam', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}
+
+/** New returns default to last year from January through April (finishing last year's returns), then this year. */
+export function defaultTaxYear(today: string = guamToday()): string {
+  const [year, month] = today.split('-').map(Number);
+  return String(month <= 4 ? year - 1 : year);
 }
 
 /** The start of a Guam calendar day, as an ISO timestamp the server reads unambiguously. */
@@ -339,7 +440,7 @@ export function taxAccessProblem(error: unknown): TaxAccessProblem {
       return {
         state: 'admin_required',
         title: 'This page is for Tax admins',
-        detail: 'Your Tax access is for staff work. Ask a Tax admin for help, or go back to Tax clients.',
+        detail: 'Your Tax access is for staff work. Ask a Tax admin for help, or go back to Tax Home.',
         retry: false,
       };
     default:
@@ -403,11 +504,11 @@ const GUAM_DATE_TIME = new Intl.DateTimeFormat('en-US', {
   timeZone: 'Pacific/Guam', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
 });
 
-/** A timestamp as Guam (ChST) date and time, labelled so (UX-05). */
+/** A timestamp in Guam time, without repeating the timezone abbreviation on every row. */
 export function guamDateTime(value?: string | null): string {
   if (!value) return '';
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '' : `${GUAM_DATE_TIME.format(date).replace(/\s/g, ' ')} ChST`;
+  return Number.isNaN(date.getTime()) ? '' : GUAM_DATE_TIME.format(date).replace(/\s/g, ' ');
 }
 
 const BOARD_DATE = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' });
