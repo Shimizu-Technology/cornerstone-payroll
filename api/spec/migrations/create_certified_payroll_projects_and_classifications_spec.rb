@@ -48,9 +48,10 @@ RSpec.describe CreateCertifiedPayrollProjectsAndClassifications, :ddl do
   end
 
   it "refuses to roll back once any project, layer or classification exists" do
-    company = create(:company)
-    actor = create(:user, company: company)
     rolled_back do
+      # Not transactional, so every record is created inside the rolled-back block.
+      company = create(:company)
+      actor = create(:user, company: company)
       CertifiedPayrollClassification.create!(company: company, code: "C", name: "C", created_by: actor)
       expect { connection.transaction(requires_new: true) { migration.down } }
         .to raise_error(ActiveRecord::IrreversibleMigration, /must be retained/)
