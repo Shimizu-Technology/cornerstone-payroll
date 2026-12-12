@@ -27,7 +27,7 @@ import { ProvenanceBadge } from '@/components/platform/layered/ProvenanceBadge';
 import { ProvenanceChangeDialog } from '@/components/platform/layered/ProvenanceChangeDialog';
 import { settingsFor, type ProvenanceChange } from '@/components/platform/layered/provenanceChange';
 import { SETTING_VALUE_LABELS, provenanceLabel, settingValueLabel } from '@/components/platform/layered/settingLabels';
-import { FIRM_DEFAULTS_TAB, companyCloseoutChecklistPath, organizationPackagePath } from '@/lib/routes';
+import { FIRM_DEFAULTS_TAB, companyCloseoutChecklistPath, employeeAppSwitchPath, organizationPackagePath } from '@/lib/routes';
 
 const sectionLabels: Record<string, string> = {
   core: 'Payroll setup',
@@ -274,11 +274,12 @@ function Help({ field }: { field: CatalogEntry }) {
   );
 }
 
-function SettingControl({ field, value, editable, locked, onChange }: {
+function SettingControl({ field, value, editable, locked, companyId, onChange }: {
   field: CatalogEntry;
   value: SettingValue;
   editable: boolean;
   locked: boolean;
+  companyId: number;
   onChange: (value: SettingValue) => void;
 }) {
   const id = useId();
@@ -293,7 +294,12 @@ function SettingControl({ field, value, editable, locked, onChange }: {
         <Label htmlFor={locked ? undefined : id}>{field.label}{field.id === 'offering' ? ' preset' : ''}</Label>
         <Help field={field} />
       </div>
-      {locked ? (
+      {locked && field.managed_by_employee_app_switch ? (
+        <div className="flex min-h-11 flex-wrap items-center gap-x-2 text-sm text-neutral-600">
+          <span>{value === true ? 'On' : 'Off'} ·</span>
+          <Link className={INLINE_LINK} to={employeeAppSwitchPath(companyId)}>Change on Turn employee app on or off</Link>
+        </div>
+      ) : locked ? (
         <div className="flex min-h-11 items-center gap-2 text-sm text-neutral-600">
           <LockKeyhole className="size-4 shrink-0" aria-hidden="true" />
           <span>{field.type === 'boolean' ? 'Off' : field.type === 'enum' ? settingLabel(text, field.id) : text} · Coming soon</span>
@@ -472,6 +478,9 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
     fields: visibleCatalog.filter((field) => field.section === section && (!(adapters.length && field.id === 'intake_adapter'))),
   })).filter((section) => section.fields.length > 0);
   const hasEdits = visibleCatalog.some((field) => editable(field.id));
+  // Changes start with a draft pay period. With none open, say so only once there's a change to save.
+  const dateHelp = earliestDate ? `Earliest available draft period starts ${formatDate(earliestDate)}.`
+    : Object.keys(changes).length ? 'These changes need a draft pay period to start in, and none is available yet. Create the next pay period, then save.' : '';
   const modeBlocked = changes[LIFECYCLE_MODE_KEY] === 'client_managed' && preflight?.ready !== true;
   const overtimeBlocked = formValues['workweek.alignment'] === 'warn_if_offset' && formValues['overtime.mode'] !== 'source_reports';
   const saveBlocked = modeBlocked || overtimeBlocked;
@@ -559,6 +568,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
       setDraft(draftFor(response));
       setWorkbookOvertimeEdits({});
       setSaved(`Version ${response.saved.version} ${effectiveOn === correctionDate ? 'corrected' : 'saved'}, effective ${formatDate(response.saved.effective_on)}.`);
+      requestAnimationFrame(() => savedNotice.current?.focus());
       setEffectiveOn('');
       setReason('');
       setPresetNote('');
@@ -638,11 +648,11 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                             }}
                             value={hoursSourceSelection}
                             editable={editable(field.id) && editable('intake_adapter')}
-                            locked={profile.locked_keys.includes(field.id)}
+                            locked={profile.locked_keys.includes(field.id)} companyId={companyId}
                             onChange={(value) => changeSetting(field, value)}
                           />
                         ) : <SettingControl field={field} value={field.id === rulesFormatKey ? rulesFormat(draft) : formValues[field.id]} editable={editable(field.id)}
-                          locked={profile.locked_keys.includes(field.id)} onChange={(value) => changeSetting(field, value)} />}
+                          locked={profile.locked_keys.includes(field.id)} companyId={companyId} onChange={(value) => changeSetting(field, value)} />}
                         {layeredByKey.has(field.id) && (
                           <LayeredSettingMeta setting={layeredByKey.get(field.id)!} legacyPinned={layered?.legacy_pinned === true} canReset={editable(field.id)}
                             edited={settingEdited(field, formValues[field.id], baseline[field.id])}
@@ -664,15 +674,13 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                 <CardHeader><CardTitle>Save operating profile</CardTitle></CardHeader>
                 <CardContent className="space-y-4">
                   <Select label="Effective date" required value={effectiveOn} className="min-h-11 text-base sm:max-w-xs sm:text-sm"
-                    disabled={!earliestDate} aria-describedby={dateHelpId}
+                    disabled={!earliestDate} aria-describedby={dateHelp ? dateHelpId : undefined}
                     placeholder="Select a draft pay period" onChange={(event) => setEffectiveOn(event.target.value)}>
                     {profile.available_effective_dates.map((date) => (
                       <option key={date} value={date}>{date}{date === correctionDate ? ' (correct scheduled version)' : ''}</option>
                     ))}
                   </Select>
-                  <p id={dateHelpId} className="text-sm text-neutral-600">
-                    {earliestDate ? `Earliest available draft period starts ${formatDate(earliestDate)}.` : 'No draft pay periods are available for a profile change.'}
-                  </p>
+                  {dateHelp && <p id={dateHelpId} className="text-sm text-neutral-600">{dateHelp}</p>}
                   <div className="space-y-1.5">
                     <Label htmlFor={reasonId}>Reason for change</Label>
                     <Textarea id={reasonId} className="text-base!" required value={reason} onChange={(event) => setReason(event.target.value)} />

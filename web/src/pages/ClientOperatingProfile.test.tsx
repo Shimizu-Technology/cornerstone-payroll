@@ -373,8 +373,46 @@ describe('Client operating profile editor', () => {
       changes: { 'tips.default': 'already_paid_out' },
     });
     expect(await screen.findByText('Version 2 saved, effective Nov 16, 2026.')).toBeTruthy();
+    // The save button sits far below the message, so focus moves to it like the other save paths.
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Version 2 saved, effective Nov 16, 2026.'));
     expect(screen.getByText('Active version 2')).toBeTruthy();
     expect((screen.getByRole('combobox', { name: 'Tips default' }) as HTMLSelectElement).value).toBe('already_paid_out');
+  });
+
+  it('explains a missing draft pay period only once there is a change to save', async () => {
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({ ...fixture, available_effective_dates: [] });
+    open();
+
+    const user = userEvent.setup();
+    const tips = await screen.findByRole('combobox', { name: 'Tips default' });
+    expect(screen.queryByText(/No draft pay periods/)).toBeNull();
+    expect(screen.queryByText(/need a draft pay period/)).toBeNull();
+    expect(screen.getByLabelText('Effective date').getAttribute('aria-describedby')).toBeNull();
+
+    await user.selectOptions(tips, 'already_paid_out');
+    const help = screen.getByText('These changes need a draft pay period to start in, and none is available yet. Create the next pay period, then save.');
+    expect(screen.getByLabelText('Effective date').getAttribute('aria-describedby')).toBe(help.id);
+    expect(help.closest('[role="alert"]')).toBeNull();
+  });
+
+  it('shows the real state of a setting the employee app switch controls and links there', async () => {
+    const subdomain: CatalogEntry = { ...baseEntry, requires: [], id: 'subdomain_enabled', label: 'Company web address for the employee app',
+      section: 'platform', storage: 'option', type: 'boolean', default: false, allowed: [true, false], locked_until_milestone: 4,
+      managed_by_employee_app_switch: true };
+    const time: CatalogEntry = { ...baseEntry, requires: [], id: 'time_module_enabled', label: 'Built-in time tracking module enabled',
+      section: 'platform', storage: 'option', type: 'boolean', default: false, allowed: [true, false], locked_until_milestone: 6 };
+    const effective = { ...version, options: { ...version.options, subdomain_enabled: true } };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({
+      ...fixture, catalog: [...catalog, subdomain, time], effective, history: [effective],
+      locked_keys: [...fixture.locked_keys, 'subdomain_enabled', 'time_module_enabled'],
+    });
+    open();
+
+    const link = await screen.findByRole('link', { name: 'Change on Turn employee app on or off' });
+    expect(link.getAttribute('href')).toBe('/companies/34/employee-app/switch');
+    expect(link.parentElement?.textContent).toBe('On ·Change on Turn employee app on or off');
+    // Milestone-locked settings the switch doesn't control (time tracking, the fixture's portal flag) still say they're coming.
+    expect(screen.getAllByText('Off · Coming soon')).toHaveLength(2);
   });
 
   it('applies the offering preset and warns when there is no active connected source', async () => {

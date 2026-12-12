@@ -100,6 +100,47 @@ describe('EmployeeAppSwitch', () => {
     expect(screen.getByText('Online W-4 signing requires two-step sign-in.')).toBeTruthy();
   });
 
+  it('shows unfinished checks for a feature that is off as not needed, and keeps the app ready', async () => {
+    const fixture = state({}, [passed('company', 'This is a live client or a demo company')]);
+    fixture.switches.push(
+      { key: 'employee_portal.features.delivery_consent', label: 'Electronic delivery consent', description: 'Consent.', on: false, open_today: false, feature: true, blocked_by: ['consent'] },
+      { key: 'employee_portal.features.w4_requests', label: 'Self-service Form W-4', description: 'Sign a new W-4.', on: false, open_today: false, feature: true, blocked_by: ['w4_digital'] },
+    );
+    fixture.readiness.counsel_checks.consent = { key: 'consent', name: 'Consent wording', status: 'failed', detail: null };
+    fixture.readiness.w4_checks = [
+      { key: 'w4_digital', name: 'Digital W-4', status: 'failed', detail: 'Turn on Digital W-4 for this company in Modules.' },
+      passed('drt_answer', 'Guam DRT answer'),
+    ];
+    mocks.get.mockResolvedValue({ data: fixture });
+    renderPage();
+
+    expect(await screen.findByRole('heading', { name: 'Ready to turn on' })).toBeTruthy();
+    const w4 = screen.getByText('Digital W-4 is on').closest('li') as HTMLElement;
+    expect(within(w4).getByText('Not needed')).toBeTruthy();
+    expect(within(w4).getByText('Not needed while Self-service Form W-4 is off.')).toBeTruthy();
+    expect(within(w4).queryByText('Not ready')).toBeNull();
+    expect(within(w4).queryByText(/fixes this/)).toBeNull();
+    const consent = screen.getByText('The electronic delivery consent wording is ready').closest('li') as HTMLElement;
+    expect(within(consent).getByText('Not needed while Electronic delivery consent is off.')).toBeTruthy();
+    expect(screen.queryByText('Not ready')).toBeNull();
+  });
+
+  it('keeps an unfinished check as Not ready while its feature is on', async () => {
+    const fixture = state({}, [passed('company', 'This is a live client or a demo company')]);
+    fixture.switches[0].on = true;
+    fixture.switches.push(
+      { key: 'employee_portal.features.w4_requests', label: 'Self-service Form W-4', description: 'Sign a new W-4.', on: true, open_today: false, feature: true, blocked_by: [] },
+    );
+    fixture.readiness.w4_checks = [{ key: 'w4_digital', name: 'Digital W-4', status: 'failed', detail: null }];
+    mocks.get.mockResolvedValue({ data: fixture });
+    renderPage();
+
+    const w4 = (await screen.findByText('Digital W-4 is on')).closest('li') as HTMLElement;
+    expect(within(w4).getByText('Not ready')).toBeTruthy();
+    expect(within(w4).getByText('Cornerstone fixes this')).toBeTruthy();
+    expect(screen.getByText(/1 check needs attention/)).toBeTruthy();
+  });
+
   it('warns that switching off Tax forms also switches off self-service W-4', async () => {
     const fixture = state();
     fixture.switches[0].on = true;
