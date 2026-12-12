@@ -6,10 +6,15 @@ class StagingMailTransport
   # Whether mail can leave this process: staging's contained Resend, a local
   # copy's capture files, or a configured Resend key.
   def self.available?
+    return false if RehearsalDeployment.rehearsal?
+
     StagingOutboundPolicy.staging? || LocalDeployment.local? || ENV["RESEND_API_KEY"].present?
   end
 
   def self.deliver(payload = nil, options: {}, **attributes)
+    # A rehearsal sends no mail at all.
+    return SUPPRESSED.dup if RehearsalDeployment.rehearsal?
+
     payload ||= attributes
     # Inside DemoOutbound.scoped, only allow-listed recipients remain.
     payload = DemoOutbound.filter_payload(payload)

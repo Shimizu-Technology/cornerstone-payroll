@@ -10,6 +10,7 @@ require_relative "staging_database_policy"
 require_relative "connected_payroll_mode"
 require_relative "staging_storage_policy"
 require_relative "local_deployment"
+require_relative "rehearsal_deployment"
 
 # Deployment containment is independent of Rails.env and company payroll mode.
 # Errors contain setting names only; never URLs, recipients, payloads or secrets.
@@ -23,7 +24,7 @@ class StagingOutboundPolicy
   class << self
     def staging?(env = ENV)
       value = env["DEPLOYMENT_ENV"]
-      raise ConfigurationError, "Invalid DEPLOYMENT_ENV" if value && !value.empty? && !%w[staging production local test development].include?(value)
+      raise ConfigurationError, "Invalid DEPLOYMENT_ENV" if value && !value.empty? && !%w[staging production local rehearsal test development].include?(value)
       value == "staging"
     end
 
@@ -54,10 +55,11 @@ class StagingOutboundPolicy
 
     def validate_deployment!(env: ENV, environment: Rails.env)
       staging?(env)
-      if (environment.to_s == "production" || env["RAILS_ENV"] == "production") && !%w[staging production local].include?(env["DEPLOYMENT_ENV"])
-        raise ConfigurationError, "Production boot requires explicit DEPLOYMENT_ENV=production, staging or local"
+      if (environment.to_s == "production" || env["RAILS_ENV"] == "production") && !%w[staging production local rehearsal].include?(env["DEPLOYMENT_ENV"])
+        raise ConfigurationError, "Production boot requires explicit DEPLOYMENT_ENV=production, staging, local or rehearsal"
       end
       LocalDeployment.validate!(env: env)
+      RehearsalDeployment.validate!(env: env)
       true
     end
 
@@ -260,6 +262,10 @@ class StagingOutboundPolicy
         raise Blocked, "Outbound network disabled by local deployment policy" unless LocalDeployment.outbound_allowed?(host, port, ssl, env: env)
         return true
       end
+      if RehearsalDeployment.rehearsal?(env)
+        raise Blocked, "Outbound network disabled by rehearsal deployment policy" unless RehearsalDeployment.outbound_allowed?(host, port, ssl, env: env)
+        return true
+      end
       return true unless staging?(env)
       allowed = list("STAGING_INTEGRATION_HOSTS", env) + [ "api.clerk.com", URI(env.fetch("CLERK_ISSUER", "https://invalid")).host, "api.resend.com" ] + storage_hosts(env)
       denied = KNOWN_PRODUCTION_HOSTS + list("PRODUCTION_INTEGRATION_HOSTS", env)
@@ -299,6 +305,11 @@ class StagingOutboundPolicy
 
     def http_request!(http, request, env: ENV, body: nil)
       return http_host!(http.address, http.port, http.use_ssl?, env: env) if LocalDeployment.local?(env)
+      if RehearsalDeployment.rehearsal?(env)
+        http_host!(http.address, http.port, http.use_ssl?, env: env)
+        raise Blocked, "Request blocked by rehearsal deployment policy" unless RehearsalDeployment.request_allowed?(http.address, request.path, request.method, env: env)
+        return true
+      end
       return true unless staging?(env)
       http_host!(http.address, http.port, http.use_ssl?, env: env)
       host = http.address.downcase

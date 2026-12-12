@@ -86,6 +86,9 @@ class TaxDocumentStorage
   def self.configuration_failure(env: ENV, environment: Rails.env)
     return nil if local?(env, environment: environment)
     return "Staging keeps Tax documents on local disk (TAX_STORAGE_BACKEND=local)" if StagingOutboundPolicy.staging?(env)
+    if RehearsalDeployment.rehearsal?(env) && (failure = RehearsalDeployment.storage_failure(env))
+      return "Rehearsal Tax document storage refused: #{failure}"
+    end
 
     missing = REQUIRED_ENV.reject { |name| env[name].to_s.strip.present? }
     return "Tax document storage isn't configured: #{missing.join(', ')}" if missing.any?

@@ -43,6 +43,14 @@ module TaxMigration
       end
     end
 
+    def self.client_portal_on?(organization)
+      sql = ActiveRecord::Base.sanitize_sql_array([
+        "SELECT ? = ANY (active_switch_keys) FROM organization_module_runtime_state(?)",
+        OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY, organization.id
+      ])
+      ActiveRecord::Base.uncached { ActiveRecord::Base.connection.select_value(sql) } == true
+    end
+
     def initialize(organization:, actor:, dry_run: true, confirm_live_onboarding: false, expires_in_days: nil, limit: nil)
       @organization = organization
       @actor = actor
@@ -190,7 +198,7 @@ module TaxMigration
       end
       grant = TaxStaffAccessGrant.lookup_active(user_id: @actor.id, organization_id: @organization.id)
       raise Refused, "Portal onboarding needs an active Tax admin grant in this organization" unless grant&.admin?
-      raise Refused, "Turn on org.tax_practice.client_portal first" unless client_portal_on?
+      raise Refused, "Turn on org.tax_practice.client_portal first" unless self.class.client_portal_on?(@organization)
       return if @dry_run
 
       raise Refused, "Portal email delivery isn't configured" unless TaxPortal::InviteEmail.delivery_configured?
@@ -204,14 +212,6 @@ module TaxMigration
       end
       raise Refused, "A live organization needs an active tax_practice_counsel compliance clearance" unless cleared
       raise Refused, "Pass confirm_live_onboarding: true to invite a live organization's clients" unless @confirm_live_onboarding
-    end
-
-    def client_portal_on?
-      sql = ActiveRecord::Base.sanitize_sql_array([
-        "SELECT ? = ANY (active_switch_keys) FROM organization_module_runtime_state(?)",
-        OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY, @organization.id
-      ])
-      ActiveRecord::Base.uncached { ActiveRecord::Base.connection.select_value(sql) } == true
     end
   end
 end
