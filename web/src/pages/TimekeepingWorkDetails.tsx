@@ -292,9 +292,11 @@ export default function TimekeepingWorkDetails() {
       </div>
       {!workspace.enabled && (
         <Alert tone="warning">
-          {workspace.practice_company === false
-            ? "Work details are only used by the organization's practice company, so there is nothing to review for this company."
-            : "Work details need the practice company's client choices. Refresh them on Client & task choices first."}
+          {workspace.practice_company_unset
+            ? 'No practice company is chosen for this organization yet. Choose one in Client Profitability setup, and Work details will appear there.'
+            : workspace.practice_company === false
+              ? "Work details are only used by the organization's practice company, so there is nothing to review for this company."
+              : "Work details need the practice company's client choices. Refresh them on Client & task choices first."}
         </Alert>
       )}
       {workspace.enabled && (

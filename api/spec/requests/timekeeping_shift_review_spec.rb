@@ -3232,13 +3232,14 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       expect(state["reapproval_reason"]).to be_nil
     end
 
-    def expect_needs_reapproval(shift_id, changes:)
+    def expect_needs_reapproval(shift_id, changes:, without: [])
       state = b1_state(shift_id)
       expect(state["current_review_status"]).to eq("pending")
       expect(state.dig("latest_decision", "review_status")).to eq("approved").or be_nil
       expect(state.dig("source_revision", "decision_covers_current_material")).to be(false)
       expect(state["reapproval_reason"]["summary"]).to start_with("Approved earlier")
       expect(state["reapproval_reason"]["changes"]).to include(*changes)
+      expect(state["reapproval_reason"]["changes"]).not_to include(*without) if without.any?
       state["reapproval_reason"]
     end
 
@@ -3296,7 +3297,7 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
 
       # Sunday 4h first, so Monday's last 2h become overtime.
       b1_shift!("2026-12-13 08:00", "2026-12-13 12:00")
-      expect_needs_reapproval(monday, changes: [ "overtime" ])
+      expect_needs_reapproval(monday, changes: [ "overtime" ], without: [ "workweek_rules" ])
     end
 
     it "matrix case 2b: overtime that only lands on a later day also needs re-approval, and exactly 40h does not" do
@@ -3309,7 +3310,30 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       # Saturday pushes the week to 42h. Monday's own hours stay regular, but the week's
       # overtime flag and authorization state shown on Monday flip, so the approval fails safe.
       b1_shift!("2026-12-19 08:00", "2026-12-19 10:00")
-      expect_needs_reapproval(monday, changes: [ "overtime" ])
+      expect_needs_reapproval(monday, changes: [ "overtime" ], without: [ "workweek_rules" ])
+    end
+
+    it "reports a real workweek rule change as such, and only then" do
+      monday = b1_shift!("2026-12-14 08:00", "2026-12-14 12:00")
+      b1_approve!(monday)
+      TenantScope.with_company(company.id) { CompanyWorkweek.where(company_id: company.id).first.update!(weekly_overtime_threshold_hours: 30) }
+      expect_needs_reapproval(monday, changes: [ "workweek_rules" ])
+    end
+
+    it "scopes overtime to the workweek it is in: a shift spanning two workweeks ignores ordinary shifts in the week without overtime" do
+      # Week 1 (Dec 6 to 12) is over 40h by Friday, so the shift's Saturday hour is overtime; week 2 has none.
+      %w[7 8 9 10 11].each { |day| b1_shift!("2026-12-#{day.rjust(2, '0')} 08:00", "2026-12-#{day.rjust(2, '0')} 16:00") }
+      spanning = b1_shift!("2026-12-12 23:00", "2026-12-13 01:00")
+      b1_approve!(spanning)
+      expect_approved(spanning)
+
+      # An ordinary Monday in week 2: week 2 has no overtime, so nothing about the shift's pay moves.
+      b1_shift!("2026-12-14 08:00", "2026-12-14 12:00")
+      expect_approved(spanning)
+
+      # More time in week 1, where overtime is active, does reset it.
+      b1_shift!("2026-12-12 18:00", "2026-12-12 20:00")
+      expect_needs_reapproval(spanning, changes: [ "neighbors" ])
     end
 
     it "matrix case 3: a second Monday shift that pushes the day over the 5-hour meal line needs re-approval" do

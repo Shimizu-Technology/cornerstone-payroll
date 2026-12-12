@@ -2614,7 +2614,7 @@ module Timekeeping
         day_rational > Timekeeping::PolicyEvaluator::MEAL_REQUIRED_THRESHOLD_SECONDS ||
           day_rational > DAILY_ALERT_THRESHOLD_SECONDS
       end.to_set
-      week_neighbors_matter = policy_facts[:overtime_flagged] || policy_facts[:midweek_workweek_change]
+      hot_workweeks = policy_facts[:overtime_active_workweeks]
 
       legacy_neighbors = []
       material_neighbors = []
@@ -2657,9 +2657,8 @@ module Timekeeping
           hot_dates.include?(d) || other_proxy.corrected_unpaid_meal_intervals.any? ||
             shift_spans_midnight || other_dates.size > 1
         end
-        is_material = exceeding_neighbor_ids.include?(other.id) ||
-          shares_hot_day ||
-          (week_neighbors_matter && shares_workweek)
+        in_hot_workweek = other_dates.any? { |d| hot_workweeks.include?(resolve_ww.call(d)) }
+        is_material = exceeding_neighbor_ids.include?(other.id) || shares_hot_day || in_hot_workweek
         material_neighbors << neighbor if is_material
       end
       legacy_neighbors.sort_by! { |entry| entry[:id] }
@@ -2693,7 +2692,6 @@ module Timekeeping
         applicable_exceptions: all_applicable_exceptions,
         material_neighbors: material_neighbors,
         all_neighbors: legacy_neighbors,
-        workweek_policy: workweek_policy,
         policy_facts: policy_facts,
         threshold_predicates: threshold_predicates,
         timezone: effective_calendar[:timezone]
@@ -2739,7 +2737,7 @@ module Timekeeping
     # them says plainly what changed and which neighbor shift caused it.
     def build_material_components(
       shift:, latest_correction:, breaks:, punches:, recovery_events:,
-      applicable_exceptions:, material_neighbors:, all_neighbors:, workweek_policy:, policy_facts:, threshold_predicates:, timezone:
+      applicable_exceptions:, material_neighbors:, all_neighbors:, policy_facts:, threshold_predicates:, timezone:
     )
       material_ids = material_neighbors.map { |entry| entry[:id] }.to_set
       neighbors = all_neighbors.to_h do |entry|
@@ -2770,7 +2768,12 @@ module Timekeeping
           "exceptions" => digest_of(applicable_exceptions.sort_by(&:id).map do |e|
             [ e.id, e.shift_id, e.related_shift_id, e.exception_type, e.authority_kind, e.work_date.iso8601, e.worker_consented?, e.employer_consented?, e.extraordinary_emergency? ]
           end),
-          "workweek_rules" => digest_of([ workweek_policy, policy_facts[:work_profile] ]),
+          # Rule rows for the shift's own dates, not neighbor dates: a punch that only adds hours
+          # must report overtime, never "the workweek rules changed".
+          "workweek_rules" => digest_of([
+            policy_facts[:own_policy_inputs_for].call([]), policy_facts[:work_profile],
+            policy_facts[:midweek_workweek_change], policy_facts[:unconfirmed_workweek]
+          ]),
           "overtime" => digest_of([ threshold_predicates[:overtime_flagged], threshold_predicates[:workweek_overtime_crossed] ]),
           "meal" => digest_of(threshold_predicates[:workday_predicates]),
           "split" => digest_of([ threshold_predicates[:split_shift_exceeds_14_hours], threshold_predicates[:split_exceeding_pairs] ])
@@ -3191,6 +3194,12 @@ module Timekeeping
       own_policy_inputs_for = lambda do |extra_dates|
         (own_policy_dates + extra_dates).uniq.sort.map(&policy_tuple)
       end
+      # Workweeks where overtime is active, or where it cannot be proven isolated
+      # because the rules changed midweek. Neighbors in other workweeks the shift
+      # touches cannot change this shift's overtime.
+      overtime_active_workweeks = touched_workweeks.select do |ww_start|
+        midweek_change_by_ww[ww_start] || (!exempt && allocations_by_ww.fetch(ww_start)[:exact_overtime])
+      end.to_set
       workweek_overtime_crossed = touched_workweeks.sort.map do |ww_start|
         [ ww_start.iso8601, !exempt && !midweek_change_by_ww[ww_start] && allocations_by_ww.fetch(ww_start)[:exact_overtime] ]
       end
@@ -3219,6 +3228,7 @@ module Timekeeping
         rationals_by_workweek: touched_workweeks.each_with_object({}) { |ww, acc| acc[ww.iso8601] = rationals_by_workweek[ww] },
         workweek_policy_inputs: workweek_policy_inputs,
         own_policy_inputs_for: own_policy_inputs_for,
+        overtime_active_workweeks: overtime_active_workweeks,
         contributing_dates_by_shift_id: contributing_dates_by_shift_id,
         workweek_overtime_crossed: workweek_overtime_crossed,
         workweek: workweek_payload,

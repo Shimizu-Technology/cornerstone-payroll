@@ -61,6 +61,16 @@ describe('TimekeepingWorkDetails', () => {
     expect(screen.queryByText(/Refresh them on Client & task choices/)).toBeNull();
   });
 
+  it('tells a live company with no practice company chosen where to choose one, and never a demo or client company', async () => {
+    vi.spyOn(timekeepingWorkDetailsApi, 'getWorkspace').mockResolvedValue(
+      workspace({ enabled: false, practice_company: false, practice_company_unset: true }),
+    );
+    render(<TimekeepingWorkDetails />);
+
+    expect(await screen.findByText(/No practice company is chosen for this organization yet/)).toBeTruthy();
+    expect(screen.queryByText(/Refresh them on Client & task choices/)).toBeNull();
+  });
+
   it('still points the practice company to its client choices when they have not been refreshed', async () => {
     vi.spyOn(timekeepingWorkDetailsApi, 'getWorkspace').mockResolvedValue(workspace({ enabled: false, practice_company: true }));
     render(<TimekeepingWorkDetails />);
