@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_12_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -4196,6 +4196,21 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.check_constraint "status::text = ANY (ARRAY['draft'::character varying::text, 'open'::character varying::text, 'voided'::character varying::text, 'uncollectible'::character varying::text])", name: "check_invoices_status"
   end
 
+  create_table "legacy_tax_id_mappings", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "entity_type", null: false
+    t.bigint "legacy_id", null: false
+    t.bigint "native_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["organization_id", "entity_type", "legacy_id"], name: "idx_legacy_tax_id_mappings_legacy", unique: true
+    t.index ["organization_id", "entity_type", "native_id"], name: "idx_legacy_tax_id_mappings_native"
+    t.index ["organization_id", "entity_type", "native_id"], name: "idx_legacy_tax_id_mappings_native_unique", unique: true, where: "((entity_type)::text <> 'tax_user'::text)"
+    t.check_constraint "entity_type::text = ANY (ARRAY['tax_client'::character varying, 'practice_service_type'::character varying, 'practice_service_task'::character varying, 'practice_operation_template_task'::character varying, 'tax_return'::character varying, 'tax_user'::character varying]::text[])", name: "legacy_tax_id_mappings_entity_type_check"
+    t.check_constraint "legacy_id > 0", name: "legacy_tax_id_mappings_legacy_id_check"
+    t.check_constraint "native_id > 0", name: "legacy_tax_id_mappings_native_id_check"
+  end
+
   create_table "loan_transactions", force: :cascade do |t|
     t.decimal "amount", precision: 10, scale: 2, null: false
     t.decimal "balance_after", precision: 10, scale: 2
@@ -6928,10 +6943,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.boolean "is_primary", default: false, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "legacy_source_id"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_client_contacts_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.index ["organization_id", "tax_client_id"], name: "idx_tax_client_contacts_org_client"
     t.index ["tax_client_id"], name: "idx_tax_client_contacts_one_primary", unique: true, where: "is_primary"
     t.check_constraint "char_length(btrim(first_name::text)) >= 1 AND char_length(btrim(first_name::text)) <= 100", name: "tax_client_contacts_first_name_check"
     t.check_constraint "char_length(btrim(last_name::text)) >= 1 AND char_length(btrim(last_name::text)) <= 100", name: "tax_client_contacts_last_name_check"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_client_contacts_legacy_source_id_check"
     t.check_constraint "role IS NULL OR char_length(role::text) <= 100", name: "tax_client_contacts_role_check"
   end
 
@@ -7067,8 +7085,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.boolean "can_be_claimed_by_other", default: false, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "legacy_source_id"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_dependents_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.index ["organization_id", "tax_client_id"], name: "idx_tax_dependents_org_client"
     t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 200", name: "tax_dependents_name_check"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_dependents_legacy_source_id_check"
     t.check_constraint "months_lived_with_client IS NULL OR months_lived_with_client >= 0 AND months_lived_with_client <= 12", name: "tax_dependents_months_check"
     t.check_constraint "relationship IS NULL OR char_length(relationship::text) <= 100", name: "tax_dependents_relationship_check"
   end
@@ -7091,13 +7112,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.timestamptz "reviewed_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "legacy_source_id"
     t.index ["id", "organization_id"], name: "idx_tax_intake_submissions_tenant_key", unique: true
     t.index ["matched_tax_client_id", "organization_id"], name: "idx_tax_intake_submissions_matched_client", where: "(matched_tax_client_id IS NOT NULL)"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_intake_submissions_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.index ["organization_id", "status", "submitted_at"], name: "idx_tax_intake_submissions_org_status_submitted"
     t.index ["reviewed_by_id"], name: "idx_tax_intake_submissions_reviewed_by", where: "(reviewed_by_id IS NOT NULL)"
     t.index ["tax_client_id", "organization_id"], name: "idx_tax_intake_submissions_client", where: "(tax_client_id IS NOT NULL)"
     t.index ["tax_return_id", "tax_client_id", "organization_id"], name: "idx_tax_intake_submissions_return_client", where: "(tax_return_id IS NOT NULL)"
     t.index ["upload_token_digest"], name: "idx_tax_intake_submissions_upload_token_digest", unique: true
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_intake_submissions_legacy_source_id_check"
     t.check_constraint "source::text = ANY (ARRAY['public_intake'::character varying::text, 'kiosk'::character varying::text])", name: "tax_intake_submissions_source_check"
     t.check_constraint "status::text = 'pending_review'::text AND tax_client_id IS NULL AND tax_return_id IS NULL AND reviewed_at IS NULL AND reviewed_by_id IS NULL OR (status::text = ANY (ARRAY['approved_new'::character varying::text, 'merged'::character varying::text, 'kept_separate'::character varying::text])) AND tax_client_id IS NOT NULL AND reviewed_at IS NOT NULL AND upload_token_revoked_at IS NOT NULL OR status::text = 'rejected'::text AND tax_client_id IS NULL AND tax_return_id IS NULL AND reviewed_at IS NOT NULL AND upload_token_revoked_at IS NOT NULL", name: "tax_intake_submissions_review_lifecycle_check"
     t.check_constraint "status::text = ANY (ARRAY['pending_review'::character varying::text, 'approved_new'::character varying::text, 'merged'::character varying::text, 'kept_separate'::character varying::text, 'rejected'::character varying::text])", name: "tax_intake_submissions_status_check"
@@ -7293,11 +7317,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.uuid "tax_intake_submission_id"
+    t.string "legacy_source_id"
     t.index ["deleted_by_id", "organization_id"], name: "idx_tax_return_documents_deleted_by", where: "(deleted_by_id IS NOT NULL)"
     t.index ["id", "organization_id"], name: "idx_tax_return_documents_tenant_key", unique: true
     t.index ["id", "tax_client_id", "organization_id"], name: "idx_tax_return_documents_client_tenant_key", unique: true
     t.index ["id"], name: "idx_tax_return_documents_clean_cursor", where: "(((scan_status)::text = 'clean'::text) AND (deleted_at IS NULL))"
     t.index ["organization_id", "id"], name: "idx_tax_return_documents_pending_scan", where: "(((scan_status)::text = 'pending'::text) AND (deleted_at IS NULL))"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_return_documents_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.index ["organization_id", "tax_return_id", "id"], name: "idx_tax_return_documents_org_return"
     t.index ["quarantine_key"], name: "idx_tax_return_documents_quarantine_key", unique: true, where: "(quarantine_key IS NOT NULL)"
     t.index ["storage_key"], name: "idx_tax_return_documents_storage_key", unique: true, where: "(storage_key IS NOT NULL)"
@@ -7315,6 +7341,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.check_constraint "deleted_at IS NOT NULL OR scan_status::text <> 'pending'::text OR quarantine_key IS NOT NULL", name: "tax_return_documents_pending_in_quarantine"
     t.check_constraint "deleted_at IS NULL OR client_visible = false", name: "tax_return_documents_deleted_hidden"
     t.check_constraint "description IS NULL OR char_length(description::text) <= 500", name: "tax_return_documents_description_check"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_return_documents_legacy_source_id_check"
     t.check_constraint "legacy_uploaded_by_name IS NULL OR char_length(legacy_uploaded_by_name::text) <= 200", name: "tax_return_documents_legacy_uploaded_by_name_check"
     t.check_constraint "quarantine_key IS NULL OR char_length(quarantine_key::text) <= 1024 AND quarantine_key::text !~ '(^|/)\\.\\.(/|$)'::text AND (COALESCE(starts_with(quarantine_key::text, ((('tax_quarantine/org/'::text || organization_id) || '/tax_returns/'::text) || tax_return_id) || '/'::text), false) OR COALESCE(starts_with(quarantine_key::text, ((('tax_quarantine/org/'::text || organization_id) || '/tax_intake/'::text) || tax_intake_submission_id) || '/'::text), false))", name: "tax_return_documents_quarantine_key_namespace"
     t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "tax_return_documents_scan_status_check"
@@ -7334,9 +7361,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.text "notes"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "legacy_source_id"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_return_income_sources_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.index ["organization_id", "tax_return_id"], name: "idx_tax_return_income_sources_org_return"
     t.index ["tax_return_id", "organization_id"], name: "idx_tax_return_income_sources_return"
     t.check_constraint "char_length(btrim(payer_name::text)) >= 1 AND char_length(btrim(payer_name::text)) <= 200", name: "tax_return_income_sources_payer_name_check"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_return_income_sources_legacy_source_id_check"
     t.check_constraint "notes IS NULL OR char_length(notes) <= 2000", name: "tax_return_income_sources_notes_check"
     t.check_constraint "source_type IS NULL OR (source_type::text = ANY (ARRAY['w2'::character varying::text, '1099'::character varying::text, '1099_misc'::character varying::text, '1099_int'::character varying::text, '1099_div'::character varying::text, '1099_nec'::character varying::text, '1099_r'::character varying::text, '1099_ssa'::character varying::text, 'business'::character varying::text, 'rental'::character varying::text, 'investment'::character varying::text, 'retirement'::character varying::text, 'social_security'::character varying::text, 'other'::character varying::text]))", name: "tax_return_income_sources_source_type_check"
   end
@@ -7357,7 +7387,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.string "legacy_actor_email"
     t.timestamptz "occurred_at", default: -> { "CURRENT_TIMESTAMP" }, null: false
     t.timestamptz "created_at", default: -> { "CURRENT_TIMESTAMP" }, null: false
+    t.string "legacy_source_id"
     t.index ["actor_user_id"], name: "idx_tax_return_workflow_events_actor", where: "(actor_user_id IS NOT NULL)"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_return_workflow_events_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.index ["organization_id", "tax_return_id", "occurred_at"], name: "idx_tax_return_workflow_events_org_return_occurred"
     t.index ["tax_return_id", "organization_id"], name: "idx_tax_return_workflow_events_return"
     t.check_constraint "(actor_type::text = ANY (ARRAY['staff'::character varying::text, 'tax_client'::character varying::text])) AND actor_user_id IS NOT NULL OR actor_type::text = 'legacy'::text AND COALESCE(char_length(btrim(legacy_actor_name::text)), 0) >= 1 OR actor_type::text = 'system'::text", name: "tax_return_workflow_events_actor_attribution"
@@ -7369,6 +7401,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "tax_return_workflow_events_metadata_object"
     t.check_constraint "legacy_actor_email IS NULL OR char_length(legacy_actor_email::text) <= 320", name: "tax_return_workflow_events_legacy_actor_email_length"
     t.check_constraint "legacy_actor_name IS NULL OR char_length(legacy_actor_name::text) <= 200", name: "tax_return_workflow_events_legacy_actor_name_length"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_return_workflow_events_legacy_source_id_check"
     t.check_constraint "new_value IS NULL OR char_length(new_value::text) <= 500", name: "tax_return_workflow_events_new_value_check"
     t.check_constraint "old_value IS NULL OR char_length(old_value::text) <= 500", name: "tax_return_workflow_events_old_value_check"
   end
@@ -8695,7 +8728,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.check_constraint "ends_on >= starts_on AND (ends_on - starts_on) <= 366", name: "tk_period_locks_range_check"
     t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_period_locks_fingerprint_check"
     t.check_constraint "status::text = 'locked'::text AND unlock_reason IS NULL AND unlocked_by_user_id IS NULL AND unlocked_at IS NULL AND unlock_action_key IS NULL OR status::text = 'unlocked'::text AND unlocked_by_user_id IS NOT NULL AND unlocked_at IS NOT NULL AND unlock_reason IS NOT NULL AND char_length(btrim(unlock_reason)) >= 1 AND char_length(btrim(unlock_reason)) <= 1000 AND unlock_action_key IS NOT NULL AND char_length(btrim(unlock_action_key::text)) >= 1 AND char_length(btrim(unlock_action_key::text)) <= 128", name: "tk_period_locks_lifecycle_check"
-    t.check_constraint "status::text = ANY (ARRAY['locked'::character varying, 'unlocked'::character varying]::text[])", name: "tk_period_locks_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['locked'::character varying::text, 'unlocked'::character varying::text])", name: "tk_period_locks_status_check"
     t.exclusion_constraint "company_id WITH =, daterange(starts_on, ends_on, '[]'::text) WITH &&", where: "(status)::text = 'locked'::text", using: :gist, name: "tk_period_locks_no_overlap"
   end
 
@@ -9043,7 +9076,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 1000", name: "tk_shift_auto_closures_reason_check"
     t.check_constraint "closed_at >= original_clocked_in_at AND closed_at <= detected_at", name: "tk_shift_auto_closures_interval_check"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "tk_shift_auto_closures_metadata_check"
-    t.check_constraint "prior_status::text = ANY (ARRAY['working'::character varying, 'on_break'::character varying]::text[])", name: "tk_shift_auto_closures_prior_status_check"
+    t.check_constraint "prior_status::text = ANY (ARRAY['working'::character varying::text, 'on_break'::character varying::text])", name: "tk_shift_auto_closures_prior_status_check"
     t.check_constraint "threshold_seconds >= 3600 AND threshold_seconds <= 86400", name: "tk_shift_auto_closures_threshold_check"
     t.check_constraint "worked_seconds >= 0", name: "tk_shift_auto_closures_worked_check"
   end
@@ -10675,6 +10708,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
   add_foreign_key "invoices", "organizations"
   add_foreign_key "invoices", "users", column: "created_by_id"
   add_foreign_key "invoices", "users", column: "updated_by_id"
+  add_foreign_key "legacy_tax_id_mappings", "organizations", on_delete: :restrict
   add_foreign_key "loan_transactions", "employee_loans"
   add_foreign_key "loan_transactions", "employee_loans", column: ["employee_loan_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_loan_transactions_company_parent"
   add_foreign_key "loan_transactions", "loan_transactions", column: "reverses_transaction_id"

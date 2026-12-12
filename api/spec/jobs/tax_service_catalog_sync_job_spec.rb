@@ -142,4 +142,16 @@ RSpec.describe TaxServiceCatalogSyncJob, type: :job do
     expect { described_class.perform_now(demo.id, actor.id) }.to raise_error(RlsDatabase::IsolatedRuntimeNotReadyError)
     expect(categories).to be_empty
   end
+
+  it "queues nothing while a historical import suppresses the sync, even for an organization it would sync" do
+    expect(TaxServiceCatalogSync.enabled_for?(demo)).to be(true)
+
+    expect do
+      TaxServiceCatalogSync.suppressed do
+        expect(TaxServiceCatalogSync.enqueue(demo, actor: actor)).to be(false)
+      end
+    end.not_to have_enqueued_job(described_class)
+    expect(TaxServiceCatalogSync.suppressed?).to be(false)
+    expect { TaxServiceCatalogSync.enqueue(demo, actor: actor) }.to have_enqueued_job(described_class).with(demo.id, actor.id)
+  end
 end
