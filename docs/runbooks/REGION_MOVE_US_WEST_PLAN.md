@@ -166,6 +166,25 @@ for B in <old> <new>; do echo "== $B"; aws s3api get-bucket-location --bucket $B
 aws guardduty list-malware-protection-plans --region us-west-2   # status ACTIVE
 ```
 
+Two more checks before C13 (added Dec 12 after a second read):
+
+```bash
+# 1. The Payroll backup bucket must have its 90-day noncurrent expiry; a silent "no lifecycle" skip fails here
+aws s3api get-bucket-lifecycle-configuration --bucket cornerstone-payroll-backups-usw2 --region us-west-2 --output json \
+  | python3 -c 'import json,sys; r=json.load(sys.stdin)["Rules"]; d=[x.get("NoncurrentVersionExpiration",{}).get("NoncurrentDays") for x in r if x.get("Status")=="Enabled"]; print("noncurrent_days",d); assert 90 in d'
+# 2. Compare Rules only, normalized, so extra response fields don't cause a false difference
+norm(){ aws s3api get-bucket-lifecycle-configuration --bucket "$1" --region "$2" --output json 2>/dev/null \
+  | python3 -c 'import json,sys; print(json.dumps(sorted(json.load(sys.stdin)["Rules"], key=lambda r: r.get("ID","")), sort_keys=True))' || echo NO_RULES; }
+while read -r OLD NEW; do [ "$(norm "$OLD" ap-southeast-1)" = "$(norm "$NEW" us-west-2)" ] && echo "rules match $NEW" || echo "RULES DIFFER $NEW"; done <<'PAIRS'
+cornerstone-tax-documents-prod-sg1 cornerstone-tax-documents-prod-usw2
+cornerstone-tax-backups-prod-sg1 cornerstone-tax-backups-prod-usw2
+cornerstone-tax-upload-scan-prod-sg1 cornerstone-tax-upload-scan-prod-usw2
+cornerstone-payroll-backups cornerstone-payroll-backups-usw2
+PAIRS
+```
+
+The scan pair can differ only by the 1-day `scan/` fallback rule, when the source had none.
+
 ### 2.2 IAM changes
 
 Plan: keep the same IAM users and access keys, so no Render secret changes for AWS. Change only the policy `Resource` ARNs, in two stages.
@@ -1446,7 +1465,7 @@ Leon asked to close every open item before tonight's window rather than list the
 6. One employee signs in to the employee app and sees their stubs.
 7. Anything that looks different from Friday: write it down and tell the lead. The agent checks the 03:30 backup into `cornerstone-payroll-backups-usw2` and the overnight jobs.
 
-**S3 lifecycle rules (recommendation):** copy, don't author. Run `copy_lifecycle.sh` (§2.1) in the admin CloudShell **before C13**, so the rules exist before the app writes its first Oregon object, then run the posture check and diff the rules for each pair. If the scan bucket has no source rule, add the 1-day `scan/` expiry. Add nothing the source doesn't have. Copied versions start their 30-day Object Lock and the 90-day noncurrent clock at copy time, so old backups can live up to about 90 days longer in Oregon. That only lengthens retention, and the Singapore buckets keep their own rules until decommission.
+**S3 lifecycle rules (recommendation):** copy, don't author. Run `copy_lifecycle.sh` (§2.1) in the admin CloudShell **before C13**, so the rules exist before the app writes its first Oregon object, then run the posture check and diff the rules for each pair. If the scan bucket has no source rule, add the 1-day `scan/` expiry. Add nothing the source doesn't have. Copied versions start their 30-day Object Lock and the 90-day noncurrent clock at copy time, so old backups can live up to about 90 days longer in Oregon. That only lengthens retention, and the Singapore buckets keep their own rules until decommission. A Gemini second read agreed, and added two checks, now in §2.1: assert the 90-day rule on `cornerstone-payroll-backups-usw2`, and compare normalized `Rules` only.
 
 
 ---
