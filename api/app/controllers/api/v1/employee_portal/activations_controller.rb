@@ -6,7 +6,9 @@ module Api
       # POST /api/v1/employee/activation: sign-up for a person with no Payroll
       # login, reachable before any session exists. The body carries a token
       # or a one-time code, date of birth, SSN last 4, and the email to sign
-      # up with. Rate limited in config/initializers/rack_attack.rb.
+      # up with, or instead a phone where the company allows phone sign-in
+      # (EmployeeLinks::ActivateByPhone; docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+      # Rate limited in config/initializers/rack_attack.rb.
       #
       # Starting an account and being sent to sign in get the same status and
       # the same fields. Telling them apart still needs a valid invite secret
@@ -24,6 +26,8 @@ module Api
         FAILED = "We couldn't verify those details. Check them and try again, or ask your manager for a new invite."
         SIGN_IN = "We couldn't start a new account with that email. If you already have an account, sign in and " \
           "choose \"Add employee access\". Otherwise, try a different email."
+        SIGN_IN_PHONE = "We couldn't start a new account with that phone number. If you already have an account, " \
+          "sign in. Otherwise, try a different number or ask your manager."
         UNAVAILABLE = "Sign-up isn't available right now. Try again later."
 
         def create
@@ -36,6 +40,8 @@ module Api
           return unless terms_version
 
           link_check_started!
+          return create_with_phone(terms_version) if link_body_param(:phone).present?
+
           result = EmployeeLinks::Activate.call(
             **link_check_params, email: link_body_param(:email), use_for_notices: link_body_param(:use_for_notices),
             request: request, terms_version: terms_version
@@ -52,6 +58,23 @@ module Api
         end
 
         private
+
+        # Both a new phone sign-up and a retry of one answer sign_in_phone:
+        # the person signs in with a text code, which binds the link.
+        def create_with_phone(terms_version)
+          result = EmployeeLinks::ActivateByPhone.call(
+            **link_check_params, phone: link_body_param(:phone), request: request, terms_version: terms_version
+          )
+          wait_for_response_floor unless result.outcome == :sign_in_phone
+          case result.outcome
+          when :sign_in_phone then render json: { next: "sign_in_phone", sign_up_url: nil, message: nil }
+          when :sign_in then render json: { next: "sign_in", sign_up_url: nil, message: SIGN_IN_PHONE }
+          when :unavailable then render_unavailable
+          when :phone_sign_in_off then render_refusal(EmployeeLinks::PHONE_SIGN_IN_OFF, "phone_sign_in_off")
+          when :code_retired then render_refusal(EmployeeLinks::PHONE_CODE_ONLY, "code_retired")
+          else render json: { error: FAILED, code: "activation_failed" }, status: :unprocessable_content
+          end
+        end
 
         def set_employee_portal_no_store
           response.headers["Cache-Control"] = "no-store"

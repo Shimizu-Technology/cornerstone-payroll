@@ -36,6 +36,7 @@ export const SETTING_VALUE_LABELS: Record<string, Record<string, string>> = {
 
 const BOOLEAN_LABELS: Record<string, [string, string]> = {
   'client_portal.sensitive_documents_visible': ['Visible to client users', 'Hidden from client users'],
+  'employee_portal.phone_sign_in': ['Phone or email', 'Email only'],
 };
 
 /** A setting's value as staff read it. */

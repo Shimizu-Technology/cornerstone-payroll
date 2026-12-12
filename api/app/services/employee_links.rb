@@ -101,6 +101,37 @@ module EmployeeLinks
     :email_mismatch unless same_email?(email_on_file, email) && same_email?(link.invite_email, email)
   end
 
+  PHONE_SIGN_IN_OFF = "Phone sign-up isn't available for this employer. Use your email, or ask your manager."
+  PHONE_CODE_ONLY = "Phone sign-up needs the printed sign-up code from your employer. Use your email, or ask your " \
+    "manager for a printed code."
+
+  # Phone sign-up and sign-in (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md): the
+  # company turned it on, and never for a demo, whose logins are tied to its
+  # list of allowed email addresses.
+  def self.phone_sign_in_allowed?(company)
+    company.present? && !company.demo? && CompanyFeatures.for(company).phone_sign_in?
+  end
+
+  # Why a phone sign-up can't finish, or nil when it can. Only a code staff
+  # printed: staff checked the person in person, and a phone proves nothing
+  # about the employee record. An emailed invite is for a person with an email.
+  #
+  # email_on_file: :locked when the caller couldn't take the employee's row
+  # lock (refused, as for an email sign-up).
+  def self.sign_up_phone_refusal(link, email_on_file: nil)
+    return :locked if email_on_file == :locked
+    return :phone_sign_in_off unless phone_sign_in_allowed?(link.company)
+    return if staff_printed_code?(link)
+
+    :code_retired
+  end
+
+  def self.login_phone_taken?(phone, except_user_id: nil)
+    scope = User.where(sign_in_phone_e164: phone)
+    scope = scope.where.not(id: except_user_id) if except_user_id
+    scope.exists?
+  end
+
   # Clerk verification strategies where the person proved they receive mail
   # at the address (a code, a link, or an email provider's sign-in).
   PROVEN_STRATEGIES = /\A(?:email_code|email_link|from_oauth_[a-z_]+)\z/
@@ -175,7 +206,10 @@ module EmployeeLinks
   # all) keeps its reason and time, so an admin-deactivated row never becomes
   # a reusable pending_sign_up_closed one.
   def self.pending_closure_attributes(pending)
-    attributes = { invite_nonce_digest: nil, invite_nonce_expires_at: nil }
+    # A phone sign-up's Clerk user is left unbindable (no nonce) and named by
+    # no login, so a later sign-up with that phone can remove it
+    # (PayrollInvitation#remove_orphan_phone_user).
+    attributes = { invite_nonce_digest: nil, invite_nonce_expires_at: nil, pending_clerk_user_id: nil }
     return attributes unless pending.active?
 
     attributes.merge(active: false, deactivated_at: ApplicationRecord.database_now,

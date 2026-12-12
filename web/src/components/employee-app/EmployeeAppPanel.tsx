@@ -107,6 +107,11 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
                   : null}
               </p>
             )}
+            {access.status === 'active' && access.sign_in_method === 'phone' && (
+              <p className="text-sm text-neutral-700">
+                Signs in with phone{access.sign_in_phone_last4 ? ` ending ${access.sign_in_phone_last4}` : ''}
+              </p>
+            )}
             {!access.enabled && <p className="text-sm text-neutral-700">{employeeAppOff}</p>}
             {access.status === 'former' && access.former_access_until && <p className="text-sm">Former employee access through {formatEmployeeAppDate(access.former_access_until)}.</p>}
             {open && access.invite_expires_at && !access.reset_pending && (

@@ -132,3 +132,11 @@ export function rateLimitedText(retryAfterSeconds: number | null | undefined): s
   if (!retryAfterSeconds || retryAfterSeconds <= 60) return 'Too many tries. Wait a minute, then try again.';
   return `Too many tries. Wait about ${Math.ceil(retryAfterSeconds / 60)} minutes, then try again.`;
 }
+
+/** A US or Guam mobile number (+1) as +1XXXXXXXXXX, or null. The API checks it again. */
+export function signInPhone(raw: string): string | null {
+  const digits = raw.replace(/[\s().+-]/g, '');
+  if (!/^\d+$/.test(digits)) return null;
+  const national = digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : digits;
+  return /^[2-9]\d{2}[2-9]\d{6}$/.test(national) ? `+1${national}` : null;
+}

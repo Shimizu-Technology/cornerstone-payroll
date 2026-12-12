@@ -764,6 +764,9 @@ export function verificationIdFrom(data: unknown): string | null {
 //
 // POST /employee/activation, before any session (ActivationsController):
 //   { token | code, date_of_birth, ssn_last4, email, use_for_notices, terms_version? }
+//   or, where the employer allows phone sign-in, { ..., phone, terms_version? } instead of the email:
+//   -> 200 { next: "sign_in_phone", sign_up_url: null, message: null }: sign in with a text code to finish
+//   -> 422 { code: "phone_sign_in_off" | "code_retired" } only after the invite check passed
 //   -> 200 { next: "sign_up", sign_up_url, message: null }
 //   -> 200 { next: "sign_in", sign_up_url: null, message }: this email can't start a new
 //      account (it may already have one). One answer for every reason, so it never says which.
@@ -791,7 +794,7 @@ export function identityBody(check: IdentityCheck): Record<string, string> {
   return body;
 }
 
-export type ActivationOutcome = { next: 'sign_up'; signUpUrl: string } | { next: 'sign_in' };
+export type ActivationOutcome = { next: 'sign_up'; signUpUrl: string } | { next: 'sign_in' } | { next: 'sign_in_phone' };
 
 /** The Clerk invitation URL the API returns. Only https (or this site, in development) is followed. */
 export function signUpUrlFrom(data: unknown, pageOrigin: string): string | null {
@@ -809,6 +812,7 @@ export function signUpUrlFrom(data: unknown, pageOrigin: string): string | null 
 export function parseActivation(data: unknown, pageOrigin: string): ActivationOutcome | null {
   const next = record(data)?.next;
   if (next === 'sign_in') return { next: 'sign_in' };
+  if (next === 'sign_in_phone') return { next: 'sign_in_phone' };
   if (next !== 'sign_up') return null;
   const signUpUrl = signUpUrlFrom(data, pageOrigin);
   return signUpUrl ? { next: 'sign_up', signUpUrl } : null;

@@ -14,7 +14,7 @@ module MfaEnforceable
   end
 
   def mfa_verification_required_for?(user)
-    MfaPolicy.required_for?(user: user, surface: mfa_policy_surface) && !MfaPolicy.verified_second_factor?(@clerk_token_payload)
+    MfaPolicy.required_for?(user: user, surface: mfa_policy_surface) && !MfaPolicy.verified_for?(user, @clerk_token_payload)
   end
 
   def mfa_policy_surface
@@ -26,7 +26,7 @@ module MfaEnforceable
       user: user, source: "clerk_session", subject_name: user.name, payload: @clerk_token_payload,
       request_id: request.request_id, ip_address: request.remote_ip, user_agent: request.user_agent
     )
-    render_mfa_required
+    render_mfa_required(user)
   end
 
   # One denial for every surface (staff, client and employee APIs, invitation
@@ -34,7 +34,8 @@ module MfaEnforceable
   # with no second factor yet gets mfa_enrollment_required, so the apps send it
   # to set one up; an enrolled login whose session skipped the second step gets
   # mfa_required, so it signs in again and finishes it.
-  def render_mfa_required
-    render json: MfaPolicy.denial_body(@clerk_token_payload), status: :forbidden
+  def render_mfa_required(user = nil)
+    user = nil if user.is_a?(Exception)
+    render json: MfaPolicy.denial_body(@clerk_token_payload, user: user), status: :forbidden
   end
 end

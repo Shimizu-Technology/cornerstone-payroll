@@ -51,7 +51,16 @@ class User < ApplicationRecord
 
   enum :role, { admin: 0, manager: 1, employee: 2, accountant: 3, client: 4, super_admin: 5, org_admin: 6, portal_employee: 7, tax_only: 8, time_supervisor: 9, tax_client: 10 }
 
-  validates :email, presence: true, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }
+  # US and Guam mobile numbers only (+1, NANP), as the users table's check
+  # constraint also holds (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+  SIGN_IN_PHONE_PATTERN = /\A\+1[2-9]\d{2}[2-9]\d{6}\z/
+
+  # Every login has an email except an employee-app login that signs in with
+  # its phone instead (phone_sign_in?).
+  validates :email, presence: true, unless: :phone_sign_in?
+  validates :email, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }, allow_nil: true
+  validates :sign_in_phone_e164, uniqueness: true, format: { with: SIGN_IN_PHONE_PATTERN }, allow_nil: true
+  validate :sign_in_phone_only_for_employee_logins
   validates :name, presence: true
   validates :role, presence: true
   validates :company, presence: { message: :required }, unless: -> { tax_only? || tax_client? }
@@ -182,6 +191,18 @@ class User < ApplicationRecord
 
     update_columns(updates)
     new_session
+  end
+
+  # An employee-app login with no email: it signs in with a text code to its
+  # sign-in phone (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+  def phone_sign_in?
+    portal_employee? && sign_in_phone_e164.present? && email.blank?
+  end
+
+  # The normalized sign-in phone (E.164, +1 only), or nil when it isn't one.
+  def self.normalize_sign_in_phone(raw)
+    phone = TwoStepSignInReset.normalize_phone_number(raw)
+    phone if phone && SIGN_IN_PHONE_PATTERN.match?(phone)
   end
 
   def invitation_pending?
@@ -377,6 +398,10 @@ class User < ApplicationRecord
       self.deactivated_at = ApplicationRecord.database_now unless will_save_change_to_deactivated_at?
       self.deactivation_reason = "deactivated" unless will_save_change_to_deactivation_reason?
     end
+  end
+
+  def sign_in_phone_only_for_employee_logins
+    errors.add(:sign_in_phone_e164, "is only for employee app logins") if sign_in_phone_e164.present? && !portal_employee?
   end
 
   def practice_scope_is_isolated

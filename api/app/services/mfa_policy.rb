@@ -55,14 +55,28 @@ class MfaPolicy
     second_factor_enrolled?(payload) && (factor_ages(payload)&.last || -1) >= 0
   end
 
+  # verified_second_factor?, plus, for a phone sign-in login, the rule that
+  # its second factor isn't a text code to its own sign-in phone
+  # (PhoneSecondFactor). Every other login is judged exactly as before.
+  def self.verified_for?(user, payload)
+    return false unless verified_second_factor?(payload)
+    return true unless user.respond_to?(:phone_sign_in?) && user.phone_sign_in?
+
+    PhoneSecondFactor.verified?(user, payload)
+  end
+
   def self.second_factor_enrolled?(payload)
     payload.is_a?(Hash) && payload[ENROLLMENT_CLAIM] == true
   end
 
   # The 403 body when a session lacks the second factor MFA requires: set one
   # up first (not enrolled), or sign in again and finish it (enrolled).
-  def self.denial_body(payload)
-    if second_factor_enrolled?(payload)
+  # A phone login whose only second factor is a text code to its own
+  # sign-in phone is sent to set up another one.
+  def self.denial_body(payload, user: nil)
+    phone_unenrolled = user.respond_to?(:phone_sign_in?) && user.phone_sign_in? && verified_second_factor?(payload) &&
+      !PhoneSecondFactor.verified?(user, payload)
+    if second_factor_enrolled?(payload) && !phone_unenrolled
       { error: ERROR_MESSAGE, code: ERROR_CODE }
     else
       { error: ENROLLMENT_REQUIRED_MESSAGE, code: ENROLLMENT_REQUIRED_CODE }

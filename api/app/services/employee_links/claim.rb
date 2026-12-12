@@ -106,6 +106,9 @@ module EmployeeLinks
       return false if EmployeeAccountLink.where(user_id: @user.id, company_id: link.company_id, status: %w[invited active])
         .where.not(id: link.id).exists?
       return false unless same_person?(link)
+      # A phone login adds another employer only where that employer allows
+      # phone sign-in, and only from a staff-printed code (the phone rule).
+      return (@refusal = EmployeeLinks.sign_up_phone_refusal(link)).nil? if @user.phone_sign_in?
 
       @refusal = EmployeeLinks.claim_email_refusal(link, @identity)
       @refusal.nil?

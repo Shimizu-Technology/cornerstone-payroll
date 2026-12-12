@@ -118,6 +118,68 @@ class PayrollInvitation
     revoke_best_effort(invitation_id, email: email) if invitation_id && !saved
   end
 
+  # An employee phone sign-up (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md): instead of
+  # an invitation, the Clerk user itself, with the phone as its only
+  # identifier and this login's id and nonce in its public metadata. The
+  # person then signs in with a text code, which binds it (bind_from_metadata).
+  #
+  # Under the login's lock: a retry with the same phone and an unexpired
+  # nonce keeps the Clerk user already made ({ success: true, existing: true });
+  # a new phone first deletes the old one, which was never bound. The block,
+  # if given, runs under the lock just before the save, as in send_invite.
+  def start_phone_sign_up(user, phone:, metadata: {}, &commit)
+    return { success: false, error: "Clerk API not configured" } unless @clerk.configured?
+
+    created_id = nil
+    saved = false
+    user.reload.with_lock(LOGIN_LOCK) do
+      return invitation_changed unless user.portal_employee? && user.awaiting_clerk_binding? && user.active?
+
+      # A pending login that started as an email sign-up moves to the phone
+      # only once Clerk confirms its invitation can't be accepted any more.
+      if user.clerk_invitation_id.present?
+        failure = close_previous_invitation(user.clerk_invitation_id)
+        return failure if failure
+      end
+
+      previous_id = user.pending_clerk_user_id
+      if previous_id.present? && user.email.blank? && user.sign_in_phone_e164 == phone && user.invite_nonce_expires_at&.future?
+        next { success: true, existing: true } if !commit || commit.call(user)
+
+        next invitation_changed
+      end
+      if previous_id.present?
+        deleted = @clerk.delete_user(previous_id, email: nil)
+        return { success: false, error: "Could not close the earlier phone sign-up" } unless deleted[:success]
+      end
+
+      snapshot = user.attributes.slice(*INVITATION_FIELDS)
+      nonce = SecureRandom.hex(32)
+      public_metadata = metadata.merge(role: snapshot.fetch("role"), organization_id: snapshot.fetch("organization_id"),
+        payroll_user_id: user.id, payroll_invite_nonce: nonce, payroll_sign_in: "phone")
+      result = @clerk.create_phone_user(phone_number: phone, public_metadata: public_metadata)
+      if result[:conflict] == :phone_taken && remove_orphan_phone_user(phone)
+        result = @clerk.create_phone_user(phone_number: phone, public_metadata: public_metadata)
+      end
+      return result unless result[:success]
+
+      created_id = result.fetch(:user_id)
+      next invitation_changed unless user.reload.attributes.slice(*INVITATION_FIELDS) == snapshot
+      next invitation_changed if commit && !commit.call(user)
+
+      user.update!(email: nil, sign_in_phone_e164: phone, pending_clerk_user_id: created_id, clerk_invitation_id: nil,
+        invite_nonce_digest: Digest::SHA256.hexdigest(nonce), invite_nonce_expires_at: NONCE_LIFETIME.from_now)
+      saved = true
+      result
+    end
+  rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
+    { success: false, error: "That phone number already has a login", conflict: :phone_taken }
+  rescue ActiveRecord::RecordNotFound
+    invitation_changed
+  ensure
+    @clerk.delete_user(created_id, email: nil) if created_id && !saved
+  end
+
   def bind_from_metadata(subject, request:, azp: nil, &mfa_check)
     clerk_user = @clerk.fetch_user(subject)
     metadata = clerk_user&.fetch("public_metadata", nil)
@@ -138,11 +200,18 @@ class PayrollInvitation
     return unless nonce_matches?(user, digest)
     return unless user.payroll_access_allowed?
 
-    invitation_id = user.clerk_invitation_id
-    return unless @clerk.invitation_status(invitation_id) == "accepted"
+    phone = metadata["payroll_sign_in"] == "phone"
+    if phone
+      # Only the exact Clerk user Payroll made for this login's phone sign-up.
+      return unless user.portal_employee? && user.pending_clerk_user_id.present? && user.pending_clerk_user_id == subject
+    else
+      invitation_id = user.clerk_invitation_id
+      return unless @clerk.invitation_status(invitation_id) == "accepted"
+    end
 
-    binding = { subject: subject, digest: digest, invitation_id: invitation_id, metadata: metadata,
-                identity: ClerkInvitationService.email_summary(clerk_user), azp: azp, request: request }
+    binding = { subject: subject, digest: digest, invitation_id: invitation_id, metadata: metadata, phone: phone,
+                identity: phone ? ClerkInvitationService.phone_summary(clerk_user) : ClerkInvitationService.email_summary(clerk_user),
+                azp: azp, request: request }
     # The lock order is shared with every employee link path, so a deadlock
     # is only a backstop; the locked block re-checks everything on a retry.
     attempts = 0
@@ -222,11 +291,18 @@ class PayrollInvitation
       next if user.tax_client?
       # A simultaneous request can complete this exact binding first.
       next user if user.clerk_id == subject
-      next unless user.clerk_invitation_id == binding.fetch(:invitation_id) && nonce_matches?(user, binding.fetch(:digest))
+      if binding.fetch(:phone)
+        next unless user.pending_clerk_user_id == subject && nonce_matches?(user, binding.fetch(:digest))
+        next unless phone_identity?(user, binding.fetch(:identity))
+      else
+        next unless user.clerk_invitation_id == binding.fetch(:invitation_id) && nonce_matches?(user, binding.fetch(:digest))
+      end
       next unless user.active? && (user.super_admin? || user.organization&.active?)
       next if user.practice_company_id? && !user.practice_portal_open?
-      next if user.portal_employee? && !invited_identity?(user, binding.fetch(:identity))
-      refuse_demo_binding!(user, [ user.email, verified_primary_email(binding.fetch(:identity)) ], channel: "payroll_invitation_bind")
+      next if user.portal_employee? && !binding.fetch(:phone) && !invited_identity?(user, binding.fetch(:identity))
+      unless binding.fetch(:phone)
+        refuse_demo_binding!(user, [ user.email, verified_primary_email(binding.fetch(:identity)) ], channel: "payroll_invitation_bind")
+      end
 
       # Check MFA against the locked invitation owner before binding or writing its audit.
       next if block_given? && !yield(user)
@@ -237,7 +313,12 @@ class PayrollInvitation
         link = EmployeeLinks::Bind.lock_link(user, binding.fetch(:metadata), azp: binding.fetch(:azp)) if user.portal_employee?
         next false if user.portal_employee? && !link
 
-        bind!(user, subject, actor: user, request: request, source: "invitation_metadata")
+        if binding.fetch(:phone)
+          bind!(user, subject, actor: user, request: request, source: "phone_sign_up",
+            changes: { pending_clerk_user_id: nil, sign_in_phone_verified_at: Time.current })
+        else
+          bind!(user, subject, actor: user, request: request, source: "invitation_metadata")
+        end
         EmployeeLinks::Bind.activate!(link, user, request: request, identity: binding.fetch(:identity)) if link
         true
       end
@@ -274,6 +355,35 @@ class PayrollInvitation
     identity[:primary_verified] && EmployeeLinks.same_email?(identity[:primary_email], user.email)
   end
 
+  # A phone sign-up binds only a Clerk user that can sign in with nothing but
+  # a text code to this login's phone: that phone is its one sign-in phone, and
+  # it has no email, password, social, web3 or username login. Its second
+  # step is the MFA check's (the block, MfaPolicy.verified_for?), so a person
+  # whose only second step is that same phone is sent to set up another.
+  def phone_identity?(user, identity)
+    return false unless user.phone_sign_in? && identity.is_a?(Hash)
+    return false unless identity[:sign_in_phones] == [ user.sign_in_phone_e164 ]
+
+    identity[:email_count].to_i.zero? && !identity[:other_logins] && !identity[:password_enabled]
+  end
+
+  # A Clerk user that holds this phone only because of a phone sign-up that
+  # no longer exists: Payroll made it (its metadata says so), it has no email,
+  # no Payroll login is bound to it, and the login it names no longer points
+  # at it. Deleted so the phone can sign up again. Anything else keeps it.
+  def remove_orphan_phone_user(phone)
+    matches = @clerk.users_with_phone_number(phone)
+    return false unless matches.is_a?(Array) && matches.size == 1
+
+    clerk_user = matches.first
+    metadata = clerk_user["public_metadata"]
+    return false unless metadata.is_a?(Hash) && metadata["payroll_sign_in"] == "phone"
+    return false if Array(clerk_user["email_addresses"]).any?
+    return false if User.where(clerk_id: clerk_user["id"]).or(User.where(pending_clerk_user_id: clerk_user["id"])).exists?
+
+    @clerk.delete_user(clerk_user["id"], email: nil)[:success] == true
+  end
+
   def invitation_changed
     { success: false, error: "This account changed while preparing the invitation. Refresh and try again if it is still pending." }
   end
@@ -308,8 +418,9 @@ class PayrollInvitation
     end
   end
 
-  def bind!(user, subject, actor:, request:, source:, **metadata)
-    user.update!(clerk_id: subject, invitation_status: "accepted", invite_nonce_digest: nil, invite_nonce_expires_at: nil)
+  # changes: further login columns saved with the binding (a phone sign-up's).
+  def bind!(user, subject, actor:, request:, source:, changes: {}, **metadata)
+    user.update!(clerk_id: subject, invitation_status: "accepted", invite_nonce_digest: nil, invite_nonce_expires_at: nil, **changes)
     AuditLog.record!(
       user: actor, organization_id: user.organization_id, company_id: user.company_id,
       action: "authentication#clerk_identity_bound", record_type: "users", record_id: user.id,

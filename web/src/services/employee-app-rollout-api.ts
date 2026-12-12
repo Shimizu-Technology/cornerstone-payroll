@@ -25,6 +25,9 @@ export interface EmployeeAppAccess extends EmployeeName {
   former_access_until: string | null;
   invite_expires_at: string | null;
   invite_delivery: InviteDelivery | null;
+  /** How the link's login signs in; a phone login shows only its last 4 digits. */
+  sign_in_method?: 'email' | 'phone' | null;
+  sign_in_phone_last4?: string | null;
   locked_until: string | null;
   reset_pending: boolean;
   can_invite: boolean;

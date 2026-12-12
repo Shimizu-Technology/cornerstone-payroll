@@ -17,8 +17,11 @@ export interface EmployeeAuthValue {
   /** The account has a second sign-in step set up (Clerk's twoFactorEnabled). Unknown in the preview. */
   secondStepSetUp?: boolean;
   signOut: (redirectTo?: '/' | '/claim') => Promise<void>;
-  /** The sign-in form. `redirectTo` is the app path to open after signing in. */
-  SignInForm: ComponentType<{ redirectTo: string }>;
+  /**
+   * The sign-in form. `redirectTo` is the app path to open after signing in.
+   * `phoneNumber` fills in the phone for a phone sign-up's first sign-in.
+   */
+  SignInForm: ComponentType<{ redirectTo: string; phoneNumber?: string }>;
   /** Clerk's sign-up, opened from the invitation link the API returns. `redirectTo` opens after. */
   SignUpForm: ComponentType<{ redirectTo: string }>;
   /**

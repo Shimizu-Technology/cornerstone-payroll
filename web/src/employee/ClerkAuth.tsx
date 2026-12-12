@@ -52,13 +52,15 @@ function appearanceFor(brand: EmployeeBrand): ClerkProviderProps['appearance'] {
   };
 }
 
-function ClerkSignInForm({ redirectTo }: { redirectTo: string }): ReactElement {
+function ClerkSignInForm({ redirectTo, phoneNumber }: { redirectTo: string; phoneNumber?: string }): ReactElement {
   return (
     <SignIn
       routing="hash"
       withSignUp={false}
       forceRedirectUrl={redirectTo}
       fallbackRedirectUrl="/"
+      // A phone sign-up's first sign-in: Clerk texts a code to this number.
+      initialValues={phoneNumber ? { phoneNumber } : undefined}
       // Clerk also uses footerAction for switching factors. Hide only its
       // SignInStart sign-up prompt, since employees start from an invite.
       appearance={{ elements: { footerAction__signIn: { display: 'none' } } }}
@@ -199,6 +201,8 @@ export function ClerkAuthProvider({ publishableKey, brand, children }: { publish
       emailCodeMfa: { subtitle: `to continue to ${brand.name}` },
       emailLink: { subtitle: `to continue to ${brand.name}` },
       emailLinkMfa: { subtitle: `to continue to ${brand.name}` },
+      phoneCode: { subtitle: `to continue to ${brand.name}` },
+      phoneCodeMfa: { subtitle: `to continue to ${brand.name}` },
     },
     signUp: {
       start: {
