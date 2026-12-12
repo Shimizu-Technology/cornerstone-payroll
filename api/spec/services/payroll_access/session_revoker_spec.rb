@@ -173,4 +173,29 @@ RSpec.describe PayrollAccess::SessionRevoker do
 
     expect { described_class.disconnect_user(user) }.to raise_error(StandardError, "adapter unavailable")
   end
+
+  context "with the app's own Cable configuration, as the Solid Queue worker boots" do
+    before { allow(ActionCable).to receive(:server).and_call_original }
+
+    it "supplies every identifier the resolved connection class declares" do
+      allow(ActionCable.server).to receive(:broadcast)
+
+      described_class.disconnect_user(user)
+
+      expect(ActionCable.server.connection_identifiers.to_a).to eq([ :current_user ])
+      expect(ActionCable.server).to have_received(:broadcast)
+        .with("action_cable/#{user.to_gid_param}", { type: "disconnect", reconnect: false })
+    end
+
+    # Aug 23 - Oct 14, 2026 the connection was identified_by :current_user,
+    # :current_company while this call passed only current_user, so every run
+    # raised in every process and exhausted its retries.
+    it "raises InvalidIdentifiersError when the connection declares an identifier the revoker omits" do
+      legacy = Class.new(ActionCable::Connection::Base) { identified_by :current_user, :current_company }
+      allow(ActionCable.server.config).to receive(:connection_class).and_return(-> { legacy })
+
+      expect { described_class.disconnect_user(user) }
+        .to raise_error(ActionCable::RemoteConnections::RemoteConnection::InvalidIdentifiersError)
+    end
+  end
 end
