@@ -949,8 +949,18 @@ let sdk: SentrySdk | null = null;
 let pending: Array<(loaded: SentrySdk) => void> | null = null;
 const MAX_PENDING_REPORTS = 20;
 
+function sendSafely(loaded: SentrySdk, send: (loaded: SentrySdk) => void): void {
+  try {
+    send(loaded);
+  } catch {
+    // Reporting must never break the page, or stop the next report.
+  }
+}
+
 function report(send: (loaded: SentrySdk) => void): void {
-  if (sdk) send(sdk);
+  // Same rule as beforeSend: nothing from a support view or assisted W-4 signing, not even queued.
+  if (isBlockedRuntimeContext()) return;
+  if (sdk) sendSafely(sdk, send);
   else if (pending && pending.length < MAX_PENDING_REPORTS) pending.push(send);
 }
 
@@ -959,7 +969,15 @@ export function attachSentrySdk(loaded: SentrySdk | null): void {
   sdk = loaded;
   const queued = pending ?? [];
   pending = null;
-  if (loaded) for (const send of queued) send(loaded);
+  if (loaded) for (const send of queued) sendSafely(loaded, send);
+}
+
+/**
+ * Drops reports still waiting for the SDK. Called when the signed-in person
+ * changes or signs out in this tab, so nothing from one session is sent after it.
+ */
+export function clearPendingSentryReports(): void {
+  if (pending) pending.length = 0;
 }
 
 /**
@@ -1011,10 +1029,11 @@ export function initSentry(
   } else {
     // Only now, with a DSN and outside local hosts and support views, does the SDK download.
     pending = pending ?? [];
+    // A failed download, or an init that throws, leaves Sentry off and drops the queue.
     void import('./sentry-sdk').then((loaded) => {
       loaded.init(configFor(loaded));
       attachSentrySdk(loaded);
-    }, () => {
+    }).catch(() => {
       pending = null;
     });
   }

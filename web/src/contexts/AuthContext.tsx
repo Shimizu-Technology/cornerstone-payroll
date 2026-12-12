@@ -5,6 +5,7 @@ import { ApiError, authApi, isMfaRequiredCode, MFA_REQUIRED_EVENT, setAuthToken,
 import { clearAllDrafts } from '@/components/client-portal/messageDrafts';
 import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
 import { resetAnalytics } from '@/lib/analytics';
+import { clearPendingSentryReports } from '@/lib/sentry';
 import { clearStoredAuthReturnPath } from '@/lib/auth-return-url';
 import { confirmEarlyCompanyList, dropEarlyCompanyList, startEarlyCompanyList } from '@/lib/company-list-bootstrap';
 import { isStaffEntitlements, type AuthEntitlements } from '@/services/platform-entitlements';
@@ -223,6 +224,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
     const nextUserId = nextUser?.id ?? null;
     if (previousUserIdRef.current !== null && previousUserIdRef.current !== nextUserId) {
       clearClientBrandLogoCache();
+      clearPendingSentryReports();
     }
     previousUserIdRef.current = nextUserId;
     if (!nextUser) dropEarlyCompanyList();
@@ -336,6 +338,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
     const nextUserId = nextUser?.id ?? null;
     if (previousUserIdRef.current !== null && previousUserIdRef.current !== nextUserId) {
       clearClientBrandLogoCache();
+      clearPendingSentryReports();
     }
     previousUserIdRef.current = nextUserId;
     setUser(nextUser);
@@ -430,6 +433,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
           setAuthProblem(problem);
           clearAllDrafts();
           clearClientBrandLogoCache();
+          clearPendingSentryReports();
           authApi.logout();
           try {
             await clerkSignOut();
@@ -487,6 +491,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
       clearClientBrandLogoCache();
       dropEarlyCompanyList();
       resetAnalytics();
+      clearPendingSentryReports();
       authApi.logout();
       if (options?.onSignedOut) options.onSignedOut();
       else signOutNavigation.assign(options?.redirectUrl ?? '/');

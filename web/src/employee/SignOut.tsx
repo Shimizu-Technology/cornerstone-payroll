@@ -6,6 +6,7 @@ import { forgetInviteToken } from './signupState';
 import { forgetWorkLineDrafts } from './workLineDrafts';
 import { EmpButton } from './ui';
 import { resetAnalytics } from '@/lib/analytics';
+import { clearPendingSentryReports } from '@/lib/sentry';
 
 /**
  * One place that signs out, so every Sign out button behaves the same: it
@@ -24,6 +25,7 @@ export function SignOutProvider({ children }: { children: ReactNode }): ReactEle
       forgetInviteToken();
     }
     resetAnalytics();
+    clearPendingSentryReports();
     forgetWorkLineDrafts();
     try {
       await authSignOut(redirectTo);

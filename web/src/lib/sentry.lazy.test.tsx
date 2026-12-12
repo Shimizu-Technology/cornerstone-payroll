@@ -19,7 +19,7 @@ vi.mock('./sentry-sdk', () => {
 });
 
 import { ErrorBoundary } from '@/components/ErrorBoundary';
-import { attachSentrySdk, captureBoundaryError, captureException, initSentry } from './sentry';
+import { attachSentrySdk, captureBoundaryError, captureException, clearPendingSentryReports, initSentry } from './sentry';
 
 const DSN = 'https://syntheticpublickey@o0.ingest.us.sentry.io/0';
 const production = { VITE_DEPLOYMENT_ENV: 'production', MODE: 'production', VITE_APP_SURFACE: 'staff' };
@@ -27,16 +27,72 @@ const production = { VITE_DEPLOYMENT_ENV: 'production', MODE: 'production', VITE
 afterEach(() => {
   cleanup();
   attachSentrySdk(null);
-  vi.clearAllMocks();
+  window.history.replaceState({}, '', '/');
+  sdk.init.mockReset();
+  sdk.captureException.mockReset();
+  sdk.captureReactException.mockReset();
+  vi.restoreAllMocks();
+});
+
+const enable = () => initSentry({ env: { ...production, VITE_SENTRY_DSN: DSN }, hostname: 'payroll.shimizu-technology.com', pathname: '/app', hasSupportToken: false });
+
+describe('reports while Sentry loads', () => {
+  it('drops what is waiting when the person signs out or changes in this tab', async () => {
+    enable();
+    captureException(new Error('from the last session'));
+    clearPendingSentryReports();
+    captureException(new Error('from this session'));
+    await vi.waitFor(() => expect(sdk.init).toHaveBeenCalled());
+    expect(sdk.captureException.mock.calls.map(([error]) => (error as Error).message)).toEqual(['from this session']);
+  });
+
+  it('keeps sending the rest when one queued report throws', async () => {
+    sdk.captureException.mockImplementationOnce(() => { throw new Error('transport broke'); });
+    enable();
+    captureException(new Error('first'));
+    captureException(new Error('second'));
+    await vi.waitFor(() => expect(sdk.captureException).toHaveBeenCalledTimes(2));
+    captureException(new Error('third'));
+    expect(sdk.captureException).toHaveBeenCalledTimes(3);
+  });
+
+  it('turns reporting off quietly when the SDK fails to initialize', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      sdk.init.mockImplementationOnce(() => { throw new Error('bad config'); });
+      enable();
+      captureException(new Error('queued'));
+      await vi.waitFor(() => expect(sdk.init).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      captureException(new Error('after the failure'));
+      expect(sdk.captureException).not.toHaveBeenCalled();
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('never queues or sends from assisted W-4 signing, the same rule as beforeSend', async () => {
+    window.history.replaceState({}, '', '/assisted-w4');
+    attachSentrySdk(sdk as unknown as Parameters<typeof attachSentrySdk>[0]);
+    captureException(new Error('during signing'));
+    captureBoundaryError(new Error('during signing'), '\n    at Thrower', true);
+    expect(sdk.captureException).not.toHaveBeenCalled();
+    expect(sdk.captureReactException).not.toHaveBeenCalled();
+  });
 });
 
 describe('Sentry loads only when it is enabled', () => {
   it('loads nothing and reports nothing without a DSN, as in production today', async () => {
+    const loadsBefore = sdk.loads;
     expect(initSentry({ env: production, hostname: 'payroll.shimizu-technology.com', pathname: '/app', hasSupportToken: false })).toBe(false);
     captureException(new Error('dropped'));
     captureBoundaryError(new Error('dropped'), '\n    at Thrower', true);
-    await Promise.resolve();
-    expect(sdk.loads).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sdk.loads).toBe(loadsBefore);
+    // The module is evaluated once per run, so init is the proof nothing started.
+    expect(sdk.init).not.toHaveBeenCalled();
     expect(sdk.captureException).not.toHaveBeenCalled();
     expect(sdk.captureReactException).not.toHaveBeenCalled();
   });
@@ -65,8 +121,10 @@ describe('Sentry loads only when it is enabled', () => {
   ])('never loads it on %s, even with a DSN', async (_label, where) => {
     const loadsBefore = sdk.loads;
     expect(initSentry({ env: { ...production, VITE_SENTRY_DSN: DSN }, pathname: '/app', ...where })).toBe(false);
-    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(sdk.loads).toBe(loadsBefore);
+    // The module is evaluated once per run, so init is the proof nothing started.
+    expect(sdk.init).not.toHaveBeenCalled();
   });
 });
 
@@ -103,8 +161,16 @@ describe('ErrorBoundary without Sentry', () => {
   });
 });
 
-// Both surfaces: a static import of the Sentry runtime anywhere but
-// lib/sentry-sdk.ts would put the SDK back in the first download.
+// Both surfaces: a static import of the Sentry runtime, or of the SDK module,
+// anywhere but lib/sentry-sdk.ts would put the SDK back in the first download.
+// lib/sentry.ts may only reach it through import('./sentry-sdk').
+const SENTRY_RUNTIME_IMPORT = /^\s*(?:import|export)\s+(?!type\b)[^;]*?\bfrom\s*['"]@sentry\/|^\s*import\s*['"]@sentry\//m;
+const SDK_MODULE_REFERENCE = /(^|[^(\w])['"](?:\.{1,2}\/(?:[\w-]+\/)*|@\/lib\/)sentry-sdk(?:\.ts)?['"]/m;
+
+function importsSentryStatically(source: string): boolean {
+  return SENTRY_RUNTIME_IMPORT.test(source) || SDK_MODULE_REFERENCE.test(source);
+}
+
 describe('only lib/sentry-sdk.ts imports the Sentry runtime', () => {
   const src = path.resolve(__dirname, '..');
   function files(dir: string): string[] {
@@ -114,12 +180,30 @@ describe('only lib/sentry-sdk.ts imports the Sentry runtime', () => {
     });
   }
 
-  it('has no other runtime import of @sentry', () => {
+  it.each([
+    ["import * as Sentry from '@sentry/react';", true],
+    ['import { init } from "@sentry/react";', true],
+    ["import {\n  init,\n  captureException,\n} from '@sentry/browser';", true],
+    ["export { init } from '@sentry/react';", true],
+    ["export * from \"@sentry/react\";", true],
+    ["import '@sentry/react';", true],
+    ["import { init } from './sentry-sdk';", true],
+    ['import * as sdk from "@/lib/sentry-sdk";', true],
+    ["export { init } from '../lib/sentry-sdk';", true],
+    ["import type { ErrorEvent } from '@sentry/react';", false],
+    ["export type SentrySdk = typeof import('./sentry-sdk');", false],
+    ["void import('./sentry-sdk').then((loaded) => loaded.init({}));", false],
+    ["const label = 'sentry-sdk-ish';", false],
+  ])('recognizes %j as a static import: %s', (source, expected) => {
+    expect(importsSentryStatically(source)).toBe(expected);
+  });
+
+  it('has no other static import of the Sentry runtime or the SDK module', () => {
     const offenders = files(src)
       .filter((file) => /\.(ts|tsx)$/.test(file) && !/\.test\.tsx?$/.test(file))
       .map((file) => path.relative(src, file).split(path.sep).join('/'))
       .filter((file) => file !== 'lib/sentry-sdk.ts')
-      .filter((file) => /^\s*import\s+(?!type\b)[^;]*from\s+'@sentry\//m.test(readFileSync(path.join(src, file), 'utf8')));
+      .filter((file) => importsSentryStatically(readFileSync(path.join(src, file), 'utf8')));
     expect(offenders).toEqual([]);
   });
 });
