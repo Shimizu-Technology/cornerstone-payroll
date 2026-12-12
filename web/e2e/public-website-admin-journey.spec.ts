@@ -1,0 +1,434 @@
+import { expect, test, type Page, type Route } from '@playwright/test';
+
+// Phase 3 Journey J3 (#992), at 390px and 1280px: a firm admin chooses and
+// previews the site's address, creates the Accounting & Tax Firm site, turns
+// publishing on, edits a page (the draft survives a reload), publishes,
+// publishes again and rolls back in one step, connects its own domain (DNS
+// records, check, plan limit), works the leads inbox (redaction flags,
+// status, erase), then turns publishing off with the DNS clean-up warning.
+// A company admin sees only that company's site and leads, and a firm whose
+// plan lacks Website sees nothing and sends nothing.
+//
+// The API is mocked; every person, firm and domain is fictional (example.test).
+
+type Json = Record<string, unknown>;
+
+const BASE = 'sites-platform.example.test';
+const ORG_PATH = '/admin/organizations/1/website';
+const COMPANY_PATH = '/admin/companies/7/website';
+const VIEWPORTS = [
+  { name: 'phone', viewport: { width: 390, height: 844 }, mobile: true },
+  { name: 'desktop', viewport: { width: 1280, height: 800 }, mobile: false },
+] as const;
+
+async function expectNoSidewaysScroll(page: Page): Promise<void> {
+  const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
+  expect(widths.scroll, `page is ${widths.scroll}px wide in a ${widths.inner}px window`).toBeLessThanOrEqual(widths.inner);
+}
+
+async function smallTargets(page: Page, selector: string): Promise<string[]> {
+  return page.locator(selector).evaluateAll((elements) => elements
+    .filter((element) => (element as HTMLElement).offsetParent !== null && !(element as HTMLButtonElement).disabled)
+    .filter((element) => (element as HTMLElement).getBoundingClientRect().height < 44)
+    .map((element) => `${element.textContent?.trim() || element.getAttribute('aria-label')} (${Math.round((element as HTMLElement).getBoundingClientRect().height)}px)`));
+}
+
+function seedPages(): Json[] {
+  const base = { seo_title: null, seo_description: null, visible: true, updated_at: '2026-12-10T00:00:00Z' };
+  return [
+    { ...base, id: 11, page_key: 'home', title: 'Home', slug: '/', position: 0, sections: [{ id: 'hero-main', type: 'hero', heading: 'Trusted Tax & Accounting Advisory', cta_label: 'Contact Us', cta_url: '/contact' }] },
+    { ...base, id: 12, page_key: 'about', title: 'About', slug: 'about', position: 1, sections: [{ id: 'about-body', type: 'rich_text', heading: 'About Us', body: 'Tell visitors about your organization.' }] },
+    { ...base, id: 13, page_key: 'services', title: 'Services', slug: 'services', position: 2, sections: [{ id: 'services-list', type: 'service_cards', heading: 'Our Services', items: [{ title: 'Tax Preparation & Advisory' }] }] },
+    { ...base, id: 14, page_key: 'resource', title: 'Tax Resources', slug: 'resources', position: 3, sections: [{ id: 'resource-links', type: 'resource_links', heading: 'Helpful Forms & Resources', items: [{ title: 'Form 2848 help', url: '/contact' }] }] },
+    { ...base, id: 15, page_key: 'contact', title: 'Contact', slug: 'contact', position: 4, sections: [{ id: 'contact-form', type: 'form_embed', heading: 'Get in Touch', form_kind: 'contact' }] },
+  ];
+}
+
+interface World {
+  role: 'org_admin' | 'client';
+  organizationModules: string[];
+  site: Json | null;
+  pages: Json[];
+  publishingOn: boolean;
+  releases: Json[];
+  domains: Json[];
+  domainLimit: number;
+  submissions: Json[];
+  /** Polls of a building release before its mocked job finishes. */
+  buildPolls: number;
+}
+
+interface Seen {
+  paths: string[];
+  savedSites: Json[];
+  savedPages: Array<{ key: string; body: Json }>;
+  switchChanges: Json[];
+  publishes: number;
+  rollbacks: number[];
+  verifies: number[];
+  removed: number[];
+  statusChanges: Array<{ id: number; status: string }>;
+  purged: number[];
+}
+
+function newWorld(overrides: Partial<World> = {}): World {
+  return {
+    role: 'org_admin', organizationModules: ['org.firm_ops', 'org.website'], site: null, pages: [], publishingOn: false, releases: [], domains: [],
+    domainLimit: 1, buildPolls: 0,
+    submissions: [{
+      id: 61, reference_uuid: '0c4b6f7e-1111-4222-8333-944455556666', form_kind: 'contact', status: 'new', submitter_name: 'Sample Visitor',
+      submitter_email: 'visitor@example.test', submitter_phone: '671-555-0100',
+      payload: { subject: 'Help with my return', message: 'Please call me. My number was [removed].', redacted_fields: ['message'] },
+      redacted_sensitive_patterns: true, source_hostname: `sample-firm.sites.${BASE}`, submitted_at: '2026-12-11T00:00:00Z', purged_at: null,
+    }],
+    ...overrides,
+  };
+}
+
+function siteRecord(label: string, overrides: Json = {}): Json {
+  return {
+    id: 5, organization_id: 1, company_id: null, site_host_label: label, site_host_label_locked: false, default_host: `${label}.sites.${BASE}`,
+    template_key: 'accounting_tax_firm', status: 'draft', branding: {}, seo_metadata: {}, published_release_id: null, first_published_at: null,
+    created_at: '2026-12-10T00:00:00Z', updated_at: '2026-12-10T00:00:00Z', ...overrides,
+  };
+}
+
+function serializeRelease(world: World, release: Json): Json {
+  const current = world.site?.published_release_id === release.id && world.site?.status === 'published';
+  return { ...release, current, rollback_eligible: !current && ['live', 'rolled_back', 'unpublished'].includes(String(release.status)) };
+}
+
+function domainRecord(world: World, hostname: string): Json {
+  const host = String(world.site?.default_host);
+  return {
+    id: 31, hostname, dns_status: 'pending', ssl_status: 'pending', verification_token: 'site-verify-0123456789', claim_expires_at: '2026-12-19T00:00:00Z',
+    verified_at: null, dangling_dns_warning_at: null, is_primary: true, ownership_proven: false, serving: false,
+    verification: {
+      txt_record: { type: 'TXT', name: `_site-verify.${hostname}`, value: 'site-verify-0123456789' },
+      routing_record: { type: 'CNAME', name: hostname, value: host, apex_note: 'If this is a root domain that can’t use a CNAME, use an ALIAS or ANAME record pointing at the same target.' },
+    },
+    dangling_dns_warning: null, created_at: '2026-12-11T00:00:00Z', updated_at: '2026-12-11T00:00:00Z',
+  };
+}
+
+function orgSwitchStatus(world: World): Json {
+  return {
+    organization_id: 1, organization_name: 'Sample Tax Firm', enforcement_mode: 'enforced',
+    module_switches: [{
+      key: 'org.website.publishing', label: 'Website publishing', on: world.publishingOn, open_switch_id: world.publishingOn ? 71 : null,
+      expected_id: world.publishingOn ? 71 : null, latest_id: 71, turned_on_at: world.publishingOn ? '2026-12-11T00:00:00Z' : null, turned_on_by: null,
+      owning_module: 'org.website', entitled: true, permitted: true, enforcement_mode: 'enforced', second_factor_required: false, checks: {}, ready: true,
+      activation_blocker: null, history: [],
+      readiness_checks: [
+        { key: 'organization_active', label: 'Organization is active', status: 'passed', detail: 'Organization is active.' },
+        { key: 'website_isolation_ready', label: 'Website data isolation is ready', status: 'passed', detail: 'Website data isolation is ready.' },
+      ],
+    }],
+  };
+}
+
+async function mockApi(page: Page, world: World): Promise<Seen> {
+  const seen: Seen = { paths: [], savedSites: [], savedPages: [], switchChanges: [], publishes: 0, rollbacks: [], verifies: [], removed: [], statusChanges: [], purged: [] };
+  await page.route('**/api/v1/**', async (route: Route) => {
+    const request = route.request();
+    const method = request.method();
+    const url = new URL(request.url());
+    const path = url.pathname.replace(/^\/api\/v1/, '');
+    const json = (body: unknown, status = 200) => route.fulfill({ status, json: body });
+    const body = () => (request.postDataJSON() ?? {}) as Json;
+    if (path.includes('/website')) seen.paths.push(`${method} ${path}`);
+
+    if (path === '/auth/me') {
+      const client = world.role === 'client';
+      return json({
+        user: {
+          id: client ? 42 : 3, email: client ? 'owner@example.test' : 'admin@example.test', name: client ? 'Sample Owner' : 'Sample Admin', role: world.role,
+          client_access_level: client ? 'manager' : null, organization_id: 1, organization_name: 'Sample Tax Firm', company_id: 7, company_name: 'Sample Bakery',
+          assigned_company_ids: [7], capabilities: client ? [] : ['payroll_operations', 'manage_organization', 'manage_organization_modules'], company_capabilities: {},
+        },
+        roles: { staff: !client, client, employee_links_count: 0, tax_staff: false, tax_workspace_active: false },
+        entitlements: client
+          ? { company_modules: ['core.payroll', 'company.website'], enforcement_mode: 'enforced' }
+          : {
+            organization_id: 1, organization_modules: world.organizationModules, organization_enforcement_mode: 'enforced', organization_legacy: false,
+            company_id: 7, company_plan: 'base', company_addons: [], company_modules: ['core.payroll'], company_legacy: false, payer_type: 'client',
+            enforcement_mode: 'enforced',
+            limits_summary: {
+              live_payroll_clients: { count: 1, limit: null, unlimited: true, over_limit: false },
+              staff_seats: { count: 2, regular_limit: null, seasonal_limit: 0, seasonal_seats_active_until: null, seasonal_boost_active: false, capacity: null, unlimited: true, over_limit: false },
+              custom_domain_limit: 1,
+            },
+          },
+      });
+    }
+    if (path === '/companies') {
+      return json({ companies: [{ id: 7, name: 'Sample Bakery', organization_id: 1, organization_name: 'Sample Tax Firm', active: true, pay_frequency: 'biweekly' }], current_company_id: 7, can_switch_company: false, can_manage_clients: world.role !== 'client' });
+    }
+
+    // ── Organization module switch ───────────────────────────────────────
+    if (path === '/admin/organizations/1/module_switches') return json(orgSwitchStatus(world));
+    if (path === '/admin/organizations/1/module_switches/org.website.publishing' && method === 'PATCH') {
+      const change = body();
+      seen.switchChanges.push(change);
+      world.publishingOn = change.on === true;
+      if (!world.publishingOn && world.site) {
+        world.site = { ...world.site, status: 'unpublished' };
+        world.domains = world.domains.map((domain) => ({ ...domain, dns_status: 'removed', ssl_status: 'removed', serving: false, verification: null, dangling_dns_warning_at: '2026-12-12T00:00:00Z', dangling_dns_warning: `Delete the DNS records for ${domain.hostname} at your DNS provider.` }));
+      }
+      return json(orgSwitchStatus(world));
+    }
+
+    // ── Website admin (one scope per world) ──────────────────────────────
+    const scopePath = world.role === 'client' ? COMPANY_PATH : ORG_PATH;
+    if (!path.startsWith(scopePath)) return json({ data: [], meta: { current_page: 1, total_pages: 1, total_count: 0 } });
+    const rest = path.slice(scopePath.length);
+
+    if (rest === '' && method === 'GET') {
+      return json({
+        scope: world.role === 'client' ? 'company' : 'organization', organization_id: 1, company_id: world.role === 'client' ? 7 : null, entitled: true, permitted: true,
+        publishing_on: world.publishingOn, custom_domain_limit: world.domainLimit, sites_base_domain: BASE, site: world.site, pages: world.pages,
+        domains: world.domains, releases_count: world.releases.length,
+      });
+    }
+    if (rest === '' && method === 'PUT') {
+      const input = (body().site ?? {}) as Json;
+      seen.savedSites.push(input);
+      const creating = !world.site;
+      world.site = creating ? siteRecord(String(input.site_host_label), { template_key: input.template_key }) : { ...world.site, ...input, updated_at: '2026-12-11T01:00:00Z' };
+      if (creating) world.pages = seedPages();
+      return json({ site: world.site, pages: world.pages }, creating ? 201 : 200);
+    }
+    const pageMatch = rest.match(/^\/pages\/(\w+)$/);
+    if (pageMatch && method === 'PUT') {
+      const input = (body().page ?? {}) as Json;
+      seen.savedPages.push({ key: pageMatch[1], body: input });
+      world.pages = world.pages.map((item) => (item.page_key === pageMatch[1] ? { ...item, ...input, updated_at: '2026-12-11T01:00:00Z' } : item));
+      return json({ page: world.pages.find((item) => item.page_key === pageMatch[1]) });
+    }
+    if (rest === '/publishing') {
+      const building = world.releases.find((release) => release.status === 'building');
+      if (building) {
+        world.buildPolls += 1;
+        // The mocked publish job finishes after the screen has seen it building once.
+        if (world.buildPolls >= 2) {
+          world.releases = world.releases.map((release) => (release.status === 'building' ? { ...release, status: 'live', published_at: '2026-12-11T02:00:00Z', deploy_id: `deploy-${release.id}` } : release));
+          world.site = { ...world.site, status: 'published', published_release_id: building.id, site_host_label_locked: true, first_published_at: '2026-12-11T02:00:00Z' };
+          world.buildPolls = 0;
+        }
+      }
+      const live = world.releases.find((release) => release.id === world.site?.published_release_id);
+      const stillBuilding = world.releases.find((release) => release.status === 'building');
+      return json({
+        publishing_on: world.publishingOn, publisher_configured: true, publisher_unavailable_reason: null, site_status: world.site?.status ?? null,
+        default_host: world.site?.default_host ?? null, portal_redirect_url: null,
+        live_release: live && world.site?.status === 'published' ? serializeRelease(world, live) : null,
+        building_release: stillBuilding ? serializeRelease(world, stillBuilding) : null,
+        readiness_checks: [
+          { key: 'website_publishing_on', label: 'Website publishing is on', status: world.publishingOn ? 'passed' : 'failed' },
+          { key: 'website_publisher_configured', label: 'Static hosting is configured', status: 'passed' },
+          { key: 'website_site_created', label: 'The site is set up', status: world.site ? 'passed' : 'failed' },
+          { key: 'website_has_visible_page', label: 'At least one page is visible', status: 'passed' },
+        ],
+        dangling_dns_warnings: [],
+      });
+    }
+    if (rest === '/releases') return json({ releases: [...world.releases].reverse().map((release) => serializeRelease(world, release)) });
+    if (rest === '/publish' && method === 'POST') {
+      seen.publishes += 1;
+      const id = 40 + world.releases.length + 1;
+      const release = { id, version_number: world.releases.length + 1, status: 'building', content_sha256: `${id}abcdef0123456789`, file_count: 9, published_by_id: 3, published_at: null, deploy_id: null, deploy_url: null, notes: null, created_at: '2026-12-11T02:00:00Z' };
+      world.releases.push(release);
+      world.buildPolls = 0;
+      return json({ release: serializeRelease(world, release) }, 202);
+    }
+    const rollbackMatch = rest.match(/^\/releases\/(\d+)\/rollback$/);
+    if (rollbackMatch && method === 'POST') {
+      const id = Number(rollbackMatch[1]);
+      seen.rollbacks.push(id);
+      world.releases = world.releases.map((release) => (release.id === world.site?.published_release_id ? { ...release, status: 'rolled_back' } : release.id === id ? { ...release, status: 'live' } : release));
+      world.site = { ...world.site, published_release_id: id };
+      return json({ site: world.site, release: serializeRelease(world, world.releases.find((release) => release.id === id)!) });
+    }
+    if (rest === '/domains' && method === 'GET') {
+      const active = world.domains.filter((domain) => !['removed', 'expired'].includes(String(domain.dns_status)));
+      return json({ custom_domain_limit: world.domainLimit, active_claims_count: active.length, domains: world.domains });
+    }
+    if (rest === '/domains' && method === 'POST') {
+      const domain = domainRecord(world, String(body().hostname));
+      world.domains.push(domain);
+      return json({ domain }, 201);
+    }
+    const verifyMatch = rest.match(/^\/domains\/(\d+)\/verify$/);
+    if (verifyMatch && method === 'POST') {
+      const id = Number(verifyMatch[1]);
+      seen.verifies.push(id);
+      world.domains = world.domains.map((domain) => (domain.id === id ? { ...domain, dns_status: 'verified', verified_at: '2026-12-11T03:00:00Z', ownership_proven: true } : domain));
+      return json({
+        domain: world.domains.find((domain) => domain.id === id), message: 'We found your DNS records. HTTPS is being set up, which can take up to an hour.',
+        check: { txt_record_found: true, cname_target: world.site?.default_host, cname_ok: true, lookup_failed: false, ownership_proven: true },
+      });
+    }
+    if (rest === '/submissions' && method === 'GET') {
+      const status = url.searchParams.get('status');
+      const kind = url.searchParams.get('form_kind');
+      return json({ submissions: world.submissions.filter((item) => (!status || item.status === status) && (!kind || item.form_kind === kind)) });
+    }
+    const submissionMatch = rest.match(/^\/submissions\/(\d+)$/);
+    if (submissionMatch && method === 'PATCH') {
+      const id = Number(submissionMatch[1]);
+      const status = String(body().status);
+      seen.statusChanges.push({ id, status });
+      world.submissions = world.submissions.map((item) => (item.id === id ? { ...item, status } : item));
+      return json({ submission: world.submissions.find((item) => item.id === id) });
+    }
+    const purgeMatch = rest.match(/^\/submissions\/(\d+)\/purge$/);
+    if (purgeMatch && method === 'POST') {
+      const id = Number(purgeMatch[1]);
+      seen.purged.push(id);
+      world.submissions = world.submissions.map((item) => (item.id === id ? { ...item, submitter_name: null, submitter_email: null, submitter_phone: null, payload: {}, purged_at: '2026-12-12T00:00:00Z' } : item));
+      return json({ submission: world.submissions.find((item) => item.id === id) });
+    }
+    return json({ error: 'Not found' }, 404);
+  });
+  return seen;
+}
+
+async function openTab(page: Page, name: string): Promise<void> {
+  await page.getByRole('navigation', { name: 'Website settings' }).getByRole('link', { name }).click();
+}
+
+for (const { name, viewport, mobile } of VIEWPORTS) {
+  test.describe(`Phase 3 J3 at ${viewport.width}px (${name})`, () => {
+    test.use({ viewport, hasTouch: mobile, isMobile: mobile });
+
+    test('a firm admin sets up, publishes, rolls back, connects a domain, works leads and turns publishing off', async ({ page }) => {
+      test.setTimeout(90_000);
+      const world = newWorld();
+      const seen = await mockApi(page, world);
+      await page.goto('/settings/website');
+      await expect(page.getByRole('heading', { name: 'Firm website', level: 1 })).toBeVisible();
+
+      // Choose and preview the address, then create the site.
+      const label = page.getByLabel('Web address name');
+      await label.fill('sample-firm');
+      await expect(page.getByTestId('website-address-preview')).toHaveText(`sample-firm.sites.${BASE}`);
+      await expectNoSidewaysScroll(page);
+      await page.getByRole('button', { name: 'Create website' }).click();
+      await expect.poll(() => seen.savedSites).toEqual([{ site_host_label: 'sample-firm', template_key: 'accounting_tax_firm' }]);
+      await expect(page.getByText(/Website created with starter pages/)).toBeVisible();
+
+      // Publishing on: its checks pass.
+      await page.getByRole('button', { name: 'Turn on' }).click();
+      await expect.poll(() => seen.switchChanges).toEqual([{ on: true, expected_id: null, checks: {} }]);
+      await expect(page.getByTestId('website-status-line').getByText('Publishing on')).toBeVisible();
+
+      // Edit the home page; the preview follows and the draft survives a reload.
+      await openTab(page, 'Pages & look');
+      const heading = page.getByLabel('Heading', { exact: true });
+      await heading.fill('Year-round tax help for families and businesses');
+      await expect(page.getByTestId('website-preview-frame').getByRole('heading', { name: 'Year-round tax help for families and businesses' })).toBeVisible();
+      await page.reload();
+      await expect(page.getByText(/We kept your unsaved changes from earlier/)).toBeVisible();
+      await expect(page.getByLabel('Heading', { exact: true })).toHaveValue('Year-round tax help for families and businesses');
+      await page.getByRole('radio', { name: 'Resources & forms' }).click();
+      await expect(page).toHaveURL(/tab=content&page=resource/);
+      await expect(page.getByTestId('website-preview-frame').getByRole('heading', { name: 'Helpful Forms & Resources' })).toBeVisible();
+      await expectNoSidewaysScroll(page);
+      if (mobile) expect(await smallTargets(page, 'main button:not([data-testid="website-preview-frame"] *), main input:not([type="checkbox"]), main label:has(input[type="checkbox"]), main select')).toEqual([]);
+      await page.getByRole('button', { name: 'Save changes' }).click();
+      await expect.poll(() => seen.savedPages.map((item) => item.key)).toEqual(['home']);
+      await expect(page.getByText('Everything is saved.')).toBeVisible();
+
+      // Publish, publish again, then roll back in one step.
+      await openTab(page, 'Publish & history');
+      await page.getByRole('button', { name: 'Publish saved changes' }).click();
+      await expect.poll(() => seen.publishes).toBe(1);
+      await expect(page.getByTestId('website-live-summary')).toHaveText(/Release 1, published/, { timeout: 20_000 });
+      await page.getByRole('button', { name: 'Publish saved changes' }).click();
+      await expect.poll(() => seen.publishes).toBe(2);
+      await expect(page.getByTestId('website-live-summary')).toHaveText(/Release 2, published/, { timeout: 20_000 });
+      await expect(page.getByTestId('website-release-1').getByText('Replaced')).toBeVisible();
+      await page.getByRole('button', { name: 'Put release 1 back' }).click();
+      const rollback = page.getByRole('dialog');
+      await rollback.getByRole('button', { name: 'Roll back' }).dblclick();
+      await expect.poll(() => seen.rollbacks).toEqual([41]);
+      await expect(page.getByText('Release 1 is live again.')).toBeVisible();
+      await expect(page.getByTestId('website-release-1').getByText('Live now')).toBeVisible();
+      await expectNoSidewaysScroll(page);
+
+      // The published address is locked now.
+      await openTab(page, 'Address & publishing');
+      await expect(page.getByTestId('website-locked-address')).toHaveText(`sample-firm.sites.${BASE}`);
+      await expect(page.getByLabel('Web address name')).toHaveCount(0);
+
+      // Connect the firm's own domain.
+      await page.getByRole('link', { name: 'Your own domain' }).first().click();
+      await expect(page.getByText('0 of 1 used')).toBeVisible();
+      await page.getByLabel('Domain', { exact: true }).fill('www.sample-firm.example.test');
+      await page.getByRole('button', { name: 'Add domain' }).click();
+      const card = page.getByTestId('website-domain-31');
+      await expect(card.getByText('Waiting for DNS')).toBeVisible();
+      await expect(card.getByText('_site-verify.www.sample-firm.example.test')).toBeVisible();
+      await expect(card.getByText(`sample-firm.sites.${BASE}`)).toBeVisible();
+      await expect(page.getByText('1 of 1 used')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Add domain' })).toBeDisabled();
+      await card.getByRole('button', { name: 'Check DNS' }).dblclick();
+      await expect.poll(() => seen.verifies).toEqual([31]);
+      await expect(card.getByText('DNS confirmed')).toBeVisible();
+      await expectNoSidewaysScroll(page);
+      if (mobile) expect(await smallTargets(page, 'main button, main input')).toEqual([]);
+
+      // Leads: sensitive numbers flagged, filter, resolve, erase.
+      await openTab(page, 'Leads & inquiries');
+      await expect(page.getByText('Sample Visitor')).toBeVisible();
+      await expect(page.getByText('Sensitive numbers removed: Message')).toBeVisible();
+      await page.getByRole('group', { name: 'Filter leads' }).getByRole('button', { name: 'New', exact: true }).click();
+      await expect(page).toHaveURL(/tab=leads&status=new/);
+      await page.getByRole('group', { name: 'Filter leads' }).getByRole('button', { name: 'All', exact: true }).click();
+      await page.getByLabel('Status for Sample Visitor').selectOption('resolved');
+      await expect.poll(() => seen.statusChanges).toEqual([{ id: 61, status: 'resolved' }]);
+      await page.getByRole('button', { name: 'Erase message from Sample Visitor' }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Erase message' }).dblclick();
+      await expect.poll(() => seen.purged).toEqual([61]);
+      await expect(page.getByRole('cell', { name: 'Erased', exact: true })).toBeVisible();
+      await expectNoSidewaysScroll(page);
+      if (mobile) expect(await smallTargets(page, 'main button, main a[href]')).toEqual([]);
+
+      // Turn publishing off: a reason is required and the DNS records to delete are named.
+      await openTab(page, 'Address & publishing');
+      await page.getByRole('button', { name: 'Turn off' }).click();
+      await expect(page.getByTestId('website-teardown-domains')).toContainText('www.sample-firm.example.test');
+      await page.getByLabel('Reason for turning off').fill('Moving the site to a new design');
+      await page.getByRole('button', { name: 'Turn off publishing' }).dblclick();
+      await expect.poll(() => seen.switchChanges.slice(1)).toEqual([{ on: false, expected_id: 71, reason: 'Moving the site to a new design' }]);
+      await expect(page.getByText(/Delete the DNS records for www\.sample-firm\.example\.test/)).toBeVisible();
+      await expectNoSidewaysScroll(page);
+    });
+
+    test('a company admin sees only that company’s site and leads', async ({ page }) => {
+      const world = newWorld({
+        role: 'client', publishingOn: true, site: siteRecord('sample-bakery', { company_id: 7, template_key: 'employer_business', status: 'published', site_host_label_locked: true }),
+        pages: seedPages(),
+      });
+      const seen = await mockApi(page, world);
+      await page.goto('/companies/7/website?tab=leads');
+      await expect(page.getByRole('heading', { name: 'Website', level: 1 })).toBeVisible();
+      await expect(page.getByText('Sample Visitor')).toBeVisible();
+      await openTab(page, 'Address & publishing');
+      await expect(page.getByText('Your payroll firm turns website publishing on and off.')).toBeVisible();
+      await expect.poll(() => seen.paths.length).toBeGreaterThan(1);
+      expect(seen.paths.every((path) => path.includes(COMPANY_PATH))).toBe(true);
+      expect(seen.paths.some((path) => path.includes('/admin/organizations/'))).toBe(false);
+      await expectNoSidewaysScroll(page);
+    });
+
+    test('a firm whose plan lacks Website sees no link and sends no Website request', async ({ page }) => {
+      const world = newWorld({ organizationModules: [] });
+      const seen = await mockApi(page, world);
+      await page.goto('/settings/website');
+      await expect(page.getByText(/A website isn’t part of your firm’s plan/)).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Firm website' })).toHaveCount(0);
+      expect(seen.paths).toEqual([]);
+    });
+  });
+}

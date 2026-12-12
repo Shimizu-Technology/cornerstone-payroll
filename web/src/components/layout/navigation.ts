@@ -9,6 +9,8 @@
 // and everyday words in `keywords` so ⌘K still finds them.
 import {
   Activity,
+  AppWindow,
+  Globe,
   ArchiveRestore,
   BadgeCheck,
   Bell,
@@ -92,11 +94,13 @@ import { canViewReleaseNotes } from '@/hooks/useReleaseNotesUnread';
 import {
   FIRM_CHECKLISTS_TAB,
   FIRM_DEFAULTS_TAB,
+  FIRM_WEBSITE_PATH,
   ORGANIZATION_PACKAGE_PATH,
   accountingHandoffPath,
   companyCloseoutChecklistPath,
   companyOperatingProfilePath,
   companyPackagePath,
+  companyWebsitePath,
   employeeAppRolloutPath,
   employeeAppSettingsPath,
   employeeAppStatusPath,
@@ -190,6 +194,8 @@ export interface NavigationContext {
   staffEntitlements: StaffAuthEntitlements | null;
   permitsCompanyModule: (moduleKey: string, companyId: number | null | undefined) => boolean;
   permitsOrganizationModule: (moduleKey: string, organizationId: number | null | undefined) => boolean;
+  /** Strictly in the company's plan (undefined while unknown): modules that ship dark stay hidden until then. */
+  entitlesCompanyModule: (moduleKey: string, companyId: number | null | undefined) => boolean | undefined;
   w2cCorrectionsAvailable: boolean;
   accountingHandoffAvailable: boolean;
   /** At least one eligible live payroll client has the withheld-money (remittance) queue turned on for this staff member. */
@@ -264,6 +270,8 @@ const permitsFirmOps = (ctx: NavigationContext) =>
   ctx.permitsOrganizationModule('org.firm_ops', ctx.activeOrganizationId);
 
 const TAX_PRACTICE_MODULE = 'org.tax_practice';
+/** Mirrors the Website admin controllers: org.website for organization and platform admins, company.website for company admins. */
+const WEBSITE_COMPANY_STAFF_ROLES = new Set(['super_admin', 'org_admin', 'admin']);
 /** Mirrors TaxStaffAccess::GrantService::INELIGIBLE_USER_ROLES on the backend. */
 const TAX_INELIGIBLE_ROLES = new Set(['client', 'employee', 'portal_employee', 'time_supervisor']);
 
@@ -886,6 +894,22 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     keywords: ['plan', 'package', 'company package', 'add-ons', 'modules', 'features', 'tier', 'entitlements'],
   },
   {
+    // Only once company.website is in this client's plan; a client login sees its own company's site and nothing else.
+    id: 'company-website',
+    label: 'Website',
+    hint: 'This client’s own site and leads',
+    description: "This client's own website: address, pages, publishing, its own domain, and leads from its forms.",
+    group: 'client_setup',
+    scope: 'client',
+    href: (ctx) => (ctx.activeCompanyId ? companyWebsitePath(ctx.activeCompanyId) : '/website'),
+    visible: (ctx) =>
+      Boolean(ctx.activeCompanyId) &&
+      ctx.entitlesCompanyModule('company.website', ctx.activeCompanyId) === true &&
+      (ctx.isClient || WEBSITE_COMPANY_STAFF_ROLES.has(ctx.user?.role ?? '')),
+    icon: AppWindow,
+    keywords: ['website', 'site', 'web page', 'domain', 'publish', 'leads', 'inquiries', 'contact form'],
+  },
+  {
     id: 'pay-schedule-settings',
     label: 'Pay schedule & workweek',
     formerLabel: 'Pay Schedule',
@@ -1151,6 +1175,21 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     icon: ListTodo,
     keywords: ['close-out checklists', 'closeout checklist', 'checklist defaults', 'every client', 'fulfillment steps', 'firm checklist', 'firm checklists', 'eftps'],
     matchesTab: (tab) => tab === FIRM_CHECKLISTS_TAB,
+  },
+  {
+    // Dark until org.website is in the firm's plan (it comes with Firm Operations or Tax Practice).
+    id: 'firm-website',
+    label: 'Firm website',
+    description: "The firm's own website: address, pages, publishing, its own domain, and leads from its forms.",
+    group: 'firm',
+    scope: 'firm',
+    href: () => FIRM_WEBSITE_PATH,
+    visible: (ctx) =>
+      !ctx.isClient &&
+      (ctx.user?.role === 'org_admin' || ctx.isSuperAdmin) &&
+      ctx.user?.organization_modules?.includes('org.website') === true,
+    icon: Globe,
+    keywords: ['website', 'firm website', 'site', 'domain', 'publish', 'leads', 'inquiries', 'contact form', 'seo'],
   },
   {
     id: 'tax-config',
@@ -1425,6 +1464,7 @@ export interface BuildNavigationContextInput {
   staffEntitlements: StaffAuthEntitlements | null;
   permitsCompanyModule: (moduleKey: string, companyId: number | null | undefined) => boolean;
   permitsOrganizationModule: (moduleKey: string, organizationId: number | null | undefined) => boolean;
+  entitlesCompanyModule?: (moduleKey: string, companyId: number | null | undefined) => boolean | undefined;
   w2cCorrectionsAvailable: boolean;
   accountingHandoffAvailable?: boolean;
   remittanceQueueAvailable?: boolean;
@@ -1471,6 +1511,7 @@ export function buildNavigationContext(input: BuildNavigationContextInput): Navi
     staffEntitlements: input.staffEntitlements,
     permitsCompanyModule: input.permitsCompanyModule,
     permitsOrganizationModule: input.permitsOrganizationModule,
+    entitlesCompanyModule: input.entitlesCompanyModule ?? (() => false),
     w2cCorrectionsAvailable: input.w2cCorrectionsAvailable,
     accountingHandoffAvailable: input.accountingHandoffAvailable ?? false,
     remittanceQueueAvailable: input.remittanceQueueAvailable ?? false,
@@ -1540,6 +1581,7 @@ const PROBE_BASE_CONTEXT: Omit<NavigationContext, 'activeCompanyId' | 'verificat
   staffEntitlements: null,
   permitsCompanyModule: () => true,
   permitsOrganizationModule: () => true,
+  entitlesCompanyModule: () => true,
   w2cCorrectionsAvailable: false,
   accountingHandoffAvailable: false,
   remittanceQueueAvailable: false,

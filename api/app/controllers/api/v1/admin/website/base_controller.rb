@@ -43,6 +43,9 @@ module Api
               permitted: website_runtime_state.fetch(:permitted),
               publishing_on: website_runtime_state.fetch(:publishing_on),
               custom_domain_limit: website_runtime_state.fetch(:custom_domain_limit),
+              # The configured platform domain, so an admin can preview
+              # <site_host_label>.sites.<domain> before the site exists.
+              sites_base_domain: WebsiteHostRegistry.base_domain,
               site: site && serialize_site(site),
               pages: pages.map { |page| serialize_page(page) },
               domains: domains.map { |domain| serialize_domain(domain, site) },

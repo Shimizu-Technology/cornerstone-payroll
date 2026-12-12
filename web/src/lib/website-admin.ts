@@ -1,0 +1,241 @@
+// Plain-language helpers for the Website admin screens (#992). The site's
+// platform address is <site_host_label>.sites.<configured domain>; the domain
+// only ever comes from the API, never from code here.
+
+import { portalHostLabelProblem } from '@/lib/tax-portal-host';
+import { ApiError } from '@/services/api';
+import type {
+  WebsiteAdminPage, WebsiteAdminSite, WebsiteDnsStatus, WebsiteRelease, WebsiteSslStatus, WebsiteSubmissionStatus,
+} from '@/services/website-admin';
+import { contrastRatio, siteColors } from '@/website/site-data';
+import type {
+  WebsiteBranding, WebsiteFormKind, WebsitePageKey, WebsiteSeoMetadata, WebsiteSiteData, WebsiteTemplateKey,
+} from '@/website/types';
+
+export const WEBSITE_TABS = ['address', 'content', 'publish', 'domains', 'leads'] as const;
+export type WebsiteTab = (typeof WEBSITE_TABS)[number];
+export const WEBSITE_TAB_LABELS: Record<WebsiteTab, string> = {
+  address: 'Address & publishing',
+  content: 'Pages & look',
+  publish: 'Publish & history',
+  domains: 'Your own domain',
+  leads: 'Leads & inquiries',
+};
+
+export function websiteTab(value: string | null): WebsiteTab {
+  return WEBSITE_TABS.includes(value as WebsiteTab) ? value as WebsiteTab : 'address';
+}
+
+export const TEMPLATE_LABELS: Record<WebsiteTemplateKey, string> = {
+  accounting_tax_firm: 'Accounting & tax firm',
+  employer_business: 'Small business employer',
+};
+
+export const PAGE_KEYS: readonly WebsitePageKey[] = ['home', 'about', 'services', 'resource', 'contact'];
+export const PAGE_LABELS: Record<WebsitePageKey, string> = {
+  home: 'Home',
+  about: 'About',
+  services: 'Services',
+  resource: 'Resources & forms',
+  contact: 'Contact',
+};
+
+export const FORM_KIND_LABELS: Record<WebsiteFormKind, string> = {
+  contact: 'Contact',
+  interest: 'Interest',
+  business_tax_inquiry: 'Business tax inquiry',
+};
+
+export const SUBMISSION_STATUS_LABELS: Record<WebsiteSubmissionStatus, string> = {
+  new: 'New',
+  in_progress: 'In progress',
+  resolved: 'Resolved',
+  spam: 'Spam',
+};
+
+/** Field names a visitor typed into, as staff see them. */
+export const SUBMISSION_FIELD_LABELS: Record<string, string> = {
+  name: 'Name',
+  email: 'Email',
+  phone: 'Phone',
+  business_name: 'Business name',
+  subject: 'Subject',
+  message: 'Message',
+  entity_type: 'Business type',
+  tax_year: 'Tax year',
+  preferred_contact: 'Preferred contact',
+  source_path: 'Page address',
+  services: 'Services',
+};
+
+export function submissionFieldLabel(field: string): string {
+  return SUBMISSION_FIELD_LABELS[field] ?? field.replace(/_/g, ' ');
+}
+
+export function siteHostLabelProblem(label: string): string | null {
+  return portalHostLabelProblem(label);
+}
+
+/** The site's platform address for a label, or null without a valid label and configured domain. */
+export function siteHostFor(label: string, baseDomain: string | null | undefined): string | null {
+  return baseDomain && !siteHostLabelProblem(label) ? `${label}.sites.${baseDomain}` : null;
+}
+
+/** The configured domain: from the API, or read back from a saved site's address. */
+export function sitesBaseDomain(overviewDomain: string | null | undefined, site: Pick<WebsiteAdminSite, 'default_host' | 'site_host_label'> | null): string | null {
+  if (overviewDomain) return overviewDomain;
+  const prefix = site ? `${site.site_host_label}.sites.` : '';
+  return site?.default_host?.startsWith(prefix) ? site.default_host.slice(prefix.length) : null;
+}
+
+export interface ReleaseDisplay {
+  label: string;
+  variant: 'success' | 'warning' | 'danger' | 'info' | 'default';
+}
+
+/** A release's state in plain words; a live release a newer one replaced shows as replaced. */
+export function releaseDisplay(release: WebsiteRelease): ReleaseDisplay {
+  switch (release.status) {
+    case 'building': return { label: 'Publishing…', variant: 'info' };
+    case 'failed': return { label: 'Failed', variant: 'danger' };
+    case 'unpublished': return { label: 'Taken offline', variant: 'warning' };
+    case 'rolled_back': return { label: 'Replaced', variant: 'default' };
+    case 'live': return release.current ? { label: 'Live now', variant: 'success' } : { label: 'Replaced', variant: 'default' };
+    default: return { label: release.status, variant: 'default' };
+  }
+}
+
+export const DNS_STATUS_LABELS: Record<WebsiteDnsStatus, ReleaseDisplay> = {
+  pending: { label: 'Waiting for DNS', variant: 'warning' },
+  verified: { label: 'DNS confirmed', variant: 'success' },
+  failed: { label: 'DNS not found', variant: 'danger' },
+  expired: { label: 'Expired', variant: 'default' },
+  removed: { label: 'Removed', variant: 'default' },
+};
+
+export const SSL_STATUS_LABELS: Record<WebsiteSslStatus, ReleaseDisplay> = {
+  pending: { label: 'Secure connection pending', variant: 'warning' },
+  active: { label: 'Secure (HTTPS)', variant: 'success' },
+  failed: { label: 'Secure connection failed', variant: 'danger' },
+  removed: { label: 'No secure connection', variant: 'default' },
+};
+
+/** A short, readable fingerprint of a release's files, so two releases can be told apart. */
+export function shortHash(sha: string | null): string | null {
+  return sha ? sha.slice(0, 12) : null;
+}
+
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+export function isHexColor(value: string | undefined): value is string {
+  return Boolean(value && HEX_COLOR.test(value));
+}
+
+/** Server validation messages with array positions turned into words. */
+function friendlyValidation(message: string): string {
+  return message
+    .replace(/^Sections\s+/i, '')
+    .replace(/sections\[(\d+)\]\.items\[(\d+)\]\./g, (_match, section: string, item: string) => `Section ${Number(section) + 1}, entry ${Number(item) + 1}: `)
+    .replace(/sections\[(\d+)\]\./g, (_match, section: string) => `Section ${Number(section) + 1}: `)
+    .replace(/sections\[(\d+)\]/g, (_match, section: string) => `Section ${Number(section) + 1}`)
+    .replace(/_/g, ' ');
+}
+
+/** A failed request in plain words, ending with what happened to the change. */
+export function websiteErrorMessage(error: unknown, fallback: string): string {
+  if (!(error instanceof ApiError)) return fallback;
+  const data = error.data && typeof error.data === 'object' ? error.data as { errors?: unknown; code?: unknown } : {};
+  if (data.code === 'website_view_as_prohibited') return 'Support views can’t change the website. Nothing was changed.';
+  if (data.code === 'module_not_entitled') return 'Website isn’t part of this plan. Nothing was changed.';
+  if (Array.isArray(data.errors) && data.errors.length > 0) {
+    return `${data.errors.map((item) => friendlyValidation(String(item))).join(' ')} Nothing was saved.`;
+  }
+  const message = error.message || fallback;
+  return /Nothing (was|changed)/i.test(message) ? message : `${message.replace(/\.?$/, '.')} Nothing was changed.`;
+}
+
+export function websiteErrorCode(error: unknown): string | undefined {
+  if (!(error instanceof ApiError) || !error.data || typeof error.data !== 'object') return undefined;
+  const code = (error.data as { code?: unknown }).code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+// ---- Unsaved editor drafts (UX-05) ----------------------------------------
+
+export const WEBSITE_DRAFT_PREFIX = 'website-draft:';
+
+export interface WebsiteEditorPage {
+  page_key: WebsitePageKey;
+  title: string;
+  slug: string;
+  seo_title: string;
+  seo_description: string;
+  sections: WebsiteAdminPage['sections'];
+  position: number;
+  visible: boolean;
+}
+
+export interface WebsiteEditorState {
+  template_key: WebsiteTemplateKey;
+  branding: WebsiteBranding;
+  seo_metadata: WebsiteSeoMetadata;
+  pages: WebsiteEditorPage[];
+}
+
+export interface WebsiteDraft {
+  /** The saved site this draft started from, so a stale draft is noticed. */
+  base_updated_at: string | null;
+  state: WebsiteEditorState;
+}
+
+export function websiteDraftKey(scopeKey: string): string {
+  return `${WEBSITE_DRAFT_PREFIX}${scopeKey}`;
+}
+
+export function editorStateFrom(site: WebsiteAdminSite, pages: WebsiteAdminPage[]): WebsiteEditorState {
+  return {
+    template_key: site.template_key,
+    branding: { ...site.branding },
+    seo_metadata: { ...site.seo_metadata },
+    pages: [...pages].sort((a, b) => a.position - b.position).map((page) => ({
+      page_key: page.page_key,
+      title: page.title,
+      slug: page.slug,
+      seo_title: page.seo_title ?? '',
+      seo_description: page.seo_description ?? '',
+      sections: page.sections,
+      position: page.position,
+      visible: page.visible,
+    })),
+  };
+}
+
+/** Optional text left empty is left out, so the server stores nothing for it. */
+export function compact<T extends object>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== '' && entry !== undefined && entry !== null)) as T;
+}
+
+export function previewData(siteHostLabel: string, state: WebsiteEditorState): WebsiteSiteData {
+  return {
+    site: { site_host_label: siteHostLabel, template_key: state.template_key, branding: compact(state.branding), seo_metadata: compact(state.seo_metadata) },
+    pages: state.pages.map((page) => ({ ...page, seo_title: page.seo_title || null, seo_description: page.seo_description || null })),
+  };
+}
+
+export function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+const TEMPLATE_DEFAULT_PRIMARY: Record<WebsiteTemplateKey, string> = { accounting_tax_firm: '#1d3a5f', employer_business: '#7c2d12' };
+const TEMPLATE_DEFAULT_ACCENT: Record<WebsiteTemplateKey, string> = { accounting_tax_firm: '#a16207', employer_business: '#0f766e' };
+
+/** How readable the brand color is on buttons, and what the site does about it. */
+export function primaryColorFeedback(color: string, template: WebsiteTemplateKey): { tone: 'ok' | 'warn'; text: string } {
+  if (!isHexColor(color)) return { tone: 'warn', text: 'Enter a color like #1d3a5f. Until then the template’s own color is used.' };
+  const colors = siteColors(color, undefined, { primary: TEMPLATE_DEFAULT_PRIMARY[template], accent: TEMPLATE_DEFAULT_ACCENT[template] });
+  const white = contrastRatio(color, '#ffffff');
+  if (colors.primary !== color.toLowerCase()) {
+    return { tone: 'warn', text: `Text can’t be read clearly on this color (${white.toFixed(1)}:1), so the site uses the template’s color instead. Choose a darker or lighter color.` };
+  }
+  if (colors.onPrimary === '#ffffff') return { tone: 'ok', text: `Easy to read: white text on this color is ${white.toFixed(1)}:1 (4.5:1 needed).` };
+  return { tone: 'ok', text: `Easy to read with dark text (${contrastRatio(color, '#111827').toFixed(1)}:1). Buttons use dark text on this color.` };
+}

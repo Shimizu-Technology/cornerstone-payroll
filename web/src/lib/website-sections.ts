@@ -1,0 +1,159 @@
+import type { WebsiteSection } from '@/website/types';
+
+// Mirrors WebsitePageSchema::SECTION_FIELDS and ITEM_FIELDS on the API: every
+// field is plain text or a link, so a page can never carry HTML or scripts.
+
+export type SectionType = WebsiteSection['type'];
+export type FieldKind = 'text' | 'long' | 'link';
+export interface FieldSpec { key: string; label: string; kind: FieldKind; required?: boolean }
+
+export const ITEM_LIMIT = 24;
+export const SECTION_LIMIT = 30;
+
+export const SECTION_SPECS: Record<SectionType, { label: string; fields: FieldSpec[]; items?: { label: string; fields: FieldSpec[] } }> = {
+  hero: {
+    label: 'Large banner',
+    fields: [
+      { key: 'eyebrow', label: 'Small line above the heading', kind: 'text' },
+      { key: 'heading', label: 'Heading', kind: 'text', required: true },
+      { key: 'subheading', label: 'Text under the heading', kind: 'long' },
+      { key: 'cta_label', label: 'Button text', kind: 'text' },
+      { key: 'cta_url', label: 'Button link', kind: 'link' },
+      { key: 'secondary_cta_label', label: 'Second button text', kind: 'text' },
+      { key: 'secondary_cta_url', label: 'Second button link', kind: 'link' },
+      { key: 'image_url', label: 'Picture web address (https://)', kind: 'link' },
+      { key: 'image_alt', label: 'Picture description for screen readers', kind: 'text' },
+    ],
+  },
+  rich_text: {
+    label: 'Text',
+    fields: [
+      { key: 'heading', label: 'Heading', kind: 'text' },
+      { key: 'body', label: 'Text', kind: 'long', required: true },
+    ],
+  },
+  feature_list: {
+    label: 'Feature list',
+    fields: [{ key: 'heading', label: 'Heading', kind: 'text' }, { key: 'intro', label: 'Introduction', kind: 'long' }],
+    items: { label: 'Feature', fields: [{ key: 'title', label: 'Title', kind: 'text', required: true }, { key: 'description', label: 'Description', kind: 'long' }] },
+  },
+  service_cards: {
+    label: 'Service cards',
+    fields: [{ key: 'heading', label: 'Heading', kind: 'text' }, { key: 'intro', label: 'Introduction', kind: 'long' }],
+    items: {
+      label: 'Service',
+      fields: [
+        { key: 'title', label: 'Title', kind: 'text', required: true },
+        { key: 'description', label: 'Description', kind: 'long' },
+        { key: 'badge', label: 'Small label', kind: 'text' },
+        { key: 'cta_label', label: 'Button text', kind: 'text' },
+        { key: 'cta_url', label: 'Button link', kind: 'link' },
+      ],
+    },
+  },
+  resource_links: {
+    label: 'Links & forms',
+    fields: [{ key: 'heading', label: 'Heading', kind: 'text' }, { key: 'intro', label: 'Introduction', kind: 'long' }],
+    items: {
+      label: 'Link',
+      fields: [
+        { key: 'title', label: 'Title', kind: 'text', required: true },
+        { key: 'url', label: 'Link', kind: 'link', required: true },
+        { key: 'description', label: 'Description', kind: 'long' },
+        { key: 'label', label: 'Small label', kind: 'text' },
+      ],
+    },
+  },
+  faq_list: {
+    label: 'Questions & answers',
+    fields: [{ key: 'heading', label: 'Heading', kind: 'text' }],
+    items: { label: 'Question', fields: [{ key: 'question', label: 'Question', kind: 'text', required: true }, { key: 'answer', label: 'Answer', kind: 'long', required: true }] },
+  },
+  contact_details: {
+    label: 'Contact details',
+    fields: [
+      { key: 'heading', label: 'Heading', kind: 'text' },
+      { key: 'phone', label: 'Phone', kind: 'text' },
+      { key: 'email', label: 'Email', kind: 'text' },
+      { key: 'address', label: 'Address', kind: 'long' },
+      { key: 'hours', label: 'Office hours', kind: 'long' },
+      { key: 'note', label: 'Note', kind: 'long' },
+    ],
+  },
+  cta_banner: {
+    label: 'Call to action',
+    fields: [
+      { key: 'heading', label: 'Heading', kind: 'text', required: true },
+      { key: 'body', label: 'Text', kind: 'long' },
+      { key: 'cta_label', label: 'Button text', kind: 'text' },
+      { key: 'cta_url', label: 'Button link', kind: 'link' },
+    ],
+  },
+  form_embed: {
+    label: 'Form',
+    fields: [
+      { key: 'heading', label: 'Heading', kind: 'text' },
+      { key: 'intro', label: 'Introduction', kind: 'long' },
+      { key: 'submit_label', label: 'Send button text', kind: 'text' },
+    ],
+  },
+};
+
+const LINK = /^(?:https:\/\/[^\s<>]+|\/(?!\/)[A-Za-z0-9\-._~/?#=&%]*)$/;
+
+export function linkProblem(value: string): string | null {
+  return value && !LINK.test(value) ? 'Use a link that starts with https:// or a page path like /contact.' : null;
+}
+
+export type Values = Record<string, unknown>;
+export const text = (values: Values, key: string): string => (typeof values[key] === 'string' ? values[key] as string : '');
+
+/** What still blocks saving these sections, in plain words. */
+export function sectionProblems(sections: WebsiteSection[], pageLabel: string): string[] {
+  const problems: string[] = [];
+  sections.forEach((section, index) => {
+    const spec = SECTION_SPECS[section.type];
+    const where = `${pageLabel}, section ${index + 1} (${spec.label})`;
+    const values = section as unknown as Values;
+    for (const field of spec.fields) {
+      const value = text(values, field.key).trim();
+      if (field.required && !value) problems.push(`${where}: fill in ${field.label.toLowerCase()}.`);
+      if (field.kind === 'link' && linkProblem(value)) problems.push(`${where}: ${field.label.toLowerCase()} must start with https:// or /.`);
+    }
+    if (spec.items) {
+      const items = Array.isArray(values.items) ? values.items as Values[] : [];
+      if (items.length === 0) problems.push(`${where}: add at least one ${spec.items.label.toLowerCase()}.`);
+      items.forEach((item, itemIndex) => {
+        for (const field of spec.items!.fields) {
+          const value = text(item, field.key).trim();
+          if (field.required && !value) problems.push(`${where}, ${spec.items!.label.toLowerCase()} ${itemIndex + 1}: fill in ${field.label.toLowerCase()}.`);
+          if (field.kind === 'link' && linkProblem(value)) problems.push(`${where}, ${spec.items!.label.toLowerCase()} ${itemIndex + 1}: ${field.label.toLowerCase()} must start with https:// or /.`);
+        }
+      });
+    }
+  });
+  return problems;
+}
+
+/** Empty optional text is left out, as the API stores it. */
+export function cleanSections(sections: WebsiteSection[]): WebsiteSection[] {
+  const clean = (values: Values): Values => Object.fromEntries(Object.entries(values).filter(([, value]) => value !== '' && value !== undefined));
+  return sections.map((section) => {
+    const values = clean(section as unknown as Values);
+    if (Array.isArray(values.items)) values.items = (values.items as Values[]).map(clean);
+    return values as unknown as WebsiteSection;
+  });
+}
+
+export function newSection(type: SectionType, existing: WebsiteSection[]): WebsiteSection {
+  let n = existing.length + 1;
+  const ids = new Set(existing.map((section) => section.id));
+  while (ids.has(`${type.replace(/_/g, '-')}-${n}`)) n += 1;
+  const id = `${type.replace(/_/g, '-')}-${n}`;
+  const spec = SECTION_SPECS[type];
+  const base: Values = { id, type };
+  for (const field of spec.fields) if (field.required) base[field.key] = '';
+  if (spec.items) base.items = [Object.fromEntries(spec.items.fields.filter((field) => field.required).map((field) => [field.key, '']))];
+  if (type === 'form_embed') base.form_kind = 'contact';
+  return base as unknown as WebsiteSection;
+}

@@ -8159,6 +8159,8 @@ const STAFF_DRAFT_STORAGE_PREFIXES = [
   'firm-defaults-draft:',
   'firm-checklist-draft:',
   'company-checklist-draft:',
+  // Unsaved Website editor drafts (pages, brand and search details).
+  'website-draft:',
 ] as const;
 
 // Auth
