@@ -42,7 +42,7 @@ Render → New → Web Service → the `cornerstone-payroll` repo.
 | Field | Value |
 |---|---|
 | Name | `cornerstone-payroll-employee-api` |
-| Region | Singapore (same as the database) |
+| Region | Same region as the database: Singapore until the Dec 19, 2026 [region move](../runbooks/REGION_MOVE_US_WEST_PLAN.md), Oregon after it |
 | Branch | `main` |
 | Root directory | `api` |
 | Language | Ruby |
