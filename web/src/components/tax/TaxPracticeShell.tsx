@@ -88,7 +88,10 @@ export function TaxPracticeShell(): ReactElement {
     setContext(undefined);
     setProblem(undefined);
     taxPracticeApi.context(controller.signal)
-      .then((next) => { setContext(next); })
+      .then((next) => {
+        if (controller.signal.aborted) return;
+        setContext(next);
+      })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setContext(undefined);
@@ -119,7 +122,10 @@ export function TaxPracticeShell(): ReactElement {
 
   const taxOnly = user?.role === 'tax_only';
   const canOpenSetup = !taxOnly && (user?.role === 'org_admin' || user?.role === 'super_admin');
-  const isAdmin = context?.tax_role === 'admin';
+  // Never show one organization's workspace while another is selected.
+  const activeContext = context && (!isSuperAdmin || activeOrganizationId == null || context.organization_id === activeOrganizationId)
+    ? context : undefined;
+  const isAdmin = activeContext?.tax_role === 'admin';
   const tabs: WorkspaceTab[] = [
     { id: 'home', label: 'Home', href: TAX_HOME_PATH, icon: Home, end: true },
     { id: 'clients', label: 'Clients', href: TAX_CLIENTS_PATH, icon: Users },
@@ -154,10 +160,10 @@ export function TaxPracticeShell(): ReactElement {
             <span className="min-w-0">
               <span className="block text-sm font-extrabold tracking-tight text-neutral-950">Tax Practice</span>
               <span className="flex min-w-0 items-center gap-1.5 text-xs text-neutral-600">
-                <span className="truncate">{context?.organization_name ?? (viewingOtherOrg ? activeOrganizationName : user?.organization_name) ?? ''}</span>
-                {context?.demo && <DemoBadge />}
+                <span className="truncate">{activeContext?.organization_name ?? (viewingOtherOrg ? activeOrganizationName : user?.organization_name) ?? ''}</span>
+                {activeContext?.demo && <DemoBadge />}
               </span>
-              {context && signedInAs && (
+              {activeContext && signedInAs && (
                 <span className="block truncate text-xs text-neutral-600" data-testid="tax-signed-in-as">
                   <span className="sr-only">Signed in as </span>{signedInAs}
                 </span>
@@ -165,7 +171,7 @@ export function TaxPracticeShell(): ReactElement {
             </span>
           </Link>
           <nav aria-label="Leave Tax Practice" className="flex shrink-0 items-center gap-1">
-            {context && timeEntryUrl && (
+            {activeContext && timeEntryUrl && (
               <a href={timeEntryUrl} className={topLinkClass} aria-label="Log my time">
                 <Clock aria-hidden="true" className="h-4 w-4" /><span className="hidden sm:inline">Log my time</span>
               </a>
@@ -186,7 +192,7 @@ export function TaxPracticeShell(): ReactElement {
             )}
           </nav>
         </div>
-        {context && <WorkspaceTabs label="Tax Practice" tabs={tabs} />}
+        {activeContext && <WorkspaceTabs label="Tax Practice" tabs={tabs} />}
       </header>
       <main id="main-content" className="px-4 py-6 sm:px-6 lg:px-8">
         {shownProblem ? (
@@ -196,10 +202,10 @@ export function TaxPracticeShell(): ReactElement {
             onCheckAgain={canCheckAgain ? () => { void checkAgain(); } : undefined}
             checking={checking}
           />
-        ) : !context ? (
+        ) : !activeContext ? (
           <WorkspaceLoader label="Checking your Tax Practice access" />
         ) : (
-          <TaxPracticeContextProvider value={context}>
+          <TaxPracticeContextProvider key={activeContext.organization_id} value={activeContext}>
             {isAdmin && onSettingsRoute && (
               <div className="-mx-4 mb-5 sm:mx-auto sm:max-w-7xl sm:overflow-hidden sm:rounded-2xl sm:border sm:border-neutral-200">
                 <WorkspaceTabs label="Tax Practice settings" tabs={settingsSubTabs} />
@@ -207,7 +213,7 @@ export function TaxPracticeShell(): ReactElement {
             )}
             {/* A page that fails to draw keeps the header and tabs; moving to another page clears it. */}
             <TaxPanelErrorBoundary
-              resetKey={location.pathname}
+              resetKey={`${activeContext.organization_id}:${location.pathname}`}
               title="This page ran into a problem. Nothing was lost."
               description="Try loading it again, or use the tabs above to open another part of Tax Practice."
             >

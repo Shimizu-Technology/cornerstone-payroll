@@ -194,6 +194,37 @@ describe('ApiClient company identity', (): void => {
     expect(new Headers(fetchMock.mock.calls[1][1]?.headers).has('X-Organization-Id')).toBe(false);
   });
 
+  it('sends the selected organization, but never the finance book, on Tax Practice requests', async (): Promise<void> => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const sendTaxRequests = async () => {
+      await apiClient.get('/tax_practice/context');
+      await apiClient.postForm('/tax_practice/imports', new FormData());
+      await apiClient.getBlobWithParams('/tax_practice/returns/1/export', { year: 2026 });
+    };
+
+    apiClient.setActiveOrganizationId(3);
+    apiClient.setActiveFinanceBookId(9);
+    await sendTaxRequests();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const call of fetchMock.mock.calls) {
+      const headers = new Headers(call[1]?.headers);
+      expect(headers.get('X-Organization-Id')).toBe('3');
+      expect(headers.has('X-Finance-Book-Id')).toBe(false);
+    }
+
+    // A Tax-only login has no organization list, so the server uses its own organization.
+    fetchMock.mockClear();
+    apiClient.setActiveOrganizationId(null);
+    await sendTaxRequests();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const call of fetchMock.mock.calls) {
+      const headers = new Headers(call[1]?.headers);
+      expect(headers.has('X-Organization-Id')).toBe(false);
+      expect(headers.has('X-Finance-Book-Id')).toBe(false);
+    }
+  });
+
   it('sends the selected organization, but not the finance book, for client profitability', async (): Promise<void> => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));

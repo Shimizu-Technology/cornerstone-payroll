@@ -374,9 +374,10 @@ class ApiClient {
   }
 
   private financeHeaders(endpoint: string, financeBookId?: number): Record<string, string> {
-    // Client profitability and admin release notes are organization-wide
-    // without a finance-book header, so they get only the selected organization.
-    if (/^\/admin\/(client_profitability|release_notes)(\/|$)/.test(endpoint)) {
+    // Client profitability, admin release notes and Tax Practice are
+    // organization-wide without a finance-book header, so they get only the
+    // selected organization.
+    if (/^(\/admin\/(client_profitability|release_notes)|\/tax_practice)(\/|$)/.test(endpoint)) {
       return this.activeOrganizationId ? { 'X-Organization-Id': String(this.activeOrganizationId) } : {};
     }
     if (!/^\/admin\/(invoice|expense|finance_)/.test(endpoint)) return {};

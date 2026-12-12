@@ -2,10 +2,12 @@
 
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import { TaxAdminRoute, TaxPracticeShell } from './TaxPracticeShell';
+import { useTaxPractice } from './TaxPracticeContext';
 
 const mocks = vi.hoisted(() => ({
   context: vi.fn(),
@@ -39,6 +41,12 @@ function Where() {
   return <p data-testid="where">{location.pathname}</p>;
 }
 
+function OrganizationPage() {
+  const { organization_name: organizationName } = useTaxPractice();
+  const [clicks, setClicks] = useState(0);
+  return <button type="button" onClick={() => setClicks((value) => value + 1)}>{`${organizationName} page, ${clicks} clicks`}</button>;
+}
+
 function BrokenPage(): never {
   throw new Error('Broken page');
 }
@@ -50,6 +58,7 @@ function shellTree(path = '/tax/clients') {
         <Route path="/tax" element={<TaxPracticeShell />}>
           <Route index element={<p>Tax home</p>} />
           <Route path="clients" element={<p>Client list</p>} />
+          <Route path="returns" element={<OrganizationPage />} />
           <Route path="stages" element={<p>Stages page</p>} />
           <Route path="broken" element={<BrokenPage />} />
           <Route path="settings" element={<TaxAdminRoute><p>Settings page</p></TaxAdminRoute>} />
@@ -339,5 +348,43 @@ describe('Tax Practice shell for a platform admin viewing another organization',
     renderShell();
     expect(await screen.findByText('Client list')).toBeTruthy();
     expect(mocks.context).toHaveBeenCalledTimes(1);
+  });
+
+  it('remounts the workspace for the new organization and ignores a late answer for the last one', async () => {
+    const otherOrg = { activeOrganizationId: 4, activeOrganizationName: 'Other Demo Firm', loading: false };
+    const otherContext = { ...granted, organization_id: 4, organization_name: 'Other Demo Firm' };
+    mocks.company = demoOrg;
+    mocks.context.mockResolvedValue(demoContext);
+    const { rerender } = render(shellTree('/tax/returns'));
+    await userEvent.click(await screen.findByRole('button', { name: 'Tax Practice Demo page, 0 clicks' }));
+    expect(screen.getByRole('button', { name: 'Tax Practice Demo page, 1 clicks' })).toBeTruthy();
+
+    // Switching to #4 starts that page over, with nothing left from #3.
+    mocks.company = otherOrg;
+    mocks.context.mockResolvedValue(otherContext);
+    rerender(shellTree('/tax/returns'));
+    expect(await screen.findByRole('button', { name: 'Other Demo Firm page, 0 clicks' })).toBeTruthy();
+    expect(screen.queryByText(/Tax Practice Demo/)).toBeNull();
+    cleanup();
+
+    // #3's answer arrives after the switch to #4: it is aborted and never shown.
+    let answerDemo: (value: typeof demoContext) => void = () => undefined;
+    mocks.context.mockReset();
+    mocks.context.mockImplementationOnce(() => new Promise((resolve) => { answerDemo = resolve; }));
+    mocks.context.mockResolvedValueOnce(otherContext);
+    mocks.company = demoOrg;
+    const late = render(shellTree('/tax/returns'));
+    await waitFor(() => expect(mocks.context).toHaveBeenCalledTimes(1));
+    const demoSignal = mocks.context.mock.calls[0][0] as AbortSignal;
+
+    mocks.company = otherOrg;
+    late.rerender(shellTree('/tax/returns'));
+    expect(await screen.findByRole('button', { name: 'Other Demo Firm page, 0 clicks' })).toBeTruthy();
+    expect(demoSignal.aborted).toBe(true);
+    answerDemo(demoContext);
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    expect(screen.getByRole('button', { name: 'Other Demo Firm page, 0 clicks' })).toBeTruthy();
+    expect(screen.queryByText(/Tax Practice Demo/)).toBeNull();
+    expect(mocks.context).toHaveBeenCalledTimes(2);
   });
 });
