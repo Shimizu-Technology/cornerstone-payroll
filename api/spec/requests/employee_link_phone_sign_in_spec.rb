@@ -23,6 +23,8 @@ RSpec.describe "Employee app phone sign-in", type: :request do
 
   before do
     enable_employee_app!(company)
+    # Phone sign-in runs only while two-step sign-in is required.
+    allow(MfaPolicy).to receive(:enabled?).and_return(true)
     allow(clerk).to receive(:create_phone_user) do |phone_number:, public_metadata:|
       clerk_phone_users << { phone_number: phone_number, public_metadata: public_metadata }
       { success: true, user_id: "user_phone_#{clerk_phone_users.length}" }
@@ -44,14 +46,19 @@ RSpec.describe "Employee app phone sign-in", type: :request do
     post_activation(activation_params(employee, code: code, token: token, phone: phone, email: nil).compact)
   end
 
+  # A session that finished its second step (an authenticator, below).
+  def phone_session(subject = "user_phone_1", **claims)
+    bearer(subject, fva: [ 0, 0 ], two_factor_enabled: true, **claims)
+  end
+
   # What Clerk reports for the phone-only user Payroll made, after the person
-  # signed in with a text code.
+  # signed in with a text code and set up an authenticator app.
   def phone_clerk_user!(subject = "user_phone_#{clerk_phone_users.length}", index: -1, phone: PHONE, **overrides)
     created = clerk_phone_users.fetch(index)
     data = {
       "id" => subject, "public_metadata" => created.fetch(:public_metadata).deep_stringify_keys,
       "email_addresses" => [], "external_accounts" => [], "web3_wallets" => [], "password_enabled" => false,
-      "totp_enabled" => false,
+      "totp_enabled" => true, "created_at" => 1.minute.ago.to_i * 1000,
       "phone_numbers" => [ { "phone_number" => phone, "reserved_for_second_factor" => false,
                              "verification" => { "status" => "verified", "strategy" => "admin" } } ]
     }.merge(overrides)
@@ -83,7 +90,7 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect(link_audits(invite.link, "sign_up_started").sole.metadata).to include("sign_in" => "phone", "phone_last4" => "0123")
 
       phone_clerk_user!("user_phone_1")
-      get "/api/v1/auth/me", headers: bearer("user_phone_1")
+      get "/api/v1/auth/me", headers: phone_session
 
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("roles", "employee_links_count")).to eq(1)
@@ -96,7 +103,7 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       bound = AuditLog.where(action: "authentication#clerk_identity_bound", record_id: pending.id).sole
       expect(bound.metadata).to include("source" => "phone_sign_up", "clerk_id" => "user_phone_1")
 
-      get "/api/v1/employee/links", headers: bearer("user_phone_1")
+      get "/api/v1/employee/links", headers: phone_session
       expect(response.parsed_body.fetch("links").sole).to include("id" => invite.link.id, "status" => "active")
     end
 
@@ -104,6 +111,7 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       invite = printed_code!(employee)
       phone_activation(employee, code: invite.code)
       expect_sign_in_phone
+      allow(clerk).to receive(:lookup_user).with("user_phone_1").and_return(user: { "id" => "user_phone_1" })
       phone_activation(employee, code: invite.code, phone: "(671) 555-0123")
       expect_sign_in_phone
       expect(clerk_phone_users.size).to eq(1)
@@ -116,9 +124,45 @@ RSpec.describe "Employee app phone sign-in", type: :request do
 
       # The replaced Clerk user can't bind, even with its old metadata.
       phone_clerk_user!("user_phone_1", index: 0)
-      get "/api/v1/auth/me", headers: bearer("user_phone_1")
+      get "/api/v1/auth/me", headers: phone_session("user_phone_1")
       expect(response).to have_http_status(:unauthorized)
       expect(invite.link.reload).to be_invited
+    end
+
+    it "never replaces a phone sign-up someone already signed in with; it finishes by signing in or a staff reset" do
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+      allow(clerk).to receive(:lookup_user).with("user_phone_1")
+        .and_return(user: { "id" => "user_phone_1", "last_sign_in_at" => 1.minute.ago.to_i * 1000 })
+
+      phone_activation(employee, code: invite.code, phone: "671 555 0199")
+
+      expect(response.parsed_body).to include("next" => "sign_in")
+      expect(clerk).not_to have_received(:delete_user)
+      expect(invite.link.reload.user).to have_attributes(sign_in_phone_e164: PHONE, pending_clerk_user_id: "user_phone_1")
+    end
+
+    it "makes a new Clerk user when the earlier one is gone from Clerk" do
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+      allow(clerk).to receive(:lookup_user).with("user_phone_1").and_return(missing: true)
+
+      phone_activation(employee, code: invite.code)
+
+      expect_sign_in_phone
+      expect(clerk).not_to have_received(:delete_user)
+      expect(invite.link.reload.user.pending_clerk_user_id).to eq("user_phone_2")
+    end
+
+    it "is off while two-step sign-in isn't required, so a text code is never the whole sign-in" do
+      allow(MfaPolicy).to receive(:enabled?).and_return(false)
+      invite = printed_code!(employee)
+
+      phone_activation(employee, code: invite.code)
+
+      expect(response.parsed_body).to include("code" => "phone_sign_in_off")
+      expect(clerk).not_to have_received(:create_phone_user)
+      expect(TenantSubdomainRegistry.send(:phone_sign_in_for, company)).to be(false)
     end
 
     it "refuses when the company hasn't turned phone sign-in on, after the check passed" do
@@ -175,7 +219,8 @@ RSpec.describe "Employee app phone sign-in", type: :request do
     end
 
     it "removes a never-bound Clerk user Payroll made for that phone earlier, then tries once more" do
-      orphan = { "id" => "user_orphan", "email_addresses" => [], "public_metadata" => { "payroll_sign_in" => "phone", "payroll_user_id" => 999 } }
+      orphan = { "id" => "user_orphan", "email_addresses" => [], "created_at" => 1.day.ago.to_i * 1000,
+                 "public_metadata" => { "payroll_sign_in" => "phone", "payroll_user_id" => 999 } }
       calls = 0
       allow(clerk).to receive(:create_phone_user) do |phone_number:, public_metadata:|
         calls += 1
@@ -191,6 +236,20 @@ RSpec.describe "Employee app phone sign-in", type: :request do
 
       expect_sign_in_phone
       expect(clerk).to have_received(:delete_user).with("user_orphan", email: nil)
+    end
+
+    it "never removes a phone sign-up's Clerk user made in the last few minutes, which another sign-up may be saving" do
+      allow(clerk).to receive(:create_phone_user).and_return(success: false, conflict: :phone_taken, status_code: 422)
+      allow(clerk).to receive(:users_with_phone_number).with(PHONE).and_return(
+        [ { "id" => "user_new", "email_addresses" => [], "created_at" => 1.minute.ago.to_i * 1000,
+            "public_metadata" => { "payroll_sign_in" => "phone" } } ]
+      )
+      invite = printed_code!(employee)
+
+      phone_activation(employee, code: invite.code)
+
+      expect(response.parsed_body).to include("next" => "sign_in")
+      expect(clerk).not_to have_received(:delete_user)
     end
 
     it "never removes a Clerk user that holds the phone for anyone else" do
@@ -226,7 +285,7 @@ RSpec.describe "Employee app phone sign-in", type: :request do
     }.each do |label, overrides|
       it "never binds a Clerk user with #{label}" do
         phone_clerk_user!("user_phone_1", **overrides)
-        get "/api/v1/auth/me", headers: bearer("user_phone_1")
+        get "/api/v1/auth/me", headers: phone_session
 
         expect(response).to have_http_status(:unauthorized)
         expect(invite.link.reload).to be_invited
@@ -240,7 +299,7 @@ RSpec.describe "Employee app phone sign-in", type: :request do
         "id" => "user_attacker", "public_metadata" => created.fetch(:public_metadata).deep_stringify_keys,
         "email_addresses" => [], "phone_numbers" => [ { "phone_number" => PHONE, "verification" => { "status" => "verified" } } ]
       )
-      get "/api/v1/auth/me", headers: bearer("user_attacker")
+      get "/api/v1/auth/me", headers: phone_session("user_attacker")
 
       expect(response).to have_http_status(:unauthorized)
       expect(invite.link.reload).to be_invited
@@ -249,21 +308,17 @@ RSpec.describe "Employee app phone sign-in", type: :request do
     it "never binds once the company turns phone sign-in off" do
       allow_phone_sign_in!(company, allowed: false)
       phone_clerk_user!("user_phone_1")
-      get "/api/v1/auth/me", headers: bearer("user_phone_1")
+      get "/api/v1/auth/me", headers: phone_session
 
       expect(response).to have_http_status(:unauthorized)
       expect(invite.link.reload).to be_invited
     end
 
     context "with two-step sign-in required" do
-      before { allow(MfaPolicy).to receive(:enabled?).and_return(true) }
-
-      def second_step_headers
-        bearer("user_phone_1", fva: [ 0, 0 ], two_factor_enabled: true)
-      end
+      def second_step_headers = phone_session
 
       it "refuses a second step that is a text code to the sign-in phone itself" do
-        phone_clerk_user!("user_phone_1", "phone_numbers" => [
+        phone_clerk_user!("user_phone_1", "totp_enabled" => false, "phone_numbers" => [
           { "phone_number" => PHONE, "reserved_for_second_factor" => false, "verification" => { "status" => "verified" } },
           { "phone_number" => PHONE, "reserved_for_second_factor" => true, "verification" => { "status" => "verified" } }
         ])
@@ -288,7 +343,7 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       end
 
       it "binds with text codes to a different phone as the second step" do
-        phone_clerk_user!("user_phone_1", "phone_numbers" => [
+        phone_clerk_user!("user_phone_1", "totp_enabled" => false, "phone_numbers" => [
           { "phone_number" => PHONE, "reserved_for_second_factor" => false, "verification" => { "status" => "verified" } },
           { "phone_number" => "+16715550777", "reserved_for_second_factor" => true, "verification" => { "status" => "verified" } }
         ])
@@ -359,7 +414,7 @@ RSpec.describe "Employee app phone sign-in", type: :request do
     invite = printed_code!(employee)
     phone_activation(employee, code: invite.code)
     phone_clerk_user!("user_phone_1")
-    get "/api/v1/auth/me", headers: bearer("user_phone_1")
+    get "/api/v1/auth/me", headers: phone_session
 
     row = as_staff_in(company) { EmployeeAppRollout.new(company).employee_status(employee, invite.link.reload) }
     expect(row).to include(sign_in_method: "phone", sign_in_phone_last4: "0123")

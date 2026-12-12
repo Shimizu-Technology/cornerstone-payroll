@@ -1136,4 +1136,39 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       expect(response.parsed_body["code"]).to eq("invalid_phone_number")
     end
   end
+
+  # A phone-only employee (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md): the sign-in
+  # phone is the login itself, and a call to it proves nothing a swapped SIM
+  # couldn't.
+  describe "a phone-only employee app login" do
+    let(:phone_login) do
+      User.create!(role: :portal_employee, company: company, name: "Riley Santos", email: nil,
+        sign_in_phone_e164: "+16715550123", clerk_id: "user_phone", invitation_status: "accepted")
+    end
+
+    before do
+      clerk_account("user_phone", enrolled.merge("phone_numbers" => [
+        { "id" => "idn_sign_in", "phone_number" => "+16715550123", "reserved_for_second_factor" => false },
+        { "id" => "idn_second", "phone_number" => "+16715550777", "reserved_for_second_factor" => true }
+      ]))
+    end
+
+    it "needs an in-person check" do
+      reset(phone_login, identity_check_method: "phone_call_on_file")
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "identity_check_in_person_required", "nothing_changed" => true)
+      expect(clerk).not_to have_received(:disable_mfa)
+    end
+
+    it "never removes the sign-in phone, only the second steps" do
+      reset(phone_login, identity_check_method: "in_person")
+
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("data", "phone_numbers_removed")).to eq(1)
+      expect(clerk).to have_received(:delete_phone_number).with("idn_second")
+      expect(clerk).not_to have_received(:delete_phone_number).with("idn_sign_in")
+      expect(accounts["user_phone"]["phone_numbers"].map { |phone| phone["id"] }).to eq([ "idn_sign_in" ])
+    end
+  end
 end

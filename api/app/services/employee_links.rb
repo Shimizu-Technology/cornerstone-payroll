@@ -107,9 +107,11 @@ module EmployeeLinks
 
   # Phone sign-up and sign-in (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md): the
   # company turned it on, and never for a demo, whose logins are tied to its
-  # list of allowed email addresses.
+  # list of allowed email addresses. Only while two-step sign-in is required
+  # (REQUIRE_MFA): without it a text code would be the whole sign-in and the
+  # whole step-up, so a SIM swap alone would open the account.
   def self.phone_sign_in_allowed?(company)
-    company.present? && !company.demo? && CompanyFeatures.for(company).phone_sign_in?
+    MfaPolicy.enabled? && company.present? && !company.demo? && CompanyFeatures.for(company).phone_sign_in?
   end
 
   # Why a phone sign-up can't finish, or nil when it can. Only a code staff

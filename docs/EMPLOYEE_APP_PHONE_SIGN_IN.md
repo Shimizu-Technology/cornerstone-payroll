@@ -2,7 +2,7 @@
 
 **Decision (Leon, Dec 12, 2026):** restaurant employees who have no email can still use the employee app. They sign up and sign in with their mobile phone number and a text-message code. Email sign-in keeps working for everyone else.
 
-**Status:** built behind a per-company setting that is off by default (`employee_portal.phone_sign_in`). The PR adds a migration, so it holds until after the Oregon region cutover. Nothing changes for any company until staff turn the setting on, and the Clerk dashboard changes in §8 are applied first.
+**Status:** built behind a per-company setting that is off by default (`employee_portal.phone_sign_in`), and it works only while `REQUIRE_MFA` is on (§4). The PR adds a migration, so it holds until after the Oregon region cutover. Nothing changes for any company until staff turn the setting on, and the Clerk dashboard changes in §8 are applied first.
 
 ## 1. What exists today
 
@@ -18,14 +18,18 @@
 2. **Step 1 (unchanged).** Code or link, date of birth, SSN last 4.
 3. **Step 2.** Where the company allows it, the email step shows **Use my phone number instead**. The person enters a US or Guam mobile number (+1 only) and agrees to the terms. One request, the same rate limits and lockout as today.
 4. **The API** (`EmployeeLinks::ActivateByPhone`) runs the same shared check (`EmployeeLinks::Verify`), then:
-   - refuses if the company's phone setting is off or the company is a demo (`phone_sign_in_off`), or the invite isn't a staff-printed code (`code_retired`); only someone who already passed the check sees these;
+   - refuses if the company's phone setting is off, `REQUIRE_MFA` is off, or the company is a demo (`phone_sign_in_off`), or the invite isn't a staff-printed code (`code_retired`); only someone who already passed the check sees these;
    - answers `sign_in` (one generic message) when the phone already belongs to another Payroll login, the link already has a login, or an email sign-up is already in progress for this link (staff reset it first);
    - creates or reuses the pending `portal_employee` login with `sign_in_phone_e164` and no email;
    - creates the Clerk user itself through the Backend API (`POST /v1/users` with only the phone number, no password, and public metadata: Payroll user id, a one-time nonce, link id, invite generation, `payroll_sign_in: "phone"`). A Backend API user doesn't need an invitation, so the instance stays invite-only for everyone else.
 5. **The app** opens Clerk's sign-in with the phone filled in. Clerk texts a code; the person enters it. That code is the proof they hold the phone: the Clerk user has no email, no password and no social login, so a text code is the only way to get a session for it.
 6. **`/auth/me`** binds the account. For a phone sign-up it checks, under the same locks as today: the Clerk user is the exact one Payroll created (`users.pending_clerk_user_id`), the nonce matches and hasn't expired, the link is still open on the same generation and still passes the phone rule, its only sign-in identifier is the verified phone on file, it has no email, password, social or username login, and (with `REQUIRE_MFA` on) its second step isn't a text code to that same phone (§4). Then the link turns active, exactly as for email.
 
-A retry with the same phone sends the person to sign in again instead of creating another Clerk user. A retry with a different phone deletes the Clerk user Payroll made for the old phone (it never had a binding) and makes a new one. If Clerk says the phone is taken by an older, never-bound Clerk user that Payroll made for a phone sign-up that no longer exists, Payroll deletes it and tries once more; otherwise the answer is `sign_in`.
+Retries:
+
+- **Same phone:** the person is sent to sign in again; no second Clerk user is made (if Clerk no longer has the first one, a new one is made).
+- **Different phone:** the Clerk user Payroll made for the old phone is deleted and a new one made, **unless someone has already signed in with it** (Clerk's `last_sign_in_at`). Then a retry never replaces it: like an accepted email invitation, the sign-up finishes by signing in, or staff reset it. So someone else holding the code, date of birth and SSN last 4 can't swap the number under a person who is part-way through two-step setup.
+- **Phone taken in Clerk:** if the only holder is a phone sign-up Clerk user that Payroll made, older than 15 minutes, with no email, and no Payroll login is bound to it or pending on it, Payroll deletes it and tries once more. Otherwise the answer is `sign_in`.
 
 ## 3. Sign-in
 
@@ -48,15 +52,17 @@ How the code enforces it, without changing anything for email users:
 
 **Assumption to confirm in the dev rehearsal:** Clerk sends second-step text codes only to phones reserved for two-step sign-in (`reserved_for_second_factor`), which is how Clerk's own SMS two-step setup marks them. If Clerk ever sends a second-step code to an unreserved sign-in phone, this rule can't see it; the rehearsal checks that enrolling text codes on the sign-in number is either refused by Clerk or refused by Payroll.
 
-With `REQUIRE_MFA` off (today), a phone-only employee signs in with a text code alone, the same strength as an email user signing in with an email code alone.
+**Phone sign-in works only while `REQUIRE_MFA` is on** (`EmployeeLinks.phone_sign_in_allowed?`). With it off, a text code would be the whole sign-in and, through first-factor step-up, the whole step-up too, so a SIM swap alone would open the account and pass bank and W-4 changes. Production already runs with `REQUIRE_MFA=true`; anywhere it's off, the setting reads as off, sign-up answers `phone_sign_in_off`, and binding refuses.
 
 **Decision for Leon:** once `REQUIRE_MFA` is on, phone-only employees need an authenticator app (or a second phone), while the rollout runbook keeps the authenticator optional for everyone else. I recommend the authenticator app plus a passkey for everyday use, with staff help at enrollment.
 
 ## 5. Recovery and changing phones
 
 - **Lost phone, same number (new SIM or new handset):** sign in with the text code, then the authenticator. If the authenticator was on the lost handset, use a backup code, then set up the authenticator again.
-- **No backup codes:** staff use the existing **Reset two-step sign-in** tool (`TwoStepSignInReset`, admin users page). It already looks up Clerk users by phone. The person then signs in with a text code and sets the authenticator up again.
-- **New phone number:** the person can't sign in with the old number. Staff use **Reset sign-up** on the employee's link, give them a new printed code, and the person signs up again with the new number (date of birth and SSN last 4 again). The old Clerk user is deleted when the new sign-up starts. Changing the number from inside the app (Clerk's own add-phone flow) is not offered for phone-only logins in this release.
+- **No backup codes:** staff use the existing **Reset two-step sign-in** tool (`TwoStepSignInReset`, admin users page). For a phone-only login it accepts only an **in-person** identity check: a call to the number on file proves nothing a swapped SIM couldn't. It removes the second steps but never the sign-in phone, which is the login itself. The person then signs in with a text code and sets the authenticator up again.
+- **New number before sign-up finished:** staff use **Reset sign-up**, which deletes the Clerk user made for the old number, and give a new printed code.
+- **New number on an active login: not built yet (follow-up).** Reset sign-up only works on an open invite, and revoking the link and printing a new code routes the new invite back to the old login (the rehire path), which signs in with the old number. Until a staff "Replace phone login" action ships (in-person check, close the old login and its Clerk user, fresh printed code), Shimizu handles this case by hand. Don't turn phone sign-in on for a client until that follow-up ships, or accept that a changed number needs our help.
+- Changing the number or adding an email from inside the app is not offered: the Profile phone section is hidden, and Clerk's sign-in phone stays the one on file.
 - **Adding an email later:** not in this release. A phone-only employee who gets an email keeps the phone login.
 
 ## 6. SIM-swap risk and mitigations
@@ -67,7 +73,10 @@ The risk: someone convinces the carrier to move the employee's number to their S
 - Sign-up needs a staff-printed code, date of birth and SSN last 4, under the existing lockout. A swapped SIM doesn't give those.
 - Every binding, sign-up start and refusal is audited (`employee_links#sign_up_started`, `#activated`, `authentication#clerk_identity_bound`, `#mfa_required_denied`).
 - Bank changes and W-4 changes already need step-up (a fresh second factor) and staff review; a SIM swap can't pass step-up.
-- Until `REQUIRE_MFA` is on, a phone-only employee is single-factor, as email users are today. Turn phone sign-in on for a company only after the G3 MFA flip, or accept that window knowingly.
+- Phone sign-in is off whenever `REQUIRE_MFA` is off (§4), so there is no single-factor window.
+- Staff can't be talked into a two-step reset over the swapped phone: a phone-only login's reset needs an in-person check (§5).
+
+**Accepted residual: phone squatting.** Clerk marks a Backend API phone verified, so someone who passed the check for *some* link (a staff-printed code, date of birth and SSN last 4) could start a phone sign-up with someone else's number. That blocks the real owner's own phone sign-up (`sign_in`) until staff reset it, and if the owner then signed in with a text code they would land in the squatter's own employee record, not anyone else's. Each start is audited with the number's last 4 digits.
 
 ## 7. How staff and client managers see it
 
@@ -88,7 +97,10 @@ Apply on the **development** instance first and rehearse (§10), then production
 4. **Sessions:** no change. The phone second-step rule reads the Clerk account through the Backend API, not a session claim.
 5. **Restrictions → Access mode:** stays **Invite-only**. Payroll creates phone users through the Backend API, which invite-only doesn't block.
 6. **Attack protection:** keep bot protection on the sign-in form. Clerk applies its own per-number SMS throttling.
-7. **Effect on existing users:** turning on phone sign-in lets any Clerk user with a verified phone that is *not* reserved for two-step sign-in use a text code as a first factor. Phones added for two-step sign-in are reserved, so staff and clients who use text codes for their second step are unaffected. Before the change, check in the dashboard (Users, filter by phone) that no staff or client login has an unreserved phone; remove or reserve any you find.
+7. **Effect on existing users:** turning on phone sign-in lets any Clerk user with a verified phone that is *not* reserved for two-step sign-in use a text code as a first factor. Phones added for two-step sign-in are reserved, so staff and clients who use text codes for their second step are unaffected. Before the change, check in the dashboard (Users, filter by phone) that no staff or client login has an unreserved phone; remove or reserve any you find. Afterwards, the apps hide Clerk's Profile phone section (staff, client, tax and employee apps), so nobody adds one by mistake; two-step text codes are still set up under Two-step verification. With `REQUIRE_MFA` on, an unreserved phone is only a first factor, and the second step is still required. Repeat the dashboard check at each MFA evidence review.
+8. **Require multi-factor authentication:** on (the G3 flip). Phone sign-in needs it.
+9. **Password:** no change. Payroll creates phone users with `skip_password_requirement`, so a required password at sign-up doesn't block them.
+10. **Allowed SMS countries vs. what Payroll accepts:** Payroll accepts any +1 (NANP) number. If Clerk's SMS allowlist stays US and Guam only, a CNMI (+1 670), Canadian or Caribbean number passes Payroll and then gets no text. Decide whether to allow CNMI (+1 670) in Clerk; the person will see Clerk's own "can't send to this number" message otherwise.
 
 `CLERK_AUTHORIZED_PARTIES` doesn't change: phone sign-in happens on the same employee app origins (the employee host and enabled client subdomains, which `TenantSubdomainRegistry` adds).
 
@@ -105,7 +117,7 @@ Apply on the **development** instance first and rehearse (§10), then production
 ## 11. Rollout and rehearsal
 
 1. Merge after the region cutover; run the migration.
-2. Apply §8 on the Clerk development instance. Rehearse with a test company: printed code → phone sign-up → text code → set up authenticator → bound; sign out and in; step-up; reset two-step; reset sign-up and new number. Try to enroll text codes on the sign-in number itself and confirm it is refused (by Clerk or by Payroll). Confirm an email employee and a staff user are unchanged.
+2. Apply §8 on the Clerk development instance. Rehearse with a test company: printed code → phone sign-up → text code → set up authenticator → bound; sign out and in; step-up; reset two-step (in person; the sign-in phone stays); reset sign-up and new number. Try to enroll text codes on the sign-in number itself and confirm it is refused (by Clerk or by Payroll). Confirm the Profile phone section is hidden for a staff user, and that an email employee and a staff user are otherwise unchanged.
 3. Apply §8 on production. Turn on `employee_portal.phone_sign_in` for one restaurant client. Watch the audit log for `mfa_required_denied` from phone logins.
 
 ## 12. What the code changes
@@ -120,6 +132,9 @@ Apply on the **development** instance first and rehearse (§10), then production
 | Binding | `EmployeeLinks::Bind` uses the phone rule (`sign_up_phone_refusal`) for a phone login and skips the contact-email save. |
 | MFA | `MfaPolicy.verified_for?` and `PhoneSecondFactor`; applied only to phone logins (`MfaEnforceable`, `/auth/me`, cable tickets, binding). |
 | Staff view | `sign_in_method` and `sign_in_phone_last4` on the employee app status row. |
+| Two-step reset | In-person check only for a phone login; never removes its sign-in phone. |
+| Clerk profile | The Profile phone section is hidden in every app. |
+| Claim | A phone login adds another employer only from a staff-printed code where that employer allows phone sign-in. |
 | Employee app | Step 2 "Use my phone number instead"; phone sign-in screen with the number filled in. |
 
-Not in this release: in-app phone change, adding an email to a phone login, text-message invites, phone sign-up on demo companies, phone sign-up in staging (the staging tester gate is email-based).
+Not in this release: replacing the number on an active phone login (follow-up, §5), in-app phone change, adding an email to a phone login, text-message invites, phone sign-up on demo companies, phone sign-up in staging (the staging tester gate is email-based).

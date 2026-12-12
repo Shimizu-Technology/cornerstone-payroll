@@ -4,6 +4,9 @@ class PayrollInvitation
   class BindingRefused < StandardError; end
 
   NONCE_LIFETIME = 30.days
+  # A phone sign-up's Clerk user younger than this is never treated as
+  # orphaned (remove_orphan_phone_user).
+  ORPHAN_MIN_AGE = 15.minutes
   INVITATION_FIELDS = %w[email role organization_id company_id practice_company_id active clerk_id
     invitation_status clerk_invitation_id invite_nonce_digest invite_nonce_expires_at].freeze
   ADMIN_ROLES = %w[admin org_admin super_admin].freeze
@@ -143,14 +146,27 @@ class PayrollInvitation
       end
 
       previous_id = user.pending_clerk_user_id
-      if previous_id.present? && user.email.blank? && user.sign_in_phone_e164 == phone && user.invite_nonce_expires_at&.future?
-        next { success: true, existing: true } if !commit || commit.call(user)
-
-        next invitation_changed
-      end
       if previous_id.present?
-        deleted = @clerk.delete_user(previous_id, email: nil)
-        return { success: false, error: "Could not close the earlier phone sign-up" } unless deleted[:success]
+        previous = @clerk.lookup_user(previous_id)
+        return { success: false, error: "Could not check the earlier phone sign-up" } if previous.nil?
+
+        previous = previous[:user]
+        # Someone already signed in with it (they are finishing two-step
+        # setup, say): like an accepted invitation, it finishes by signing
+        # in or staff reset it; a retry never replaces it.
+        return { success: false, error: ACCEPTED_MESSAGE, previous_invitation: :accepted } if previous&.dig("last_sign_in_at").present?
+
+        if previous && user.email.blank? && user.sign_in_phone_e164 == phone && user.invite_nonce_expires_at&.future?
+          next { success: true, existing: true } if !commit || commit.call(user)
+
+          next invitation_changed
+        end
+        if previous
+          deleted = @clerk.delete_user(previous_id, email: nil)
+          return { success: false, error: "Could not close the earlier phone sign-up" } unless deleted[:success]
+        end
+        # Gone from Clerk: nothing may point at it any more.
+        user.update!(pending_clerk_user_id: nil)
       end
 
       snapshot = user.attributes.slice(*INVITATION_FIELDS)
@@ -378,6 +394,9 @@ class PayrollInvitation
     clerk_user = matches.first
     metadata = clerk_user["public_metadata"]
     return false unless metadata.is_a?(Hash) && metadata["payroll_sign_in"] == "phone"
+    # One made moments ago may belong to a sign-up that hasn't saved it yet.
+    created = clerk_user["created_at"]
+    return false unless created.is_a?(Integer) && Time.zone.at(created / 1000.0) < ORPHAN_MIN_AGE.ago
     return false if Array(clerk_user["email_addresses"]).any?
     return false if User.where(clerk_id: clerk_user["id"]).or(User.where(pending_clerk_user_id: clerk_user["id"])).exists?
 

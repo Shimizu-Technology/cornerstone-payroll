@@ -955,7 +955,12 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     },
     /** After Clerk sign-up: /auth/me runs the invitation bind (M4-2 step 3). */
     async bindAccount(): Promise<void> {
-      await readJson<unknown>(await send(authMeUrl(base), {}, 'application/json'));
+      const me = record(await readJson<unknown>(await send(authMeUrl(base), {}, 'application/json')));
+      // /auth/me answers 200 without binding while the session still needs
+      // its second step (AuthController#render_mfa_required), so set it up first.
+      if (me?.mfa_required === true && me.mfa_verified === false) {
+        throw new EmployeeApiError(me.code === 'mfa_required' ? 'mfa_required' : 'mfa_enrollment_required', 403);
+      }
     },
   };
 }

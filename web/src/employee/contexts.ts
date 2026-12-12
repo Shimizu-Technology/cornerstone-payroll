@@ -11,6 +11,7 @@ export function useBrand(): EmployeeBrand {
 
 export interface EmployeeAuthValue {
   isSignedIn: boolean;
+  /** The signed-in account's email, or its phone number for a phone sign-in login. For display only. */
   email?: string | null;
   /** `fresh` skips the token cache, so a reverification that just finished counts. */
   getToken: (options?: { fresh?: boolean }) => Promise<string | null>;
