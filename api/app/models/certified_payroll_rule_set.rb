@@ -55,7 +55,7 @@ class CertifiedPayrollRuleSet < ApplicationRecord
   # version 1 doesn't, so a project whose only regime is federal_dbra gets no
   # pay-date floor from these rows; CP-1.8a must decide whether that needs a
   # new federal_dbra version or a company-level floor.
-  OPTIONAL_BY_REGIME = { "federal_dbra" => %w[retention_years_after_pay_date] }.freeze
+  OPTIONAL_BY_REGIME = { "federal_dbra" => %w[retention_years_after_pay_date].freeze }.freeze
 
   DECIMAL = /\A\d{1,6}(?:\.\d{1,4})?\z/
   REVIEW_REF = /\ASR-\d+\z/

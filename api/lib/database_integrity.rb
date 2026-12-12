@@ -77,6 +77,7 @@ module DatabaseIntegrity
     WebsiteModuleGuards::DOMAIN_RESOLVE_NAME => WebsiteModuleGuards::SECURITY_DEFINER_ATTRIBUTES,
     TaxClientPortalCoreGuards::GUARD_FUNCTION_NAME => TaxClientPortalCoreGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     CertifiedPayrollGuards::TRIGGER_FUNCTION_NAME => CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    **CertifiedPayrollGuards::PROJECT_TRIGGER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     TaxIntakeGuards::GUARD_FUNCTION_NAME => TaxIntakeGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     LegacyTaxIdMappingGuards::GUARD_FUNCTION_NAME => LegacyTaxIdMappingGuards::TRIGGER_FUNCTION_ATTRIBUTES
   }.freeze
@@ -183,6 +184,7 @@ module DatabaseIntegrity
       WebsiteModuleGuards.schema_sql(schema) +
       TaxClientPortalCoreGuards.schema_sql(schema) +
       CertifiedPayrollGuards.schema_sql(schema) +
+      CertifiedPayrollGuards.project_schema_sql +
       TaxIntakeGuards.schema_sql(schema, include_legacy_source_id: true) +
       LegacyTaxIdMappingGuards.schema_sql(schema)
   end

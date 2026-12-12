@@ -121,7 +121,7 @@ Legend: `Q#`/`B#` = [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md); `SR-#` = [SPEC
 #### CP-0.4 Wage determinations and trade rates
 - **Scope:** `certified_payroll_wage_determinations` and `certified_payroll_wd_rates` (SPEC §4.1). Add a revision (new modification number with `effective_on`) without touching earlier ones. Upload the WD PDF to private storage (same private-bucket path as signed form uploads). Paste or CSV import of rates for one WD with a preview and per-row errors. Conformance fields stored; the SF-1444 workflow is CP-2.5.
 - **Files:** models, controllers, `CertifiedPayroll::WdRateImport`, project detail page tabs.
-- **Migration / RLS:** two tables, `RLS_PROTECTED_TABLES`. The "used WD can't change" trigger arrives with `payroll_item_certified_lines` in CP-1.3a.
+- **Migration / RLS:** two tables, `RLS_PROTECTED_TABLES`. The "used WD can't change" trigger arrives with `payroll_item_certified_lines` in CP-1.3a. **Hand-off from CP-0.3:** a project regime layer can still be removed or have its dates changed, because nothing references it yet. This slice's WD foreign key makes a layer with a WD undeletable; it must also refuse changing a layer's `effective_on` or `ends_on` so that dates already covered by a WD are left uncovered. CP-1.3a extends the same trigger to layers named in a frozen line's `regime_floors` (stored as JSONB, so no foreign key protects it), and CP-1.8a adds layers to the retention lock.
 - **Acceptance:** J1 data set loads (`GU20260002` Mod 0 and Mod 1; layered `GU20260001` + `2015-5693` Rev. 27); revision effective dates cannot overlap inside one regime; import rejects unknown classifications with row numbers.
 - **Depends on:** CP-0.3. **Blocked by:** nothing.
 
