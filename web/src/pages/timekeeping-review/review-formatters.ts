@@ -64,6 +64,20 @@ export function reviewStatusLabel(status: string): string {
   return REVIEW_STATUS_LABEL[status as ShiftReviewStatus] ?? humanizeStatus(status);
 }
 
+/** The shift was approved, then something that counts toward it changed. */
+export function needsReapproval(shift: TimekeepingShiftReviewItem): boolean {
+  return shift.current_review_status === 'pending' && Boolean(shift.reapproval_reason);
+}
+
+/** Status words for a shift: "Needs re-approval" instead of a bare "Waiting" after a stale approval. */
+export function shiftStatusLabel(shift: TimekeepingShiftReviewItem): string {
+  return needsReapproval(shift) ? 'Needs re-approval' : reviewStatusLabel(shift.current_review_status);
+}
+
+export function shiftStatusBadge(shift: TimekeepingShiftReviewItem): 'info' | 'success' | 'warning' | 'danger' | 'default' {
+  return needsReapproval(shift) ? 'warning' : (REVIEW_STATUS_BADGE[shift.current_review_status] ?? 'default');
+}
+
 export function exceptionTypeLabel(type: TimekeepingShiftExceptionItem['exception_type']): string {
   return REVIEW_EXCEPTION_LABELS[type] ?? humanizeStatus(type);
 }

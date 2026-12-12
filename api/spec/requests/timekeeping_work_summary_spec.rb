@@ -338,21 +338,49 @@ RSpec.describe "Timekeeping pay-period work summary and downloads", type: :reque
       expect(body["notes"]).to include(a_string_including("changed a session's worked time after it was split"))
     end
 
-    it "never shows an approval as approved once a neighboring session in the week changes the evidence it was made on" do
+    it "never shows an approval as approved once a neighboring session changes the evidence it was made on" do
+      # A second session the same day pushes it past the 5-hour meal line (2h + 3.5h).
+      # Recorded directly: the clock refuses to start a session before later ones.
+      in_company do
+        subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee.id)
+        activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+        TimekeepingShift.create!(
+          company: company, clock_subject: subject, module_switch: activation, status: "completed", entry_source: "manual_recovery",
+          clocked_in_at: guam.local(2026, 12, 1, 13, 0).utc, clocked_out_at: guam.local(2026, 12, 1, 16, 30).utc,
+          clock_in_work_date: Date.new(2026, 12, 1), clock_out_work_date: Date.new(2026, 12, 1),
+          workweek_started_on: Date.new(2026, 11, 29), timezone: "Pacific/Guam", worked_seconds: 12_600
+        )
+      end
+
+      summary_get
+      body = response.parsed_body
+      expect(body["totals"]).to include("minutes" => 695)
+      expect(body.dig("totals", "by_status", "approved", "minutes")).to eq(0)
+      expect(body.dig("totals", "by_status", "pending", "minutes")).to eq(695)
+
+      summary_get("/api/v1/employee/work_summary/csv")
+      total = CSV.parse(response.body).find { |row| row.first == "Total" }
+      expect(total[3..]).to eq([ "695", "11.58", "0.00", "11.58", "0.00", "0.00" ])
+
+      summary_get("/api/v1/employee/work_summary/pdf")
+      expect(pdf_text(response.body)).to match(/Total 11\.58 0\.00 11\.58 0\.00 0\.00/)
+    end
+
+    it "keeps an approval approved when an ordinary session later in the week changes nothing it was approved on" do
       clock_session!("late", guam.local(2026, 12, 3, 16, 0), guam.local(2026, 12, 3, 16, 30))
 
       summary_get
       body = response.parsed_body
       expect(body["totals"]).to include("minutes" => 515)
-      expect(body.dig("totals", "by_status", "approved", "minutes")).to eq(0)
-      expect(body.dig("totals", "by_status", "pending", "minutes")).to eq(515)
+      expect(body.dig("totals", "by_status", "approved", "minutes")).to eq(120)
+      expect(body.dig("totals", "by_status", "pending", "minutes")).to eq(395)
 
       summary_get("/api/v1/employee/work_summary/csv")
       total = CSV.parse(response.body).find { |row| row.first == "Total" }
-      expect(total[3..]).to eq([ "515", "8.58", "0.00", "8.58", "0.00", "0.00" ])
+      expect(total[3..]).to eq([ "515", "8.58", "2.00", "6.58", "0.00", "0.00" ])
 
       summary_get("/api/v1/employee/work_summary/pdf")
-      expect(pdf_text(response.body)).to match(/Total 8\.58 0\.00 8\.58 0\.00 0\.00/)
+      expect(pdf_text(response.body)).to match(/Total 8\.58 2\.00 6\.58 0\.00 0\.00/)
     end
 
     it "keeps the names recorded with the work after a client is archived or merged" do

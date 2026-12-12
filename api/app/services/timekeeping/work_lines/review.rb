@@ -41,6 +41,8 @@ module Timekeeping
         group_ids = ShiftReview.assigned_review_group_ids_for(company: company, actor: actor)
         payload = {
           "enabled" => enabled,
+          "practice_company" => Timekeeping::PracticeChoices.practice_company?(company),
+          "practice_company_unset" => practice_company_unset?(company),
           "rules" => WorkLines.serialize_settings(setting),
           "window" => { "from" => from.iso8601, "to" => to.iso8601 },
           "reviewer_scope" => group_ids.any?,
@@ -306,6 +308,14 @@ module Timekeeping
         return if (log&.version || 0) == expected
 
         raise ConflictError.new("work_log_changed", "Someone changed this work after you opened it. Refresh to see the latest lines; nothing was saved.")
+      end
+
+      # A live company in an organization that has not chosen its practice company yet.
+      # A demo company never gets this: it is not meant to be the practice company.
+      def practice_company_unset?(company)
+        return false if company.demo? || Timekeeping::PracticeChoices.practice_company?(company)
+
+        ClientProfitabilitySetting.find_by(organization_id: company.organization_id)&.effective_practice_company.nil?
       end
 
       def require_enabled!(locked_company)

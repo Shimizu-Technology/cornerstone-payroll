@@ -58,8 +58,9 @@ import {
   isShiftStillClockedIn,
   OT_STATUS_LABEL,
   parseValidBreakMinutes,
-  REVIEW_STATUS_BADGE,
-  reviewStatusLabel,
+  needsReapproval,
+  shiftStatusBadge,
+  shiftStatusLabel,
   shiftNeedsAttention,
   shiftSourceLabel,
   toGuamLocalInput,
@@ -1194,7 +1195,7 @@ function TimekeepingShiftReviewContent({
         <Alert tone="warning">
           {audience === 'supervisor'
             ? 'Team time review is not switched on for this company yet.'
-            : 'Timekeeping phone clock is switched off for this company. Enable the demo switch before rehearsing manager shift review.'}
+            : "Time tracking isn't turned on for this company yet. Ask an administrator to turn on the Phone clock to review shifts."}
         </Alert>
       </div>
     );
@@ -1748,8 +1749,8 @@ function TimekeepingShiftReviewContent({
                               </p>
 
                               <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                                <Badge variant={REVIEW_STATUS_BADGE[shift.current_review_status] ?? 'default'}>
-                                  {reviewStatusLabel(shift.current_review_status)}
+                                <Badge variant={shiftStatusBadge(shift)}>
+                                  {shiftStatusLabel(shift)}
                                 </Badge>
                                 {stillClockedIn && <Badge variant="warning">Still clocked in</Badge>}
                                 {shift.stuck && <Badge variant="danger">Stuck (12+ hrs)</Badge>}
@@ -1770,6 +1771,11 @@ function TimekeepingShiftReviewContent({
                                 ))}
                                 <AttendanceBadge attendance={shift.attendance} />
                               </div>
+                              {needsReapproval(shift) && shift.reapproval_reason && (
+                                <p className="text-xs text-warning-800" data-testid="shift-row-reapproval-reason">
+                                  {shift.reapproval_reason.summary}
+                                </p>
+                              )}
                             </div>
                           </div>
 

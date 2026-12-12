@@ -573,6 +573,28 @@ RSpec.describe "Timekeeping work lines: Log my day, split sessions and required 
     end
   end
 
+  describe "telling a company why it has no work details" do
+    it "flags an unset practice company only for a live, non-demo company, never for a demo company or a client company" do
+      review = Timekeeping::WorkLines::Review.new
+      other_org = create(:organization)
+      live = create(:company, organization: other_org, name: "Live Co", payroll_environment: "live", demo: false)
+      expect(live.live_payroll?).to be(true)
+      expect(review.send(:practice_company_unset?, live)).to be(true)
+
+      # A demo company in the same unset organization is not told to pick a practice company.
+      demo = create(:company, organization: other_org, name: "Demo Co", payroll_environment: "live", demo: true,
+        subdomain_slug: "unset-demo-#{SecureRandom.hex(3)}",
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "unset-demo" })
+      expect(review.send(:practice_company_unset?, demo)).to be(false)
+
+      # Once the organization has a practice company, the others are just client companies.
+      ClientProfitabilitySetting.create!(organization: other_org, practice_company: live)
+      client = create(:company, organization: other_org, name: "Client Co", payroll_environment: "live", demo: false)
+      expect(review.send(:practice_company_unset?, live)).to be(false)
+      expect(review.send(:practice_company_unset?, client)).to be(false)
+    end
+  end
+
   describe "the review window and what it can drop" do
     def work_details(as: reviewer, **params)
       get "/api/v1/admin/timekeeping_work_details", params: params, headers: staff_headers(as)

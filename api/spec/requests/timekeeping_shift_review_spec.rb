@@ -3172,4 +3172,327 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       end
     end
   end
+
+  describe "approval stability: an approval only resets when something that touches the shift's own pay changes (B1)" do
+    let(:guam_zone) { Time.find_zone("Pacific/Guam") }
+    let(:review_now) { guam_zone.local(2026, 12, 22, 12, 0) }
+
+    def b1_shift!(from, to, status: "completed")
+      TenantScope.with_company(company.id) do
+        activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+        subject_a = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee_a.id)
+        in_at = guam_zone.parse(from)
+        out_at = to && guam_zone.parse(to)
+        TimekeepingShift.create!(
+          company: company, clock_subject: subject_a, module_switch: activation,
+          status: status, entry_source: status == "working" ? "phone" : "manual_recovery",
+          clocked_in_at: in_at.utc, clocked_out_at: out_at&.utc,
+          clock_in_work_date: in_at.to_date, clock_out_work_date: out_at&.to_date,
+          workweek_started_on: in_at.to_date - in_at.to_date.wday.days, timezone: "Pacific/Guam",
+          worked_seconds: out_at && (out_at - in_at).to_i
+        ).id
+      end
+    end
+
+    def b1_close!(shift_id, to)
+      TenantScope.with_company(company.id) do
+        shift = TimekeepingShift.find(shift_id)
+        out_at = guam_zone.parse(to)
+        shift.update!(status: "completed", clocked_out_at: out_at.utc, clock_out_work_date: out_at.to_date,
+          worked_seconds: (out_at - shift.clocked_in_at).to_i)
+      end
+    end
+
+    def b1_state(shift_id, at: review_now)
+      travel_to(at) do
+        get "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}", headers: staff_headers(manager_north)
+        expect(response).to have_http_status(:ok), response.body
+        response.parsed_body["shift"]
+      end
+    end
+
+    def b1_approve!(shift_id)
+      source = b1_state(shift_id)["source_revision"]
+      travel_to(review_now) do
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/decisions",
+          params: {
+            action_key: "b1-#{SecureRandom.hex(6)}", review_status: "approved", reason: "Hours checked",
+            expected_correction_revision: source["correction_revision"], expected_decision_number: source["decision_number"],
+            expected_revision_token: source["revision_token"]
+          }.to_json,
+          headers: staff_headers(manager_north)
+        expect(response).to have_http_status(:created), response.body
+      end
+    end
+
+    def expect_approved(shift_id, at: review_now)
+      state = b1_state(shift_id, at: at)
+      expect(state["current_review_status"]).to eq("approved")
+      expect(state.dig("source_revision", "decision_covers_current_material")).to be(true)
+      expect(state["reapproval_reason"]).to be_nil
+    end
+
+    def expect_needs_reapproval(shift_id, changes:, without: [])
+      state = b1_state(shift_id)
+      expect(state["current_review_status"]).to eq("pending")
+      expect(state.dig("latest_decision", "review_status")).to eq("approved").or be_nil
+      expect(state.dig("source_revision", "decision_covers_current_material")).to be(false)
+      expect(state["reapproval_reason"]["summary"]).to start_with("Approved earlier")
+      expect(state["reapproval_reason"]["changes"]).to include(*changes)
+      expect(state["reapproval_reason"]["changes"]).not_to include(*without) if without.any?
+      state["reapproval_reason"]
+    end
+
+    before { @ctx = setup_groups_and_shifts! }
+
+    it "keeps Monday approved through ordinary same-day and same-week punches, and resets it only when the week crosses 40 hours" do
+      monday = b1_shift!("2026-12-14 08:00", "2026-12-14 08:02")
+      b1_approve!(monday)
+      expect_approved(monday)
+
+      # Employee clocks in again the same day (open), then out: the audit's B1 sequence.
+      second = b1_shift!("2026-12-14 13:00", nil, status: "working")
+      expect_approved(monday, at: guam_zone.local(2026, 12, 14, 13, 1))
+      b1_close!(second, "2026-12-14 13:02")
+      expect_approved(monday)
+
+      # An ordinary Tuesday to Friday adds 32h: the week is 32h, nothing crossed.
+      %w[15 16 17 18].each { |day| b1_shift!("2026-12-#{day} 08:00", "2026-12-#{day} 16:00") }
+      expect_approved(monday)
+
+      token_before = b1_state(monday).dig("source_revision", "revision_token")
+      saturday = b1_shift!("2026-12-19 08:00", "2026-12-19 18:00")
+      reason = expect_needs_reapproval(monday, changes: [ "overtime" ])
+      expect(reason["caused_by"]).to include("the shift on Sat Dec 19, 8:00 AM to 6:00 PM")
+
+      # A review opened before the week crossed 40h cannot be saved over the new evidence.
+      travel_to(review_now) do
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{monday}/decisions",
+          params: {
+            action_key: "b1-stale", review_status: "approved", reason: "Stale", expected_correction_revision: 0,
+            expected_decision_number: 1, expected_revision_token: token_before
+          }.to_json,
+          headers: staff_headers(manager_north)
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("stale_review_revision")
+      end
+
+      b1_approve!(monday)
+      expect_approved(monday)
+      expect(saturday).to be_present
+    end
+
+    it "matrix case 1: an ordinary Tuesday clock-in and out under 40h leaves Monday approved" do
+      monday = b1_shift!("2026-12-14 08:00", "2026-12-14 12:00")
+      b1_approve!(monday)
+      b1_shift!("2026-12-15 08:00", "2026-12-15 12:00")
+      expect_approved(monday)
+    end
+
+    it "matrix case 2a: overtime that lands on Monday itself needs re-approval" do
+      TenantScope.with_company(company.id) { CompanyWorkweek.where(company_id: company.id).first.update!(weekly_overtime_threshold_hours: 10) }
+      monday = b1_shift!("2026-12-14 08:00", "2026-12-14 16:00")
+      b1_approve!(monday)
+      expect_approved(monday)
+
+      # Sunday 4h first, so Monday's last 2h become overtime.
+      b1_shift!("2026-12-13 08:00", "2026-12-13 12:00")
+      expect_needs_reapproval(monday, changes: [ "overtime" ], without: [ "workweek_rules" ])
+    end
+
+    it "matrix case 2b: overtime that only lands on a later day also needs re-approval, and exactly 40h does not" do
+      monday = b1_shift!("2026-12-14 08:00", "2026-12-14 16:00")
+      b1_approve!(monday)
+      %w[15 16 17 18].each { |day| b1_shift!("2026-12-#{day} 08:00", "2026-12-#{day} 16:00") }
+      # Exactly 40h: no overtime yet, Monday stays approved.
+      expect_approved(monday)
+
+      # Saturday pushes the week to 42h. Monday's own hours stay regular, but the week's
+      # overtime flag and authorization state shown on Monday flip, so the approval fails safe.
+      b1_shift!("2026-12-19 08:00", "2026-12-19 10:00")
+      expect_needs_reapproval(monday, changes: [ "overtime" ], without: [ "workweek_rules" ])
+    end
+
+    it "reports a real workweek rule change as such, and only then" do
+      monday = b1_shift!("2026-12-14 08:00", "2026-12-14 12:00")
+      b1_approve!(monday)
+      TenantScope.with_company(company.id) { CompanyWorkweek.where(company_id: company.id).first.update!(weekly_overtime_threshold_hours: 30) }
+      expect_needs_reapproval(monday, changes: [ "workweek_rules" ])
+    end
+
+    it "scopes overtime to the workweek it is in: a shift spanning two workweeks ignores ordinary shifts in the week without overtime" do
+      # Week 1 (Dec 6 to 12) is over 40h by Friday, so the shift's Saturday hour is overtime; week 2 has none.
+      %w[7 8 9 10 11].each { |day| b1_shift!("2026-12-#{day.rjust(2, '0')} 08:00", "2026-12-#{day.rjust(2, '0')} 16:00") }
+      spanning = b1_shift!("2026-12-12 23:00", "2026-12-13 01:00")
+      b1_approve!(spanning)
+      expect_approved(spanning)
+
+      # An ordinary Monday in week 2: week 2 has no overtime, so nothing about the shift's pay moves.
+      b1_shift!("2026-12-14 08:00", "2026-12-14 12:00")
+      expect_approved(spanning)
+
+      # More time in week 1, where overtime is active, does reset it.
+      b1_shift!("2026-12-12 18:00", "2026-12-12 20:00")
+      expect_needs_reapproval(spanning, changes: [ "neighbors" ])
+    end
+
+    it "matrix case 3: a second Monday shift that pushes the day over the 5-hour meal line needs re-approval" do
+      monday = b1_shift!("2026-12-14 08:00", "2026-12-14 12:00")
+      b1_approve!(monday)
+      b1_shift!("2026-12-14 13:00", "2026-12-14 15:00")
+      reason = expect_needs_reapproval(monday, changes: [ "meal" ])
+      expect(reason["caused_by"]).to eq([ "the shift on Mon Dec 14, 1:00 PM to 3:00 PM" ])
+    end
+
+    it "matrix case 4: an overnight shift running into Monday needs re-approval, one that stays in the prior workday does not" do
+      monday = b1_shift!("2026-12-14 08:00", "2026-12-14 12:00")
+      b1_approve!(monday)
+
+      # Saturday night into Sunday: crosses midnight and the workweek boundary, never touches Monday.
+      b1_shift!("2026-12-12 22:00", "2026-12-13 02:00")
+      expect_approved(monday)
+
+      # Sunday night into Monday morning touches Monday's workday: it fails safe even for 30 minutes.
+      b1_shift!("2026-12-13 23:30", "2026-12-14 00:30")
+      expect_needs_reapproval(monday, changes: [ "neighbors" ])
+    end
+
+    it "matrix case 5: a correction to Monday itself needs re-approval" do
+      monday = b1_shift!("2026-12-14 08:00", "2026-12-14 12:00")
+      b1_approve!(monday)
+
+      source = b1_state(monday)["source_revision"]
+      travel_to(review_now) do
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{monday}/corrections",
+          params: {
+            action_key: "b1-correct", corrected_clocked_in_at: "2026-12-14T08:00:00+10:00",
+            corrected_clocked_out_at: "2026-12-14T11:30:00+10:00", reason: "Left half an hour early",
+            expected_correction_revision: source["correction_revision"], expected_decision_number: source["decision_number"],
+            expected_revision_token: source["revision_token"]
+          }.to_json,
+          headers: staff_headers(manager_north)
+        expect(response).to have_http_status(:created), response.body
+      end
+      expect_needs_reapproval(monday, changes: [ "correction" ])
+    end
+
+    it "never discloses an out-of-group neighbor's id or times when it causes a re-approval, in the reason or in decision metadata" do
+      ctx = @ctx
+      worker = create(:employee, company: company, department: nil, first_name: "Maya", last_name: "Cross", employment_type: "hourly")
+      make = nil
+      TenantScope.with_company(company.id) do
+        activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+        subject = TimekeepingClockSubject.create!(company: company, employee: worker, subject_kind: "employee")
+        site = TimekeepingSite.find(ctx[:site_id])
+        category = TimekeepingWorkCategory.find(ctx[:category_id])
+        assignment = TimekeepingWorkerAssignment.create!(
+          company: company, clock_subject: subject, employee: worker, review_group_id: ctx[:north_group_id], version: 1,
+          status: "active", assigned_by_user: org_admin, assigned_at: guam_zone.local(2026, 11, 28).utc
+        )
+        TimekeepingWorkerAssignmentSite.create!(company: company, worker_assignment: assignment, site: site)
+        TimekeepingWorkerAssignmentCategory.create!(company: company, worker_assignment: assignment, work_category: category)
+        user = create(:user, role: :portal_employee, organization: organization, company: company, name: "Maya Cross",
+          email: "maya.cross@demo-clock.example", clerk_id: "user_rev_b1_maya")
+        link = EmployeeAccountLink.create!(user: user, company: company, employee: worker, status: "active")
+
+        make = lambda do |from, to, group_id, suffix|
+          TenantScope.with_company(company.id) do
+            in_at = guam_zone.parse(from)
+            out_at = guam_zone.parse(to)
+            shift = TimekeepingShift.create!(
+              company: company, clock_subject: subject, module_switch: activation, status: "completed", entry_source: "manual_recovery",
+              clocked_in_at: in_at.utc, clocked_out_at: out_at.utc, clock_in_work_date: in_at.to_date, clock_out_work_date: out_at.to_date,
+              workweek_started_on: in_at.to_date - in_at.to_date.wday.days, timezone: "Pacific/Guam",
+              worked_seconds: TimekeepingShift.rounded_interval_seconds(in_at.utc, out_at.utc)
+            )
+            punch = TimekeepingPunch.create!(
+              company: company, clock_subject: subject, employee: worker, shift: shift, module_switch: activation, actor_user: user,
+              employee_account_link: link, punch_type: "clock_in", capture_channel: "phone", occurred_at: in_at.utc,
+              work_date: in_at.to_date, workweek_started_on: shift.workweek_started_on, timezone: "Pacific/Guam",
+              client_action_key: "b1-scope-#{suffix}"
+            )
+            TimekeepingWorkChoiceRecord.create!(
+              company: company, clock_subject: subject, employee: worker, shift: shift, punch: punch, punch_type: "clock_in",
+              module_switch: activation, worker_assignment: assignment, assignment_version: assignment.version, site: site,
+              work_category: category, review_group_id: group_id, capture_channel: "phone", actor_user: user,
+              employee_account_link: link, site_name_snapshot: site.name, work_category_name_snapshot: category.name,
+              recorded_at: in_at.utc, work_date: in_at.to_date, timezone: "Pacific/Guam", client_action_key: punch.client_action_key
+            )
+            shift.id
+          end
+        end
+      end
+
+      in_group_id = make.call("2026-12-14 08:00", "2026-12-14 12:00", ctx[:north_group_id], "n")
+      b1_approve!(in_group_id)
+      expect_approved(in_group_id)
+
+      # A South shift the same Monday takes the day over the 5-hour meal line.
+      out_of_group_id = make.call("2026-12-14 13:00", "2026-12-14 15:00", ctx[:south_group_id], "s1")
+      state = b1_state(in_group_id)
+      expect(state["current_review_status"]).to eq("pending")
+      expect(state["reapproval_reason"]["changes"]).to include("meal")
+      expect(state["reapproval_reason"]["caused_by"]).to eq([ "another shift outside your review group" ])
+
+      travel_to(review_now) do
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{in_group_id}/decisions",
+          params: {
+            action_key: "b1-scope-reapprove", review_status: "approved", reason: "Checked again",
+            expected_correction_revision: 0, expected_decision_number: 1,
+            expected_revision_token: state.dig("source_revision", "revision_token")
+          }.to_json,
+          headers: staff_headers(manager_north)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("decision", "metadata")).not_to have_key("material_components")
+        expect(response.parsed_body.dig("shift", "current_decision", "metadata")).not_to have_key("material_components")
+        expect(response.body).not_to include("material_components")
+      end
+
+      # Another South shift that day: a second reset, so the history holds two approvals to inspect.
+      late_out_of_group_id = make.call("2026-12-14 16:00", "2026-12-14 17:00", ctx[:south_group_id], "s2")
+      detail = b1_state(in_group_id)
+      raw = detail.to_json
+      expect(detail["reapproval_reason"]["caused_by"]).to eq([ "another shift outside your review group" ])
+      expect(detail["decisions"].size).to eq(2)
+      detail["decisions"].each { |decision| expect(decision["metadata"]).not_to have_key("material_components") }
+      expect(raw).not_to include("material_components")
+      # None of the South shifts' ids or times appear anywhere in the reviewer's view.
+      [ out_of_group_id, late_out_of_group_id ].each { |id| expect(raw).not_to include("\"#{id}\"") }
+      expect(raw).not_to include("T03:00:00")
+      expect(raw).not_to include("T06:00:00")
+      expect(raw).not_to include("1:00 PM")
+    end
+
+    it "keeps approvals recorded before this change covering the shift until something real changes, then explains generally" do
+      monday = b1_shift!("2026-12-14 08:00", "2026-12-14 12:00")
+      b1_shift!("2026-12-15 08:00", "2026-12-15 12:00")
+
+      # Record the approval the way the previous release stored it: only the old-rule hash, no components.
+      TenantScope.with_company(company.id) do
+        shift = TimekeepingShift.find(monday)
+        snapshot = Timekeeping::ShiftReview.new.effective_review_snapshot_for_shift(company: company, shift: shift, now: review_now)
+        TimekeepingShiftReviewDecision.create!(
+          company: company, clock_subject: shift.clock_subject, employee_id: shift.clock_subject.employee_id, shift: shift,
+          module_switch: shift.module_switch, review_group: TimekeepingReviewGroup.find_by!(company_id: company.id, code: "NORTH"),
+          actor_user: manager_north, decision_number: 1, target_source_revision: 0, review_status: "approved",
+          overtime_authorization_status: "not_applicable", compensable_worked_seconds: 14_400, reason: "Legacy approval",
+          action_key: "legacy-approval", request_fingerprint: "a" * 64, decided_at: review_now,
+          metadata: { "material_evidence_fingerprint" => snapshot[:legacy_material_evidence_fingerprint] }
+        )
+      end
+      expect_approved(monday)
+
+      # The old rule hashed every neighbor, so an old approval resets on any new same-week shift.
+      b1_shift!("2026-12-16 08:00", "2026-12-16 12:00")
+      state = b1_state(monday)
+      expect(state["current_review_status"]).to eq("pending")
+      expect(state["reapproval_reason"]["changes"]).to eq([])
+      expect(state["reapproval_reason"]["summary"]).to include("changed after it was approved")
+
+      # Approving again records the new fingerprint and its components.
+      b1_approve!(monday)
+      b1_shift!("2026-12-17 08:00", "2026-12-17 12:00")
+      expect_approved(monday)
+    end
+  end
 end
