@@ -254,7 +254,8 @@ function SwitchCard({ item, canManage, open, saving, failure, saved, onToggle, o
                 {item.second_factor_required && <Badge variant="outline">Sign-in check to turn on</Badge>}
               </div>
               {copy && <p className="text-sm leading-6 text-neutral-700">{copy.what}</p>}
-              {item.key === 'org.website.publishing' && (
+              {/* Only where the Firm website page would open: in the plan, for someone who manages these switches. */}
+              {item.key === 'org.website.publishing' && item.entitled && canManage && (
                 <Link to={FIRM_WEBSITE_PATH} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-700 underline-offset-4 hover:underline">Open Firm website</Link>
               )}
               {item.on && item.turned_on_at && (

@@ -19,7 +19,16 @@ const COMPANY_PATH = '/admin/companies/7/website';
 const VIEWPORTS = [
   { name: 'phone', viewport: { width: 390, height: 844 }, mobile: true },
   { name: 'desktop', viewport: { width: 1280, height: 800 }, mobile: false },
+  { name: 'wide', viewport: { width: 1440, height: 900 }, mobile: false },
 ] as const;
+
+const LONG_LEAD: Json = {
+  id: 62, reference_uuid: '1d5c7a8f-2222-4333-8444-a55566667777', form_kind: 'business_tax_inquiry', status: 'in_progress',
+  submitter_name: 'Sample Visitor With An Exceptionally Long Registered Business Contact Name',
+  submitter_email: 'a.very.long.mailbox.name.for.testing.wrapping@example-very-long-subdomain.example.test', submitter_phone: '671-555-0101',
+  payload: { subject: 'Question-about-quarterly-filings-and-payroll-for-a-brand-new-location-opening-next-spring-with-more-staff', message: 'Long message.', redacted_fields: ['message', 'phone', 'source_path'] },
+  redacted_sensitive_patterns: true, source_hostname: `sample-firm.sites.${BASE}`, submitted_at: '2026-12-10T22:15:00Z', purged_at: null,
+};
 
 async function expectNoSidewaysScroll(page: Page): Promise<void> {
   const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
@@ -407,7 +416,7 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
 
     test('a company admin sees only that company’s site and leads', async ({ page }) => {
       const world = newWorld({
-        role: 'client', publishingOn: true, site: siteRecord('sample-bakery', { company_id: 7, template_key: 'employer_business', status: 'published', site_host_label_locked: true }),
+        role: 'client', publishingOn: true, site: siteRecord('sample-bakery', { company_id: 7, template_key: 'employer_business', status: 'published', site_host_label_locked: true, branding: { display_name: 'Sample Bakery & Café of the Northern Villages' } }),
         pages: seedPages(),
       });
       const seen = await mockApi(page, world);
@@ -419,6 +428,41 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect.poll(() => seen.paths.length).toBeGreaterThan(1);
       expect(seen.paths.every((path) => path.includes(COMPANY_PATH))).toBe(true);
       expect(seen.paths.some((path) => path.includes('/admin/organizations/'))).toBe(false);
+      await expectNoSidewaysScroll(page);
+
+      // The preview's header always shows the business name, even beside a full menu.
+      await openTab(page, 'Pages & look');
+      const brand = page.getByTestId('website-preview-frame').locator('header a span.truncate').first();
+      await expect(brand).toHaveText('Sample Bakery & Café of the Northern Villages');
+      const width = (await brand.boundingBox())?.width ?? 0;
+      expect(width, `business name is ${width}px wide`).toBeGreaterThan(80);
+      await expectNoSidewaysScroll(page);
+    });
+
+    test('the leads table keeps every column, Open and Erase inside it, with ordinary and long leads', async ({ page }) => {
+      test.skip(mobile, 'On a phone the table scrolls sideways past its sticky first column by design.');
+      const world = newWorld({ publishingOn: true, site: siteRecord('sample-firm', { status: 'published', site_host_label_locked: true }), pages: seedPages() });
+      world.submissions = [...world.submissions, LONG_LEAD];
+      await mockApi(page, world);
+      await page.goto('/settings/website?tab=leads');
+      await expect(page.getByText('Sample Visitor With An Exceptionally Long Registered Business Contact Name')).toBeVisible();
+      const fit = await page.getByTestId('website-leads-table').evaluate((table) => {
+        const wrapper = table.parentElement as HTMLElement;
+        const box = wrapper.getBoundingClientRect();
+        const label = (element: Element) => (element.textContent ?? '').trim().slice(0, 40);
+        return {
+          wrapperOverflow: wrapper.scrollWidth - wrapper.clientWidth,
+          overflowingCells: [...table.querySelectorAll('th, td')].filter((cell) => cell.scrollWidth > cell.clientWidth + 1).map(label),
+          clippedControls: [...table.querySelectorAll('button, select')]
+            .filter((control) => { const rect = control.getBoundingClientRect(); return rect.left < box.left - 0.5 || rect.right > box.right + 0.5; })
+            .map((control) => control.getAttribute('aria-label') ?? label(control)),
+        };
+      });
+      expect(fit).toEqual({ wrapperOverflow: 0, overflowingCells: [], clippedControls: [] });
+      for (const who of ['Sample Visitor', 'Sample Visitor With An Exceptionally Long Registered Business Contact Name']) {
+        await expect(page.getByRole('button', { name: `Open message from ${who}`, exact: true })).toBeInViewport();
+        await expect(page.getByRole('button', { name: `Erase message from ${who}`, exact: true })).toBeInViewport();
+      }
       await expectNoSidewaysScroll(page);
     });
 

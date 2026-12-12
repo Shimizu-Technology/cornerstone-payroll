@@ -1184,10 +1184,13 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     group: 'firm',
     scope: 'firm',
     href: () => FIRM_WEBSITE_PATH,
+    // The staff summary for the selected organization, never the signed-in user's own (a platform admin switches organizations).
     visible: (ctx) =>
       !ctx.isClient &&
       (ctx.user?.role === 'org_admin' || ctx.isSuperAdmin) &&
-      ctx.user?.organization_modules?.includes('org.website') === true,
+      Boolean(ctx.activeOrganizationId) &&
+      ctx.staffEntitlements?.organization_id === ctx.activeOrganizationId &&
+      ctx.staffEntitlements.organization_modules.includes('org.website'),
     icon: Globe,
     keywords: ['website', 'firm website', 'site', 'domain', 'publish', 'leads', 'inquiries', 'contact form', 'seo'],
   },

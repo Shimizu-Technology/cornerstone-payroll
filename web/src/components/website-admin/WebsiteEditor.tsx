@@ -9,10 +9,10 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { readSessionDraft, writeSessionDraft } from '@/lib/session-draft';
-import { cleanSections, sectionProblems } from '@/lib/website-sections';
+import { cleanSections, httpsUrlProblem, sectionProblems } from '@/lib/website-sections';
 import {
-  compact, editorStateFrom, isHexColor, PAGE_KEYS, PAGE_LABELS, previewData, primaryColorFeedback, sameJson, TEMPLATE_LABELS, websiteDraftKey,
-  websiteErrorMessage, type WebsiteDraft, type WebsiteEditorPage, type WebsiteEditorState,
+  compact, editorStateFrom, isHexColor, PAGE_KEYS, PAGE_LABELS, previewData, primaryColorFeedback, sameJson, TEMPLATE_COLOR_DEFAULTS, TEMPLATE_LABELS,
+  usableDraft, websiteDraftKey, websiteDraftStamp, websiteErrorMessage, type WebsiteDraft, type WebsiteEditorPage, type WebsiteEditorState,
 } from '@/lib/website-admin';
 import { websiteAdminApi, type WebsiteAdminPage, type WebsiteAdminSite, type WebsiteScope } from '@/services/website-admin';
 import { contrastRatio } from '@/website/site-data';
@@ -46,10 +46,13 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
   const previewWidth: PreviewWidth = params.get('view') === 'phone' ? 'phone' : 'desktop';
   const saved = useMemo(() => editorStateFrom(site, pages), [site, pages]);
   const draftKey = websiteDraftKey(scopeKey);
-  const [restored] = useState(() => readSessionDraft<WebsiteDraft>(draftKey));
-  const [state, setState] = useState<WebsiteEditorState>(() => (!readOnly && restored?.state ? restored.state : saved));
-  const [restoredNotice, setRestoredNotice] = useState(() => Boolean(!readOnly && restored?.state && !sameJson(restored.state, saved)));
-  const staleDraft = restoredNotice && restored?.base_updated_at !== site.updated_at;
+  const stamp = useMemo(() => websiteDraftStamp(site, pages), [site, pages]);
+  // A draft that doesn't look like one (an older shape, a hand edit) is ignored, never half-loaded.
+  const [restored] = useState(() => (readOnly ? null : usableDraft(readSessionDraft<WebsiteDraft>(draftKey))));
+  const [state, setState] = useState<WebsiteEditorState>(() => restored?.state ?? saved);
+  const [restoredNotice, setRestoredNotice] = useState(() => Boolean(restored && !sameJson(restored.state, saved)));
+  // Stale when anyone saved the site or any page after this draft began.
+  const staleDraft = restoredNotice && restored?.base_stamp !== stamp;
   const [previewPath, setPreviewPath] = useState('/');
   const [problems, setProblems] = useState<string[]>([]);
   const [failure, setFailure] = useState<string>();
@@ -60,8 +63,9 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
 
   useEffect(() => {
     if (readOnly) return;
-    writeSessionDraft<WebsiteDraft>(draftKey, dirty ? { base_updated_at: site.updated_at, state } : null);
-  }, [draftKey, dirty, readOnly, site.updated_at, state]);
+    // A restored draft keeps the stamp it started from, so it stays stale until saved or discarded.
+    writeSessionDraft<WebsiteDraft>(draftKey, dirty ? { base_stamp: restoredNotice && restored ? restored.base_stamp : stamp, state } : null);
+  }, [draftKey, dirty, readOnly, stamp, state, restoredNotice, restored]);
 
   const setParam = (key: string, value: string | null) => {
     setParams((current) => {
@@ -90,32 +94,38 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
     const found = state.pages.flatMap((item) => sectionProblems(item.sections, PAGE_LABELS[item.page_key]));
     if (primary && !isHexColor(primary)) found.unshift('Brand color: enter a color like #1d3a5f, or leave it empty.');
     if (accent && !isHexColor(accent)) found.unshift('Accent color: enter a color like #a16207, or leave it empty.');
+    if (httpsUrlProblem(state.branding.logo_url)) found.unshift(`Logo web address: ${httpsUrlProblem(state.branding.logo_url)}`);
+    if (httpsUrlProblem(state.seo_metadata.og_image_url)) found.unshift(`Picture for shared links: ${httpsUrlProblem(state.seo_metadata.og_image_url)}`);
     state.pages.forEach((item) => { if (!item.title.trim()) found.push(`${PAGE_LABELS[item.page_key]}: enter a page title.`); });
     setProblems(found);
     if (found.length > 0) return;
 
-    // Pages first: a template change is refused while a page still uses a form the new template lacks.
     const changedPages = state.pages.filter((item) => !sameJson(item, saved.pages.find((original) => original.page_key === item.page_key)));
-    for (const item of changedPages) {
-      try {
-        const { page: next } = await websiteAdminApi.savePage(scope, item.page_key, {
-          title: item.title.trim(),
-          slug: item.slug,
-          seo_title: item.seo_title.trim() || null,
-          seo_description: item.seo_description.trim() || null,
-          sections: cleanSections(item.sections),
-          position: item.position,
-          visible: item.visible,
-        });
-        onPageSaved(next);
-        setState((current) => ({ ...current, pages: current.pages.map((entry) => (entry.page_key === next.page_key ? editorStateFrom(site, [next]).pages[0] : entry)) }));
-      } catch (error) {
-        setFailure(`${PAGE_LABELS[item.page_key]} page: ${websiteErrorMessage(error, 'The page couldn’t be saved.')} Your other changes are still here.`);
-        return;
-      }
-    }
     const siteChanged = state.template_key !== saved.template_key || !sameJson(state.branding, saved.branding) || !sameJson(state.seo_metadata, saved.seo_metadata);
-    if (siteChanged) {
+
+    const savePages = async (): Promise<boolean> => {
+      for (const item of changedPages) {
+        try {
+          const { page: next } = await websiteAdminApi.savePage(scope, item.page_key, {
+            title: item.title.trim(),
+            slug: item.slug,
+            seo_title: item.seo_title.trim() || null,
+            seo_description: item.seo_description.trim() || null,
+            sections: cleanSections(item.sections),
+            position: item.position,
+            visible: item.visible,
+          });
+          onPageSaved(next);
+          setState((current) => ({ ...current, pages: current.pages.map((entry) => (entry.page_key === next.page_key ? editorStateFrom(site, [next]).pages[0] : entry)) }));
+        } catch (error) {
+          setFailure(`${PAGE_LABELS[item.page_key]} page: ${websiteErrorMessage(error, 'The page couldn’t be saved.')} Your other changes are still here.`);
+          return false;
+        }
+      }
+      return true;
+    };
+    const saveSite = async (): Promise<boolean> => {
+      if (!siteChanged) return true;
       try {
         const result = await websiteAdminApi.saveSite(scope, {
           template_key: state.template_key,
@@ -124,11 +134,19 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
         });
         onSiteSaved(result.site);
         setState((current) => ({ ...current, branding: { ...result.site.branding }, seo_metadata: { ...result.site.seo_metadata } }));
+        return true;
       } catch (error) {
         setFailure(`Brand and search details: ${websiteErrorMessage(error, 'They couldn’t be saved.')} Your changes are still here.`);
-        return;
+        return false;
       }
-    }
+    };
+
+    // Each page is checked against the site's saved template. Moving to the tax firm template
+    // saves the template first, so a page can add the Business tax inquiry form in the same
+    // edit; any other change saves pages first, so a form the new template lacks is gone first.
+    const widening = state.template_key === 'accounting_tax_firm' && saved.template_key !== 'accounting_tax_firm';
+    const ok = widening ? (await saveSite()) && (await savePages()) : (await savePages()) && (await saveSite());
+    if (!ok) return;
     setRestoredNotice(false);
     setSavedMessage('Changes saved. Publish when you’re ready for visitors to see them.');
   });
@@ -153,7 +171,7 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
         </Alert>
       )}
 
-      <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
         <div className="min-w-0 space-y-6">
           <section aria-labelledby={`${ids}-look`} className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
             <h3 id={`${ids}-look`} className="text-base font-bold text-neutral-950">Template and brand</h3>
@@ -170,19 +188,19 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
               <div className="sm:col-span-2">
                 <Input label="Logo web address (optional, https://)" value={state.branding.logo_url ?? ''} maxLength={500} inputMode="url" autoCapitalize="none" spellCheck={false} disabled={readOnly} onChange={(event) => setBranding({ logo_url: event.target.value })} />
               </div>
-              <ColorField label="Brand color (optional)" value={primary} disabled={readOnly} onChange={(primary_color) => setBranding({ primary_color })}
+              <ColorField label="Brand color (optional)" value={primary} placeholder={TEMPLATE_COLOR_DEFAULTS[state.template_key].primary} disabled={readOnly} onChange={(primary_color) => setBranding({ primary_color })}
                 feedback={colorFeedback} />
-              <ColorField label="Accent color (optional)" value={accent} disabled={readOnly} onChange={(accent_color) => setBranding({ accent_color })}
+              <ColorField label="Accent color (optional)" value={accent} placeholder={TEMPLATE_COLOR_DEFAULTS[state.template_key].accent} disabled={readOnly} onChange={(accent_color) => setBranding({ accent_color })}
                 feedback={accentProblem ? { tone: 'warn', text: accentProblem } : accent ? { tone: 'ok', text: 'Readable as lines and icons on white.' } : null} />
               <Input label="Office phone (optional)" type="tel" value={state.branding.contact_phone ?? ''} maxLength={200} disabled={readOnly} onChange={(event) => setBranding({ contact_phone: event.target.value })} />
               <Input label="Office email (optional)" type="email" value={state.branding.contact_email ?? ''} maxLength={200} autoCapitalize="none" spellCheck={false} disabled={readOnly} onChange={(event) => setBranding({ contact_email: event.target.value })} />
               <div className="space-y-1.5 sm:col-span-2">
                 <label htmlFor={`${ids}-address`} className={FIELD_LABEL}>Office address (optional)</label>
-                <Textarea id={`${ids}-address`} rows={2} maxLength={4000} value={state.branding.address ?? ''} disabled={readOnly} onChange={(event) => setBranding({ address: event.target.value })} />
+                <Textarea id={`${ids}-address`} rows={2} maxLength={500} value={state.branding.address ?? ''} disabled={readOnly} onChange={(event) => setBranding({ address: event.target.value })} />
               </div>
               <div className="space-y-1.5 sm:col-span-2">
                 <label htmlFor={`${ids}-hours`} className={FIELD_LABEL}>Office hours (optional)</label>
-                <Textarea id={`${ids}-hours`} rows={2} maxLength={4000} value={state.branding.business_hours ?? ''} disabled={readOnly} onChange={(event) => setBranding({ business_hours: event.target.value })} />
+                <Textarea id={`${ids}-hours`} rows={2} maxLength={500} value={state.branding.business_hours ?? ''} disabled={readOnly} onChange={(event) => setBranding({ business_hours: event.target.value })} />
               </div>
             </div>
           </section>
@@ -195,7 +213,7 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
             <Input label="Site title (optional)" helperText="Shown on browser tabs and in search results. Write %s where each page’s name goes, like “%s | Example Firm”." value={state.seo_metadata.title_template ?? ''} maxLength={200} disabled={readOnly} onChange={(event) => setSeo({ title_template: event.target.value })} />
             <div className="space-y-1.5">
               <label htmlFor={`${ids}-description`} className={FIELD_LABEL}>Site description (optional)</label>
-              <Textarea id={`${ids}-description`} rows={2} maxLength={4000} value={state.seo_metadata.default_description ?? ''} disabled={readOnly} onChange={(event) => setSeo({ default_description: event.target.value })} />
+              <Textarea id={`${ids}-description`} rows={2} maxLength={500} value={state.seo_metadata.default_description ?? ''} disabled={readOnly} onChange={(event) => setSeo({ default_description: event.target.value })} />
             </div>
             <Input label="Picture for shared links (optional, https://)" value={state.seo_metadata.og_image_url ?? ''} maxLength={500} inputMode="url" autoCapitalize="none" spellCheck={false} disabled={readOnly} onChange={(event) => setSeo({ og_image_url: event.target.value })} />
             <label className="flex min-h-11 items-center gap-3 text-sm font-medium text-neutral-800">
@@ -217,7 +235,7 @@ export function WebsiteEditor({ scope, scopeKey, site, pages, readOnly, onSiteSa
                 <Input label="Page name in the menu" value={page.title} maxLength={200} disabled={readOnly} onChange={(event) => updatePage({ title: event.target.value })} />
                 <Input label="Page address" value={page.slug === '/' ? '/' : `/${page.slug}`} disabled readOnly helperText="Set by the template." />
                 <Input label="Search title for this page (optional)" value={page.seo_title} maxLength={200} disabled={readOnly} onChange={(event) => updatePage({ seo_title: event.target.value })} />
-                <Input label="Search description for this page (optional)" value={page.seo_description} maxLength={4000} disabled={readOnly} onChange={(event) => updatePage({ seo_description: event.target.value })} />
+                <Input label="Search description for this page (optional)" value={page.seo_description} maxLength={500} disabled={readOnly} onChange={(event) => updatePage({ seo_description: event.target.value })} />
               </div>
               {page.page_key !== 'home' && (
                 <label className="flex min-h-11 items-center gap-3 text-sm font-medium text-neutral-800">
@@ -289,8 +307,8 @@ function pathFor(pages: WebsiteEditorPage[], key: WebsitePageKey): string {
   return !page || page.slug === '/' ? '/' : `/${page.slug}`;
 }
 
-function ColorField({ label, value, disabled, onChange, feedback }: {
-  label: string; value: string; disabled: boolean; onChange: (value: string) => void; feedback: { tone: 'ok' | 'warn'; text: string } | null;
+function ColorField({ label, value, placeholder, disabled, onChange, feedback }: {
+  label: string; value: string; placeholder: string; disabled: boolean; onChange: (value: string) => void; feedback: { tone: 'ok' | 'warn'; text: string } | null;
 }): ReactElement {
   const id = useId();
   return (
@@ -300,13 +318,13 @@ function ColorField({ label, value, disabled, onChange, feedback }: {
         <input
           type="color"
           aria-label={`${label}: color picker`}
-          value={isHexColor(value) ? value : '#ffffff'}
+          value={isHexColor(value) ? value : placeholder}
           disabled={disabled}
           onChange={(event) => onChange(event.target.value)}
           className="h-11 w-11 shrink-0 cursor-pointer rounded-lg border border-neutral-300 bg-white p-1 sm:h-10 sm:w-10"
         />
         <div className="min-w-0 flex-1">
-          <Input id={id} value={value} placeholder="#1d3a5f" maxLength={7} autoCapitalize="none" spellCheck={false} disabled={disabled}
+          <Input id={id} value={value} placeholder={placeholder} maxLength={7} autoCapitalize="none" spellCheck={false} disabled={disabled}
             aria-describedby={feedback ? `${id}-feedback` : undefined} onChange={(event) => onChange(event.target.value.trim())} />
         </div>
       </div>

@@ -7,7 +7,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { FORM_KIND_LABELS } from '@/lib/website-admin';
 import {
-  ITEM_LIMIT, linkProblem, newSection, SECTION_LIMIT, SECTION_SPECS, text, type FieldSpec, type SectionType, type Values,
+  fieldMax, ITEM_LIMIT, linkProblem, newSection, SECTION_LIMIT, SECTION_SPECS, text, type FieldSpec, type SectionType, type Values,
 } from '@/lib/website-sections';
 import type { WebsiteFormKind, WebsiteListItem, WebsiteSection, WebsiteTemplateKey } from '@/website/types';
 
@@ -21,7 +21,7 @@ function FieldInput({ spec, value, onChange, disabled }: { spec: FieldSpec; valu
     return (
       <div className="space-y-1.5">
         <label htmlFor={id} className={FIELD_LABEL}>{label}</label>
-        <Textarea id={id} rows={3} maxLength={4000} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} />
+        <Textarea id={id} rows={3} maxLength={fieldMax(spec)} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} />
       </div>
     );
   }
@@ -31,7 +31,7 @@ function FieldInput({ spec, value, onChange, disabled }: { spec: FieldSpec; valu
       id={id}
       label={label}
       value={value}
-      maxLength={spec.kind === 'link' ? 500 : 200}
+      maxLength={fieldMax(spec)}
       disabled={disabled}
       inputMode={spec.kind === 'link' ? 'url' : undefined}
       autoCapitalize={spec.kind === 'link' ? 'none' : undefined}

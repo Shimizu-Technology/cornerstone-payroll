@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
+import type { StaffAuthEntitlements } from '@/services/platform-entitlements';
 import { buildNavigationContext, getVisibleNavigationEntries, resolveNavigationEntry, type BuildNavigationContextInput } from './navigation';
 
 // The Website module ships dark: its links appear only once the plan includes it.
@@ -21,12 +22,25 @@ function entries(input: Partial<BuildNavigationContextInput>) {
 const ids = (input: Partial<BuildNavigationContextInput>) => entries(input).map((entry) => entry.id);
 
 describe('Website navigation', () => {
-  it('shows Firm website only to organization and platform admins whose firm plan includes org.website', () => {
-    expect(ids({ user: { role: 'org_admin', organization_modules: ['org.firm_ops', 'org.website'] } })).toContain('firm-website');
-    expect(ids({ user: { role: 'super_admin', organization_modules: ['org.website'] } })).toContain('firm-website');
-    expect(ids({ user: { role: 'org_admin', organization_modules: [] } })).not.toContain('firm-website');
-    expect(ids({ user: { role: 'admin', organization_modules: ['org.website'] } })).not.toContain('firm-website');
-    expect(ids({ user: { role: 'client', organization_modules: ['org.website'] } })).not.toContain('firm-website');
+  it('shows Firm website only to organization and platform admins whose selected organization’s plan includes org.website', () => {
+    const summary = (organizationId: number, modules: string[]) => ({ organization_id: organizationId, organization_modules: modules }) as unknown as StaffAuthEntitlements;
+    const withWebsite = summary(1, ['org.firm_ops', 'org.website']);
+    expect(ids({ user: { role: 'org_admin' }, staffEntitlements: withWebsite })).toContain('firm-website');
+    expect(ids({ user: { role: 'super_admin' }, staffEntitlements: withWebsite })).toContain('firm-website');
+    expect(ids({ user: { role: 'org_admin' }, staffEntitlements: summary(1, ['org.firm_ops']) })).not.toContain('firm-website');
+    expect(ids({ user: { role: 'admin' }, staffEntitlements: withWebsite })).not.toContain('firm-website');
+    expect(ids({ user: { role: 'client' }, staffEntitlements: withWebsite })).not.toContain('firm-website');
+    // The signed-in user's own organization list is never read.
+    expect(ids({ user: { role: 'org_admin', organization_modules: ['org.website'] }, staffEntitlements: null })).not.toContain('firm-website');
+  });
+
+  it('follows a platform admin switching organizations, and hides the link while the summary describes another one', () => {
+    const summary = (organizationId: number, modules: string[]) => ({ organization_id: organizationId, organization_modules: modules }) as unknown as StaffAuthEntitlements;
+    const admin = { role: 'super_admin', organization_id: 1, organization_modules: ['org.website'] };
+    expect(ids({ user: admin, activeOrganizationId: 2, activeCompany: { id: 9, active: true, organization_id: 2 }, staffEntitlements: summary(2, ['org.website']) })).toContain('firm-website');
+    expect(ids({ user: admin, activeOrganizationId: 2, activeCompany: { id: 9, active: true, organization_id: 2 }, staffEntitlements: summary(2, []) })).not.toContain('firm-website');
+    // Switched to organization 2 while the summary still describes organization 1.
+    expect(ids({ user: admin, activeOrganizationId: 2, activeCompany: { id: 9, active: true, organization_id: 2 }, staffEntitlements: summary(1, ['org.website']) })).not.toContain('firm-website');
   });
 
   it('shows a company’s Website only when company.website is known to be in that company’s plan', () => {

@@ -11,7 +11,7 @@ import { Select } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatGuamDateTime } from '@/lib/utils';
 import {
-  FORM_KIND_LABELS, SUBMISSION_STATUS_LABELS, submissionFieldLabel, websiteErrorMessage,
+  choiceLabel, FORM_KIND_LABELS, SUBMISSION_STATUS_LABELS, submissionFieldLabel, websiteErrorMessage,
 } from '@/lib/website-admin';
 import {
   websiteAdminApi, type WebsiteScope, type WebsiteSubmission, type WebsiteSubmissionStatus,
@@ -20,6 +20,8 @@ import { safeEmailHref, safePhoneHref } from '@/website/site-data';
 import type { WebsiteFormKind, WebsiteTemplateKey } from '@/website/types';
 
 const STATUSES = Object.keys(SUBMISSION_STATUS_LABELS) as WebsiteSubmissionStatus[];
+const HEAD = 'px-3! py-3! whitespace-normal!';
+const CELL = 'px-3! py-3! whitespace-normal! text-sm';
 const KINDS = Object.keys(FORM_KIND_LABELS) as WebsiteFormKind[];
 
 function statusFrom(value: string | null): WebsiteSubmissionStatus | undefined {
@@ -160,50 +162,61 @@ export function WebsiteLeads({ scope, readOnly, siteExists, template }: WebsiteL
         <Alert tone="info">{status || kind ? 'No leads match these filters.' : 'No leads yet. Messages from your website’s forms appear here.'}</Alert>
       ) : (
         <div className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
-          <Table stickyHeader containerClassName="max-h-[70vh]" aria-label="Leads and inquiries">
+          {/* Fixed layout: each column keeps its share and long names, emails and subjects wrap inside it,
+              so Open and Erase stay in view on a laptop. Phones scroll sideways past the sticky first column.
+              cn() doesn't merge classes, so the ! versions beat the table cells' own padding and nowrap. */}
+          <Table stickyHeader containerClassName="max-h-[70vh]" className="min-w-[56rem] table-fixed" aria-label="Leads and inquiries" data-testid="website-leads-table">
+            <colgroup>
+              <col className="w-[21%]" />
+              <col className="w-[11%]" />
+              <col className="w-[12%]" />
+              <col className="w-[16%]" />
+              <col className="w-[25%]" />
+              <col className="w-[15%]" />
+            </colgroup>
             <TableHeader>
               <TableRow>
-                <TableHead stickyLeft className="min-w-40 px-3 sm:px-4">From</TableHead>
-                <TableHead className="px-3 sm:px-4">Form</TableHead>
-                <TableHead className="px-3 sm:px-4">Received</TableHead>
-                <TableHead className="px-3 sm:px-4">Status</TableHead>
-                <TableHead className="px-3 sm:px-4">Message</TableHead>
-                <TableHead className="px-3 sm:px-4"><span className="sr-only">Actions</span></TableHead>
+                <TableHead stickyLeft className={HEAD}>From</TableHead>
+                <TableHead className={HEAD}>Form</TableHead>
+                <TableHead className={HEAD}>Received</TableHead>
+                <TableHead className={HEAD}>Status</TableHead>
+                <TableHead className={HEAD}>Message</TableHead>
+                <TableHead className={HEAD}><span className="sr-only">Actions</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody className="bg-white">
               {rows.map((row) => (
                 <TableRow key={row.id} className="bg-white align-top">
-                  <TableCell stickyLeft className="max-w-48 whitespace-normal px-3 py-3 sm:px-4">
-                    <span className="block break-words font-semibold text-neutral-950">{who(row)}</span>
-                    {!row.purged_at && row.submitter_email && <span className="block break-all text-xs text-neutral-600">{row.submitter_email}</span>}
+                  <TableCell stickyLeft className={CELL}>
+                    <span className="block font-semibold text-neutral-950 [overflow-wrap:anywhere]">{who(row)}</span>
+                    {!row.purged_at && row.submitter_email && <span className="mt-0.5 block text-xs text-neutral-600 [overflow-wrap:anywhere]">{row.submitter_email}</span>}
                   </TableCell>
-                  <TableCell className="px-3 py-3 sm:px-4">{FORM_KIND_LABELS[row.form_kind]}</TableCell>
-                  <TableCell className="px-3 py-3 sm:px-4">{formatGuamDateTime(row.submitted_at, { second: undefined })}</TableCell>
-                  <TableCell className="px-3 py-3 sm:px-4">
+                  <TableCell className={CELL}>{FORM_KIND_LABELS[row.form_kind]}</TableCell>
+                  <TableCell className={CELL}>{formatGuamDateTime(row.submitted_at, { second: undefined })}</TableCell>
+                  <TableCell className={CELL}>
                     {readOnly || row.purged_at ? <Badge variant={STATUS_VARIANT[row.status]}>{SUBMISSION_STATUS_LABELS[row.status]}</Badge> : (
                       <Select
                         aria-label={`Status for ${who(row)}`}
                         value={row.status}
                         disabled={savingId !== null}
-                        className="min-w-36"
+                        className="px-2.5!"
                         onChange={(event) => { void changeStatus(row, event.target.value as WebsiteSubmissionStatus); }}
                         options={STATUSES.map((item) => ({ value: item, label: SUBMISSION_STATUS_LABELS[item] }))}
                       />
                     )}
                   </TableCell>
-                  <TableCell className="min-w-56 max-w-80 whitespace-normal px-3 py-3 sm:px-4">
-                    <span className="line-clamp-2 break-words text-neutral-800">{row.purged_at ? 'Personal details erased.' : row.payload.subject || row.payload.message || '—'}</span>
+                  <TableCell className={CELL}>
+                    <span className="line-clamp-2 text-neutral-800 [overflow-wrap:anywhere]">{row.purged_at ? 'Personal details erased.' : row.payload.subject || row.payload.message || '—'}</span>
                     <span className="mt-1 block"><RedactionBadge submission={row} /></span>
                   </TableCell>
-                  <TableCell className="px-3 py-3 sm:px-4">
-                    <div className="flex gap-2">
-                      <Button type="button" variant="outline" onClick={() => setSelected(row)} aria-label={row.purged_at ? `Open erased message received ${formatGuamDateTime(row.submitted_at, { second: undefined })}` : `Open message from ${who(row)}`}>
-                        <Eye aria-hidden="true" className="mr-1.5 h-4 w-4" />Open
+                  <TableCell className={CELL}>
+                    <div className="flex flex-col gap-2">
+                      <Button type="button" variant="outline" className="w-full px-3!" onClick={() => setSelected(row)} aria-label={row.purged_at ? `Open erased message received ${formatGuamDateTime(row.submitted_at, { second: undefined })}` : `Open message from ${who(row)}`}>
+                        <Eye aria-hidden="true" className="mr-1.5 h-4 w-4 shrink-0" />Open
                       </Button>
                       {!readOnly && !row.purged_at && (
-                        <Button type="button" variant="ghost" disabled={purging} onClick={() => setPurgeTarget(row)} aria-label={`Erase message from ${who(row)}`}>
-                          <Eraser aria-hidden="true" className="mr-1.5 h-4 w-4" />Erase
+                        <Button type="button" variant="ghost" className="w-full px-3!" disabled={purging} onClick={() => setPurgeTarget(row)} aria-label={`Erase message from ${who(row)}`}>
+                          <Eraser aria-hidden="true" className="mr-1.5 h-4 w-4 shrink-0" />Erase
                         </Button>
                       )}
                     </div>
@@ -253,10 +266,10 @@ function SubmissionDetail({ submission }: { submission: WebsiteSubmission }): Re
   const { payload } = submission;
   const rows: Array<[string, string | undefined]> = [
     ['Business name', payload.business_name],
-    ['Business type', payload.entity_type],
+    ['Business type', payload.entity_type && choiceLabel(payload.entity_type)],
     ['Tax year', payload.tax_year],
-    ['Preferred contact', payload.preferred_contact],
-    ['Services', payload.services?.join(', ')],
+    ['Preferred contact', payload.preferred_contact && choiceLabel(payload.preferred_contact)],
+    ['Services', payload.services?.map(choiceLabel).join(', ')],
     ['Subject', payload.subject],
     ['Sent from', [submission.source_hostname, payload.source_path].filter(Boolean).join('')],
   ];
@@ -267,9 +280,9 @@ function SubmissionDetail({ submission }: { submission: WebsiteSubmission }): Re
         <dt className="text-neutral-600">Name</dt>
         <dd className="break-words text-neutral-950">{submission.submitter_name || '—'}</dd>
         <dt className="text-neutral-600">Email</dt>
-        <dd className="break-all">{email ? <a href={email} className="font-semibold text-primary-700 underline-offset-4 hover:underline">{submission.submitter_email}</a> : submission.submitter_email || '—'}</dd>
+        <dd className="break-all">{email ? <a href={email} className="inline-flex min-h-11 items-center break-all font-semibold text-primary-700 underline-offset-4 hover:underline">{submission.submitter_email}</a> : submission.submitter_email || '—'}</dd>
         <dt className="text-neutral-600">Phone</dt>
-        <dd className="break-words">{phone ? <a href={phone} className="font-semibold text-primary-700 underline-offset-4 hover:underline">{submission.submitter_phone}</a> : submission.submitter_phone || '—'}</dd>
+        <dd className="break-words">{phone ? <a href={phone} className="inline-flex min-h-11 items-center font-semibold text-primary-700 underline-offset-4 hover:underline">{submission.submitter_phone}</a> : submission.submitter_phone || '—'}</dd>
         {rows.filter(([, value]) => value).map(([label, value]) => (
           <div key={label} className="contents">
             <dt className="text-neutral-600">{label}</dt>

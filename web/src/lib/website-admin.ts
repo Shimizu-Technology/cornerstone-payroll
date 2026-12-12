@@ -68,6 +68,13 @@ export const SUBMISSION_FIELD_LABELS: Record<string, string> = {
   services: 'Services',
 };
 
+/** A form's choice value (sole_proprietor) as words (Sole proprietor); free text passes through unchanged. */
+export function choiceLabel(value: string): string {
+  if (!/^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(value) && !/^[a-z]+$/.test(value)) return value;
+  const words = value.replace(/_/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 export function submissionFieldLabel(field: string): string {
   return SUBMISSION_FIELD_LABELS[field] ?? field.replace(/_/g, ' ');
 }
@@ -182,9 +189,26 @@ export interface WebsiteEditorState {
 }
 
 export interface WebsiteDraft {
-  /** The saved site this draft started from, so a stale draft is noticed. */
-  base_updated_at: string | null;
+  /** The saved site and pages this draft started from (websiteDraftStamp), so a stale draft is noticed. */
+  base_stamp: string;
   state: WebsiteEditorState;
+}
+
+/** When the site and each of its pages were last saved: any save by anyone changes it. */
+export function websiteDraftStamp(site: Pick<WebsiteAdminSite, 'updated_at'>, pages: Pick<WebsiteAdminPage, 'page_key' | 'updated_at'>[]): string {
+  return JSON.stringify([site.updated_at, ...[...pages].sort((a, b) => a.page_key.localeCompare(b.page_key)).map((page) => [page.page_key, page.updated_at])]);
+}
+
+/** A stored draft only when it has the shape the editor needs; anything else is ignored. */
+export function usableDraft(value: unknown): WebsiteDraft | null {
+  if (!value || typeof value !== 'object') return null;
+  const draft = value as Partial<WebsiteDraft>;
+  const state = draft.state as Partial<WebsiteEditorState> | undefined;
+  if (typeof draft.base_stamp !== 'string' || !state || typeof state !== 'object') return null;
+  if (!Array.isArray(state.pages) || !(typeof state.template_key === 'string' && state.template_key in TEMPLATE_LABELS)) return null;
+  if (!state.branding || typeof state.branding !== 'object' || !state.seo_metadata || typeof state.seo_metadata !== 'object') return null;
+  const pagesOk = state.pages.every((page) => page && typeof page === 'object' && PAGE_KEYS.includes(page.page_key) && typeof page.title === 'string' && Array.isArray(page.sections));
+  return pagesOk ? draft as WebsiteDraft : null;
 }
 
 export function websiteDraftKey(scopeKey: string): string {
@@ -225,13 +249,16 @@ export function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-const TEMPLATE_DEFAULT_PRIMARY: Record<WebsiteTemplateKey, string> = { accounting_tax_firm: '#1d3a5f', employer_business: '#7c2d12' };
-const TEMPLATE_DEFAULT_ACCENT: Record<WebsiteTemplateKey, string> = { accounting_tax_firm: '#a16207', employer_business: '#0f766e' };
+/** Each template's own colors (PublicWebsite's defaults), shown as the color fields' examples. */
+export const TEMPLATE_COLOR_DEFAULTS: Record<WebsiteTemplateKey, { primary: string; accent: string }> = {
+  accounting_tax_firm: { primary: '#1d3a5f', accent: '#a16207' },
+  employer_business: { primary: '#7c2d12', accent: '#0f766e' },
+};
 
 /** How readable the brand color is on buttons, and what the site does about it. */
 export function primaryColorFeedback(color: string, template: WebsiteTemplateKey): { tone: 'ok' | 'warn'; text: string } {
-  if (!isHexColor(color)) return { tone: 'warn', text: 'Enter a color like #1d3a5f. Until then the template’s own color is used.' };
-  const colors = siteColors(color, undefined, { primary: TEMPLATE_DEFAULT_PRIMARY[template], accent: TEMPLATE_DEFAULT_ACCENT[template] });
+  if (!isHexColor(color)) return { tone: 'warn', text: `Enter a color like ${TEMPLATE_COLOR_DEFAULTS[template].primary}. Until then the template’s own color is used.` };
+  const colors = siteColors(color, undefined, TEMPLATE_COLOR_DEFAULTS[template]);
   const white = contrastRatio(color, '#ffffff');
   if (colors.primary !== color.toLowerCase()) {
     return { tone: 'warn', text: `Text can’t be read clearly on this color (${white.toFixed(1)}:1), so the site uses the template’s color instead. Choose a darker or lighter color.` };

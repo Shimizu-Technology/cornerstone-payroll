@@ -19,7 +19,7 @@ import { useEntitlements } from '@/hooks/useEntitlements';
 import { readSessionDraft } from '@/lib/session-draft';
 import { cn } from '@/lib/utils';
 import {
-  sitesBaseDomain, websiteDraftKey, websiteErrorCode, websiteTab, WEBSITE_TAB_LABELS, WEBSITE_TABS, type WebsiteDraft, type WebsiteTab,
+  sitesBaseDomain, usableDraft, websiteDraftKey, websiteErrorCode, websiteTab, WEBSITE_TAB_LABELS, WEBSITE_TABS, type WebsiteDraft, type WebsiteTab,
 } from '@/lib/website-admin';
 import { ApiError } from '@/services/api';
 import {
@@ -47,13 +47,9 @@ type LoadState =
 export function WebsiteAdmin({ mode }: { mode: 'organization' | 'company' }): ReactElement {
   const { user, isSuperAdmin, isClient, isClientViewer } = useAuth();
   const { activeOrganizationId } = useCompany();
-  const { staff, entitlesCompanyModule } = useEntitlements();
+  const { entitlesCompanyModule, entitlesOrganizationModule } = useEntitlements();
   const { companyId: companyParam } = useParams();
-  const [params] = useSearchParams();
-  const requestedOrganization = Number(params.get('organization'));
-  const organizationId = isSuperAdmin && Number.isSafeInteger(requestedOrganization) && requestedOrganization > 0
-    ? requestedOrganization
-    : activeOrganizationId ?? user?.organization_id ?? null;
+  const organizationId = activeOrganizationId ?? user?.organization_id ?? null;
   const companyId = Number(companyParam);
 
   const scope = useMemo<WebsiteScope | null>(() => {
@@ -62,11 +58,9 @@ export function WebsiteAdmin({ mode }: { mode: 'organization' | 'company' }): Re
   }, [mode, organizationId, companyId]);
 
   // Dark until the plan includes Website: org.website for the firm, company.website for this company.
-  // A platform admin opening another organization (?organization=) leaves that check to the server.
+  // Platform admins get no shortcut: the summary for the selected organization must list it.
   const entitled = mode === 'organization'
-    ? staff && staff.organization_id === organizationId
-      ? staff.organization_modules.includes('org.website')
-      : isSuperAdmin || user?.organization_modules?.includes('org.website') === true
+    ? entitlesOrganizationModule('org.website', organizationId)
     : entitlesCompanyModule('company.website', companyId);
   const roleAllowed = mode === 'organization'
     ? user?.role === 'org_admin' || isSuperAdmin
@@ -126,7 +120,11 @@ function WebsiteWorkspace({ scope, readOnly, canManageSwitch }: { scope: Website
   useEffect(() => {
     const controller = new AbortController();
     websiteAdminApi.overview(scope, controller.signal)
-      .then((overview) => { if (!controller.signal.aborted) setState({ kind: 'ready', overview }); })
+      .then((overview) => {
+        if (controller.signal.aborted) return;
+        // An advisory plan permits Website without including it: that stays dark too.
+        setState(overview.entitled ? { kind: 'ready', overview } : { kind: 'not_in_plan' });
+      })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         if (websiteErrorCode(error) === 'module_not_entitled') setState({ kind: 'not_in_plan' });
@@ -179,7 +177,7 @@ function WebsiteWorkspace({ scope, readOnly, canManageSwitch }: { scope: Website
   const { overview } = state;
   const site = overview.site;
   const baseDomain = sitesBaseDomain(overview.sites_base_domain, site);
-  const hasDraft = Boolean(readSessionDraft<WebsiteDraft>(websiteDraftKey(scopeKey)));
+  const hasDraft = Boolean(usableDraft(readSessionDraft<WebsiteDraft>(websiteDraftKey(scopeKey))));
   const dangling = overview.domains.filter((domain) => domain.dangling_dns_warning);
   const setSite = (next: WebsiteAdminSite, pages?: WebsiteAdminPage[] | null) => setState((current) => current.kind === 'ready'
     ? { kind: 'ready', overview: { ...current.overview, site: next, pages: pages ?? current.overview.pages } }

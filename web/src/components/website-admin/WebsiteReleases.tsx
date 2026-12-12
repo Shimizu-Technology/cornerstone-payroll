@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactElement } from 'react';
 import { Link } from 'react-router';
 import { CircleCheck, CircleX, ExternalLink, RotateCcw, Upload } from 'lucide-react';
 import { TaxDialog } from '@/components/tax/TaxFormParts';
@@ -60,6 +60,16 @@ export function WebsiteReleases({ scope, readOnly, hasUnsavedDraft, contentHref,
 
   const reload = useCallback(() => setAttempt((value) => value + 1), []);
   const building = status?.building_release ?? releases?.find((release) => release.status === 'building') ?? null;
+
+  // When a build finishes (live or failed), the page's status line and the address lock
+  // change too, so the page reloads its overview once.
+  const wasBuilding = useRef(false);
+  const buildingNow = Boolean(building);
+  useEffect(() => {
+    if (!releases) return;
+    if (wasBuilding.current && !buildingNow) onPublished();
+    wasBuilding.current = buildingNow;
+  }, [buildingNow, releases, onPublished]);
 
   // While a release builds, check back until it's live or failed.
   useEffect(() => {

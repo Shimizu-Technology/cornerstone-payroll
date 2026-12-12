@@ -51,7 +51,8 @@ export interface WebsiteAdminPage {
 export interface WebsiteDnsRecord {
   type: string;
   name: string;
-  value: string;
+  /** Null for the routing record until the platform's website domain is configured. */
+  value: string | null;
   apex_note?: string;
 }
 

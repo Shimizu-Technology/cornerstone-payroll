@@ -38,9 +38,13 @@ async function loadSwitch(scope: WebsiteScope, signal: AbortSignal): Promise<Swi
   }
   const status = await moduleSwitchesApi.get(scope.companyId, signal);
   const item = status.modules.find((entry) => entry.key === COMPANY_KEY);
+  // As for the firm switch: once company.website leaves the plan, turning on is refused, so say so instead of offering it.
+  const notInPlan = item?.combined_status === 'not_in_plan';
   return item ? {
     on: item.on, expectedId: item.latest_id, turnedOnAt: item.on ? item.history.find((change) => change.on)?.at ?? null : null,
-    readiness: [], blocker: item.activation_blocker, history: item.history,
+    readiness: [],
+    blocker: notInPlan ? item.activation_blocker ?? 'Website isn’t part of this company’s plan.' : item.activation_blocker,
+    history: item.history,
   } : null;
 }
 

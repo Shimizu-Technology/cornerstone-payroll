@@ -2,8 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '@/services/api';
 import type { WebsiteRelease } from '@/services/website-admin';
-import { primaryColorFeedback, releaseDisplay, siteHostFor, sitesBaseDomain, websiteErrorMessage } from './website-admin';
-import { cleanSections, sectionProblems } from './website-sections';
+import { choiceLabel, primaryColorFeedback, releaseDisplay, siteHostFor, sitesBaseDomain, usableDraft, websiteDraftStamp, websiteErrorMessage } from './website-admin';
+import { cleanSections, fieldMax, httpsUrlProblem, linkProblem, SECTION_SPECS, sectionProblems } from './website-sections';
 
 const release = (overrides: Partial<WebsiteRelease>): WebsiteRelease => ({
   id: 1, version_number: 1, status: 'live', current: false, rollback_eligible: false, content_sha256: null, file_count: null,
@@ -47,5 +47,50 @@ describe('website admin helpers', () => {
     expect(sectionProblems([{ type: 'cta_banner', heading: 'Call us', cta_url: 'data:text/html,x' }], 'Home'))
       .toEqual(['Home, section 1 (Call to action): button link must start with https:// or /.']);
     expect(cleanSections([{ type: 'rich_text', heading: '', body: 'Hello' }])).toEqual([{ type: 'rich_text', body: 'Hello' }]);
+  });
+
+  it('refuses links and pictures with a user name or password, as the API does', () => {
+    expect(linkProblem('https://user:secret@example.test/page')).not.toBeNull();
+    expect(linkProblem('https://example.test/page')).toBeNull();
+    expect(linkProblem('/contact')).toBeNull();
+    expect(httpsUrlProblem('https://user@example.test/logo.png')).not.toBeNull();
+    expect(httpsUrlProblem('http://example.test/logo.png')).not.toBeNull();
+    expect(httpsUrlProblem('/logo.png')).not.toBeNull();
+    expect(httpsUrlProblem('https://cdn.example.test/logo.png')).toBeNull();
+    expect(httpsUrlProblem('')).toBeNull();
+  });
+
+  it('matches the API’s length limits for each section field', () => {
+    const limit = (type: keyof typeof SECTION_SPECS, key: string) => fieldMax(SECTION_SPECS[type].fields.find((field) => field.key === key)!);
+    expect(limit('hero', 'subheading')).toBe(200);
+    expect(limit('contact_details', 'address')).toBe(200);
+    expect(limit('contact_details', 'hours')).toBe(200);
+    expect(limit('contact_details', 'note')).toBe(4000);
+    expect(limit('rich_text', 'body')).toBe(4000);
+    expect(limit('cta_banner', 'cta_url')).toBe(500);
+  });
+
+  it('only restores a draft that has the editor’s shape', () => {
+    const state = { template_key: 'employer_business', branding: {}, seo_metadata: {}, pages: [{ page_key: 'home', title: 'Home', sections: [] }] };
+    expect(usableDraft({ base_stamp: 's', state })).not.toBeNull();
+    expect(usableDraft({ base_stamp: 's', state: { ...state, pages: 'oops' } })).toBeNull();
+    expect(usableDraft({ base_stamp: 's', state: { ...state, template_key: 'other' } })).toBeNull();
+    expect(usableDraft({ base_stamp: 's', state: { ...state, pages: [{ page_key: 'blog', title: 'x', sections: [] }] } })).toBeNull();
+    expect(usableDraft({ base_updated_at: null, state })).toBeNull();
+    expect(usableDraft('nonsense')).toBeNull();
+  });
+
+  it('changes the draft stamp when any page is saved, not only the site', () => {
+    const site = { updated_at: '2026-12-01T00:00:00Z' };
+    const before = websiteDraftStamp(site, [{ page_key: 'home', updated_at: 'a' }, { page_key: 'about', updated_at: 'b' }]);
+    expect(websiteDraftStamp(site, [{ page_key: 'about', updated_at: 'b' }, { page_key: 'home', updated_at: 'a' }])).toBe(before);
+    expect(websiteDraftStamp(site, [{ page_key: 'home', updated_at: 'a' }, { page_key: 'about', updated_at: 'c' }])).not.toBe(before);
+  });
+
+  it('turns form choice values into words and leaves free text alone', () => {
+    expect(choiceLabel('sole_proprietor')).toBe('Sole proprietor');
+    expect(choiceLabel('business_tax_return')).toBe('Business tax return');
+    expect(choiceLabel('email')).toBe('Email');
+    expect(choiceLabel('Payroll for 12 people')).toBe('Payroll for 12 people');
   });
 });

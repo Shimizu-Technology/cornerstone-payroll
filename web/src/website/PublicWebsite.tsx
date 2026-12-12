@@ -214,13 +214,14 @@ function SiteHeader({ siteName, logoUrl, homePath, pages, colors, homeActive, na
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
-      <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-2 sm:px-6">
-        <Link to={homePath} className="flex min-h-11 min-w-0 items-center gap-3 text-lg font-semibold" style={{ color: colors.ink }}>
+      {/* The name keeps at least 12rem (or the full width); a menu that doesn't fit beside it moves to its own line. */}
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 sm:px-6">
+        <Link to={homePath} className="flex min-h-11 min-w-[min(12rem,100%)] items-center gap-3 text-lg font-semibold" style={{ color: colors.ink }}>
           {safeLogo && <img src={safeLogo} alt="" className="h-9 w-9 shrink-0 rounded object-contain" />}
           <span className="truncate">{siteName}</span>
         </Link>
         <nav aria-label={navLabel} className="hidden md:block">
-          <ul className="flex items-center gap-1">{navLinks}</ul>
+          <ul className="flex flex-wrap items-center gap-1">{navLinks}</ul>
         </nav>
         <button
           type="button"

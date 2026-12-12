@@ -5,7 +5,8 @@ import type { WebsiteSection } from '@/website/types';
 
 export type SectionType = WebsiteSection['type'];
 export type FieldKind = 'text' | 'long' | 'link';
-export interface FieldSpec { key: string; label: string; kind: FieldKind; required?: boolean }
+/** max mirrors the API's length limit: 200 for one-line text, 4000 for body, intro, note, description and answer. */
+export interface FieldSpec { key: string; label: string; kind: FieldKind; required?: boolean; max?: number }
 
 export const ITEM_LIMIT = 24;
 export const SECTION_LIMIT = 30;
@@ -16,7 +17,7 @@ export const SECTION_SPECS: Record<SectionType, { label: string; fields: FieldSp
     fields: [
       { key: 'eyebrow', label: 'Small line above the heading', kind: 'text' },
       { key: 'heading', label: 'Heading', kind: 'text', required: true },
-      { key: 'subheading', label: 'Text under the heading', kind: 'long' },
+      { key: 'subheading', label: 'Text under the heading', kind: 'long', max: 200 },
       { key: 'cta_label', label: 'Button text', kind: 'text' },
       { key: 'cta_url', label: 'Button link', kind: 'link' },
       { key: 'secondary_cta_label', label: 'Second button text', kind: 'text' },
@@ -75,8 +76,8 @@ export const SECTION_SPECS: Record<SectionType, { label: string; fields: FieldSp
       { key: 'heading', label: 'Heading', kind: 'text' },
       { key: 'phone', label: 'Phone', kind: 'text' },
       { key: 'email', label: 'Email', kind: 'text' },
-      { key: 'address', label: 'Address', kind: 'long' },
-      { key: 'hours', label: 'Office hours', kind: 'long' },
+      { key: 'address', label: 'Address', kind: 'long', max: 200 },
+      { key: 'hours', label: 'Office hours', kind: 'long', max: 200 },
       { key: 'note', label: 'Note', kind: 'long' },
     ],
   },
@@ -101,8 +102,32 @@ export const SECTION_SPECS: Record<SectionType, { label: string; fields: FieldSp
 
 const LINK = /^(?:https:\/\/[^\s<>]+|\/(?!\/)[A-Za-z0-9\-._~/?#=&%]*)$/;
 
+/** The field's length limit on the API. */
+export function fieldMax(spec: FieldSpec): number {
+  return spec.max ?? (spec.kind === 'link' ? 500 : spec.kind === 'long' ? 4000 : 200);
+}
+
+/** An https:// address with a host and no user name or password in it, as the API and safeHttpsUrl require. */
+function httpsUrlOk(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && Boolean(url.hostname) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 export function linkProblem(value: string): string | null {
-  return value && !LINK.test(value) ? 'Use a link that starts with https:// or a page path like /contact.' : null;
+  if (!value) return null;
+  if (LINK.test(value) && (value.startsWith('/') || httpsUrlOk(value))) return null;
+  return 'Use a link that starts with https:// or a page path like /contact.';
+}
+
+/** For a picture or logo: https:// only, never a page path. */
+export function httpsUrlProblem(value: string | undefined): string | null {
+  const trimmed = value?.trim() ?? '';
+  if (!trimmed) return null;
+  return httpsUrlOk(trimmed) && !/[\s<>]/.test(trimmed) ? null : 'use a full address that starts with https://, with no user name or password in it.';
 }
 
 export type Values = Record<string, unknown>;

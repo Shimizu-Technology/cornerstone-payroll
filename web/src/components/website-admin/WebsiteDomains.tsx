@@ -11,6 +11,9 @@ import { formatGuamDateTime } from '@/lib/utils';
 import { DNS_STATUS_LABELS, SSL_STATUS_LABELS, websiteErrorCode, websiteErrorMessage } from '@/lib/website-admin';
 import { websiteAdminApi, type WebsiteDnsRecord, type WebsiteDomain, type WebsiteScope } from '@/services/website-admin';
 
+/** Only these can be checked; the API refuses a check on any other (domain_not_checkable). */
+const CHECKABLE = new Set(['pending', 'failed']);
+
 const HOSTNAME = /^(?:(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?!xn--)[a-z]{2,63}$/;
 
 function hostnameProblem(value: string): string | null {
@@ -204,9 +207,11 @@ export function WebsiteDomains({ scope, readOnly, publishingOn, siteExists, addr
                   </div>
                   {!readOnly && (
                     <div className="flex flex-col gap-2 sm:flex-row">
-                      <Button type="button" variant="outline" loading={checkingId === domain.id} disabled={!publishingOn || checkingId !== null} onClick={() => { void verify(domain); }}>
-                        <RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Check DNS
-                      </Button>
+                      {CHECKABLE.has(domain.dns_status) && (
+                        <Button type="button" variant="outline" loading={checkingId === domain.id} disabled={!publishingOn || checkingId !== null} onClick={() => { void verify(domain); }}>
+                          <RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Check DNS
+                        </Button>
+                      )}
                       <Button type="button" variant="ghost" disabled={removing} onClick={() => setRemoveTarget(domain)}>
                         <Trash2 aria-hidden="true" className="mr-2 h-4 w-4" />Remove
                       </Button>
@@ -278,7 +283,11 @@ function DnsRecordCard({ title, record, note }: { title: string; record: Website
         <dt className="text-neutral-600">Name (host)</dt>
         <dd className="min-w-0"><CopyValue value={record.name} label={`${record.type} record name`} /></dd>
         <dt className="text-neutral-600">Value (points to)</dt>
-        <dd className="min-w-0"><CopyValue value={record.value} label={`${record.type} record value`} /></dd>
+        <dd className="min-w-0">
+          {record.value
+            ? <CopyValue value={record.value} label={`${record.type} record value`} />
+            : <span className="text-neutral-700">Not ready yet: the platform’s website address isn’t set up. A platform administrator sets it up; check back afterwards.</span>}
+        </dd>
       </dl>
       {note && <p className="mt-2 text-sm text-neutral-600">{note}</p>}
     </div>

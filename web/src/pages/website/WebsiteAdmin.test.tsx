@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   WebsiteAdminPage, WebsiteAdminSite, WebsiteDomain, WebsiteOverview, WebsitePublishingStatus, WebsiteRelease, WebsiteSubmission,
 } from '@/services/website-admin';
+import { editorStateFrom, websiteDraftStamp } from '@/lib/website-admin';
 import { WebsiteAdmin } from './WebsiteAdmin';
 
 // Every name, address and domain here is fictional; domains use the reserved example.test space.
@@ -21,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   companySwitches: { get: vi.fn(), update: vi.fn() },
   auth: { role: 'org_admin', clientViewer: false, organizationModules: ['org.firm_ops', 'org.website'] as string[] },
   entitlesCompany: vi.fn(),
+  entitlesOrganization: vi.fn(),
 }));
 
 const ApiError = vi.hoisted(() => class ApiError extends Error {
@@ -53,6 +55,7 @@ vi.mock('@/hooks/useEntitlements', () => ({
   useEntitlements: () => ({
     staff: mocks.auth.role === 'client' ? null : { organization_id: 1, organization_modules: mocks.auth.organizationModules },
     entitlesCompanyModule: mocks.entitlesCompany,
+    entitlesOrganizationModule: mocks.entitlesOrganization,
   }),
 }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
@@ -163,6 +166,7 @@ beforeEach(() => {
   mocks.auth.clientViewer = false;
   mocks.auth.organizationModules = ['org.firm_ops', 'org.website'];
   mocks.entitlesCompany.mockReturnValue(true);
+  mocks.entitlesOrganization.mockImplementation((key: string, organizationId: number) => organizationId === 1 && mocks.auth.organizationModules.includes(key));
   mocks.website.overview.mockResolvedValue(overview());
   mocks.website.publishing.mockResolvedValue(publishingStatus());
   mocks.website.releases.mockResolvedValue({ releases: [release({ id: 42, version_number: 2, current: true, rollback_eligible: false }), release()] });
@@ -419,7 +423,7 @@ describe('WebsiteAdmin publish and rollback', () => {
   });
 
   it('warns that unsaved editor changes aren’t published, and explains what blocks publishing', async () => {
-    window.sessionStorage.setItem('website-draft:org-1', JSON.stringify({ base_updated_at: null, state: {} }));
+    window.sessionStorage.setItem('website-draft:org-1', JSON.stringify({ base_stamp: 'x', state: { template_key: 'accounting_tax_firm', branding: {}, seo_metadata: {}, pages: [] } }));
     mocks.website.publishing.mockResolvedValue(publishingStatus({
       publishing_on: false,
       readiness_checks: [{ key: 'website_publishing_on', label: 'Website publishing is on', status: 'failed' }],
@@ -524,5 +528,148 @@ describe('WebsiteAdmin leads inbox', () => {
     await waitFor(() => expect(mocks.website.purgeSubmission).toHaveBeenCalledTimes(1));
     expect(await screen.findByText('Erased')).toBeTruthy();
     expect(screen.queryByText('visitor@example.test')).toBeNull();
+  });
+});
+
+describe('WebsiteAdmin R1 follow-ups', () => {
+  it('gives a platform admin no shortcut: it waits for the plan and sends nothing meanwhile', async () => {
+    mocks.auth.role = 'super_admin';
+    mocks.entitlesOrganization.mockReturnValue(undefined);
+    renderAt('/settings/website');
+    expect(screen.getByText('Checking the plan')).toBeTruthy();
+    expect(mocks.website.overview).not.toHaveBeenCalled();
+    cleanup();
+
+    mocks.entitlesOrganization.mockReturnValue(false);
+    renderAt('/settings/website');
+    expect(await screen.findByText(/A website isn’t part of your firm’s plan/)).toBeTruthy();
+    expect(mocks.website.overview).not.toHaveBeenCalled();
+  });
+
+  it('stays dark when the server says Website is only permitted by an advisory plan, not entitled', async () => {
+    mocks.website.overview.mockResolvedValue(overview({ entitled: false, permitted: true }));
+    renderAt('/settings/website');
+    expect(await screen.findByText(/A website isn’t part of your firm’s plan/)).toBeTruthy();
+    expect(screen.queryByRole('navigation', { name: 'Website settings' })).toBeNull();
+    expect(mocks.orgSwitches.get).not.toHaveBeenCalled();
+  });
+
+  it('saves the template before the pages when moving to the tax firm template, and pages first when leaving it', async () => {
+    const order: string[] = [];
+    mocks.website.saveSite.mockImplementation(async (_scope, input) => { order.push('site'); return { site: site({ ...input }), pages: pages() }; });
+    mocks.website.savePage.mockImplementation(async (_scope, pageKey, input) => { order.push(`page:${pageKey}`); return { page: { ...pages().find((item) => item.page_key === pageKey)!, ...input } }; });
+    mocks.website.overview.mockResolvedValue(overview({ site: site({ template_key: 'employer_business' }) }));
+    const user = userEvent.setup();
+    const view = renderAt('/settings/website?tab=content&page=contact');
+    await user.click(await screen.findByRole('radio', { name: 'Accounting & tax firm' }));
+    await user.selectOptions(screen.getByLabelText('Which form'), 'business_tax_inquiry');
+    await user.click(screen.getByRole('button', { name: /Save changes/ }));
+    await waitFor(() => expect(order).toEqual(['site', 'page:contact']));
+    view.unmount();
+    window.sessionStorage.clear();
+
+    order.length = 0;
+    mocks.website.overview.mockResolvedValue(overview());
+    renderAt('/settings/website?tab=content&page=about');
+    await user.click(await screen.findByRole('radio', { name: 'Small business employer' }));
+    await user.clear(screen.getByLabelText('Heading (optional)'));
+    await user.type(screen.getByLabelText('Heading (optional)'), 'Who we are');
+    await user.click(screen.getByRole('button', { name: /Save changes/ }));
+    await waitFor(() => expect(order).toEqual(['page:about', 'site']));
+  });
+
+  it('marks a restored draft stale when another admin saved only a page since', async () => {
+    const draftState = editorStateFrom(site(), pages());
+    draftState.pages[1] = { ...draftState.pages[1], title: 'About the firm' };
+    window.sessionStorage.setItem('website-draft:org-1', JSON.stringify({ base_stamp: websiteDraftStamp(site(), pages()), state: draftState }));
+    const newer = pages().map((item) => (item.page_key === 'services' ? { ...item, updated_at: '2026-12-09T00:00:00Z' } : item));
+    mocks.website.overview.mockResolvedValue(overview({ pages: newer }));
+    renderAt('/settings/website?tab=content&page=about');
+    expect(await screen.findByText(/someone saved the website since you started/)).toBeTruthy();
+  });
+
+  it('ignores a draft in the wrong shape and shows the saved site', async () => {
+    window.sessionStorage.setItem('website-draft:org-1', JSON.stringify({ base_stamp: 'x', state: { template_key: 'accounting_tax_firm', pages: 'oops' } }));
+    renderAt('/settings/website?tab=content');
+    expect(((await screen.findByLabelText('Heading')) as HTMLInputElement).value).toBe('Trusted tax help');
+    expect(screen.queryByText(/We kept your unsaved changes/)).toBeNull();
+  });
+
+  it('uses the template’s own colors as the color examples', async () => {
+    mocks.website.overview.mockResolvedValue(overview({ site: site({ template_key: 'employer_business' }) }));
+    renderAt('/settings/website?tab=content');
+    expect((await screen.findByLabelText('Brand color (optional)')).getAttribute('placeholder')).toBe('#7c2d12');
+    expect(screen.getByLabelText('Accent color (optional)').getAttribute('placeholder')).toBe('#0f766e');
+  });
+
+  it('refuses a logo address with a user name and password in it', async () => {
+    const user = userEvent.setup();
+    renderAt('/settings/website?tab=content');
+    await user.type(await screen.findByLabelText('Logo web address (optional, https://)'), 'https://user:secret@example.test/logo.png');
+    await user.click(screen.getByRole('button', { name: /Save changes/ }));
+    expect(await screen.findByText(/Logo web address: use a full address that starts with https:\/\//)).toBeTruthy();
+    expect(mocks.website.saveSite).not.toHaveBeenCalled();
+  });
+
+  it('reloads the page’s status once a running publish finishes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const building = release({ id: 43, version_number: 3, status: 'building', current: false, rollback_eligible: false, published_at: null });
+      mocks.website.publishing.mockResolvedValueOnce(publishingStatus({ building_release: building }));
+      mocks.website.releases.mockResolvedValueOnce({ releases: [building] });
+      renderAt('/settings/website?tab=publish');
+      expect(await screen.findByText(/Release 3 is being published/)).toBeTruthy();
+      const before = mocks.website.overview.mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(4500); });
+      await waitFor(() => expect(mocks.website.overview.mock.calls.length).toBe(before + 1));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('offers Check DNS only for domains that can still be checked, and never a copy of a missing address', async () => {
+    const waiting = domain({ id: 32, hostname: 'shop.example-firm.test', verification: {
+      txt_record: { type: 'TXT', name: '_site-verify.shop.example-firm.test', value: 'token-2' },
+      routing_record: { type: 'CNAME', name: 'shop.example-firm.test', value: null },
+    } });
+    mocks.website.domains.mockResolvedValue({ custom_domain_limit: 2, active_claims_count: 2, domains: [domain({ dns_status: 'verified', ssl_status: 'pending' }), waiting] });
+    renderAt('/settings/website?tab=domains');
+    const verified = await screen.findByTestId('website-domain-31');
+    expect(within(verified).queryByRole('button', { name: /Check DNS/ })).toBeNull();
+    const pending = screen.getByTestId('website-domain-32');
+    expect(within(pending).getByRole('button', { name: /Check DNS/ })).toBeTruthy();
+    expect(within(pending).getByText(/Not ready yet: the platform’s website address isn’t set up/)).toBeTruthy();
+    expect(within(pending).queryByRole('button', { name: 'Copy CNAME record value' })).toBeNull();
+    expect(within(pending).queryByText('null')).toBeNull();
+  });
+
+  it('refuses to offer company publishing once company.website leaves the plan', async () => {
+    mocks.auth.role = 'admin';
+    mocks.website.overview.mockResolvedValue(overview({ scope: 'company', company_id: 7, publishing_on: false }));
+    mocks.companySwitches.get.mockResolvedValue({ practice_copy: false, guam_today: '2026-12-12', modules: [{
+      key: 'company.website.publishing', label: 'Website publishing', on: false, latest_id: null, parent_label: null, parent_on: true,
+      required_checks: {}, activation_blocker: null, combined_status: 'not_in_plan', missed_notifications: 0, history: [],
+    }] });
+    renderAt('/companies/7/website');
+    expect(await screen.findByText('Website isn’t part of this company’s plan.')).toBeTruthy();
+    expect((screen.getByRole('button', { name: /Turn on/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('shows form choices as words and makes the email and phone links full-size tap targets', async () => {
+    mocks.website.submissions.mockResolvedValue({ submissions: [submission({
+      form_kind: 'business_tax_inquiry',
+      payload: { entity_type: 'sole_proprietor', preferred_contact: 'phone', services: ['business_tax_return', 'bookkeeping'], message: 'Hello' },
+      redacted_sensitive_patterns: false,
+    })] });
+    const user = userEvent.setup();
+    renderAt('/settings/website?tab=leads');
+    await user.click(await screen.findByRole('button', { name: 'Open message from Sample Visitor' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Sole proprietor')).toBeTruthy();
+    expect(within(dialog).getByText('Preferred contact').nextElementSibling?.textContent).toBe('Phone');
+    expect(within(dialog).getByText('Business tax return, Bookkeeping')).toBeTruthy();
+    expect(within(dialog).queryByText(/sole_proprietor|business_tax_return/)).toBeNull();
+    expect(within(dialog).getByRole('link', { name: 'visitor@example.test' }).className).toContain('min-h-11');
+    expect(within(dialog).getByRole('link', { name: '671-555-0100' }).className).toContain('min-h-11');
   });
 });
