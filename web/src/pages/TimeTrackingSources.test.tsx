@@ -15,12 +15,14 @@ const apiMocks = vi.hoisted(() => ({
   create: vi.fn(),
   deactivate: vi.fn(),
   testConnection: vi.fn(),
+  refreshCompanies: vi.fn(),
 }));
 
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({
     activeCompanyId: 7,
     activeCompany: { id: 7, name: 'Cornerstone Client' },
+    refreshCompanies: apiMocks.refreshCompanies,
   }),
 }));
 
@@ -66,9 +68,27 @@ describe('TimeTrackingSources AIRE account connection', () => {
     render(<TimeTrackingSources />);
     await userEvent.setup().click(await screen.findByRole('button', { name: 'Save source' }));
     await waitFor(() => expect(apiMocks.update).toHaveBeenCalled());
+    // The staff menu's Review time history depends on an active AIRE source, so the companies list reloads.
+    await waitFor(() => expect(apiMocks.refreshCompanies).toHaveBeenCalledTimes(1));
     const payload = apiMocks.update.mock.calls[0][1];
     if (sourceType === 'custom') expect(payload.authorization_origin).toBe('https://neutral.example.test');
     else expect(payload).not.toHaveProperty('authorization_origin');
+  });
+
+  it('reloads the companies list after deactivating a source, but not after a failed save', async () => {
+    apiMocks.getAireAccountLink.mockResolvedValue({ account_link: { connected: false } });
+    apiMocks.update.mockRejectedValue(new Error('Could not save.'));
+    apiMocks.deactivate.mockResolvedValue({});
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const user = userEvent.setup();
+    render(<TimeTrackingSources />);
+    await user.click(await screen.findByRole('button', { name: 'Save source' }));
+    expect(await screen.findByText('Could not save.')).toBeTruthy();
+    expect(apiMocks.refreshCompanies).not.toHaveBeenCalled();
+
+    await user.click(screen.getAllByRole('button', { name: /Deactivate/ })[0]);
+    await waitFor(() => expect(apiMocks.deactivate).toHaveBeenCalledWith(4));
+    await waitFor(() => expect(apiMocks.refreshCompanies).toHaveBeenCalledTimes(1));
   });
 
   it('explains the pause and disables connect, test and save for a client with no source', async () => {

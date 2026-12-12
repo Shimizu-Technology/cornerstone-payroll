@@ -12,6 +12,13 @@ vi.mock('@/services/staff-employee-lifecycle', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/services/staff-employee-lifecycle')>(),
   staffEmployeeLifecycleApi: { retryActivation: lifecycleMocks.retry, revertActivation: lifecycleMocks.revert },
 }));
+const authMocks = vi.hoisted(() => ({ capabilities: [] as string[], signedIn: false }));
+vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/contexts/AuthContext')>(),
+  useOptionalAuth: () => authMocks.signedIn
+    ? { isAdmin: false, hasCapability: (capability: string) => authMocks.capabilities.includes(capability) }
+    : null,
+}));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
 vi.mock('@/services/operating-profile', () => ({
   operatingProfileApi: { get: vi.fn(), update: vi.fn(), updatePrimaryHoursSource: vi.fn() },
@@ -73,6 +80,8 @@ async function fillDraft() {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  authMocks.signedIn = false;
+  authMocks.capabilities = [];
   vi.mocked(operatingProfileApi.get).mockResolvedValue(fixture);
 });
 
@@ -396,6 +405,8 @@ describe('Client operating profile editor', () => {
   });
 
   it('shows the real state of a setting the employee app switch controls and links there', async () => {
+    authMocks.signedIn = true;
+    authMocks.capabilities = ['manage_employee_app_switch'];
     const subdomain: CatalogEntry = { ...baseEntry, requires: [], id: 'subdomain_enabled', label: 'Company web address for the employee app',
       section: 'platform', storage: 'option', type: 'boolean', default: false, allowed: [true, false], locked_until_milestone: 4,
       managed_by_employee_app_switch: true };
@@ -413,6 +424,23 @@ describe('Client operating profile editor', () => {
     expect(link.parentElement?.textContent).toBe('On ·Change on Turn employee app on or off');
     // Milestone-locked settings the switch doesn't control (time tracking, the fixture's portal flag) still say they're coming.
     expect(screen.getAllByText('Off · Coming soon')).toHaveLength(2);
+  });
+
+  it('keeps the On/Off state but sends staff without switch access to an admin', async () => {
+    authMocks.signedIn = true;
+    authMocks.capabilities = ['payroll_operations'];
+    const subdomain: CatalogEntry = { ...baseEntry, requires: [], id: 'subdomain_enabled', label: 'Company web address for the employee app',
+      section: 'platform', storage: 'option', type: 'boolean', default: false, allowed: [true, false], locked_until_milestone: 4,
+      managed_by_employee_app_switch: true };
+    const effective = { ...version, options: { ...version.options, subdomain_enabled: true } };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({
+      ...fixture, catalog: [...catalog, subdomain], effective, history: [effective], locked_keys: [...fixture.locked_keys, 'subdomain_enabled'],
+    });
+    open();
+
+    const guidance = await screen.findByText('Ask an admin with access to the employee app switch to change it.');
+    expect(guidance.parentElement?.textContent).toBe('On ·Ask an admin with access to the employee app switch to change it.');
+    expect(screen.queryByRole('link', { name: 'Change on Turn employee app on or off' })).toBeNull();
   });
 
   it('applies the offering preset and warns when there is no active connected source', async () => {

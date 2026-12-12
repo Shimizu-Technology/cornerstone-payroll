@@ -283,6 +283,8 @@ function SettingControl({ field, value, editable, locked, companyId, onChange }:
   onChange: (value: SettingValue) => void;
 }) {
   const id = useId();
+  // The switch page needs this capability (App.tsx); without it, say who can change it.
+  const canSwitch = useOptionalAuth()?.hasCapability('manage_employee_app_switch') === true;
   const props = { id, className: 'min-h-11 text-base sm:text-sm', disabled: !editable };
   const text = Array.isArray(value) ? value.join(', ') : field.type === 'uploaders' && value === 'all_client_users' ? '' : String(value ?? '');
   const allowed = field.allowed;
@@ -297,7 +299,9 @@ function SettingControl({ field, value, editable, locked, companyId, onChange }:
       {locked && field.managed_by_employee_app_switch ? (
         <div className="flex min-h-11 flex-wrap items-center gap-x-2 text-sm text-neutral-600">
           <span>{value === true ? 'On' : 'Off'} ·</span>
-          <Link className={INLINE_LINK} to={employeeAppSwitchPath(companyId)}>Change on Turn employee app on or off</Link>
+          {canSwitch
+            ? <Link className={INLINE_LINK} to={employeeAppSwitchPath(companyId)}>Change on Turn employee app on or off</Link>
+            : <span>Ask an admin with access to the employee app switch to change it.</span>}
         </div>
       ) : locked ? (
         <div className="flex min-h-11 items-center gap-2 text-sm text-neutral-600">
