@@ -3,7 +3,7 @@ import type { WebsiteFormKind } from './types';
 
 // Public form posts go straight to Rails without cookies or tokens. The API
 // finds the site from the browser's Origin, so nothing here names a tenant.
-const API_BASE = (import.meta.env.VITE_API_URL || '/api/v1').replace(/\/+$/, '');
+export const PUBLIC_API_BASE = (import.meta.env.VITE_API_URL || '/api/v1').replace(/\/+$/, '');
 
 export interface WebsiteFormValues {
   form_kind: WebsiteFormKind;
@@ -33,7 +33,7 @@ export type WebsiteFormResult =
  * 429, 503) comes back as unavailable, so the page can show the office's phone
  * and email instead.
  */
-export async function submitWebsiteForm(values: WebsiteFormValues, apiBase: string = API_BASE): Promise<WebsiteFormResult> {
+export async function submitWebsiteForm(values: WebsiteFormValues, apiBase: string = PUBLIC_API_BASE): Promise<WebsiteFormResult> {
   let response: Response;
   try {
     response = await trackedFetch(`${apiBase}/public/website_forms`, {

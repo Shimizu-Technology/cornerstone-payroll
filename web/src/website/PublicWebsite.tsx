@@ -2,8 +2,9 @@ import { useEffect, useId, useState, type ReactElement } from 'react';
 import { Link, NavLink, useLocation } from 'react-router';
 import { Menu, X } from 'lucide-react';
 import { FallbackContact } from './InquiryForm';
+import { PersonalTaxIntake } from './PersonalTaxIntake';
 import { FormSection, Section, type SectionContext } from './sections';
-import { BUSINESS_INQUIRY_PATH, findPage, formatTitle, pagePath, safeHttpsUrl, siteColors, visiblePages } from './site-data';
+import { BUSINESS_INQUIRY_PATH, findPage, PERSONAL_INTAKE_PATHS, formatTitle, pagePath, safeHttpsUrl, siteColors, visiblePages } from './site-data';
 import type { WebsiteSiteData, WebsiteTemplateKey } from './types';
 
 const TEMPLATE_DEFAULTS: Record<WebsiteTemplateKey, { primary: string; accent: string }> = {
@@ -36,34 +37,66 @@ interface PublicWebsiteProps {
   data: WebsiteSiteData;
   /** Where the site's root lives in this router ("" on its own domain). */
   basePath: string;
+  /** How sentences name the office when the site has no name of its own (the standalone intake). */
+  officeName?: string;
 }
 
 /**
  * A curated public website (#988) rendered only from structured site data:
- * Home, About, Services, Resources, Contact, and, for tax firms, the Business
- * Tax Inquiry form at /intake/business. Loading a page never calls the API;
- * only sending a form does.
+ * Home, About, Services, Resources, Contact, and, for tax firms, Personal Tax
+ * Intake at /intake (or /intake/personal) and the Business Tax Inquiry form
+ * at /intake/business. Loading a page never calls the API; only sending a
+ * form does. /intake?mode=kiosk is the front-desk kiosk: no navigation or
+ * links out, and a finished intake clears itself (#991).
  */
-export function PublicWebsite({ data, basePath }: PublicWebsiteProps): ReactElement {
-  const { pathname } = useLocation();
+export function PublicWebsite({ data, basePath, officeName }: PublicWebsiteProps): ReactElement {
+  const { pathname, search } = useLocation();
   const { site } = data;
   const branding = site.branding;
   const siteName = branding.display_name?.trim() || site.site_host_label;
   const colors = siteColors(branding.primary_color, branding.accent_color, TEMPLATE_DEFAULTS[site.template_key]);
   const subPath = pathname.startsWith(basePath) ? pathname.slice(basePath.length) : pathname;
   const normalizedSubPath = subPath.replace(/^\/+|\/+$/g, '').toLowerCase();
-  const businessInquiry = normalizedSubPath === BUSINESS_INQUIRY_PATH && site.template_key === 'accounting_tax_firm';
-  const page = businessInquiry ? undefined : findPage(data, subPath);
-  const pageTitle = businessInquiry ? 'Business tax inquiry' : page?.seo_title || page?.title || 'Page not found';
+  const taxFirm = site.template_key === 'accounting_tax_firm';
+  const businessInquiry = normalizedSubPath === BUSINESS_INQUIRY_PATH && taxFirm;
+  const personalIntake = PERSONAL_INTAKE_PATHS.includes(normalizedSubPath) && taxFirm;
+  const kiosk = personalIntake && new URLSearchParams(search).get('mode') === 'kiosk';
+  const page = businessInquiry || personalIntake ? undefined : findPage(data, subPath);
+  const pageTitle = businessInquiry ? 'Business tax inquiry' : personalIntake ? 'Personal tax intake' : page?.seo_title || page?.title || 'Page not found';
   const title = page?.page_key === 'home' && !page.seo_title ? siteName : formatTitle(site.seo_metadata.title_template, pageTitle, siteName);
   useDocumentMeta(title, page?.seo_description || site.seo_metadata.default_description, site.seo_metadata.robots_index);
 
-  const ctx: SectionContext = { basePath, branding, siteName, colors, template: site.template_key, pagePath: `/${normalizedSubPath}` };
+  // Forms name the office in sentences; the header and footer keep the site's own name.
+  const sentenceName = officeName ?? siteName;
+  const hasFooterContact = Boolean(branding.contact_phone || branding.contact_email || branding.address || branding.business_hours);
+  const ctx: SectionContext = { basePath, branding, siteName: sentenceName, colors, template: site.template_key, pagePath: `/${normalizedSubPath}` };
   const pages = visiblePages(data);
   const homePath = basePath || '/';
 
   let content: ReactElement;
-  if (businessInquiry) {
+  if (personalIntake) {
+    content = (
+      <>
+        <PageIntro
+          title="Personal tax intake"
+          intro="Answer a few questions so we can get your return started. It takes about five minutes, and you can add documents at the end."
+          colors={colors}
+        />
+        <section className="px-4 py-10 sm:px-6 sm:py-14">
+          <div className="mx-auto max-w-3xl">
+            <PersonalTaxIntake
+              key={kiosk ? 'kiosk' : 'web'}
+              branding={branding}
+              siteName={sentenceName}
+              colors={colors}
+              kiosk={kiosk}
+              businessInquiryPath={`${basePath}/${BUSINESS_INQUIRY_PATH}`}
+            />
+          </div>
+        </section>
+      </>
+    );
+  } else if (businessInquiry) {
     content = (
       <>
         <PageIntro title="Business tax inquiry" intro="Tell us about your business and what you need. We'll reply with next steps and a quote, usually within one business day." colors={colors} />
@@ -95,21 +128,25 @@ export function PublicWebsite({ data, basePath }: PublicWebsiteProps): ReactElem
       <a href="#site-main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-slate-900 focus:shadow">
         Skip to main content
       </a>
-      <SiteHeader siteName={siteName} logoUrl={branding.logo_url} homePath={homePath} pages={pages.map((item) => ({ title: item.title, to: pagePath(basePath, item) }))} colors={colors} homeActive={normalizedSubPath === ''} />
+      {kiosk
+        ? <KioskHeader siteName={siteName} logoUrl={branding.logo_url} colors={colors} />
+        : <SiteHeader siteName={siteName} logoUrl={branding.logo_url} homePath={homePath} pages={pages.map((item) => ({ title: item.title, to: pagePath(basePath, item) }))} colors={colors} homeActive={normalizedSubPath === ''} />}
       <main id="site-main" tabIndex={-1} className="flex-1 outline-none">{content}</main>
-      <footer className="border-t border-slate-200 bg-slate-50 px-4 py-10 sm:px-6">
+      {!kiosk && <footer className="border-t border-slate-200 bg-slate-50 px-4 py-10 sm:px-6">
         <div className="mx-auto grid max-w-6xl gap-8 sm:grid-cols-2">
           <div className="min-w-0">
             <p className="text-lg font-semibold">{siteName}</p>
             {branding.tagline && <p className="mt-1 text-slate-700">{branding.tagline}</p>}
           </div>
-          <div className="min-w-0">
-            <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-700">Contact</h2>
-            <FallbackContact branding={branding} />
-          </div>
+          {hasFooterContact && (
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-700">Contact</h2>
+              <FallbackContact branding={branding} />
+            </div>
+          )}
         </div>
         <p className="mx-auto mt-8 max-w-6xl text-sm text-slate-600">© {new Date().getFullYear()} {siteName}</p>
-      </footer>
+      </footer>}
     </div>
   );
 }
@@ -122,6 +159,19 @@ function PageIntro({ title, intro, colors }: { title: string; intro?: string; co
         {intro && <p className="mt-3 max-w-2xl text-lg text-slate-700">{intro}</p>}
       </div>
     </section>
+  );
+}
+
+/** The firm's name only, with nothing to tap away to: the front-desk kiosk, or a site with no pages. */
+function KioskHeader({ siteName, logoUrl, colors }: { siteName: string; logoUrl?: string; colors: ReturnType<typeof siteColors> }): ReactElement {
+  const safeLogo = safeHttpsUrl(logoUrl) ?? undefined;
+  return (
+    <header className="border-b border-slate-200 bg-white">
+      <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 sm:px-6">
+        {safeLogo && <img src={safeLogo} alt="" className="h-9 w-9 shrink-0 rounded object-contain" />}
+        <p className="min-w-0 truncate text-lg font-semibold" style={{ color: colors.ink }}>{siteName}</p>
+      </div>
+    </header>
   );
 }
 
@@ -141,6 +191,9 @@ function SiteHeader({ siteName, logoUrl, homePath, pages, colors, homeActive }: 
       </NavLink>
     </li>
   ));
+
+  // A site with no pages (the standalone intake) has nowhere to go: no menu and no home link.
+  if (pages.length === 0) return <KioskHeader siteName={siteName} logoUrl={logoUrl} colors={colors} />;
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">

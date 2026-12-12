@@ -2,6 +2,8 @@ import type { WebsitePage, WebsiteSiteData, WebsiteTemplateKey } from './types';
 
 export const TEMPLATE_KEYS: readonly WebsiteTemplateKey[] = ['accounting_tax_firm', 'employer_business'];
 export const BUSINESS_INQUIRY_PATH = 'intake/business';
+/** Public Personal Tax Intake (#991): /intake and /intake/personal both open it. */
+export const PERSONAL_INTAKE_PATHS = ['intake', 'intake/personal'];
 const EMBEDDED_DATA_ID = 'tenant-site-data';
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 const RELATIVE_URL = /^\/(?!\/)[A-Za-z0-9\-._~/?#=&%]*$/;
@@ -157,6 +159,16 @@ export function siteColors(primary: string | undefined, accent: string | undefin
   const safeAccent = accentCandidates.find((color) => contrastRatio(color, '#ffffff') >= 3) ?? '#334155';
   const ink = contrastRatio(safePrimary, '#ffffff') >= 4.5 ? safePrimary : '#111827';
   return { primary: safePrimary, onPrimary: safePrimary === brand ? onPrimary : '#ffffff', ink, accent: safeAccent };
+}
+
+/** Whether the site gives a phone number or email a visitor could use when a form can't be sent. */
+export function hasDirectContact(branding: { contact_phone?: string; contact_email?: string }): boolean {
+  return Boolean(branding.contact_phone?.trim() || branding.contact_email?.trim());
+}
+
+/** A name that starts a sentence: "the tax office" becomes "The tax office"; a firm's own name is unchanged. */
+export function sentenceStart(name: string): string {
+  return name ? name.charAt(0).toUpperCase() + name.slice(1) : name;
 }
 
 export function formatTitle(template: string | undefined, title: string, siteName: string): string {

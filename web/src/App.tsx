@@ -19,7 +19,7 @@ import { isAssistedW4Path, registerAnalyticsContext, resetAnalytics, stopAnalyti
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { Layout } from '@/components/layout/Layout';
 import { CompanyScopedRoute } from '@/components/routing/CompanyScopedRoute';
-import { isPublicPath, isPublicWebsitePath } from '@/lib/public-routes';
+import { isPublicIntakePath, isPublicPath, isPublicWebsitePath } from '@/lib/public-routes';
 import { readStoredAuthReturnPath } from '@/lib/auth-return-url';
 import { LegacyCompanyRedirect } from '@/components/routing/LegacyCompanyRedirect';
 import { EmployeeAppAccessNotice } from '@/components/auth/EmployeeAppAccessNotice';
@@ -148,6 +148,8 @@ const TaxDailyTasks = lazyPage(() => import('@/pages/tax/TaxDailyTasks').then((m
 const TaxTransmittals = lazyPage(() => import('@/pages/tax/TaxTransmittals').then((module) => ({ default: module.TaxTransmittals })));
 const TaxTransmittalDetail = lazyPage(() => import('@/pages/tax/TaxTransmittalDetail').then((module) => ({ default: module.TaxTransmittalDetail })));
 const TaxPracticeSettings = lazyPage(() => import('@/pages/tax/TaxPracticeSettings').then((module) => ({ default: module.TaxPracticeSettings })));
+const TaxIntakeReview = lazyPage(() => import('@/pages/tax/TaxIntakeReview').then((module) => ({ default: module.TaxIntakeReview })));
+const TaxIntakeSubmissionDetail = lazyPage(() => import('@/pages/tax/TaxIntakeSubmissionDetail').then((module) => ({ default: module.TaxIntakeSubmissionDetail })));
 const TaxAuditLogs = lazyPage(() => import('@/pages/tax/TaxAuditLogs').then((module) => ({ default: module.TaxAuditLogs })));
 const TaxPracticeSetup = lazyPage(() => import('@/pages/TaxPracticeSetup').then((module) => ({ default: module.TaxPracticeSetup })));
 const Login = lazyPage(() => import('@/pages/Login').then((module) => ({ default: module.Login })));
@@ -155,6 +157,7 @@ const Invite = lazyPage(() => import('@/pages/Invite').then((module) => ({ defau
 const PublicW9SignPage = lazyPage(() => import('@/pages/PublicW9SignPage').then((module) => ({ default: module.PublicW9SignPage })));
 const AssistedW4SignPage = lazyPage(() => import('@/pages/AssistedW4SignPage').then((module) => ({ default: module.AssistedW4SignPage })));
 const PublicWebsitePreview = lazyPage(() => import('@/pages/website/PublicWebsitePreview').then((module) => ({ default: module.PublicWebsitePreview })));
+const PublicTaxIntake = lazyPage(() => import('@/pages/website/PublicTaxIntake').then((module) => ({ default: module.PublicTaxIntake })));
 const PublicHome = lazyPage(() => import('@/pages/PublicHome').then((module) => ({ default: module.PublicHome })));
 const PrivacyPolicy = lazyPage(() => import('@/pages/legal/PrivacyPolicy').then((module) => ({ default: module.PrivacyPolicy })));
 const TermsOfService = lazyPage(() => import('@/pages/legal/TermsOfService').then((module) => ({ default: module.TermsOfService })));
@@ -364,6 +367,8 @@ const taxPracticeRoutes = (
     <Route path="daily-tasks" element={<TaxDailyTasks />} />
     <Route path="transmittals" element={<TaxTransmittals />} />
     <Route path="transmittals/:transmittalId" element={<TaxTransmittalDetail />} />
+    <Route path="intake" element={<TaxIntakeReview />} />
+    <Route path="intake/:submissionId" element={<TaxIntakeSubmissionDetail />} />
     <Route path="settings" element={<TaxAdminRoute><TaxPracticeSettings /></TaxAdminRoute>} />
     <Route path="audit-logs" element={<TaxAdminRoute><TaxAuditLogs /></TaxAdminRoute>} />
     <Route path="*" element={<Navigate to="/tax" replace />} />
@@ -635,6 +640,16 @@ function AppContents() {
         <Suspense fallback={<PageLoader />}>
           <AssistedW4SignPage />
         </Suspense>
+      </RouteErrorBoundary>
+    );
+  }
+
+  // Public Personal Tax Intake (with its front-desk kiosk) and the Business
+  // Tax Inquiry at a site's root (#991): same isolation as the templates.
+  if (isPublicIntakePath(pathname)) {
+    return (
+      <RouteErrorBoundary>
+        <PublicTaxIntake />
       </RouteErrorBoundary>
     );
   }

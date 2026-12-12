@@ -22,6 +22,8 @@ export interface TaxPracticeContext {
   tax_role: TaxStaffRoleName;
   /** org.tax_practice.client_portal is on: Staff Portal Access shows only then (#990). */
   client_portal_active?: boolean;
+  /** org.tax_practice.public_intake is on: Intake review shows only then (#991). */
+  public_intake_active?: boolean;
 }
 
 export interface TaxClientSummary {
