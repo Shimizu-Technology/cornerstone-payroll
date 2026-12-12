@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_12_120100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -458,6 +458,98 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.index ["token_digest"], name: "index_cable_connection_tickets_on_token_digest", unique: true
     t.index ["user_id"], name: "index_cable_connection_tickets_on_user_id"
     t.check_constraint "session_ref_sha256 IS NULL OR session_ref_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "cable_connection_tickets_session_ref_check"
+  end
+
+  create_table "certified_payroll_classifications", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "code", limit: 40, null: false
+    t.string "name", limit: 160, null: false
+    t.bigint "timekeeping_work_category_id"
+    t.string "guam_ccpwr_occupation_key", limit: 80
+    t.string "status", limit: 20, default: "active", null: false
+    t.datetime "archived_at"
+    t.bigint "archived_by_user_id"
+    t.bigint "created_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "company_id, lower(btrim((code)::text))", name: "idx_certified_payroll_classifications_code", unique: true
+    t.index "company_id, lower(btrim((name)::text))", name: "idx_certified_payroll_classifications_active_name", unique: true, where: "((status)::text = 'active'::text)"
+    t.index ["archived_by_user_id"], name: "idx_certified_payroll_classifications_archived_by", where: "(archived_by_user_id IS NOT NULL)"
+    t.index ["company_id", "status"], name: "idx_certified_payroll_classifications_company_status"
+    t.index ["company_id", "timekeeping_work_category_id"], name: "idx_certified_payroll_classifications_active_category", unique: true, where: "((timekeeping_work_category_id IS NOT NULL) AND ((status)::text = 'active'::text))"
+    t.index ["created_by_user_id"], name: "idx_certified_payroll_classifications_created_by"
+    t.index ["id", "company_id"], name: "idx_certified_payroll_classifications_tenant_key", unique: true
+    t.index ["timekeeping_work_category_id"], name: "idx_certified_payroll_classifications_category", where: "(timekeeping_work_category_id IS NOT NULL)"
+    t.check_constraint "code::text = btrim(code::text) AND char_length(code::text) >= 1 AND code::text !~ '[[:cntrl:]]'::text", name: "certified_payroll_classifications_code_shape"
+    t.check_constraint "guam_ccpwr_occupation_key IS NULL OR guam_ccpwr_occupation_key::text = btrim(guam_ccpwr_occupation_key::text) AND char_length(guam_ccpwr_occupation_key::text) >= 1", name: "certified_payroll_classifications_occupation_key_shape"
+    t.check_constraint "name::text = btrim(name::text) AND char_length(name::text) >= 1 AND name::text !~ '[[:cntrl:]]'::text", name: "certified_payroll_classifications_name_shape"
+    t.check_constraint "status::text = 'archived'::text AND archived_at IS NOT NULL AND archived_by_user_id IS NOT NULL OR status::text = 'active'::text AND archived_at IS NULL AND archived_by_user_id IS NULL", name: "certified_payroll_classifications_archival_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'archived'::character varying]::text[])", name: "certified_payroll_classifications_status_check"
+  end
+
+  create_table "certified_payroll_project_regimes", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "project_id", null: false
+    t.string "regime_key", limit: 40, null: false
+    t.integer "paid_holidays_per_year_required", default: 0, null: false
+    t.date "effective_on", null: false
+    t.date "ends_on"
+    t.bigint "created_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "project_id"], name: "idx_certified_payroll_project_regimes_project"
+    t.index ["created_by_user_id"], name: "idx_certified_payroll_project_regimes_created_by"
+    t.index ["id", "company_id"], name: "idx_certified_payroll_project_regimes_tenant_key", unique: true
+    t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "certified_payroll_project_regimes_range_check"
+    t.check_constraint "paid_holidays_per_year_required >= 0 AND paid_holidays_per_year_required <= 366", name: "certified_payroll_project_regimes_holidays_check"
+    t.check_constraint "regime_key::text = ANY (ARRAY['federal_dbra'::character varying, 'govguam_5gca_5801'::character varying, 'govguam_ch55'::character varying, 'guam_h2b_ccpwr'::character varying]::text[])", name: "certified_payroll_project_regimes_regime_key_check"
+    t.exclusion_constraint "project_id WITH =, regime_key WITH =, daterange(effective_on, ends_on, '[]'::text) WITH &&", using: :gist, name: "certified_payroll_project_regimes_no_overlap"
+  end
+
+  create_table "certified_payroll_projects", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "code", limit: 40, null: false
+    t.string "name", limit: 160, null: false
+    t.string "status", limit: 20, default: "active", null: false
+    t.bigint "timekeeping_site_id"
+    t.string "contractor_role", limit: 20, null: false
+    t.string "contract_number", limit: 80
+    t.string "subcontract_number", limit: 80
+    t.string "prime_contractor_name", limit: 160
+    t.string "contracting_agency_name", limit: 160
+    t.string "project_location", limit: 240
+    t.boolean "cwhssa_applicable", default: true, null: false
+    t.string "weighted_ot_floor_mode", limit: 40, default: "per_classification_wd_floor", null: false
+    t.string "excess_cash_fringe_ot_treatment", limit: 40, default: "include_full_cash_rate", null: false
+    t.boolean "ccpwr_offsets_fringe", default: false, null: false
+    t.string "submission_channel", limit: 40, default: "wh347_pdf", null: false
+    t.boolean "requires_no_work_reports", default: false, null: false
+    t.date "starts_on"
+    t.date "subcontract_completed_on"
+    t.date "prime_contract_completed_on"
+    t.integer "next_payroll_sequence_number", default: 1, null: false
+    t.datetime "archived_at"
+    t.bigint "archived_by_user_id"
+    t.bigint "created_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "company_id, lower(btrim((code)::text))", name: "idx_certified_payroll_projects_code", unique: true
+    t.index ["archived_by_user_id"], name: "idx_certified_payroll_projects_archived_by", where: "(archived_by_user_id IS NOT NULL)"
+    t.index ["company_id", "status"], name: "idx_certified_payroll_projects_company_status"
+    t.index ["company_id", "timekeeping_site_id"], name: "idx_certified_payroll_projects_active_site", unique: true, where: "((timekeeping_site_id IS NOT NULL) AND ((status)::text = 'active'::text))"
+    t.index ["created_by_user_id"], name: "idx_certified_payroll_projects_created_by"
+    t.index ["id", "company_id"], name: "idx_certified_payroll_projects_tenant_key", unique: true
+    t.index ["timekeeping_site_id"], name: "idx_certified_payroll_projects_site", where: "(timekeeping_site_id IS NOT NULL)"
+    t.check_constraint "(starts_on IS NULL OR subcontract_completed_on IS NULL OR subcontract_completed_on >= starts_on) AND (starts_on IS NULL OR prime_contract_completed_on IS NULL OR prime_contract_completed_on >= starts_on)", name: "certified_payroll_projects_completion_dates"
+    t.check_constraint "code::text = btrim(code::text) AND char_length(code::text) >= 1 AND code::text !~ '[[:cntrl:]]'::text", name: "certified_payroll_projects_code_shape"
+    t.check_constraint "contractor_role::text = ANY (ARRAY['prime'::character varying, 'subcontractor'::character varying]::text[])", name: "certified_payroll_projects_contractor_role_check"
+    t.check_constraint "excess_cash_fringe_ot_treatment::text = ANY (ARRAY['include_full_cash_rate'::character varying, 'exclude_up_to_wd_fringe'::character varying]::text[])", name: "certified_payroll_projects_excess_cash_check"
+    t.check_constraint "name::text = btrim(name::text) AND char_length(name::text) >= 1 AND name::text !~ '[[:cntrl:]]'::text", name: "certified_payroll_projects_name_shape"
+    t.check_constraint "next_payroll_sequence_number >= 1", name: "certified_payroll_projects_sequence_positive"
+    t.check_constraint "status::text = 'archived'::text AND archived_at IS NOT NULL AND archived_by_user_id IS NOT NULL OR status::text <> 'archived'::text AND archived_at IS NULL AND archived_by_user_id IS NULL", name: "certified_payroll_projects_archival_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'completed'::character varying, 'archived'::character varying]::text[])", name: "certified_payroll_projects_status_check"
+    t.check_constraint "submission_channel::text = ANY (ARRAY['wh347_pdf'::character varying, 'lcptracker_csv'::character varying, 'emars_csv'::character varying, 'custom_csv'::character varying, 'both_pdf_and_portal'::character varying, 'govguam_invoice_certification'::character varying]::text[])", name: "certified_payroll_projects_submission_channel_check"
+    t.check_constraint "weighted_ot_floor_mode::text = ANY (ARRAY['per_classification_wd_floor'::character varying, 'weekly_weighted_only'::character varying]::text[])", name: "certified_payroll_projects_ot_floor_mode_check"
   end
 
   create_table "certified_payroll_rule_sets", force: :cascade do |t|
@@ -10173,6 +10265,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
   add_foreign_key "audit_logs", "users"
   add_foreign_key "cable_connection_tickets", "companies"
   add_foreign_key "cable_connection_tickets", "users"
+  add_foreign_key "certified_payroll_classifications", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_classifications", "timekeeping_work_categories", column: ["timekeeping_work_category_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_classifications_category", on_delete: :restrict
+  add_foreign_key "certified_payroll_classifications", "users", column: "archived_by_user_id", name: "fk_certified_payroll_classifications_archived_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_classifications", "users", column: "created_by_user_id", name: "fk_certified_payroll_classifications_created_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_project_regimes", "certified_payroll_projects", column: ["project_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_project_regimes_project", on_delete: :restrict
+  add_foreign_key "certified_payroll_project_regimes", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_project_regimes", "users", column: "created_by_user_id", name: "fk_certified_payroll_project_regimes_created_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_projects", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_projects", "timekeeping_sites", column: ["timekeeping_site_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_projects_site", on_delete: :restrict
+  add_foreign_key "certified_payroll_projects", "users", column: "archived_by_user_id", name: "fk_certified_payroll_projects_archived_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_projects", "users", column: "created_by_user_id", name: "fk_certified_payroll_projects_created_by", on_delete: :restrict
   add_foreign_key "certified_payroll_rule_sets", "users", column: "approved_by_id", on_delete: :restrict
   add_foreign_key "check_events", "payroll_items"
   add_foreign_key "check_events", "payroll_items", column: ["payroll_item_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_check_events_company_parent"

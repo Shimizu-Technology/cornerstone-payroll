@@ -1,0 +1,59 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+require Dir[Rails.root.join("db/migrate/*_create_certified_payroll_projects_and_classifications.rb")].fetch(0)
+
+# Runs inside one transaction that is rolled back: PostgreSQL DDL is
+# transactional, so the schema is untouched afterwards.
+RSpec.describe CreateCertifiedPayrollProjectsAndClassifications, :ddl do
+  self.use_transactional_tests = false
+
+  let(:connection) { ApplicationRecord.connection }
+  let(:migration) { described_class.new.tap { |m| m.verbose = false } }
+  let(:tables) { described_class::TABLES.map(&:to_s) }
+
+  def rolled_back
+    ApplicationRecord.transaction do
+      TenantScope.as_system(reason: "Migration spec") { yield }
+      raise ActiveRecord::Rollback
+    end
+  ensure
+    DdlStatementCache.reset!
+    [ CertifiedPayrollProject, CertifiedPayrollProjectRegime, CertifiedPayrollClassification ].each(&:reset_column_information)
+  end
+
+  def table_exists?(name)
+    connection.select_value("SELECT to_regclass(#{connection.quote(name)}) IS NOT NULL")
+  end
+
+  def policies(table)
+    connection.select_values("SELECT policyname FROM pg_policies WHERE schemaname = current_schema() AND tablename = #{connection.quote(table)}")
+  end
+
+  it "rolls back cleanly and comes back with its tables, company policies and guards" do
+    rolled_back do
+      migration.down
+      tables.each { |table| expect(table_exists?(table)).to be(false) }
+      CertifiedPayrollGuards::PROJECT_TRIGGER_FUNCTION_NAMES.each do |name|
+        expect(connection.select_value("SELECT to_regproc(#{connection.quote(name)}) IS NOT NULL")).to be(false)
+      end
+
+      migration.up
+      tables.each do |table|
+        expect(table_exists?(table)).to be(true)
+        expect(policies(table)).to eq([ "company_isolation" ])
+      end
+      expect(DatabaseIntegrity.verify!(connection)).to be(true)
+    end
+  end
+
+  it "refuses to roll back once any project, layer or classification exists" do
+    company = create(:company)
+    actor = create(:user, company: company)
+    rolled_back do
+      CertifiedPayrollClassification.create!(company: company, code: "C", name: "C", created_by: actor)
+      expect { connection.transaction(requires_new: true) { migration.down } }
+        .to raise_error(ActiveRecord::IrreversibleMigration, /must be retained/)
+    end
+  end
+end
