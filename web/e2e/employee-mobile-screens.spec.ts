@@ -783,5 +783,17 @@ test.describe('next payday on a phone set to another time zone', () => {
     await mockEmployeeApi(page, { context: { ...context, next_payday: '2026-12-04' } });
     await page.goto(`/?${tenantQuery}`);
     await expect(page.getByText('In 9 days')).toBeVisible();
+    await expect(page.getByText(/^Expected\./)).toHaveCount(0);
+  });
+
+  test('says when the date is the pay schedule\'s expected one', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-12-12T09:00:00+10:00'));
+    await signIn(page);
+    await mockEmployeeApi(page, { context: { ...context, next_payday: '2026-12-18', next_payday_expected: true } });
+    await page.goto(`/?${tenantQuery}`);
+    await expect(page.getByText('In 6 days')).toBeVisible();
+    await expect(page.getByText('Expected. The date is set when payroll starts.')).toBeVisible();
+    await expectPhoneBasics(page);
+    await snap(page, '30-home-expected-payday');
   });
 });

@@ -28,7 +28,7 @@ const readySession: EmployeeSessionValue = {
     status: 'ready',
     link: { id: '1', companyName: 'Sunset Grill', subdomainSlug: 'sunset-grill', demo: true, status: 'active', formerAccessUntil: null, latestPayDate: null },
     links: [],
-    info: { firstName: 'Ana', status: 'active', formerAccessUntil: null, nextPayday: null, w2Delivery: null, demo: true, features: { stubs: true, taxForms: true, profileRequests: false, deliveryConsent: false } },
+    info: { firstName: 'Ana', status: 'active', formerAccessUntil: null, nextPayday: null, nextPaydayExpected: false, w2Delivery: null, demo: true, features: { stubs: true, taxForms: true, profileRequests: false, deliveryConsent: false } },
   },
   api: { workspaces: async () => NO_DESTINATIONS } as unknown as EmployeeSessionValue['api'],
   retry: vi.fn(),

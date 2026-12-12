@@ -2428,8 +2428,14 @@ export interface ClientAttentionItem {
   pay_period_id?: number;
 }
 
+/** The next regular payday: a real pay period's date, or (expected) the one the confirmed pay schedule projects. */
+export interface ClientNextPayday {
+  date: string;
+  expected: boolean;
+}
+
 export type ClientDashboardSummary =
-  | { enabled: false }
+  | { enabled: false; next_payday?: ClientNextPayday | null }
   | {
     enabled: true;
     can_act: boolean;
@@ -2442,7 +2448,7 @@ export type ClientDashboardSummary =
   };
 
 export const clientDashboardApi = {
-  /** Answers { enabled: false } while payroll.firm_ops is off for the company. */
+  /** Answers { enabled: false, next_payday } while payroll.firm_ops is off for the company. */
   summary: (params?: { fields?: 'counts' }, companyId?: number): Promise<{ data: ClientDashboardSummary }> =>
     api.get<{ data: ClientDashboardSummary }>('/client/dashboard_summary', params, { companyId }),
 };

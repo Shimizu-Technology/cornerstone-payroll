@@ -77,11 +77,13 @@ function oneOf<T extends string>(value: unknown, options: readonly T[]): T | nul
 // Served (ContextController, M4-4c):
 // { first_name, status: "active" | "former", former_access_until: "2028-03-01" | null
 //   (the last Guam day of access), next_payday: "2026-12-04" | null,
+//   next_payday_expected: boolean,
 //   w2_delivery: "mailed" | "handed_out" | null (the company's setting, M4-5),
 //   features: { stubs, tax_forms, profile_requests } }
-// next_payday is set only from the company's next regular run when its date
-// is settled (committed, or created on a confirmed schedule), never for a
-// former employee (§8a).
+// next_payday comes from the company's next regular run when its date is
+// settled (committed, or created on a confirmed schedule). With no run yet, it
+// is the date the confirmed pay schedule expects, and next_payday_expected is
+// true. Never for a former employee (§8a).
 
 export type W2Delivery = 'mailed' | 'handed_out';
 
@@ -91,6 +93,8 @@ export interface EmployeeContextInfo {
   formerAccessUntil: string | null;
   /** Shown only when the API knows it from a real upcoming pay period or a confirmed schedule (§8a). */
   nextPayday: string | null;
+  /** True while nextPayday comes from the pay schedule and no pay period exists yet. */
+  nextPaydayExpected: boolean;
   w4Task?: { state: 'open' | 'submitted'; dueOn: string | null };
   /** Per-company W-2 setting (§8a). Null when the company hasn't set it. */
   w2Delivery: W2Delivery | null;
@@ -126,6 +130,7 @@ export function parseContext(data: unknown): EmployeeContextInfo {
     status: body.status === 'former' ? 'former' : 'active',
     formerAccessUntil: accessDay(body.former_access_until),
     nextPayday: isoDate(body.next_payday),
+    nextPaydayExpected: bool(body.next_payday_expected),
     ...(w4State ? { w4Task: { state: w4State, dueOn: isoDate(w4Task?.due_on) } } : {}),
     w2Delivery: oneOf(body.w2_delivery, ['mailed', 'handed_out'] as const),
     demo: bool(body.demo),
