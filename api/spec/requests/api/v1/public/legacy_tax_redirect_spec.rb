@@ -98,6 +98,17 @@ RSpec.describe "Api::V1::Public::LegacyTaxRedirects", type: :request do
     expect(response.headers["Cache-Control"]).to eq("private, no-store")
   end
 
+  it "treats a host with a NUL or control character as an unknown host, never a server error" do
+    [ "a\u0000b.example.test", "redirect-firm.sites.#{sites_domain}\u0000", "a\nb.example.test", "a\u007fb.example.test" ].each do |bad|
+      get path, params: { kind: "portal_return", host: bad, legacy_id: "52" }
+      expect(response).to have_http_status(:not_found), bad.inspect
+
+      expect(follow(kind: "admin_client", host: bad, legacy_id: "41")).to eq("#{staff_origin}/tax/clients")
+    end
+    get "#{path}?kind=portal_return&host=a%00b.example.test&legacy_id=52"
+    expect(response).to have_http_status(:not_found)
+  end
+
   it "has no portal destination once the firm's client portal is off" do
     TenantScope.as_system(reason: "Turn the client portal off") do
       OrganizationModuleSwitch.where(organization: firm, key: OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY)

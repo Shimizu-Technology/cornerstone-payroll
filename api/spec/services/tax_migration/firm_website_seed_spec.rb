@@ -54,12 +54,17 @@ RSpec.describe TaxMigration::FirmWebsiteSeed do
     it "sends ID and sign-in URLs to the redirector before any static rule or catch-all" do
       froms = rules.pluck("from")
       redirector = "#{api_origin}/api/v1/public/legacy_tax_redirect"
-      expect(rules.first(5)).to eq([
+      sign_in = "#{redirector}?kind=staff_sign_in&host=#{site_host}"
+      expect(rules.first(9)).to eq([
         { "from" => "/admin/clients/:legacy_id", "to" => "#{redirector}?kind=admin_client&host=#{site_host}&legacy_id=:legacy_id", "status" => 302 },
         { "from" => "/admin/returns/:legacy_id", "to" => "#{redirector}?kind=admin_return&host=#{site_host}&legacy_id=:legacy_id", "status" => 302 },
         { "from" => "/portal/returns/:legacy_id", "to" => "#{redirector}?kind=portal_return&host=#{site_host}&legacy_id=:legacy_id", "status" => 302 },
-        { "from" => "/staff/sign-in", "to" => "#{redirector}?kind=staff_sign_in&host=#{site_host}", "status" => 302 },
-        { "from" => "/staff/sign-in/*", "to" => "#{redirector}?kind=staff_sign_in&host=#{site_host}", "status" => 302 }
+        { "from" => "/staff/sign-in", "query" => { "return_to" => ":return_to" }, "to" => "#{sign_in}&return_to=:return_to", "status" => 302 },
+        { "from" => "/staff/sign-in", "query" => { "redirect_url" => ":redirect_url" }, "to" => "#{sign_in}&redirect_url=:redirect_url", "status" => 302 },
+        { "from" => "/staff/sign-in", "to" => sign_in, "status" => 302 },
+        { "from" => "/staff/sign-in/*", "query" => { "return_to" => ":return_to" }, "to" => "#{sign_in}&return_to=:return_to", "status" => 302 },
+        { "from" => "/staff/sign-in/*", "query" => { "redirect_url" => ":redirect_url" }, "to" => "#{sign_in}&redirect_url=:redirect_url", "status" => 302 },
+        { "from" => "/staff/sign-in/*", "to" => sign_in, "status" => 302 }
       ])
       expect(froms.last(3)).to eq(%w[/admin/* /staff/* /portal/*])
       expect(froms).to include("/admin", "/admin/operations", "/admin/tasks", "/admin/activity", "/admin/settings", "/admin/users",
@@ -127,7 +132,18 @@ RSpec.describe TaxMigration::FirmWebsiteSeed do
     expect(files.fetch("/sitemap.xml")).to include("https://#{site_host}/form-2848/")
     expect(files.fetch("/robots.txt")).to include("Sitemap: https://#{site_host}/sitemap.xml")
 
-    redirects = files.fetch("/_redirects").lines.map(&:split)
+    # The sign-in rules forward each return path parameter, ahead of the bare
+    # rule that opens Tax home.
+    sign_in = "#{api_origin}/api/v1/public/legacy_tax_redirect?kind=staff_sign_in&host=#{site_host}"
+    expect(files.fetch("/_redirects").lines.grep(%r{\A/staff/sign-in})).to eq([
+      "/staff/sign-in return_to=:return_to #{sign_in}&return_to=:return_to 302\n",
+      "/staff/sign-in redirect_url=:redirect_url #{sign_in}&redirect_url=:redirect_url 302\n",
+      "/staff/sign-in #{sign_in} 302\n",
+      "/staff/sign-in/* return_to=:return_to #{sign_in}&return_to=:return_to 302\n",
+      "/staff/sign-in/* redirect_url=:redirect_url #{sign_in}&redirect_url=:redirect_url 302\n",
+      "/staff/sign-in/* #{sign_in} 302\n"
+    ])
+    redirects = files.fetch("/_redirects").lines.map(&:split).map { |fields| fields.reject { |field| field.match?(/\A[a-z_]+=:[a-z_]+\z/) } }
     froms = redirects.map(&:first)
     expect(froms).not_to include("/form-2848", "/form-2848/", "/", "/about", "/services", "/contact")
     expect(froms.index("/admin/clients/:legacy_id")).to be < froms.index("/admin/*")
@@ -162,6 +178,98 @@ RSpec.describe TaxMigration::FirmWebsiteSeed do
 
     expect { seed.publish! }.to raise_error(TaxMigration::Refused, /TENANT_SITES_BASE_DOMAIN/)
     expect(enqueued_jobs).to be_empty
+  end
+
+  it "restores swapped page slugs on a rerun, keeping every page's ID" do
+    site = seed.seed!
+    ids = pages(site).to_h { |page| [ page.page_key, page.id ] }
+    TenantScope.with_website_org(organization.id) do
+      site.pages.find_by(page_key: "about").update!(slug: "team")
+      site.pages.find_by(page_key: "services").update!(slug: "about")
+      site.pages.find_by(page_key: "contact").update!(slug: "services")
+    end
+
+    seed.seed!
+
+    expect(pages(site).to_h { |page| [ page.page_key, [ page.id, page.slug ] ] }).to eq(
+      "home" => [ ids["home"], "/" ], "about" => [ ids["about"], "about" ], "services" => [ ids["services"], "services" ],
+      "resource" => [ ids["resource"], "form-2848" ], "contact" => [ ids["contact"], "contact" ]
+    )
+  end
+
+  it "marks the release failed when the publish job can't be queued, so the next publish isn't blocked" do
+    turn_on_publishing!
+    seed.seed!
+    allow(WebsitePublishJob).to receive(:perform_later).and_raise(StandardError, "queue unavailable")
+
+    expect { seed.publish! }.to raise_error(StandardError, "queue unavailable")
+    failed = TenantScope.with_website_org(organization.id) { TenantSiteRelease.where(organization_id: organization.id).sole }
+    expect(failed).to have_attributes(status: "failed")
+    expect(failed.notes).to include("Publish failed: it couldn't be queued")
+
+    allow(WebsitePublishJob).to receive(:perform_later).and_call_original
+    expect(seed.publish!).to have_attributes(status: "building", version_number: 2)
+    expect(enqueued_jobs.map { |job| job["job_class"] }).to eq(%w[WebsitePublishJob])
+  end
+
+  describe "a later publish without new platform rules" do
+    let(:site) { TenantScope.with_website_org(organization.id) { TenantSite.org_scoped.for_organization(organization).first } }
+
+    def republish(portal_url:, **options)
+      TenantScope.with_website_org(organization.id) do
+        WebsiteReleaseService.request_publish!(site: site, actor: operator, portal_url: portal_url, **options).tap do |release|
+          release.update!(status: "failed")
+        end
+      end
+    end
+
+    it "keeps the legacy rules after a teardown, and an explicit [] still clears them" do
+      turn_on_publishing!
+      seed.seed!
+      first = seed.publish!
+      perform_enqueued_jobs
+      TenantScope.as_system(reason: "Turn Website publishing off") do
+        OrganizationModuleSwitch.where(organization: organization, key: OrganizationModuleSwitch::WEBSITE_PUBLISHING_KEY)
+          .update_all(turned_off_at: Time.current, off_reason: "Spec teardown")
+      end
+      WebsiteTeardownService.teardown_site!(organization_id: organization.id, company_id: nil, trigger: "org_publishing_off",
+        adapter: memory)
+      expect(site.reload).to have_attributes(status: "unpublished", published_release_id: nil)
+      turn_on_publishing!
+
+      after_teardown = republish(portal_url: portal_url)
+      expect(after_teardown.snapshot.fetch("platform_redirects")).to eq(first.snapshot.fetch("platform_redirects"))
+
+      cleared = republish(portal_url: portal_url, platform_redirects: [])
+      expect(cleared.snapshot.fetch("platform_redirects")).to eq([])
+      expect(cleared.snapshot.dig("artifact", "files")).not_to be_empty
+      expect(republish(portal_url: portal_url).snapshot.fetch("platform_redirects")).to eq([])
+      # The earlier release keeps its own rules for rollback.
+      expect(first.reload.snapshot.fetch("platform_redirects")).not_to be_empty
+    end
+
+    it "points the portal rules at the current portal origin when the label changed before the portal opened" do
+      turn_on_publishing!
+      seed.seed!
+      first = seed.publish!
+      TenantScope.with_website_org(organization.id) { first.update!(status: "failed") }
+      TenantScope.as_system(reason: "Rename the portal before it opens") { organization.update!(portal_host_label: "renamed-firm") }
+      renamed = "https://renamed-firm.portal.portal-seed.example.test"
+
+      release = republish(portal_url: renamed)
+
+      rules = release.snapshot.fetch("platform_redirects").to_h { |rule| [ rule["from"], rule["to"] ] }
+      expect(rules).to include("/portal" => "#{renamed}/returns", "/portal/settings" => "#{renamed}/settings",
+        "/portal/*" => "#{renamed}/:splat")
+      expect(rules.fetch("/portal/returns/:legacy_id")).to include("/api/v1/public/legacy_tax_redirect?kind=portal_return")
+      expect(release.snapshot.to_json).not_to include(portal_url)
+      expect(first.reload.snapshot.fetch("platform_redirects").pluck("to")).to include("#{portal_url}/settings")
+
+      # With no portal at all, the portal rules go and the staff rules stay.
+      without = republish(portal_url: nil).snapshot.fetch("platform_redirects")
+      expect(without.pluck("from").grep(%r{\A/portal})).to be_empty
+      expect(without.pluck("from")).to include("/admin/clients/:legacy_id", "/staff/sign-in")
+    end
   end
 
   it "refuses when the isolated runtime isn't ready" do

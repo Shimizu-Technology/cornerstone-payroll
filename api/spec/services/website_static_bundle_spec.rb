@@ -218,6 +218,26 @@ RSpec.describe WebsiteStaticBundle do
       expect { described_class.normalize_platform_rules([ { from: "/a", to: "javascript:alert(1)" } ]) }
         .to raise_error(described_class::Invalid, /to/)
     end
+
+    it "lets only platform rules match a query parameter, as plain name=:placeholder pairs" do
+      rule = { from: "/staff/sign-in", query: { "return_to" => ":return_to" },
+               to: "https://api.example.test/r?kind=staff_sign_in&return_to=:return_to", status: 302 }
+      expect { described_class.normalize_tenant_rules([ rule ]) }.to raise_error(described_class::Invalid, /unsupported keys: query/)
+
+      rules = described_class.normalize_platform_rules([ rule, rule.except(:query).merge(to: "https://api.example.test/r") ])
+      expect(described_class.redirects_file(rules)).to eq(
+        "/staff/sign-in return_to=:return_to https://api.example.test/r?kind=staff_sign_in&return_to=:return_to 302\n" \
+        "/staff/sign-in https://api.example.test/r 302\n"
+      )
+      expect { described_class.normalize_platform_rules([ rule, rule ]) }.to raise_error(described_class::Invalid, /repeats/)
+
+      [ {}, [ "return_to" ], { "return_to" => "x" }, { "return to" => ":return_to" }, { "return_to" => ":return_to 200" },
+        { "Return_To" => ":return_to" }, { "return_to" => ":return_to\n/evil" }, { "a" => ":a", "b" => ":b", "c" => ":c", "d" => ":d" },
+        { "return_to" => "javascript:alert(1)" } ].each do |query|
+        expect { described_class.normalize_platform_rules([ rule.merge(query: query) ]) }
+          .to raise_error(described_class::Invalid, /query/), query.inspect
+      end
+    end
   end
 
   describe "platform (legacy) redirect rules" do

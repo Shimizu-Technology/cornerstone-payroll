@@ -52,6 +52,9 @@ module TaxMigration
     # Contact.
     INTAKE_PATHS = { "/intake" => "/contact/", "/intake/personal" => "/contact/" }.freeze
 
+    # The legacy sign-in page's return path parameters, in the order it read them.
+    SIGN_IN_PARAMS = %w[return_to redirect_url].freeze
+
     # [legacy path, redirector kind, needs the portal]
     DYNAMIC_RULES = [
       [ "/admin/clients/:legacy_id", "admin_client", false ],
@@ -73,11 +76,17 @@ module TaxMigration
       raise ArgumentError, "The staff app origin isn't an https:// origin" unless https_origin?(staff_origin)
       raise ArgumentError, "The portal URL isn't an https:// origin" unless portal_url.nil? || https_origin?(portal_url)
 
-      dynamic = DYNAMIC_RULES.filter_map do |from, kind, portal|
-        next if portal && portal_url.nil?
+      dynamic = DYNAMIC_RULES.flat_map do |from, kind, portal|
+        next [] if portal && portal_url.nil?
 
-        legacy_id = from.include?(":legacy_id") ? "&legacy_id=:legacy_id" : ""
-        rule(from, "#{api_origin}#{REDIRECTOR_PATH}?kind=#{kind}&host=#{site_host}#{legacy_id}")
+        target = "#{api_origin}#{REDIRECTOR_PATH}?kind=#{kind}&host=#{site_host}"
+        next [ rule(from, "#{target}&legacy_id=:legacy_id") ] if from.include?(":legacy_id")
+
+        # The host doesn't add the visitor's query to a target that has its
+        # own, so each return path parameter gets its own rule, ahead of the
+        # bare rule that opens Tax home.
+        SIGN_IN_PARAMS.map { |name| rule(from, "#{target}&#{name}=:#{name}", query: { name => ":#{name}" }) } +
+          [ rule(from, target) ]
       end
       static = STAFF_PATHS.map { |from, to| rule(from, "#{staff_origin}#{to}") } +
         INTAKE_PATHS.map { |from, to| rule(from, to) }
@@ -88,8 +97,8 @@ module TaxMigration
       WebsiteRedirectManifest.normalize_platform_rules(dynamic + static + splats)
     end
 
-    def rule(from, to)
-      { "from" => from, "to" => to, "status" => STATUS }
+    def rule(from, to, query: nil)
+      { "from" => from, "to" => to, "status" => STATUS, "query" => query }.compact
     end
 
     def https_origin?(value)

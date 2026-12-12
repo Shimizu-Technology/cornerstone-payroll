@@ -50,6 +50,7 @@ module TaxMigration
             "title_template" => "%s | #{firm_name}", "default_description" => default_description
           )
           site.save!
+          vacate_seeded_slugs!(site)
           pages.each { |attributes| upsert_page!(site, attributes) }
           audit!(site, "tenant_site#legacy_seed", metadata: { created: created, pages: pages.size })
           site
@@ -74,7 +75,7 @@ module TaxMigration
           notes: "Legacy Tax site cutover (p4.06)", request_id: request_id
         )
       end
-      WebsitePublishJob.perform_later(release.id, release.organization_id, release.company_id, @actor.id)
+      enqueue_publish!(release)
       release
     rescue WebsiteReleaseService::Refused => error
       raise Refused, error.message
@@ -195,6 +196,32 @@ module TaxMigration
         { "id" => "message", "type" => "form_embed", "form_kind" => "contact", "heading" => "Send us a message",
           "intro" => "Please don't include Social Security numbers or account numbers.", "submit_label" => "Send message" }
       ]
+    end
+
+    # Like the admin publish action: a release no job will ever deploy is
+    # marked failed at once, so the next publish isn't blocked for the stale
+    # build timeout. The queue's error still reaches the operator.
+    def enqueue_publish!(release)
+      job = WebsitePublishJob.perform_later(release.id, release.organization_id, release.company_id, @actor.id)
+      raise Refused, "The publish couldn't be queued" unless job.present? && job.successfully_enqueued? != false
+    rescue StandardError
+      TenantScope.with_website_org(@organization.id) do
+        release.update!(status: "failed", notes: [ release.notes, "Publish failed: it couldn't be queued" ].compact.join("\n\n")
+          .truncate(WebsiteReleaseService::NOTES_MAX))
+      end
+      raise
+    end
+
+    # An admin may have swapped two pages' slugs (About at /services, say).
+    # Every page whose slug isn't its seeded one moves to a placeholder first,
+    # keeping its ID, so restoring the seeded slugs never collides.
+    def vacate_seeded_slugs!(site)
+      seeded = pages.to_h { |attributes| [ attributes.fetch(:page_key), attributes.fetch(:slug) ] }
+      site.pages.lock("FOR UPDATE").to_a.each do |page|
+        next if seeded[page.page_key].nil? || seeded[page.page_key] == page.slug
+
+        page.update_columns(slug: "seed-vacated-#{page.id}")
+      end
     end
 
     def upsert_page!(site, attributes)

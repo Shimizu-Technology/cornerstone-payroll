@@ -150,6 +150,33 @@ RSpec.describe TaxMigration::PortalOnboardingCampaign do
     expect(links.find { |link| link.id == undelivered.id }.invite_token_digest).to be_present
   end
 
+  it "still emails and reports an invitation already committed when a later link raises" do
+    setup_firm!
+    committed = staged!("first.client@example.org")
+    broken = staged!("second.client@example.org")
+    allow(TaxPortal::StaffPortalAccessService).to receive(:new).and_wrap_original do |original, **arguments|
+      service = original.call(**arguments)
+      if arguments[:tax_client].id == broken.tax_client_id
+        allow(service).to receive(:invite).and_raise(ActiveRecord::QueryCanceled, "canceling statement due to statement timeout")
+      end
+      service
+    end
+
+    report = campaign(dry_run: false, confirm_live_onboarding: true).run!
+
+    expect(report.counts).to eq("email_sent" => 1, "invite_failed" => 1, "invited" => 1, "staged" => 2)
+    expect(report.preview).to eq([
+      { link_id: committed.id, tax_client_id: committed.tax_client_id, outcome: "invited", delivery: "sent" },
+      { link_id: broken.id, tax_client_id: broken.tax_client_id, outcome: "invite_failed" }
+    ])
+    expect(sent.flat_map { |payload| Array(payload[:to]) }).to eq(%w[first.client@example.org])
+    expect(links.find { |link| link.id == committed.id }.invite_token_digest).to be_present
+    # The failed link is still staged, so a rerun picks it up.
+    expect(links.find { |link| link.id == broken.id }).to have_attributes(invite_token_digest: nil, invite_expires_at: nil)
+    summary = tax_audit_entries.find { |entry| entry.action == described_class::ACTION }
+    expect(summary.metadata).to include("counts" => report.counts)
+  end
+
   it "skips a staged link with no email and keeps going when one invitation is refused" do
     setup_firm!
     no_email = TenantScope.as_tax_system(reason: "Stage a legacy portal login", actor: "spec", organization_id: organization.id) do

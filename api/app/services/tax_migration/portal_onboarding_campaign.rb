@@ -115,31 +115,40 @@ module TaxMigration
     end
 
     # link_id => [outcome, link, raw_token]. Each link converts in its own
-    # transaction with its own audit entry, so one refusal never undoes
-    # another client's invitation.
+    # transaction with its own audit entry, so one refusal or error never
+    # undoes another client's invitation.
     def invite!(links)
       TenantScope.with_tax_staff(@organization.id) do
-        links.to_h do |staged|
-          result = nil
-          TaxClientAccountLink.transaction do
-            client = TaxClient.for_organization(@organization).find(staged.tax_client_id)
-            invitation = TaxPortal::StaffPortalAccessService.new(organization: @organization, tax_client: client, actor: @actor)
-              .invite(relationship: "self", invited_email: staged.invited_email, expires_in_days: @expires_in_days)
-            if invitation.is_a?(TaxPortal::StaffPortalAccessService::Refusal)
-              result = [ "invite_refused", staged, nil ]
-              raise ActiveRecord::Rollback
-            end
-            unless invitation.link.id == staged.id
-              result = [ "invite_failed", staged, nil ]
-              raise ActiveRecord::Rollback
-            end
-
-            audit_link!(invitation.link)
-            result = [ "invited", invitation.link, invitation.raw_token ]
-          end
-          [ staged.id, result ]
-        end
+        links.to_h { |staged| [ staged.id, invite_one(staged) ] }
       end
+    end
+
+    # [outcome, link, raw_token]. Any error rolls back only this link's
+    # transaction, so invitations already committed still get their email
+    # and their row in the report.
+    def invite_one(staged)
+      result = nil
+      TaxClientAccountLink.transaction(requires_new: true) do
+        client = TaxClient.for_organization(@organization).find(staged.tax_client_id)
+        invitation = TaxPortal::StaffPortalAccessService.new(organization: @organization, tax_client: client, actor: @actor)
+          .invite(relationship: "self", invited_email: staged.invited_email, expires_in_days: @expires_in_days)
+        if invitation.is_a?(TaxPortal::StaffPortalAccessService::Refusal)
+          result = [ "invite_refused", staged, nil ]
+          raise ActiveRecord::Rollback
+        end
+        unless invitation.link.id == staged.id
+          result = [ "invite_failed", staged, nil ]
+          raise ActiveRecord::Rollback
+        end
+
+        audit_link!(invitation.link)
+        result = [ "invited", invitation.link, invitation.raw_token ]
+      end
+      result
+    rescue StandardError => error
+      PayrollTelemetry.log(:error, "#{ACTION}_link_failed", organization_id: @organization.id, link_id: staged.id,
+        error_class: error.class.name)
+      [ "invite_failed", staged, nil ]
     end
 
     def audit_link!(link)

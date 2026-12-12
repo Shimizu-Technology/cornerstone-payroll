@@ -10,7 +10,10 @@ require "cgi"
 #
 # Platform rules come only from code (TaxMigration::LegacyRedirectManifest),
 # never from a tenant edit, so they alone may cover /portal paths such as
-# /portal/returns/:legacy_id. Tenant rules still can't touch any reserved path.
+# /portal/returns/:legacy_id, and they alone may match a query parameter:
+# { "query" => { "return_to" => ":return_to" } } renders as
+# "/from return_to=:return_to /to 302", so the host passes that value on.
+# Tenant rules still can't touch any reserved path or carry a query.
 #
 # Rules are data, rendered into the host's _redirects file and, for hosts
 # without redirect support, into a static fallback page. Every path and URL is
@@ -40,6 +43,9 @@ module WebsiteRedirectManifest
   RESERVED_PREFIXES = %w[/portal /assets /_redirects /_headers /sitemap.xml /robots.txt].freeze
   PLATFORM_RESERVED_PREFIXES = (RESERVED_PREFIXES - %w[/portal]).freeze
   PORTAL_STATUS = 302
+  MAX_QUERY_PARAMS = 3
+  QUERY_KEY_PATTERN = /\A[a-z][a-z0-9_]{0,31}\z/
+  QUERY_VALUE_PATTERN = /\A:[a-z_]{1,32}\z/
 
   module_function
 
@@ -55,21 +61,26 @@ module WebsiteRedirectManifest
 
   # Validates and normalizes tenant rules. Raises Invalid with every problem.
   def normalize_tenant_rules(raw_rules)
-    normalize_rules(raw_rules, reserved: RESERVED_PREFIXES)
+    normalize_rules(raw_rules, reserved: RESERVED_PREFIXES, query: false)
   end
 
   # The same checks for platform rules, which may also cover /portal paths.
   def normalize_platform_rules(raw_rules)
-    normalize_rules(raw_rules, reserved: PLATFORM_RESERVED_PREFIXES)
+    normalize_rules(raw_rules, reserved: PLATFORM_RESERVED_PREFIXES, query: true)
   end
 
   # Platform rules first, then /portal, then tenant rules. A host applies the
   # first rule that matches, so a later rule for the same path is dropped.
   def ordered_rules(platform_rules:, portal_url:, tenant_rules:)
-    (Array(platform_rules) + portal_rules(portal_url) + Array(tenant_rules)).uniq { |rule| rule.fetch("from").downcase }
+    (Array(platform_rules) + portal_rules(portal_url) + Array(tenant_rules)).uniq { |rule| rule_key(rule) }
   end
 
-  def normalize_rules(raw_rules, reserved:)
+  # A rule's path plus the query parameters it must carry.
+  def rule_key(rule)
+    [ rule.fetch("from").downcase, rule["query"].to_h.sort ]
+  end
+
+  def normalize_rules(raw_rules, reserved:, query:)
     return [] if raw_rules.nil?
     raise Invalid, [ "redirects must be a list" ] unless raw_rules.is_a?(Array)
     raise Invalid, [ "redirects cannot have more than #{MAX_RULES} rules" ] if raw_rules.length > MAX_RULES
@@ -83,8 +94,10 @@ module WebsiteRedirectManifest
         next
       end
       rule = raw.to_h.stringify_keys
-      unknown = rule.keys - %w[from to status]
+      unknown = rule.keys - (query ? %w[from to status query] : %w[from to status])
       errors << "#{prefix} has unsupported keys: #{unknown.sort.join(', ')}" if unknown.any?
+      params = rule["query"]
+      errors << "#{prefix}.query must name 1 to #{MAX_QUERY_PARAMS} parameters like return_to=:return_to" if params && !valid_query?(params)
 
       from = rule["from"].is_a?(String) ? rule["from"].strip : nil
       to = rule["to"].is_a?(String) ? rule["to"].strip : nil
@@ -95,17 +108,26 @@ module WebsiteRedirectManifest
         errors << "#{prefix}.from must be a site path like /old-page or /returns/:id"
       elsif reserved?(from, reserved)
         errors << "#{prefix}.from cannot change #{from}"
-      elsif !seen.add?(from.downcase)
+      elsif !seen.add?([ from.downcase, valid_query?(params) ? params.to_h.sort : [] ])
         errors << "#{prefix}.from repeats another rule"
       end
       errors << "#{prefix}.to must be a site path or an https:// URL" unless valid_target?(to)
       errors << "#{prefix}.status must be 301 or 302" unless STATUSES.include?(status)
 
-      { "from" => from, "to" => to, "status" => status }
+      normalized = { "from" => from, "to" => to, "status" => status }
+      normalized["query"] = params.to_h.stringify_keys if params && valid_query?(params)
+      normalized
     end
     raise Invalid, errors if errors.any?
 
     rules
+  end
+
+  # Parameter names and :placeholders only, so a query can never add
+  # whitespace or a second rule to the _redirects line.
+  def valid_query?(params)
+    params.is_a?(Hash) && params.size.between?(1, MAX_QUERY_PARAMS) &&
+      params.all? { |key, value| QUERY_KEY_PATTERN.match?(key.to_s) && value.is_a?(String) && QUERY_VALUE_PATTERN.match?(value) }
   end
 
   def valid_target?(to)
@@ -136,11 +158,13 @@ module WebsiteRedirectManifest
     prefixes.any? { |reserved| lowered == reserved || lowered.start_with?("#{reserved}/") }
   end
 
-  # The host's _redirects file: one "from to status" line per rule. A rule
-  # field with whitespace would split into extra rules, so it is refused.
+  # The host's _redirects file: one "from [key=:value ...] to status" line per
+  # rule. A rule field with whitespace would split into extra rules, so it is
+  # refused.
   def redirects_file(rules)
     lines = rules.map do |rule|
-      fields = [ rule.fetch("from"), rule.fetch("to"), rule.fetch("status") ].map(&:to_s)
+      query = rule["query"].to_h.map { |key, value| "#{key}=#{value}" }
+      fields = [ rule.fetch("from"), *query, rule.fetch("to"), rule.fetch("status") ].map(&:to_s)
       raise Invalid, [ "redirect rules cannot contain whitespace" ] if fields.any? { |field| field.empty? || UNSAFE_CHARS.match?(field) }
 
       fields.join(" ")
