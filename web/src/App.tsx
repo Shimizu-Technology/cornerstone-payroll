@@ -158,6 +158,7 @@ const PublicW9SignPage = lazyPage(() => import('@/pages/PublicW9SignPage').then(
 const AssistedW4SignPage = lazyPage(() => import('@/pages/AssistedW4SignPage').then((module) => ({ default: module.AssistedW4SignPage })));
 const PublicWebsitePreview = lazyPage(() => import('@/pages/website/PublicWebsitePreview').then((module) => ({ default: module.PublicWebsitePreview })));
 const PublicTaxIntake = lazyPage(() => import('@/pages/website/PublicTaxIntake').then((module) => ({ default: module.PublicTaxIntake })));
+const WebsiteAdmin = lazyPage(() => import('@/pages/website/WebsiteAdmin').then((module) => ({ default: module.WebsiteAdmin })));
 const PublicHome = lazyPage(() => import('@/pages/PublicHome').then((module) => ({ default: module.PublicHome })));
 const PrivacyPolicy = lazyPage(() => import('@/pages/legal/PrivacyPolicy').then((module) => ({ default: module.PrivacyPolicy })));
 const TermsOfService = lazyPage(() => import('@/pages/legal/TermsOfService').then((module) => ({ default: module.TermsOfService })));
@@ -442,6 +443,7 @@ function AppRoutes() {
           <Route path="operating-profile" element={<StaffOnlyRoute><ClientOperatingProfile /></StaffOnlyRoute>} />
           <Route path="closeout-checklist" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><CompanyCloseoutChecklist /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="package" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CompanyPackage /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="website" element={<WebsiteAdmin mode="company" />} />
           <Route path="policies" element={<CompanyPolicies />} />
           <Route path="credentials" element={<CompanyCredentials />} />
           <Route path="employee-app" element={<EmployeeAppSettings />} />
@@ -514,6 +516,7 @@ function AppRoutes() {
         <Route path="settings/demo-access" element={<AdminOnlyRoute><DemoAccess /></AdminOnlyRoute>} />
         <Route path="settings/organizations" element={<SuperAdminOnlyRoute><Organizations /></SuperAdminOnlyRoute>} />
         <Route path="settings/tax-practice" element={<OrganizationAdminRoute><TaxPracticeSetup /></OrganizationAdminRoute>} />
+        <Route path="settings/website" element={<OrganizationAdminRoute><WebsiteAdmin mode="organization" /></OrganizationAdminRoute>} />
         {/* A support view signs in as a client, so it skips the admin gate to show the page's explanation instead of a silent redirect. */}
         <Route path="settings/organization-package" element={supportToken ? <OrganizationPackage /> : <AdminOnlyRoute><OrganizationPackage /></AdminOnlyRoute>} />
         <Route path="settings/tax-config" element={<AdminOnlyRoute><TaxConfigs /></AdminOnlyRoute>} />

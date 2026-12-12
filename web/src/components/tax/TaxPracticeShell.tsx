@@ -8,6 +8,7 @@ import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { WorkspaceTabs, type WorkspaceTab } from '@/components/records/WorkspaceTabs';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { useAuth } from '@/contexts/AuthContext';
+import { useCompany } from '@/contexts/CompanyContext';
 import { useSignOutToLogin } from '@/hooks/useSignOutToLogin';
 import { ApiError } from '@/services/api';
 import { supportToken } from '@/support/grant';
@@ -50,12 +51,16 @@ const topLinkClass = 'inline-flex min-h-11 items-center gap-2 rounded-full px-3 
  * The Tax Practice workspace: its own header and navigation, kept apart from
  * Payroll's sidebar. Without a Tax grant, or while the workspace switch is
  * off (both from /auth/me), it explains why without asking the Tax API, so
- * no refused request is logged. Otherwise the workspace opens only after the
- * server confirms the session (grant, second factor, switch on), and a
- * refusal is explained with the next step instead of a partial screen.
+ * no refused request is logged. /auth/me describes the home organization, so
+ * a platform admin viewing another organization asks the server instead.
+ * Otherwise the workspace opens only after the server confirms the session
+ * (grant, second factor, switch on), and a refusal is explained with the next
+ * step instead of a partial screen.
  */
 export function TaxPracticeShell(): ReactElement {
   const { user, refreshUser } = useAuth();
+  // Tax-only logins mount no CompanyProvider, so only a platform admin reads the active organization.
+  const { activeOrganizationId, activeOrganizationName, loading: companyLoading } = useCompany();
   const leave = useSignOutToLogin();
   const location = useLocation();
   const [context, setContext] = useState<TaxPracticeContext>();
@@ -63,27 +68,38 @@ export function TaxPracticeShell(): ReactElement {
   const [attempt, setAttempt] = useState(0);
   const [checking, setChecking] = useState(false);
   const blockedRole = user ? NON_STAFF_ROLES.has(user.role) : false;
+  const isSuperAdmin = user?.role === 'super_admin';
+  // Until the organization list settles, the request would carry the wrong organization.
+  const waitingForActiveOrg = isSuperAdmin && companyLoading;
+  const viewingOtherOrg = isSuperAdmin && activeOrganizationId != null && activeOrganizationId !== user?.organization_id;
   // A support view never asks: the server refuses it and logs the refusal.
   const localState = supportToken ? 'support'
-    : user?.tax_staff !== true ? 'tax_grant_required'
-      : user.tax_workspace_active !== true ? 'tax_workspace_off' : null;
+    : waitingForActiveOrg || viewingOtherOrg ? null
+      : user?.tax_staff !== true ? 'tax_grant_required'
+        : user.tax_workspace_active !== true ? 'tax_workspace_off' : null;
 
   useEffect(() => {
-    if (localState || blockedRole) {
+    if (localState || blockedRole || waitingForActiveOrg) {
       setContext(undefined);
+      setProblem(undefined);
       return;
     }
     const controller = new AbortController();
+    // Another organization's answer never stays on screen while this one loads.
+    setContext(undefined);
     setProblem(undefined);
     taxPracticeApi.context(controller.signal)
-      .then((next) => { setContext(next); })
+      .then((next) => {
+        if (controller.signal.aborted) return;
+        setContext(next);
+      })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setContext(undefined);
         setProblem(taxAccessProblem(error));
       });
     return () => controller.abort();
-  }, [attempt, blockedRole, localState, user?.id]);
+  }, [activeOrganizationId, attempt, blockedRole, localState, user?.id, waitingForActiveOrg]);
 
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
   const checkAgain = useCallback(async () => {
@@ -95,15 +111,22 @@ export function TaxPracticeShell(): ReactElement {
     } finally {
       setChecking(false);
     }
-  }, [refreshUser]);
+    // Another organization's grant and switch come from the server, not /auth/me.
+    if (viewingOtherOrg) retry();
+  }, [refreshUser, retry, viewingOtherOrg]);
   const shownProblem = localState === 'support' ? supportViewProblem
     : localState ? localTaxAccessProblem(localState) : problem;
+  const canCheckAgain = localState ? localState !== 'support'
+    : viewingOtherOrg && (problem?.state === 'grant_required' || problem?.state === 'workspace_off');
 
   if (blockedRole) return <Navigate to="/app" replace />;
 
   const taxOnly = user?.role === 'tax_only';
   const canOpenSetup = !taxOnly && (user?.role === 'org_admin' || user?.role === 'super_admin');
-  const isAdmin = context?.tax_role === 'admin';
+  // Never show one organization's workspace while another is selected.
+  const activeContext = context && (!isSuperAdmin || activeOrganizationId == null || context.organization_id === activeOrganizationId)
+    ? context : undefined;
+  const isAdmin = activeContext?.tax_role === 'admin';
   const tabs: WorkspaceTab[] = [
     { id: 'home', label: 'Home', href: TAX_HOME_PATH, icon: Home, end: true },
     { id: 'clients', label: 'Clients', href: TAX_CLIENTS_PATH, icon: Users },
@@ -140,10 +163,10 @@ export function TaxPracticeShell(): ReactElement {
             <span className="min-w-0">
               <span className="block text-sm font-extrabold tracking-tight text-neutral-950">Tax Practice</span>
               <span className="flex min-w-0 items-center gap-1.5 text-xs text-neutral-600">
-                <span className="truncate">{context?.organization_name ?? user?.organization_name ?? ''}</span>
-                {context?.demo && <DemoBadge />}
+                <span className="truncate">{activeContext?.organization_name ?? (viewingOtherOrg ? activeOrganizationName : user?.organization_name) ?? ''}</span>
+                {activeContext?.demo && <DemoBadge />}
               </span>
-              {context && signedInAs && (
+              {activeContext && signedInAs && (
                 <span className="block truncate text-xs text-neutral-600" data-testid="tax-signed-in-as">
                   <span className="sr-only">Signed in as </span>{signedInAs}
                 </span>
@@ -151,7 +174,7 @@ export function TaxPracticeShell(): ReactElement {
             </span>
           </Link>
           <nav aria-label="Leave Tax Practice" className="flex shrink-0 items-center gap-1">
-            {context && timeEntryUrl && (
+            {activeContext && timeEntryUrl && (
               <a href={timeEntryUrl} className={topLinkClass} aria-label="Log my time">
                 <Clock aria-hidden="true" className="h-4 w-4" /><span className="hidden sm:inline">Log my time</span>
               </a>
@@ -172,20 +195,20 @@ export function TaxPracticeShell(): ReactElement {
             )}
           </nav>
         </div>
-        {context && <WorkspaceTabs label="Tax Practice" tabs={tabs} />}
+        {activeContext && <WorkspaceTabs label="Tax Practice" tabs={tabs} />}
       </header>
       <main id="main-content" className="px-4 py-6 sm:px-6 lg:px-8">
         {shownProblem ? (
           <TaxAccessNotice
             problem={shownProblem}
             onRetry={retry}
-            onCheckAgain={localState && localState !== 'support' ? () => { void checkAgain(); } : undefined}
+            onCheckAgain={canCheckAgain ? () => { void checkAgain(); } : undefined}
             checking={checking}
           />
-        ) : !context ? (
+        ) : !activeContext ? (
           <WorkspaceLoader label="Checking your Tax Practice access" />
         ) : (
-          <TaxPracticeContextProvider value={context}>
+          <TaxPracticeContextProvider key={activeContext.organization_id} value={activeContext}>
             {isAdmin && onSettingsRoute && (
               <div className="-mx-4 mb-5 sm:mx-auto sm:max-w-7xl sm:overflow-hidden sm:rounded-2xl sm:border sm:border-neutral-200">
                 <WorkspaceTabs label="Tax Practice settings" tabs={settingsSubTabs} />
@@ -193,7 +216,7 @@ export function TaxPracticeShell(): ReactElement {
             )}
             {/* A page that fails to draw keeps the header and tabs; moving to another page clears it. */}
             <TaxPanelErrorBoundary
-              resetKey={location.pathname}
+              resetKey={`${activeContext.organization_id}:${location.pathname}`}
               title="This page ran into a problem. Nothing was lost."
               description="Try loading it again, or use the tabs above to open another part of Tax Practice."
             >
