@@ -524,6 +524,7 @@ test.describe('signing up on a phone', () => {
     // Step 2 is still on the phone: nothing has gone to the API yet.
     await expect(page.getByRole('heading', { level: 1, name: 'Your email' })).toBeVisible();
     expect(log.requests.filter((r) => r.path === '/employee/activation')).toHaveLength(0);
+    await expect(page.getByText(/Then you'll set up two-step sign-in with a text message code or an authenticator app\./)).toBeVisible();
     await page.getByLabel('Your email').fill('tala.reyes@example.com');
     await page.getByLabel('Send my pay stub notices to this email').check();
     await expectPhoneBasics(page);

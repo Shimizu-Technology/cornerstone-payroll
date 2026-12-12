@@ -179,6 +179,9 @@ function InviteWave({ rollout, companyId, companyName, audience, recordPath, ref
   const eligible = rollout.candidates.filter((candidate) => delivery === 'code' || candidate.email_ready);
   const matches = eligible.filter((candidate) => `${candidate.name} ${candidate.email || ''}`.toLowerCase().includes(query.trim().toLowerCase()));
   const selectedIds = selected.filter((id) => eligible.some((candidate) => candidate.id === id));
+  // The server sends each email during the request, so a wave stays at max_wave_size.
+  const room = Math.max(rollout.max_wave_size - selectedIds.length, 0);
+  const moreThanOneWave = matches.filter((employee) => !selectedIds.includes(employee.id)).length > room;
 
   async function inviteWave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -233,11 +236,17 @@ function InviteWave({ rollout, companyId, companyName, audience, recordPath, ref
                 <Button type="button" variant="outline" size="sm"
                   disabled={busy || selectedIds.length >= rollout.max_wave_size || matches.every((employee) => selectedIds.includes(employee.id))}
                   onClick={() => setSelected(Array.from(new Set([...selectedIds, ...matches.map((employee) => employee.id)])).slice(0, rollout.max_wave_size))}>
-                  {matches.filter((employee) => !selectedIds.includes(employee.id)).length > rollout.max_wave_size - selectedIds.length
-                    ? `Select up to ${rollout.max_wave_size}` : 'Select all matches'}
+                  {moreThanOneWave ? `Select next ${room || rollout.max_wave_size}` : 'Select all matches'}
                 </Button>
                 {selectedIds.length > 0 && <Button type="button" variant="ghost" size="sm" onClick={() => setSelected([])} disabled={busy}>Clear selection</Button>}
               </div>
+            )}
+            {matches.length > rollout.max_wave_size && (
+              <p className="text-sm text-neutral-600">
+                {matches.length} {query.trim() ? 'matching employees are' : 'employees are'} ready. {delivery === 'code'
+                  ? `Printed codes are made ${rollout.max_wave_size} at a time: create this group, then select the next.`
+                  : `Invites go out ${rollout.max_wave_size} at a time: send this group, then select the next.`}
+              </p>
             )}
             {matches.length === 0 ? (
               <p className="text-sm text-neutral-600">{query ? 'No matching employees.' : 'No employees ready for this delivery method.'}</p>
@@ -263,7 +272,7 @@ function InviteWave({ rollout, companyId, companyName, audience, recordPath, ref
                           });
                         }}
                       >
-                        Select all ready ({Math.min(matches.length, rollout.max_wave_size)})
+                        {moreThanOneWave ? `Select next ${room || rollout.max_wave_size} ready` : `Select all ready (${matches.length})`}
                       </Button>
                       {selectedIds.length > 0 && (
                         <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setSelected([])}>
