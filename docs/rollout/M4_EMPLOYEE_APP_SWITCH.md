@@ -47,7 +47,7 @@ Payroll web can't read the employee service's process settings, so each readines
 
 **Set on both Payroll web and the employee service:** `EMPLOYEE_SERVICE_ATTESTATION_SECRET`, the same random value of at least 32 characters (for example `openssl rand -hex 32`). Without it the guard, MFA, authorized-party and employee service checks fail.
 
-**Set on Payroll web:** `EMPLOYEE_API_URL` = the employee service's base URL, for example `https://cornerstone-payroll-employee-api.onrender.com`. It is read from configuration only, must be HTTPS in production, and redirects are never followed. Without it the employee service check fails with "EMPLOYEE_API_URL isn't set on Payroll".
+**Set on Payroll web:** `EMPLOYEE_API_URL` = the employee service's base URL, for example `https://cornerstone-payroll-usw-employee-api.onrender.com`. It is read from configuration only, must be HTTPS in production, and redirects are never followed. Without it the employee service check fails with "EMPLOYEE_API_URL isn't set on Payroll".
 
 The screen shows the observed guard state and the database state side by side, as separate facts.
 

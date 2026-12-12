@@ -12,7 +12,9 @@ This runbook defines the isolated production-shaped recovery drill required by M
 
 ## 1. Proposed Recovery Targets (RPO / RTO)
 
-These targets match the current production footprint (Neon PostgreSQL 17, ~142 MB database; Cloudflare R2 private bucket, ~136 MiB / <1,000 objects; Render web + Solid Queue worker; all in Singapore until the Dec 19, 2026 [region move](REGION_MOVE_US_WEST_PLAN.md) and in US West (Oregon) after it) and Cornerstone's payday/filing risk profile:
+Since the [Dec 12, 2026 region move](REGION_MOVE_US_WEST_PLAN.md) (§10.10), production runs on Render in Oregon (web, Solid Queue worker and employee API) and Neon PostgreSQL 17 in `aws-us-west-2` (~142 MB). Cloudflare R2 stores documents in `cornerstone-payroll-wnam` (~136 MiB, fewer than 1,000 objects). The `wnam` location hint requests western North America without guaranteeing residency.
+
+Use the Oregon Neon project **Cornerstone Payroll (us-west-2)** for point-in-time recovery. The Singapore services remain suspended and the database is a read-only fallback frozen at cutover. It lacks all later writes. Keep it out of the drill. Decommissioning is planned for Dec 26, 2026 (D+14), subject to Leon’s approval. See [the region move plan](REGION_MOVE_US_WEST_PLAN.md#5-rollback) for emergency rollback limits.
 
 | Store / Capability | Proposed RPO | Proposed RTO | Basis |
 |---|---|---|---|
@@ -40,10 +42,10 @@ Dafne (Payroll owner / Qualified Individual) and Leon (Engineering lead) confirm
 
 Do **not** start the Jan 5–9 drill until every prerequisite below is verified and checked off:
 
-- [ ] **R2 backup copy exists:** A separate private backup bucket (AWS S3 in `ap-southeast-1` until the Dec 19, 2026 region move, `us-west-2` after it; with versioning, Object Lock in governance mode with 30-day default retention, and SSE-S3) receives automated copies of the production `cornerstone-payroll` bucket via `StorageBackupJob` (see [Document backups and error alerts](BACKUPS_AND_ALERTS.md)), and at least one fresh backup snapshot exists (`bundle exec rails operations:storage_backup:status`). (Cloudflare R2 does not offer native S3 object versioning.)
+- [ ] **R2 backup copy exists:** A separate private backup bucket (AWS S3 `cornerstone-payroll-backups-usw2` in `us-west-2` with versioning, Object Lock in governance mode with 30-day default retention, and SSE-S3) receives automated copies of the production `cornerstone-payroll-wnam` bucket via `StorageBackupJob` (see [Document backups and error alerts](BACKUPS_AND_ALERTS.md)), and at least one fresh backup snapshot exists (`bundle exec rails operations:storage_backup:status`). (Cloudflare R2 does not offer native S3 object versioning.)
 - [ ] **Neon PITR window confirmed:** Neon plan and PITR restore window (target ≥ 7 days) are confirmed in the Neon Console.
 - [ ] **Offline encryption/signing key backup verified:** `RAILS_MASTER_KEY` (decrypts `api/config/credentials.yml.enc` → Active Record encryption keys) and `SECRET_KEY_BASE` (preserves persisted HMAC digests such as `TaxIdDigest` and `FilingFileDigest`) are confirmed stored in the restricted recovery binder outside Render.
-- [ ] **Alerts configured for primary and backup:** External uptime monitoring on `GET /health/dependencies` (both staff web and employee API), error alerting, and Render failure notifications route to **both** a primary recipient (`admin@shimizu-technology.com`) and a named backup recipient.
+- [ ] **Alerts configured for primary and backup:** Route 53 uptime checks on `GET /up` (both Oregon hosts, per [the move plan](REGION_MOVE_US_WEST_PLAN.md) §10.10), error alerting, and Render failure notifications route to **both** a primary recipient (`admin@shimizu-technology.com`) and a named backup recipient.
 - [ ] **Scratch storage ready:** A dedicated scratch R2 bucket (or an isolated `recovery-drill/YYYY-MM-DD/` prefix on a non-production bucket) is ready for the synthetic document delete/replace test.
 - [ ] **Production quiet / zero-impact rule:** Confirm no live client payroll commit is mid-flight when capturing the baseline timestamp `T0`.
 - [ ] **Historical failed Solid Queue jobs reviewed:** Production's historical failed queue executions are audited/pruned (or their exact baseline count is recorded so nobody retries them).
@@ -56,7 +58,7 @@ A restored Neon branch contains **real client PII** (encrypted SSNs, bank number
 
 1. **Never start a worker against a restored Neon branch with live outbound keys.** Before running any Solid Queue process against the drill branch:
    - Use `DEPLOYMENT_ENV=staging` (or `DEPLOYMENT_ENV=local` with local mail capture), **or** unset `RESEND_API_KEY`, `CLERK_SECRET_KEY`, `OPENROUTER_API_KEY`, and set `PORTAL_EMAIL_NOTIFICATIONS_ENABLED=false` and `CONNECTED_PAYROLL_MODE=disabled`.
-   - Point `R2_BUCKET_NAME` at the **scratch/backup verification target**, never write/delete against production prefixes in `cornerstone-payroll`. (Note: `PortalUploadCleanupJob` calls `R2StorageService#delete` for uncompleted rows in `portal_upload_cleanups` if uncontained.)
+   - Point `R2_BUCKET_NAME` at the **scratch/backup verification target**, never write/delete against production prefixes in `cornerstone-payroll-wnam`. (Note: `PortalUploadCleanupJob` calls `R2StorageService#delete` for uncompleted rows in `portal_upload_cleanups` if uncontained.)
 2. **Quarantine copied outbound queues before starting a drill worker.** Run `staging:clone:quarantine` (or inspect and hold `solid_queue_ready_executions`, `solid_queue_scheduled_executions`, `solid_queue_claimed_executions`, `portal_notification_deliveries`, `invoice_send_schedules`, `employee_document_notices`, `employee_email_change_notices`, `employee_account_links`, `payroll_reminder_configs`, `portal_upload_cleanups`, and `aire_*` dispatch tables) before starting `bin/jobs`.
 3. **Never copy production data to unencrypted local files.** Keep the restore on Neon's encrypted cloud infrastructure; if running a local Rails console pointed at the isolated Neon branch over TLS, do not dump PII to disk.
 4. **Never run `SolidQueue::FailedExecution.retry_all`** on a restored database.
@@ -72,7 +74,7 @@ Record the UTC and ChST timestamps at the start and end of every phase to measur
 
 **Goal:** Establish one exact, verifiable business point across Neon and R2 before restoring.
 
-1. Record the live deployed Git SHA on all three production Render services (`cornerstone-payroll`, `cornerstone-payroll-background-worker`, `cornerstone-payroll-employee-api`) via `render deploys list`.
+1. Record the live deployed Git SHA on all three production Render services (`cornerstone-payroll-usw`, `cornerstone-payroll-usw-worker`, `cornerstone-payroll-usw-employee-api`) via `render deploys list`.
 2. Record UTC timestamp `T0` right after a verified backup sync of R2 (so the database point `T0` and R2 backup point correspond to the same business state — zero new payroll commits or document uploads between R2 backup completion and `T0`).
 3. Via a **read-only** session (`BEGIN READ ONLY`) on production, record non-PII baseline fingerprints at `T0` in the restricted drill log:
    - `schema_migrations` count and max version
@@ -90,7 +92,7 @@ Record the UTC and ChST timestamps at the start and end of every phase to measur
 **Goal:** Prove a point-in-time Neon branch can be restored on isolated infrastructure, enforces RLS, passes migrations/integrity, and decrypts real encrypted columns using the backed-up `RAILS_MASTER_KEY`.
 
 1. **Create the isolated Neon branch (start RTO clock):**
-   - In Neon Console (or `neonctl branches create`), create a temporary branch named `recovery-drill-YYYYMMDD` from the production primary branch at timestamp `T0` (PITR).
+   - In the Oregon project in Neon Console (or `neonctl branches create`), create a temporary branch named `recovery-drill-YYYYMMDD` from the production primary branch at timestamp `T0` (PITR).
    - Attach a temporary compute endpoint with restricted credentials. Record creation start time and endpoint-ready time.
 2. **Verify branch isolation before connecting Rails:**
    - Run a read-only `psql` check against the new branch URL (`SHOW transaction_read_only;`, `SELECT current_database(), current_user, pg_is_in_recovery();`) and verify the hostname is the **new drill branch endpoint**, not production.
@@ -222,10 +224,10 @@ Record the UTC and ChST timestamps at the start and end of every phase to measur
 
 Test each alert path safely without disrupting live production users:
 
-1. **Uptime / Dependency Health alert (`/health/dependencies`):**
+1. **Uptime alert (`/up`):**
    - Point a test monitor check (or temporarily toggle a synthetic monitor check against a staging/isolated endpoint returning `503 {"status":"degraded"}`) and trigger a synthetic failure.
    - Verify **both** primary and backup recipients receive the alert; record trigger time, receipt time for primary, and receipt time for backup.
-   - Restore the test check and confirm the recovery ("up") notification arrives at both recipients.
+   - Restore the test check and confirm the recovery ("up") notification arrives at both recipients. Verify `/health/dependencies` separately for database and worker health.
 2. **Application error alert:**
    - Trigger a synthetic, non-PII test exception on the isolated drill instance via `bundle exec rails operations:error_alert:test` (or `Rails.error.report`; see [Document backups and error alerts](BACKUPS_AND_ALERTS.md#4-how-to-test-an-error-alert)).
    - Verify **both** primary and backup recipients receive the alert, and confirm the alert payload contains **zero** SSNs, EINs, bank numbers, payroll amounts, or tokens.
@@ -248,7 +250,7 @@ Because the restored Neon branch holds real client PII, cleanup is **mandatory o
 
 1. Stop any isolated web/worker processes started for the drill (and verify `dev-lifecycle status` has zero leftover local processes).
 2. Delete the temporary Neon drill branch (`recovery-drill-YYYYMMDD`) and confirm its compute endpoint is gone in Neon Console.
-3. Delete all synthetic objects under `<SCRATCH_BUCKET>/recovery-drill/YYYY-MM-DD/` (and delete the scratch bucket if created solely for the drill). Leave the production `cornerstone-payroll` bucket and its production backup bucket untouched.
+3. Delete all synthetic objects under `<SCRATCH_BUCKET>/recovery-drill/YYYY-MM-DD/` (and delete the scratch bucket if created solely for the drill). Leave the production `cornerstone-payroll-wnam` bucket and its production backup bucket untouched.
 4. Re-suspend staging Render services if unsuspended for the drill.
 5. Verify production health (`GET /up` and `GET /health/dependencies` return `200` on both production web services) and confirm production DB counts and latest deploy SHAs are untouched.
 6. Remove any temporary local scratch files/logs created during the drill.
@@ -265,11 +267,11 @@ Because the restored Neon branch holds real client PII, cleanup is **mandatory o
 
 Do **not** execute this section during the Jan 5–9 drill. Use it only during a real production database incident authorized by Leon (and Dafne if during a payroll window):
 
-1. Put production into write maintenance and suspend the worker following [Payroll write maintenance](WRITE_MAINTENANCE.md) (`WRITE_MAINTENANCE=true` on `srv-d74hd8v5r7bs73ctg8a0`, suspend `srv-d75lj8muk2gs73dbg5og`, and suspend `srv-dc39dufavr4c73eoiavg` if employee portal access must halt).
-2. Create the Neon PITR branch at the verified clean timestamp `T_clean`, attach compute, and verify `rls:status`, migrations, `db:integrity`, and `EncryptedDataReadiness.verify!`.
+1. Put production into write maintenance and suspend the worker following [Payroll write maintenance](WRITE_MAINTENANCE.md) (`WRITE_MAINTENANCE=true` on `srv-dce6fot6e07s73dkclig`, suspend `srv-dce6fpo473hc73brjpeg`, and suspend `srv-dce6fql6e07s73dkcs6g` if employee portal access must halt).
+2. Create the PITR branch in the Oregon Neon project at the verified clean timestamp `T_clean`, attach compute, and verify `rls:status`, migrations, `db:integrity`, and `EncryptedDataReadiness.verify!`.
 3. **Before resuming the worker**, inspect and reconcile every outbound table whose rows may have been sent *after* `T_clean` (especially `payroll_reminder_logs`, `users.invite_email_status`, `portal_notification_deliveries`, `invoice_send_schedules`, `employee_document_notices`, `employee_email_change_notices`, `aire_payroll_acknowledgements`, `portal_upload_cleanups`). Cross-check Resend's sent-email log and AIRE's received-event log for the window `[T_clean, T_incident]` so already-delivered rows are marked sent/cancelled instead of resent (Resend deduplicates identical `Idempotency-Key`s for 24 hours only, and reminders/invites currently have no Resend idempotency key).
 4. Restore any missing/corrupted R2 objects from the backup bucket and verify SHA-256 digests against the restored DB references.
-5. Update `DATABASE_URL`, `RLS_DATABASE_URL`, and `MIGRATION_DATABASE_URL` on all three Render services to the promoted Neon branch (preserving `RAILS_MASTER_KEY` and `SECRET_KEY_BASE`), deploy with `WRITE_MAINTENANCE=true`, verify probes, turn off `WRITE_MAINTENANCE`, and resume `srv-d75lj8muk2gs73dbg5og`.
+5. Point `DATABASE_URL` and `RLS_DATABASE_URL` on all three Oregon services and `MIGRATION_DATABASE_URL` on the web service only at the promoted Neon branch. Preserve `RAILS_MASTER_KEY` and `SECRET_KEY_BASE`. Deploy with `WRITE_MAINTENANCE=true`, verify probes, turn off `WRITE_MAINTENANCE`, and resume `srv-dce6fpo473hc73brjpeg`.
 6. Record the incident, data loss window (if any), and reconciled transactions in the restricted binder.
 
 ---

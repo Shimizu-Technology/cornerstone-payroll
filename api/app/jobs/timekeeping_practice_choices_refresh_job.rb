@@ -6,6 +6,11 @@
 # until an administrator has chosen to, and no other company ever gets Tax's
 # client list. No-op until Cornerstone Tax is connected. An administrator's
 # refresh button runs the same sync on demand.
+#
+# A practice company whose organization's Tax Practice timekeeping master is
+# on (p4.05) is refreshed from Tax Practice instead
+# (TimekeepingNativePracticeChoicesSyncJob), whether or not Cornerstone Tax
+# is connected, and never from Cornerstone Tax's feed.
 class TimekeepingPracticeChoicesRefreshJob < ApplicationJob
   # Scoped in perform: a system-scoped read picks the companies, then each
   # company's write runs under its own company scope. Never one scope held
@@ -29,9 +34,12 @@ class TimekeepingPracticeChoicesRefreshJob < ApplicationJob
   end
 
   def perform
+    eligible_organization_ids(Timekeeping::PracticeChoices::NATIVE_SOURCE).each_value do |organization_id|
+      TimekeepingNativePracticeChoicesSyncJob.perform_now(organization_id)
+    end
     return unless TaxWorkHours::Configuration.current.connected?
 
-    company_ids = eligible_company_ids
+    company_ids = eligible_organization_ids(Timekeeping::PracticeChoices::SOURCE).keys
     return if company_ids.empty?
 
     # The feed is the same for every company, so it is fetched once, here, with
@@ -48,8 +56,9 @@ class TimekeepingPracticeChoicesRefreshJob < ApplicationJob
     rescue TaxWorkHours::Error => error
       # Recorded on the company's refresh status for the staff console.
       Rails.logger.warn("[PracticeChoices] company=#{id} #{error.code}")
-    rescue ModuleSwitch::Off, Timekeeping::PracticeChoices::NotPracticeCompany
-      # Switched off or no longer the practice company since it was listed.
+    rescue ModuleSwitch::Off, Timekeeping::PracticeChoices::NotPracticeCompany, Timekeeping::PracticeChoices::SourceChanged
+      # Switched off, no longer the practice company, or switched over to Tax
+      # Practice since it was listed.
       Rails.logger.info("[PracticeChoices] company=#{id} no longer eligible")
     end
   end
@@ -62,17 +71,19 @@ class TimekeepingPracticeChoicesRefreshJob < ApplicationJob
     FetchedFeed.new(error: error)
   end
 
-  # Companies that have refreshed before, are live and operating, are their
-  # organization's practice company and still have Phone clock on. Read only;
-  # Sync checks the same again under its locks.
-  def eligible_company_ids
+  # { company ID => organization ID } for companies that have refreshed from
+  # source before, are live and operating, are their organization's practice
+  # company, still have Phone clock on and still read source. Read only; Sync
+  # checks the same again under its locks.
+  def eligible_organization_ids(source)
     TenantScope.as_system(reason: "Find the practice company that keeps its choices in step with Cornerstone Tax") do
-      refreshed = TimekeepingPracticeChoiceSync.where(source_instance: Timekeeping::PracticeChoices::SOURCE).order(:company_id).pluck(:company_id)
+      refreshed = TimekeepingPracticeChoiceSync.where(source_instance: source).order(:company_id).pluck(:company_id)
       Company.where(id: refreshed).order(:id).select do |company|
         company.active? && company.operating? && !company.practice_copy? &&
           Timekeeping::PracticeChoices.practice_company?(company) &&
-          ModuleSwitch.on?(company, Timekeeping::PracticeChoices::SWITCH_KEY)
-      end.map(&:id)
+          ModuleSwitch.on?(company, Timekeeping::PracticeChoices::SWITCH_KEY) &&
+          Timekeeping::PracticeChoices.source_for(company) == source
+      end.to_h { |company| [ company.id, company.organization_id ] }
     end
   end
 end

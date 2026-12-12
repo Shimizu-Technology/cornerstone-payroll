@@ -40,6 +40,8 @@ Rails.application.routes.draw do
         post :website_forms, to: "website_forms#create", format: false if payroll_routes
         # Firm name for a branded Tax Client Portal host, before sign-in (#990).
         get :tax_portal_branding, to: "tax_portal_branding#show", format: false if payroll_routes
+        # Legacy cornerstone-tax URLs from a migrated firm's static site (p4.06).
+        get :legacy_tax_redirect, to: "legacy_tax_redirects#show", format: false if payroll_routes
         scope "w9_invites", controller: :w9_invites, format: false do
           get "/", action: :show
           post :send_otp

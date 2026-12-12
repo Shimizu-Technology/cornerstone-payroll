@@ -367,4 +367,31 @@ RSpec.describe "Client profitability", type: :request do
       expect(json.dig("settings", "practice_company_id")).to eq(practice.id)
     end
   end
+
+  context "with the Tax Practice timekeeping master on (p4.05)" do
+    before do
+      allow(TaxWorkHours::Configuration).to receive(:current).and_return(connected)
+      ClientProfitabilitySetting.create!(organization: organization, practice_company: practice)
+      seed_hours
+      native_clock_master_on!(organization)
+    end
+
+    it "refuses a refresh from Tax and reserves nothing" do
+      post "/api/v1/admin/client_profitability/refresh", params: { from: "2026-10", through: "2026-10" }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(json["code"]).to eq("native_clock_master")
+      expect(WorkHourImport.where(status: %w[queued running])).to be_empty
+    end
+
+    it "lists each client and person with its native ID beside the legacy one" do
+      WorkHourRow.where(tax_client_id: 345).update_all(native_tax_client_id: 9345)
+      WorkHourRow.where(tax_user_id: 12).update_all(native_user_id: 900)
+
+      get "/api/v1/admin/client_profitability/links"
+      expect(response).to have_http_status(:ok)
+      expect(json["clients"].find { |client| client["tax_client_id"] == 345 }).to include("native_tax_client_id" => 9345)
+      expect(json["clients"].find { |client| client["tax_client_id"] == 777 }).to include("native_tax_client_id" => nil)
+      expect(json["staff"].find { |person| person["tax_user_id"] == 12 }).to include("native_user_id" => 900)
+    end
+  end
 end

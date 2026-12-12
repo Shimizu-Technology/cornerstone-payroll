@@ -20,11 +20,29 @@ module ClientProfitability
   # unresolved, never added to a total. With the switch off and no Payroll
   # time, the report is exactly what it was before.
   #
+  # Once the organization's Tax Practice timekeeping master is on (p4.05,
+  # TaxPracticeNativeMaster), hours match client and staff links by native
+  # Tax IDs (LinkResolver), unlinked hours of one native client share a line,
+  # and category and task details use the native service names. Staff the
+  # crosswalk didn't bind keep matching by their legacy Tax user ID, so their
+  # hours, cost and attribution are unchanged. With it off, nothing here
+  # changes.
+  #
   # See docs/CLIENT_PROFITABILITY.md for the rules and their limits.
   class Report
     ZERO = BigDecimal("0")
 
-    Bucket = Struct.new(:key, :kind, :company_id, :invoice_recipient_id, :tax_client_id, :name, keyword_init: true)
+    Bucket = Struct.new(:key, :kind, :company_id, :invoice_recipient_id, :tax_client_id, :native_tax_client_id, :name, keyword_init: true)
+    # A Tax hours row counted as the person whose staff link it matched by
+    # native user (LinkResolver#staff_link).
+    class StaffKeyedRow < SimpleDelegator
+      attr_reader :tax_user_id
+
+      def initialize(row, tax_user_id)
+        super(row)
+        @tax_user_id = tax_user_id
+      end
+    end
     # Lines that are a billed client: a Payroll client, or an invoice
     # customer with no Payroll client that a Tax client is linked to.
     CLIENT_KINDS = %w[company recipient].freeze
@@ -60,18 +78,18 @@ module ClientProfitability
     def call
       @rows = WorkHourRow.where(organization_id: @organization.id, work_date: @period.range).to_a
       @practice_company = @settings.effective_practice_company
+      @native_ids = TaxPracticeNativeMaster.enabled?(@organization)
       # Only active links, and only to records that still belong here (a
       # company can be transferred to another organization).
       # Links to an invoice customer count only for customers in the book the
       # report reads fees from; any other is treated as not linked.
-      @client_links = WorkHourClientLink.active.where(organization_id: @organization.id).includes(:invoice_recipient)
-                                        .where("company_id IS NULL OR company_id IN (?)", eligible_companies.select(:id))
-                                        .where("invoice_recipient_id IS NULL OR invoice_recipient_id IN (?)",
-                                               InvoiceRecipient.eligible_for_firm_reports(@organization).where(finance_book_id: finance_book&.id).select(:id))
-                                        .index_by(&:tax_client_id)
-      @staff_links = WorkHourStaffLink.active.where(organization_id: @organization.id).includes(:employee)
-                                      .select { |link| link.disposition == "no_payroll" || link.employee&.company_id == @practice_company&.id }
-                                      .index_by(&:tax_user_id)
+      client_links = WorkHourClientLink.reportable(@organization, finance_book).includes(:invoice_recipient).to_a
+      @client_links = client_links.index_by(&:tax_client_id)
+      staff_links = WorkHourStaffLink.active.where(organization_id: @organization.id).includes(:employee)
+                                     .select { |link| link.disposition == "no_payroll" || link.employee&.company_id == @practice_company&.id }
+      @staff_links = staff_links.index_by(&:tax_user_id)
+      @links = LinkResolver.new(client_links: client_links, staff_links: staff_links, native: @native_ids)
+      @rows = keyed_by_staff_link(@rows) if @native_ids
       @counted_rows = @rows
       reconcile_time_sources! if transition?
 
@@ -80,6 +98,7 @@ module ClientProfitability
       @counted_rows.each do |row|
         bucket = bucket_for(row)
         buckets[bucket.key] ||= bucket
+        buckets[bucket.key].tax_client_id ||= bucket.tax_client_id
         add_hours(hours[[ bucket.key, row.tax_user_id ]], row)
       end
 
@@ -142,7 +161,7 @@ module ClientProfitability
       kind = row.pending? ? :pending : :approved
       entry[kind] += row.hours.to_d
       entry[:counted] += row.hours.to_d if kind == :approved || @cost_pending
-      entry[:detail][[ row.category || "No category", row.task ]][kind] += row.hours.to_d
+      entry[:detail][detail_key(row)][kind] += row.hours.to_d
       return unless transition?
 
       entry[:sources][source_of(row)][kind] += row.hours.to_d
@@ -153,7 +172,7 @@ module ClientProfitability
       return Bucket.new(key: "time_only", kind: "time_only", name: "Time-only contributions (no client)") if time_only?(row)
       return Bucket.new(key: "no_client", kind: "no_client", name: transition? ? "No client chosen" : "No client chosen in Tax") if row.unassigned
 
-      link = @client_links[row.tax_client_id]
+      link = @links.client_link(row.tax_client_id, row.native_tax_client_id)
       if link&.disposition == "company"
         Bucket.new(key: "company:#{link.company_id}", kind: "company", company_id: link.company_id)
       elsif link&.disposition == "recipient"
@@ -161,8 +180,49 @@ module ClientProfitability
       elsif link&.disposition == "internal" || row.internal?
         Bucket.new(key: "overhead", kind: "overhead", name: "Internal / overhead")
       else
+        unlinked_bucket(row)
+      end
+    end
+
+    # Hours for a Tax client no link covers. Once native IDs are read, rows
+    # of one native client share a line whatever legacy ID they came with; a
+    # Payroll work line recorded against the native records has no legacy ID.
+    def unlinked_bucket(row)
+      native_id = row.native_tax_client_id if @native_ids || row.tax_client_id.nil?
+      if native_id
+        Bucket.new(key: "native_tax_client:#{native_id}", kind: "unlinked_client", tax_client_id: row.tax_client_id,
+                   native_tax_client_id: native_id, name: row.client_name)
+      else
         Bucket.new(key: "tax_client:#{row.tax_client_id}", kind: "unlinked_client", tax_client_id: row.tax_client_id,
                    name: row.client_name)
+      end
+    end
+
+    def detail_key(row)
+      return [ row.category || "No category", row.task ] unless @native_ids
+
+      [ native_service_names[[ "category", row.native_category_id ]] || row.category || "No category",
+        native_service_names[[ "task", row.native_task_id ]] || row.task ]
+    end
+
+    # { [kind, native ID] => name } for the native service types and tasks
+    # the practice company's choices mirror.
+    def native_service_names
+      @native_service_names ||= if @practice_company
+        TimekeepingPracticeChoice.where(company_id: @practice_company.id, source_instance: TaxPracticeNativeMaster::CHOICE_SOURCE,
+                                        kind: %w[category task]).pluck(:kind, :source_id, :name)
+                                 .to_h { |kind, source_id, name| [ [ kind, source_id ], name ] }
+      else
+        {}
+      end
+    end
+
+    # A Tax login with no staff link of its own counts as the person its
+    # native user is linked as; every other row keeps its own Tax user ID.
+    def keyed_by_staff_link(rows)
+      rows.map do |row|
+        link = @links.staff_link(row.tax_user_id, row.native_user_id)
+        link.nil? || link.tax_user_id == row.tax_user_id ? row : StaffKeyedRow.new(row, link.tax_user_id)
       end
     end
 
@@ -348,6 +408,7 @@ module ClientProfitability
         company_id: bucket.company_id,
         invoice_recipient_id: bucket.invoice_recipient_id,
         tax_client_id: bucket.tax_client_id,
+        native_tax_client_id: bucket.native_tax_client_id,
         name: bucket.name,
         hours: people.sum(ZERO) { |person| person[:hours] },
         pending_hours: people.sum(ZERO) { |person| person[:pending_hours] },
@@ -416,6 +477,7 @@ module ClientProfitability
         end
       }
       presented[:service_periods] = present_periods(line[:periods]) if line[:periods]
+      presented[:native_tax_client_id] = line[:native_tax_client_id] if @native_ids
       presented
     end
 

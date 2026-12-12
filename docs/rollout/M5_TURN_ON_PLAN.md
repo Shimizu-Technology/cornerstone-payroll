@@ -146,7 +146,7 @@ Eleven switches are ready to pilot per client (Digital W-4 and Signed paper form
 Set the same dedicated, randomly generated `ASSISTED_W4_PROXY_SIGNING_SECRET` in the Netlify and Render dashboards.
 
 - **Netlify staff site** (`cornerstone-payroll`, `1b8a6258-1c42-4257-aed5-84616b44b504`). Use the **Production** deploy context and **Functions** scope, then redeploy the staff site.
-- **Render Payroll API web service** (`cornerstone-payroll`). Set the runtime environment variable and deploy the service with it.
+- **Render Payroll API web service** (`cornerstone-payroll-usw`). Set the runtime environment variable and deploy the service with it.
 
 The production staff Edge Function signs Netlify's connection IP for the five assisted handoff writes. The rewrites stay in `_redirects` to preserve their ordering ahead of the SPA fallback and their host-only cookie handling. The Payroll API must have the secret for assisted signing to pass readiness. In production, launch and redemption also require a valid assertion signed by the staff site. A missing or mismatched staff-site secret blocks the handoff.
 
