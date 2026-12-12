@@ -40,6 +40,8 @@ export interface TenantBranding {
   main_phone?: string | null;
   /** True only for a demo company (D-3); real companies never show the Demo pill. */
   demo?: boolean;
+  /** The employer lets employees sign up with a phone number instead of an email. */
+  phone_sign_in?: boolean;
 }
 
 export interface EmployeeBrand {
@@ -56,6 +58,8 @@ export interface EmployeeBrand {
   isFallback: boolean;
   /** True only when this employer is a demo company (D-3). */
   demo: boolean;
+  /** Sign-up offers "Use my phone number instead" (the API still decides). */
+  phoneSignIn?: boolean;
   action: string;
   /** True when the action color isn't the client's color as entered. */
   actionAdjusted: boolean;
@@ -207,6 +211,7 @@ export function brandFrom(branding: TenantBranding | null): EmployeeBrand {
     mainPhone: branding ? dialable(branding.main_phone) : null,
     isFallback: !branding,
     demo: branding?.demo === true,
+    phoneSignIn: branding?.phone_sign_in === true,
     action,
     actionAdjusted: adjusted,
     actionTint: tintOf(action),
@@ -262,7 +267,8 @@ function isTenantBranding(value: unknown): value is TenantBranding {
     && stringOrNull(branding.logo_url) && isIconsOrNull(branding.icons)
     && stringOrNull(branding.primary_color) && stringOrNull(branding.accent_color)
     && stringOrNull(branding.app_name) && stringOrNull(branding.main_phone)
-    && (branding.demo === undefined || typeof branding.demo === 'boolean');
+    && (branding.demo === undefined || typeof branding.demo === 'boolean')
+    && (branding.phone_sign_in === undefined || typeof branding.phone_sign_in === 'boolean');
 }
 
 export type TenantBrandingResult =

@@ -570,13 +570,20 @@ const staffClerkLocalization = {
   unstable__errors: duplicatePhoneClerkErrors,
 };
 
+
+// Staff, client and tax logins never add a sign-in phone under Profile: with
+// employee phone sign-in on in Clerk, it would become a text-code sign-in.
+// Two-step text codes are set up under Two-step verification
+// (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+const NO_PROFILE_PHONE = { elements: { profileSection__phoneNumbers: { display: 'none' } } };
+
 function AppWithClerk({ children }: { children: React.ReactNode }) {
   if (!clerkPubKey) {
     // Dev mode — no Clerk, AuthProvider handles fallback
     return <>{children}</>;
   }
   return (
-    <ClerkProvider publishableKey={clerkPubKey} ui={clerkUi} localization={staffClerkLocalization}>
+    <ClerkProvider publishableKey={clerkPubKey} ui={clerkUi} localization={staffClerkLocalization} appearance={NO_PROFILE_PHONE}>
       {children}
     </ClerkProvider>
   );

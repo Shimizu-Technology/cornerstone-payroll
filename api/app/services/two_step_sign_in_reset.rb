@@ -127,10 +127,19 @@ class TwoStepSignInReset
   # What Clerk shows for each category: the sorted Clerk IDs (text-code
   # phones, all attached phone numbers, passkeys) or true/false, or nil when
   # the answer is missing or malformed. nil is unknown, never "not set up".
-  def self.inventory(account)
+  #
+  # keep_phone: a phone sign-in login's sign-in phone (kept_phone), never
+  # listed for removal, since removing it would end the login rather than
+  # its two-step sign-in (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+  def self.inventory(account, keep_phone: nil)
     {
       "text_codes" => listed_ids(account["phone_numbers"]) { |phone| boolean(phone["reserved_for_second_factor"]) },
-      "phone_numbers" => listed_ids(account["phone_numbers"]) { |phone| boolean(phone["reserved_for_second_factor"]).nil? ? nil : true },
+      "phone_numbers" => listed_ids(account["phone_numbers"]) do |phone|
+        reserved = boolean(phone["reserved_for_second_factor"])
+        next nil if reserved.nil?
+
+        !(keep_phone && reserved == false && phone["phone_number"] == keep_phone)
+      end,
       "authenticator_app" => boolean(account["totp_enabled"]),
       "backup_codes" => boolean(account["backup_code_enabled"]),
       "passkeys" => listed_ids(account["passkeys"]) { true }
@@ -152,8 +161,13 @@ class TwoStepSignInReset
     ]))
   end
 
+  # The sign-in phone of a login that signs in with a text code, or nil.
+  def self.kept_phone(user)
+    user.sign_in_phone_e164 if user.respond_to?(:phone_sign_in?) && user.phone_sign_in?
+  end
+
   def self.describe(actor, user, subject, account, sessions)
-    inventory = inventory(account)
+    inventory = inventory(account, keep_phone: kept_phone(user))
     revision = factor_revision(account)
     {
       factors: CATEGORIES.index_with { |category| factor_state(inventory[category]) },
@@ -282,7 +296,7 @@ class TwoStepSignInReset
   # and the same factor revision.
   def confirmed_setup!
     account = self.class.read_account!(@clerk, @subject)
-    live = self.class.inventory(account)
+    live = self.class.inventory(account, keep_phone: self.class.kept_phone(@user))
     @revision = self.class.factor_revision(account)
     raise Refused, :setup_unreadable if @revision.nil? || live.values.any?(&:nil?)
 
@@ -326,7 +340,7 @@ class TwoStepSignInReset
     passkeys_removed = 0
     if reset?
       account = self.class.read_account!(@clerk, @subject)
-      unless self.class.inventory(account) == confirmed && self.class.factor_revision(account) == @revision
+      unless self.class.inventory(account, keep_phone: self.class.kept_phone(@user)) == confirmed && self.class.factor_revision(account) == @revision
         raise Refused.new(:setup_changed, setup: fresh_setup(account))
       end
     end
@@ -365,7 +379,7 @@ class TwoStepSignInReset
   def report(confirmed, changes)
     factors = if reset?
       final = @clerk.lookup_user(@subject)&.dig(:user)
-      after = final.is_a?(Hash) ? self.class.inventory(final) : {}
+      after = final.is_a?(Hash) ? self.class.inventory(final, keep_phone: self.class.kept_phone(@user)) : {}
       CATEGORIES.index_with { |category| factor_result(confirmed[category], after[category]) }
     end
     sign_out = sign_out_result(changes[:sign_out])

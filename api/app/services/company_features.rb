@@ -191,6 +191,11 @@ class CompanyFeatures
     option("employee_portal.former_access_years")
   end
 
+  # Phone sign-up and sign-in for employees with no email (default off).
+  def phone_sign_in?
+    option("employee_portal.phone_sign_in") == true
+  end
+
   def year_end_kind_of_employer
     option("year_end.kind_of_employer")
   end

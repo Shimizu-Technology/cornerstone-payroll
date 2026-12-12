@@ -109,7 +109,7 @@ module Api
         end
         if @clerk_token_payload && MfaPolicy.required_for?(user: current_user, surface: mfa_policy_surface)
           payload[:mfa_required] = true
-          payload[:mfa_verified] = MfaPolicy.verified_second_factor?(@clerk_token_payload)
+          payload[:mfa_verified] = MfaPolicy.verified_for?(current_user, @clerk_token_payload)
         end
         render json: payload
       end
@@ -148,10 +148,11 @@ module Api
       # screen, and carries the same code and message as every other MFA 403:
       # mfa_enrollment_required (set up a second factor) or mfa_required
       # (enrolled; sign in again and finish the second step).
-      def render_mfa_required
+      def render_mfa_required(user = nil)
         return super unless action_name == "me" && (request.get? || request.head?)
 
-        render json: { mfa_required: true, mfa_verified: false }.merge(MfaPolicy.denial_body(@clerk_token_payload))
+        user = nil if user.is_a?(Exception)
+        render json: { mfa_required: true, mfa_verified: false }.merge(MfaPolicy.denial_body(@clerk_token_payload, user: user))
       end
 
       def allow_client_subdomain_token?

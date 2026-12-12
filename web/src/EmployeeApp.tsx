@@ -56,6 +56,7 @@ const LinkCheckScreen = lazy(() => import('./employee/signup').then((m) => ({ de
 const SignedInInvite = lazy(() => import('./employee/signup').then((m) => ({ default: m.SignedInInvite })));
 const SignInFirst = lazy(() => import('./employee/signup').then((m) => ({ default: m.SignInFirst })));
 const SignUpAccountScreen = lazy(() => import('./employee/signup').then((m) => ({ default: m.SignUpAccountScreen })));
+const PhoneSignInScreen = lazy(() => import('./employee/signup').then((m) => ({ default: m.PhoneSignInScreen })));
 const SecurityScreen = lazy(() => import('./employee/security').then((m) => ({ default: m.SecurityScreen })));
 const TimeOnlyScreen = lazy(() => import('./employee/time-only').then((m) => ({ default: m.TimeOnlyScreen })));
 const TaxesTab = lazy(() => loadTaxes().then((m) => ({ default: m.TaxesTab })));
@@ -200,7 +201,7 @@ function KioskEntry(): ReactElement {
   return Screen ? <Screen /> : <LazyKioskScreen />;
 }
 
-const SIGN_UP_PATHS = new Set(['/activate', '/sign-up', '/sign-up/done', '/claim', '/add-access', '/reactivate']);
+const SIGN_UP_PATHS = new Set(['/activate', '/sign-up', '/sign-up/phone', '/sign-up/done', '/claim', '/add-access', '/reactivate']);
 
 function AppRoutes({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactElement {
   const { isSignedIn } = useEmployeeAuth();
@@ -221,6 +222,8 @@ function AppRoutes({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactElement 
     if (path === '/') return <WelcomeScreen />;
     if (path === '/activate') return <ActivateScreen />;
     if (path === '/sign-up') return <SignUpAccountScreen />;
+    // A phone sign-up finishes by signing in with a text code (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+    if (path === '/sign-up/phone') return <PhoneSignInScreen />;
     // Both need the person's existing login: keep the token, sign in, come back.
     if (path === '/claim' || path === '/add-access') return <SignInFirst to="/claim" />;
     if (path === '/reactivate') return <SignInFirst to="/reactivate" />;
@@ -240,7 +243,7 @@ function AppRoutes({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactElement 
   if (path === TIME_ONLY_PATH) return viewAs ? <Navigate to="/" replace /> : <TimeOnlyScreen />;
   // Signed in, before the employee session: sign-up's last step, and invites for a login that already exists.
   if (path === '/activate') return <SignedInInvite />;
-  if (path === '/sign-up') return <Navigate to="/sign-up/done" replace />;
+  if (path === '/sign-up' || path === '/sign-up/phone') return <Navigate to="/sign-up/done" replace />;
   if (path === '/sign-up/done') return <FinishSignUpScreen />;
   if (path === '/claim' || path === '/add-access') return <LinkCheckScreen mode="claim" />;
   if (path === '/reactivate') return <LinkCheckScreen mode="reactivate" />;

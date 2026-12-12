@@ -90,8 +90,20 @@ module EmployeeLinks
     # The Clerk accounts made from this sign-up: at the pending login's
     # address, with public metadata (which only the backend writes) naming
     # this login and this link.
+    #
+    # A phone sign-up's account is the one Clerk user Payroll made for it
+    # (pending_clerk_user_id); it has no address to search by.
     def remove_clerk_accounts!(pending)
-      accounts = @clerk.users_with_email(pending.email)
+      accounts = if pending.email.present?
+        @clerk.users_with_email(pending.email)
+      elsif pending.pending_clerk_user_id.present?
+        account = @clerk.lookup_user(pending.pending_clerk_user_id)
+        raise Error, CLERK_FAILED if account.nil?
+
+        account[:user] ? [ account[:user] ] : []
+      else
+        []
+      end
       raise Error, CLERK_FAILED if accounts.nil?
 
       made_here = accounts.select do |account|
@@ -131,7 +143,7 @@ module EmployeeLinks
         @link.assign_attributes(sign_up_reset_requested_at: nil, sign_up_reset_requested_by: nil, sign_up_reset_reason: nil)
         @link.save!
         pending&.update!(clerk_invitation_id: nil, invite_nonce_digest: nil, invite_nonce_expires_at: nil,
-          invitation_status: "pending")
+          invitation_status: "pending", pending_clerk_user_id: nil)
         path = EmployeeLinks.invite_path(@link.claim_user)
         EmployeeLinks.audit!(@link, "sign_up_reset", user: @actor, request: @request,
           metadata: requested.merge(reason: @reason, pending_login_id: closed[:user_id],

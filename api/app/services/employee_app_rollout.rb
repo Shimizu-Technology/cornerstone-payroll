@@ -35,12 +35,21 @@ class EmployeeAppRollout
       former_access_until: access&.former_access_until,
       invite_expires_at: access&.invite_expires_at,
       invite_delivery: access&.invite_delivery,
+      # How the link's login signs in; for a phone, only its last 4 digits.
+      sign_in_method: sign_in_method_of(access&.user),
+      sign_in_phone_last4: access&.user&.sign_in_phone_e164&.last(4),
       locked_until: access&.activation_locked_until,
       reset_pending: access&.sign_up_reset_pending? || false,
       can_invite: employee.active? && (!access || access.revoked? || access.former?)
     }
     status[:invited_by_name] = access&.invited_by&.name if include_issuer
     status
+  end
+
+  def sign_in_method_of(user)
+    return unless user
+
+    user.phone_sign_in? ? "phone" : "email"
   end
 
   # Each employee's latest access, keyed by employee id. DISTINCT ON returns
@@ -100,7 +109,7 @@ class EmployeeAppRollout
   end
 
   def latest_access_scope
-    EmployeeAccountLink.where(company: @company).includes(:invited_by).order(id: :desc)
+    EmployeeAccountLink.where(company: @company).includes(:invited_by, :user).order(id: :desc)
   end
 
   public

@@ -80,7 +80,11 @@ module Api
 
         # A refusal named only after the invite check passed (Claim#refusal).
         def self.claim_refusal_json(refusal)
-          message = refusal == :code_retired ? EmployeeLinks::CODE_RETIRED : EmployeeLinks::EMAIL_MISMATCH
+          message = case refusal
+          when :code_retired then EmployeeLinks::CODE_RETIRED
+          when :phone_sign_in_off then EmployeeLinks::PHONE_SIGN_IN_OFF
+          else EmployeeLinks::EMAIL_MISMATCH
+          end
           { error: message, code: refusal.to_s }
         end
 

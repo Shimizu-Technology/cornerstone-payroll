@@ -4,6 +4,7 @@ class ClerkInvitationService
   BASE_URL = "https://api.clerk.com/v1"
   INVITATION_LOOKUP_OFFSET_LIMIT = 100
   SUBJECT_PATTERN = /\Auser_[a-zA-Z0-9_-]+\z/
+  E164_PHONE_PATTERN = /\A\+\d{7,15}\z/
   DEADLINE_KEY = :clerk_pass_deadline
 
   # The most one Clerk call may take from connecting to its last byte, and
@@ -91,6 +92,62 @@ class ClerkInvitationService
   rescue *REQUEST_ERRORS => e
     Rails.logger.error("[ClerkInvitation] Clerk request failed: #{e.class}")
     { success: false, error: "Could not reach Clerk API" }
+  end
+
+  # An employee phone sign-up's Clerk user (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md):
+  # made through the Backend API, which an invite-only instance allows, with
+  # the phone as its only identifier, no password and no email. Clerk marks a
+  # Backend API phone verified, so only a text-code sign-in can open a session
+  # for it. Returns { success:, user_id: } or a failure; conflict:
+  # :phone_taken when another Clerk user already holds the number.
+  def create_phone_user(phone_number:, public_metadata:)
+    return { success: false, error: "Invalid phone number" } unless E164_PHONE_PATTERN.match?(phone_number.to_s)
+
+    # Staging Clerk mutations go only to named testers, who are email addresses.
+    StagingOutboundPolicy.clerk_target!(email: nil, id: nil)
+    raise "CLERK_SECRET_KEY not configured" unless configured?
+
+    response = post_json("/users", { phone_number: [ phone_number ], public_metadata: public_metadata,
+      skip_password_requirement: true })
+    if response.is_a?(Net::HTTPSuccess)
+      id = parse_body(response)["id"]
+      return { success: false, error: "Clerk did not return a user ID" } unless valid_subject?(id)
+
+      Rails.logger.info("[ClerkInvitation] Created phone sign-up user #{id} for phone ending #{phone_number[-4..]}")
+      return { success: true, user_id: id }
+    end
+
+    error_code = extract_error_code(response)
+    Rails.logger.error("[ClerkInvitation] Phone sign-up user failed for phone ending #{phone_number[-4..]}: " \
+      "status=#{response.code} code=#{error_code || 'none'}")
+    result = { success: false, error: "Clerk refused the phone sign-up", status_code: response.code.to_i, error_code: error_code }
+    result[:conflict] = :phone_taken if error_code == "form_identifier_exists"
+    result
+  rescue *REQUEST_ERRORS => e
+    Rails.logger.error("[ClerkInvitation] Clerk request failed: #{e.class}")
+    { success: false, error: "Could not reach Clerk API" }
+  end
+
+  # What a Clerk user can sign in with, for a phone sign-in login: its
+  # verified phone numbers (sign-in ones, and ones reserved for two-step
+  # sign-in), and whether it has any email, password, social, web3 or
+  # username login, or an authenticator app.
+  def self.phone_summary(user)
+    return {} unless user.is_a?(Hash)
+
+    phones = Array(user["phone_numbers"]).select { |entry| entry.is_a?(Hash) && entry["phone_number"].is_a?(String) }
+    {
+      sign_in_phones: phones.select { |entry| entry.dig("verification", "status") == "verified" && entry["reserved_for_second_factor"] != true }
+        .map { |entry| entry["phone_number"] },
+      # Phones Clerk sends second-step text codes to.
+      second_factor_phones: phones.select { |entry| entry.dig("verification", "status") == "verified" && entry["reserved_for_second_factor"] == true }
+        .map { |entry| entry["phone_number"] },
+      email_count: Array(user["email_addresses"]).size,
+      other_logins: Array(user["external_accounts"]).any? || Array(user["web3_wallets"]).any? ||
+        Array(user["enterprise_accounts"]).any? || user["username"].present?,
+      password_enabled: user["password_enabled"] == true,
+      totp_enabled: user["totp_enabled"] == true
+    }
   end
 
   def fetch_user(subject)
@@ -318,8 +375,6 @@ class ClerkInvitationService
 
     data
   end
-
-  E164_PHONE_PATTERN = /\A\+\d{7,15}\z/
 
   # The Clerk users that hold this phone number (E.164), or nil when Clerk can't be asked.
   def users_with_phone_number(phone_number)

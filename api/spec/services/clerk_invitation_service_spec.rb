@@ -12,6 +12,53 @@ RSpec.describe ClerkInvitationService do
     ENV["CLERK_SECRET_KEY"] = previous
   end
 
+  describe "#create_phone_user" do
+    let(:users_url) { "https://api.clerk.com/v1/users" }
+
+    it "makes a phone-only user with no password and the given metadata, and returns its id" do
+      create = stub_request(:post, users_url)
+        .with(body: { phone_number: [ "+16715550123" ], public_metadata: { payroll_user_id: 7, payroll_sign_in: "phone" },
+                      skip_password_requirement: true }.to_json)
+        .to_return(status: 200, body: { id: "user_phone" }.to_json)
+
+      result = described_class.new.create_phone_user(phone_number: "+16715550123",
+        public_metadata: { payroll_user_id: 7, payroll_sign_in: "phone" })
+
+      expect(result).to eq(success: true, user_id: "user_phone")
+      expect(create).to have_been_requested.once
+    end
+
+    it "names a taken phone, and fails closed on any other answer" do
+      stub_request(:post, users_url).to_return(
+        { status: 422, body: { errors: [ { code: "form_identifier_exists", message: "taken" } ] }.to_json },
+        { status: 200, body: { id: "../instance" }.to_json },
+        { status: 500, body: "{}" }
+      )
+      service = described_class.new
+
+      expect(service.create_phone_user(phone_number: "+16715550123", public_metadata: {}))
+        .to include(success: false, conflict: :phone_taken, status_code: 422)
+      expect(service.create_phone_user(phone_number: "+16715550123", public_metadata: {})).to include(success: false)
+      expect(service.create_phone_user(phone_number: "+16715550123", public_metadata: {})).to include(success: false, status_code: 500)
+      expect(service.create_phone_user(phone_number: "6715550123", public_metadata: {})).to include(success: false)
+    end
+
+    it "summarizes how a Clerk user can sign in" do
+      summary = described_class.phone_summary(
+        "phone_numbers" => [
+          { "phone_number" => "+16715550123", "reserved_for_second_factor" => false, "verification" => { "status" => "verified" } },
+          { "phone_number" => "+16715550777", "reserved_for_second_factor" => true, "verification" => { "status" => "verified" } },
+          { "phone_number" => "+16715550888", "verification" => { "status" => "unverified" } }
+        ],
+        "email_addresses" => [], "external_accounts" => [], "username" => nil, "password_enabled" => false, "totp_enabled" => true
+      )
+
+      expect(summary).to eq(sign_in_phones: [ "+16715550123" ], second_factor_phones: [ "+16715550777" ], email_count: 0,
+        other_logins: false, password_enabled: false, totp_enabled: true)
+      expect(described_class.phone_summary(nil)).to eq({})
+    end
+  end
+
   describe "two-step reset calls" do
     let(:users_url) { "https://api.clerk.com/v1/users" }
     let(:service) { described_class.new }

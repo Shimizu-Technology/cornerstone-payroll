@@ -1,0 +1,423 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# Phone sign-up and sign-in for employees with no email
+# (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md): a staff-printed code, DOB and SSN-4,
+# then a phone instead of an email; Payroll makes a phone-only Clerk user and
+# /auth/me binds it after a text-code sign-in. Real token verification and the
+# RLS guard in raise mode, as in the lifecycle spec; only Clerk's Backend API
+# is a double.
+RSpec.describe "Employee app phone sign-in", type: :request do
+  include EmployeeLinkHelpers
+
+  PHONE = "+16715550123"
+
+  let(:company) { create(:company, name: "Example Diner") }
+  let(:staff) { create(:user, role: :admin, company: company) }
+  let(:employee) do
+    create(:employee, company: company, first_name: "Riley", last_name: "Santos", email: nil,
+      date_of_birth: Date.new(1990, 4, 12))
+  end
+  let(:clerk_phone_users) { [] }
+
+  before do
+    enable_employee_app!(company)
+    # Phone sign-in runs only while two-step sign-in is required.
+    allow(MfaPolicy).to receive(:enabled?).and_return(true)
+    allow(clerk).to receive(:create_phone_user) do |phone_number:, public_metadata:|
+      clerk_phone_users << { phone_number: phone_number, public_metadata: public_metadata }
+      { success: true, user_id: "user_phone_#{clerk_phone_users.length}" }
+    end
+    allow(clerk).to receive(:users_with_phone_number).and_return([])
+    allow(clerk).to receive(:lookup_user).and_return(missing: true)
+  end
+
+  def allow_phone_sign_in!(company, allowed: true)
+    profile = company.client_operating_profiles.order(:effective_on).last
+    profile.update_columns(options: profile.options.deep_merge("employee_portal" => { "phone_sign_in" => allowed }))
+  end
+
+  def printed_code!(employee)
+    invite!(employee, actor: staff, delivery: "code")
+  end
+
+  def phone_activation(employee, code: nil, token: nil, phone: "671-555-0123")
+    post_activation(activation_params(employee, code: code, token: token, phone: phone, email: nil).compact)
+  end
+
+  # A session that finished its second step (an authenticator, below).
+  def phone_session(subject = "user_phone_1", **claims)
+    bearer(subject, fva: [ 0, 0 ], two_factor_enabled: true, **claims)
+  end
+
+  # What Clerk reports for the phone-only user Payroll made, after the person
+  # signed in with a text code and set up an authenticator app.
+  def phone_clerk_user!(subject = "user_phone_#{clerk_phone_users.length}", index: -1, phone: PHONE, **overrides)
+    created = clerk_phone_users.fetch(index)
+    data = {
+      "id" => subject, "public_metadata" => created.fetch(:public_metadata).deep_stringify_keys,
+      "email_addresses" => [], "external_accounts" => [], "web3_wallets" => [], "password_enabled" => false,
+      "totp_enabled" => true, "created_at" => 1.minute.ago.to_i * 1000,
+      "phone_numbers" => [ { "phone_number" => phone, "reserved_for_second_factor" => false,
+                             "verification" => { "status" => "verified", "strategy" => "admin" } } ]
+    }.merge(overrides)
+    allow(clerk).to receive(:fetch_user).with(subject).and_return(data)
+    data
+  end
+
+  def expect_sign_in_phone
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to eq("next" => "sign_in_phone", "sign_up_url" => nil, "message" => nil)
+  end
+
+  describe "sign-up" do
+    before { allow_phone_sign_in!(company) }
+
+    it "signs up with a staff-printed code and a phone, binds after a text-code sign-in, and records no email" do
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+
+      expect_sign_in_phone
+      pending = invite.link.reload.user
+      expect(pending).to have_attributes(role: "portal_employee", email: nil, sign_in_phone_e164: PHONE,
+        pending_clerk_user_id: "user_phone_1", invitation_status: "pending", clerk_id: nil, active: true)
+      expect(pending).to be_phone_sign_in
+      expect(clerk_phone_users.sole).to include(phone_number: PHONE)
+      expect(clerk_phone_users.sole.fetch(:public_metadata)).to include(payroll_user_id: pending.id, payroll_sign_in: "phone",
+        payroll_employee_link_id: invite.link.id, payroll_invite_generation: invite.link.invite_generation)
+      expect(clerk).not_to have_received(:create_invitation)
+      expect(link_audits(invite.link, "sign_up_started").sole.metadata).to include("sign_in" => "phone", "phone_last4" => "0123")
+
+      phone_clerk_user!("user_phone_1")
+      get "/api/v1/auth/me", headers: phone_session
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("roles", "employee_links_count")).to eq(1)
+      expect(pending.reload).to have_attributes(clerk_id: "user_phone_1", invitation_status: "accepted",
+        pending_clerk_user_id: nil, invite_nonce_digest: nil, email: nil)
+      expect(pending.sign_in_phone_verified_at).to be_present
+      expect(invite.link.reload).to be_active
+      expect(employee.reload.email).to be_nil
+      expect(link_audits(invite.link, "activated").sole.metadata).to include("sign_in" => "phone")
+      bound = AuditLog.where(action: "authentication#clerk_identity_bound", record_id: pending.id).sole
+      expect(bound.metadata).to include("source" => "phone_sign_up", "clerk_id" => "user_phone_1")
+
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response.parsed_body.fetch("links").sole).to include("id" => invite.link.id, "status" => "active")
+    end
+
+    it "keeps the Clerk user on a retry with the same phone, and replaces it for a different phone" do
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+      expect_sign_in_phone
+      allow(clerk).to receive(:lookup_user).with("user_phone_1").and_return(user: { "id" => "user_phone_1" })
+      phone_activation(employee, code: invite.code, phone: "(671) 555-0123")
+      expect_sign_in_phone
+      expect(clerk_phone_users.size).to eq(1)
+
+      phone_activation(employee, code: invite.code, phone: "671 555 0199")
+
+      expect_sign_in_phone
+      expect(clerk).to have_received(:delete_user).with("user_phone_1", email: nil)
+      expect(invite.link.reload.user).to have_attributes(sign_in_phone_e164: "+16715550199", pending_clerk_user_id: "user_phone_2")
+
+      # The replaced Clerk user can't bind, even with its old metadata.
+      phone_clerk_user!("user_phone_1", index: 0)
+      get "/api/v1/auth/me", headers: phone_session("user_phone_1")
+      expect(response).to have_http_status(:unauthorized)
+      expect(invite.link.reload).to be_invited
+    end
+
+    it "never replaces a phone sign-up someone already signed in with; it finishes by signing in or a staff reset" do
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+      allow(clerk).to receive(:lookup_user).with("user_phone_1")
+        .and_return(user: { "id" => "user_phone_1", "last_sign_in_at" => 1.minute.ago.to_i * 1000 })
+
+      phone_activation(employee, code: invite.code, phone: "671 555 0199")
+
+      expect(response.parsed_body).to include("next" => "sign_in")
+      expect(clerk).not_to have_received(:delete_user)
+      expect(invite.link.reload.user).to have_attributes(sign_in_phone_e164: PHONE, pending_clerk_user_id: "user_phone_1")
+    end
+
+    it "makes a new Clerk user when the earlier one is gone from Clerk" do
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+      allow(clerk).to receive(:lookup_user).with("user_phone_1").and_return(missing: true)
+
+      phone_activation(employee, code: invite.code)
+
+      expect_sign_in_phone
+      expect(clerk).not_to have_received(:delete_user)
+      expect(invite.link.reload.user.pending_clerk_user_id).to eq("user_phone_2")
+    end
+
+    it "is off while two-step sign-in isn't required, so a text code is never the whole sign-in" do
+      allow(MfaPolicy).to receive(:enabled?).and_return(false)
+      invite = printed_code!(employee)
+
+      phone_activation(employee, code: invite.code)
+
+      expect(response.parsed_body).to include("code" => "phone_sign_in_off")
+      expect(clerk).not_to have_received(:create_phone_user)
+      expect(TenantSubdomainRegistry.send(:phone_sign_in_for, company)).to be(false)
+    end
+
+    it "refuses when the company hasn't turned phone sign-in on, after the check passed" do
+      allow_phone_sign_in!(company, allowed: false)
+      invite = printed_code!(employee)
+
+      phone_activation(employee, code: invite.code)
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq("error" => EmployeeLinks::PHONE_SIGN_IN_OFF, "code" => "phone_sign_in_off")
+      expect(clerk).not_to have_received(:create_phone_user)
+      expect(invite.link.reload).to have_attributes(user_id: nil, failed_activation_attempts: 0)
+      expect(link_audits(invite.link, "sign_up_phone_refused").sole.metadata).to include("reason" => "phone_sign_in_off")
+    end
+
+    it "refuses an emailed invite and a code a client printed: only a staff-printed code starts a phone sign-up" do
+      employee.update!(email: "riley.own@example.net")
+      emailed = invite!(employee, actor: staff)
+
+      phone_activation(employee, token: emailed.token)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq("error" => EmployeeLinks::PHONE_CODE_ONLY, "code" => "code_retired")
+
+      other = create(:employee, company: company, first_name: "Alex", last_name: "Cruz", email: nil, date_of_birth: Date.new(1988, 1, 2))
+      client_code = printed_code!(other)
+      client_code.link.update_columns(invite_code_issued_by_staff: false)
+      phone_activation(other, code: client_code.code)
+      expect(response.parsed_body).to include("code" => "code_retired")
+      expect(clerk).not_to have_received(:create_phone_user)
+    end
+
+    it "answers sign_in for a phone another login already holds, without making a Clerk user" do
+      other_company_employee = create(:employee, company: company, first_name: "Alex", last_name: "Cruz", email: nil,
+        date_of_birth: Date.new(1988, 1, 2))
+      create(:user, role: :portal_employee, company: company, email: nil, sign_in_phone_e164: PHONE, name: other_company_employee.display_name)
+      invite = printed_code!(employee)
+
+      phone_activation(employee, code: invite.code)
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("next" => "sign_in", "sign_up_url" => nil)
+      expect(clerk).not_to have_received(:create_phone_user)
+    end
+
+    it "fails a number that isn't a US or Guam mobile number like any other failed check" do
+      invite = printed_code!(employee)
+
+      [ "+44 20 7946 0958", "555-0123", "671-055-0123" ].each do |phone|
+        phone_activation(employee, code: invite.code, phone: phone)
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body).to include("code" => "activation_failed")
+      end
+      expect(clerk).not_to have_received(:create_phone_user)
+    end
+
+    it "removes a never-bound Clerk user Payroll made for that phone earlier, then tries once more" do
+      orphan = { "id" => "user_orphan", "email_addresses" => [], "created_at" => 1.day.ago.to_i * 1000,
+                 "public_metadata" => { "payroll_sign_in" => "phone", "payroll_user_id" => 999 } }
+      calls = 0
+      allow(clerk).to receive(:create_phone_user) do |phone_number:, public_metadata:|
+        calls += 1
+        next { success: false, conflict: :phone_taken, status_code: 422 } if calls == 1
+
+        clerk_phone_users << { phone_number: phone_number, public_metadata: public_metadata }
+        { success: true, user_id: "user_phone_1" }
+      end
+      allow(clerk).to receive(:users_with_phone_number).with(PHONE).and_return([ orphan ])
+      invite = printed_code!(employee)
+
+      phone_activation(employee, code: invite.code)
+
+      expect_sign_in_phone
+      expect(clerk).to have_received(:delete_user).with("user_orphan", email: nil)
+    end
+
+    it "never removes a phone sign-up's Clerk user made in the last few minutes, which another sign-up may be saving" do
+      allow(clerk).to receive(:create_phone_user).and_return(success: false, conflict: :phone_taken, status_code: 422)
+      allow(clerk).to receive(:users_with_phone_number).with(PHONE).and_return(
+        [ { "id" => "user_new", "email_addresses" => [], "created_at" => 1.minute.ago.to_i * 1000,
+            "public_metadata" => { "payroll_sign_in" => "phone" } } ]
+      )
+      invite = printed_code!(employee)
+
+      phone_activation(employee, code: invite.code)
+
+      expect(response.parsed_body).to include("next" => "sign_in")
+      expect(clerk).not_to have_received(:delete_user)
+    end
+
+    it "never removes a Clerk user that holds the phone for anyone else" do
+      allow(clerk).to receive(:create_phone_user).and_return(success: false, conflict: :phone_taken, status_code: 422)
+      allow(clerk).to receive(:users_with_phone_number).with(PHONE).and_return(
+        [ { "id" => "user_staff", "email_addresses" => [ { "email_address" => "staff@example.net" } ], "public_metadata" => {} } ]
+      )
+      invite = printed_code!(employee)
+
+      phone_activation(employee, code: invite.code)
+
+      expect(response.parsed_body).to include("next" => "sign_in")
+      expect(clerk).not_to have_received(:delete_user)
+    end
+  end
+
+  describe "binding" do
+    before { allow_phone_sign_in!(company) }
+
+    let!(:invite) { printed_code!(employee) }
+
+    before do
+      phone_activation(employee, code: invite.code)
+      expect_sign_in_phone
+    end
+
+    {
+      "an email address" => { "email_addresses" => [ { "email_address" => "someone@example.net" } ] },
+      "a password" => { "password_enabled" => true },
+      "a social login" => { "external_accounts" => [ { "provider" => "oauth_google" } ] },
+      "a different sign-in phone" => { "phone_numbers" => [ { "phone_number" => "+16715550999", "verification" => { "status" => "verified" } } ] },
+      "an unverified phone" => { "phone_numbers" => [ { "phone_number" => PHONE, "verification" => { "status" => "unverified" } } ] }
+    }.each do |label, overrides|
+      it "never binds a Clerk user with #{label}" do
+        phone_clerk_user!("user_phone_1", **overrides)
+        get "/api/v1/auth/me", headers: phone_session
+
+        expect(response).to have_http_status(:unauthorized)
+        expect(invite.link.reload).to be_invited
+        expect(User.where(clerk_id: "user_phone_1")).to be_empty
+      end
+    end
+
+    it "never binds a Clerk user other than the one Payroll made, even carrying its metadata" do
+      created = clerk_phone_users.sole
+      allow(clerk).to receive(:fetch_user).with("user_attacker").and_return(
+        "id" => "user_attacker", "public_metadata" => created.fetch(:public_metadata).deep_stringify_keys,
+        "email_addresses" => [], "phone_numbers" => [ { "phone_number" => PHONE, "verification" => { "status" => "verified" } } ]
+      )
+      get "/api/v1/auth/me", headers: phone_session("user_attacker")
+
+      expect(response).to have_http_status(:unauthorized)
+      expect(invite.link.reload).to be_invited
+    end
+
+    it "never binds once the company turns phone sign-in off" do
+      allow_phone_sign_in!(company, allowed: false)
+      phone_clerk_user!("user_phone_1")
+      get "/api/v1/auth/me", headers: phone_session
+
+      expect(response).to have_http_status(:unauthorized)
+      expect(invite.link.reload).to be_invited
+    end
+
+    context "with two-step sign-in required" do
+      def second_step_headers = phone_session
+
+      it "refuses a second step that is a text code to the sign-in phone itself" do
+        phone_clerk_user!("user_phone_1", "totp_enabled" => false, "phone_numbers" => [
+          { "phone_number" => PHONE, "reserved_for_second_factor" => false, "verification" => { "status" => "verified" } },
+          { "phone_number" => PHONE, "reserved_for_second_factor" => true, "verification" => { "status" => "verified" } }
+        ])
+        get "/api/v1/auth/me", headers: second_step_headers
+
+        expect(response.parsed_body).to include("mfa_required" => true, "code" => "mfa_enrollment_required")
+        expect(invite.link.reload).to be_invited
+      end
+
+      it "refuses a session without a second step, then binds with an authenticator app" do
+        phone_clerk_user!("user_phone_1", "totp_enabled" => true)
+        get "/api/v1/auth/me", headers: bearer("user_phone_1")
+        expect(response.parsed_body).to include("mfa_required" => true, "code" => "mfa_enrollment_required")
+        expect(invite.link.reload).to be_invited
+
+        get "/api/v1/auth/me", headers: second_step_headers
+        expect(response).to have_http_status(:ok)
+        expect(invite.link.reload).to be_active
+
+        get "/api/v1/employee/links", headers: second_step_headers
+        expect(response).to have_http_status(:ok)
+      end
+
+      it "binds with text codes to a different phone as the second step" do
+        phone_clerk_user!("user_phone_1", "totp_enabled" => false, "phone_numbers" => [
+          { "phone_number" => PHONE, "reserved_for_second_factor" => false, "verification" => { "status" => "verified" } },
+          { "phone_number" => "+16715550777", "reserved_for_second_factor" => true, "verification" => { "status" => "verified" } }
+        ])
+        get "/api/v1/auth/me", headers: second_step_headers
+
+        expect(response).to have_http_status(:ok)
+        expect(invite.link.reload).to be_active
+      end
+
+      it "refuses a bound phone login's requests once its only second step is the sign-in phone, and when Clerk can't answer" do
+        phone_clerk_user!("user_phone_1", "totp_enabled" => true)
+        get "/api/v1/auth/me", headers: second_step_headers
+        expect(invite.link.reload).to be_active
+
+        phone_clerk_user!("user_phone_1", "totp_enabled" => false)
+        get "/api/v1/employee/links", headers: bearer("user_phone_1", fva: [ 0, 0 ], two_factor_enabled: true, sid: "sess_new")
+        expect(response).to have_http_status(:forbidden)
+        expect(response.parsed_body).to include("code" => "mfa_enrollment_required")
+
+        allow(clerk).to receive(:fetch_user).with("user_phone_1").and_return(nil)
+        get "/api/v1/employee/links", headers: bearer("user_phone_1", fva: [ 0, 0 ], two_factor_enabled: true, sid: "sess_other")
+        expect(response).to have_http_status(:forbidden)
+      end
+    end
+  end
+
+  describe "switching between email and phone" do
+    before { allow_phone_sign_in!(company) }
+
+    it "sends an email sign-up on a link with an open phone sign-up to sign in, until staff reset it" do
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+      expect_sign_in_phone
+
+      post_activation(activation_params(employee, code: invite.code, email: "riley.new@example.net"))
+      expect(response.parsed_body).to include("next" => "sign_in")
+      expect(clerk).not_to have_received(:create_invitation)
+
+      allow(clerk).to receive(:lookup_user).with("user_phone_1").and_return(
+        user: { "id" => "user_phone_1", "public_metadata" => clerk_phone_users.sole.fetch(:public_metadata).deep_stringify_keys }
+      )
+      reset = as_staff_in(company) do
+        EmployeeLinks::ResetSignUp.call(link: invite.link.reload, actor: staff, reason: "Wants to use email", delivery: "code")
+      end
+      expect(clerk).to have_received(:delete_user).with("user_phone_1", email: nil)
+      expect(invite.link.reload.user).to have_attributes(pending_clerk_user_id: nil, sign_in_phone_e164: PHONE)
+
+      post_activation(activation_params(employee, code: reset.code, email: "riley.new@example.net"))
+      expect_sign_up_started
+      expect(invite.link.reload.user).to have_attributes(email: "riley.new@example.net", sign_in_phone_e164: nil)
+    end
+
+    it "moves a pending email sign-up to the phone once Clerk confirms its invitation is closed" do
+      invite = printed_code!(employee)
+      post_activation(activation_params(employee, code: invite.code, email: "riley.new@example.net"))
+      expect_sign_up_started
+
+      phone_activation(employee, code: invite.code)
+
+      expect_sign_in_phone
+      expect(clerk).to have_received(:revoke_invitation).with("inv_1")
+      expect(invite.link.reload.user).to have_attributes(email: nil, sign_in_phone_e164: PHONE, clerk_invitation_id: nil)
+    end
+  end
+
+  it "shows staff that an active login signs in with a phone, by its last 4 digits only" do
+    allow_phone_sign_in!(company)
+    invite = printed_code!(employee)
+    phone_activation(employee, code: invite.code)
+    phone_clerk_user!("user_phone_1")
+    get "/api/v1/auth/me", headers: phone_session
+
+    row = as_staff_in(company) { EmployeeAppRollout.new(company).employee_status(employee, invite.link.reload) }
+    expect(row).to include(sign_in_method: "phone", sign_in_phone_last4: "0123")
+    expect(row.values.join(" ")).not_to include("5550123")
+  end
+end

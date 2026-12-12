@@ -120,9 +120,20 @@ class TenantSubdomainRegistry
       primary_color: hex_color(branding["primary_color"]),
       accent_color: hex_color(branding["accent_color"]),
       main_phone: (company.phone.to_s.strip.presence unless branding["show_main_phone"] == false),
-      demo: company.demo?
+      demo: company.demo?,
+      # Whether sign-up offers "Use my phone number instead" (the API still decides).
+      phone_sign_in: phone_sign_in_for(company)
     }
   end
+
+  # Read in the company's own tenant scope when the caller (the public
+  # branding request) has none.
+  def self.phone_sign_in_for(company)
+    return EmployeeLinks.phone_sign_in_allowed?(company) if TenantScope.current
+
+    TenantScope.with_company(company.id) { EmployeeLinks.phone_sign_in_allowed?(company) }
+  end
+  private_class_method :phone_sign_in_for
 
   # W3C Web App Manifest for an enabled company's employee subdomain, or nil
   # when the subdomain is disabled, unknown, or inactive.

@@ -728,6 +728,15 @@ module Api
             }, status: :unprocessable_entity
           end
 
+          # A phone-only employee's number is their sign-in, so a call to it
+          # proves nothing a swapped SIM couldn't (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+          if identity_check == "phone_call_on_file" && @user.phone_sign_in?
+            return render json: {
+              error: "This person signs in with their phone, so check who they are in person before resetting two-step sign-in.",
+              code: "identity_check_in_person_required", nothing_changed: true
+            }, status: :unprocessable_entity
+          end
+
           run_two_step_action(action: :reset, identity_check_method: identity_check, sign_out: params[:sign_out] != false,
             setup_token: params[:setup_token].is_a?(String) ? params[:setup_token] : nil)
         end
