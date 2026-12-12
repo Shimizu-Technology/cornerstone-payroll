@@ -15,9 +15,11 @@ module TenantRowGuard
   COUNT_SQL = "SELECT " + TABLES.map { |table| "(SELECT COUNT(*) FROM public.#{table}) AS #{table}" }.join(", ")
 
   def self.counts
-    TenantScope.as_system(reason: "Check non-transactional spec cleanup") do
-      ApplicationRecord.uncached do
-        ApplicationRecord.with_connection { |connection| connection.select_one(COUNT_SQL, "Tenant row guard") }
+    # One autocommit SELECT per snapshot. Neither the connection checkout nor
+    # the tenant scope should wrap example.run, which may need exclusive DDL locks.
+    ApplicationRecord.with_connection(prevent_permanent_checkout: true) do |connection|
+      TenantScope.as_system(reason: "Check non-transactional spec cleanup") do
+        ApplicationRecord.uncached { connection.select_one(COUNT_SQL, "Tenant row guard") }
       end
     end
   end
