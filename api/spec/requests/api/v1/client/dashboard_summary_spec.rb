@@ -78,7 +78,8 @@ RSpec.describe "B-04 client dashboard summary", type: :request do
     it "answers only enabled: false while payroll.firm_ops is off, even with work waiting" do
       create(:employee_change_request, company: company, employee: employee, requested_by: manager)
 
-      expect(summary).to eq("enabled" => false)
+      # The schedule isn't confirmed, so there's no next payday to show.
+      expect(summary).to eq("enabled" => false, "next_payday" => nil)
       expect(summary(fields: "counts")).to eq("enabled" => false)
     end
 
@@ -86,7 +87,17 @@ RSpec.describe "B-04 client dashboard summary", type: :request do
       turn_on_firm_ops!
       allow_any_instance_of(Company).to receive(:practice_copy?).and_return(true)
 
-      expect(summary).to eq("enabled" => false)
+      expect(summary).to eq("enabled" => false, "next_payday" => nil)
+    end
+
+    it "gives the confirmed schedule's expected payday while firm_ops is off, until a real pay period exists" do
+      schedule.update!(source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by: staff,
+        confirmed_at: Time.current, notes: "Confirmed biweekly calendar")
+      expect(summary).to eq("enabled" => false, "next_payday" => { "date" => "2026-12-18", "expected" => true })
+
+      create(:pay_period, company: company, company_pay_schedule: schedule, status: "draft",
+        start_date: Date.new(2026, 11, 29), end_date: Date.new(2026, 12, 12), pay_date: Date.new(2026, 12, 17))
+      expect(summary).to eq("enabled" => false, "next_payday" => { "date" => "2026-12-17", "expected" => false })
     end
 
     it "refuses a company the client cannot access and never counts its records" do

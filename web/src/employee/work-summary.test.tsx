@@ -68,7 +68,7 @@ function makeSession(api: EmployeeApi, reportError = vi.fn()): EmployeeSessionVa
       link: { id: '1', companyName: 'Harbor Summary Demo', subdomainSlug: 'harbor', demo: true, status: 'active', formerAccessUntil: null, latestPayDate: null },
       links: [],
       info: {
-        firstName: 'Ana', status: 'active', formerAccessUntil: null, nextPayday: null, w2Delivery: null, demo: true,
+        firstName: 'Ana', status: 'active', formerAccessUntil: null, nextPayday: null, nextPaydayExpected: false, w2Delivery: null, demo: true,
         features: { stubs: true, taxForms: true, profileRequests: true, deliveryConsent: true, withholding: false, w4Drafts: false, phoneClock: true },
       },
     },

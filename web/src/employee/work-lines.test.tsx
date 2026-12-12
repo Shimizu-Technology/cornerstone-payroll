@@ -64,7 +64,7 @@ function makeSession(api: EmployeeApi): EmployeeSessionValue {
       link: { id: '1', companyName: 'Cornerstone Demo', subdomainSlug: 'cornerstone-demo', demo: true, status: 'active', formerAccessUntil: null, latestPayDate: null },
       links: [],
       info: {
-        firstName: 'Ana', status: 'active', formerAccessUntil: null, nextPayday: null, w2Delivery: null, demo: true,
+        firstName: 'Ana', status: 'active', formerAccessUntil: null, nextPayday: null, nextPaydayExpected: false, w2Delivery: null, demo: true,
         features: { stubs: true, taxForms: true, profileRequests: true, deliveryConsent: true, withholding: false, w4Drafts: false, phoneClock: true },
       },
     },

@@ -122,6 +122,7 @@ function makeSession(api: EmployeeApi, phoneClock = true): EmployeeSessionValue 
         status: 'active',
         formerAccessUntil: null,
         nextPayday: null,
+        nextPaydayExpected: false,
         w2Delivery: null,
         demo: true,
         features: {

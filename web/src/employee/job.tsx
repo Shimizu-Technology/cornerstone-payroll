@@ -112,7 +112,7 @@ function JobDetails({ job }: { job: EmployeeJob }): ReactElement {
         {job.department && <Row label="Department">{job.department}</Row>}
         {pay && <Row label={pay.type === 'hourly' && pay.rates.length > 1 ? 'Pay rates' : 'Pay'}><PayValue pay={pay} /></Row>}
         {job.payFrequency && <Row label="Paid">{FREQUENCIES[job.payFrequency]}</Row>}
-        {nextPayday && <Row label="Next payday">{weekdayDate(nextPayday)}</Row>}
+        {nextPayday && <Row label="Next payday">{weekdayDate(nextPayday)}{state.info.nextPaydayExpected ? ' · Expected' : ''}</Row>}
         {job.paymentMethod && <Row label="How you're paid">{job.paymentMethod === 'direct_deposit' ? 'Direct deposit' : 'Paper check'}</Row>}
         <Row label="Employment type">{job.workerType === '1099' ? 'Contractor (1099)' : 'Employee (W-2)'}</Row>
         {job.startDate && (

@@ -285,7 +285,7 @@ function FormerNotice(): ReactElement | null {
 function NextPayday(): ReactElement | null {
   const { state, isFormer } = useReadySession();
   const date = state.info.nextPayday;
-  // Only a date the API is sure of (§8a), never for former employees, and never an amount.
+  // A date the API is sure of, or the confirmed schedule's expected one (§8a); never for former employees, and never an amount.
   if (!date || isFormer) return null;
   // Counted in Guam days, whatever zone the phone is set to.
   const until = daysUntilLabel(date, today());
@@ -296,6 +296,7 @@ function NextPayday(): ReactElement | null {
       <div className="min-w-0 flex-1">
         <p className="emp-label-quiet">Next payday</p>
         <p className="font-bold">{weekdayDate(date)}</p>
+        {state.info.nextPaydayExpected && <p className="emp-hint">Expected. The date is set when payroll starts.</p>}
       </div>
       <Chip tone="brand">{until}</Chip>
     </div>

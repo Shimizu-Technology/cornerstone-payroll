@@ -96,6 +96,13 @@ describe('My job', () => {
     expect(within(card).getByRole('link', { name: 'Contact Rina Calvo' }).getAttribute('href')).toBe('/help');
   });
 
+  it('marks a payday the pay schedule expects, before payroll sets it', async () => {
+    show('/my-info', JOB, { next_payday: '2026-12-18', next_payday_expected: true });
+    const card = await jobCard();
+    const row = within(card).getByText('Next payday').nextElementSibling;
+    expect(row?.textContent).toMatch(/Dec 18.* · Expected$/);
+  });
+
   it('lists each job with its own rate', async () => {
     show('/my-info', { ...JOB, pay: { type: 'hourly', rates: [{ label: 'Server', rate: '17.75' }, { label: 'Bartender', rate: '18.25' }] } });
     const card = await jobCard();
