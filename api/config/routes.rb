@@ -674,8 +674,13 @@ Rails.application.routes.draw do
             match "pages/:page_key", action: :upsert_page, via: %i[put patch]
             get :domains, action: :domains_index
             post :domains, action: :create_domain
+            get "domains/:id", action: :show_domain
+            post "domains/:id/verify", action: :verify_domain
             delete "domains/:id", action: :destroy_domain
             get :releases, action: :releases_index
+            post "releases/:id/rollback", action: :rollback_release
+            get :publishing, action: :publishing_status
+            post :publish, action: :publish
             get :submissions, action: :submissions_index
             patch "submissions/:id", action: :update_submission
             post "submissions/:id/purge", action: :purge_submission
@@ -724,8 +729,13 @@ Rails.application.routes.draw do
             match "pages/:page_key", action: :upsert_page, via: %i[put patch]
             get :domains, action: :domains_index
             post :domains, action: :create_domain
+            get "domains/:id", action: :show_domain
+            post "domains/:id/verify", action: :verify_domain
             delete "domains/:id", action: :destroy_domain
             get :releases, action: :releases_index
+            post "releases/:id/rollback", action: :rollback_release
+            get :publishing, action: :publishing_status
+            post :publish, action: :publish
             get :submissions, action: :submissions_index
             patch "submissions/:id", action: :update_submission
             post "submissions/:id/purge", action: :purge_submission

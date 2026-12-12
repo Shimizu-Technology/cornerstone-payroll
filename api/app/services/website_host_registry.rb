@@ -211,7 +211,7 @@ class WebsiteHostRegistry
 
     def published_hosts(sites, env:)
       sites.where(status: "published").includes(:domains).flat_map do |site|
-        [ default_host(site.site_host_label, env: env), *site.domains.select { |domain| domain.dns_status == "verified" }.map(&:hostname) ]
+        [ default_host(site.site_host_label, env: env), *site.domains.select { |domain| domain.dns_status == "verified" && domain.ssl_status == "active" }.map(&:hostname) ]
       end.compact
     end
 

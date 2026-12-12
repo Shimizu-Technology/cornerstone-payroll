@@ -1,0 +1,164 @@
+# frozen_string_literal: true
+
+require "digest"
+require "erb"
+require "json"
+
+# Builds the self-contained static bundle for a Website release (#989) from
+# the release's immutable snapshot: one pre-rendered HTML page per visible
+# page (plus the Business Tax Inquiry page for tax firms), a 404 page, the
+# stylesheet and form script, sitemap.xml, robots.txt, the host's
+# _redirects/_headers files, and a static /portal fallback page.
+#
+# Pages load nothing from the API: every word is already in the HTML, so the
+# site stays up whatever happens to Rails. Only sending a form calls the API,
+# straight from the browser to the snapshot's api_origin, and a failed send
+# shows the office's phone and email instead.
+#
+# Rendering is deterministic (no clocks, no randomness), so rebuilding a
+# snapshot always yields the same files and sha256. Every tenant-authored
+# value is HTML-escaped, and links pass the same checks as the React templates.
+class WebsiteStaticBundle
+  FORMAT = 1
+  # The sitemap protocol's XML namespace identifier (not a host we contact).
+  SITEMAP_NAMESPACE = "http://www.sitemaps.org/schemas/sitemap/0.9"
+  BUSINESS_INQUIRY_PATH = "/intake/business/"
+  FORM_ENDPOINT_PATH = "/api/v1/public/website_forms"
+
+  class Invalid < StandardError; end
+
+  Result = Data.define(:files, :sha256) do
+    def bytes
+      files.values.sum(&:bytesize)
+    end
+
+    def manifest
+      files.transform_values { |body| Digest::SHA256.hexdigest(body) }
+    end
+  end
+
+  def self.build(snapshot)
+    new(snapshot).build
+  end
+
+  # SHA-256 over every path and file body, in path order.
+  def self.digest(files)
+    sha = Digest::SHA256.new
+    files.keys.sort.each do |path|
+      sha << path << "\0" << Digest::SHA256.hexdigest(files.fetch(path)) << "\n"
+    end
+    sha.hexdigest
+  end
+
+  def initialize(snapshot)
+    @snapshot = snapshot.to_h.deep_stringify_keys
+    raise Invalid, "Unsupported snapshot format" unless @snapshot["format"] == FORMAT
+
+    @site = @snapshot.fetch("site")
+    @hosts = @snapshot.fetch("hosts")
+    canonical = @hosts["canonical"].to_s
+    raise Invalid, "The release has no canonical host" unless WebsiteHostRegistry::BASE_DOMAIN_PATTERN.match?(canonical)
+
+    raw_portal = @snapshot["portal_url"].presence
+    @portal_url = raw_portal && WebsitePublisher.https_origin(raw_portal)
+    raise Invalid, "The release's portal URL isn't an https:// origin" if raw_portal && @portal_url != raw_portal
+
+    # /portal belongs to the portal redirect, so a page there is left out.
+    @pages = Array(@snapshot.fetch("pages")).reject { |page| @portal_url && page["slug"].to_s.casecmp?("portal") }
+    raise Invalid, "The release has no pages to publish" if @pages.empty?
+  end
+
+  def build
+    build_files
+  rescue WebsiteRedirectManifest::Invalid => error
+    raise Invalid, error.message
+  end
+
+  private
+
+  def build_files
+    renderer = PageRenderer.new(
+      site: @site,
+      pages: @pages,
+      canonical_origin: canonical_origin,
+      form_endpoint: form_endpoint,
+      generated_at: @snapshot["generated_at"]
+    )
+    files = {}
+    @pages.each { |page| files[file_path(renderer.page_path(page))] = renderer.page_html(page) }
+    if renderer.business_inquiry?
+      files[file_path(BUSINESS_INQUIRY_PATH)] = renderer.business_inquiry_html
+    end
+    files["/404.html"] = renderer.not_found_html
+    files["/assets/site.css"] = Assets.stylesheet(renderer.colors)
+    files["/assets/site.js"] = Assets::SCRIPT
+    files["/sitemap.xml"] = sitemap(renderer)
+    files["/robots.txt"] = robots
+    files["/_headers"] = headers_file
+    files["/_redirects"] = WebsiteRedirectManifest.redirects_file(redirect_rules)
+    files["/portal/index.html"] = renderer.redirect_html(@portal_url) if @portal_url
+    files = files.sort.to_h.freeze
+    Result.new(files: files, sha256: self.class.digest(files))
+  end
+
+  def canonical_origin
+    "https://#{@hosts.fetch('canonical')}"
+  end
+
+  def form_endpoint
+    origin = WebsitePublisher.https_origin(@snapshot["api_origin"])
+    origin && "#{origin}#{FORM_ENDPOINT_PATH}"
+  end
+
+  def file_path(url_path)
+    url_path == "/" ? "/index.html" : "#{url_path.chomp('/')}/index.html"
+  end
+
+  def redirect_rules
+    WebsiteRedirectManifest.portal_rules(@portal_url) + Array(@snapshot["redirects"])
+  end
+
+  def robots_index?
+    @site.fetch("seo_metadata", {})["robots_index"] != false
+  end
+
+  def sitemap(renderer)
+    lastmod = @snapshot["generated_at"].to_s[0, 10]
+    paths = @pages.map { |page| renderer.page_path(page) }
+    paths << BUSINESS_INQUIRY_PATH if renderer.business_inquiry?
+    urls = paths.map do |path|
+      lastmod_tag = lastmod.match?(/\A\d{4}-\d{2}-\d{2}\z/) ? "<lastmod>#{lastmod}</lastmod>" : ""
+      "  <url><loc>#{ERB::Util.html_escape("#{canonical_origin}#{path}")}</loc>#{lastmod_tag}</url>"
+    end
+    <<~XML
+      <?xml version="1.0" encoding="UTF-8"?>
+      <urlset xmlns="#{SITEMAP_NAMESPACE}">
+      #{urls.join("\n")}
+      </urlset>
+    XML
+  end
+
+  def robots
+    return "User-agent: *\nDisallow: /\n" unless robots_index?
+
+    "User-agent: *\nAllow: /\nSitemap: #{canonical_origin}/sitemap.xml\n"
+  end
+
+  # Security headers for every file. Scripts and styles come only from the
+  # bundle, and the only network call a page can make is the form post.
+  def headers_file
+    connect = WebsitePublisher.https_origin(@snapshot["api_origin"]) || "'none'"
+    csp = [
+      "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' https: data:",
+      "connect-src #{connect}", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'none'"
+    ].join("; ")
+    <<~HEADERS
+      /*
+        Content-Security-Policy: #{csp}
+        X-Content-Type-Options: nosniff
+        X-Frame-Options: DENY
+        Referrer-Policy: strict-origin-when-cross-origin
+        Permissions-Policy: camera=(), microphone=(), geolocation=()
+    HEADERS
+  end
+end
