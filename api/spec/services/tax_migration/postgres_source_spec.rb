@@ -61,6 +61,7 @@ RSpec.describe TaxMigration::PostgresSource do
     expect(rows).to eq(expected)
     expect(rows).to eq(TaxMigration::MemorySource.new("settings" => expected.reverse).rows("settings"))
     expect(rows.last["created_at"]).to be_utc
+    expect(rows.last["rate"]).to be_a(BigDecimal).and(eq(BigDecimal("12.34")))
     expect(rows.last.values_at("id", "grant_ids")).to all(satisfy { |value| Array(value).all?(Integer) })
   end
 
@@ -97,10 +98,13 @@ RSpec.describe TaxMigration::PostgresSource do
     timed = snapshot_connection
     described_class.new(timed, statement_timeout_ms: 1_500)
     expect(timed.exec("SHOW statement_timeout").getvalue(0, 0)).to eq("1500ms")
+    from_text = snapshot_connection
+    described_class.new(from_text, statement_timeout_ms: "2500")
+    expect(from_text.exec("SHOW statement_timeout").getvalue(0, 0)).to eq("2500ms")
   end
 
   it "refuses a bad timeout, a connection that isn't one, and a connection still in a transaction" do
-    [ 0, -1, "soon", nil ].each do |timeout|
+    [ 0, -1, 1.5, 30_000.0, "1.5", "soon", "", nil ].each do |timeout|
       expect { source(statement_timeout_ms: timeout) }.to raise_error(ArgumentError, /positive whole number/)
     end
     expect { described_class.new(Object.new) }.to raise_error(ArgumentError, /PG::Connection/)

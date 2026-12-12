@@ -49,10 +49,16 @@ class StagingDatabasePolicy
       port = values["port"] || 5432
       fail!("Ambiguous staging database port") unless port.to_s.match?(/\A\d+\z/) && (1..65_535).cover?(port.to_i)
       primary = URI.parse(env.fetch("DATABASE_URL"))
-      unless [ host.sub("-pooler.", "."), port.to_i, "/#{database}" ] == identity(primary)
+      unless [ endpoint_host(host), port.to_i, "/#{database}" ] == identity(primary)
         fail!("Resolved staging database role does not match the primary clone identity")
       end
       true
+    end
+
+    # A Neon pooled host (ep-name-pooler.region...) and its direct host are
+    # one endpoint.
+    def endpoint_host(host)
+      host.to_s.downcase.sub("-pooler.", ".")
     end
 
     def validate_rails!(env: ENV)
@@ -113,7 +119,7 @@ class StagingDatabasePolicy
     end
 
     def identity(uri)
-      [ uri.hostname.to_s.downcase.sub("-pooler.", "."), uri.port || 5432, uri.path ]
+      [ endpoint_host(uri.hostname), uri.port || 5432, uri.path ]
     end
 
     def single_host!(value)

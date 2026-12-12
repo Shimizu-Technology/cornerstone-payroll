@@ -1,0 +1,157 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# p4.07 (#999): DEPLOYMENT_ENV=rehearsal boots the production build for the
+# isolated Oregon Tax migration rehearsal with nothing but S3 for the
+# rehearsal and legacy buckets reachable.
+RSpec::Matchers.define_negated_matcher :exclude, :include
+
+RSpec.describe RehearsalDeployment do
+  let(:production) { ActiveSupport::EnvironmentInquirer.new("production") }
+  let(:rehearsal_env) do
+    {
+      "DEPLOYMENT_ENV" => "rehearsal", "RAILS_ENV" => "production", "TAX_REHEARSAL_MODE" => "isolated_oregon",
+      "PORTAL_EMAIL_NOTIFICATIONS_ENABLED" => "false", "TAX_DATABASE_REGION" => "aws-us-west-2", "TAX_STORAGE_REGION" => "us-west-2",
+      "TAX_DOCUMENTS_BUCKET" => "tax-documents-rehearsal-usw2", "TAX_STORAGE_ACCESS_KEY_ID" => "synthetic-rehearsal-key-id",
+      "TAX_STORAGE_SECRET_ACCESS_KEY" => "synthetic-rehearsal-secret", "LEGACY_TAX_S3_BUCKET" => "legacy-tax-documents-snapshot",
+      "LEGACY_TAX_S3_REGION" => "ap-southeast-2", "ACTIVE_STORAGE_SERVICE" => "local", "R2_STORAGE_BACKEND" => "local",
+      "DATABASE_URL" => "postgresql://payroll@ep-rehearsal-000003.us-west-2.aws.neon.tech/payroll_rehearsal",
+      "PRODUCTION_DATABASE_HOSTS" => "ep-production-000004.us-west-2.aws.neon.tech"
+    }
+  end
+  let(:target_host) { "tax-documents-rehearsal-usw2.s3.us-west-2.amazonaws.com" }
+  let(:legacy_host) { "legacy-tax-documents-snapshot.s3.ap-southeast-2.amazonaws.com" }
+
+  describe ".validate!" do
+    it "does nothing outside rehearsal mode" do
+      expect(described_class.validate!(env: { "DEPLOYMENT_ENV" => "production", "RESEND_API_KEY" => "re_live" })).to be(true)
+      expect(described_class.validate!(env: {})).to be(true)
+    end
+
+    it "accepts an isolated Oregon rehearsal and passes the production boot checks" do
+      expect(described_class.validate!(env: rehearsal_env)).to be(true)
+      expect(StagingOutboundPolicy.validate_deployment!(env: rehearsal_env, environment: production)).to be(true)
+      expect(StagingOutboundPolicy.validate!(env: rehearsal_env)).to be(true)
+      expect(StagingOutboundPolicy.staging?(rehearsal_env)).to be(false)
+    end
+
+    it "refuses the rehearsal settings that aren't isolated Oregon ones" do
+      {
+        "TAX_REHEARSAL_MODE" => [ "production", /TAX_REHEARSAL_MODE must be isolated_oregon/ ],
+        "PORTAL_EMAIL_NOTIFICATIONS_ENABLED" => [ "true", /PORTAL_EMAIL_NOTIFICATIONS_ENABLED off/ ],
+        "TAX_DATABASE_REGION" => [ "aws-ap-southeast-1", /TAX_DATABASE_REGION must be aws-us-west-2/ ],
+        "TAX_STORAGE_REGION" => [ "ap-southeast-2", /TAX_STORAGE_REGION must be us-west-2/ ],
+        "TAX_DOCUMENTS_BUCKET" => [ "cornerstone-tax-documents-prod-usw2", /TAX_DOCUMENTS_BUCKET must name a rehearsal bucket/ ],
+        "TAX_QUARANTINE_BUCKET" => [ "legacy-tax-documents-snapshot", /TAX_QUARANTINE_BUCKET must not be the legacy bucket/ ],
+        "TAX_STORAGE_BACKEND" => [ "local", /Remove TAX_STORAGE_BACKEND/ ]
+      }.each do |name, (value, message)|
+        expect { described_class.validate!(env: rehearsal_env.merge(name => value)) }
+          .to raise_error(described_class::ConfigurationError, message) { |error| expect(error.message).not_to include(value) }
+      end
+    end
+
+    it "refuses every setting that would reach another service, without printing its value" do
+      %w[RESEND_API_KEY SENTRY_DSN R2_ACCESS_KEY_ID BACKUP_S3_BUCKET TAX_BACKUP_S3_BUCKET UPLOAD_SCAN_BUCKET AWS_ACCESS_KEY_ID
+         TAX_STORAGE_ENDPOINT OPENROUTER_API_KEY CST_API_TOKEN WORKOS_API_KEY RACK_ATTACK_REDIS_URL].each do |name|
+        expect { described_class.validate!(env: rehearsal_env.merge(name => "synthetic-value-0001")) }
+          .to raise_error(described_class::ConfigurationError) { |error| expect(error.message).to include(name).and(exclude("synthetic-value-0001")) }
+      end
+      expect { described_class.validate!(env: rehearsal_env.merge("CLERK_SECRET_KEY" => "sk_live_synthetic")) }
+        .to raise_error(described_class::ConfigurationError, /live keys \(CLERK_SECRET_KEY\)/)
+      expect { described_class.validate!(env: rehearsal_env.merge("ACTIVE_STORAGE_SERVICE" => "S3")) }
+        .to raise_error(described_class::ConfigurationError, /ACTIVE_STORAGE_SERVICE=local/)
+      expect { described_class.validate!(env: rehearsal_env.merge("UPLOAD_SCANNER" => "guardduty")) }
+        .to raise_error(described_class::ConfigurationError, /UPLOAD_SCANNER/)
+    end
+
+    it "refuses a production database host, pooled or direct, and database routing overrides" do
+      %w[DATABASE_URL RLS_DATABASE_URL MIGRATION_DATABASE_URL].each do |name|
+        [ "ep-production-000004", "ep-production-000004-pooler" ].each do |endpoint|
+          url = "postgresql://payroll@#{endpoint}.us-west-2.aws.neon.tech/payroll"
+          expect { described_class.validate!(env: rehearsal_env.merge(name => url)) }
+            .to raise_error(described_class::ConfigurationError, /#{name} must not be on PRODUCTION_DATABASE_HOSTS/)
+        end
+      end
+      expect { described_class.validate!(env: rehearsal_env.except("PRODUCTION_DATABASE_HOSTS")) }
+        .to raise_error(described_class::ConfigurationError, /requires PRODUCTION_DATABASE_HOSTS/)
+      expect { described_class.validate!(env: rehearsal_env.merge("PGHOST" => "ep-production-000004.us-west-2.aws.neon.tech")) }
+        .to raise_error(described_class::ConfigurationError, /Remove PGHOST/)
+    end
+  end
+
+  describe "outbound containment" do
+    it "allows only HTTPS S3 for the rehearsal buckets and the legacy bucket" do
+      expect(described_class.outbound_allowed?(target_host, 443, true, env: rehearsal_env)).to be(true)
+      expect(described_class.outbound_allowed?(legacy_host, 443, true, env: rehearsal_env)).to be(true)
+      expect(described_class.outbound_allowed?("s3.us-west-2.amazonaws.com", 443, true, env: rehearsal_env)).to be(true)
+      expect(described_class.outbound_allowed?(target_host, 80, false, env: rehearsal_env)).to be(false)
+      [ "api.resend.com", "api.clerk.com", "hooks.example.test", "o0.ingest.sentry.io", "169.254.169.254",
+        "cornerstone-tax-documents-prod-usw2.s3.us-west-2.amazonaws.com", "legacy-tax-documents-snapshot.s3.us-west-2.amazonaws.com",
+        "tax-documents-rehearsal-usw2.s3.ap-southeast-2.amazonaws.com" ].each do |host|
+        expect(described_class.outbound_allowed?(host, 443, true, env: rehearsal_env)).to be(false), host
+      end
+    end
+
+    it "writes only to the rehearsal buckets and only reads the legacy bucket" do
+      expect(described_class.request_allowed?(target_host, "/tax_quarantine/org/1/x", "PUT", env: rehearsal_env)).to be(true)
+      expect(described_class.request_allowed?(target_host, "/tax_quarantine/org/1/x", "DELETE", env: rehearsal_env)).to be(true)
+      expect(described_class.request_allowed?(legacy_host, "/documents/1.pdf", "GET", env: rehearsal_env)).to be(true)
+      expect(described_class.request_allowed?(legacy_host, "/documents/1.pdf", "HEAD", env: rehearsal_env)).to be(true)
+      %w[PUT POST DELETE].each do |method|
+        expect(described_class.request_allowed?(legacy_host, "/documents/1.pdf", method, env: rehearsal_env)).to be(false)
+      end
+      # Path-style: the bucket in the path decides.
+      path_style = "s3.us-west-2.amazonaws.com"
+      expect(described_class.request_allowed?(path_style, "/tax-documents-rehearsal-usw2/x", "PUT", env: rehearsal_env)).to be(true)
+      expect(described_class.request_allowed?(path_style, "/cornerstone-tax-documents-prod-usw2/x", "GET", env: rehearsal_env)).to be(false)
+      sydney = rehearsal_env.merge("LEGACY_TAX_S3_REGION" => "us-west-2")
+      expect(described_class.request_allowed?(path_style, "/legacy-tax-documents-snapshot/x", "GET", env: sydney)).to be(true)
+      expect(described_class.request_allowed?(path_style, "/legacy-tax-documents-snapshot/x", "PUT", env: sydney)).to be(false)
+    end
+
+    it "refuses every other host at the HTTP guard and sends no mail" do
+      stub_const("ENV", ENV.to_h.merge(rehearsal_env))
+      [ "api.resend.com", "hooks.example.test" ].each do |host|
+        expect { StagingOutboundPolicy.http_host!(host, 443, true) }
+          .to raise_error(StagingOutboundPolicy::Blocked, "Outbound network disabled by rehearsal deployment policy")
+      end
+      http = Net::HTTP.new(legacy_host, 443).tap { |client| client.use_ssl = true }
+      expect { StagingOutboundPolicy.http_request!(http, Net::HTTP::Put.new("/documents/1.pdf")) }
+        .to raise_error(StagingOutboundPolicy::Blocked, "Request blocked by rehearsal deployment policy")
+      expect(StagingOutboundPolicy.http_request!(http, Net::HTTP::Get.new("/documents/1.pdf"))).to be(true)
+
+      expect(StagingMailTransport.available?).to be(false)
+      expect(Resend::Emails).not_to receive(:send)
+      expect(StagingMailTransport.deliver(to: "client@example.test", subject: "Invite", text: "Hello")).to include("suppressed" => true)
+      message = Mail.new(to: "client@example.test", subject: "Invite", body: "Hello")
+      StagingMailInterceptor.delivering_email(message)
+      expect(message.perform_deliveries).to be(false)
+    end
+  end
+
+  describe "Tax document storage" do
+    it "stores in an Oregon rehearsal bucket and refuses a production or shared one" do
+      expect(TaxDocumentStorage.configuration_failure(env: rehearsal_env, environment: production)).to be_nil
+      {
+        "TAX_DOCUMENTS_BUCKET" => "cornerstone-tax-documents-prod-usw2", "TAX_QUARANTINE_BUCKET" => "cornerstone-tax-upload-scan-prod-usw2",
+        "TAX_STORAGE_REGION" => "ap-southeast-2", "TAX_REHEARSAL_MODE" => "staging"
+      }.each do |name, value|
+        failure = TaxDocumentStorage.configuration_failure(env: rehearsal_env.merge(name => value), environment: production)
+        expect(failure).to start_with("Rehearsal Tax document storage refused: ").and(include(name)).and(exclude(value))
+      end
+      shared = rehearsal_env.merge("TAX_QUARANTINE_BUCKET" => "payroll-rehearsal-files", "R2_BUCKET_NAME" => "payroll-rehearsal-files")
+      expect(TaxDocumentStorage.configuration_failure(env: shared, environment: production))
+        .to include("TAX_QUARANTINE_BUCKET must not be a production or shared bucket")
+    end
+
+    it "leaves staging and production storage rules as they were" do
+      staging = { "DEPLOYMENT_ENV" => "staging", "TAX_STORAGE_BACKEND" => "local" }
+      expect(TaxDocumentStorage.local?(staging, environment: production)).to be(true)
+      expect(TaxDocumentStorage.configuration_failure(env: staging.except("TAX_STORAGE_BACKEND"), environment: production))
+        .to eq("Staging keeps Tax documents on local disk (TAX_STORAGE_BACKEND=local)")
+      live = rehearsal_env.merge("DEPLOYMENT_ENV" => "production", "TAX_DOCUMENTS_BUCKET" => "cornerstone-tax-documents-prod-usw2")
+      expect(TaxDocumentStorage.configuration_failure(env: live, environment: production)).to be_nil
+    end
+  end
+end

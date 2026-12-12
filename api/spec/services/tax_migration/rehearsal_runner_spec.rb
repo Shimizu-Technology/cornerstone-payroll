@@ -5,7 +5,7 @@ require "rails_helper"
 # p4.07 (#999): the isolated Oregon rehearsal. Every guard refuses before a
 # row, object or email moves; a full synthetic run covers both migration
 # passes, the p4.04 backfill, the p4.06 dry run and the p4.05 reader check,
-# and reports counts only.
+# and reports counts only; a failed step stops the steps after it.
 RSpec.describe TaxMigration::RehearsalRunner, :rls do
   include EnforcedRlsHelpers
   include ActiveJob::TestHelper
@@ -17,9 +17,10 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
   let(:storage_root) { Pathname(Dir.mktmpdir("tax-rehearsal-storage")) }
   let(:database) { ActiveRecord::Base.connection_db_config.configuration_hash }
   let(:env) do
-    { "TAX_REHEARSAL_MODE" => "isolated_oregon", "PORTAL_EMAIL_NOTIFICATIONS_ENABLED" => "false",
-      "TAX_DATABASE_REGION" => "aws-us-west-2", "TAX_DOCUMENTS_BUCKET" => "tax-documents-rehearsal-usw2",
-      "LEGACY_TAX_S3_BUCKET" => "legacy-tax-documents-snapshot",
+    { "DEPLOYMENT_ENV" => "rehearsal", "TAX_REHEARSAL_MODE" => "isolated_oregon", "PORTAL_EMAIL_NOTIFICATIONS_ENABLED" => "false",
+      "TAX_DATABASE_REGION" => "aws-us-west-2", "TAX_STORAGE_REGION" => "us-west-2",
+      "TAX_DOCUMENTS_BUCKET" => "tax-documents-rehearsal-usw2", "LEGACY_TAX_S3_BUCKET" => "legacy-tax-documents-snapshot",
+      "LEGACY_TAX_S3_REGION" => "ap-southeast-2",
       "LEGACY_TAX_DATABASE_URL" => "postgresql://snapshot-reader:snapshot-pass@tax-snapshot.invalid:5432/tax_snapshot" }
   end
   let(:steps) { %w[pass_1 pass_2 payroll_backfill portal_onboarding_dry_run native_readers] }
@@ -35,7 +36,7 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
     RlsDatabase.reset_isolated_runtime_cache!
   end
 
-  def rehearsal(snapshot, organization: self.organization, env: self.env, **options)
+  def rehearsal(snapshot, organization: self.organization, operator: self.operator, env: self.env, **options)
     described_class.new(organization: organization, operator: operator, source: snapshot.source, objects: snapshot.objects,
       bank_decryptor: snapshot.decryptor, env: env, **options)
   end
@@ -88,6 +89,34 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
     end
   end
 
+  # The operator's Tax admin grant and the client portal, which ready!
+  # checks before anything is opened.
+  def ready_firm!
+    TenantScope.as_system(reason: "Grant Tax admin access for the spec") do
+      TaxStaffAccessGrant.create!(organization: organization, user: operator, tax_role: "admin", status: "active",
+        granted_at: Time.current)
+    end
+    client_portal_on!
+  end
+
+  def business_state
+    tax = tax_system do
+      [ TaxClient, PracticeServiceType, PracticeServiceTask, TaxClientAccountLink ].to_h do |model|
+        [ model.name, model.for_organization(organization).order(:id).map(&:attributes) ]
+      end
+    end
+    payroll = TenantScope.as_system(reason: "Inspect the rehearsal") do
+      [ WorkHourClientLink, WorkHourStaffLink, WorkHourRow, OrganizationModuleSwitch ].to_h do |model|
+        [ model.name, model.where(organization_id: organization.id).order(:id).map(&:attributes) ]
+      end
+    end
+    tax.merge(payroll)
+  end
+
+  def audit_entries
+    tax_system { TaxAuditLog.where(organization_id: organization.id).order(:id).pluck(:id, :event_category) }
+  end
+
   def client_portal_on!
     TenantScope.as_system(reason: "Turn on the client portal for the spec") do
       OrganizationModuleSwitch.create!(organization: organization, key: OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY,
@@ -100,13 +129,23 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
 
     # Refused with message before the snapshot, the legacy bucket or the
     # migration is touched.
-    def refuses(message, organization: self.organization, preflight: organization == self.organization, **changes)
+    def refuses(message, organization: self.organization, preflight: organization == self.organization, operator: self.operator,
+                **changes)
       changed = env.merge(changes.transform_keys(&:to_s)).compact
       expect(snapshot.source).not_to receive(:rows)
       expect(snapshot.objects).not_to receive(:each_chunk)
       expect(TaxMigration::Runner).not_to receive(:new)
-      expect { rehearsal(snapshot, organization: organization, env: changed).run! }.to raise_error(TaxMigration::Refused, message)
+      expect { rehearsal(snapshot, organization: organization, operator: operator, env: changed).run! }
+        .to raise_error(TaxMigration::Refused, message)
+      expect { described_class.ready!(organization: organization, operator: operator, env: changed) }
+        .to raise_error(TaxMigration::Refused, message)
       expect { described_class.preflight!(changed) }.to raise_error(TaxMigration::Refused, message) if preflight
+    end
+
+    it "refuses outside DEPLOYMENT_ENV=rehearsal" do
+      [ nil, "production", "staging", "local" ].each do |deployment|
+        refuses(/DEPLOYMENT_ENV must be rehearsal/, DEPLOYMENT_ENV: deployment)
+      end
     end
 
     it "refuses anything but the isolated Oregon mode" do
@@ -121,16 +160,20 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
       end
     end
 
-    it "refuses a region other than Oregon" do
+    it "refuses a database or document storage region other than Oregon" do
       [ nil, "aws-ap-southeast-1", "us-west-2" ].each do |region|
         refuses(/TAX_DATABASE_REGION must be aws-us-west-2/, TAX_DATABASE_REGION: region)
       end
+      [ nil, "ap-southeast-2", "us-east-1", "aws-us-west-2" ].each do |region|
+        refuses(/TAX_STORAGE_REGION must be us-west-2/, TAX_STORAGE_REGION: region)
+      end
+      refuses(/Remove TAX_STORAGE_ENDPOINT/, TAX_STORAGE_ENDPOINT: "https://storage.example.test")
     end
 
     it "refuses a production, shared, legacy, unmarked or missing document bucket" do
       refuses(/TAX_DOCUMENTS_BUCKET is required/, TAX_DOCUMENTS_BUCKET: nil)
       refuses(/LEGACY_TAX_S3_BUCKET is required/, LEGACY_TAX_S3_BUCKET: " ")
-      described_class::PRODUCTION_BUCKETS.each do |bucket|
+      RehearsalDeployment::PRODUCTION_BUCKETS.each do |bucket|
         refuses(/TAX_DOCUMENTS_BUCKET must name a rehearsal bucket/, TAX_DOCUMENTS_BUCKET: bucket)
         refuses(/TAX_QUARANTINE_BUCKET must name a rehearsal bucket/, TAX_QUARANTINE_BUCKET: bucket)
       end
@@ -140,7 +183,7 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
       %w[R2_BUCKET_NAME BACKUP_S3_BUCKET].each do |name|
         refuses(/TAX_DOCUMENTS_BUCKET must not be a production or shared bucket/, name => "tax-documents-rehearsal-usw2")
       end
-      stub_const("#{described_class}::PRODUCTION_BUCKETS", [ "tax-documents-rehearsal-usw2" ])
+      stub_const("RehearsalDeployment::PRODUCTION_BUCKETS", [ "tax-documents-rehearsal-usw2" ])
       refuses(/TAX_DOCUMENTS_BUCKET must not be a production or shared bucket/)
     end
 
@@ -157,18 +200,66 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
         LEGACY_TAX_DATABASE_URL: "postgres://reader@DB.invalid:5432/payroll_rehearsal?sslmode=require")
     end
 
-    it "refuses a demo organization and an isolated Tax runtime that doesn't verify" do
+    it "treats a Neon pooled host as its direct endpoint across every Payroll database setting" do
+      direct = "postgresql://reader@ep-quiet-tree-000001.us-west-2.aws.neon.tech/payroll_rehearsal?sslmode=require"
+      %w[DATABASE_URL RLS_DATABASE_URL MIGRATION_DATABASE_URL].each do |name|
+        refuses(/must not be Payroll's own database/, LEGACY_TAX_DATABASE_URL: direct,
+          name => "postgresql://payroll@ep-quiet-tree-000001-pooler.us-west-2.aws.neon.tech/payroll_rehearsal")
+      end
+      expect do
+        described_class.preflight!(env.merge("LEGACY_TAX_DATABASE_URL" => direct,
+          "DATABASE_URL" => "postgresql://payroll@ep-other-tree-000002-pooler.us-west-2.aws.neon.tech/payroll_rehearsal"))
+      end.not_to raise_error
+    end
+
+    it "refuses a pooled snapshot URL, whose session settings wouldn't hold" do
+      [ "postgresql://reader@ep-quiet-tree-000001-pooler.us-west-2.aws.neon.tech/tax_snapshot",
+        "postgresql://reader@snapshot.pooler.example.test/tax_snapshot",
+        "postgresql://reader@tax-snapshot.invalid:6543/tax_snapshot",
+        "host=ep-quiet-tree-000001-pooler.us-west-2.aws.neon.tech dbname=tax_snapshot" ].each do |url|
+        refuses(/must be a direct \(unpooled\) endpoint/, LEGACY_TAX_DATABASE_URL: url)
+      end
+    end
+
+    it "refuses a demo or inactive organization, and an operator who isn't active firm staff with a Tax admin grant" do
       refuses(/demo organization/, organization: create(:organization, demo: true))
+      inactive = create(:organization)
+      inactive.update_columns(status: "inactive")
+      refuses(/active destination organization/, organization: inactive, preflight: false)
+
+      refuses(/active Tax admin grant/, preflight: false)
+      ready_firm!
+      operator.update_columns(active: false)
+      refuses(/active firm staff operator/, preflight: false)
+      operator.update_columns(active: true, role: User.roles.fetch("tax_client"))
+      refuses(/active firm staff operator/, preflight: false)
+      refuses(/active firm staff operator/, preflight: false, operator: create(:user, organization: organization, company: create(:company, organization: organization), role: :employee))
+    end
+
+    it "refuses with the client portal off, the RLS guard off, or an isolated Tax runtime that doesn't verify" do
+      TenantScope.as_system(reason: "Grant Tax admin access for the spec") do
+        TaxStaffAccessGrant.create!(organization: organization, user: operator, tax_role: "admin", status: "active",
+          granted_at: Time.current)
+      end
+      refuses(/client_portal first/, preflight: false)
+      client_portal_on!
+
+      allow(RlsContextGuard).to receive(:mode).and_return("off")
+      refuses(/RLS context guard on/, preflight: false)
+      allow(RlsContextGuard).to receive(:mode).and_return("raise")
 
       allow(RlsDatabase).to receive(:verify_isolated_runtime!)
         .and_raise(RlsDatabase::IsolatedRuntimeNotReadyError, "legacy_tax_id_mappings must FORCE row level security")
       refuses(/legacy_tax_id_mappings must FORCE row level security/, preflight: false)
     end
 
-    it "accepts the isolated Oregon settings without connecting to anything" do
+    it "accepts Oregon settings with a legacy bucket in another region, without connecting to anything" do
       expect(PG).not_to receive(:connect)
+      expect(Aws::S3::Client).not_to receive(:new)
       expect { described_class.preflight!(env) }.not_to raise_error
       expect { described_class.preflight!(env.merge("TAX_QUARANTINE_BUCKET" => "tax-quarantine-rehearsal-usw2")) }.not_to raise_error
+      ready_firm!
+      expect { described_class.ready!(organization: organization, operator: operator, env: env) }.not_to raise_error
     end
   end
 
@@ -179,6 +270,19 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
     enforce_as_runtime_role!
     allow(StagingMailTransport).to receive(:deliver)
     audit_before = tax_system { TaxAuditLog.where(organization_id: organization.id).where.not(event_category: "system_scope").count }
+
+    # The native reader check is an audited read: it appends Tax system
+    # scope audit entries and changes no business row.
+    native_check = {}
+    allow_any_instance_of(described_class).to receive(:native_readers).and_wrap_original do |method|
+      state = business_state
+      entries = audit_entries
+      result = method.call
+      native_check[:unchanged] = business_state == state
+      native_check[:audit] = (audit_entries - entries).map(&:last)
+      result
+    end
+    expect(TaxDocumentStorage).to receive(:new).with(env: env).and_call_original
 
     report = nil
     expect { report = rehearsal(snapshot, verify_native_readers: true).run! }.not_to have_enqueued_job(ScanTaxReturnDocumentJob)
@@ -207,6 +311,8 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
     expect(result["steps"]["portal_onboarding_dry_run"]).to eq("ok" => true, "dry_run" => true,
       "counts" => { "ready" => 1, "staged" => 1 })
 
+    expect(native_check[:unchanged]).to be(true)
+    expect(native_check[:audit]).to be_present.and(all(eq("system_scope")))
     native = result["steps"]["native_readers"]
     expect(native).to include("ok" => true, "master_enabled" => false)
     expect(native["feed"]["clients"].values.sum).to eq(7)
@@ -233,6 +339,7 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
 
   it "reports a step that fails and runs none after it" do
     snapshot = TaxMigrationFixture.build(large_documents: false)
+    ready_firm!
     allow_any_instance_of(TaxMigration::Runner).to receive(:run!)
       .and_raise(TaxMigration::RecordFailed, "documents legacy row 1 failed: invalid filename")
     expect(TaxMigration::PayrollCrosswalkBackfill).not_to receive(:new)
@@ -241,8 +348,74 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
     report = rehearsal(snapshot, verify_native_readers: true).run!
 
     expect(report).not_to be_ok
-    expect(report.to_h["steps"]).to eq("pass_1" => { "ok" => false, "error" => "TaxMigration::RecordFailed",
+    expect(report.to_h["steps"]).to eq("pass_1" => { "ok" => false, "error_class" => "TaxMigration::RecordFailed",
       "message" => "documents legacy row 1 failed: invalid filename" })
     expect(report.to_h["timings_ms"].keys).to eq(%w[pass_1 total])
+
+    # A message that could carry a value is withheld.
+    allow_any_instance_of(TaxMigration::Runner).to receive(:run!)
+      .and_raise(TaxMigration::RecordFailed, "documents legacy row 1 failed: taxpayer.one@example.test 954321877")
+    expect(rehearsal(snapshot).run!.to_h.dig("steps", "pass_1", "message")).to eq("message withheld")
+  end
+
+  it "stops after pass 1 when its parity fails, before the backfill runs" do
+    snapshot = TaxMigrationFixture.build(large_documents: false, **bound_staff)
+    seed_work_hours!
+    client_portal_on!
+    allow_any_instance_of(TaxMigration::Parity).to receive(:call).and_wrap_original do |method|
+      result = method.call
+      result.with(documents: result.documents.merge("mismatched" => 1))
+    end
+    expect(TaxMigration::PayrollCrosswalkBackfill).not_to receive(:new)
+    expect(TaxMigration::PortalOnboardingCampaign).not_to receive(:new)
+
+    report = rehearsal(snapshot, verify_native_readers: true).run!
+
+    expect(report).not_to be_ok
+    expect(report.to_h["steps"].keys).to eq(%w[pass_1])
+    expect(report.to_h.dig("steps", "pass_1")).to include("ok" => false)
+    expect(report.to_h.dig("steps", "pass_1", "parity", "documents")).to include("mismatched" => 1)
+    expect(report.to_h["timings_ms"].keys).to eq(%w[pass_1 total])
+  end
+
+  it "stops after pass 2 when it isn't idempotent, before the backfill runs" do
+    snapshot = TaxMigrationFixture.build(large_documents: false, **bound_staff)
+    seed_work_hours!
+    client_portal_on!
+    runs = 0
+    allow_any_instance_of(TaxMigration::Runner).to receive(:run!).and_wrap_original do |method|
+      report = method.call
+      (runs += 1) == 2 ? report.with(adjustments: report.adjustments.merge("dependent_name_filled" => 2)) : report
+    end
+    expect(TaxMigration::PayrollCrosswalkBackfill).not_to receive(:new)
+
+    report = rehearsal(snapshot).run!
+
+    expect(report).not_to be_ok
+    expect(report.to_h["steps"].keys).to eq(%w[pass_1 pass_2])
+    expect(report.to_h.dig("steps", "pass_1", "ok")).to be(true)
+    expect(report.to_h.dig("steps", "pass_2")).to include("ok" => false, "idempotent" => false)
+  end
+
+  it "passes a second pass that doesn't repeat pass 1's workflow stage slug disambiguation" do
+    TenantScope.as_tax_system(reason: "Rename a default stage for the spec", actor: "spec") do
+      TaxWorkflowStage.create!(organization: organization, slug: "closed", name: "Closed", platform_default_key: "complete",
+        requires_signature_before_entry: true, is_terminal: true, position: 90)
+    end
+    base = TaxMigrationFixture.build(large_documents: false, **bound_staff)
+    rows = TaxMigration::Source::TABLES.to_h { |table| [ table, base.source.rows(table) ] }
+    rows["workflow_stages"] += [ { "id" => 9, "slug" => "closed", "name" => "Closed (legacy)", "description" => nil,
+      "color" => nil, "position" => 9, "is_active" => true, "notify_client" => false, **TaxMigrationFixture.stamps(-100) } ]
+    snapshot = TaxMigrationFixture::Snapshot.new(TaxMigration::MemorySource.new(rows), base.objects, base.decryptor)
+    seed_work_hours!
+    client_portal_on!
+
+    report = rehearsal(snapshot).run!
+
+    expect(report).to be_ok
+    first, second = report.to_h["steps"].values_at("pass_1", "pass_2")
+    expect(first["adjustments"]).to include("workflow_stage_slug_disambiguated" => 1)
+    expect(second["adjustments"]).not_to include("workflow_stage_slug_disambiguated")
+    expect(second).to include("ok" => true, "idempotent" => true)
   end
 end

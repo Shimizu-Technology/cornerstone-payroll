@@ -7,48 +7,51 @@ module TaxMigration
   #
   # 1. pass_1: the 23-table migration (Runner) with every document copied
   #    and its SHA-256 verified, then parity;
-  # 2. pass_2: the same migration again, which must change nothing and
-  #    reach the same parity;
+  # 2. pass_2: the same migration again, which must create and update
+  #    nothing and reach the same parity;
   # 3. payroll_backfill: Payroll's native Tax IDs (PayrollCrosswalkBackfill);
   # 4. portal_onboarding_dry_run: the portal invitation campaign as a dry
   #    run (PortalOnboardingCampaign), which only counts;
   # 5. native_readers (verify_native_readers: true): what p4.05's native
-  #    readers would read, read only: the native choice feed's counts and how
-  #    profitability would match hours to links with native IDs.
+  #    readers would read: the native choice feed's counts and how
+  #    profitability would match hours to links with native IDs. It changes
+  #    no business row and never turns the master switch on; the feed's read
+  #    is audited, so it appends one Tax system scope audit entry.
   #
-  # Before it reads or writes anything (preflight!) it refuses unless:
+  # Before it connects to the snapshot or the legacy bucket (preflight!) it
+  # refuses unless DEPLOYMENT_ENV is rehearsal and:
   # - TAX_REHEARSAL_MODE is isolated_oregon;
-  # - portal email is off (PORTAL_EMAIL_NOTIFICATIONS_ENABLED), so no client
-  #   can get an email;
-  # - TAX_DATABASE_REGION is aws-us-west-2;
-  # - every Tax document bucket it writes (TAX_DOCUMENTS_BUCKET and any
-  #   TAX_QUARANTINE_BUCKET) names a rehearsal bucket, isn't the legacy
-  #   bucket (LEGACY_TAX_S3_BUCKET), and isn't a production or shared one;
-  # - the snapshot (LEGACY_TAX_DATABASE_URL) isn't Payroll's own database
-  #   (same host, port and database name).
-  # run! then also refuses a demo or inactive organization and an isolated
-  # Tax runtime that doesn't verify. Each step refuses what it always does.
+  # - portal email is off (PORTAL_EMAIL_NOTIFICATIONS_ENABLED);
+  # - TAX_DATABASE_REGION is aws-us-west-2 and TAX_STORAGE_REGION us-west-2
+  #   (LEGACY_TAX_S3_REGION may be any region);
+  # - every Tax document bucket it writes names a rehearsal bucket, isn't the
+  #   legacy bucket and isn't a production or shared one (RehearsalDeployment);
+  # - the snapshot (LEGACY_TAX_DATABASE_URL) is a direct, unpooled endpoint
+  #   (PostgresSource's read-only settings are per session) and isn't any of
+  #   Payroll's databases, a Neon pooled host matching its direct host.
+  # ready! adds the destination: an active, non-demo organization, an
+  # operator who is active firm staff (PayrollCrosswalkBackfill's roles)
+  # with an active Tax admin grant, the client portal switch on, the RLS
+  # context guard on and a verified isolated Tax runtime.
   #
   # The Report holds counts, booleans, SHA-256 tallies and timings only:
   # never a name, email, tax ID, bank number or setting value. A step that
-  # fails with a TaxMigration::Error (whose messages carry no taxpayer value)
-  # is reported and stops the steps after it.
+  # fails, by raising a TaxMigration::Error or by answering ok: false, is
+  # reported and no step after it runs.
   #
   #   TaxMigration::RehearsalRunner.new(organization:, operator:, source:, objects:, bank_decryptor:).run!
   class RehearsalRunner
-    MODE = "isolated_oregon"
-    REGION = "aws-us-west-2"
-    BUCKET_MARKER = "rehearsal"
-    PRODUCTION_BUCKETS = %w[
-      cornerstone-tax-documents-prod-usw2 cornerstone-tax-backups-prod-usw2 cornerstone-tax-upload-scan-prod-usw2
-    ].freeze
-    # Payroll's and the Tax backup and scan buckets, wherever this runs.
-    SHARED_BUCKET_ENV = %w[R2_BUCKET_NAME R2_BUCKET BACKUP_S3_BUCKET TAX_BACKUP_S3_BUCKET UPLOAD_SCAN_BUCKET].freeze
-    TARGET_BUCKET_ENV = %w[TAX_DOCUMENTS_BUCKET TAX_QUARANTINE_BUCKET].freeze
-    TRUTHY = %w[true 1 yes].freeze
+    MODE = RehearsalDeployment::MODE
+    TRUTHY = RehearsalDeployment::TRUTHY
     LOCAL_HOSTS = %w[localhost 127.0.0.1 ::1].freeze
     STEPS = %w[pass_1 pass_2 payroll_backfill portal_onboarding_dry_run].freeze
     REASON = "Read native Tax Practice links for the p4.07 rehearsal"
+    # Adjustments a run records only when it creates the row, so a second
+    # pass never repeats them.
+    CREATION_ONLY_ADJUSTMENTS = %w[workflow_stage_slug_disambiguated].freeze
+    # A message reported as is: plain words, no address, no long number.
+    SAFE_MESSAGE = %r{\A[A-Za-z0-9 _.,:;()'/=-]{1,240}\z}
+    WITHHELD = "message withheld"
 
     Report = Data.define(:organization_id, :steps, :expected, :timings) do
       def ok?
@@ -64,47 +67,73 @@ module TaxMigration
     # Refuses (TaxMigration::Refused) unless env describes an isolated Oregon
     # rehearsal. Reads settings only; connects to nothing.
     def self.preflight!(env = ENV, database_config: ActiveRecord::Base.connection_db_config.configuration_hash)
-      raise Refused, "TAX_REHEARSAL_MODE must be #{MODE}" unless env["TAX_REHEARSAL_MODE"].to_s.strip == MODE
-      if TRUTHY.include?(env["PORTAL_EMAIL_NOTIFICATIONS_ENABLED"].to_s.strip.downcase)
-        raise Refused, "Turn PORTAL_EMAIL_NOTIFICATIONS_ENABLED off: a rehearsal never sends email"
-      end
-      raise Refused, "TAX_DATABASE_REGION must be #{REGION}" unless env["TAX_DATABASE_REGION"].to_s.strip == REGION
+      raise Refused, "DEPLOYMENT_ENV must be rehearsal" unless RehearsalDeployment.rehearsal?(env)
 
-      check_buckets!(env)
+      failure = RehearsalDeployment.setting_failure(env)
+      raise Refused, failure if failure
+
       check_databases!(env, database_config)
       failure = TaxDocumentStorage.configuration_failure(env: env)
       raise Refused, "Tax document storage refused: #{failure}" if failure
     end
 
-    def self.check_buckets!(env)
-      legacy = bucket(env["LEGACY_TAX_S3_BUCKET"])
-      raise Refused, "LEGACY_TAX_S3_BUCKET is required" if legacy.empty?
-      raise Refused, "TAX_DOCUMENTS_BUCKET is required" if bucket(env["TAX_DOCUMENTS_BUCKET"]).empty?
-
-      shared = PRODUCTION_BUCKETS + SHARED_BUCKET_ENV.map { |name| bucket(env[name]) }.compact_blank
-      TARGET_BUCKET_ENV.each do |name|
-        target = bucket(env[name])
-        next if target.empty?
-        raise Refused, "#{name} must not be the legacy bucket" if target == legacy
-        raise Refused, "#{name} must name a #{BUCKET_MARKER} bucket" unless target.include?(BUCKET_MARKER)
-        raise Refused, "#{name} must not be a production or shared bucket" if shared.include?(target)
+    # preflight! and every destination check, before the snapshot or the
+    # legacy bucket is opened.
+    def self.ready!(organization:, operator:, env: ENV)
+      preflight!(env)
+      unless organization.is_a?(Organization) && organization.persisted?
+        raise Refused, "The rehearsal needs a saved destination organization"
       end
+
+      organization.reload
+      raise Refused, "The rehearsal refuses a demo organization" if organization.demo?
+      raise Refused, "The rehearsal needs an active destination organization" unless organization.active?
+      raise Refused, "The rehearsal needs a saved operator user" unless operator.is_a?(User) && operator.persisted?
+
+      operator.reload
+      unless operator.active? && PayrollCrosswalkBackfill::OPERATOR_ROLES.include?(operator.role)
+        raise Refused, "The rehearsal needs an active firm staff operator"
+      end
+      unless TaxStaffAccessGrant.lookup_active(user_id: operator.id, organization_id: organization.id)&.admin?
+        raise Refused, "The rehearsal needs an operator with an active Tax admin grant in this organization"
+      end
+      raise Refused, "Turn on org.tax_practice.client_portal first" unless PortalOnboardingCampaign.client_portal_on?(organization)
+      raise Refused, "The rehearsal needs the RLS context guard on" unless RlsContextGuard.enabled?
+
+      RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
+    rescue RlsDatabase::IsolatedRuntimeNotReadyError => error
+      raise Refused, "The rehearsal refused: #{error.message}", cause: nil
     end
 
-    # The snapshot must be another database than Payroll's: compared by
-    # host, port and name, with every local host the same host.
+    # error's message when it is plain words, otherwise WITHHELD.
+    def self.safe_message(error)
+      message = error.message.to_s
+      message.match?(SAFE_MESSAGE) && !message.match?(/\d{6,}/) ? message : WITHHELD
+    end
+
+    # The snapshot must be a direct endpoint and another database than any
+    # of Payroll's: compared by host, port and name, with every local host
+    # one host and a Neon pooled host its direct host.
     def self.check_databases!(env, database_config)
       legacy = env["LEGACY_TAX_DATABASE_URL"].to_s.strip
       raise Refused, "LEGACY_TAX_DATABASE_URL is required" if legacy.empty?
 
-      source = database_identity(conninfo(legacy))
+      options = conninfo(legacy)
+      host = (options[:host].presence || options[:hostaddr]).to_s
+      if host.match?(RlsConfiguration::POOLED_HOST) || options[:port].to_s.split(",").include?(RlsConfiguration::POOLED_PORT.to_s)
+        raise Refused, "LEGACY_TAX_DATABASE_URL must be a direct (unpooled) endpoint: the snapshot session is read-only per session"
+      end
+      source = database_identity(options)
       raise Refused, "LEGACY_TAX_DATABASE_URL must name its database" if source.last.empty?
 
-      config = database_config.to_h.symbolize_keys
-      targets = [ { host: config[:host], port: config[:port], dbname: config[:database] } ]
-      targets += [ config[:url], env["DATABASE_URL"] ].compact_blank.map { |url| conninfo(url) }
-      targets = targets.map { |target| database_identity(target) }
-      raise Refused, "LEGACY_TAX_DATABASE_URL must not be Payroll's own database" if targets.include?(source)
+      configs = [ database_config ] + ActiveRecord::Base.configurations.configs_for(env_name: Rails.env).map(&:configuration_hash)
+      targets = configs.map { |config| config.to_h.symbolize_keys }.flat_map do |config|
+        [ { host: config[:host], port: config[:port], dbname: config[:database] }, config[:url].presence && conninfo(config[:url]) ]
+      end
+      targets += RehearsalDeployment::DATABASE_SETTINGS.filter_map { |name| env[name].presence && conninfo(env[name]) }
+      if targets.compact.map { |target| database_identity(target) }.include?(source)
+        raise Refused, "LEGACY_TAX_DATABASE_URL must not be Payroll's own database"
+      end
     end
 
     def self.conninfo(url)
@@ -114,16 +143,12 @@ module TaxMigration
     end
 
     def self.database_identity(options)
-      host = (options[:host].presence || options[:hostaddr]).to_s.split(",").first.to_s.strip.downcase
+      host = StagingDatabasePolicy.endpoint_host((options[:host].presence || options[:hostaddr]).to_s.split(",").first.to_s.strip)
       host = "local" if host.empty? || host.start_with?("/") || LOCAL_HOSTS.include?(host)
       port = options[:port].to_s.split(",").first.to_s.strip
       [ host, Integer(port.presence || 5432, exception: false), options[:dbname].to_s.strip.downcase ]
     end
-
-    def self.bucket(name)
-      name.to_s.strip.downcase
-    end
-    private_class_method :check_buckets!, :check_databases!, :conninfo, :database_identity, :bucket
+    private_class_method :check_databases!, :conninfo, :database_identity
 
     def initialize(organization:, operator:, source:, objects:, bank_decryptor:, storage: nil, verify_native_readers: false,
                    env: ENV)
@@ -138,11 +163,11 @@ module TaxMigration
     end
 
     def run!
-      self.class.preflight!(@env)
-      refuse_unless_ready!
-      storage = @storage || TaxDocumentStorage.new
+      self.class.ready!(organization: @organization, operator: @operator, env: @env)
+      storage = @storage || TaxDocumentStorage.new(env: @env)
       @steps = {}
       @timings = {}
+      @halted = false
       first = step("pass_1") { migrate(storage).then { |report| [ migration(report), report ] } }
       step("pass_2") { migrate(storage).then { |report| [ migration(report, first: first), report ] } }
       step("payroll_backfill") { backfill }
@@ -158,33 +183,21 @@ module TaxMigration
 
     private
 
-    def refuse_unless_ready!
-      unless @organization.is_a?(Organization) && @organization.persisted?
-        raise Refused, "The rehearsal needs a saved destination organization"
-      end
-
-      @organization.reload
-      raise Refused, "The rehearsal refuses a demo organization" if @organization.demo?
-      raise Refused, "The rehearsal needs an active destination organization" unless @organization.active?
-
-      RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
-    rescue RlsDatabase::IsolatedRuntimeNotReadyError => error
-      raise Refused, "The rehearsal refused: #{error.message}", cause: nil
-    end
-
     # Runs one timed step; the block answers [counts, value] or counts, and
-    # step answers the value. A TaxMigration::Error is reported by class
-    # and message, and no step after it runs.
+    # step answers the value. A step that raises a TaxMigration::Error is
+    # reported by class and safe message; one whose counts aren't ok stays
+    # as reported. Either way no step after it runs.
     def step(name)
       return if @halted
 
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond)
       counts, value = yield
       @steps[name] = counts
+      @halted = true unless counts["ok"] == true
       value
     rescue Error => error
       @halted = true
-      @steps[name] = { "ok" => false, "error" => error.class.name, "message" => error.message }
+      @steps[name] = { "ok" => false, "error_class" => error.class.name, "message" => self.class.safe_message(error) }
       nil
     ensure
       @timings[name] = Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond) - started if started
@@ -196,15 +209,16 @@ module TaxMigration
     end
 
     # A second pass is idempotent when it created and updated nothing, left
-    # out the same rows, made the same adjustments and reached the same
-    # parity.
+    # out the same rows, made the same adjustments (bar those only a
+    # creation makes) and reached the same parity.
     def migration(report, first: nil)
       counts = report.to_h.except("organization_id")
       return counts unless first
 
       idempotent = report.stats.values.all? { |outcome| outcome["created"].zero? && outcome["updated"].zero? } &&
         report.stats.transform_values { |outcome| outcome["skipped"] } == first.stats.transform_values { |outcome| outcome["skipped"] } &&
-        report.adjustments == first.adjustments && report.parity.to_h == first.parity.to_h
+        report.adjustments.except(*CREATION_ONLY_ADJUSTMENTS) == first.adjustments.except(*CREATION_ONLY_ADJUSTMENTS) &&
+        report.parity.to_h == first.parity.to_h
       counts.merge("ok" => report.ok? && idempotent, "idempotent" => idempotent)
     end
 
@@ -219,9 +233,10 @@ module TaxMigration
     end
 
     # What p4.05's readers would read, without turning the master switch on
-    # or writing a row: the native choice feed's counts, and how many hour
-    # rows would match a different client or staff link (or lose theirs) if
-    # profitability matched by native IDs.
+    # or changing a business row: the native choice feed's counts (an audited
+    # read: NativeFeed's Tax system scope appends its audit entry), and how
+    # many hour rows would match a different client or staff link (or lose
+    # theirs) if profitability matched by native IDs.
     def native_readers
       feed = Timekeeping::PracticeChoices::NativeFeed.new(organization: @organization, actor: @operator).fetch
       lists = %w[clients categories tasks].index_with do |list|

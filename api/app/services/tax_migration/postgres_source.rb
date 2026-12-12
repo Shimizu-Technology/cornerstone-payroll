@@ -49,8 +49,8 @@ module TaxMigration
       super()
       raise ArgumentError, "A PG::Connection is required" unless connection.is_a?(PG::Connection)
 
-      timeout = Integer(statement_timeout_ms, exception: false)
-      raise ArgumentError, "statement_timeout_ms must be a positive whole number" unless timeout&.positive?
+      timeout = statement_timeout_ms.is_a?(String) && statement_timeout_ms.match?(/\A\d+\z/) ? Integer(statement_timeout_ms, 10) : statement_timeout_ms
+      raise ArgumentError, "statement_timeout_ms must be a positive whole number" unless timeout.is_a?(Integer) && timeout.positive?
 
       @connection = connection
       @rows = {}
