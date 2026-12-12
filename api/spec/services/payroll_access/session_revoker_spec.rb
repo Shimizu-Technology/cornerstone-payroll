@@ -187,7 +187,7 @@ RSpec.describe PayrollAccess::SessionRevoker do
         .with("action_cable/#{user.to_gid_param}", { type: "disconnect", reconnect: false })
     end
 
-    # Aug 23 - Oct 14, 2026 the connection was identified_by :current_user,
+    # Aug 23 - Oct 12, 2026 the connection was identified_by :current_user,
     # :current_company while this call passed only current_user, so every run
     # raised in every process and exhausted its retries.
     it "raises InvalidIdentifiersError when the connection declares an identifier the revoker omits" do
