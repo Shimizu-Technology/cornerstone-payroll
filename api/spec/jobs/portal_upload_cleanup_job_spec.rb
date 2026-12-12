@@ -17,4 +17,24 @@ RSpec.describe PortalUploadCleanupJob, type: :job do
     expect(newer.reload.completed_at).to be_present
     expect(stuck.map { |cleanup| cleanup.reload.attempts }.count(6)).to eq(99)
   end
+
+  it "keeps the PDF a committed wage determination refers to (CP-0.4)" do
+    company = create(:company)
+    actor = create(:user, company: company)
+    project = CertifiedPayrollProject.create!(company: company, code: "P", name: "P", contractor_role: "prime", created_by: actor)
+    layer = CertifiedPayrollProjectRegime.create!(company: company, project: project, regime_key: "federal_dbra", effective_on: Date.new(2026, 1, 1), created_by: actor)
+    key = "certified_payroll/company_#{company.id}/wage_determinations/2026/12/kept.pdf"
+    CertifiedPayrollWageDetermination.create!(company: company, project: project, project_regime: layer, wd_number: "GU1", modification_number: "0",
+      wd_source_type: "sam_dba", effective_on: Date.new(2026, 1, 2), created_by: actor, source_document_storage_key: key, source_document_filename: "wd.pdf",
+      source_document_content_type: "application/pdf", source_document_byte_size: 10, source_document_sha256: "a" * 64,
+      source_document_uploaded_at: Time.current, source_document_uploaded_by: actor)
+    cleanup = PortalUploadCleanup.create!(company_id: company.id, file_key: key)
+    storage = instance_double(R2StorageService)
+    allow(R2StorageService).to receive(:new).and_return(storage)
+    expect(storage).not_to receive(:delete)
+
+    described_class.perform_now
+
+    expect(cleanup.reload.completed_at).to be_present
+  end
 end

@@ -55,7 +55,6 @@ module CertifiedPayroll
       attrs = Setup.normalize(attrs)
       Setup.with_open_switch!(wage_determination.company, revalidate: revalidate) do |locked, switch|
         wd = lock_wd!(locked, wage_determination.id)
-        lock_project!(locked, wd.project_id)
         if attrs[:project_regime_id].present? && attrs[:project_regime_id].to_i != wd.project_regime_id
           raise Setup::Invalid, "A revision stays on its regime layer. Add a new revision on the other layer instead."
         end
@@ -76,6 +75,9 @@ module CertifiedPayroll
       company = wage_determination.company
       # Checked before anything is stored; the locked check inside still decides.
       PlatformEntitlements.require_switch!(company, Setup::KEY)
+      raise ModuleSwitch::Off, Setup::OFF_MESSAGE unless ModuleSwitch.on?(company, Setup::KEY)
+      raise Setup::Invalid, ARCHIVED if wage_determination.project.archived?
+
       validated = begin
         WdDocumentValidator.new(file).validate!
       rescue WdDocumentValidator::InvalidFile => error
@@ -90,7 +92,6 @@ module CertifiedPayroll
       stored_key = key
       Setup.with_open_switch!(company, revalidate: revalidate) do |locked, switch|
         wd = lock_wd!(locked, wage_determination.id)
-        lock_project!(locked, wd.project_id)
         previous = wd.document? ? { storage_key: wd.source_document_storage_key, sha256: wd.source_document_sha256, filename: wd.source_document_filename } : nil
         wd.assign_attributes(
           source_document_storage_key: key, source_document_filename: validated.original_filename,
@@ -114,7 +115,6 @@ module CertifiedPayroll
       attrs = Setup.normalize(attrs)
       Setup.with_open_switch!(wage_determination.company, revalidate: revalidate) do |locked, switch|
         wd = lock_wd!(locked, wage_determination.id)
-        lock_project!(locked, wd.project_id)
         classification = CertifiedPayrollClassification.where(company_id: locked.id).find_by(id: attrs[:classification_id])
         raise Setup::Invalid, "Choose one of this company's classifications." unless classification
 
@@ -134,7 +134,6 @@ module CertifiedPayroll
       attrs = Setup.normalize(attrs)
       Setup.with_open_switch!(rate.company, revalidate: revalidate) do |locked, switch|
         wd = lock_wd!(locked, rate.wage_determination_id)
-        lock_project!(locked, wd.project_id)
         rate = CertifiedPayrollWdRate.where(company_id: locked.id, wage_determination_id: wd.id).lock.find(rate.id)
         if attrs[:classification_id].present? && attrs[:classification_id].to_i != rate.classification_id
           raise Setup::Invalid, "A rate stays on its classification. Remove it and add a rate for the other classification instead."
@@ -151,7 +150,6 @@ module CertifiedPayroll
     def destroy_rate!(rate:, actor:, revalidate: nil)
       Setup.with_open_switch!(rate.company, revalidate: revalidate) do |locked, switch|
         wd = lock_wd!(locked, rate.wage_determination_id)
-        lock_project!(locked, wd.project_id)
         rate = CertifiedPayrollWdRate.where(company_id: locked.id, wage_determination_id: wd.id).lock.find(rate.id)
         before = rate.attributes.except(*Setup::AUDIT_IGNORED)
         rate.destroy!
@@ -174,7 +172,6 @@ module CertifiedPayroll
     def import_rates!(wage_determination:, actor:, text:, revalidate: nil)
       Setup.with_open_switch!(wage_determination.company, revalidate: revalidate) do |locked, switch|
         wd = lock_wd!(locked, wage_determination.id)
-        lock_project!(locked, wd.project_id)
         import = preview_rates(wage_determination: wd, text: text)
         raise ImportRejected, import unless import.valid?
 
@@ -200,7 +197,14 @@ module CertifiedPayroll
       project
     end
 
+    # Locks the project, then the determination, in the same order create! uses
+    # (project, layer, determination), so no two writers can wait on each other.
+    # A determination never changes project, so reading it first is safe.
     def lock_wd!(company, id)
+      project_id = CertifiedPayrollWageDetermination.where(company_id: company.id, id: id).pick(:project_id)
+      raise ActiveRecord::RecordNotFound unless project_id
+
+      lock_project!(company, project_id)
       CertifiedPayrollWageDetermination.where(company_id: company.id).lock.find(id)
     end
 
@@ -209,6 +213,9 @@ module CertifiedPayroll
     # that was open-ended is closed the day before this one. Returns the closed one.
     def fit_between_neighbours(wd)
       return unless wd.effective_on
+      # A revision outside its layer is refused by its own validation; don't touch the earlier one first.
+      layer = wd.project_regime
+      return if wd.effective_on < layer.effective_on || (layer.ends_on && wd.effective_on > layer.ends_on)
 
       siblings = CertifiedPayrollWageDetermination.where(project_regime_id: wd.project_regime_id).lock
       if wd.ends_on.nil?

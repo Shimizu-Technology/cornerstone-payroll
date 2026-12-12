@@ -203,6 +203,21 @@ RSpec.describe "Certified payroll wage determinations", type: :request do
       expect(CertifiedPayrollWageDetermination.count).to eq(1)
     end
 
+    it "leaves the earlier open-ended revision alone when the new one falls outside the layer, and blames the new revision's date" do
+      bounded = CertifiedPayrollProjectRegime.create!(company: company, project: project, regime_key: "govguam_ch55", effective_on: Date.new(2026, 1, 1),
+        ends_on: Date.new(2026, 6, 30), created_by: admin)
+      post wds_path, params: wd_body(project_regime_id: bounded.id, wd_number: "CH55", effective_on: "2026-02-01"), headers: headers(admin), as: :json
+      expect(response).to have_http_status(:created), -> { response.body }
+
+      post wds_path, params: wd_body(project_regime_id: bounded.id, wd_number: "CH55", modification_number: "1", effective_on: "2026-07-15"),
+        headers: headers(admin), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("details").keys).to include("effective_on")
+      expect(response.parsed_body.fetch("details")).not_to have_key("ends_on")
+      expect(CertifiedPayrollWageDetermination.sole.ends_on).to be_nil
+      expect(AuditLog.where(action: "certified_payroll_wage_determination#close")).to be_empty
+    end
+
     it "corrects a revision's details but keeps it on its layer, and audits the before and after values" do
       created = create_wd!(wd_number: "GU2026002")
       patch "#{wds_path}/#{created['id']}", params: { wd_number: "GU20260002", change_reason: "annual_anniversary", source_url: "https://sam.gov/x" },
