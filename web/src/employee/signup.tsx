@@ -119,9 +119,9 @@ export function TermsCheckbox({ terms, loadFailed, reload, checked, onChange, er
         <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} aria-invalid={error ? true : undefined} aria-describedby={error ? 'emp-terms-error' : undefined} />
         <span>
           I agree to the{' '}
-          <a className="emp-link-inline inline-flex min-h-11 items-center" href={terms.termsUrl} target="_blank" rel="noreferrer">{terms.title}</a>
+          <a className="emp-link-inline emp-link-tap" href={terms.termsUrl} target="_blank" rel="noreferrer">{terms.title}</a>
           {' '}and{' '}
-          <a className="emp-link-inline inline-flex min-h-11 items-center" href={terms.privacyUrl} target="_blank" rel="noreferrer">Privacy Notice</a>.
+          <a className="emp-link-inline emp-link-tap" href={terms.privacyUrl} target="_blank" rel="noreferrer">Privacy Notice</a>.
         </span>
       </label>
       {error && <p id="emp-terms-error" className="emp-field-error">{error}</p>}
