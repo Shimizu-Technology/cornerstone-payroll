@@ -224,7 +224,11 @@ class StaffRolePolicy
     "api/v1/admin/activity" => :view_system_activity,
     "api/v1/admin/client_operating_profiles" => :payroll_operations,
     "api/v1/admin/employee_contact_hygiene" => :manage_client_configuration,
-    "api/v1/admin/release_notes" => :manage_release_notes
+    "api/v1/admin/release_notes" => :manage_release_notes,
+    # Certified payroll setup (CP-0.3): reading is payroll operations, changing it is client configuration.
+    "api/v1/admin/certified_payroll/projects" => :manage_client_configuration,
+    "api/v1/admin/certified_payroll/regimes" => :manage_client_configuration,
+    "api/v1/admin/certified_payroll/classifications" => :manage_client_configuration
   }.freeze
 
   ACTION_CAPABILITIES = {
@@ -242,6 +246,9 @@ class StaffRolePolicy
     "api/v1/admin/company_policies#publish_version" => :manage_client_configuration,
     "api/v1/admin/employee_policies#index" => :payroll_operations,
     "api/v1/admin/employee_policies#create_acknowledgment" => :payroll_operations,
+    "api/v1/admin/certified_payroll/projects#index" => :payroll_operations,
+    "api/v1/admin/certified_payroll/projects#show" => :payroll_operations,
+    "api/v1/admin/certified_payroll/classifications#index" => :payroll_operations,
     "api/v1/admin/company_credential_types#index" => :payroll_operations,
     "api/v1/admin/company_credential_types#create" => :manage_client_configuration,
     "api/v1/admin/company_credential_types#update" => :manage_client_configuration,

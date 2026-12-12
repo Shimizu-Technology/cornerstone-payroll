@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "open3"
 require Rails.root.join("db/migrate/support/certified_payroll_rule_set_seeds")
 
 RSpec.describe CertifiedPayrollRuleSet do
@@ -24,6 +25,21 @@ RSpec.describe CertifiedPayrollRuleSet do
       expect(row.fetch(:source_citations).values).to all(be_present)
       expect(row.fetch(:review_refs)).to all(match(/\ASR-\d+\z/))
     end
+  end
+
+  it "freezes every constant list, inner arrays included, so no caller can widen a regime's keys" do
+    expect(described_class::OPTIONAL_BY_REGIME).to be_frozen
+    expect(described_class::OPTIONAL_BY_REGIME.values).to all(be_frozen)
+    expect(described_class::REGIMES.values).to all(be_frozen)
+    expect(described_class::REGIME_KEYS).to be_frozen
+    expect { described_class::OPTIONAL_BY_REGIME.fetch("federal_dbra") << "ot_multiplier" }.to raise_error(FrozenError)
+  end
+
+  it "loads its guards without Rails or an earlier require of pg" do
+    script = 'require "./db/migrate/support/certified_payroll_guards"; puts CertifiedPayrollGuards.schema_sql("public").include?("certified_payroll_rule_sets")'
+    output, status = Open3.capture2e(RbConfig.ruby, "-e", script, chdir: Rails.root.to_s)
+    expect(status).to be_success, output
+    expect(output.strip).to eq("true")
   end
 
   it "seeds the BUILD_PLAN §4 values" do
