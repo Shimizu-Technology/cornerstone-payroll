@@ -29,6 +29,7 @@ describe('PrivacyPolicy', () => {
       'Neon',
       'Cloudflare',
       'Netlify',
+      'Amazon Web Services (AWS)',
       'Resend',
       'Google',
       'PostHog',
@@ -41,6 +42,8 @@ describe('PrivacyPolicy', () => {
 
     expect(container.textContent).toContain('The application servers and database are in the United States (Oregon).');
     expect(container.textContent).not.toMatch(/Singapore/);
+    expect(container.textContent).toContain('Amazon Web Services (AWS)');
+    expect(container.textContent).toContain('Document backups are in the United States (Oregon).');
   });
 
   it('states the commitments a reviewer relies on', () => {

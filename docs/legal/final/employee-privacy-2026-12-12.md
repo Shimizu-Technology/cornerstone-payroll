@@ -1,19 +1,19 @@
-# Employee Privacy Notice (Final — Version 2026-12-19)
+# Employee Privacy Notice (Final — Version 2026-12-12)
 
 - **Model:** Paired with `EmployeeTermsVersion` (`api/app/models/employee_terms_version.rb`)
-- **Version:** `2026-12-19`
-- **Effective Date:** December 19, 2026
-- **Supersedes:** [`Version 2026-12-11`](employee-privacy-2026-12-11.md). Only the hosting locations changed, for the region move to US West (Oregon) on December 19, 2026 ([plan](../../runbooks/REGION_MOVE_US_WEST_PLAN.md) step C16). Render, Neon and the AWS document backups now say United States (Oregon) instead of Singapore.
+- **Version:** `2026-12-12`
+- **Effective Date:** December 12, 2026
+- **Supersedes:** [`Version 2026-12-11`](employee-privacy-2026-12-11.md). Only the hosting locations changed, for the region move to US West (Oregon) on December 12, 2026 ([plan](../../runbooks/REGION_MOVE_US_WEST_PLAN.md) step C16). Render, Neon and the AWS document backups now say United States (Oregon) instead of Singapore.
 - **Status upon activation:** `approved`
-- **Served HTML file:** [`web/deploy/employee/legal/employee-privacy-2026-12-19.html`](../../../web/deploy/employee/legal/employee-privacy-2026-12-19.html)
-- **Root-relative URL:** `/legal/employee-privacy-2026-12-19.html` (friendly route `/privacy`)
+- **Served HTML file:** [`web/deploy/employee/legal/employee-privacy-2026-12-12.html`](../../../web/deploy/employee/legal/employee-privacy-2026-12-12.html)
+- **Root-relative URL:** `/legal/employee-privacy-2026-12-12.html` (friendly route `/privacy`)
 
 ---
 
-## Final Text (mirrors `employee-privacy-2026-12-19.html`)
+## Final Text (mirrors `employee-privacy-2026-12-12.html`)
 
 ### Employee Privacy Notice
-**Version 2026-12-19 · Effective date December 19, 2026**
+**Version 2026-12-12 · Effective date December 12, 2026**
 
 #### Who is responsible for your information
 Your employer owns and controls your payroll records. Cornerstone Accounting and Business Management ("Cornerstone") processes payroll and prepares tax statements on your employer's behalf. Shimizu Technology builds and operates the Cornerstone Payroll platform as a service provider for Cornerstone and your employer. In this notice, "we" and "us" mean Shimizu Technology acting as platform operator for your employer and Cornerstone. If you link more than one employer to your login, each employer controls access only to its own records.

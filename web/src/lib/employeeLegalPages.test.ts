@@ -3,7 +3,7 @@ import { afterEach, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import terms from '../../deploy/employee/legal/employee-terms-2026-12-11.html?raw';
 import privacy from '../../deploy/employee/legal/employee-privacy-2026-12-11.html?raw';
-import privacyOregon from '../../deploy/employee/legal/employee-privacy-2026-12-19.html?raw';
+import privacyOregon from '../../deploy/employee/legal/employee-privacy-2026-12-12.html?raw';
 
 const stylesheet = readFileSync('deploy/employee/legal/employee-legal.css', 'utf8');
 
@@ -15,7 +15,7 @@ afterEach(() => {
 it.each([
   ['terms', 'Employee App Terms of Use', terms, '2026-12-11'],
   ['privacy', 'Employee Privacy Notice', privacy, '2026-12-11'],
-  ['privacy', 'Employee Privacy Notice', privacyOregon, '2026-12-19'],
+  ['privacy', 'Employee Privacy Notice', privacyOregon, '2026-12-12'],
 ])('shows the versioned %s page and hides the draft notice for approved status', (_slug, title, html, version) => {
   const page = new DOMParser().parseFromString(html, 'text/html');
   document.body.setAttribute('data-status', page.body.getAttribute('data-status') ?? '');
@@ -46,7 +46,7 @@ it.each([privacy, privacyOregon])('links the employee privacy notice to platform
   expect(supportLink?.textContent?.trim()).toBe('support@shimizu-technology.com');
 });
 
-it('changes only the hosting locations in the 2026-12-19 privacy notice', () => {
+it('changes only the hosting locations in the 2026-12-12 privacy notice', () => {
   const text = (html: string) => new DOMParser().parseFromString(html, 'text/html').querySelector('main')!.textContent!;
   const oregon = text(privacyOregon);
 

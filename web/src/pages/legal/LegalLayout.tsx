@@ -1,7 +1,7 @@
 import { useEffect, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
 
-export const LEGAL_LAST_UPDATED = 'December 19, 2026';
+export const LEGAL_LAST_UPDATED = 'December 12, 2026';
 
 interface LegalLayoutProps {
   title: string;

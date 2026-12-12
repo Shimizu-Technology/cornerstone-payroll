@@ -1,8 +1,8 @@
 # Written Pilot Agreement & First-User Carve-Out (Pilot Client — Milestone 4)
 
-- **Document Version:** `2026-12-19` (aligned with `EmployeeTermsVersion` `2026-12-19`)
-- **Effective Date:** December 19, 2026
-- **Supersedes:** [`2026-12-11`](pilot-carve-out-first-admin-2026-12-11.md). Changes: §6.3 now says the application servers, primary database and encrypted document backups are hosted in the United States (Oregon), not Singapore, after the region move on December 19, 2026; the Employee Privacy Notice, Platform Security Addendum and `EmployeeTermsVersion` references point at their `2026-12-19` versions. The Employee App Terms of Use text is unchanged (`Version 2026-12-11`). Under §4.2, Employer and pilot users are notified of the new version.
+- **Document Version:** `2026-12-12` (aligned with `EmployeeTermsVersion` `2026-12-12`)
+- **Effective Date:** December 12, 2026
+- **Supersedes:** [`2026-12-11`](pilot-carve-out-first-admin-2026-12-11.md). Changes: §6.3 now says the application servers, primary database and encrypted document backups are hosted in the United States (Oregon), not Singapore, after the region move on December 12, 2026; the Employee Privacy Notice, Platform Security Addendum and `EmployeeTermsVersion` references point at their `2026-12-12` versions. The Employee App Terms of Use text is unchanged (`Version 2026-12-11`). Under §4.2, Employer and pilot users are notified of the new version.
 - **Status:** Final — ready for signature by MoSa's Hotbox (pilot client owners), pilot client's day-to-day admin (First Pilot User), Cornerstone Accounting and Business Management, and Shimizu Technology.
 - **Privacy note:** Store the completed, signed copy in Cornerstone's private compliance folder. **Never commit signed copies or personal names, emails, or phone numbers to Git.**
 
@@ -37,7 +37,7 @@ Employer, Cornerstone, and Shimizu are piloting the Milestone 4 Cornerstone Payr
 
 ## 4. Terms, Privacy Notice, and Parallel Specialist Review
 
-1. **Versioned, editable documents:** The First Pilot User and Employer acknowledge that the Employee App Terms of Use (`Version 2026-12-11`) and Employee Privacy Notice (`Version 2026-12-19`) apply to use of the employee app during this pilot.
+1. **Versioned, editable documents:** The First Pilot User and Employer acknowledge that the Employee App Terms of Use (`Version 2026-12-11`) and Employee Privacy Notice (`Version 2026-12-12`) apply to use of the employee app during this pilot.
 2. **Parallel specialist review:** Outside legal and Guam agency reviews (tracked in `docs/legal/SPECIALIST_REVIEW_LIST.md`) are running in parallel rather than delaying this pilot. If specialist or agency feedback calls for updated wording, Shimizu and Cornerstone will publish a new immutable version of the Terms or Privacy Notice and notify Employer and pilot users.
 3. **Voluntary participation; no employment impact:** Participation by the First Pilot User is completely voluntary and does not create or modify any employment contract, compensation, or terms of employment. Either the First Pilot User or Employer may end pilot participation at any time with zero adverse employment consequence.
 
@@ -50,17 +50,17 @@ No pilot invitation may be issued to the First Pilot User (or to pilot client ow
    - Database-level company separation (PostgreSQL RLS) enforced across all protected payroll tables with the live-client fail-closed drift guard active; and
    - Field-level encryption of SSNs and bank numbers in PostgreSQL, HTTPS in transit, and SSN truncation to the last 4 digits on pay stubs and employee W-2GU copies.
 2. **Pre-invitation gates to be completed before any pilot invitation is issued (not represented as complete on the signing date unless already signed off):**
-   - **Gate G2:** Cornerstone's Qualified Individual adopts Cornerstone's firm-wide WISP together with Shimizu's Platform Security Addendum (`2026-12-19`);
+   - **Gate G2:** Cornerstone's Qualified Individual adopts Cornerstone's firm-wide WISP together with Shimizu's Platform Security Addendum (`2026-12-12`);
    - **Gate G8a:** Cornerstone completes internal acceptance testing and signs off G8a;
    - **Gate G9:** Shimizu completes and archives the live passive OWASP ZAP baseline security scan on `mosas.shimizu-technology.com` and the production employee API; and
-   - **Terms Activation:** `EmployeeTermsVersion` `2026-12-19` is published and active on the employee API.
+   - **Terms Activation:** `EmployeeTermsVersion` `2026-12-12` is published and active on the employee API.
 
 ## 6. Interim Confidentiality, Data Protection & CPA Third-Party Authorization
 
 Until a long-form Client Service Agreement (CSA) and Data Processing Addendum (DPA) are executed by Employer, Cornerstone, and Shimizu:
 
-1. **Ownership & CPA Confidentiality (`22 GCA § 35117`; `AICPA ET §§ 1.150.040, 1.700.040`):** Employer owns its payroll records. Employer expressly authorizes Cornerstone to use Shimizu Technology and the Cornerstone Payroll platform (and the sub-processors listed in the Employee Privacy Notice, `Version 2026-12-19`) to process Employer's payroll and operate this pilot. Shimizu agrees to keep all Employer and employee payroll information strictly confidential and to use it solely to provide, secure, and support the platform—never to sell personal information, use it for advertising, or train AI models.
-2. **Safeguards Incorporation (`16 CFR 314.4(f)(2)`):** Shimizu's **Platform Security Addendum to Cornerstone's WISP (`2026-12-19`)** is incorporated into this Agreement by reference and requires Shimizu to maintain the implemented safeguards and use commercially reasonable efforts to complete the scheduled operational items described therein.
+1. **Ownership & CPA Confidentiality (`22 GCA § 35117`; `AICPA ET §§ 1.150.040, 1.700.040`):** Employer owns its payroll records. Employer expressly authorizes Cornerstone to use Shimizu Technology and the Cornerstone Payroll platform (and the sub-processors listed in the Employee Privacy Notice, `Version 2026-12-12`) to process Employer's payroll and operate this pilot. Shimizu agrees to keep all Employer and employee payroll information strictly confidential and to use it solely to provide, secure, and support the platform—never to sell personal information, use it for advertising, or train AI models.
+2. **Safeguards Incorporation (`16 CFR 314.4(f)(2)`):** Shimizu's **Platform Security Addendum to Cornerstone's WISP (`2026-12-12`)** is incorporated into this Agreement by reference and requires Shimizu to maintain the implemented safeguards and use commercially reasonable efforts to complete the scheduled operational items described therein.
 3. **Hosting Location Disclosure:** Employer acknowledges that Cornerstone Payroll's application servers (Render), primary database (Neon), and encrypted document backups (AWS S3) are hosted in the **United States (Oregon)**, and other sub-processors (Cloudflare, Netlify, Clerk, Resend, Google, and optional scrubbed PostHog/Sentry when enabled) operate in the United States or other countries.
 4. **Payroll-Only Data Boundary (`IRC § 7216` / `48 U.S.C. § 1421i`):** Cornerstone Payroll is used solely for employer payroll processing and W-2GU furnishing during this pilot, not as a Chapter 1 income tax preparation repository.
 5. **View-Only Support Access:** Employer authorizes designated Cornerstone `super_admin` staff (with support-view permission) to use time-limited (30-minute max), fresh-2FA, written-reason, strictly view-only "Sign in as" sessions to troubleshoot pilot issues. Every session is logged and visible in Employer's **Support access** page.
@@ -111,7 +111,7 @@ This Agreement is governed by the laws of Guam.
 - Signature: `________________________________________` · Date: `______________`
 
 **2. First Pilot User (Pilot Client's Day-to-Day Admin — Individual Employee Acknowledgment)**
-*I have read this Pilot Agreement, the Employee App Terms of Use (Version 2026-12-11), and the Employee Privacy Notice (Version 2026-12-19). I understand my participation is voluntary, paper pay stubs and W-2GUs continue, and I may opt out at any time.*
+*I have read this Pilot Agreement, the Employee App Terms of Use (Version 2026-12-11), and the Employee Privacy Notice (Version 2026-12-12). I understand my participation is voluntary, paper pay stubs and W-2GUs continue, and I may opt out at any time.*
 - Printed Name: `________________________________________`
 - Signature: `________________________________________` · Date: `______________`
 
