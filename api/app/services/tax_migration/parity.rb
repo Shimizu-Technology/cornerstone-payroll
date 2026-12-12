@@ -28,8 +28,6 @@ module TaxMigration
       "operation_cycles" => PracticeOperationCycle, "operation_tasks" => PracticeOperationTask, "daily_tasks" => PracticeDailyTask,
       "transmittals" => TaxTransmittal, "notifications" => TaxPracticeNotification
     }.freeze
-    # TablesThirteenToTwentyTwo::DIGIT_RUN in PostgreSQL's regex syntax.
-    DIGIT_RUN_SQL = "(?<![0-9])(?![0-9]{4}-[0-9]{2}-[0-9]{2}(?![0-9]))[0-9]([ -]?[0-9]){7,}"
 
     Result = Data.define(:tables, :cents, :documents, :crosswalk, :users, :remapped, :transmittal_numbers,
       :unredacted_digit_runs) do
@@ -135,7 +133,9 @@ module TaxMigration
     end
 
     # Template task dependencies and assignment exclusions hold exactly the
-    # legacy IDs, remapped through the crosswalk.
+    # legacy IDs, remapped through the crosswalk. A legacy ID that isn't a
+    # template task in this snapshot never matches, whatever an earlier run
+    # recorded for it.
     def remapped
       tasks = PracticeOperationTemplateTask.for_organization(@organization).pluck(:id, :dependency_template_task_ids).to_h
       assignments = PracticeClientOperationAssignment.for_organization(@organization).where.not(legacy_source_id: nil)
@@ -152,7 +152,9 @@ module TaxMigration
 
     def matched_lists(rows, column)
       matched = rows.count do |row|
-        expected = Array(row[column]).map { |id| crosswalk("practice_operation_template_task")[Integer(id)] }.uniq
+        expected = Array(row[column]).map do |id|
+          @source.find("operation_template_tasks", id) && crosswalk("practice_operation_template_task")[Integer(id)]
+        end.uniq
         expected.none?(&:nil?) && yield(row) == expected
       end
       { "source" => rows.size, "matched" => matched }
@@ -169,7 +171,7 @@ module TaxMigration
     # more digits (a possible bank number); always 0 after a migration.
     def unredacted_digit_runs
       TaxAuditLog.where(organization_id: @organization.id).where.not(legacy_source_id: nil)
-        .where("metadata::text ~ ?", DIGIT_RUN_SQL).count
+        .where("metadata::text ~ ?", TablesThirteenToTwentyTwo::DIGIT_RUN_PATTERN).count
     end
 
     def client_service_type_count

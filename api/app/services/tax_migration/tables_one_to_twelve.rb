@@ -27,7 +27,9 @@ module TaxMigration
   #
   # Assigned, reviewing, event and uploading users are named from the source
   # users table (legacy_*_name), and a user LegacyUsers bound to an active
-  # Payroll staff login also fills the matching user column (#995).
+  # Payroll staff login also fills the matching user column (#995). An
+  # unbound legacy user never clears a return's assignee or reviewer that
+  # Payroll staff set, and a document's uploader is filled in once bound.
   class TablesOneToTwelve
     include TableWriter
 
@@ -244,24 +246,35 @@ module TaxMigration
     # legacy stage: a legacy default adopts the stage with its
     # platform_default_key (wherever an admin renamed it), and a custom slug
     # adopts only a custom stage. Every exact match is claimed before any
-    # fallback, so a legacy "<slug>_legacy" keeps its own stage rather than
-    # losing it to a legacy "<slug>" whose slug is taken. When the slug is
-    # held by a stage it can't adopt, the legacy stage gets "<slug>_legacy",
-    # found again on a rerun; when that is taken too, the row fails.
+    # fallback, and no fallback takes a slug another legacy stage is named,
+    # so a legacy "<slug>_legacy" keeps its own stage rather than losing it
+    # to a legacy "<slug>" whose slug is taken. When the slug is held by a
+    # stage it can't adopt, the legacy stage gets "<slug>_legacy", found
+    # again on a rerun; when that is taken or reserved too, the table fails
+    # before any stage is written.
     def import_workflow_stages
+      rows = @source.rows("workflow_stages")
+      reserved = rows.to_set { |row| row.fetch("slug").to_s }
       stages = TaxWorkflowStage.for_organization(@organization).to_a
       claimed = Set.new.compare_by_identity
-      exact = @source.rows("workflow_stages").to_h do |row|
+      planned = rows.to_h do |row|
         slug = row.fetch("slug").to_s
         stage = exact_stage(stages, claimed, slug, default_stage(slug))
         claimed << stage if stage
         [ row.fetch("id"), stage ]
       end
-      each_row("workflow_stages") do |row|
+      rows.each do |row|
+        next if planned[row["id"]]
+
         slug = row.fetch("slug").to_s
         default = default_stage(slug)
-        stage = exact[row["id"]] || fallback_stage(stages, claimed, slug, default) || new_stage(stages, row, slug, default)
+        stage = fallback_stage(stages, claimed, slug, default, reserved) || new_stage(stages, row, slug, default, reserved)
         claimed << stage
+        planned[row["id"]] = stage
+      end
+      each_row("workflow_stages") do |row|
+        stage = planned.fetch(row["id"])
+        default = default_stage(row.fetch("slug").to_s)
         assign("workflow_stages", row, stage,
           name: squished(row["name"], 80).to_s, description: limited(row["description"], 500), color: color(row["color"]),
           position: position(row["position"]), is_active: row["is_active"] != false,
@@ -286,20 +299,22 @@ module TaxMigration
       custom_stage(open, slug)
     end
 
-    # A custom legacy stage whose slug is taken falls back to "<slug>_legacy".
-    def fallback_stage(stages, claimed, slug, default)
-      return nil if default
+    # A custom legacy stage whose slug is taken falls back to "<slug>_legacy",
+    # unless another legacy stage is named that.
+    def fallback_stage(stages, claimed, slug, default, reserved)
+      fallback = stage_slugs(slug).last
+      return nil if default || reserved.include?(fallback)
 
-      custom_stage(stages.reject { |stage| claimed.include?(stage) }, stage_slugs(slug).last)
+      custom_stage(stages.reject { |stage| claimed.include?(stage) }, fallback)
     end
 
     def custom_stage(stages, slug)
       stages.find { |stage| stage.slug == slug && stage.platform_default_key.nil? }
     end
 
-    def new_stage(stages, row, slug, default)
+    def new_stage(stages, row, slug, default, reserved)
       taken = stages.map(&:slug)
-      candidate = stage_slugs(slug).find { |option| taken.exclude?(option) }
+      candidate = stage_slugs(slug).find { |option| taken.exclude?(option) && (option == slug || reserved.exclude?(option)) }
       raise RecordFailed, "workflow_stages legacy row #{Integer(row['id'])} failed: slug conflict" unless candidate
 
       @adjustments["workflow_stage_slug_disambiguated"] += 1 unless candidate == slug
@@ -321,12 +336,12 @@ module TaxMigration
       existing = mapped_records(TaxReturn, "tax_return")
       each_row("tax_returns") do |row|
         tax_return = existing[mapped("tax_return", row["id"])] || adopted(TaxReturn, row) || new_record(TaxReturn)
-        assign("tax_returns", row, tax_return, return_attributes(row))
+        assign("tax_returns", row, tax_return, return_attributes(row, tax_return))
         write("tax_returns", tax_return, "tax_return", row, validate: false)
       end
     end
 
-    def return_attributes(row)
+    def return_attributes(row, tax_return)
       stage = row["workflow_stage_id"] && @stage_ids.fetch(Integer(row["workflow_stage_id"])) do
         raise RecordFailed, "tax_returns legacy row #{Integer(row['id'])} failed: unmigrated workflow stage"
       end
@@ -336,7 +351,9 @@ module TaxMigration
         return_type: row["return_type"], form_type: text(row["form_type"])&.first(60) || "general",
         jurisdiction: row["jurisdiction"], source: row["source"], priority: row["priority"], due_on: row["due_on"],
         tax_workflow_stage_id: stage&.id,
-        assigned_to_id: @staff.user_id(row["assigned_to_id"]), reviewed_by_id: @staff.user_id(row["reviewed_by_id"]),
+        # Bound staff, else whoever Payroll staff set (nil on a new return).
+        assigned_to_id: @staff.user_id(row["assigned_to_id"]) || tax_return.assigned_to_id,
+        reviewed_by_id: @staff.user_id(row["reviewed_by_id"]) || tax_return.reviewed_by_id,
         legacy_assigned_actor_name: @actors.name(row["assigned_to_id"]),
         legacy_reviewed_actor_name: @actors.name(row["reviewed_by_id"]),
         filing_status: row["filing_status"], filed_at: row["filed_at"], drt_confirmation: text(row["drt_confirmation"]),
@@ -426,7 +443,10 @@ module TaxMigration
         if (document = existing[row["id"].to_s])
           verify_document_identity!(row, document, tax_return_id: tax_return.id, filename: filename, content_type: content_type,
             byte_size: @objects.byte_size(row.fetch("s3_key")))
-          next count("documents", "unchanged")
+          # Only an uploader bound since it was imported is filled in; the
+          # file, its scan state and its pending age stay as they are.
+          document.uploaded_by_id ||= @staff.user_id(row["uploaded_by_id"])
+          next write("documents", document, touch: false)
         end
 
         key = TaxDocumentStorage.key_for(TaxDocumentStorage::QUARANTINE_PREFIX, organization_id: @organization.id,

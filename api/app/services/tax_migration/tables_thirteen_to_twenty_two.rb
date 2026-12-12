@@ -76,8 +76,11 @@ module TaxMigration
       "OperationTemplateTask" => [ "PracticeOperationTemplateTask", "practice_operation_template_task" ]
     }.freeze
     # Eight or more digits, optionally spaced or dashed (long enough for a
-    # routing or account number), unless it starts with an ISO date.
-    DIGIT_RUN = /(?<!\d)(?!\d{4}-\d{2}-\d{2}(?!\d))\d(?:[ -]?\d){7,}/
+    # routing or account number), unless the run is exactly one standalone
+    # ISO date. Ruby and PostgreSQL read the same pattern (Parity checks
+    # stored metadata with it).
+    DIGIT_RUN_PATTERN = '(?<!\d)(?!\d{4}-\d{2}-\d{2}(?![ -]?\d))\d(?:[ -]?\d){7,}'
+    DIGIT_RUN = Regexp.new(DIGIT_RUN_PATTERN)
     LONG_NUMBER = 10_000_000
     REDACTED = TaxAuditLog::REDACTED
 
@@ -177,32 +180,82 @@ module TaxMigration
     end
 
     # 14. operation_template_tasks -> practice_operation_template_tasks
-    # (crosswalk practice_operation_template_task). Dependencies are remapped
-    # in a second pass, once every task has its native ID, so a forward or
-    # out-of-order reference remaps like any other.
+    # (crosswalk practice_operation_template_task), in one transaction.
+    # Every dependency must name a task of the same template in this
+    # snapshot, and the graph must be acyclic, before anything is written.
+    # Dependencies are remapped once every task has its native ID, so a
+    # forward or out-of-order reference remaps like any other; edges a task
+    # loses are dropped before any are added, so reversing one (B -> A to
+    # A -> B) never passes through a cycle.
     def import_operation_template_tasks
+      validate_template_task_graph!
       existing = mapped_records(PracticeOperationTemplateTask, "practice_operation_template_task")
       tasks = {}
       outcomes = {}
+      ActiveRecord::Base.transaction(requires_new: true) do
+        each_row("operation_template_tasks") do |row|
+          template = template_for("operation_template_tasks", row)
+          task = existing[mapped("practice_operation_template_task", row["id"])] ||
+            adopted(PracticeOperationTemplateTask, row) || new_record(PracticeOperationTemplateTask)
+          assign("operation_template_tasks", row, task,
+            practice_operation_template_id: template.id, title: squished(row["title"], 200).to_s,
+            description: limited(row["description"], 2_000), position: position(row["position"]), **due_offset(row),
+            default_assignee_id: staff_id(row["default_assignee_id"]), evidence_required: row["evidence_required"] == true,
+            is_active: row["is_active"] != false, legacy_readonly: template.legacy_readonly, **legacy_keys(row)
+          )
+          outcomes[row["id"]] = write("operation_template_tasks", task, "practice_operation_template_task", row, tally: false)
+          tasks[row["id"]] = task
+        end
+        dependencies = {}
+        each_row("operation_template_tasks") do |row|
+          ids = template_task_ids("operation_template_tasks", row, row["dependency_template_task_ids"])
+          dependencies[row["id"]] = ids unless tasks.fetch(row["id"]).dependency_template_task_ids == ids
+        end
+        each_row("operation_template_tasks") do |row|
+          next unless dependencies.key?(row["id"])
+
+          task = tasks.fetch(row["id"])
+          task.dependency_template_task_ids &= dependencies.fetch(row["id"])
+          write("operation_template_tasks", task, tally: false, touch: false)
+        end
+        each_row("operation_template_tasks") do |row|
+          task = tasks.fetch(row["id"])
+          task.dependency_template_task_ids = dependencies.fetch(row["id"], task.dependency_template_task_ids)
+          write("operation_template_tasks", task, tally: false, touch: false)
+          outcome = outcomes.fetch(row["id"])
+          count("operation_template_tasks", outcome == "unchanged" && dependencies.key?(row["id"]) ? "updated" : outcome)
+        end
+      end
+    end
+
+    # Each dependency names a task of the same template in this snapshot (an
+    # older crosswalk entry never stands in for one), and no task depends on
+    # itself through them.
+    def validate_template_task_graph!
+      graph = {}
       each_row("operation_template_tasks") do |row|
-        template = template_for("operation_template_tasks", row)
-        task = existing[mapped("practice_operation_template_task", row["id"])] ||
-          adopted(PracticeOperationTemplateTask, row) || new_record(PracticeOperationTemplateTask)
-        assign("operation_template_tasks", row, task,
-          practice_operation_template_id: template.id, title: squished(row["title"], 200).to_s,
-          description: limited(row["description"], 2_000), position: position(row["position"]), **due_offset(row),
-          default_assignee_id: staff_id(row["default_assignee_id"]), evidence_required: row["evidence_required"] == true,
-          is_active: row["is_active"] != false, legacy_readonly: template.legacy_readonly, **legacy_keys(row)
-        )
-        outcomes[row["id"]] = write("operation_template_tasks", task, "practice_operation_template_task", row, tally: false)
-        tasks[row["id"]] = task
+        graph[Integer(row["id"])] = Array(row["dependency_template_task_ids"]).map do |legacy_id|
+          source_template_task("operation_template_tasks", row, legacy_id, row["operation_template_id"])
+        end
       end
       each_row("operation_template_tasks") do |row|
-        task = tasks.fetch(row["id"])
-        task.dependency_template_task_ids = template_task_ids("operation_template_tasks", row, row["dependency_template_task_ids"])
-        outcome = write("operation_template_tasks", task, tally: false, touch: false)
-        count("operation_template_tasks", outcomes.fetch(row["id"]) == "unchanged" ? outcome : outcomes.fetch(row["id"]))
+        reached = Set.new
+        pending = graph.fetch(Integer(row["id"])).dup
+        while (id = pending.pop)
+          fail_row!("operation_template_tasks", row, "dependencies form a cycle") if id == Integer(row["id"])
+          pending.concat(graph.fetch(id)) if reached.add?(id)
+        end
       end
+    end
+
+    # A legacy template task ID that is in this snapshot, under the template.
+    def source_template_task(table, row, legacy_id, template_id)
+      task = @source.find("operation_template_tasks", legacy_id)
+      fail_row!(table, row, "unmigrated template task #{Integer(legacy_id)}") unless task
+      unless Integer(task["operation_template_id"]) == Integer(template_id)
+        fail_row!(table, row, "template task #{Integer(legacy_id)} belongs to another template")
+      end
+      Integer(legacy_id)
     end
 
     # The due offset's three fields together, or none (counted) when the
@@ -221,10 +274,11 @@ module TaxMigration
       { due_offset_value: Integer(value), due_offset_unit: unit, due_offset_from: from }
     end
 
-    # Legacy template task IDs as native ones, in order; a dangling legacy
-    # ID fails the row.
+    # Legacy template task IDs, each in this snapshot under the row's
+    # template, as native ones in order; anything else fails the row.
     def template_task_ids(table, row, legacy_ids)
       Array(legacy_ids).map do |legacy_id|
+        source_template_task(table, row, legacy_id, row["operation_template_id"])
         mapped("practice_operation_template_task", legacy_id) || fail_row!(table, row, "unmigrated template task #{Integer(legacy_id)}")
       end.uniq
     end
@@ -316,13 +370,17 @@ module TaxMigration
       return [ note, url ] if url.nil? || (url.length <= 2_000 && url.match?(PracticeOperationTask::PROOF_URL))
 
       @adjustments["operation_task_proof_link_moved_to_note"] += 1
-      [ [ note, "Legacy proof link: #{url.first(1_000)}" ].compact.join("\n").first(5_000).strip, nil ]
+      link = "Legacy proof link: #{url.first(1_000)}"
+      # The note gives up room for the link, never the other way round.
+      note = note&.first(5_000 - link.length - 1)&.strip.presence
+      [ [ note, link ].compact.join("\n"), nil ]
     end
 
-    # 18. daily_tasks -> practice_daily_tasks
+    # 18. daily_tasks -> practice_daily_tasks, each original before the
+    # tasks copied from it. copied_from_id is fixed once written.
     def import_daily_tasks
       existing = legacy_records(PracticeDailyTask)
-      each_row("daily_tasks") do |row|
+      each_row("daily_tasks", daily_tasks_in_copy_order) do |row|
         task = existing[row["id"].to_s] || new_record(PracticeDailyTask)
         status = daily_status(row["status"])
         done = PracticeDailyTask::DONE_STATUSES.include?(status)
@@ -338,8 +396,8 @@ module TaxMigration
           practice_service_type_id: row["service_type_id"] && required_mapping("practice_service_type", row["service_type_id"]),
           copied_from_id: row["copied_from_id"] && copied_from_id(row, existing), **legacy_keys(row)
         }
-        # created_by_id is fixed once written; a later binding change leaves it.
-        attributes.delete(:created_by_id) if task.persisted?
+        # Both are fixed once written; a later binding change leaves the creator.
+        attributes.except!(:created_by_id, :copied_from_id) if task.persisted?
         assign("daily_tasks", row, task, attributes)
         write("daily_tasks", task)
         existing[row["id"].to_s] = task
@@ -370,6 +428,28 @@ module TaxMigration
 
     def copied_from_id(row, existing)
       existing[row["copied_from_id"].to_s]&.id || fail_row!("daily_tasks", row, "unmigrated copied-from daily task")
+    end
+
+    # The daily task rows with every original ahead of its copies. A copy of
+    # itself, of a task missing from this snapshot, or a copy cycle fails.
+    def daily_tasks_in_copy_order
+      ordered = []
+      placed = Set.new
+      each_row("daily_tasks") do |row|
+        chain = []
+        current = row
+        until current.nil? || placed.include?(current["id"])
+          fail_row!("daily_tasks", current, "copied-from cycle") if chain.any? { |link| link.equal?(current) }
+          chain << current
+          original_id = current["copied_from_id"]
+          break if original_id.nil?
+          fail_row!("daily_tasks", current, "copies itself") if Integer(original_id) == Integer(current["id"])
+
+          current = @source.find("daily_tasks", original_id) || fail_row!("daily_tasks", current, "unmigrated copied-from daily task")
+        end
+        chain.reverse_each { |link| ordered << link if placed.add?(link["id"]) }
+      end
+      ordered
     end
 
     # 19. transmittals -> tax_transmittals. The legacy TR-YYYY-NNNN number is
@@ -444,6 +524,7 @@ module TaxMigration
         notification = existing[row["id"].to_s] || new_record(TaxPracticeNotification)
         type = text(row["notification_type"])
         recipient = LegacyUsers.invited_email(row["recipient"])
+        recipient = nil unless recipient&.match?(TaxPracticeNotification::EMAIL_FORMAT)
         channel = type == "email" && recipient ? "email" : "manual"
         @adjustments["notifications_recorded_manual"] += 1 if channel == "manual"
         template = text(row["template"])
@@ -532,21 +613,27 @@ module TaxMigration
     end
 
     # The legacy changes and note, sanitized by TaxAuditLog and with long
-    # digit runs redacted.
+    # digit runs redacted in keys and values. The legacy record's ID stays
+    # out of it: resource_id holds it, or the native ID the crosswalk maps it
+    # to.
     def audit_metadata(row)
-      metadata = { "legacy_changes" => self.class.changes_of(row), "legacy_note" => row["metadata"] }.compact
-      redacted = redact_digit_runs(TaxAuditLog.sanitize_metadata(metadata))
-      @adjustments["audit_log_digit_runs_redacted"] += 1 unless redacted == TaxAuditLog.sanitize_metadata(metadata)
-      redacted.merge("legacy_auditable_type" => row["auditable_type"].to_s.first(100),
-        "legacy_auditable_id" => Integer(row["auditable_id"]))
+      sanitized = TaxAuditLog.sanitize_metadata({ "legacy_changes" => self.class.changes_of(row), "legacy_note" => row["metadata"] }.compact)
+      redacted = redact_digit_runs(sanitized)
+      @adjustments["audit_log_digit_runs_redacted"] += 1 unless redacted == sanitized
+      redacted.merge("legacy_auditable_type" => row["auditable_type"].to_s.first(100))
     end
 
     def redact_digit_runs(value)
       case value
-      when Hash then value.transform_values { |item| redact_digit_runs(item) }
+      when Hash
+        value.each_with_object({}) do |(key, item), redacted|
+          key = key.to_s.gsub(DIGIT_RUN, REDACTED)
+          key = (2..).lazy.map { |suffix| "#{key}_#{suffix}" }.find { |option| !redacted.key?(option) } if redacted.key?(key)
+          redacted[key] = redact_digit_runs(item)
+        end
       when Array then value.map { |item| redact_digit_runs(item) }
       when String then value.gsub(DIGIT_RUN, REDACTED)
-      when Integer then value.abs >= LONG_NUMBER ? REDACTED : value
+      when Numeric then value.abs >= LONG_NUMBER || value.to_s.match?(DIGIT_RUN) ? REDACTED : value
       else value
       end
     end

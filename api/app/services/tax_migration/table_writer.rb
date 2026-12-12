@@ -18,8 +18,8 @@ module TaxMigration
 
     private
 
-    def each_row(table)
-      @source.rows(table).each do |row|
+    def each_row(table, rows = @source.rows(table))
+      rows.each do |row|
         yield row
       rescue ActiveRecord::RecordInvalid, ActiveRecord::StatementInvalid, ActiveRecord::RecordNotFound, ArgumentError,
              TypeError => error

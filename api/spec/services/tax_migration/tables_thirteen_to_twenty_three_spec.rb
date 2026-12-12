@@ -160,8 +160,9 @@ RSpec.describe "TaxMigration Tables 13-23", :rls do
       expect(audit.fetch("10").metadata).to eq(
         "legacy_changes" => { "bank_account_number_encrypted" => TaxAuditLog::REDACTED,
           "notes" => [ nil, "Refund to [REDACTED] / [REDACTED]" ], "due_on" => [ "2026-04-15", "2026-10-15" ] },
-        "legacy_note" => "Bank details updated: [REDACTED]", "legacy_auditable_type" => "Client", "legacy_auditable_id" => 2
+        "legacy_note" => "Bank details updated: [REDACTED]", "legacy_auditable_type" => "Client"
       )
+      expect(audit.fetch("10").resource_id).to eq(clients.fetch(2).to_s)
 
       links = TaxClientAccountLink.for_organization(organization).to_a
       expect(links.size).to eq(1)
@@ -177,8 +178,7 @@ RSpec.describe "TaxMigration Tables 13-23", :rls do
     staff = bound_staff
     revoked_user, revoked_grant = staff_login
     revoke!(revoked_grant.id)
-    _, other_grant = staff_login(user: create(:user, organization: other_organization, company: nil, role: :tax_only),
-      organization: other_organization)
+    _, other_grant = staff_login(user: outsider, organization: other_organization)
     _, mismatched_grant = staff_login
     ids = staff[:payroll_user_ids].merge(placeholder: revoked_user.id)
     grants = staff[:payroll_grant_ids].merge(placeholder: revoked_grant.id)
@@ -278,5 +278,103 @@ RSpec.describe "TaxMigration Tables 13-23", :rls do
     second = runner(snapshot).run!
     expect(second.stats["users"]).to include("created" => 0, "updated" => 0)
     expect(tax_system { link.reload }).to have_attributes(invited_email: "new.address@example.test", invite_token_digest: digest)
+  end
+
+  it "redacts long digit runs in audit keys, floats and dashed dates, keeps an ISO date, and drops a dotless email" do
+    snapshot = changed(TaxMigrationFixture.build(large_documents: false),
+      audit_logs: lambda do |rows|
+        rows + [ rows[0].merge("id" => 11, "auditable_id" => 10_000_000, "metadata" => nil, "changes_made" => {
+          "amounts" => [ 12_345_678.5, 123.5, 12_345_678.0, 9_876_543_210 ],
+          "dates" => [ "2026-04-15", "2026-04-15-99" ],
+          "by_account" => { "12345678" => "a", "acct 87654321" => "b", "acct 11223344" => "c" }
+        }) ]
+      end,
+      notifications: ->(rows) { rows.map { |row| row["id"] == 2 ? row.merge("recipient" => "admin@localhost") : row } })
+
+    report = runner(snapshot).run!
+    expect(report).to be_ok
+    expect(report.parity.unredacted_digit_runs).to eq(0)
+    tax_system do
+      entry = TaxAuditLog.find_by!(organization_id: organization.id, legacy_source_id: "11")
+      expect(entry.resource_id).to eq("legacy-10000000")
+      expect(entry.metadata).to eq(
+        "legacy_changes" => {
+          "amounts" => [ TaxAuditLog::REDACTED, 123.5, TaxAuditLog::REDACTED, TaxAuditLog::REDACTED ],
+          "dates" => [ "2026-04-15", TaxAuditLog::REDACTED ],
+          "by_account" => { "[REDACTED]" => "a", "acct [REDACTED]" => "b", "acct [REDACTED]_2" => "c" }
+        },
+        "legacy_auditable_type" => "Client"
+      )
+      expect(by_legacy(TaxPracticeNotification).fetch("2")).to have_attributes(channel: "manual", recipient_email: nil,
+        metadata: include("legacy_channel" => "email"))
+    end
+  end
+
+  it "keeps the whole proof link when it moves into a full evidence note" do
+    snapshot = changed(TaxMigrationFixture.build(large_documents: false),
+      operation_tasks: ->(rows) { rows.map { |row| row["id"] == 3 ? row.merge("evidence_note" => "n" * 5_000) : row } })
+    runner(snapshot).run!
+
+    note = tax_system { by_legacy(PracticeOperationTask).fetch("3").evidence_note }
+    expect(note.length).to be <= 5_000
+    expect(note).to end_with("\nLegacy proof link: http://files.example.test/close")
+    expect(note).to start_with("nnnn")
+  end
+
+  it "imports an original daily task before its copy and refuses a task that copies itself" do
+    copied = changed(TaxMigrationFixture.build(large_documents: false),
+      daily_tasks: ->(rows) { rows.map { |row| row["id"] == 1 ? row.merge("copied_from_id" => 2, "task_date" => Date.new(2026, 1, 13)) : row } })
+    expect(runner(copied).run!).to be_ok
+    tasks = tax_system { by_legacy(PracticeDailyTask) }
+    expect(tasks.fetch("1").copied_from_id).to eq(tasks.fetch("2").id)
+    expect(runner(copied).run!.stats["daily_tasks"]).to include("created" => 0, "updated" => 0, "unchanged" => 3)
+
+    looped = changed(TaxMigrationFixture.build(large_documents: false),
+      daily_tasks: ->(rows) { rows.map { |row| row["id"] == 3 ? row.merge("copied_from_id" => 3) : row } })
+    expect { runner(looped).run! }.to raise_error(TaxMigration::RecordFailed, "daily_tasks legacy row 3 failed: copies itself")
+  end
+
+  it "remaps template task dependencies only against this snapshot, in one transaction, and reverses an edge cleanly" do
+    base = TaxMigrationFixture.build(large_documents: false)
+    template_task_rows = -> { tax_system { PracticeOperationTemplateTask.for_organization(organization).count } }
+    crosswalk_rows = -> { tax_system { LegacyTaxIdMapping.native_ids(organization, "practice_operation_template_task").size } }
+
+    # A duplicate title fails row 2 after row 1 is written: neither stays.
+    duplicate = changed(base, operation_template_tasks: ->(rows) { rows.map { |row| row["id"] == 2 ? row.merge("title" => "Close books") : row } })
+    expect { runner(duplicate).run! }.to raise_error(TaxMigration::RecordFailed, /\Aoperation_template_tasks legacy row 2 failed/)
+    expect([ template_task_rows.call, crosswalk_rows.call ]).to eq([ 0, 0 ])
+
+    cyclic = changed(base, operation_template_tasks: ->(rows) { rows.map { |row| row["id"] == 2 ? row.merge("dependency_template_task_ids" => [ 5 ]) : row } })
+    expect { runner(cyclic).run! }.to raise_error(TaxMigration::RecordFailed, "operation_template_tasks legacy row 1 failed: dependencies form a cycle")
+    expect(template_task_rows.call).to eq(0)
+
+    runner(base).run!
+    native = tax_system { LegacyTaxIdMapping.native_ids(organization, "practice_operation_template_task") }
+
+    # Task 5 left the snapshot: its old crosswalk entry never stands in for it.
+    without = changed(base, operation_template_tasks: lambda do |rows|
+      rows.reject { |row| row["id"] == 5 }.map { |row| row["id"] == 1 ? row.merge("dependency_template_task_ids" => [ 5 ]) : row }
+    end, client_operation_assignments: ->(rows) { rows.map { |row| row.merge("excluded_template_task_ids" => []) } })
+    expect { runner(without).run! }
+      .to raise_error(TaxMigration::RecordFailed, "operation_template_tasks legacy row 1 failed: unmigrated template task 5")
+
+    # 1 -> 2 becomes 2 -> 1 (5 keeps depending on both).
+    flipped = changed(base, operation_template_tasks: lambda do |rows|
+      rows.map do |row|
+        next row.merge("dependency_template_task_ids" => []) if row["id"] == 1
+        next row.merge("dependency_template_task_ids" => [ 1 ]) if row["id"] == 2
+
+        row
+      end
+    end)
+    report = runner(flipped).run!
+    expect(report).to be_ok
+    expect(report.stats["operation_template_tasks"]).to include("created" => 0, "updated" => 2, "unchanged" => 3)
+    tax_system do
+      tasks = PracticeOperationTemplateTask.for_organization(organization).index_by(&:id)
+      expect(tasks.fetch(native.fetch(1)).dependency_template_task_ids).to eq([])
+      expect(tasks.fetch(native.fetch(2)).dependency_template_task_ids).to eq([ native.fetch(1) ])
+    end
+    expect(runner(flipped).run!.stats["operation_template_tasks"]).to include("updated" => 0, "unchanged" => 5)
   end
 end

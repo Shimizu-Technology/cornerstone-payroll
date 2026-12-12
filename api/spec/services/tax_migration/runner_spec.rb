@@ -479,6 +479,68 @@ RSpec.describe TaxMigration::Runner, :rls do
     expect(tax_system { TaxWorkflowStage.for_organization(other).find_by!(slug: "closed_legacy").name }).to eq("Closed (old)")
   end
 
+  # CodeRabbit on #1263: a "<slug>_legacy" fallback never takes a slug
+  # another legacy stage is named, even when no Payroll stage holds it yet.
+  it "refuses, before writing a stage, a legacy <slug> whose only fallback another legacy stage is named" do
+    tax_system do
+      TaxWorkflowStage.create!(organization: organization, slug: "closed", name: "Closed", platform_default_key: "complete",
+        requires_signature_before_entry: true, is_terminal: true, position: 90)
+    end
+    base = TaxMigrationFixture.build(large_documents: false)
+    rows = TaxMigration::Source::TABLES.to_h { |table| [ table, base.source.rows(table) ] }
+    rows["workflow_stages"] += [
+      { "id" => 9, "slug" => "closed", "name" => "Closed", "description" => nil, "color" => nil, "position" => 9,
+        "is_active" => true, "notify_client" => false, **TaxMigrationFixture.stamps(-100) },
+      { "id" => 10, "slug" => "closed_legacy", "name" => "Closed earlier", "description" => nil, "color" => nil, "position" => 10,
+        "is_active" => true, "notify_client" => false, **TaxMigrationFixture.stamps(-100) }
+    ]
+    snapshot = TaxMigrationFixture::Snapshot.new(TaxMigration::MemorySource.new(rows), base.objects, base.decryptor)
+    stages_before = tax_system { TaxWorkflowStage.for_organization(organization).order(:id).pluck(:id, :slug, :name) }
+
+    2.times do
+      expect { runner(snapshot, enqueue_scans: false).run! }
+        .to raise_error(TaxMigration::RecordFailed, "workflow_stages legacy row 9 failed: slug conflict")
+      expect(tax_system { TaxWorkflowStage.for_organization(organization).order(:id).pluck(:id, :slug, :name) }).to eq(stages_before)
+    end
+  end
+
+  it "keeps a reviewer Payroll staff set when the legacy reviewer isn't bound" do
+    snapshot = TaxMigrationFixture.build(large_documents: false)
+    runner(snapshot, enqueue_scans: false).run!
+    reviewer, = staff_login
+    tax_return_id = tax_system { LegacyTaxIdMapping.native_ids(organization, "tax_return").fetch(1) }
+    # Legacy return 1's reviewer (4) is terminated; staff assigned a live one.
+    tax_system { TaxReturn.where(id: tax_return_id).update_all(reviewed_by_id: reviewer.id) }
+
+    second = runner(snapshot, enqueue_scans: false).run!
+    expect(second.stats["tax_returns"]).to include("updated" => 0)
+    expect(tax_system { TaxReturn.find(tax_return_id) }).to have_attributes(reviewed_by_id: reviewer.id, assigned_to_id: nil,
+      legacy_reviewed_actor_name: "Former Reviewer")
+  end
+
+  it "fills in a migrated document's uploader once that legacy user is bound, without touching the file" do
+    unbound = TaxMigrationFixture.build(large_documents: false)
+    runner(unbound, enqueue_scans: false).run!
+    before = tax_system { TaxReturnDocument.for_organization(organization).index_by(&:legacy_source_id) }
+    expect(before.values.map(&:uploaded_by_id)).to all(be_nil)
+
+    staff = bound_staff
+    bound = TaxMigrationFixture.build(large_documents: false, **staff)
+    second = runner(bound, enqueue_scans: false).run!
+    expect(second).to be_ok
+    # Documents 2 and 6 (legacy 2) and 4 and 5 (legacy 1); 1 is the portal client's, 3 the intake's.
+    expect(second.stats["documents"]).to eq("created" => 0, "updated" => 4, "unchanged" => 2, "skipped" => 0)
+    after = tax_system { TaxReturnDocument.for_organization(organization).index_by(&:legacy_source_id) }
+    expect(after.transform_values(&:uploaded_by_id)).to eq("1" => nil, "2" => staff[:payroll_user_ids][:employee],
+      "3" => nil, "4" => staff[:payroll_user_ids][:admin], "5" => staff[:payroll_user_ids][:admin],
+      "6" => staff[:payroll_user_ids][:employee])
+    after.each do |id, document|
+      expect(document.slice(:scan_status, :quarantine_key, :checksum_sha256, :updated_at))
+        .to eq(before.fetch(id).slice(:scan_status, :quarantine_key, :checksum_sha256, :updated_at))
+    end
+    expect(runner(bound, enqueue_scans: false).run!.stats["documents"]).to include("updated" => 0, "unchanged" => 6)
+  end
+
   it "fails closed when a migrated document's source file or return changes" do
     snapshot = TaxMigrationFixture.build(large_documents: false)
     runner(snapshot, enqueue_scans: false).run!

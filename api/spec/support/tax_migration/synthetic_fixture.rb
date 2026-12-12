@@ -91,9 +91,11 @@ module TaxMigrationFixture
     { "created_at" => at(days), "updated_at" => at(days, 1) }
   end
 
-  # grants[:stale] is one the former reviewer (user 4) was unlinked from.
+  # grants[:stale] is one the former reviewer (user 4) was unlinked from;
+  # the other is past every grant the spec supplied, so it never names one.
   def users(ids, grants = {})
     grants = { admin: 101, employee: 102, placeholder: 103, stale: 104 }.merge(grants)
+    unused_grant_id = (grants.values.compact.map(&:to_i).max || 100) + 50
     staff = { "phone" => nil, "flexible_hours" => false, "shared_staff_login_migrated_at" => nil, "client_id" => nil,
               "terminated_at" => nil, "terminated_by_id" => nil, "termination_effective_on" => nil,
               "termination_reason" => nil, "last_unlinked_payroll_user_id" => nil, "unlinked_payroll_grant_ids" => [] }
@@ -116,7 +118,7 @@ module TaxMigrationFixture
         "last_name" => "Reviewer", "role" => "employee", "employment_status" => "terminated", "payroll_user_id" => nil,
         "payroll_grant_id" => nil, "payroll_clerk_id" => nil, "payroll_issuer" => nil, "terminated_at" => at(-30),
         "terminated_by_id" => 1, "termination_effective_on" => at(-30).to_date, "termination_reason" => "Fixture separation",
-        "last_unlinked_payroll_user_id" => 9_004, "unlinked_payroll_grant_ids" => [ grants[:stale], 105 ].uniq, **stamps(-280)),
+        "last_unlinked_payroll_user_id" => 9_004, "unlinked_payroll_grant_ids" => [ grants[:stale], unused_grant_id ].uniq, **stamps(-280)),
       staff.merge("id" => 5, "clerk_id" => "user_fixture_client", "email" => "Taxpayer.One@Example.test", "first_name" => "Taxpayer",
         "last_name" => "One", "role" => "client", "employment_status" => "active", "payroll_user_id" => nil,
         "payroll_grant_id" => nil, "payroll_clerk_id" => nil, "payroll_issuer" => nil, "client_id" => 1, **stamps(-100)),
