@@ -52,6 +52,7 @@ describe('Employee app panel', () => {
 
     const printView = await screen.findByRole('dialog', { name: 'Print sign-up code' });
     expect(within(printView).getByText('ABCDE-FGHJK')).toBeTruthy();
+    expect(within(printView).getByText("You'll also set up two-step sign-in, so keep your phone with you.")).toBeTruthy();
     expect(mocks.post).toHaveBeenCalledWith('/admin/employees/5/employee_app/resend',
       { access_id: 10, delivery: 'code', confirm_same_person_email: false, reason: undefined }, { companyId: 1 });
 
@@ -265,6 +266,22 @@ describe('Employee app panel', () => {
     const facts = await screen.findByLabelText('Agreements');
     expect(facts.textContent).toContain('No recorded opens');
     expect(facts.textContent).toContain('During an earlier employment, last opened Nov 25, 2026. Not counted now.');
+  });
+
+  it('says Not asked yet for terms when the employee was never invited', async () => {
+    openPanel({
+      ...employee, status: 'not_invited', access_id: null, invite_expires_at: null, can_invite: true,
+      agreements: {
+        account: { status: 'not_invited', label: 'Not invited', signed_up: false, invite_sent_at: null, signed_up_at: null, last_opened_at: null },
+        terms: { version: null, accepted_at: null, current: false },
+        pay_statements: { answer: 'not_answered', answered_at: null },
+        w2gu: { answer: 'not_answered', answered_at: null },
+        current_terms_version: 'terms-2026-11', opens_recorded_since: '2026-11-25', delivery_consent_enabled: false,
+      },
+    });
+    const facts = await screen.findByLabelText('Agreements');
+    expect(facts.textContent).toContain('Not asked yet');
+    expect(facts.textContent).not.toContain('Not accepted');
   });
 
   it('gives a client viewer the same facts and still no actions', async () => {

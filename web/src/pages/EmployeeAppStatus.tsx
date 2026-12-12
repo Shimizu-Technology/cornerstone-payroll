@@ -191,7 +191,7 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
                     {(row.department || row.role) && <p className="mt-1 text-sm text-neutral-600">{[row.department?.name, row.role].filter(Boolean).join(' · ')}</p>}
                     <div className="mt-3 grid grid-cols-2 gap-3">
                       <MobileField label="App account" value={<AccountCell account={row.account} showLastOpened />} className="col-span-2" />
-                      <MobileField label="Terms" value={<TermsFact terms={row.terms} />} className="col-span-2" />
+                      <MobileField label="Terms" value={<TermsFact terms={row.terms} notInvited={row.account.status === 'not_invited'} />} className="col-span-2" />
                       <MobileField label="Pay stubs" value={<AnswerCell fact={row.pay_statements} />} />
                       <MobileField label="W-2GU" value={<AnswerCell fact={row.w2gu} />} />
                     </div>
@@ -220,7 +220,7 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
                         </div>
                       </TableCell>
                       <TableCell className="whitespace-normal"><AccountCell account={row.account} showLastOpened /></TableCell>
-                      <TableCell><TermsFact terms={row.terms} /></TableCell>
+                      <TableCell><TermsFact terms={row.terms} notInvited={row.account.status === 'not_invited'} /></TableCell>
                       <TableCell><AnswerCell fact={row.pay_statements} /></TableCell>
                       <TableCell><AnswerCell fact={row.w2gu} /></TableCell>
                     </TableRow>
