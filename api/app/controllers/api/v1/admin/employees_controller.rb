@@ -57,6 +57,10 @@ module Api
 
         # GET /api/v1/admin/employees/:id
         def show
+          # Let the effective-date selectors and the history use the same rows.
+          ActiveRecord::Associations::Preloader.new(records: [ @employee ], associations: {
+            employee_w4_elections: :created_by, employee_retirement_elections: :created_by
+          }).call
           contact_context = EmployeeContactValidator.contact_details_context(company: current_company)
           employee = serialize_employee(
             @employee,
@@ -837,7 +841,7 @@ module Api
             ).flat_map do |action, runs|
               runs.map { |run| { id: run.id, status: run.status, start_date: run.start_date, end_date: run.end_date, action: action } }
             end
-            data["status_history"] = employee.employee_status_events.order(effective_date: :desc, id: :desc).map do |event|
+            data["status_history"] = employee.employee_status_events.preload(:actor).order(effective_date: :desc, id: :desc).map do |event|
               serialize_status_event(event)
             end
           end
@@ -848,7 +852,7 @@ module Api
           end
 
           if include_w4_history
-            elections = employee.employee_w4_elections.includes(:created_by).recent_first.to_a
+            elections = election_history(employee.employee_w4_elections)
             latest_election = elections.first
             data.merge!(latest_election.profile_attributes.stringify_keys) if latest_election
             data["w4_elections"] = elections.map { |election| serialize_w4_election(election) }
@@ -863,7 +867,7 @@ module Api
           end
 
           if include_retirement_history
-            elections = employee.employee_retirement_elections.includes(:created_by).recent_first.to_a
+            elections = election_history(employee.employee_retirement_elections)
             data["retirement_elections"] = elections.map { |election| serialize_retirement_election(election) }
             data["current_retirement_election"] = serialize_retirement_election(employee.retirement_election_on(PayrollBusinessClock.today))
             data["upcoming_retirement_election"] = serialize_retirement_election(
@@ -889,6 +893,12 @@ module Api
           end
 
           data
+        end
+
+        def election_history(elections)
+          return elections.includes(:created_by).recent_first.to_a unless action_name == "show"
+
+          elections.sort_by { |row| [ row.effective_on, row.created_at, row.id ] }.reverse
         end
 
         def serialize_w4_election(election)
