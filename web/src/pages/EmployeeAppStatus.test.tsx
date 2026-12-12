@@ -85,6 +85,10 @@ describe('Employee app status report', () => {
     expect(benRow.textContent).toContain('Invite expired');
     expect(benRow.textContent).toMatch(/Sent Nov 1, 2026 · expired Nov 20, 2026/);
     expect(benRow.textContent).toContain('Not accepted');
+    // Cy was never invited: nobody asked him, so it can't read as a refusal.
+    const cyRow = within(table).getByRole('row', { name: /Cy Placeholder/ });
+    expect(cyRow.textContent).toContain('Not asked yet');
+    expect(cyRow.textContent).not.toContain('Not accepted');
     expect(within(table).getByRole('link', { name: 'Ana Sample' }).getAttribute('href')).toContain('/companies/7/employees/1');
     // The phone layout has the same people as cards.
     expect(within(screen.getByRole('list', { name: 'Employees' })).getAllByRole('listitem')).toHaveLength(3);

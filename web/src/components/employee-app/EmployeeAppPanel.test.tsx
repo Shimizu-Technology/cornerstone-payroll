@@ -52,6 +52,7 @@ describe('Employee app panel', () => {
 
     const printView = await screen.findByRole('dialog', { name: 'Print sign-up code' });
     expect(within(printView).getByText('ABCDE-FGHJK')).toBeTruthy();
+    expect(within(printView).getByText("You'll also set up two-step sign-in, so keep your phone with you.")).toBeTruthy();
     expect(mocks.post).toHaveBeenCalledWith('/admin/employees/5/employee_app/resend',
       { access_id: 10, delivery: 'code', confirm_same_person_email: false, reason: undefined }, { companyId: 1 });
 

@@ -117,7 +117,7 @@ RSpec.describe "Employee app status report", type: :request, employee_terms_fixt
     # Di signed up once, but her login is turned off: not signed up now.
     expect(data["summary"]).to eq(
       "total" => 4, "signed_up" => 1, "opened" => 1, "not_signed_up" => 3, "signed_up_no_opens" => 0,
-      "invite_expired" => 1, "terms_not_accepted" => 3, "no_paperless_answer" => 3, "kept_paper" => 1
+      "invite_expired" => 1, "terms_not_accepted" => 2, "no_paperless_answer" => 3, "kept_paper" => 1
     )
     expect(data).to include("enabled" => true, "current_terms_version" => "terms-2026-11", "opens_recorded_since" => "2026-11-25")
     expect(data["departments"]).to eq([ { "id" => kitchen.id, "name" => "Kitchen" } ])
@@ -148,7 +148,8 @@ RSpec.describe "Employee app status report", type: :request, employee_terms_fixt
       "not_signed_up" => [ expired, uninvited, deactivated ],
       "signed_up_no_opens" => [],
       "invite_expired" => [ expired ],
-      "terms_not_accepted" => [ expired, uninvited, deactivated ],
+      # Cy was never invited, so nobody has asked him to accept the terms yet.
+      "terms_not_accepted" => [ expired, deactivated ],
       "no_paperless_answer" => [ expired, uninvited, deactivated ],
       "kept_paper" => [ signed_up ]
     }.each do |filter, expected|

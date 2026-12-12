@@ -29,8 +29,9 @@ export function AccountCell({ account, showLastOpened = false }: {
   );
 }
 
-export function TermsFact({ terms }: { terms: TermsAcceptance }) {
-  if (!terms.version || !terms.accepted_at) return <Badge variant="outline">Not accepted</Badge>;
+/** notInvited: nobody has asked them yet, so "Not accepted" would read like a refusal. */
+export function TermsFact({ terms, notInvited = false }: { terms: TermsAcceptance; notInvited?: boolean }) {
+  if (!terms.version || !terms.accepted_at) return <Badge variant="outline">{notInvited ? 'Not asked yet' : 'Not accepted'}</Badge>;
   return (
     <div className="space-y-1">
       <Badge variant={terms.current ? 'success' : 'warning'}>{terms.current ? 'Accepted' : 'Older version'}</Badge>
@@ -64,7 +65,7 @@ export function AgreementFacts({ agreements }: { agreements: EmployeeAgreements 
           </p>
         )}
       </Fact>
-      <Fact label="Employee App Terms and Privacy"><TermsFact terms={agreements.terms} /></Fact>
+      <Fact label="Employee App Terms and Privacy"><TermsFact terms={agreements.terms} notInvited={account.status === 'not_invited'} /></Fact>
       <Fact label="Pay stubs"><AnswerCell fact={agreements.pay_statements} /></Fact>
       <Fact label="W-2GU"><AnswerCell fact={agreements.w2gu} /></Fact>
       {!agreements.delivery_consent_enabled && (

@@ -47,7 +47,7 @@ describe('Employee app rollout', () => {
     expect(screen.queryByRole('button', { name: 'Create printed codes' })).toBeNull();
     await user.click(screen.getByRole('checkbox', { name: /Sample One/ }));
     // Clients get their own "Select all ready" control; the staff-only bulk controls stay hidden.
-    expect(screen.queryByRole('button', { name: /Select all matches|Select up to/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^(Select all matches|Select next \d+)$/ })).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Clear selection' })).toHaveLength(1);
     await user.click(screen.getByRole('button', { name: 'Send email invites' }));
     expect(mocks.post).toHaveBeenCalledWith('/client/employee_app_rollout/7/invite',
@@ -59,7 +59,7 @@ describe('Employee app rollout', () => {
     const user = userEvent.setup();
     render(<MemoryRouter><EmployeeAppRollout audience="admin" /></MemoryRouter>);
 
-    await user.click(await screen.findByRole('button', { name: 'Select up to 1' }));
+    await user.click(await screen.findByRole('button', { name: 'Select next 1' }));
     expect(screen.getAllByRole('checkbox', { checked: true })).toHaveLength(1);
     expect(screen.getByRole('checkbox', { name: /Sample Two/ })).toHaveProperty('disabled', true);
 
@@ -210,7 +210,7 @@ describe('Employee app rollout', () => {
     expect(label.className).toContain('inline-flex');
   });
 
-  it('supports Select all ready and Clear selection in Invite a group for the client audience up to max_wave_size', async () => {
+  it('supports Select next ready and Clear selection in Invite a group for the client audience up to max_wave_size', async () => {
     mocks.get.mockResolvedValue({ data: {
       ...rollout,
       max_wave_size: 2,
@@ -223,8 +223,10 @@ describe('Employee app rollout', () => {
     const user = userEvent.setup();
     render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
 
-    const selectAll = await screen.findByRole('button', { name: 'Select all ready (2)' });
-    expect(screen.queryByRole('button', { name: /Select all matches|Select up to/ })).toBeNull();
+    // More are ready than one wave can send, so the button and note say it goes in groups.
+    const selectAll = await screen.findByRole('button', { name: 'Select next 2 ready' });
+    expect(screen.getByText('3 employees are ready. Invites go out 2 at a time: send this group, then select the next.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^(Select all matches|Select next \d+)$/ })).toBeNull();
     await user.click(selectAll);
     expect(screen.getByText('2 selected')).toBeTruthy();
     expect(screen.getAllByRole('checkbox', { checked: true })).toHaveLength(2);
@@ -238,6 +240,23 @@ describe('Employee app rollout', () => {
     await user.click(screen.getByRole('button', { name: 'Clear selection' }));
     expect(screen.getByText('0 selected')).toBeTruthy();
     expect(thirdCheckbox.disabled).toBe(false);
+  });
+
+  it('after one wave is sent, selects the rest of the ready employees in one click', async () => {
+    const three = { id: 23, name: 'Sample Three', email: 'three@example.test', email_ready: true, email_review_required: false };
+    mocks.get.mockResolvedValueOnce({ data: { ...rollout, max_wave_size: 2, candidates: [...rollout.candidates, three] } })
+      .mockResolvedValue({ data: { ...rollout, max_wave_size: 2, candidates: [three] } });
+    mocks.post.mockResolvedValue({ data: [{ id: 21, email_status: 'sent' }, { id: 22, email_status: 'sent' }] });
+    const user = userEvent.setup();
+    render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
+
+    await user.click(await screen.findByRole('button', { name: 'Select next 2 ready' }));
+    await user.click(screen.getByRole('button', { name: 'Send email invites' }));
+    expect(mocks.post).toHaveBeenCalledWith('/client/employee_app_rollout/7/invite', { employee_ids: [21, 22], delivery: 'email' }, { companyId: 7 });
+
+    await user.click(await screen.findByRole('button', { name: 'Select all ready (1)' }));
+    expect(screen.getByText('1 selected')).toBeTruthy();
+    expect(screen.queryByText(/Invites go out 2 at a time/)).toBeNull();
   });
 
   it('does not render client bulk-selection controls for the admin audience', async () => {
