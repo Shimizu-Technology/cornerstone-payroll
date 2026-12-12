@@ -9598,7 +9598,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_174700) do
     t.date "period_start"
     t.text "description"
     t.datetime "created_at", null: false
+    t.bigint "native_tax_client_id"
+    t.bigint "native_category_id"
+    t.bigint "native_task_id"
     t.index ["company_id", "client_choice_id"], name: "idx_tk_work_lines_client"
+    t.index ["company_id", "native_tax_client_id"], name: "idx_tk_work_lines_native_client", where: "(native_tax_client_id IS NOT NULL)"
     t.index ["company_id", "work_date"], name: "idx_tk_work_lines_company_date"
     t.index ["revision_id", "position"], name: "idx_tk_work_lines_revision_position", unique: true
     t.index ["work_log_id", "company_id"], name: "idx_tk_work_lines_log"
@@ -9606,6 +9610,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_174700) do
     t.check_constraint "(category_choice_id IS NULL) = (category_name_snapshot IS NULL) AND (category_choice_id IS NULL) = (category_source_id IS NULL)", name: "tk_work_lines_category_check"
     t.check_constraint "(client_choice_id IS NULL) = (catalog_revision IS NULL)", name: "tk_work_lines_catalog_check"
     t.check_constraint "(client_choice_id IS NULL) = (client_name_snapshot IS NULL) AND (client_choice_id IS NULL) = (client_source_id IS NULL) AND (client_choice_id IS NOT NULL OR internal_client = false)", name: "tk_work_lines_client_check"
+    t.check_constraint "(native_tax_client_id IS NULL OR native_tax_client_id > 0 AND client_source_id IS NOT NULL) AND (native_category_id IS NULL OR native_category_id > 0 AND category_source_id IS NOT NULL) AND (native_task_id IS NULL OR native_task_id > 0 AND task_source_id IS NOT NULL)", name: "tk_work_lines_native_ids_check"
     t.check_constraint "(task_choice_id IS NULL) = (task_name_snapshot IS NULL) AND (task_choice_id IS NULL) = (task_source_id IS NULL)", name: "tk_work_lines_task_check"
     t.check_constraint "\"position\" >= 1 AND \"position\" <= 30", name: "tk_work_lines_position_check"
     t.check_constraint "description IS NULL OR char_length(btrim(description)) >= 1 AND char_length(btrim(description)) <= 500", name: "tk_work_lines_description_check"
@@ -10102,11 +10107,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_174700) do
     t.bigint "tax_client_id", null: false
     t.string "tax_client_name"
     t.datetime "updated_at", null: false
+    t.bigint "native_tax_client_id"
     t.index ["company_id"], name: "index_work_hour_client_links_on_company_id"
     t.index ["invoice_recipient_id"], name: "index_work_hour_client_links_on_invoice_recipient_id"
     t.index ["linked_by_id"], name: "index_work_hour_client_links_on_linked_by_id"
+    t.index ["organization_id", "native_tax_client_id"], name: "idx_work_hour_client_links_native_client", where: "(native_tax_client_id IS NOT NULL)"
     t.index ["organization_id", "tax_client_id"], name: "idx_on_organization_id_tax_client_id_1180d70fd4", unique: true
     t.check_constraint "disposition::text = 'company'::text AND company_id IS NOT NULL AND invoice_recipient_id IS NULL OR disposition::text = 'recipient'::text AND invoice_recipient_id IS NOT NULL AND company_id IS NULL OR disposition::text = 'internal'::text AND company_id IS NULL AND invoice_recipient_id IS NULL", name: "work_hour_client_link_disposition_valid"
+    t.check_constraint "native_tax_client_id IS NULL OR native_tax_client_id > 0 AND tax_client_id IS NOT NULL", name: "work_hour_client_links_native_ids_check"
   end
 
   create_table "work_hour_imports", force: :cascade do |t|
@@ -10164,11 +10172,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_174700) do
     t.datetime "updated_at", null: false
     t.date "work_date", null: false
     t.bigint "work_hour_import_id", null: false
+    t.bigint "native_tax_client_id"
+    t.bigint "native_category_id"
+    t.bigint "native_task_id"
+    t.bigint "native_user_id"
+    t.jsonb "native_entry_ids", default: [], null: false
+    t.index ["organization_id", "native_tax_client_id"], name: "idx_work_hour_rows_native_client", where: "(native_tax_client_id IS NOT NULL)"
+    t.index ["organization_id", "native_user_id"], name: "idx_work_hour_rows_native_user", where: "(native_user_id IS NOT NULL)"
     t.index ["organization_id", "tax_client_id"], name: "index_work_hour_rows_on_organization_id_and_tax_client_id"
     t.index ["organization_id", "tax_user_id"], name: "index_work_hour_rows_on_organization_id_and_tax_user_id"
     t.index ["organization_id", "work_date"], name: "index_work_hour_rows_on_organization_id_and_work_date"
     t.index ["work_hour_import_id"], name: "index_work_hour_rows_on_work_hour_import_id"
+    t.check_constraint "(native_tax_client_id IS NULL OR native_tax_client_id > 0 AND tax_client_id IS NOT NULL) AND (native_category_id IS NULL OR native_category_id > 0 AND category_id IS NOT NULL) AND (native_task_id IS NULL OR native_task_id > 0 AND task_id IS NOT NULL) AND (native_user_id IS NULL OR native_user_id > 0 AND tax_user_id IS NOT NULL)", name: "work_hour_rows_native_ids_check"
     t.check_constraint "approval_state::text = ANY (ARRAY['approved'::character varying::text, 'clock'::character varying::text, 'pending'::character varying::text])", name: "work_hour_row_approval_state_valid"
+    t.check_constraint "jsonb_typeof(native_entry_ids) = 'array'::text", name: "work_hour_rows_native_entry_ids_check"
   end
 
   create_table "work_hour_staff_links", force: :cascade do |t|
@@ -10181,10 +10198,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_174700) do
     t.bigint "organization_id", null: false
     t.bigint "tax_user_id", null: false
     t.datetime "updated_at", null: false
+    t.bigint "native_user_id"
     t.index ["employee_id"], name: "index_work_hour_staff_links_on_employee_id"
     t.index ["linked_by_id"], name: "index_work_hour_staff_links_on_linked_by_id"
+    t.index ["organization_id", "native_user_id"], name: "idx_work_hour_staff_links_native_user", where: "(native_user_id IS NOT NULL)"
     t.index ["organization_id", "tax_user_id"], name: "index_work_hour_staff_links_on_organization_id_and_tax_user_id", unique: true
     t.check_constraint "disposition::text = 'employee'::text AND employee_id IS NOT NULL OR disposition::text = 'no_payroll'::text AND employee_id IS NULL", name: "work_hour_staff_link_disposition_valid"
+    t.check_constraint "native_user_id IS NULL OR native_user_id > 0 AND tax_user_id IS NOT NULL", name: "work_hour_staff_links_native_ids_check"
   end
 
   create_table "year_end_acknowledgements", force: :cascade do |t|

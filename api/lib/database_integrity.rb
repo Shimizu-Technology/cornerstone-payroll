@@ -81,6 +81,7 @@ module DatabaseIntegrity
     **CertifiedPayrollGuards::PROJECT_TRIGGER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     TaxIntakeGuards::GUARD_FUNCTION_NAME => TaxIntakeGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     LegacyTaxIdMappingGuards::GUARD_FUNCTION_NAME => LegacyTaxIdMappingGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    TimekeepingWorkLineGuards::NATIVE_ID_FUNCTION_NAME => TimekeepingWorkLineGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     LegacyTaxRedirectGuards::LOOKUP_NAME => LegacyTaxRedirectGuards::LOOKUP_ATTRIBUTES
   }.freeze
 
@@ -162,7 +163,7 @@ module DatabaseIntegrity
       TimekeepingShiftReviewGuards.schema_sql +
       TimekeepingTimeOnlyGuards.schema_sql +
       TimekeepingPracticeChoiceGuards.schema_sql +
-      TimekeepingWorkLineGuards.schema_sql +
+      TimekeepingWorkLineGuards.schema_sql(include_native_ids: true) +
       TimekeepingHoursReportExportGuards.schema_sql +
       TimekeepingStaffTimeHistoryGuards.schema_sql +
       TimekeepingTimeAuthorityGuards.schema_sql +
