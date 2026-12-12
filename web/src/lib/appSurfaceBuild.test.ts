@@ -84,6 +84,13 @@ describe('application surface build', () => {
       expect(modules).toContainEqual(expect.stringMatching(deferred));
     }
 
+    // No Sentry DSN here, as in production today: the SDK isn't in the first
+    // download, and replay, canvas replay and feedback aren't built at all.
+    expect(entryModules).not.toContainEqual(expect.stringMatching(/node_modules\/@sentry\//));
+    // It is still built, in its own chunk, for when a DSN is set.
+    expect(modules).toContainEqual(expect.stringMatching(/node_modules\/@sentry\/core\//));
+    expect(modules).not.toContainEqual(expect.stringMatching(/node_modules\/@sentry(?:-internal)?\/(?:replay|replay-canvas|feedback)\//));
+
     const bundled = code.join('\n');
     expect(bundled).not.toMatch(/serviceWorker/);
     expect(bundled).not.toMatch(/dev-preview|previewViewAs|previewSignOutFails/);

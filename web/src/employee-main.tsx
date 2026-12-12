@@ -5,7 +5,8 @@ import { createRoot } from 'react-dom/client';
 import { PostHogProvider } from './providers/PostHogProvider';
 import { isKioskPath, loadKioskScreen } from './employee/kioskLoader';
 import { captureInitialInviteToken } from './employee/signupState';
-import { initSentry, Sentry } from './lib/sentry';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { initSentry } from './lib/sentry';
 import { supportToken } from './support/grant';
 import App from './App';
 
@@ -20,14 +21,14 @@ initSentry();
 function render(): void {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <Sentry.ErrorBoundary fallback={({ error }) => <AppErrorFallback error={error} />}>
+      <ErrorBoundary fallback={({ error }) => <AppErrorFallback error={error} />}>
         <StagingContext />
         {supportToken ? <App /> : (
           <PostHogProvider surface="employee">
             <App />
           </PostHogProvider>
         )}
-      </Sentry.ErrorBoundary>
+      </ErrorBoundary>
     </StrictMode>
   );
 }

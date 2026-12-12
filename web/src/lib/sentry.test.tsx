@@ -3,10 +3,14 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as Sentry from '@sentry/react';
 import type { Breadcrumb, ErrorEvent } from '@sentry/react';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
 import { ApiError } from '@/services/api';
+import * as sentrySdk from './sentry-sdk';
 import {
+  attachSentrySdk,
   buildSentryConfig,
   createBeforeBreadcrumb,
   createBeforeSend,
@@ -16,7 +20,6 @@ import {
   normalizeKey,
   redactSensitiveText,
   redactUrlQuery,
-  Sentry,
   shouldEnableSentry,
   stripUrlQuery,
 } from './sentry';
@@ -148,6 +151,7 @@ describe('Sentry initialization gating', () => {
     expect(init).toHaveBeenCalledTimes(1);
 
     const options = buildSentryConfig({
+      sdk: sentrySdk,
       env: {
         VITE_SENTRY_DSN: SYNTHETIC_DSN,
         VITE_APP_SURFACE: 'employee',
@@ -626,6 +630,7 @@ describe('end-to-end BrowserClient envelope scrubbing', () => {
   function createRecordingClient(hookOverrides: { getPathname?: () => string } = {}) {
     const envelopes: string[] = [];
     const baseConfig = buildSentryConfig({
+      sdk: sentrySdk,
       env: {
         VITE_SENTRY_DSN: SYNTHETIC_DSN,
         VITE_APP_SURFACE: 'staff',
@@ -756,6 +761,7 @@ describe('end-to-end BrowserClient envelope scrubbing with default integrations'
 
     const envelopes: string[] = [];
     const baseConfig = buildSentryConfig({
+      sdk: sentrySdk,
       env: {
         VITE_SENTRY_DSN: SYNTHETIC_DSN,
         VITE_APP_SURFACE: 'staff',
@@ -788,6 +794,8 @@ describe('end-to-end BrowserClient envelope scrubbing with default integrations'
     const previousClient = Sentry.getClient();
     Sentry.setCurrentClient(client);
     client.init();
+    // As initSentry does once the SDK loads: the app's boundaries and captureException report through it.
+    attachSentrySdk(sentrySdk);
 
     try {
       // A history breadcrumb whose query carries a document name and an invite token.
@@ -798,9 +806,9 @@ describe('end-to-end BrowserClient envelope scrubbing with default integrations'
       );
 
       render(
-        <Sentry.ErrorBoundary fallback={<p>fallback</p>}>
+        <ErrorBoundary fallback={<p>fallback</p>}>
           <Thrower message={`Preview failed for Smith_2025_W-2.pdf with invite ${PORTAL_TOKEN}`} />
-        </Sentry.ErrorBoundary>,
+        </ErrorBoundary>,
       );
       render(
         <TaxPanelErrorBoundary>
@@ -810,6 +818,7 @@ describe('end-to-end BrowserClient envelope scrubbing with default integrations'
 
       await client.flush(2000);
     } finally {
+      attachSentrySdk(null);
       Sentry.setCurrentClient(previousClient as Sentry.BrowserClient);
       await client.close(0);
     }
@@ -818,7 +827,7 @@ describe('end-to-end BrowserClient envelope scrubbing with default integrations'
     expect(combined).toContain('Preview failed for [REDACTED].pdf with invite [REDACTED]');
     expect(combined).toContain('Consent digest [REDACTED] mismatch for [REDACTED] account [REDACTED]');
 
-    // LinkedErrors keeps React's component-stack cause from Sentry.ErrorBoundary.
+    // LinkedErrors keeps the React component-stack cause the app's ErrorBoundary attaches, as Sentry's own did.
     expect(combined).toContain('React ErrorBoundary');
     expect(combined).toContain('Thrower');
 

@@ -6,7 +6,8 @@ import App from './App.tsx';
 import { supportToken } from './support/grant';
 import { isAssistedW4Path } from './lib/analytics';
 import { isPublicWebsitePath } from './lib/public-routes';
-import { initSentry, Sentry } from './lib/sentry';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { initSentry } from './lib/sentry';
 import { clientSubdomainHost } from './lib/tenant-subdomain';
 import { taxPortalHost } from './lib/tax-portal-host';
 import { TenantComingSoon } from './pages/tenant/TenantComingSoon';
@@ -23,10 +24,10 @@ const portalHost = taxPortalHost(window.location, import.meta.env.DEV);
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Sentry.ErrorBoundary fallback={({ error }) => <AppErrorFallback error={error} />}>
+    <ErrorBoundary fallback={({ error }) => <AppErrorFallback error={error} />}>
       <StagingContext />
       {tenantHost ? <TenantComingSoon host={tenantHost} /> : <App />}
-    </Sentry.ErrorBoundary>
+    </ErrorBoundary>
   </StrictMode>
 );
 

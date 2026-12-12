@@ -1,4 +1,3 @@
-import * as Sentry from '@sentry/react';
 import type { Breadcrumb, BrowserOptions, ErrorEvent, EventHint } from '@sentry/react';
 import {
   currentSurface,
@@ -880,10 +879,15 @@ export function createBeforeSend(
   };
 }
 
+// The SDK (./sentry-sdk) loads only when Sentry is enabled; nothing here imports it statically.
+export type SentrySdk = typeof import('./sentry-sdk');
+
 export function buildSentryConfig(
   options: SentryHookOptions & {
     env?: SentryEnv;
     surface?: AnalyticsSurface;
+    /** The loaded SDK, for the DOM-free breadcrumbs integration. */
+    sdk?: Pick<SentrySdk, 'breadcrumbsIntegration'>;
   } = {},
 ): BrowserOptions {
   const env = options.env ?? (import.meta.env as SentryEnv);
@@ -925,7 +929,7 @@ export function buildSentryConfig(
             integration.name !== 'Breadcrumbs' &&
             integration.name !== 'Replay',
         )
-        .concat(Sentry.breadcrumbsIntegration({ dom: false })),
+        .concat(options.sdk ? [options.sdk.breadcrumbsIntegration({ dom: false })] : []),
     beforeSend: createBeforeSend({
       surface,
       getPathname: options.getPathname,
@@ -940,11 +944,44 @@ export function buildSentryConfig(
 }
 
 let initialized = false;
+let sdk: SentrySdk | null = null;
+// Errors reported while the SDK is still loading, sent once it has (a few at most).
+let pending: Array<(loaded: SentrySdk) => void> | null = null;
+const MAX_PENDING_REPORTS = 20;
+
+function report(send: (loaded: SentrySdk) => void): void {
+  if (sdk) send(sdk);
+  else if (pending && pending.length < MAX_PENDING_REPORTS) pending.push(send);
+}
+
+/** Hands a loaded SDK to the reporters below; initSentry does this once the SDK loads. */
+export function attachSentrySdk(loaded: SentrySdk | null): void {
+  sdk = loaded;
+  const queued = pending ?? [];
+  pending = null;
+  if (loaded) for (const send of queued) send(loaded);
+}
+
+/**
+ * Reports an error to Sentry. Until Sentry has loaded, and always when no DSN
+ * is configured, this does nothing (an error reported while it loads is sent
+ * once it has). Scrubbing is the SDK's beforeSend, so it applies either way.
+ */
+export function captureException(error: unknown, hint?: Parameters<SentrySdk['captureException']>[1]): void {
+  report((loaded) => { loaded.captureException(error, hint); });
+}
+
+/** What an error boundary reports: the error with React's component stack as its cause, as Sentry's own boundary does. */
+export function captureBoundaryError(error: unknown, componentStack: string, handled: boolean): void {
+  report((loaded) => {
+    loaded.captureReactException(error, { componentStack }, { mechanism: { handled, type: 'auto.function.react.error_boundary' } });
+  });
+}
 
 export function initSentry(
   options: SentryGateOptions & {
     surface?: AnalyticsSurface;
-    client?: Pick<typeof Sentry, 'init'>;
+    client?: Pick<SentrySdk, 'init'>;
   } = {},
 ): boolean {
   const isCustomCall = Boolean(
@@ -963,18 +1000,27 @@ export function initSentry(
     return false;
   }
 
-  const targetClient = options.client ?? Sentry;
-  const config = buildSentryConfig({
+  const configFor = (loaded?: Pick<SentrySdk, 'breadcrumbsIntegration'>) => buildSentryConfig({
     env: options.env,
     surface: options.surface,
     hasSupportToken: options.hasSupportToken,
+    sdk: loaded,
   });
-  targetClient.init(config);
+  if (options.client) {
+    options.client.init(configFor());
+  } else {
+    // Only now, with a DSN and outside local hosts and support views, does the SDK download.
+    pending = pending ?? [];
+    void import('./sentry-sdk').then((loaded) => {
+      loaded.init(configFor(loaded));
+      attachSentrySdk(loaded);
+    }, () => {
+      pending = null;
+    });
+  }
 
   if (!isCustomCall) {
     initialized = true;
   }
   return true;
 }
-
-export { Sentry };
