@@ -186,6 +186,7 @@ const ROUTES: Array<{ path: string; heading: RegExp; checkLink?: string }> = [
   { path: '/companies/14/timekeeping-location-rules', heading: /^Site location rules$/ },
   { path: '/companies/14/timekeeping-roles-access', heading: /^Timekeeping access$/ },
   { path: '/companies/14/timekeeping-review', heading: /^Review shifts$/ },
+  { path: '/companies/14/timekeeping-review?tab=report', heading: /^Review shifts$/ },
   { path: '/companies/14/timekeeping-workforce-exports', heading: /^Hours exports$/ },
   { path: '/companies/14/timekeeping-activity-history', heading: /Activity/i },
   { path: '/companies/14/payroll-go-live', heading: /^Go-live checklist$/ },

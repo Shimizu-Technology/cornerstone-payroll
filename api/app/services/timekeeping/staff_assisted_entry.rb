@@ -28,6 +28,7 @@ module Timekeeping
     CHANNEL = "manual_recovery"
     ACTION_TYPE = "manual_recovery"
     MAX_LOOKBACK = 45.days
+    REFUSAL_MATCH_WINDOW = 24.hours
     WINDOW_REFUSAL_CODES = Timekeeping::TeamActivity::WINDOW_REFUSAL_CODES
 
     Error = Timekeeping::ShiftReview::Error
@@ -92,7 +93,7 @@ module Timekeeping
 
         Timekeeping::PeriodLocks.assert_unlocked!(company_id: ctx[:company].id, from: PayrollBusinessClock.date_for(parsed_in),
           to: PayrollBusinessClock.date_for(parsed_out), error_class: ConflictError)
-        refused_action = validate_refused_action!(ctx, refused_id)
+        refused_action = validate_refused_action!(ctx, refused_id, clocked_in_at: parsed_in)
 
         overlapping = ctx[:subject].shifts.where(company_id: ctx[:company].id)
           .overlapping_raw_or_effective_interval(parsed_in, parsed_out)
@@ -457,7 +458,7 @@ module Timekeeping
 
     # Runs under the worker's TimekeepingClockSubject FOR UPDATE lock, so two
     # reviewers cannot both record work against the same refusal.
-    def validate_refused_action!(ctx, refused_id)
+    def validate_refused_action!(ctx, refused_id, clocked_in_at:)
       return nil unless refused_id
 
       action = TimekeepingClockAction.find_by(id: refused_id, company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id)
@@ -474,6 +475,13 @@ module Timekeeping
         .pick(:review_group_id)
       unless refusal_group_id && ctx[:assigned_group_ids].include?(refusal_group_id)
         raise ValidationError.new("invalid_refused_clock_action", "That refused clock-in does not belong to this worker.")
+      end
+
+      if (clocked_in_at - action.created_at).abs > REFUSAL_MATCH_WINDOW
+        raise ValidationError.new(
+          "refused_clock_action_date_mismatch",
+          "Recorded start time must be within 24 hours of the refused clock-in. Record unrelated work separately."
+        )
       end
 
       already = TimekeepingRecoveryEvent.where(company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id)
@@ -687,7 +695,20 @@ module Timekeeping
 
     def parse_instant!(raw, code:, message:)
       text = raw.to_s.strip
-      raise ValidationError.new(code, message) if text.empty? || !text.match?(/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})\z/)
+      match = text.match(/\A(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?(Z|([+-])(\d{2}):(\d{2}))\z/)
+      raise ValidationError.new(code, message) unless match
+
+      year, month, day, hour, minute = match[1..5].map(&:to_i)
+      second = match[6] ? match[6].to_i : 0
+      unless Date.valid_date?(year, month, day) && hour.between?(0, 23) && minute.between?(0, 59) && second.between?(0, 59)
+        raise ValidationError.new(code, message)
+      end
+
+      if match[8]
+        tz_hour = match[9].to_i
+        tz_minute = match[10].to_i
+        raise ValidationError.new(code, message) unless tz_hour.between?(0, 23) && tz_minute.between?(0, 59)
+      end
 
       ActiveSupport::TimeZone[PayrollBusinessClock::TIME_ZONE].iso8601(text).utc.floor(6)
     rescue ArgumentError

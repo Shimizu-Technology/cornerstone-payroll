@@ -977,6 +977,14 @@ describe('analytics initialization gating and config', () => {
     expect(hasPrivacyOptOutSignal({ doNotTrack: '0', globalPrivacyControl: false }, {})).toBe(false);
   });
 
+  it('never enables or initializes analytics on the public Website template routes', () => {
+    const init = vi.fn();
+    const gate = { env: enabledEnv, isStagingEnv: false, hasSupportToken: false, navigatorObj: {}, windowObj: {} };
+    expect(shouldEnableAnalytics({ ...gate, pathname: '/website-preview/accounting_tax_firm/contact' })).toBe(false);
+    expect(initAnalytics({ ...gate, pathname: '/website-preview/employer_business', client: { init } })).toBe(false);
+    expect(init).not.toHaveBeenCalled();
+  });
+
   it('initializes with strict privacy options, v2 anonymous persistence, and no dead ip: false option', () => {
     const init = vi.fn();
     expect(shouldEnableAnalytics({ env: enabledEnv, isStagingEnv: false, hasSupportToken: false, navigatorObj: {}, windowObj: {} })).toBe(true);

@@ -401,6 +401,23 @@ RSpec.describe "Timekeeping practice client and task choices", type: :request do
       expect(response.headers["Cache-Control"]).to include("private").and include("no-store")
     end
 
+    it "rolls back the catalog and ledger atomically if writing the refresh audit fails" do
+      feed = work_choices_feed(revision: "rev-atomic")
+      feed["clients"] << { "id" => 99, "name" => "Rollback Co", "client_type" => "business", "system_kind" => nil, "status" => "active",
+                           "status_effective_at" => nil, "merged_into_client_id" => nil, "current_client_id" => 99 }
+      allow_any_instance_of(TaxWorkHours::ChoicesClient).to receive(:fetch).and_return(feed)
+      allow(AuditLog).to receive(:record!).and_raise(ActiveRecord::StatementInvalid, "audit failed")
+
+      expect {
+        post "/api/v1/admin/timekeeping_practice_choices/refresh", headers: staff_headers(manager)
+      }.to raise_error(ActiveRecord::StatementInvalid, "audit failed")
+
+      in_company do
+        expect(TimekeepingPracticeChoiceSync.for(company).catalog_revision).to eq("rev-1")
+        expect(TimekeepingPracticeChoice.where(company_id: company.id, kind: "client", source_id: 99)).to be_empty
+      end
+    end
+
     it "has no way to edit a choice" do
       choice = practice_choice(company, "client", 2)
       %i[put patch delete].each do |verb|

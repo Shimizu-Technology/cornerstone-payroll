@@ -120,6 +120,24 @@ describe('TimekeepingPracticeChoices', () => {
       expect(screen.queryByText('Could not load the list.')).toBeNull();
     });
 
+    it('keeps the Refresh button disabled until the recovery reload finishes after a failed refresh', async () => {
+      let resolveRecovery!: (value: PracticeChoicesWorkspace) => void;
+      const recoveryPromise = new Promise<PracticeChoicesWorkspace>((resolve) => { resolveRecovery = resolve; });
+      vi.spyOn(timekeepingPracticeChoicesApi, 'getWorkspace')
+        .mockResolvedValueOnce(workspace)
+        .mockReturnValueOnce(recoveryPromise);
+      vi.spyOn(timekeepingPracticeChoicesApi, 'refresh').mockRejectedValue(new ApiError('Cornerstone Tax did not answer.', 502));
+      render(<TimekeepingPracticeChoices />);
+
+      await userEvent.click(await screen.findByRole('button', { name: 'Refresh now' }));
+
+      expect(await screen.findByText('Cornerstone Tax did not answer.')).toBeTruthy();
+      expect((screen.getByRole('button', { name: 'Refreshing…' }) as HTMLButtonElement).disabled).toBe(true);
+
+      resolveRecovery(workspace);
+      await waitFor(() => expect((screen.getByRole('button', { name: 'Refresh now' }) as HTMLButtonElement).disabled).toBe(false));
+    });
+
     it('says the list is already up to date when nothing changed', async () => {
       vi.spyOn(timekeepingPracticeChoicesApi, 'getWorkspace').mockResolvedValue(workspace);
       vi.spyOn(timekeepingPracticeChoicesApi, 'refresh').mockResolvedValue({ ...workspace, changed: false });

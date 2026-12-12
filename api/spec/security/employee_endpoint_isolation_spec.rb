@@ -57,6 +57,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :write, feature: :delivery_consent },
     [ "POST",   "/api/v1/employee/delivery_consents/keep_paper" ] =>
       { kind: :link, access: :write, feature: :delivery_consent, former_writable: true },
+    [ "POST",   "/api/v1/employee/terms_acceptance" ] =>
+      { kind: :link, access: :write, feature: :portal, former_writable: true },
     [ "GET",    "/api/v1/employee/statements" ] =>
       { kind: :link, access: :read, feature: :stubs },
     [ "GET",    "/api/v1/employee/statements/:id" ] =>
@@ -556,6 +558,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: "w2gu" }
     when "/api/v1/employee/delivery_consents/w2gu_access_proof/pdf"
       {}
+    when "/api/v1/employee/terms_acceptance"
+      { terms_version: EmployeeTermsVersion.current.version }
     when "/api/v1/employee/w9/preview"
       { w9: w9_isolation_entries }
     when "/api/v1/employee/w9/sign"
@@ -1123,6 +1127,16 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       [ "POST", "/api/v1/employee/delivery_consents/keep_paper" ] => lambda {
         expect(DeliveryPreference.where(employee_id: emp_a.id, kind: "w2gu").sole.employee_account_link_id).to eq(link_a.id)
       },
+      [ "POST", "/api/v1/employee/terms_acceptance" ] => lambda {
+        # Link A agreed to an earlier version just before this request (see the
+        # loop below), so this records exactly one new acceptance, on A only.
+        current = EmployeeTermsVersion.current.version
+        accepted = AuditLog.where(action: "employee_links#terms_accepted", record_type: EmployeeLinks::AUDIT_RECORD_TYPE)
+        expect(response.parsed_body.dig("terms", "accepted")).to be(true)
+        expect(accepted.map { |row| [ row.record_id, row.company_id, row.user_id, row.metadata["terms_version"] ] })
+          .to eq([ [ link_a.id, link_a.company_id, link_a.user_id, current ] ])
+        expect(accepted.where(record_id: link_b.id)).to be_empty
+      },
       [ "POST", "/api/v1/employee/delivery_consents" ] => lambda {
         expect(DeliveryConsent.active.where(employee_id: emp_a.id, kind: "pay_statements").count).to eq(1)
       },
@@ -1236,6 +1250,14 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         contractor_headers_a
       else
         headers_a
+      end
+      if route.last == "/api/v1/employee/terms_acceptance"
+        # A real earlier answer, so A hasn't accepted the version in effect and
+        # the request has to write one (the spec default only fills in links
+        # with no recorded answer at all).
+        TenantScope.with_company(link_a.company_id) do
+          EmployeeLinks.audit!(link_a, "sign_up_started", user: link_a.user, metadata: { terms_version: "isolation-prior-version" })
+        end
       end
       send_employee_request(route, path: route.last, headers: request_headers, body: body)
       expect([ 200, 201, 202 ]).to include(response.status), "#{route.join(' ')} returned #{response.status} (#{response.body})"

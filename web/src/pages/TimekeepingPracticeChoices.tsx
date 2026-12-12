@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -23,7 +23,7 @@ function formatWhen(iso: string | null): string {
   return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Pacific/Guam' });
 }
 
-function ChoiceList({ rows, empty }: { rows: PracticeChoiceRow[]; empty: string }) {
+function ChoiceList({ rows, empty }: { rows: PracticeChoiceRow[]; empty: string }): ReactElement {
   if (rows.length === 0) return <p className="text-sm text-muted-foreground">{empty}</p>;
   return (
     <ul className="divide-y text-sm">
@@ -46,7 +46,7 @@ function ChoiceList({ rows, empty }: { rows: PracticeChoiceRow[]; empty: string 
   );
 }
 
-export default function TimekeepingPracticeChoices() {
+export default function TimekeepingPracticeChoices(): ReactElement {
   const [workspace, setWorkspace] = useState<PracticeChoicesWorkspace | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -56,7 +56,7 @@ export default function TimekeepingPracticeChoices() {
   const [notPracticeCompany, setNotPracticeCompany] = useState(false);
 
   // preserveError: a reload after a failed refresh must not wipe the refresh's message.
-  const load = useCallback(async ({ preserveError = false }: { preserveError?: boolean } = {}) => {
+  const load = useCallback(async ({ preserveError = false }: { preserveError?: boolean } = {}): Promise<void> => {
     setLoading(true);
     if (!preserveError) setError('');
     setSwitchedOff(false);
@@ -80,7 +80,7 @@ export default function TimekeepingPracticeChoices() {
     void load();
   }, [load]);
 
-  async function refresh() {
+  async function refresh(): Promise<void> {
     setRefreshing(true);
     setError('');
     setFeedback('');
@@ -90,7 +90,7 @@ export default function TimekeepingPracticeChoices() {
       setFeedback(next.changed ? 'Choices refreshed from Cornerstone Tax.' : 'Already up to date with Cornerstone Tax.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not refresh from Cornerstone Tax. The last choices are still in use.');
-      void load({ preserveError: true });
+      await load({ preserveError: true });
     } finally {
       setRefreshing(false);
     }
@@ -120,13 +120,13 @@ export default function TimekeepingPracticeChoices() {
   const clients = choices.filter((row) => row.kind === 'client');
   const categories = choices.filter((row) => row.kind === 'category');
   const tasks = choices.filter((row) => row.kind === 'task');
-  const categoryName = (id: string | null) => categories.find((category) => category.id === id)?.name ?? 'Unknown category';
+  const categoryName = (id: string | null): string => categories.find((category) => category.id === id)?.name ?? 'Unknown category';
 
   return (
     <div className="space-y-6 p-6">
       <div>
         <h1 className="text-2xl font-semibold">Client & task choices</h1>
-        <p className="mt-1 text-sm text-neutral-600">
+        <p className="mt-2 text-sm text-neutral-600">
           {workspace.master.note} Staff pick from the available ones when they start time. Archived and merged choices stay out of new time, and time already recorded keeps what it was recorded under.
         </p>
       </div>
@@ -136,8 +136,8 @@ export default function TimekeepingPracticeChoices() {
 
       <Card>
         <CardHeader><CardTitle>Refresh from {workspace.master.name}</CardTitle></CardHeader>
-        <CardContent className="flex flex-wrap items-center justify-between gap-3 text-sm">
-          <div className="space-y-1">
+        <CardContent className="flex flex-wrap items-center justify-between gap-4 text-sm">
+          <div className="space-y-2">
             {catalog ? (
               <>
                 <p>

@@ -296,14 +296,63 @@ module Timekeeping
       end
     end
 
+    def update_site!(company:, id:, params:, authorize:)
+      with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
+        site = find_catalog_record!(TimekeepingSite, locked_company, id, "site")
+        if site.archived?
+          raise ValidationError.new("site_archived", "Restore this archived site before renaming it.")
+        end
+
+        before = { name: site.name, code: site.code, timezone: site.timezone }
+        site.name = params[:name] if params.key?(:name)
+        site.code = params[:code] if params.key?(:code)
+        site.timezone = params[:timezone].presence || site.timezone if params.key?(:timezone)
+        save_catalog_record!(site, "site")
+
+        after = { name: site.name, code: site.code, timezone: site.timezone }
+        if before != after
+          audit_catalog!(
+            locked_company,
+            locked_actor,
+            site,
+            action: "timekeeping_site#update",
+            metadata: { before: before, after: after }
+          )
+        end
+        serialize_site(site)
+      end
+    end
+
     def archive_site!(company:, id:, authorize:)
       with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
         site = find_catalog_record!(TimekeepingSite, locked_company, id, "site")
+        next serialize_site(site) if site.archived?
+
         if Timekeeping::SiteLocationRules.last_active_pin?(locked_company, site)
           raise ValidationError.new("last_site_pin", "Turn location rules off before archiving the last pinned site.")
         end
+        if TimekeepingKioskDevice.where(company_id: locked_company.id, site_id: site.id)
+            .where(status: %w[paired pending_pairing])
+            .exists?
+          raise ValidationError.new(
+            "site_has_active_kiosks",
+            "Move or revoke the kiosks at this site before archiving it."
+          )
+        end
 
         archive_catalog_record!(site, locked_company, locked_actor, action: "timekeeping_site#archive")
+        serialize_site(site)
+      end
+    end
+
+    def unarchive_site!(company:, id:, authorize:)
+      with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
+        site = find_catalog_record!(TimekeepingSite, locked_company, id, "site")
+        next serialize_site(site) if site.active?
+
+        site.assign_attributes(status: "active", archived_at: nil, archived_by_user: nil)
+        save_catalog_record!(site, "site")
+        audit_catalog!(locked_company, locked_actor, site, action: "timekeeping_site#unarchive")
         serialize_site(site)
       end
     end
@@ -783,14 +832,14 @@ module Timekeeping
       record
     end
 
-    def audit_catalog!(company, actor, record, action:)
+    def audit_catalog!(company, actor, record, action:, metadata: {})
       AuditLog.create!(
         company_id: company.id,
         user_id: actor.id,
         action: action,
         record_type: record.class.name,
         record_id: record.id,
-        metadata: { name: record.name, status: record.status }
+        metadata: { name: record.name, status: record.status }.merge(metadata)
       )
     end
 

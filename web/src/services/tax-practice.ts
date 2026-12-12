@@ -20,6 +20,8 @@ export interface TaxPracticeContext {
   user_id: number;
   grant_id: number;
   tax_role: TaxStaffRoleName;
+  /** org.tax_practice.client_portal is on: Staff Portal Access shows only then (#990). */
+  client_portal_active?: boolean;
 }
 
 export interface TaxClientSummary {
@@ -273,6 +275,9 @@ export interface TaxStageReference {
 
 export interface TaxPersonReference { id: number | null; name: string }
 
+/** One active Tax staff member from the firm directory, for preparer and reviewer pickers. */
+export interface TaxStaffMember { id: number; name: string; tax_role: TaxPracticeContext['tax_role'] }
+
 export interface TaxNoticeRouting {
   handled_in_tax_practice: string[];
   payroll_agency_notice_forms: string[];
@@ -507,6 +512,8 @@ const returnPath = (id: number) => `${base}/returns/${id}`;
 
 export const taxPracticeApi = {
   context: (signal?: AbortSignal) => api.get<TaxPracticeContext>(`${base}/context`, undefined, { signal }),
+  listStaffMembers: async (signal?: AbortSignal): Promise<TaxStaffMember[]> =>
+    (await api.get<{ staff_members: TaxStaffMember[] }>(`${base}/staff_members`, undefined, { signal })).staff_members,
 
   listClients: async (
     params: { q?: string; client_type?: TaxClientType; archived?: TaxArchiveFilter; page?: number; per_page?: number },

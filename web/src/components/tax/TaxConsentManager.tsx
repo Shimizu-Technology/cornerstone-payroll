@@ -9,14 +9,13 @@ import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import {
-  CONSENT_PURPOSES, COPY_DELIVERY_LABELS, DOCUMENT_CATEGORY_LABELS, errorCode, guamDayStart, guamToday, RETURN_TYPE_LABELS,
-  validationMessage,
+  CONSENT_PURPOSES, COPY_DELIVERY_LABELS, errorCode, guamDayStart, guamToday, validationMessage,
 } from '@/lib/tax-practice';
 import { formatGuamDate } from '@/lib/utils';
 import {
-  taxPracticeApi, type TaxConsent, type TaxConsentKind, type TaxConsentPurpose, type TaxCopyDeliveryChannel, type TaxDocument,
-  type TaxReturnSummary,
+  taxPracticeApi, type TaxConsent, type TaxConsentKind, type TaxConsentPurpose, type TaxCopyDeliveryChannel,
 } from '@/services/tax-practice';
+import { loadEvidence, type EvidenceOption } from './vaultDocuments';
 import { CheckboxRow, ConfirmDialog, FieldGroup, Segmented, TaxDialog } from './TaxFormParts';
 import { useSingleFlight } from './useSingleFlight';
 
@@ -31,7 +30,6 @@ const STATUS: Record<TaxConsent['status'], { label: string; variant: 'success' |
   revoked: { label: 'Revoked', variant: 'default' },
 };
 
-const MAX_RETURNS_FOR_EVIDENCE = 25;
 /** Purposes a consent covers for one return when there's a return to scope it to. */
 type Scope = 'return' | 'year' | 'client';
 
@@ -39,21 +37,6 @@ async function sha256Hex(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
   const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-interface EvidenceOption { document: TaxDocument; label: string }
-
-/** Clean, undeleted files in the client's vault, across their returns, that can back a staff-entered consent. */
-async function loadEvidence(clientId: number, signal: AbortSignal): Promise<EvidenceOption[]> {
-  const { returns } = await taxPracticeApi.listClientReturns(clientId, signal);
-  const pages = await Promise.all(returns.slice(0, MAX_RETURNS_FOR_EVIDENCE).map(async (item: TaxReturnSummary) => {
-    const page = await taxPracticeApi.listDocuments(item.id, { per_page: 100 }, signal);
-    return page.documents.filter((document) => document.downloadable).map((document) => ({
-      document,
-      label: `${document.filename} · ${DOCUMENT_CATEGORY_LABELS[document.category] ?? 'Document'} · ${item.tax_year} ${RETURN_TYPE_LABELS[item.return_type] ?? 'return'}`,
-    }));
-  }));
-  return pages.flat();
 }
 
 function scopeLabel(consent: TaxConsent, returnId?: number): string {
@@ -219,7 +202,7 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, on
       onOpenChange={(next) => { if (!next) onClose(); }}
       busy={busy}
       wide
-      title="Record a signed §7216 consent"
+      title="Record a signed client consent"
       description="For a consent the taxpayer signed on paper or outside the portal. Use and Disclosure consents are always separate records, each with its own signed copy."
       footer={<>
         <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
@@ -265,7 +248,7 @@ function RecordConsentDialog({ open, clientId, returnId, returnYear, purpose, on
         <FieldGroup title="The signature">
           <div className="grid gap-3 sm:grid-cols-2">
             <Input label="Taxpayer who signed" autoComplete="off" value={form.signer} error={errors.signer} onChange={(event) => update({ signer: event.target.value })} />
-            <Input label="Day signed (Guam, ChST)" type="date" max={guamToday()} value={form.signedOn} error={errors.signedOn} onChange={(event) => update({ signedOn: event.target.value })} />
+            <Input label="Day signed" type="date" max={guamToday()} value={form.signedOn} error={errors.signedOn} onChange={(event) => update({ signedOn: event.target.value })} />
           </div>
           {evidenceFailed ? (
             <Alert tone="error">The client’s documents couldn’t be loaded. Close this and try again.</Alert>
@@ -335,7 +318,7 @@ interface TaxConsentManagerProps {
  * IRS §7216 consents on a client: view, record and revoke Use and Disclosure
  * consents as strictly separate records. Revoking takes effect at once.
  */
-export function TaxConsentManager({ clientId, returnId, returnYear, purpose, title = '§7216 consents', onChanged }: TaxConsentManagerProps): ReactElement {
+export function TaxConsentManager({ clientId, returnId, returnYear, purpose, title = 'Client consents', onChanged }: TaxConsentManagerProps): ReactElement {
   const [consents, setConsents] = useState<TaxConsent[]>();
   const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);

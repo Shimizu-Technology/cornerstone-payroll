@@ -101,6 +101,23 @@ class ProductionReadiness
           .where(key: OrganizationModuleSwitch::TAX_PRACTICE_KEYS, organizations: { demo: false }).exists?
       end
     },
+    live_tax_region_settings: -> {
+      live_org_ids = TenantScope.as_system(reason: "Find active live Tax Practice organizations for region check") do
+        OrganizationModuleSwitch.open.joins(:organization)
+          .where(key: OrganizationModuleSwitch::TAX_PRACTICE_KEYS, organizations: { demo: false })
+          .distinct.pluck(:organization_id)
+      end
+      next [] if live_org_ids.empty?
+
+      TenantScope.as_tax_system(
+        reason: "Inspect Tax hosting region policies for active live organizations",
+        actor: "ProductionReadiness",
+        action: "production_readiness_region_check"
+      ) do
+        saved = TaxPracticeSetting.where(organization_id: live_org_ids).index_by(&:organization_id)
+        live_org_ids.map { |id| saved[id] || TaxPracticeSetting.new(organization_id: id) }
+      end
+    },
     http_get: nil
   )
     @env = env
@@ -129,6 +146,7 @@ class ProductionReadiness
     @kiosk_lookup_key_versions = kiosk_lookup_key_versions
     @kiosk_lookup_credentials = kiosk_lookup_credentials
     @live_tax_practice_active = live_tax_practice_active
+    @live_tax_region_settings = live_tax_region_settings
     @http_get = http_get || method(:default_http_get)
   end
 
@@ -160,7 +178,7 @@ class ProductionReadiness
     :queue_record, :queue_process, :cable_record, :job_adapter, :cable_adapter,
     :storage_factory, :time_sources, :encryption_credentials, :encrypted_data_probe, :tax_configuration_valid, :http_get,
     :process_role, :route_paths, :cable_mount_path, :primary_pool_size, :rate_limit_store, :rate_limit_probe,
-    :kiosk_lookup_key_versions, :kiosk_lookup_credentials, :live_tax_practice_active
+    :kiosk_lookup_key_versions, :kiosk_lookup_credentials, :live_tax_practice_active, :live_tax_region_settings
 
   def configuration_checks
     checks = base_configuration_checks + employee_web_checks
@@ -235,8 +253,53 @@ class ProductionReadiness
         live_active: live_active,
         live_check_error: live_check_error,
         pass_detail: "configured (#{TaxDocumentScanner.configured_engine(env: env)})"
-      )
+      ),
+      tax_hosting_region_check(live_active: live_active, live_check_error: live_check_error)
     ]
+  end
+
+  def tax_hosting_region_check(live_active:, live_check_error:)
+    name = "Tax hosting regions match compliance policy"
+    if live_check_error
+      return Check.new(
+        name: name,
+        passed: false,
+        advisory: false,
+        detail: "#{live_check_error.class.name} while checking live Tax Practice switches"
+      )
+    end
+
+    unless live_active
+      result = TaxComplianceRegionCheck.evaluate(setting: TaxPracticeSetting.new, env: env, demo: false, require_configured: true)
+      return Check.new(name: name, passed: true, detail: result.summary) if result.passed?
+
+      return Check.new(
+        name: name,
+        passed: false,
+        advisory: true,
+        detail: "#{result.summary} (advisory while no live organization has Tax Practice active)"
+      )
+    end
+
+    settings = begin
+      loaded = live_tax_region_settings.call
+      loaded.present? ? loaded : [ TaxPracticeSetting.new ]
+    rescue StandardError => error
+      return Check.new(
+        name: name,
+        passed: false,
+        advisory: false,
+        detail: "#{error.class.name} while reading live Tax Practice region settings"
+      )
+    end
+
+    results = settings.map { |setting| TaxComplianceRegionCheck.evaluate(setting: setting, env: env, demo: false, require_configured: true) }
+    failing = results.reject(&:passed?)
+    if failing.empty?
+      Check.new(name: name, passed: true, detail: results.first.summary)
+    else
+      Check.new(name: name, passed: false, advisory: false, detail: failing.map(&:summary).uniq.join("; "))
+    end
   end
 
   def tax_document_check(name:, failure:, configured_any:, live_active:, live_check_error:, pass_detail:)

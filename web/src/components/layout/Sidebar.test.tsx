@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
 import { Sidebar } from './Sidebar';
@@ -11,7 +11,6 @@ const actor = vi.hoisted(() => ({
   role: 'accountant',
   access: 'manager',
   mosa: false,
-  demo: false,
   queue: false,
   otherOpen: false,
   logoDigest: null as string | null,
@@ -21,8 +20,11 @@ const actor = vi.hoisted(() => ({
   accountingHandoff: false,
   employeeAppUrl: null as string | null,
   timeEntryUrl: null as string | null,
+  taxPortals: [] as { organization_id: number; organization_name: string; portal_url: string }[],
+  demo: false,
 }));
 const getBlobMock = vi.hoisted(() => vi.fn());
+const signOutMock = vi.hoisted(() => vi.fn());
 vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: getBlobMock } }));
 const releaseNotesUnread = vi.hoisted(() => ({ hasUnread: false }));
 vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => null }));
@@ -48,8 +50,9 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
     email: 'accountant@example.test',
     employee_app_url: actor.employeeAppUrl,
     time_entry_url: actor.timeEntryUrl,
+    tax_portal_workspaces: actor.taxPortals,
   },
-  isAccountant: true, signOut: vi.fn(),
+  isAccountant: true, signOut: signOutMock,
   hasCapability: (capability: string) => actor.allowed && ['manage_own_aire_account_link', 'payroll_operations'].includes(capability),
 }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
@@ -76,11 +79,12 @@ vi.mock('@/hooks/useAccountingHandoffAvailability', () => ({
 vi.mock('./CompanySwitcher', () => ({ CompanySwitcher: () => null }));
 vi.mock('./OrganizationSwitcher', () => ({ OrganizationSwitcher: () => null }));
 beforeEach(() => {
+  actor.taxPortals = [];
   clearClientBrandLogoCache();
   getBlobMock.mockReset();
+  signOutMock.mockReset().mockResolvedValue(undefined);
   actor.allowed = true;
   actor.delegated = false;
-  actor.demo = false;
   actor.selectedId = 7;
   actor.role = 'accountant';
   actor.access = 'manager';
@@ -94,6 +98,7 @@ beforeEach(() => {
   actor.accountingHandoff = false;
   actor.employeeAppUrl = null;
   actor.timeEntryUrl = null;
+  actor.demo = false;
   releaseNotesUnread.hasUnread = false;
 });
 afterEach(() => {
@@ -101,6 +106,7 @@ afterEach(() => {
   localStorage.clear();
   clearClientBrandLogoCache();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 /** Opens every folded sidebar group (Client setup, Your firm…) and the account menu. */
 function openEverything(): void {
@@ -232,6 +238,19 @@ describe('Account menu', () => {
     expect(screen.getByRole('button', { name: 'Log out' }).className).toContain('min-h-11');
   });
 
+  it('offers each firm’s tax portal to a login that also has a tax profile', () => {
+    const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    expect(screen.queryByRole('link', { name: /My tax portal/ })).toBeNull();
+
+    actor.taxPortals = [{ organization_id: 1, organization_name: 'Sample Tax Firm', portal_url: 'https://sample-firm.portal.portal-base.example.test' }];
+    view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+    const portal = screen.getByRole('link', { name: /My tax portal/ });
+    expect(portal.getAttribute('href')).toBe('https://sample-firm.portal.portal-base.example.test');
+    expect(portal.textContent).toContain('Sample Tax Firm');
+    expect(portal.className).toContain('min-h-11');
+  });
+
   it('never turns an unsafe server link into a menu entry', () => {
     actor.employeeAppUrl = 'javascript:alert(1)';
     actor.timeEntryUrl = 'http://employees.example.test/time';
@@ -239,6 +258,32 @@ describe('Account menu', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
     expect(screen.queryByRole('link', { name: 'My employee app' })).toBeNull();
     expect(screen.queryByRole('link', { name: /^Time for costing/ })).toBeNull();
+  });
+
+  it('hands Log out to Clerk and never routes to the lazy /login page in place', async () => {
+    vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
+    let finishSignOut!: () => void;
+    signOutMock.mockReturnValue(new Promise<void>((resolve) => { finishSignOut = resolve; }));
+    function Path() { return <output data-testid="path">{useLocation().pathname}</output>; }
+    render(<MemoryRouter initialEntries={['/app']}><Sidebar /><Path /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    expect(signOutMock).toHaveBeenCalledExactlyOnceWith({ redirectUrl: '/login', showSigningOut: true });
+
+    // Let the whole handler finish: after a deploy the old sign-in chunk is
+    // gone, so an in-app route to /login showed "Something went wrong".
+    await act(async () => { finishSignOut(); await Promise.resolve(); });
+    await act(async () => {});
+    expect(screen.getByTestId('path').textContent).toBe('/app');
+  });
+
+  it('routes to /login itself in dev mode, where no Clerk page change follows', async () => {
+    vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', '');
+    function Path() { return <output data-testid="path">{useLocation().pathname}</output>; }
+    render(<MemoryRouter initialEntries={['/app']}><Sidebar /><Path /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    await waitFor(() => expect(screen.getByTestId('path').textContent).toBe('/login'));
   });
 
   it('links to account & security and personal notification settings for staff and clients', () => {
@@ -295,6 +340,27 @@ it('highlights only Contact details when visiting its route', () => {
   render(<MemoryRouter initialEntries={['/companies/7/employees/contact-details']}><Sidebar /></MemoryRouter>);
   expect(screen.getByRole('link', { name: 'Employees' }).getAttribute('aria-current')).toBeNull();
   expect(screen.getByRole('link', { name: 'Contact details' }).getAttribute('aria-current')).toBe('page');
+});
+
+it('routes Hours exports to ?tab=report and highlights the matching Time & shifts entry on review, report, and legacy export URLs', () => {
+  actor.demo = true;
+  actor.delegated = true;
+
+  const reviewView = render(<MemoryRouter initialEntries={['/companies/7/timekeeping-review']}><Sidebar /></MemoryRouter>);
+  const hoursExportsLink = screen.getByRole('link', { name: 'Hours exports' });
+  expect(hoursExportsLink.getAttribute('href')).toBe('/companies/7/timekeeping-review?tab=report');
+  expect(screen.getByRole('link', { name: 'Review shifts' }).getAttribute('aria-current')).toBe('page');
+  expect(hoursExportsLink.getAttribute('aria-current')).toBeNull();
+  reviewView.unmount();
+
+  const reportView = render(<MemoryRouter initialEntries={['/companies/7/timekeeping-review?tab=report']}><Sidebar /></MemoryRouter>);
+  expect(screen.getByRole('link', { name: 'Review shifts' }).getAttribute('aria-current')).toBeNull();
+  expect(screen.getByRole('link', { name: 'Hours exports' }).getAttribute('aria-current')).toBe('page');
+  reportView.unmount();
+
+  render(<MemoryRouter initialEntries={['/companies/7/timekeeping-workforce-exports']}><Sidebar /></MemoryRouter>);
+  expect(screen.getByRole('link', { name: 'Review shifts' }).getAttribute('aria-current')).toBeNull();
+  expect(screen.getByRole('link', { name: 'Hours exports' }).getAttribute('aria-current')).toBe('page');
 });
 
 it('hides the command shortcut badge on mobile viewports', () => {

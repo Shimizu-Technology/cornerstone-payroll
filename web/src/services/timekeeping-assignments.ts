@@ -164,8 +164,12 @@ export const timekeepingAssignmentsApi = {
   },
   createSite: (payload: { name: string; code?: string; timezone?: string }) =>
     api.post<{ site: TimekeepingSite }>('/admin/timekeeping_assignments/sites', payload),
+  updateSite: (id: number, payload: { name?: string; code?: string | null; timezone?: string }) =>
+    api.patch<{ site: TimekeepingSite }>(`/admin/timekeeping_assignments/sites/${id}`, payload),
   archiveSite: (id: number) =>
     api.post<{ site: TimekeepingSite }>(`/admin/timekeeping_assignments/sites/${id}/archive`, {}),
+  unarchiveSite: (id: number) =>
+    api.post<{ site: TimekeepingSite }>(`/admin/timekeeping_assignments/sites/${id}/unarchive`, {}),
   createReviewGroup: (payload: { name: string; code?: string }) =>
     api.post<{ review_group: TimekeepingReviewGroup }>('/admin/timekeeping_assignments/review_groups', payload),
   archiveReviewGroup: (id: number) =>

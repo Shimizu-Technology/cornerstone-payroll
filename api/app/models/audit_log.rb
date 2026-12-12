@@ -8,6 +8,7 @@ class AuditLog < ApplicationRecord
   before_validation :derive_actor, on: :create
 
   validates :actor_type, inclusion: { in: AuditActor::TYPES }
+  validate :forbid_tax_client_actor
   validates :actor_name, presence: true, unless: :user
 
   validates :action, presence: true
@@ -90,6 +91,12 @@ class AuditLog < ApplicationRecord
   end
 
   private
+
+  def forbid_tax_client_actor
+    return unless actor_type == "tax_client"
+
+    errors.add(:actor_type, "tax_client actors must be audited in tax_audit_logs, not audit_logs")
+  end
 
   def derive_actor
     actor = user ? AuditActor.for_user(user) : Current.actor if actor_type.nil? || user

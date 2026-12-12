@@ -287,11 +287,14 @@ end
 
 Rails.application.config.middleware.insert_before Rails::Rack::Logger, W2cForm8508WaiverLogPrivacy
 
-# Tax Practice requests carry taxpayer details under ordinary keys (a client
-# search's `q`, CSV rows, notes), so every string parameter value on those
-# endpoints, body or query string, is masked in request logs (#971).
+# Tax Practice and Tax Client Portal requests carry taxpayer details under
+# ordinary keys (a client search's `q`, CSV rows, notes, document names), so
+# every string parameter value on those endpoints, body or query string, is
+# masked in request logs (#971, #983). Public Personal Tax Intake (#987) sends
+# a taxpayer's whole questionnaire (names, birth dates, bank numbers,
+# dependents) anonymously, so it is masked too.
 class TaxPracticeLogPrivacy
-  PATH = %r{\A/api/v1/tax_practice/}
+  PATH = %r{\A/api/v1/(?:tax_(?:practice|portal)|public/tax_intake)/}
   FILTERS = [ ->(_key, value) { value.replace("[FILTERED]") if value.is_a?(String) } ].freeze
 
   def initialize(app)
@@ -307,3 +310,24 @@ class TaxPracticeLogPrivacy
 end
 
 Rails.application.config.middleware.insert_before Rails::Rack::Logger, TaxPracticeLogPrivacy
+
+# Public Website forms (#988) take visitor names, contact details, and free
+# text that may hold an SSN or bank number until WebsiteSensitivePatternRedactor
+# runs in the controller. Every string value on that endpoint, top-level,
+# nested, or in the query string, is masked in request logs.
+class WebsiteFormLogPrivacy
+  FILTERS = [ ->(_key, value) { value.replace("[FILTERED]") if value.is_a?(String) } ].freeze
+
+  def initialize(app)
+    @app = app
+  end
+
+  def call(env)
+    if WebsiteFormBodyLimit.form_path?(env)
+      env["action_dispatch.parameter_filter"] = Array(env["action_dispatch.parameter_filter"]) + FILTERS
+    end
+    @app.call(env)
+  end
+end
+
+Rails.application.config.middleware.insert_before Rails::Rack::Logger, WebsiteFormLogPrivacy

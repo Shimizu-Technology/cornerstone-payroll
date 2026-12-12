@@ -30,9 +30,21 @@ module Api
           render json: { site: site }, status: :created
         end
 
+        def update_site
+          skip_default_audit_log!
+          site = service.update_site!(company: current_company, id: params[:id], params: site_params, authorize: write_authorizer)
+          render json: { site: site }
+        end
+
         def archive_site
           skip_default_audit_log!
           site = service.archive_site!(company: current_company, id: params[:id], authorize: write_authorizer)
+          render json: { site: site }
+        end
+
+        def unarchive_site
+          skip_default_audit_log!
+          site = service.unarchive_site!(company: current_company, id: params[:id], authorize: write_authorizer)
           render json: { site: site }
         end
 

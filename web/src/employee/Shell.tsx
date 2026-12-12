@@ -4,9 +4,8 @@ import { Banknote, Briefcase, Building2, CircleHelp, ClipboardCheck, FileText, H
 import { useBrand, useEmployeeSession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { useSignOut } from './hooks';
-import { SECURITY_PATH } from './security';
 import { NO_DESTINATIONS, type WorkspaceDestinations } from './time-only-contracts';
-import { TIME_ONLY_PATH } from './time-only';
+import { SECURITY_PATH, TIME_ONLY_PATH } from './routing';
 import { useOnline } from './useOnline';
 import { BrandMark, DemoPill } from './ui';
 import { ViewOnlyBanner, type ViewOnlyGrant } from './ViewOnlyBanner';

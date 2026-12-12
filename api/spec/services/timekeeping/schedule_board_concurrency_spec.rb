@@ -100,11 +100,12 @@ RSpec.describe "Timekeeping::ScheduleBoard concurrency", type: :model do
       board.assign_worker!(company: company, employee_id: employee.id, params: { review_group_id: group.id }, authorize: auth)
     end
     travel_to(Time.find_zone("Pacific/Guam").local(2026, 12, 7, 20, 0, 0))
-    TenantScope.with_company(company.id) do
-      board.create_shifts!(company: company, params: { preset_id: id, employee_ids: [ employee.id ], work_dates: %w[2026-12-07] }, authorize: auth)
+    scheduled_id = TenantScope.with_company(company.id) do
+      result = board.create_shifts!(company: company, params: { preset_id: id, employee_ids: [ employee.id ], work_dates: %w[2026-12-07] }, authorize: auth)
+      result.dig(:scheduled_shifts, 0, :id)
     end
 
-    clear = -> { board.clear_week!(company: company, params: { week_start: "2026-12-06", reason: "Test week", expected_count: 1 }, authorize: auth) }
+    clear = -> { board.clear_week!(company: company, params: { week_start: "2026-12-06", reason: "Test week", expected_count: 1, expected_clearable_shift_ids: [ scheduled_id ] }, authorize: auth) }
     entry = lambda do
       Timekeeping::StaffAssistedEntry.new.record!(
         company: company, actor: admin, employee_id: employee.id, action_key: "conc-entry",

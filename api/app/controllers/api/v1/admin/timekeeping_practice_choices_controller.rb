@@ -27,9 +27,16 @@ module Api
         def refresh
           result = Timekeeping::PracticeChoices::Sync.new(
             company: current_company, actor: current_user,
-            authorize: ->(locked_company) { revalidate_current_company_write_access!(company: locked_company) }
+            authorize: ->(locked_company) { revalidate_current_company_write_access!(company: locked_company) },
+            after_write: lambda { |sync_result, ledger|
+              record_refresh_audit!(
+                outcome: sync_result.changed ? "changed" : "unchanged",
+                record_id: ledger.id,
+                revision: sync_result.catalog_revision,
+                counts: sync_result.counts
+              )
+            }
           ).call
-          record_refresh_audit!(outcome: result.changed ? "changed" : "unchanged", revision: result.catalog_revision, counts: result.counts)
           render json: Timekeeping::PracticeChoices.admin_payload(company: current_company).merge("changed" => result.changed)
         end
 
@@ -65,11 +72,11 @@ module Api
         end
 
         # One structured row per manual refresh, in place of the generic request row.
-        def record_refresh_audit!(outcome:, **details)
+        def record_refresh_audit!(outcome:, record_id: nil, **details)
           AuditLog.record!(
             user: current_user, company_id: current_company.id, organization_id: current_company.organization_id,
             action: "timekeeping_practice_choices#refresh", record_type: "TimekeepingPracticeChoiceSync",
-            record_id: TimekeepingPracticeChoiceSync.for(current_company)&.id,
+            record_id: record_id || TimekeepingPracticeChoiceSync.for(current_company)&.id,
             metadata: { outcome: outcome, source: Timekeeping::PracticeChoices::SOURCE }.merge(details),
             event_category: "configuration"
           )

@@ -100,11 +100,25 @@ class TaxDocumentStorage
     nil
   end
 
-  # org/:organization_id/tax_returns/:tax_return_id/:uuid/:file under prefix.
-  def self.key_for(prefix, organization_id:, tax_return_id:, filename:, token: SecureRandom.uuid)
+  # org/:organization_id/tax_returns/:tax_return_id/:uuid/:file under prefix,
+  # or org/:organization_id/tax_intake/:submission_id/:uuid/:file for a staged
+  # public intake upload (#987).
+  def self.key_for(prefix, organization_id:, filename:, tax_return_id: nil, tax_intake_submission_id: nil,
+                   token: SecureRandom.uuid)
     raise ArgumentError, "Unknown Tax storage prefix" unless PREFIXES.include?(prefix)
+    unless tax_return_id.nil? ^ tax_intake_submission_id.nil?
+      raise ArgumentError, "A Tax storage key belongs to a return or an intake submission"
+    end
 
-    "#{prefix}org/#{Integer(organization_id)}/tax_returns/#{Integer(tax_return_id)}/#{token}/#{storage_filename(filename)}"
+    namespace = if tax_return_id
+      "tax_returns/#{Integer(tax_return_id)}"
+    else
+      submission = tax_intake_submission_id.to_s.downcase
+      raise ArgumentError, "Invalid intake submission ID" unless submission.match?(TenantScope::UUID)
+
+      "tax_intake/#{submission}"
+    end
+    "#{prefix}org/#{Integer(organization_id)}/#{namespace}/#{token}/#{storage_filename(filename)}"
   end
 
   def self.storage_filename(filename)

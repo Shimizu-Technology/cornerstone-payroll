@@ -1,6 +1,7 @@
 import api, { ApiError, getActiveCompanyId, getApiBaseUrl } from '@/services/api';
 import { supportToken } from '@/support/grant';
 import type { TaxStaffAccessGrantRecord, TaxStaffRole } from '@/types';
+import { trackedFetch } from '@/lib/tracked-fetch';
 
 // Organization-level Tax Practice controls for organization and platform
 // admins: the three org.tax_practice.* switches, Tax staff access grants and
@@ -81,6 +82,20 @@ export interface ComplianceClearanceList {
   data: ComplianceClearance[];
 }
 
+/** The firm's branded Tax Client Portal address (#982). The base domain is the server's TAX_PORTAL_BASE_DOMAIN. */
+export interface PortalHostStatus {
+  organization_id: number;
+  organization_name: string;
+  portal_host_label: string | null;
+  /** Null until the platform's portal address is set up. */
+  portal_base_domain: string | null;
+  portal_host: string | null;
+  portal_origin: string | null;
+  /** True once the client portal switch was ever turned on: the label never changes after that. */
+  locked: boolean;
+  client_portal_active: boolean;
+}
+
 const orgPath = (organizationId: number) => `/admin/organizations/${organizationId}`;
 const orgHeaders = (organizationId: number) => ({ 'X-Organization-Id': String(organizationId) });
 
@@ -91,7 +106,7 @@ function isTaxPracticeSwitch(item: { key: string }): boolean {
 /** A write the second-factor prompt can retry with a fresh token. A support view never writes. */
 function sendWithToken(token: string, path: string, method: 'POST' | 'PATCH', organizationId: number, body: object): Promise<Response> {
   if (supportToken) return Promise.reject(new ApiError('This support session is view only.', 403));
-  return fetch(`${getApiBaseUrl()}${path}`, {
+  return trackedFetch(`${getApiBaseUrl()}${path}`, {
     method,
     cache: 'no-store',
     redirect: 'error',
@@ -131,6 +146,11 @@ export const taxPracticeAdminApi = {
   sendGrantRevokeWithToken: (token: string, organizationId: number, grantId: number, reason: string) =>
     sendWithToken(token, `/admin/tax_staff_access_grants/${grantId}/revoke`, 'POST', organizationId,
       { organization_id: organizationId, revocation_reason: reason }),
+
+  portalHost: (organizationId: number, signal?: AbortSignal) =>
+    api.get<PortalHostStatus>(`${orgPath(organizationId)}/portal_host`, undefined, { signal }),
+  updatePortalHost: (organizationId: number, portalHostLabel: string | null) =>
+    api.patch<PortalHostStatus>(`${orgPath(organizationId)}/portal_host`, { portal_host_label: portalHostLabel }, { headers: orgHeaders(organizationId) }),
 
   clearances: (organizationId: number, signal?: AbortSignal) =>
     api.get<ComplianceClearanceList>(`${orgPath(organizationId)}/compliance_clearances`, undefined, { signal }),

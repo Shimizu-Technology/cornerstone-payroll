@@ -24,6 +24,10 @@ describe('Payroll _redirects', () => {
     expect(rules.some(([from]) => from.includes('payroll.shimizu-technology.com'))).toBe(false);
   });
 
+  it('answers a missing build file with a 404 instead of the app shell', () => {
+    expect(rules[rules.length - 2]).toEqual(['/assets/*', '/404.html', '404']);
+  });
+
   it('keeps the SPA fallback as the last rule', () => {
     expect(rules[rules.length - 1]).toEqual(['/*', '/index.html', '200']);
   });

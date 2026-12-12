@@ -4,7 +4,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { TaxPracticeSwitch, TaxSwitchStatus } from '@/services/tax-practice-admin';
+import type { PortalHostStatus, TaxPracticeSwitch, TaxSwitchStatus } from '@/services/tax-practice-admin';
 import { TaxPracticeSetup } from './TaxPracticeSetup';
 
 const mocks = vi.hoisted(() => ({
@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     switches: vi.fn(), turnOff: vi.fn(), sendSwitchWithToken: vi.fn(),
     grants: vi.fn(), sendGrantCreateWithToken: vi.fn(), sendGrantUpdateWithToken: vi.fn(), sendGrantRevokeWithToken: vi.fn(),
     clearances: vi.fn(), sendClearanceCreateWithToken: vi.fn(), sendClearanceRevokeWithToken: vi.fn(),
+    portalHost: vi.fn(), updatePortalHost: vi.fn(),
   },
   users: { list: vi.fn() },
   role: 'org_admin',
@@ -91,8 +92,91 @@ beforeEach(() => {
     { id: 10, name: 'Other Firm Staff', role: 'manager', organization_id: 2, active: true },
   ] });
   mocks.admin.clearances.mockResolvedValue({ organization_id: 1, organization_name: 'Example Firm', demo: false, data: [] });
+  mocks.admin.portalHost.mockResolvedValue(portalHost());
 });
 afterEach(cleanup);
+
+function portalHost(overrides: Partial<PortalHostStatus> = {}): PortalHostStatus {
+  return {
+    organization_id: 1, organization_name: 'Example Firm', portal_host_label: null, portal_base_domain: 'portal-base.example.test',
+    portal_host: null, portal_origin: null, locked: false, client_portal_active: false, ...overrides,
+  };
+}
+
+async function portalCard(): Promise<HTMLElement> {
+  return (await screen.findByRole('heading', { name: /Tax Client Portal/ })).closest('article') as HTMLElement;
+}
+
+describe('Tax Client Portal address', () => {
+  it('asks for an address before the portal turns on, previews it and saves it', async () => {
+    mocks.admin.updatePortalHost.mockResolvedValue(portalHost({
+      portal_host_label: 'sample-firm', portal_host: 'sample-firm.portal.portal-base.example.test',
+    }));
+    renderSetup();
+    const card = await portalCard();
+    expect(await within(card).findByText('Choose a portal address before turning on the tax portal. Your clients sign in there.')).toBeTruthy();
+
+    const input = within(card).getByLabelText('Web address name');
+    await userEvent.type(input, 'Sample-Firm');
+    expect((input as HTMLInputElement).value).toBe('sample-firm');
+    expect(within(card).getByText('sample-firm.portal.portal-base.example.test')).toBeTruthy();
+
+    await userEvent.click(within(card).getByRole('button', { name: 'Save address' }));
+    await waitFor(() => expect(mocks.admin.updatePortalHost).toHaveBeenCalledWith(1, 'sample-firm'));
+    expect(await screen.findByText('Portal address saved: sample-firm.portal.portal-base.example.test.')).toBeTruthy();
+    // Saving reloads the switches so the readiness check catches up.
+    await waitFor(() => expect(mocks.admin.switches).toHaveBeenCalledTimes(2));
+  });
+
+  it('explains a name it can’t use without calling the server', async () => {
+    renderSetup();
+    const card = await portalCard();
+    const input = await within(card).findByLabelText('Web address name');
+    await userEvent.type(input, 'portal');
+    await userEvent.click(within(card).getByRole('button', { name: 'Save address' }));
+    expect(within(card).getByText('That name is reserved. Choose another.')).toBeTruthy();
+    expect(mocks.admin.updatePortalHost).not.toHaveBeenCalled();
+  });
+
+  it('shows a locked, read-only address once the portal has been turned on', async () => {
+    mocks.admin.portalHost.mockResolvedValue(portalHost({
+      portal_host_label: 'sample-firm', portal_host: 'sample-firm.portal.portal-base.example.test', locked: true, client_portal_active: true,
+    }));
+    renderSetup();
+    const card = await portalCard();
+    expect(await within(card).findByText('sample-firm.portal.portal-base.example.test')).toBeTruthy();
+    expect(within(card).getByText(/This address is permanent because the tax portal has been turned on/)).toBeTruthy();
+    expect(within(card).queryByLabelText('Web address name')).toBeNull();
+    expect(within(card).queryByRole('button', { name: 'Save address' })).toBeNull();
+  });
+
+  it('locks the address as soon as the tax portal is turned on, without a reload', async () => {
+    const saved = { portal_host_label: 'sample-firm', portal_host: 'sample-firm.portal.portal-base.example.test' };
+    mocks.admin.switches.mockResolvedValue(status([taxSwitch('org.tax_practice.client_portal', 'Tax Client Portal')]));
+    mocks.admin.portalHost
+      .mockResolvedValueOnce(portalHost(saved))
+      .mockResolvedValue(portalHost({ ...saved, locked: true, client_portal_active: true }));
+    mocks.admin.sendSwitchWithToken.mockResolvedValue(json(200, status([
+      taxSwitch('org.tax_practice.client_portal', 'Tax Client Portal', { on: true, expected_id: 61 }),
+    ])));
+    renderSetup();
+    const card = await portalCard();
+    expect(await within(card).findByLabelText('Web address name')).toBeTruthy();
+
+    await userEvent.click(within(card).getByRole('button', { name: /Turn on/ }));
+    expect(await within(card).findByText(/This address is permanent because the tax portal has been turned on/)).toBeTruthy();
+    expect(within(card).queryByLabelText('Web address name')).toBeNull();
+    expect(mocks.admin.portalHost).toHaveBeenCalledTimes(2);
+  });
+
+  it('says so when the platform’s portal domain isn’t set up', async () => {
+    mocks.admin.portalHost.mockResolvedValue(portalHost({ portal_base_domain: null }));
+    renderSetup();
+    const card = await portalCard();
+    expect(await within(card).findByText(/The platform’s portal web address isn’t set up yet/)).toBeTruthy();
+    expect(within(card).queryByLabelText('Web address name')).toBeNull();
+  });
+});
 
 describe('Tax Practice switches', () => {
   it('shows each switch with its readiness reasons and blocks turning on until checks pass', async () => {

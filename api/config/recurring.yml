@@ -70,13 +70,20 @@ production:
     queue: default
     schedule: every 10 minutes
 
-  # Retries any employee-link activation security notices left pending or failed.
   # Sends notices to an employee's previous email that are still pending.
   retry_employee_email_change_notices:
     class: SendEmployeeEmailChangeNoticeJob
     queue: default
     schedule: every 15 minutes
 
+  # Sends withdrawal confirmations for electronic-delivery consents that are
+  # still pending or due a retry.
+  retry_delivery_consent_withdrawal_confirmations:
+    class: SendDeliveryConsentWithdrawalConfirmationJob
+    queue: default
+    schedule: every 15 minutes
+
+  # Retries any employee-link activation security notices left pending or failed.
   retry_employee_activation_notices:
     class: SendEmployeeActivationNoticeJob
     queue: default
@@ -220,6 +227,14 @@ production:
     class: TaxDocumentScanRecoveryJob
     queue: default
     schedule: every 5 minutes
+
+  # Daily purge of abandoned public intake uploads and leftover infected Tax
+  # quarantine objects (#987). Inert until Tax storage is configured; fails
+  # closed if the isolated Tax runtime isn't verified.
+  purge_tax_quarantine:
+    class: TaxQuarantineCleanupJob
+    queue: default
+    schedule: "15 4 * * * Pacific/Guam"
 
   # Records portal alert outcomes. Email sends only when
   # PORTAL_EMAIL_NOTIFICATIONS_ENABLED=true; otherwise due rows are skipped.

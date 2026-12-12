@@ -6,13 +6,12 @@ import { API_BASE_URL } from './config';
 import { employerBrand } from './brand';
 import { BrandContext, useBrand, useEmployeeAuth } from './contexts';
 import { useSignOut } from './hooks';
-import { ErrorState, NetworkErrorState, OfflineState, RateLimitedState, TwoStepScreen } from './StateScreens';
+import { BootScreen, ErrorState, NetworkErrorState, OfflineState, RateLimitedState, TwoStepScreen } from './StateScreens';
 import type { TimeOnlyEntry, TimeOnlyGrant, TimeOnlyState, WorkspaceDestinations } from './time-only-contracts';
 import { BrandMark, Card, DemoPill, EmpButton, Field, FormMessage, Page, Placeholder, SkeletonRows } from './ui';
 import { TimeOnlySummary } from './work-summary';
 
-/** Time entry for costing (p2.01): outside the employee link session, so a time-only contributor can open it. */
-export const TIME_ONLY_PATH = '/time';
+export { TIME_ONLY_PATH } from './routing';
 
 type LoadState =
   | { status: 'loading' }
@@ -50,6 +49,7 @@ function submitErrorMessage(error: unknown): string {
     case 'offline': return "You're offline. Your entry is still here: submit it again once you're connected.";
     case 'network': return "We couldn't reach the server. Your entry is still here: submit it again.";
     case 'not_found': return `${NO_LONGER_AVAILABLE} This entry wasn't saved.`;
+    case 'unauthorized': return 'Your sign-in ended. Sign in again to submit this time.';
     default: return "We couldn't save this time. Try again.";
   }
 }
@@ -163,11 +163,19 @@ function NoLongerAvailable({ destinations, onRetry, onSignOut }: {
 }
 
 /** A contributor authorized at more than one company picks which one this time is for. */
-function GrantPicker({ grants, selectedId, onSelect }: { grants: TimeOnlyGrant[]; selectedId: string; onSelect: (id: string) => void }): ReactElement {
+function GrantPicker({ grants, selectedId, onSelect, disabled = false }: {
+  grants: TimeOnlyGrant[]; selectedId: string; onSelect: (id: string) => void; disabled?: boolean;
+}): ReactElement {
   return (
     <div className="emp-field">
       <label htmlFor="emp-time-grant" className="emp-label">Company</label>
-      <select id="emp-time-grant" className="emp-input min-h-11" value={selectedId} onChange={(event) => onSelect(event.target.value)}>
+      <select
+        id="emp-time-grant"
+        className="emp-input min-h-11"
+        value={selectedId}
+        disabled={disabled}
+        onChange={(event) => onSelect(event.target.value)}
+      >
         {grants.map((grant) => <option key={grant.id} value={grant.id}>{grant.companyName}</option>)}
       </select>
     </div>
@@ -214,7 +222,26 @@ function EntryList({ entries }: { entries: TimeOnlyEntry[] }): ReactElement {
   );
 }
 
-function EntryForm({ api, time, onSaved }: { api: EmployeeApi; time: TimeOnlyState; onSaved: (entry: TimeOnlyEntry) => void }): ReactElement {
+const DEFINITE_REJECTION_KINDS = new Set([
+  'invalid_work_date',
+  'invalid_minutes',
+  'invalid_description',
+  'time_entry_key_reused',
+  'not_found',
+  'unauthorized',
+]);
+
+function payloadFingerprint(workDate: string, minutes: number, description: string): string {
+  return JSON.stringify([workDate, minutes, description.trim()]);
+}
+
+function EntryForm({ api, time, onSaved, onSignedOut, onSavingChange }: {
+  api: EmployeeApi;
+  time: TimeOnlyState;
+  onSaved: (grantId: string, entry: TimeOnlyEntry) => void;
+  onSignedOut: (error: EmployeeApiError) => void;
+  onSavingChange?: (saving: boolean) => void;
+}): ReactElement {
   const [workDate, setWorkDate] = useState(time.latestWorkDate);
   const [hours, setHours] = useState('');
   const [minutes, setMinutes] = useState('');
@@ -223,17 +250,29 @@ function EntryForm({ api, time, onSaved }: { api: EmployeeApi; time: TimeOnlySta
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FormErrors>({});
   const [saved, setSaved] = useState<string | null>(null);
-  // One key per entry, reused when a lost response is retried so the API saves it once.
-  const pendingKey = useRef<string | null>(null);
+  // Keep each uncertain payload's key until confirmed saved or definitely refused,
+  // so editing and restoring a field after a lost response still replays the original key.
+  const uncertainKeys = useRef<Map<string, string>>(new Map());
+  const savingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      onSavingChange?.(false);
+    };
+  }, [onSavingChange]);
 
   const edit = <T,>(setter: (value: T) => void) => (value: T): void => {
-    pendingKey.current = null;
+    if (savingRef.current) return;
     setSaved(null);
     setter(value);
   };
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
+    if (savingRef.current) return;
     setError(null);
     setSaved(null);
     const { errors, total } = validate(time, workDate, hours, minutes, description);
@@ -242,22 +281,42 @@ function EntryForm({ api, time, onSaved }: { api: EmployeeApi; time: TimeOnlySta
       setError('Check the highlighted fields.');
       return;
     }
-    pendingKey.current ??= createActionKey();
+    const submittingGrantId = time.grant.id;
+    const trimmedDescription = description.trim();
+    const fingerprint = payloadFingerprint(workDate, total, trimmedDescription);
+    const actionKey = uncertainKeys.current.get(fingerprint) ?? createActionKey();
+    uncertainKeys.current.set(fingerprint, actionKey);
+
+    savingRef.current = true;
     setSaving(true);
+    onSavingChange?.(true);
     try {
-      const result = await api.submitTimeOnlyEntry(time.grant.id, pendingKey.current, { workDate, minutes: total, description: description.trim() });
-      pendingKey.current = null;
-      setHours('');
-      setMinutes('');
-      setDescription('');
-      setSaved(`Saved ${durationLabel(result.entry.minutes)} for ${dateLabel(result.entry.workDate)}.`);
-      onSaved(result.entry);
+      const result = await api.submitTimeOnlyEntry(submittingGrantId, actionKey, {
+        workDate,
+        minutes: total,
+        description: trimmedDescription,
+      });
+      uncertainKeys.current.delete(fingerprint);
+      if (mountedRef.current) {
+        setHours('');
+        setMinutes('');
+        setDescription('');
+        setSaved(`Saved ${durationLabel(result.entry.minutes)} for ${dateLabel(result.entry.workDate)}.`);
+      }
+      onSaved(submittingGrantId, result.entry);
     } catch (submitError) {
-      // The API refused this key for different work: the next try needs a new one.
-      if (submitError instanceof EmployeeApiError && submitError.kind === 'time_entry_key_reused') pendingKey.current = null;
-      setError(submitErrorMessage(submitError));
+      if (submitError instanceof EmployeeApiError && DEFINITE_REJECTION_KINDS.has(submitError.kind)) {
+        uncertainKeys.current.delete(fingerprint);
+      }
+      if (submitError instanceof EmployeeApiError && submitError.kind === 'unauthorized') {
+        onSignedOut(submitError);
+        return;
+      }
+      if (mountedRef.current) setError(submitErrorMessage(submitError));
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) setSaving(false);
+      onSavingChange?.(false);
     }
   }
 
@@ -267,18 +326,19 @@ function EntryForm({ api, time, onSaved }: { api: EmployeeApi; time: TimeOnlySta
         label="Work date"
         type="date"
         required
+        disabled={saving}
         min={time.earliestWorkDate}
         max={time.latestWorkDate}
         value={workDate}
         error={fieldErrors.workDate}
         onChange={(event) => edit(setWorkDate)(event.target.value)}
       />
-      <fieldset className="space-y-2">
+      <fieldset className="space-y-2" disabled={saving}>
         <legend className="emp-label">Time worked</legend>
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Hours" type="text" inputMode="numeric" value={hours} error={fieldErrors.hours}
+          <Field label="Hours" type="text" inputMode="numeric" disabled={saving} value={hours} error={fieldErrors.hours}
             onChange={(event) => edit(setHours)(event.target.value)} />
-          <Field label="Minutes" type="text" inputMode="numeric" value={minutes} error={fieldErrors.minutes}
+          <Field label="Minutes" type="text" inputMode="numeric" disabled={saving} value={minutes} error={fieldErrors.minutes}
             onChange={(event) => edit(setMinutes)(event.target.value)} />
         </div>
       </fieldset>
@@ -290,6 +350,7 @@ function EntryForm({ api, time, onSaved }: { api: EmployeeApi; time: TimeOnlySta
           rows={3}
           maxLength={500}
           required
+          disabled={saving}
           aria-invalid={fieldErrors.description ? true : undefined}
           aria-describedby={fieldErrors.description ? 'emp-time-description-error' : undefined}
           value={description}
@@ -320,9 +381,10 @@ export function TimeOnlyScreen(): ReactElement {
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedGrantId = searchParams.get('grant');
   const [state, setState] = useState<LoadState>({ status: 'loading' });
+  const [saving, setSaving] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  // Bumped after each saved entry, so the work summary includes it.
-  const [savedCount, setSavedCount] = useState(0);
+  // Bumped per grant after each saved entry, so only that grant's work summary refreshes.
+  const [savedCounts, setSavedCounts] = useState<Record<string, number>>({});
   const retry = useCallback(() => setAttempt((count) => count + 1), []);
 
   useEffect(() => {
@@ -347,11 +409,74 @@ export function TimeOnlyScreen(): ReactElement {
     return () => controller.abort();
   }, [api, attempt, requestedGrantId]);
 
-  const onSaved = useCallback((entry: TimeOnlyEntry) => {
-    setSavedCount((count) => count + 1);
-    setState((current) => current.status === 'ready'
+  const activeGrantId = state.status === 'ready' ? state.time.grant.id : null;
+
+  // Revalidate date limits and entries on focus / tab return (e.g. business-day rollover)
+  // without remounting the form or wiping the contributor's current draft.
+  useEffect(() => {
+    if (!activeGrantId) return;
+    let controller: AbortController | null = null;
+    const revalidate = (): void => {
+      controller?.abort();
+      const nextController = new AbortController();
+      controller = nextController;
+      void api.timeOnly(activeGrantId, nextController.signal).then((refreshed) => {
+        if (nextController.signal.aborted) return;
+        setState((current) => (current.status === 'ready' && current.time.grant.id === activeGrantId
+          ? { ...current, time: refreshed }
+          : current));
+      }, (error: unknown) => {
+        if (nextController.signal.aborted) return;
+        if (error instanceof EmployeeApiError && error.kind === 'unauthorized') {
+          setState((current) => ({
+            status: 'problem',
+            error,
+            destinations: current.status === 'loading' ? null : current.destinations,
+          }));
+        }
+      });
+    };
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') revalidate();
+    };
+    window.addEventListener('focus', revalidate);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      controller?.abort();
+      window.removeEventListener('focus', revalidate);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [api, activeGrantId]);
+
+  const problem = state.status === 'problem' ? problemFor(state.error, { opened: false }) : null;
+
+  // Match SessionProvider: a 401 signs out cleanly rather than flashing "Something went wrong".
+  useEffect(() => {
+    if (problem !== 'signed_out') return;
+    let current = true;
+    void signOut().then((signedOut) => {
+      if (!signedOut && current) {
+        setState((prev) => (prev.status === 'problem' ? { ...prev, error: new EmployeeApiError('server') } : prev));
+      }
+    });
+    return () => {
+      current = false;
+    };
+  }, [problem, signOut]);
+
+  const onSaved = useCallback((grantId: string, entry: TimeOnlyEntry) => {
+    setSavedCounts((counts) => ({ ...counts, [grantId]: (counts[grantId] ?? 0) + 1 }));
+    setState((current) => (current.status === 'ready' && current.time.grant.id === grantId
       ? { ...current, time: { ...current.time, entries: [entry, ...current.time.entries.filter((row) => row.id !== entry.id)] } }
-      : current);
+      : current));
+  }, []);
+
+  const onSignedOut = useCallback((error: EmployeeApiError) => {
+    setState((current) => ({
+      status: 'problem',
+      error,
+      destinations: current.status === 'loading' ? null : current.destinations,
+    }));
   }, []);
 
   const selectGrant = useCallback((id: string) => setSearchParams({ grant: id }, { replace: true }), [setSearchParams]);
@@ -362,9 +487,9 @@ export function TimeOnlyScreen(): ReactElement {
     : state.status === 'loading' ? undefined : grantFor(state.destinations, requestedGrantId);
   const shown = employer ? employerBrand(brand, employer.companyName, employer.demo) : brand;
 
-  if (state.status === 'problem') {
-    const problem = problemFor(state.error, { opened: false });
+  if (state.status === 'problem' && problem) {
     const actions = { onRetry: retry, onSignOut: () => { void signOut(); } };
+    if (problem === 'signed_out') return <BootScreen />;
     if (problem === 'mfa_setup') return <TwoStepScreen kind="setup" {...actions} />;
     if (problem === 'mfa_required') return <TwoStepScreen kind="verify" {...actions} />;
     return (
@@ -399,21 +524,38 @@ export function TimeOnlyScreen(): ReactElement {
             <>
               {state.destinations.timeOnlyGrants.length > 1 && (
                 <Card>
-                  <GrantPicker grants={state.destinations.timeOnlyGrants} selectedId={state.time.grant.id} onSelect={selectGrant} />
+                  <GrantPicker
+                    grants={state.destinations.timeOnlyGrants}
+                    selectedId={state.time.grant.id}
+                    disabled={saving}
+                    onSelect={selectGrant}
+                  />
                 </Card>
               )}
               <Card title={state.time.grant.companyName}>
                 <p className="mb-4 text-neutral-600">
                   This time is used for client costing only. It isn&apos;t paid time and doesn&apos;t create a pay stub.
                 </p>
-                <EntryForm key={state.time.grant.id} api={api} time={state.time} onSaved={onSaved} />
+                <EntryForm
+                  key={state.time.grant.id}
+                  api={api}
+                  time={state.time}
+                  onSaved={onSaved}
+                  onSignedOut={onSignedOut}
+                  onSavingChange={setSaving}
+                />
               </Card>
               <Card title="Submitted time">
                 <EntryList entries={state.time.entries} />
               </Card>
               <section aria-labelledby="emp-time-summary-heading" className="space-y-4">
                 <h2 id="emp-time-summary-heading" className="emp-h2">Work summary</h2>
-                <TimeOnlySummary key={state.time.grant.id} api={api} grantId={state.time.grant.id} refreshKey={savedCount} />
+                <TimeOnlySummary
+                  key={state.time.grant.id}
+                  api={api}
+                  grantId={state.time.grant.id}
+                  refreshKey={savedCounts[state.time.grant.id] ?? 0}
+                />
               </section>
               <OtherViews destinations={state.destinations} />
             </>

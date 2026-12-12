@@ -9,6 +9,7 @@ module TaxReturnDocumentPayload
   def summary(document)
     {
       id: document.id, tax_return_id: document.tax_return_id, tax_client_id: document.tax_client_id,
+      tax_intake_submission_id: document.tax_intake_submission_id,
       category: document.category, filename: document.filename, content_type: document.content_type,
       byte_size: document.byte_size, checksum_sha256: document.checksum_sha256, description: document.description,
       client_visible: document.client_visible, scan_status: document.scan_status,

@@ -1292,7 +1292,7 @@ export function useKioskController({
         .then((res) => {
           if (!onUndoScreen()) return;
           lastActivityRef.current = monotonicNow();
-          send({ type: 'UNDO_OK', worker: res.worker, serverNow: res.server_now, now: monotonicNow() });
+          send({ type: 'UNDO_OK', undoneAction: res.undone_action, worker: res.worker, serverNow: res.server_now, now: monotonicNow() });
         })
         .catch((err: unknown) => {
           if (!onUndoScreen()) return;

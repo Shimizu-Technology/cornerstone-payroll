@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { CircleCheck, CircleX, Power } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -12,7 +12,10 @@ import { ApiError } from '@/services/api';
 import {
   TAX_SWITCH_REASON_MAX_LENGTH, taxPracticeAdminApi, type TaxPracticeSwitch, type TaxSwitchStatus, type TaxSwitchTransition,
 } from '@/services/tax-practice-admin';
+import { PortalAddressSection } from './PortalAddressSection';
 import { readStepUpResponse, stepUpThrownMessage } from './stepUp';
+
+const CLIENT_PORTAL_KEY = 'org.tax_practice.client_portal';
 
 /** What each switch does, and what turning it off means. */
 const SWITCH_COPY: Record<string, { what: string; off: string }> = {
@@ -46,7 +49,7 @@ function failureFor(status: number, code: string | undefined, message: string, l
   return { message: /Nothing was/.test(message) ? message : `${message} Nothing was changed.`, reload: false };
 }
 
-function SwitchCard({ item, organizationId, onChanged }: { item: TaxPracticeSwitch; organizationId: number; onChanged: (status: TaxSwitchStatus | null, message: string) => void }): ReactElement {
+function SwitchCard({ item, organizationId, onChanged, children }: { item: TaxPracticeSwitch; organizationId: number; onChanged: (status: TaxSwitchStatus | null, message: string) => void; children?: ReactNode }): ReactElement {
   const copy = SWITCH_COPY[item.key] ?? { what: '', off: '' };
   const reasonId = useId();
   const [turningOff, setTurningOff] = useState(false);
@@ -149,6 +152,8 @@ function SwitchCard({ item, organizationId, onChanged }: { item: TaxPracticeSwit
       )}
       {!item.permitted && item.activation_blocker && <p className="mt-3 text-sm text-neutral-700">{item.activation_blocker}</p>}
 
+      {item.permitted && children}
+
       {turningOff && (
         <form noValidate onSubmit={turnOff} className="mt-4 space-y-3 rounded-xl border border-warning-200 bg-warning-50 p-3">
           <p className="text-sm text-warning-950">{copy.off}</p>
@@ -243,7 +248,11 @@ export function TaxSwitchesSection({ organizationId, onLoaded, onSwitched }: Tax
       ) : (
         <div className="space-y-3">
           {status.module_switches.map((item) => (
-            <SwitchCard key={item.key} item={item} organizationId={organizationId} onChanged={onChanged} />
+            <SwitchCard key={item.key} item={item} organizationId={organizationId} onChanged={onChanged}>
+              {item.key === CLIENT_PORTAL_KEY && (
+                <PortalAddressSection organizationId={organizationId} clientPortalActive={item.on} onSaved={(message) => onChanged(null, message)} />
+              )}
+            </SwitchCard>
           ))}
         </div>
       )}

@@ -17,7 +17,7 @@ class StagingOutboundPolicy
   class Blocked < StandardError; end
   class ConfigurationError < Blocked; end
   LABEL = "STAGING – DO NOT ISSUE OR FILE"
-  KNOWN_PRODUCTION_HOSTS = %w[cornerstone-payroll-api.onrender.com cornerstone-payroll.onrender.com aire-services-api.onrender.com aire-services.onrender.com payroll.shimizu-technology.com aire-services-guam.netlify.app app.aireservicesguam.com].freeze
+  KNOWN_PRODUCTION_HOSTS = %w[cornerstone-payroll-api.onrender.com cornerstone-payroll.onrender.com cornerstone-payroll-employee-api.onrender.com cornerstone-payroll-usw.onrender.com cornerstone-payroll-usw-employee-api.onrender.com aire-services-api.onrender.com aire-services.onrender.com payroll.shimizu-technology.com cornerstone-payroll.netlify.app cornerstone-payroll-employee.netlify.app aire-services-guam.netlify.app app.aireservicesguam.com].freeze
   DATABASE_SETTINGS = %w[DATABASE_URL RLS_DATABASE_URL MIGRATION_DATABASE_URL CACHE_DATABASE_URL QUEUE_DATABASE_URL CABLE_DATABASE_URL CACHE_MIGRATION_DATABASE_URL QUEUE_MIGRATION_DATABASE_URL CABLE_MIGRATION_DATABASE_URL MIGRATION_CACHE_DATABASE_URL MIGRATION_QUEUE_DATABASE_URL MIGRATION_CABLE_DATABASE_URL].freeze
 
   class << self
@@ -59,6 +59,23 @@ class StagingOutboundPolicy
       end
       LocalDeployment.validate!(env: env)
       true
+    end
+
+    # Rate-limit counters stay process-local unless staging names its own Redis.
+    # Like the database hosts, the host must be on STAGING_REDIS_HOSTS and never
+    # on PRODUCTION_REDIS_HOSTS, so a copied production Key Value URL fails boot.
+    def validate_rate_limit_store!(env)
+      value = env["RACK_ATTACK_REDIS_URL"].to_s
+      return if value.empty?
+
+      uri = URI.parse(value)
+      host = uri.host.to_s.downcase
+      allowed = list("STAGING_REDIS_HOSTS", env)
+      denied = list("PRODUCTION_REDIS_HOSTS", env)
+      valid = %w[redis rediss].include?(uri.scheme) && !host.empty? && allowed.include?(host) && !denied.include?(host) && !KNOWN_PRODUCTION_HOSTS.include?(host)
+      raise ConfigurationError, "RACK_ATTACK_REDIS_URL must use a host in STAGING_REDIS_HOSTS and not in PRODUCTION_REDIS_HOSTS" unless valid
+    rescue URI::InvalidURIError
+      raise ConfigurationError, "Invalid RACK_ATTACK_REDIS_URL in staging"
     end
 
     def list(name, env)
@@ -184,6 +201,7 @@ class StagingOutboundPolicy
       ].each do |name|
         raise ConfigurationError, "Remove #{name} in staging" unless env[name].to_s.empty?
       end
+      validate_rate_limit_store!(env)
       scanner = env["UPLOAD_SCANNER"].to_s.strip.downcase
       unless scanner.empty? || scanner == "noop"
         raise ConfigurationError, "Remove UPLOAD_SCANNER or set UPLOAD_SCANNER=noop in staging"

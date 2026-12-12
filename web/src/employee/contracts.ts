@@ -108,6 +108,11 @@ export interface EmployeeContextInfo {
   };
   /** Present only for a time supervisor who also works here: their team review, same sign-in (#874). */
   supervisorWorkspaceUrl?: string;
+  /**
+   * The Terms and Privacy Notice in effect, and whether this employee agreed to
+   * them. Absent in a support view and before any terms are published.
+   */
+  terms?: EmployeeTerms & { accepted: boolean };
 }
 
 export function parseContext(data: unknown): EmployeeContextInfo {
@@ -134,7 +139,36 @@ export function parseContext(data: unknown): EmployeeContextInfo {
       deliveryConsent: bool(features.delivery_consent),
     },
     ...(supervisorWorkspaceUrl ? { supervisorWorkspaceUrl } : {}),
+    ...termsStatus(body.terms),
   };
+}
+
+// GET /public/employee_terms (Public::EmployeeTermsController), and the
+// terms in GET /employee/context.
+export interface EmployeeTerms {
+  version: string;
+  title: string;
+  termsUrl: string;
+  privacyUrl: string;
+}
+
+function safeDocumentUrl(value: unknown): value is string {
+  return typeof value === 'string' && !/[\\\s]/.test(value) && /^(https:\/\/[^/]+|\/[^/])/.test(value);
+}
+
+export function parseEmployeeTerms(terms: unknown): EmployeeTerms | null {
+  const body = record(terms);
+  if (!body) return null;
+  const { version, title, terms_url: termsUrl, privacy_url: privacyUrl } = body;
+  if (typeof version !== 'string' || !version || typeof title !== 'string' ||
+      !safeDocumentUrl(termsUrl) || !safeDocumentUrl(privacyUrl)) return null;
+  return { version, title, termsUrl, privacyUrl };
+}
+
+function termsStatus(value: unknown): { terms?: EmployeeContextInfo['terms'] } {
+  const status = record(value);
+  const terms = status && parseEmployeeTerms(status);
+  return terms ? { terms: { ...terms, accepted: status.accepted === true } } : {};
 }
 
 function httpsOrLocalUrl(value: unknown): string | null {
@@ -812,6 +846,16 @@ export interface ActiveDeliveryConsent {
   matchesCurrentDisclosure: boolean;
 }
 
+/**
+ * The email confirming a withdrawal: being sent, sent, or not sent (reason
+ * "email_not_verified" when there's no verified email on file). Null when
+ * none is owed.
+ */
+export interface WithdrawalConfirmation {
+  status: 'sending' | 'sent' | 'not_sent';
+  reason: string | null;
+}
+
 export interface DeliveryConsentItem {
   kind: DeliveryConsentKind;
   status: DeliveryConsentStatus;
@@ -819,6 +863,7 @@ export interface DeliveryConsentItem {
   paperChosenAt: string | null;
   activeConsent: ActiveDeliveryConsent | null;
   lastWithdrawnAt: string | null;
+  withdrawalConfirmation: WithdrawalConfirmation | null;
   disclosure: DeliveryDisclosure | null;
   requiresAccessProof: boolean;
   emailNoticeLockedOn: boolean;
@@ -855,6 +900,13 @@ function parseDisclosure(value: unknown): DeliveryDisclosure | null {
   };
 }
 
+function parseWithdrawalConfirmation(value: unknown): WithdrawalConfirmation | null {
+  const row = record(value);
+  const status = oneOf(row?.status, ['sending', 'sent', 'not_sent'] as const);
+  if (!row || !status) return null;
+  return { status, reason: text(row.reason) };
+}
+
 function parseActiveConsent(value: unknown): ActiveDeliveryConsent | null {
   const row = record(value);
   const consentId = id(row?.id);
@@ -889,6 +941,7 @@ export function parseDeliveryConsents(data: unknown): DeliveryConsentsState {
       paperChosenAt: text(row.paper_chosen_at),
       activeConsent: parseActiveConsent(row.active_consent),
       lastWithdrawnAt: text(row.last_withdrawn_at),
+      withdrawalConfirmation: parseWithdrawalConfirmation(row.withdrawal_confirmation),
       disclosure: parseDisclosure(row.disclosure),
       requiresAccessProof: kind === 'w2gu' || bool(row.requires_access_proof),
       emailNoticeLockedOn: bool(row.email_notice_locked_on),

@@ -59,10 +59,11 @@ module PracticeOperationsPayload
     }
   end
 
-  def daily_task(task)
+  def daily_task(task, assigned_to_name: nil, reviewed_by_name: nil)
     {
       id: task.id, task_date: task.task_date, title: task.title, description: task.description, priority: task.priority,
       status: task.status, done: task.done?, position: task.position, due_on: task.due_on, assigned_to_id: task.assigned_to_id,
+      assigned_to_name: assigned_to_name, reviewed_by_name: reviewed_by_name,
       created_by_id: task.created_by_id, completed_at: task.completed_at, completed_by_id: task.completed_by_id,
       tax_client_id: task.tax_client_id, tax_client_name: task.tax_client&.display_name,
       practice_service_type_id: task.practice_service_type_id, tax_return_id: task.tax_return_id,

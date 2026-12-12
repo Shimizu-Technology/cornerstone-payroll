@@ -63,6 +63,7 @@ class CreateTimekeepingTimeOnlyTables < ActiveRecord::Migration[8.1]
           status = 'revoked'
           AND revoked_at IS NOT NULL
           AND revoked_by_user_id IS NOT NULL
+          AND revocation_reason IS NOT NULL
           AND char_length(btrim(revocation_reason)) BETWEEN 1 AND 500
         )
       SQL

@@ -84,6 +84,22 @@ RSpec.describe "Api::V1::TaxPractice::Context", type: :request do
     expect(payroll_entry_actions.grep(/tax_practice/)).to be_empty
   end
 
+  it "says whether the Tax Client Portal is on, so Staff Portal Access stays dark until it is (#990)" do
+    grant!(tax_only, tax_role: "admin")
+    workspace_on!
+
+    get context_path, headers: sign_in(tax_only)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body["client_portal_active"]).to be(false)
+
+    TenantScope.as_system(reason: "Spec client portal switch") do
+      OrganizationModuleSwitch.create!(organization: organization, key: OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY,
+        turned_on_at: Time.current)
+    end
+    get context_path, headers: sign_in(tax_only)
+    expect(response.parsed_body["client_portal_active"]).to be(true)
+  end
+
   it "fails closed with 503 when Tax isolation readiness fails, before authentication" do
     allow(RlsDatabase).to receive(:verify_isolated_runtime!)
       .and_raise(RlsDatabase::IsolatedRuntimeNotReadyError, "not ready")

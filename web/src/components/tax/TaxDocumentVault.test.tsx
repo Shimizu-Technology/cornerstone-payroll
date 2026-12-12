@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
@@ -31,7 +31,7 @@ describe('Tax Documents Vault', () => {
     await screen.findByText('sample-w2.pdf');
     const big = new File(['x'], 'big-scan.pdf', { type: 'application/pdf' });
     Object.defineProperty(big, 'size', { value: 51 * 1024 * 1024 });
-    await userEvent.upload(screen.getByLabelText('Choose a file'), big);
+    await userEvent.upload(screen.getByLabelText('Choose files'), big);
     expect(screen.getByText(/big-scan.pdf is 51.0 MB. Files can be up to 50 MB/)).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: /^Upload$/ }));
     expect(mocks.api.uploadDocument).not.toHaveBeenCalled();
@@ -44,8 +44,8 @@ describe('Tax Documents Vault', () => {
     const checkbox = screen.getByRole('checkbox', { name: /Show to the client in their portal/ }) as HTMLInputElement;
     expect(checkbox.checked).toBe(false);
     const file = new File(['%PDF'], 'sample-1099.pdf', { type: 'application/pdf' });
-    await userEvent.upload(screen.getByLabelText('Choose a file'), file);
-    await userEvent.selectOptions(screen.getByLabelText('What is it?'), '1099');
+    await userEvent.upload(screen.getByLabelText('Choose files'), file);
+    await userEvent.selectOptions(screen.getByLabelText('What is sample-1099.pdf?'), '1099');
     await userEvent.click(screen.getByRole('button', { name: /^Upload$/ }));
     await waitFor(() => expect(mocks.api.uploadDocument).toHaveBeenCalledWith(71, file, { category: '1099', description: undefined, client_visible: false }));
     expect(await screen.findByText(/sample-1099.pdf was uploaded/)).toBeTruthy();
@@ -56,7 +56,7 @@ describe('Tax Documents Vault', () => {
     mocks.api.uploadDocument.mockRejectedValue(new ApiError('Unavailable', 503, undefined, { code: 'tax_document_uploads_unavailable' }));
     render(<TaxDocumentVault returnId={71} />);
     await screen.findByText('sample-w2.pdf');
-    await userEvent.upload(screen.getByLabelText('Choose a file'), new File(['%PDF'], 'scan.pdf', { type: 'application/pdf' }));
+    await userEvent.upload(screen.getByLabelText('Choose files'), new File(['%PDF'], 'scan.pdf', { type: 'application/pdf' }));
     await userEvent.click(screen.getByRole('button', { name: /^Upload$/ }));
     expect(await screen.findByText(/Uploads are paused because the virus scanner or document storage isn’t ready/)).toBeTruthy();
   });
@@ -73,10 +73,10 @@ describe('Tax Documents Vault', () => {
     expect(buttons.every((button) => button.disabled)).toBe(true);
     expect(within(list).getByText('Blocked: virus found')).toBeTruthy();
     expect(within(list).getByText('Scan failed')).toBeTruthy();
-    expect(within(list).getByText(/opens once the malware scan finds it clean/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Check again/ })).toBeTruthy();
-    // Rescan appears only for failed (error) scans, never for pending, infected, or clean files.
-    const rescanButtons = within(list).getAllByRole('button', { name: /^Rescan$/ });
+    expect(within(list).getByText(/opens once the virus check finds it clean/)).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /Check again/ }).length).toBeGreaterThanOrEqual(2);
+    // Check again appears only once inside the document list for failed (error) scans, never for pending, infected, or clean files.
+    const rescanButtons = within(list).getAllByRole('button', { name: /^Check again$/ });
     expect(rescanButtons).toHaveLength(1);
     expect(screen.queryByRole('button', { name: /mark clean/i })).toBeNull();
   });
@@ -89,13 +89,14 @@ describe('Tax Documents Vault', () => {
     mocks.api.rescanDocument.mockResolvedValueOnce(document({ id: 95, filename: 'failed.pdf', scan_status: 'pending', downloadable: false }));
 
     render(<TaxDocumentVault returnId={71} />);
-    await userEvent.click(await screen.findByRole('button', { name: /^Rescan$/ }));
+    const list = await screen.findByRole('list', { name: 'Documents on this return' });
+    await userEvent.click(within(list).getByRole('button', { name: /^Check again$/ }));
     expect(await screen.findByText(/Rescanning is paused because the virus scanner or document storage isn’t ready/)).toBeTruthy();
 
-    await userEvent.click(screen.getByRole('button', { name: /^Rescan$/ }));
+    await userEvent.click(within(list).getByRole('button', { name: /^Check again$/ }));
     await waitFor(() => expect(mocks.api.rescanDocument).toHaveBeenCalledWith(71, 95));
     expect(await screen.findByText('Checking for viruses')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /^Rescan$/ })).toBeNull();
+    expect(within(list).queryByRole('button', { name: /^Check again$/ })).toBeNull();
   });
 
   it('downloads a clean file through a short-lived link', async () => {
@@ -128,6 +129,127 @@ describe('Tax Documents Vault', () => {
     mocks.api.updateDocument.mockResolvedValueOnce(document({ client_visible: true, category: 'id' }));
     await userEvent.selectOptions(screen.getByLabelText('Category'), 'id');
     expect(mocks.api.updateDocument).toHaveBeenLastCalledWith(71, 91, { category: 'id' });
+  });
+
+  it('queues several files (picked or dropped), each with its own type, and uploads them one by one with a status each', async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    mocks.api.uploadDocument
+      .mockResolvedValueOnce(document({ id: 101, filename: 'client-w-2.pdf', scan_status: 'pending', downloadable: false }))
+      .mockRejectedValueOnce(new ApiError('Unavailable', 503, undefined, { code: 'tax_document_storage_unavailable' }))
+      .mockResolvedValueOnce(document({ id: 103, filename: 'photo-id.png', content_type: 'image/png', category: 'id', scan_status: 'pending', downloadable: false }));
+    render(<TaxDocumentVault returnId={71} />);
+    await screen.findByText('sample-w2.pdf');
+    expect(screen.getByLabelText('Choose files').hasAttribute('multiple')).toBe(true);
+    expect(screen.getByText('Choose files').tagName).toBe('LABEL');
+
+    const w2 = new File(['%PDF'], 'client-w-2.pdf', { type: 'application/pdf' });
+    const k1 = new File(['%PDF'], 'k1-statement.pdf', { type: 'application/pdf' });
+    await userEvent.upload(screen.getByLabelText('Choose files'), [w2, k1]);
+    const photo = new File(['png'], 'photo-id.png', { type: 'image/png' });
+    fireEvent.drop(screen.getByTestId('tax-document-dropzone'), { dataTransfer: { files: [photo] } });
+
+    const queue = screen.getByRole('list', { name: 'Files to upload' });
+    expect(within(queue).getAllByRole('listitem')).toHaveLength(3);
+    expect((screen.getByLabelText('What is client-w-2.pdf?') as HTMLSelectElement).value).toBe('w2');
+    await userEvent.selectOptions(screen.getByLabelText('What is photo-id.png?'), 'id');
+    await userEvent.click(screen.getByRole('button', { name: 'Upload 3 files' }));
+
+    await waitFor(() => expect(mocks.api.uploadDocument).toHaveBeenCalledTimes(3));
+    expect(mocks.api.uploadDocument).toHaveBeenNthCalledWith(1, 71, w2, { category: 'w2', description: undefined, client_visible: false });
+    expect(mocks.api.uploadDocument).toHaveBeenNthCalledWith(3, 71, photo, { category: 'id', description: undefined, client_visible: false });
+    expect(await screen.findByText('2 files were uploaded. Each can be opened once the virus check finds it clean.')).toBeTruthy();
+    // The failed file stays queued with its reason; the uploaded ones join the list and the newest scrolls into view.
+    const remaining = screen.getByRole('list', { name: 'Files to upload' });
+    expect(within(remaining).getByText('k1-statement.pdf')).toBeTruthy();
+    expect(within(remaining).getByText('Not uploaded')).toBeTruthy();
+    expect(within(remaining).getByText(/Document storage is briefly unavailable/)).toBeTruthy();
+    const list = screen.getByRole('list', { name: 'Documents on this return' });
+    expect(within(list).getByText('photo-id.png')).toBeTruthy();
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+    expect(scrollIntoView.mock.contexts[0]).toBe(globalThis.document.getElementById('tax-document-row-103'));
+  });
+
+  it('previews only clean PDFs and images, from a blob URL revoked on close', async () => {
+    mocks.api.listDocuments.mockResolvedValue({ documents: [
+      document(),
+      document({ id: 93, filename: 'pending.pdf', scan_status: 'pending', downloadable: false }),
+      document({ id: 94, filename: 'infected.pdf', scan_status: 'infected', downloadable: false }),
+      document({ id: 95, filename: 'not-scanned.png', content_type: 'image/png', scan_status: 'not_scanned', downloadable: false }),
+      document({ id: 96, filename: 'workbook.xlsx', content_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    ], nextAfterId: null });
+    mocks.api.documentDownloadUrl.mockResolvedValue({ url: 'https://storage.example.test/signed-inline', disposition: 'inline', expires_in: 60, expires_at: '' });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, blob: () => Promise.resolve(new Blob(['%PDF'])) });
+    vi.stubGlobal('fetch', fetchMock);
+    const createObjectURL = vi.fn(() => 'blob:preview-1');
+    const revokeObjectURL = vi.fn();
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+    try {
+      render(<TaxDocumentVault returnId={71} />);
+      await screen.findByText('pending.pdf');
+      expect(screen.getAllByRole('button', { name: /^Preview / })).toHaveLength(1);
+      for (const name of ['pending.pdf', 'infected.pdf', 'not-scanned.png', 'workbook.xlsx']) {
+        expect(screen.queryByRole('button', { name: `Preview ${name}` })).toBeNull();
+      }
+
+      await userEvent.click(screen.getByRole('button', { name: 'Preview sample-w2.pdf' }));
+      const dialog = screen.getByRole('dialog', { name: 'Preview sample-w2.pdf' });
+      const frame = await within(dialog).findByTitle('Preview of sample-w2.pdf');
+      expect(frame.getAttribute('src')).toBe('blob:preview-1');
+      expect(mocks.api.documentDownloadUrl).toHaveBeenCalledWith(71, 91, 'inline');
+      expect(fetchMock).toHaveBeenCalledWith('https://storage.example.test/signed-inline', expect.objectContaining({ credentials: 'omit' }));
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+      await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith('blob:preview-1'));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('rejects non-HTTP preview links and surfaces non-OK HTTP storage errors instead of falling back to an iframe', async () => {
+    mocks.api.documentDownloadUrl.mockResolvedValueOnce({ url: 'javascript:alert(1)', disposition: 'inline', expires_in: 60, expires_at: '' });
+    mocks.api.documentDownloadUrl.mockResolvedValueOnce({ url: 'local-tax-vault://bucket/doc.pdf', disposition: 'inline', expires_in: 60, expires_at: '' });
+    mocks.api.documentDownloadUrl.mockResolvedValueOnce({ url: 'https://storage.example.test/expired', disposition: 'inline', expires_in: 60, expires_at: '' });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 403 });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      render(<TaxDocumentVault returnId={71} />);
+      await screen.findByText('sample-w2.pdf');
+
+      // javascript: URL is rejected before fetch or iframe render
+      await userEvent.click(screen.getByRole('button', { name: 'Preview sample-w2.pdf' }));
+      let dialog = screen.getByRole('dialog', { name: 'Preview sample-w2.pdf' });
+      expect(await within(dialog).findByText(/preview couldn’t load/i)).toBeTruthy();
+      expect(within(dialog).queryByTitle('Preview of sample-w2.pdf')).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+
+      // local-tax-vault:// URL is rejected cleanly
+      await userEvent.click(screen.getByRole('button', { name: 'Preview sample-w2.pdf' }));
+      dialog = screen.getByRole('dialog', { name: 'Preview sample-w2.pdf' });
+      expect(await within(dialog).findByText(/preview couldn’t load/i)).toBeTruthy();
+      expect(within(dialog).queryByTitle('Preview of sample-w2.pdf')).toBeNull();
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+
+      // 403 HTTP error surfaces error alert instead of falling back to iframe src
+      await userEvent.click(screen.getByRole('button', { name: 'Preview sample-w2.pdf' }));
+      dialog = screen.getByRole('dialog', { name: 'Preview sample-w2.pdf' });
+      expect(await within(dialog).findByText(/preview couldn’t load/i)).toBeTruthy();
+      expect(within(dialog).queryByTitle('Preview of sample-w2.pdf')).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('shows the batch limit message when more than 20 files are queued at once', async () => {
+    render(<TaxDocumentVault returnId={71} />);
+    await screen.findByText('sample-w2.pdf');
+    const twentyTwo = Array.from({ length: 22 }, (_, idx) => new File(['%PDF'], `file-${idx + 1}.pdf`, { type: 'application/pdf' }));
+    await userEvent.upload(screen.getByLabelText('Choose files'), twentyTwo);
+    expect(screen.getByText(/Up to 20 files go up at a time/)).toBeTruthy();
+    const queue = screen.getByRole('list', { name: 'Files to upload' });
+    expect(within(queue).getAllByRole('listitem')).toHaveLength(20);
   });
 
   it('reports a failed “show more” in an error alert, not a success one', async () => {
