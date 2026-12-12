@@ -12,6 +12,7 @@ RSpec.describe "Clerk MFA route coverage" do
       api/v1/public/employee_terms
       api/v1/public/w9_invites
       api/v1/public/website_forms
+      api/v1/public/tax_intake
       api/v1/assisted_w4/sessions
       api/v1/employee_portal/activations
       api/v1/kiosk/kiosks
@@ -28,6 +29,10 @@ RSpec.describe "Clerk MFA route coverage" do
     # and short worker session (PIN), never a Clerk user, so it has no MFA hook.
     # api/v1/internal/tax_staff_access authenticates via X-Shared-Secret and
     # enforces MfaPolicy.verified_second_factor? directly in TaxStaffAccess::Verifier.
+    # api/v1/public/tax_intake is anonymous Public Personal Tax Intake (#987): it
+    # inherits ActionController::API with no Clerk user, resolves the tenant from
+    # the site Origin, and accepts uploads only with its submission-bound token.
+    # Its staff review queue (api/v1/tax_practice/intake_submissions) is Clerk + MFA.
     clerk_routes = []
 
     Rails.application.routes.routes.each do |route|
@@ -63,8 +68,10 @@ RSpec.describe "Clerk MFA route coverage" do
       "/api/v1/tax_portal/account_links", "/api/v1/tax_portal/account_links/:id/revoke",
       "/api/v1/tax_practice/clients/:client_id/portal_access",
       "/api/v1/tax_practice/clients/:client_id/portal_access/invitations",
-      "/api/v1/tax_practice/clients/:client_id/portal_access/:id/revoke"
+      "/api/v1/tax_practice/clients/:client_id/portal_access/:id/revoke",
+      "/api/v1/tax_practice/intake_submissions", "/api/v1/tax_practice/intake_submissions/:id/approve_new"
     )
+    expect(clerk_routes).not_to include("/api/v1/public/tax_intake/submissions")
   end
 
   it "never lets Tax Practice or Website admin disable Clerk authentication" do

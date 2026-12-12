@@ -70,7 +70,7 @@ RSpec.describe "Tax return documents database guards", :rls do
 
   it "registers the table and its guards as isolated Tax objects, outside every Payroll set" do
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include("tax_return_documents")
-    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(24)
+    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(25)
     expect(RlsTables::PROTECTED_TABLES.size).to eq(267)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(6)
     expect(RlsTables::PROTECTED_TABLES).not_to include("tax_return_documents")
@@ -79,8 +79,8 @@ RSpec.describe "Tax return documents database guards", :rls do
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(10)
     status = RlsDatabase.isolated_table_status(connection).find { |row| row["table"] == "tax_return_documents" }
     expect(status).to include("installed" => true, "enabled" => true, "forced" => true, "policy" => true,
-      "policies" => %w[tax_isolation:*:restrictive tax_portal_insert:a:permissive tax_portal_select:r:permissive
-        tax_staff:*:permissive tax_system:*:permissive])
+      "policies" => %w[tax_intake_insert:a:permissive tax_intake_select:r:permissive tax_isolation:*:restrictive
+        tax_portal_insert:a:permissive tax_portal_select:r:permissive tax_staff:*:permissive tax_system:*:permissive])
     portal = connection.select_value("SELECT qual FROM pg_policies WHERE tablename = 'tax_return_documents' " \
       "AND policyname = 'tax_portal_select'")
     expect(portal).to include("client_visible = true", "scan_status", "'clean'", "upload_source", "'portal'",
