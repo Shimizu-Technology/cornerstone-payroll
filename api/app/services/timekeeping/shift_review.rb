@@ -2953,6 +2953,9 @@ module Timekeeping
     def serialize_decision(decision, supervisor_view: false)
       metadata = Timekeeping::ReviewVisibility.project_decision_metadata(metadata: decision.metadata)
       SUPERVISOR_HIDDEN_DECISION_METADATA_KEYS.each { |key| metadata.delete(key) } if supervisor_view
+      # Server-side diff state for reapproval_reason: it holds every same-week shift's id and
+      # times, in or out of the reviewer's group, so it is never serialized.
+      metadata.delete("material_components")
       {
         "id" => decision.id.to_s,
         "shift_id" => decision.shift_id.to_s,

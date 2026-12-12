@@ -3242,7 +3242,7 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       state["reapproval_reason"]
     end
 
-    before { setup_groups_and_shifts! }
+    before { @ctx = setup_groups_and_shifts! }
 
     it "keeps Monday approved through ordinary same-day and same-week punches, and resets it only when the week crosses 40 hours" do
       monday = b1_shift!("2026-12-14 08:00", "2026-12-14 08:02")
@@ -3350,6 +3350,93 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
         expect(response).to have_http_status(:created), response.body
       end
       expect_needs_reapproval(monday, changes: [ "correction" ])
+    end
+
+    it "never discloses an out-of-group neighbor's id or times when it causes a re-approval, in the reason or in decision metadata" do
+      ctx = @ctx
+      worker = create(:employee, company: company, department: nil, first_name: "Maya", last_name: "Cross", employment_type: "hourly")
+      make = nil
+      TenantScope.with_company(company.id) do
+        activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+        subject = TimekeepingClockSubject.create!(company: company, employee: worker, subject_kind: "employee")
+        site = TimekeepingSite.find(ctx[:site_id])
+        category = TimekeepingWorkCategory.find(ctx[:category_id])
+        assignment = TimekeepingWorkerAssignment.create!(
+          company: company, clock_subject: subject, employee: worker, review_group_id: ctx[:north_group_id], version: 1,
+          status: "active", assigned_by_user: org_admin, assigned_at: guam_zone.local(2026, 11, 28).utc
+        )
+        TimekeepingWorkerAssignmentSite.create!(company: company, worker_assignment: assignment, site: site)
+        TimekeepingWorkerAssignmentCategory.create!(company: company, worker_assignment: assignment, work_category: category)
+        user = create(:user, role: :portal_employee, organization: organization, company: company, name: "Maya Cross",
+          email: "maya.cross@demo-clock.example", clerk_id: "user_rev_b1_maya")
+        link = EmployeeAccountLink.create!(user: user, company: company, employee: worker, status: "active")
+
+        make = lambda do |from, to, group_id, suffix|
+          TenantScope.with_company(company.id) do
+            in_at = guam_zone.parse(from)
+            out_at = guam_zone.parse(to)
+            shift = TimekeepingShift.create!(
+              company: company, clock_subject: subject, module_switch: activation, status: "completed", entry_source: "manual_recovery",
+              clocked_in_at: in_at.utc, clocked_out_at: out_at.utc, clock_in_work_date: in_at.to_date, clock_out_work_date: out_at.to_date,
+              workweek_started_on: in_at.to_date - in_at.to_date.wday.days, timezone: "Pacific/Guam",
+              worked_seconds: TimekeepingShift.rounded_interval_seconds(in_at.utc, out_at.utc)
+            )
+            punch = TimekeepingPunch.create!(
+              company: company, clock_subject: subject, employee: worker, shift: shift, module_switch: activation, actor_user: user,
+              employee_account_link: link, punch_type: "clock_in", capture_channel: "phone", occurred_at: in_at.utc,
+              work_date: in_at.to_date, workweek_started_on: shift.workweek_started_on, timezone: "Pacific/Guam",
+              client_action_key: "b1-scope-#{suffix}"
+            )
+            TimekeepingWorkChoiceRecord.create!(
+              company: company, clock_subject: subject, employee: worker, shift: shift, punch: punch, punch_type: "clock_in",
+              module_switch: activation, worker_assignment: assignment, assignment_version: assignment.version, site: site,
+              work_category: category, review_group_id: group_id, capture_channel: "phone", actor_user: user,
+              employee_account_link: link, site_name_snapshot: site.name, work_category_name_snapshot: category.name,
+              recorded_at: in_at.utc, work_date: in_at.to_date, timezone: "Pacific/Guam", client_action_key: punch.client_action_key
+            )
+            shift.id
+          end
+        end
+      end
+
+      in_group_id = make.call("2026-12-14 08:00", "2026-12-14 12:00", ctx[:north_group_id], "n")
+      b1_approve!(in_group_id)
+      expect_approved(in_group_id)
+
+      # A South shift the same Monday takes the day over the 5-hour meal line.
+      out_of_group_id = make.call("2026-12-14 13:00", "2026-12-14 15:00", ctx[:south_group_id], "s1")
+      state = b1_state(in_group_id)
+      expect(state["current_review_status"]).to eq("pending")
+      expect(state["reapproval_reason"]["changes"]).to include("meal")
+      expect(state["reapproval_reason"]["caused_by"]).to eq([ "another shift outside your review group" ])
+
+      travel_to(review_now) do
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{in_group_id}/decisions",
+          params: {
+            action_key: "b1-scope-reapprove", review_status: "approved", reason: "Checked again",
+            expected_correction_revision: 0, expected_decision_number: 1,
+            expected_revision_token: state.dig("source_revision", "revision_token")
+          }.to_json,
+          headers: staff_headers(manager_north)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("decision", "metadata")).not_to have_key("material_components")
+        expect(response.parsed_body.dig("shift", "current_decision", "metadata")).not_to have_key("material_components")
+        expect(response.body).not_to include("material_components")
+      end
+
+      # Another South shift that day: a second reset, so the history holds two approvals to inspect.
+      late_out_of_group_id = make.call("2026-12-14 16:00", "2026-12-14 17:00", ctx[:south_group_id], "s2")
+      detail = b1_state(in_group_id)
+      raw = detail.to_json
+      expect(detail["reapproval_reason"]["caused_by"]).to eq([ "another shift outside your review group" ])
+      expect(detail["decisions"].size).to eq(2)
+      detail["decisions"].each { |decision| expect(decision["metadata"]).not_to have_key("material_components") }
+      expect(raw).not_to include("material_components")
+      # None of the South shifts' ids or times appear anywhere in the reviewer's view.
+      [ out_of_group_id, late_out_of_group_id ].each { |id| expect(raw).not_to include("\"#{id}\"") }
+      expect(raw).not_to include("T03:00:00")
+      expect(raw).not_to include("T06:00:00")
+      expect(raw).not_to include("1:00 PM")
     end
 
     it "keeps approvals recorded before this change covering the shift until something real changes, then explains generally" do
