@@ -1398,7 +1398,7 @@ Done Dec 12, 04:55–06:30 UTC, for a window the same evening. Nothing changed o
 
 Re-pin again, and repeat this table, if production deploys before C2.
 
-### 10.9 Gaps closed before the window (Dec 12, 19:40–20:30 ChST)
+### 10.9 Gaps closed before the window (Dec 12, 19:40–20:05 ChST)
 
 Leon asked to close every open item before tonight's window rather than list them. Nothing in Singapore changed. Production was only read: Render deploy lists and env var names, two read-only SQL sessions over SSH (audit and kiosk activity), and a child branch as the copy source.
 
