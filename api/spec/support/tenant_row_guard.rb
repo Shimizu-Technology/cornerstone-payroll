@@ -17,28 +17,31 @@ module TenantRowGuard
   def self.counts
     TenantScope.as_system(reason: "Check non-transactional spec cleanup") do
       ApplicationRecord.uncached do
-        ApplicationRecord.with_connection { |connection| connection.select_one(COUNT_SQL) }
+        ApplicationRecord.with_connection { |connection| connection.select_one(COUNT_SQL, "Tenant row guard") }
       end
     end
   end
 
   def self.check(example)
     before = counts
+    # RSpec records example and after-hook failures and returns here to collect
+    # additional failures. If an around hook itself raises, let it propagate
+    # without masking it with a query against a possibly broken schema.
     example.run
-  ensure
-    if before
-      changes = counts.filter_map do |table, count|
-        "#{table} #{before.fetch(table)} -> #{count}" unless before.fetch(table) == count
-      end
-      unless changes.empty?
-        raise RSpec::Expectations::ExpectationNotMetError, <<~MESSAGE
-          Non-transactional spec leaked tenant rows at #{example.location} (#{example.full_description})
-          #{changes.join(", ")}
-          Create rows inside the rolled_back block or clean up explicitly.
-          See the rollback in spec/migrations/create_company_module_switches_spec.rb.
-        MESSAGE
-      end
+
+    changes = counts.filter_map do |table, count|
+      original = before.fetch(table)
+      "#{table} #{original} -> #{count}" unless original == count
     end
+    return if changes.empty?
+
+    raise RSpec::Expectations::ExpectationNotMetError, <<~MESSAGE
+      Non-transactional spec leaked tenant rows at #{example.location} (#{example.full_description})
+      #{changes.join(", ")}
+      Create rows inside the rolled_back block or clean up explicitly.
+      See the rolled_back helper in spec/migrations/create_certified_payroll_projects_and_classifications_spec.rb
+      or the inline rollback in spec/migrations/create_company_module_switches_spec.rb.
+    MESSAGE
   end
 end
 

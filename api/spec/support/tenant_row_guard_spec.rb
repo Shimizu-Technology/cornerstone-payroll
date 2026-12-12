@@ -5,7 +5,7 @@ require "rails_helper"
 # Exercise the guard inside the normal fixture transaction so even the
 # deliberately leaked rows disappear when the outer example finishes.
 RSpec.describe TenantRowGuard, :rls do
-  let(:probe) { instance_double(RSpec::Core::Example, location: "probe_spec.rb:12", full_description: "fixture cleanup") }
+  let(:probe) { instance_double(RSpec::Core::Example::Procsy, location: "probe_spec.rb:12", full_description: "fixture cleanup") }
 
   it "reports the source and only the tables still changed after rollback" do
     before = described_class.counts
@@ -28,14 +28,37 @@ RSpec.describe TenantRowGuard, :rls do
     end
   end
 
-  it "accepts fixtures created inside the rollback block" do
-    allow(probe).to receive(:run) do
-      ApplicationRecord.transaction(requires_new: true) do
-        TenantScope.as_system(reason: "Roll back a migration fixture") { create(:company) }
-        raise ActiveRecord::Rollback
+  describe "RSpec hook" do
+    # Subscribe outside the example so we can observe its initial snapshot.
+    before(:context) do
+      @snapshots = Hash.new(0)
+      @subscription = ActiveSupport::Notifications.subscribe("sql.active_record") do |event|
+        @snapshots[RSpec.current_example.id] += 1 if event.payload[:name] == "Tenant row guard"
       end
     end
 
-    described_class.check(probe)
+    after(:context) { ActiveSupport::Notifications.unsubscribe(@subscription) }
+
+    it "skips transactional examples" do |example|
+      expect(@snapshots[example.id]).to eq(0)
+    end
+
+    context "without transactional fixtures" do
+      self.use_transactional_tests = false
+
+      around do |example|
+        ApplicationRecord.transaction do
+          example.run
+          raise ActiveRecord::Rollback
+        end
+      end
+
+      context "in a nested group" do
+        it "takes one baseline and waits for the local rollback before comparing" do |example|
+          expect(@snapshots[example.id]).to eq(1)
+          TenantScope.as_system(reason: "Roll back a migration fixture") { create(:company) }
+        end
+      end
+    end
   end
 end
