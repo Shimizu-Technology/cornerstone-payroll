@@ -13,7 +13,9 @@ class RevokePayrollAccessJob < ApplicationJob
   def perform(user_id)
     user = User.find_by(id: user_id)
     return unless user
-    return if user.payroll_access_allowed?
+    # Read-only check: closing a practice portal writes tenant-scoped audit rows,
+    # which this unscoped job cannot do, and ExpirePracticePortalAccessJob owns it.
+    return if user.payroll_access_allowed?(deactivate_closed_practice: false)
 
     PayrollAccess::SessionRevoker.disconnect_user(user)
   end
