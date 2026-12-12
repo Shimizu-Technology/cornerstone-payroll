@@ -107,12 +107,17 @@ RSpec.describe "Employee app rollout administration", type: :request do
     # Live for the wave's check, not by the time the row's invite checks again.
     allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(true, false, true, false)
 
-    invite_wave(client, [ employee.id ], delivery: "email")
+    # Email groups go out in the background (#1254); the row's result carries the refusal.
+    email_wave(client, [ employee.id ])
     expect(response).to have_http_status(:ok), response.body
-    expect(data).to eq([ { "id" => employee.id, "error" => EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT } ])
+    expect(data["results"]).to eq([ { "id" => employee.id, "name" => employee.display_name, "outcome" => "error",
+      "message" => EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT } ])
 
-    invite_wave(staff, [ employee.id ], delivery: "email")
-    expect(data).to eq([ { "id" => employee.id, "error" => EmployeeLinks::AppUrl::NOT_LIVE } ])
+    email_wave(staff, [ employee.id ])
+    expect(data["results"].sole).to include("outcome" => "error", "message" => EmployeeLinks::AppUrl::NOT_LIVE)
+    # A client looking at the group staff started reads it in their own words.
+    get "#{rollout_path(client)}/batches/#{data.fetch('id')}", headers: headers(client)
+    expect(data["results"].sole).to include("outcome" => "error", "message" => EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT)
     expect(employee.employee_account_links).to be_empty
   end
 
