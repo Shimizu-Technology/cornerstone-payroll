@@ -243,7 +243,9 @@ function InviteWave({ rollout, companyId, companyName, audience, recordPath, ref
             )}
             {matches.length > rollout.max_wave_size && (
               <p className="text-sm text-neutral-600">
-                {matches.length} employees are ready. Invites go out {rollout.max_wave_size} at a time: send this group, then select the next.
+                {matches.length} {query.trim() ? 'matching employees are' : 'employees are'} ready. {delivery === 'code'
+                  ? `Printed codes are made ${rollout.max_wave_size} at a time: create this group, then select the next.`
+                  : `Invites go out ${rollout.max_wave_size} at a time: send this group, then select the next.`}
               </p>
             )}
             {matches.length === 0 ? (

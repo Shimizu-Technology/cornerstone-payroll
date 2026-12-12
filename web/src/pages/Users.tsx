@@ -1325,7 +1325,7 @@ function StatusBadges({ user }: { user: User }) {
       {user.active === false ? <Badge>Inactive</Badge>
         : user.invitation_pending ? <Badge variant="warning"><Mail className="mr-1 h-3 w-3" aria-hidden="true" />Invited</Badge>
           : <Badge variant="success">Active</Badge>}
-      {user.invitation_pending && INVITE_EMAIL_NOT_SENT.has(user.invite_email_status ?? '') && (
+      {user.active !== false && user.invitation_pending && INVITE_EMAIL_NOT_SENT.has(user.invite_email_status ?? '') && (
         <Badge variant="danger"><MailX className="mr-1 h-3 w-3" aria-hidden="true" />Invite email not sent</Badge>
       )}
     </span>

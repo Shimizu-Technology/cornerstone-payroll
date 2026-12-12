@@ -167,4 +167,15 @@ describe('Invite email that never went out', () => {
     expect(screen.getAllByText('Active').length).toBeGreaterThan(0);
     expect(screen.queryByText('Pending invite')).toBeNull();
   });
+
+  it.each(['sent', 'failed'])('shows only Inactive for a turned-off login with an unaccepted invite (email %s)', async (status) => {
+    apiMocks.users.list.mockResolvedValue({ data: [
+      { id: 4, email: 'former@example.test', name: 'Former Manager', role: 'manager', active: false, invitation_pending: true, invite_email_status: status },
+    ] });
+    render(<Users />);
+
+    expect((await screen.findAllByText('Inactive')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('Invited')).toBeNull();
+    expect(screen.queryByText('Invite email not sent')).toBeNull();
+  });
 });

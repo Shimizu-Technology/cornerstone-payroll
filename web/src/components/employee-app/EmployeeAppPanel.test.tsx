@@ -268,6 +268,22 @@ describe('Employee app panel', () => {
     expect(facts.textContent).toContain('During an earlier employment, last opened Nov 25, 2026. Not counted now.');
   });
 
+  it('says Not asked yet for terms when the employee was never invited', async () => {
+    openPanel({
+      ...employee, status: 'not_invited', access_id: null, invite_expires_at: null, can_invite: true,
+      agreements: {
+        account: { status: 'not_invited', label: 'Not invited', signed_up: false, invite_sent_at: null, signed_up_at: null, last_opened_at: null },
+        terms: { version: null, accepted_at: null, current: false },
+        pay_statements: { answer: 'not_answered', answered_at: null },
+        w2gu: { answer: 'not_answered', answered_at: null },
+        current_terms_version: 'terms-2026-11', opens_recorded_since: '2026-11-25', delivery_consent_enabled: false,
+      },
+    });
+    const facts = await screen.findByLabelText('Agreements');
+    expect(facts.textContent).toContain('Not asked yet');
+    expect(facts.textContent).not.toContain('Not accepted');
+  });
+
   it('gives a client viewer the same facts and still no actions', async () => {
     auth.isClientViewer = true;
     openPanel({

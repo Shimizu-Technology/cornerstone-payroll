@@ -240,6 +240,22 @@ describe('Employee app rollout', () => {
     await user.click(screen.getByRole('button', { name: 'Clear selection' }));
     expect(screen.getByText('0 selected')).toBeTruthy();
     expect(thirdCheckbox.disabled).toBe(false);
+
+    // A box ticked by hand leaves room for one more in this wave.
+    await user.click(thirdCheckbox);
+    expect(screen.getByRole('button', { name: 'Select next 1 ready' })).toBeTruthy();
+  });
+
+  it('says printed codes are made in groups when staff print them', async () => {
+    mocks.get.mockResolvedValue({ data: { ...rollout, max_wave_size: 1 } });
+    const user = userEvent.setup();
+    render(<MemoryRouter><EmployeeAppRollout audience="admin" /></MemoryRouter>);
+
+    expect(await screen.findByText('2 employees are ready. Invites go out 1 at a time: send this group, then select the next.')).toBeTruthy();
+    await user.click(screen.getByRole('radio', { name: 'Printed code' }));
+    expect(screen.getByText('2 employees are ready. Printed codes are made 1 at a time: create this group, then select the next.')).toBeTruthy();
+    await user.type(screen.getByRole('searchbox', { name: 'Find employees' }), 'Sample');
+    expect(screen.getByText(/^2 matching employees are ready\./)).toBeTruthy();
   });
 
   it('after one wave is sent, selects the rest of the ready employees in one click', async () => {

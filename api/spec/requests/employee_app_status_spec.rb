@@ -191,6 +191,13 @@ RSpec.describe "Employee app status report", type: :request, employee_terms_fixt
     expect(response.headers["Content-Disposition"]).to include("employee-app-status-2026-11-27.xlsx")
   end
 
+  it "says Not asked yet in the export for someone never invited, as the screen does" do
+    get path(staff, "/csv"), headers: headers(staff)
+    rows = CSV.parse(response.body, headers: true)
+    terms = rows.to_h { |row| [ row["Employee"], row["Terms version"] ] }
+    expect(terms).to include("Cy Placeholder" => "Not asked yet", "Ben Example" => "Not accepted", "Di Testcase" => "terms-2026-10")
+  end
+
   it "neutralizes formula-like names in the CSV export" do
     uninvited.update!(first_name: "=HYPERLINK(\"x\")", last_name: "Sample")
     get path(staff, "/csv"), headers: headers(staff), params: { filter: "not_signed_up" }
