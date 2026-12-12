@@ -1,0 +1,488 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# p4.02 (#994): Tables 1-12 of the cornerstone-tax migration, run twice
+# against the synthetic 23-table snapshot under the real non-owner
+# payroll_app role.
+RSpec.describe TaxMigration::Runner, :rls do
+  include EnforcedRlsHelpers
+  include ActiveJob::TestHelper
+
+  let(:connection) { ActiveRecord::Base.connection }
+  let!(:organization) { create(:organization) }
+  let!(:operator) { create(:user, organization: organization, company: nil, role: :tax_only) }
+  let(:storage_root) { Pathname(Dir.mktmpdir("tax-migration-storage")) }
+  let(:tables) { TaxMigration::TablesOneToTwelve::TABLES }
+  let(:source_counts) do
+    { "clients" => 7, "client_contacts" => 2, "dependents" => 2, "service_types" => 3, "service_tasks" => 3,
+      "client_service_types" => 3, "workflow_stages" => 8, "tax_returns" => 6, "income_sources" => 3,
+      "workflow_events" => 7, "documents" => 6, "intake_submissions" => 3 }
+  end
+
+  before do
+    stub_const("TaxDocumentStorage::LOCAL_ROOT", storage_root)
+    allow(RlsContextGuard).to receive(:mode).and_return("raise")
+    RlsDatabase.reset_isolated_runtime_cache!
+  end
+
+  after do
+    FileUtils.rm_rf(storage_root)
+    RlsDatabase.reset_isolated_runtime_cache!
+  end
+
+  def runner(snapshot, organization: self.organization, **options)
+    described_class.new(organization: organization, operator: operator, source: snapshot.source, objects: snapshot.objects,
+      bank_decryptor: snapshot.decryptor, **options)
+  end
+
+  def tax_system(&)
+    TenantScope.as_tax_system(reason: "Inspect the migration", actor: "spec", &)
+  end
+
+  def row_counts(organization = self.organization)
+    tax_system do
+      (tables.values + %w[legacy_tax_id_mappings]).index_with do |table|
+        connection.select_value("SELECT count(*) FROM #{table} WHERE organization_id = #{organization.id}")
+      end
+    end
+  end
+
+  def stored_files
+    Dir.glob(storage_root.join("**/*")).select { |path| File.file?(path) }
+  end
+
+  def capture_logs
+    io = StringIO.new
+    logger = ActiveSupport::Logger.new(io)
+    logger.level = :debug
+    previous = [ Rails.logger, ActiveRecord::Base.logger ]
+    Rails.logger = logger
+    ActiveRecord::Base.logger = logger
+    result = yield
+    [ result, io.string ]
+  ensure
+    Rails.logger, ActiveRecord::Base.logger = previous
+  end
+
+  # The snapshot with some tables' rows replaced (each row a Hash).
+  def changed(snapshot, decryptor: snapshot.decryptor, **tables)
+    rows = TaxMigration::Source::TABLES.to_h { |table| [ table, snapshot.source.rows(table) ] }
+    tables.each { |table, change| rows[table.to_s] = rows[table.to_s].map { |row| change.call(row.dup) } }
+    TaxMigrationFixture::Snapshot.new(TaxMigration::MemorySource.new(rows), snapshot.objects, decryptor)
+  end
+
+  def work_hour_state
+    [ WorkHourClientLink, WorkHourStaffLink, WorkHourRow ].to_h do |model|
+      [ model.name, model.where(organization_id: organization.id).order(:id).map { |row| row.attributes.except("updated_at") } ]
+    end
+  end
+
+  it "migrates Tables 1-12 twice with identical counts, exact cents, verified 50 MB documents and a clean crosswalk" do
+    admin = create(:user, organization: organization, company: nil, role: :tax_only)
+    snapshot = TaxMigrationFixture.build(payroll_user_ids: { admin: admin.id, employee: operator.id })
+    TaxMigrationFixture.seed_overlapping_work_hours!(organization)
+    work_hours_before = work_hour_state
+    enforce_as_runtime_role!
+
+    first, logs = nil
+    expect do
+      first, logs = capture_logs { runner(snapshot).run! }
+    end.to have_enqueued_job(ScanTaxReturnDocumentJob).exactly(6).times
+    expect(TaxServiceCatalogSyncJob).not_to have_been_enqueued
+
+    expect(first).to be_ok
+    # The firm's internal client already exists in Payroll; the legacy one is adopted onto it.
+    expect(first.stats.transform_values { |counts| counts["created"] + counts["updated"] }).to eq(source_counts)
+    expect(first.stats["clients"]).to eq("created" => 6, "updated" => 1, "unchanged" => 0)
+    expect(first.parity.tables).to eq(source_counts.transform_values { |count| { "source" => count, "migrated" => count } })
+    expect(first.parity.cents).to eq(
+      "base_fee_cents" => { "source" => 55_000, "migrated" => 55_000 },
+      "fee_line_items_cents" => { "source" => 19_845, "migrated" => 19_845 },
+      "discount_amount_cents" => { "source" => 3_500, "migrated" => 3_500 },
+      "amount_paid_cents" => { "source" => 40_000, "migrated" => 40_000 },
+      "tax_outcome_amount_cents" => { "source" => 128_506, "migrated" => 128_506 }
+    )
+    expect(first.parity.documents).to eq("source" => 6, "verified" => 6, "mismatched" => 0)
+    expect(first.parity.crosswalk).to eq("tax_client" => 7, "practice_service_type" => 3, "practice_service_task" => 3,
+      "tax_return" => 6)
+    expect(first.bank).to eq("encrypted" => 2, "plaintext" => 2)
+    expect(first.adjustments).to eq(
+      "dependent_name_filled" => 1, "discount_reason_filled" => 1, "documents_hidden_staff_drafts" => 1,
+      "intake_bank_values_scrubbed" => 1, "intake_needs_review_unresolved" => 1, "payer_name_filled" => 1,
+      "signature_waived_for_history" => 1
+    )
+    counts = row_counts
+
+    second = nil
+    expect { second = runner(snapshot).run! }.not_to have_enqueued_job(ScanTaxReturnDocumentJob)
+    expect(second).to be_ok
+    expect(second.stats.values.map { |outcome| outcome.values_at("created", "updated") }).to all(eq([ 0, 0 ]))
+    expect(second.stats.transform_values { |outcome| outcome["unchanged"] }).to eq(source_counts)
+    expect(row_counts).to eq(counts)
+    expect(second.parity.to_h).to eq(first.parity.to_h)
+
+    # Payroll work_hour_* rows still hold their legacy IDs for p4.04.
+    expect(work_hour_state).to eq(work_hours_before)
+
+    # Nothing taxpayer-identifying reaches the logs or the report.
+    secrets = TaxMigrationFixture::BANK_VALUES + [ TaxMigrationFixture::LEGACY_PRIMARY_KEY, TaxMigrationFixture::LEGACY_SALT,
+      TaxMigrationFixture::PLAINTEXT_ROUTING.scan(/.{3}/).join("-") ]
+    secrets.each do |secret|
+      expect(logs).not_to include(secret)
+      expect(first.to_h.to_json).not_to include(secret)
+    end
+    expect(first.to_h.to_json).not_to include("example.test", "Taxpayer", "1980-04-02")
+  end
+
+  it "re-encrypts legacy bank rows, keeps attribution and maps every Tables 1-12 field" do
+    snapshot = TaxMigrationFixture.build(large_documents: false)
+    enforce_as_runtime_role!
+    runner(snapshot, enqueue_scans: false).run!
+
+    tax_system do
+      clients = LegacyTaxIdMapping.native_ids(organization, "tax_client")
+      encrypted = TaxClient.find(clients.fetch(1))
+      plaintext = TaxClient.find(clients.fetch(2))
+      expect(encrypted).to have_attributes(bank_routing_number: TaxMigrationFixture::ENCRYPTED_ROUTING,
+        bank_account_number: TaxMigrationFixture::ENCRYPTED_ACCOUNT, bank_account_type: "checking", date_of_birth: "1980-04-02",
+        filing_status: "married_filing_jointly", legacy_source_id: "1")
+      expect(plaintext).to have_attributes(bank_routing_number: TaxMigrationFixture::PLAINTEXT_ROUTING,
+        bank_account_number: TaxMigrationFixture::PLAINTEXT_ACCOUNT, filing_status: "qualifying_surviving_spouse")
+      raw = connection.select_rows("SELECT bank_routing_number, bank_account_number, date_of_birth FROM tax_clients " \
+        "WHERE id IN (#{encrypted.id}, #{plaintext.id})").flatten
+      expect(raw).to all(be_present)
+      (TaxMigrationFixture::BANK_VALUES + [ "1980-04-02" ]).each { |value| expect(raw.join).not_to include(value) }
+      # Under Payroll's keys now: the legacy keys can't read the new ciphertext.
+      expect { snapshot.decryptor.read(raw.first) }.to raise_error(TaxMigration::DecryptionFailed)
+
+      expect(TaxClient.find(clients.fetch(4))).to have_attributes(archived_by_id: operator.id, archived_at: be_present)
+      expect(TaxClient.find(clients.fetch(5))).to have_attributes(system_kind: "internal", legacy_source_id: "5")
+      expect(TaxClient.for_organization(organization).where(system_kind: "internal").count).to eq(1)
+      expect(TaxDependent.for_organization(organization).find_by!(legacy_source_id: "2").name)
+        .to eq(TaxMigration::TablesOneToTwelve::UNNAMED_DEPENDENT)
+
+      types = LegacyTaxIdMapping.native_ids(organization, "practice_service_type")
+      expect(PracticeServiceType.find(types.fetch(2))).to have_attributes(name: "Bookkeeping", is_active: false, color: nil)
+      expect(PracticeServiceType.find(types.fetch(1)).name).to eq("Individual Return")
+      expect(PracticeServiceTask.find(LegacyTaxIdMapping.native_ids(organization, "practice_service_task").fetch(1)).name)
+        .to eq("Prepare return")
+      tasks = LegacyTaxIdMapping.native_ids(organization, "practice_service_task")
+      expect(PracticeServiceTask.find(tasks.fetch(3)).practice_service_type_id).to eq(types.fetch(2))
+
+      stages = TaxWorkflowStage.for_organization(organization).index_by(&:slug)
+      expect(stages.fetch("ready_to_sign")).to have_attributes(requests_signature_on_entry: true, portal_action_kind: "ready_to_sign",
+        platform_default_key: "ready_to_sign")
+      expect(stages.fetch("filing")).to have_attributes(requires_signature_before_entry: true, is_terminal: false)
+      expect(stages.fetch("complete")).to have_attributes(requires_signature_before_entry: true, is_terminal: true)
+      expect(stages.fetch("waiting_on_irs")).to have_attributes(name: "Waiting on IRS", requires_signature_before_entry: false,
+        requests_signature_on_entry: false, is_terminal: false, portal_action_kind: "none", platform_default_key: nil)
+
+      returns = LegacyTaxIdMapping.native_ids(organization, "tax_return")
+      expect(TaxReturn.find(returns.fetch(1))).to have_attributes(assigned_to_id: nil, reviewed_by_id: nil,
+        legacy_assigned_actor_name: "Preparer Bravo", legacy_reviewed_actor_name: "Former Reviewer",
+        payment_status: "partially_paid", tax_outcome_amount_cents: 123_456, stage: stages.fetch("in_preparation"))
+      first_return = TaxReturn.find(returns.fetch(1))
+      expect(first_return.fee_line_items).to eq([ { "label" => "Schedule C", "amount_cents" => 7_500 },
+        { "label" => TaxMigrationFixture::LONG_FEE_LABEL.first(120).strip, "amount_cents" => 0 } ])
+      # Staff can still edit an imported return: it passes TaxReturn's own validations.
+      expect(first_return).to be_valid
+      expect(TaxReturnIncomeSource.for_organization(organization).find_by!(legacy_source_id: "1"))
+        .to have_attributes(payer_name: "Employer Sample", source_type: "w2")
+      expect(TaxReturn.find(returns.fetch(2))).to have_attributes(signature_status: "waived", filing_status: "filed_irs",
+        stage: stages.fetch("complete"))
+      expect(TaxReturn.find(returns.fetch(3))).to have_attributes(signature_status: "requested",
+        discount_reason: TaxMigration::TablesOneToTwelve::DISCOUNT_REASON,
+        fee_line_items: [ { "label" => "Payroll filings", "amount_cents" => 12_345 } ])
+
+      events = TaxReturnWorkflowEvent.for_organization(organization).index_by(&:legacy_source_id)
+      expect(events.fetch("4")).to have_attributes(actor_type: "legacy", actor_user_id: nil, legacy_actor_name: "Former Reviewer",
+        legacy_actor_email: "former.reviewer@example.test", occurred_at: TaxMigrationFixture.at(-46))
+      expect(events.fetch("5")).to have_attributes(actor_type: "system", legacy_actor_name: nil, description: "Filing updated")
+      expect(events.fetch("6")).to have_attributes(event_type: "note_added", legacy_actor_name: "Placeholder Staff")
+
+      documents = TaxReturnDocument.for_organization(organization).index_by(&:legacy_source_id)
+      expect(documents.values).to all(have_attributes(scan_status: "pending", storage_key: nil, upload_source: "legacy_import",
+        uploaded_by_id: nil, quarantine_key: start_with("tax_quarantine/org/#{organization.id}/tax_returns/")))
+      expect(documents.fetch("2")).to have_attributes(client_visible: false, category: "draft_return",
+        legacy_uploaded_by_name: "Preparer Bravo")
+      expect(documents.fetch("1")).to have_attributes(client_visible: true, category: "w2", legacy_uploaded_by_name: "Taxpayer One")
+      expect(documents.fetch("3")).to have_attributes(client_visible: true, legacy_uploaded_by_name: "Public intake form",
+        filename: "id card.jpg")
+      expect(documents.fetch("6")).to have_attributes(content_type: "text/plain", category: "other")
+      expect(TaxReturnDocument.portal_visible.where(organization_id: organization.id)).to be_empty
+
+      submissions = TaxIntakeSubmission.for_organization(organization).index_by(&:legacy_source_id)
+      expect(submissions.transform_values(&:status)).to eq("1" => "kept_separate", "2" => "approved_new", "3" => "merged")
+      expect(submissions.values).to all(have_attributes(upload_token_revoked_at: be_present, source: "public_intake"))
+      expect(submissions.fetch("1").matched_tax_client_id).to eq(clients.fetch(1))
+      expect(submissions.fetch("1").payload).to include("bank_details_scrubbed" => true, "first_name" => "Taxpayer")
+      expect(submissions.fetch("1").payload.keys).not_to include("bank_routing_number", "bank_account_number")
+      raw_payloads = connection.select_values("SELECT payload FROM tax_intake_submissions WHERE organization_id = #{organization.id}")
+      expect(raw_payloads.join).not_to include("taxpayer.one@example.test")
+    end
+
+    # The fresh token is revoked: even its own intake scope can't record an upload.
+    submission = tax_system { TaxIntakeSubmission.for_organization(organization).find_by!(legacy_source_id: "2") }
+    TenantScope.with_public_tax_intake(organization.id, submission.id) do
+      expect(connection.exec_update("UPDATE tax_intake_submissions SET upload_files_count = upload_files_count + 1")).to eq(0)
+    end
+  end
+
+  it "refuses a demo organization before writing a row or an object" do
+    demo = create(:organization, demo: true)
+    snapshot = TaxMigrationFixture.build(large_documents: false)
+    audit_entries = -> { tax_system { TaxAuditLog.where(organization_id: demo.id).count } }
+
+    expect { runner(snapshot, organization: demo).run! }.to raise_error(TaxMigration::Refused, /demo organization/)
+    expect(row_counts(demo).values).to all(eq(0))
+    expect(audit_entries.call).to eq(0)
+    expect(stored_files).to be_empty
+  end
+
+  it "fails closed before writing anything when the isolated Tax runtime isn't verified" do
+    snapshot = TaxMigrationFixture.build(large_documents: false)
+    TenantScope.as_tax_system(reason: "Break crosswalk isolation", actor: "spec") do
+      connection.execute("ALTER TABLE legacy_tax_id_mappings NO FORCE ROW LEVEL SECURITY")
+    end
+    RlsDatabase.reset_isolated_runtime_cache!
+
+    expect { runner(snapshot).run! }
+      .to raise_error(TaxMigration::Refused, /legacy_tax_id_mappings must FORCE row level security/)
+    expect(row_counts.values).to all(eq(0))
+    expect(tax_system { TaxAuditLog.where(organization_id: organization.id).count }).to eq(0)
+    expect(stored_files).to be_empty
+  end
+
+  it "keeps p4.03's staff bindings and a scanned document in the vault on a rerun" do
+    snapshot = TaxMigrationFixture.build(large_documents: false)
+    reviewer = create(:user, organization: organization, company: nil, role: :tax_only)
+    enforce_as_runtime_role!
+    runner(snapshot, enqueue_scans: false).run!
+    storage = TaxDocumentStorage.new
+
+    document, tax_return_id = tax_system do
+      tax_return_id = LegacyTaxIdMapping.native_ids(organization, "tax_return").fetch(1)
+      # p4.03 binds active staff; a rerun must not undo it.
+      TaxReturn.where(id: tax_return_id).update_all(assigned_to_id: operator.id, reviewed_by_id: reviewer.id)
+      # The scan job's clean path: promote to the vault and drop quarantine.
+      document = TaxReturnDocument.for_organization(organization).find_by!(legacy_source_id: "1")
+      vault_key = TaxDocumentStorage.key_for(TaxDocumentStorage::VAULT_PREFIX, organization_id: organization.id,
+        tax_return_id: document.tax_return_id, filename: document.filename)
+      storage.promote!(document.quarantine_key, vault_key, content_type: document.content_type,
+        checksum: document.checksum_sha256, byte_size: document.byte_size)
+      storage.delete(document.quarantine_key)
+      document.update!(scan_status: "clean", scanned_at: Time.current, storage_key: vault_key, quarantine_key: nil)
+      [ document.reload, tax_return_id ]
+    end
+
+    second = nil
+    expect { second = runner(snapshot).run! }.not_to have_enqueued_job(ScanTaxReturnDocumentJob)
+    expect(second).to be_ok
+    expect(second.parity.documents).to eq("source" => 6, "verified" => 6, "mismatched" => 0)
+    expect(second.stats.values.map { |outcome| outcome.values_at("created", "updated") }).to all(eq([ 0, 0 ]))
+    tax_system do
+      expect(TaxReturn.find(tax_return_id)).to have_attributes(assigned_to_id: operator.id, reviewed_by_id: reviewer.id)
+      expect(document.reload).to have_attributes(scan_status: "clean", quarantine_key: nil,
+        storage_key: start_with(TaxDocumentStorage::VAULT_PREFIX))
+    end
+    expect(stored_files.count { |path| path.include?("/quarantine/") && path.include?("legacy-1/") }).to eq(0)
+  end
+
+  it "leaves no quarantine object behind when a document row can't be written" do
+    snapshot = TaxMigrationFixture.build(large_documents: false)
+    allow_any_instance_of(TaxReturnDocument).to receive(:save!).and_raise(ActiveRecord::RecordInvalid.new(TaxReturnDocument.new))
+
+    expect { runner(snapshot, enqueue_scans: false).run! }
+      .to raise_error(TaxMigration::RecordFailed, /\Adocuments legacy row 1 failed: invalid/)
+    expect(stored_files).to be_empty
+
+    # A failed cleanup is logged and never hides the row's own error.
+    allow_any_instance_of(TaxDocumentStorage).to receive(:delete).and_raise(TaxDocumentStorage::StorageError, "unavailable")
+    allow(PayrollTelemetry).to receive(:log).and_call_original
+    expect { runner(snapshot, enqueue_scans: false).run! }
+      .to raise_error(TaxMigration::RecordFailed, /\Adocuments legacy row 1 failed/)
+    expect(PayrollTelemetry).to have_received(:log)
+      .with(:warn, "tax_migration_quarantine_cleanup_failed", error_class: "TaxDocumentStorage::StorageError")
+  end
+
+  it "refuses an inactive or Tax client operator" do
+    snapshot = TaxMigrationFixture.build(large_documents: false)
+    operator.update_columns(active: false)
+    expect { runner(snapshot).run! }.to raise_error(TaxMigration::Refused, /active staff operator/)
+    operator.update_columns(active: true, role: User.roles.fetch("tax_client"))
+    expect { runner(snapshot).run! }.to raise_error(TaxMigration::Refused, /active staff operator/)
+    expect(row_counts.values).to all(eq(0))
+  end
+
+  it "starts an imported document's pending age now, not at its legacy timestamp" do
+    snapshot = changed(TaxMigrationFixture.build(large_documents: false),
+      documents: ->(row) { row.merge("created_at" => Time.utc(2024, 3, 1), "updated_at" => Time.utc(2024, 3, 2)) })
+    started = Time.current
+    runner(snapshot, enqueue_scans: false).run!
+
+    tax_system do
+      documents = TaxReturnDocument.for_organization(organization)
+      expect(documents.map(&:created_at)).to all(eq(Time.utc(2024, 3, 1)))
+      expect(documents.map(&:updated_at)).to all(be >= started.floor)
+      # What TaxDocumentScanRecoveryJob would treat as stuck right away: nothing.
+      expect(documents.where(scan_status: "pending", updated_at: ...(Time.current - TaxDocumentScanRecoveryJob::STALE_AFTER)))
+        .to be_empty
+    end
+    expect(runner(snapshot, enqueue_scans: false).run!.stats["documents"]).to eq("created" => 0, "updated" => 0, "unchanged" => 6)
+  end
+
+  it "keeps who archived a client when a later run is by another operator" do
+    snapshot = TaxMigrationFixture.build(large_documents: false)
+    runner(snapshot, enqueue_scans: false).run!
+    other = create(:user, organization: organization, company: nil, role: :tax_only)
+
+    second = described_class.new(organization: organization, operator: other, source: snapshot.source,
+      objects: snapshot.objects, bank_decryptor: snapshot.decryptor, enqueue_scans: false).run!
+    expect(second.stats["clients"]).to eq("created" => 0, "updated" => 0, "unchanged" => 7)
+    archived = tax_system { TaxClient.find(LegacyTaxIdMapping.native_ids(organization, "tax_client").fetch(4)) }
+    expect(archived.archived_by_id).to eq(operator.id)
+  end
+
+  it "never maps two legacy stages onto one Payroll stage when an admin renamed a default" do
+    renamed = tax_system do
+      TaxWorkflowStage.create!(organization: organization, slug: "closed", name: "Closed", platform_default_key: "complete",
+        requires_signature_before_entry: true, is_terminal: true, position: 90)
+    end
+    base = TaxMigrationFixture.build(large_documents: false)
+    rows = TaxMigration::Source::TABLES.to_h { |table| [ table, base.source.rows(table) ] }
+    rows["workflow_stages"] += [ { "id" => 9, "slug" => "closed", "name" => "Closed (legacy)", "description" => nil,
+      "color" => nil, "position" => 9, "is_active" => true, "notify_client" => false, **TaxMigrationFixture.stamps(-100) } ]
+    snapshot = TaxMigrationFixture::Snapshot.new(TaxMigration::MemorySource.new(rows), base.objects, base.decryptor)
+
+    first = runner(snapshot, enqueue_scans: false).run!
+    expect(first).to be_ok
+    expect(first.adjustments).to include("workflow_stage_slug_disambiguated" => 1)
+    tax_system do
+      stages = TaxWorkflowStage.for_organization(organization).index_by(&:slug)
+      # Legacy "complete" took the renamed default; the custom legacy "closed" got its own stage.
+      expect(stages.fetch("closed")).to have_attributes(id: renamed.id, platform_default_key: "complete", is_terminal: true)
+      expect(stages.fetch("closed_legacy")).to have_attributes(name: "Closed (legacy)", platform_default_key: nil,
+        is_terminal: false, requires_signature_before_entry: false)
+      expect(TaxReturn.find(LegacyTaxIdMapping.native_ids(organization, "tax_return").fetch(2)).tax_workflow_stage_id)
+        .to eq(renamed.id)
+    end
+    second = runner(snapshot, enqueue_scans: false).run!
+    expect(second.stats["workflow_stages"]).to eq("created" => 0, "updated" => 0, "unchanged" => 9)
+    expect(second.adjustments).not_to include("workflow_stage_slug_disambiguated")
+  end
+
+  it "fails closed when a migrated document's source file or return changes" do
+    snapshot = TaxMigrationFixture.build(large_documents: false)
+    runner(snapshot, enqueue_scans: false).run!
+    drifted = changed(snapshot, documents: ->(row) { row["id"] == 1 ? row.merge("filename" => "renamed.pdf") : row })
+
+    expect { runner(drifted, enqueue_scans: false).run! }.to raise_error(TaxMigration::RecordFailed) do |error|
+      expect(error.message).to eq("documents legacy row 1 failed: source changed filename")
+    end
+  end
+
+  it "names the legacy row in a bank decryption failure and keeps the error's class" do
+    wrong_keys = TaxMigration::LegacyBankDecryptor.new(primary_keys: [ "another-synthetic-key-0002" ],
+      key_derivation_salt: "another-synthetic-salt-0002")
+    snapshot = changed(TaxMigrationFixture.build(large_documents: false), decryptor: wrong_keys)
+
+    expect { runner(snapshot, enqueue_scans: false).run! }.to raise_error(TaxMigration::DecryptionFailed) do |error|
+      expect(error.message).to eq("clients legacy row 1 failed: A legacy bank value could not be decrypted with the legacy keys")
+      expect(error.cause).to be_nil
+    end
+  end
+
+  it "matches string legacy IDs in parity, and re-reads a document a scan promoted mid-check" do
+    snapshot = changed(TaxMigrationFixture.build(large_documents: false),
+      client_service_types: ->(row) { row.merge("client_id" => row["client_id"].to_s, "service_type_id" => row["service_type_id"].to_s) })
+    runner(snapshot, enqueue_scans: false).run!
+    storage = TaxDocumentStorage.new
+
+    result = tax_system do
+      parity = TaxMigration::Parity.new(source: snapshot.source, objects: snapshot.objects, organization: organization,
+        storage: storage)
+      original = parity.method(:stored_sha256)
+      promoted = false
+      allow(parity).to receive(:stored_sha256) do |document|
+        unless promoted || document.legacy_source_id != "1"
+          promoted = true
+          # A scan finishes between loading the row and reading its file.
+          vault_key = TaxDocumentStorage.key_for(TaxDocumentStorage::VAULT_PREFIX, organization_id: organization.id,
+            tax_return_id: document.tax_return_id, filename: document.filename)
+          storage.promote!(document.quarantine_key, vault_key, content_type: document.content_type,
+            checksum: document.checksum_sha256, byte_size: document.byte_size)
+          storage.delete(document.quarantine_key)
+          TaxReturnDocument.where(id: document.id)
+            .update_all(scan_status: "clean", scanned_at: Time.current, storage_key: vault_key, quarantine_key: nil)
+        end
+        original.call(document)
+      end
+      parity.call
+    end
+    expect(result.tables["client_service_types"]).to eq("source" => 3, "migrated" => 3)
+    expect(result.documents).to eq("source" => 6, "verified" => 6, "mismatched" => 0)
+
+    # A genuinely missing object is still a failure.
+    missing = tax_system { TaxReturnDocument.for_organization(organization).find_by!(legacy_source_id: "2") }
+    storage.delete(missing.quarantine_key)
+    after = tax_system do
+      TaxMigration::Parity.new(source: snapshot.source, objects: snapshot.objects, organization: organization, storage: storage).call
+    end
+    expect(after.documents).to eq("source" => 6, "verified" => 5, "mismatched" => 1)
+  end
+
+  it "refuses inactive organizations, other source adapters and unsaved operators" do
+    snapshot = TaxMigrationFixture.build(large_documents: false)
+    organization.update!(status: "inactive")
+    expect { runner(snapshot).run! }.to raise_error(TaxMigration::Refused, /active destination/)
+    organization.update!(status: "active")
+    expect do
+      described_class.new(organization: organization, operator: operator, source: snapshot.source.rows("clients"),
+        objects: snapshot.objects, bank_decryptor: snapshot.decryptor).run!
+    end.to raise_error(TaxMigration::Refused, /TaxMigration::Source/)
+    expect do
+      described_class.new(organization: organization, operator: User.new, source: snapshot.source, objects: snapshot.objects,
+        bank_decryptor: snapshot.decryptor).run!
+    end.to raise_error(TaxMigration::Refused, /operator/)
+    expect(row_counts.values).to all(eq(0))
+  end
+
+  it "never changes the legacy snapshot it reads" do
+    snapshot = TaxMigrationFixture.build(large_documents: false)
+    before = Marshal.dump(TaxMigration::Source::TABLES.to_h { |table| [ table, snapshot.source.rows(table) ] })
+    runner(snapshot, enqueue_scans: false).run!
+
+    expect(Marshal.dump(TaxMigration::Source::TABLES.to_h { |table| [ table, snapshot.source.rows(table) ] })).to eq(before)
+    expect { snapshot.source.rows("clients").first["first_name"] << "x" }.to raise_error(FrozenError)
+    expect { snapshot.source.rows("tax_returns").first["fee_line_items"] << {} }.to raise_error(FrozenError)
+    expect(TaxMigration::Source.instance_methods(false)).to contain_exactly(:rows, :find, :count)
+    expect(TaxMigration::ObjectSource.instance_methods(false)).to contain_exactly(:byte_size, :each_chunk)
+  end
+
+  it "reports a malformed source value by table and ID, never echoing it" do
+    snapshot = TaxMigrationFixture.build(large_documents: false)
+    rows = snapshot.source.rows("tax_returns").map(&:dup)
+    rows[1] = rows[1].merge("base_fee_cents" => "12abc-sample")
+    tables = (TaxMigration::Source::TABLES.to_h { |table| [ table, snapshot.source.rows(table) ] }).merge("tax_returns" => rows)
+    broken = TaxMigrationFixture::Snapshot.new(TaxMigration::MemorySource.new(tables), snapshot.objects, snapshot.decryptor)
+
+    expect { runner(broken, enqueue_scans: false).run! }.to raise_error(TaxMigration::RecordFailed) do |error|
+      expect(error.message).to eq("tax_returns legacy row 2 failed: ArgumentError")
+      expect(error.cause).to be_nil
+    end
+  end
+
+  it "reports a failing legacy row by table, ID and constraint, never by value" do
+    snapshot = TaxMigrationFixture.build(large_documents: false)
+    rows = snapshot.source.rows("tax_returns").map(&:dup)
+    rows[0] = rows[0].merge("tax_outcome_status" => "unknown", "tax_outcome_amount_cents" => 98_765)
+    tables = (TaxMigration::Source::TABLES.to_h { |table| [ table, snapshot.source.rows(table) ] }).merge("tax_returns" => rows)
+    broken = TaxMigrationFixture::Snapshot.new(TaxMigration::MemorySource.new(tables), snapshot.objects, snapshot.decryptor)
+
+    expect { runner(broken, enqueue_scans: false).run! }.to raise_error(TaxMigration::RecordFailed) do |error|
+      expect(error.message).to eq("tax_returns legacy row 1 failed: constraint tax_returns_tax_outcome_amount_status")
+      expect(error.cause).to be_nil
+    end
+  end
+end

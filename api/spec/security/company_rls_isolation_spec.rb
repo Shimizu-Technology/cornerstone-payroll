@@ -34,9 +34,10 @@ RSpec.describe "Company RLS", :rls do
       # p2.02's 3 practice-choices tables, p2.03's 4 work-lines tables, p2.05's 1 hours-report exports table,
       # p2.06's 5 staff-time history tables, p2.07's 1 time-authority boundaries table, p2.08's 3 schedule board tables,
       # and p2.09's 2 period-lock and auto-closure tables),
-      # Tax 25 (Phase 2 + compliance templates + tax_client_account_links + p3.06's tax_intake_submissions), Website 6 (Phase 3 p3.05).
+      # Tax 26 (Phase 2 + compliance templates + tax_client_account_links + p3.06's tax_intake_submissions
+      # + p4.02's legacy_tax_id_mappings), Website 6 (Phase 3 p3.05).
       expect([ RlsTables::PROTECTED_TABLES.size, RlsTables::RLS_TAX_PROTECTED_TABLES.size,
-        RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size ]).to eq([ 272, 25, 6 ])
+        RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size ]).to eq([ 272, 26, 6 ])
       expect(RlsDatabase.isolated_table_status(connection))
         .to all(include("installed" => true, "enabled" => true, "forced" => true, "policy" => true))
     end
