@@ -155,6 +155,15 @@ RSpec.describe TaxMigration::FirmWebsiteSeed do
     expect { seed.seed! }.to raise_error(TaxMigration::Refused, /active staff operator/)
   end
 
+  it "refuses to publish cleanly when the published sites base domain isn't configured" do
+    turn_on_publishing!
+    seed.seed!
+    ENV.delete("TENANT_SITES_BASE_DOMAIN")
+
+    expect { seed.publish! }.to raise_error(TaxMigration::Refused, /TENANT_SITES_BASE_DOMAIN/)
+    expect(enqueued_jobs).to be_empty
+  end
+
   it "refuses when the isolated runtime isn't ready" do
     allow(RlsDatabase).to receive(:verify_isolated_runtime!).and_raise(RlsDatabase::IsolatedRuntimeNotReadyError, "broken")
 

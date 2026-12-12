@@ -85,8 +85,10 @@ module TaxMigration
       staff_origin = LegacyRedirect.staff_origin
       raise Refused, "WEBSITE_PUBLIC_API_ORIGIN must be an https:// origin" unless api_origin
       raise Refused, "FRONTEND_URL must be an https:// origin" unless staff_origin
+      site_host = site.default_host
+      raise Refused, "TENANT_SITES_BASE_DOMAIN isn't configured" unless site_host
 
-      LegacyRedirectManifest.rules(site_host: site.default_host, api_origin: api_origin, staff_origin: staff_origin,
+      LegacyRedirectManifest.rules(site_host: site_host, api_origin: api_origin, staff_origin: staff_origin,
         portal_url: portal_url)
     end
 

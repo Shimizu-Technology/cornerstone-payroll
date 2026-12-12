@@ -32,8 +32,11 @@ module TaxMigration
   class PortalOnboardingCampaign
     ACTION = "tax_portal_onboarding_campaign"
     LINK_ACTION = "tax_portal_onboarding_campaign#invite"
+    DELIVERED = %w[sent captured].freeze
 
-    # preview: [{ link_id:, tax_client_id:, outcome: }] in link order.
+    # preview: [{ link_id:, tax_client_id:, outcome:, delivery: }] in link
+    # order. outcome is invited, or email_failed when the invitation was
+    # issued but its email wasn't sent (delivery: failed or skipped).
     Report = Data.define(:organization_id, :dry_run, :counts, :preview) do
       def to_h
         { "organization_id" => organization_id, "dry_run" => dry_run, "counts" => counts, "preview" => preview }
@@ -58,15 +61,23 @@ module TaxMigration
         counts = Hash.new(0)
         counts["staged"] = candidates.size
         invitations = @dry_run ? {} : invite!(classified.select { |_, outcome| outcome == "ready" }.map(&:first))
+        deliveries = invitations.filter_map do |link_id, (outcome, link, raw_token)|
+          next unless outcome == "invited"
+
+          [ link_id, TaxPortal::InviteEmail.deliver(organization: @organization, link: link, raw_token: raw_token).to_s ]
+        end.to_h
         classified.each do |link, outcome|
           outcome = invitations.fetch(link.id, [ "invite_failed" ]).first if outcome == "ready" && !@dry_run
           counts[outcome] += 1
-          preview << { link_id: link.id, tax_client_id: link.tax_client_id, outcome: outcome }
-        end
-        invitations.each_value do |outcome, link, raw_token|
-          next unless outcome == "invited"
-
-          counts["email_#{TaxPortal::InviteEmail.deliver(organization: @organization, link: link, raw_token: raw_token)}"] += 1
+          row = { link_id: link.id, tax_client_id: link.tax_client_id, outcome: outcome }
+          if (delivery = deliveries[link.id])
+            counts["email_#{delivery}"] += 1
+            # The link holds a live invitation either way; one that never
+            # reached its inbox is named so staff can resend it.
+            row[:outcome] = "email_failed" unless DELIVERED.include?(delivery)
+            row[:delivery] = delivery
+          end
+          preview << row
         end
         report = Report.new(organization_id: @organization.id, dry_run: @dry_run, counts: counts.sort.to_h, preview: preview)
         audit_summary!(report) unless @dry_run

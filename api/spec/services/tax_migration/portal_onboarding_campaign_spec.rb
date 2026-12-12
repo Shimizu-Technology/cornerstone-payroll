@@ -98,6 +98,10 @@ RSpec.describe TaxMigration::PortalOnboardingCampaign do
     report = campaign(dry_run: false, confirm_live_onboarding: true).run!
 
     expect(report.counts).to eq("email_sent" => 2, "invited" => 2, "staged" => 2)
+    expect(report.preview).to eq([
+      { link_id: first.id, tax_client_id: first.tax_client_id, outcome: "invited", delivery: "sent" },
+      { link_id: second.id, tax_client_id: second.tax_client_id, outcome: "invited", delivery: "sent" }
+    ])
     after = links
     expect(after.map(&:id)).to eq([ first.id, second.id, active.id ])
     converted = after.first(2)
@@ -121,6 +125,29 @@ RSpec.describe TaxMigration::PortalOnboardingCampaign do
     # A rerun finds nothing left to stage: each link was converted once.
     expect(campaign(dry_run: false, confirm_live_onboarding: true).run!.counts).to eq("staged" => 0)
     expect(links.size).to eq(3)
+  end
+
+  it "names each link whose invitation email failed during a partial mail outage, with no address or token" do
+    setup_firm!
+    delivered = staged!("first.client@example.org")
+    undelivered = staged!("second.client@example.org")
+    allow(StagingMailTransport).to receive(:deliver) do |payload, **|
+      raise Timeout::Error if Array(payload[:to]).include?("second.client@example.org")
+
+      sent << payload
+      { "id" => "msg_#{sent.size}" }
+    end
+
+    report = campaign(dry_run: false, confirm_live_onboarding: true).run!
+
+    expect(report.counts).to eq("email_failed" => 1, "email_sent" => 1, "invited" => 2, "staged" => 2)
+    expect(report.preview).to eq([
+      { link_id: delivered.id, tax_client_id: delivered.tax_client_id, outcome: "invited", delivery: "sent" },
+      { link_id: undelivered.id, tax_client_id: undelivered.tax_client_id, outcome: "email_failed", delivery: "failed" }
+    ])
+    expect(report.to_h.to_json).not_to include("@example.org", "token")
+    # The invitation stands; staff resend it from the client's Portal Access page.
+    expect(links.find { |link| link.id == undelivered.id }.invite_token_digest).to be_present
   end
 
   it "skips a staged link with no email and keeps going when one invitation is refused" do
