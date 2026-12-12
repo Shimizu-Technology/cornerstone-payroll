@@ -4,10 +4,20 @@
 # before testing a NOWAIT rollback. Acquire the migration's locks in order
 # inside its spec's existing rollback transaction, never in the row guard.
 module CertifiedPayrollRollbackLocks
+  def self.acquire!(connection, migration)
+    tables = migration::ROLLBACK_LOCK_ORDER
+    # CP-0.4 rolls back before its CP-0.3 parents in the project and module
+    # switch specs. Include those child tables when that migration is loaded.
+    if defined?(CreateCertifiedPayrollWageDeterminationsAndRates)
+      tables |= CreateCertifiedPayrollWageDeterminationsAndRates::ROLLBACK_LOCK_ORDER
+    end
+    connection.execute("SET LOCAL lock_timeout = '5s'")
+    connection.execute("LOCK TABLE #{tables.join(', ')} IN ACCESS EXCLUSIVE MODE")
+  end
+
   def rolled_back
     super do
-      connection.execute("SET LOCAL lock_timeout = '5s'")
-      connection.execute("LOCK TABLE #{described_class::ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE")
+      CertifiedPayrollRollbackLocks.acquire!(connection, described_class)
       yield
     end
   end
