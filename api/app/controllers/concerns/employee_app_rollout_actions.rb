@@ -3,9 +3,11 @@
 module EmployeeAppRolloutActions
   extend ActiveSupport::Concern
 
-  # Email delivery is synchronous. Keep each wave small enough to review
-  # recipients and see individual delivery results.
+  # Printed codes are shown once, in the response, so a code wave stays small
+  # enough to print. Email invites of any size go out in the background
+  # (EmployeeAppInviteBatch).
   MAX_WAVE_SIZE = 25
+  REQUEST_KEY = /\A[A-Za-z0-9-]{16,64}\z/
   APP_OFF = "The employee app isn't turned on for this company."
   EMPLOYEE_NOT_FOUND = "Employee not found in this company."
   EMAIL_ON_FILE_ONLY = "Email invites go only to the employee's email on file. Update their contact details first."
@@ -13,7 +15,7 @@ module EmployeeAppRolloutActions
   included do
     before_action :disable_response_caching
     before_action :check_rollout_company
-    before_action :require_rollout_access, only: %i[change bulk_invite]
+    before_action :require_rollout_access, only: %i[change bulk_invite bulk_resend]
 
     rescue_from ActiveRecord::RecordNotFound do
       render json: { error: EMPLOYEE_NOT_FOUND }, status: :not_found
@@ -40,7 +42,15 @@ module EmployeeAppRolloutActions
   def show
     summary = rollout.summary(actor: current_user)
     render json: { data: summary.merge(can_manage_invites: can_manage_invites?, can_print_codes: staff_actions?,
-      max_wave_size: MAX_WAVE_SIZE) }
+      max_wave_size: MAX_WAVE_SIZE, max_batch_size: EmployeeAppInviteBatch::MAX_SIZE,
+      invite_batch: EmployeeAppInviteBatch.latest(current_company)&.payload) }
+  end
+
+  def invite_batch
+    batch = EmployeeAppInviteBatch.find(current_company, params[:batch_id].to_s[/\A\d{1,18}\z/])
+    return render json: { error: "This group of invites wasn't found. Refresh the page." }, status: :not_found unless batch
+
+    render json: { data: batch.payload }
   end
 
   def employee
@@ -76,6 +86,13 @@ module EmployeeAppRolloutActions
   end
 
   def bulk_invite
+    if params[:delivery] != "code"
+      employee_ids = batch_employee_ids
+      refuse_other_address!(nil)
+      delivery_options
+      return start_batch("invite", employee_ids)
+    end
+
     employee_ids = params[:employee_ids]
     unless employee_ids.is_a?(Array) && employee_ids.size.between?(1, MAX_WAVE_SIZE) &&
         employee_ids.all? { |id| positive_id?(id) }
@@ -93,7 +110,41 @@ module EmployeeAppRolloutActions
     render json: { data: ids.map { |id| invite_row(id, records[id], options) } }
   end
 
+  # Resends every open email invite in the list, in the background.
+  def bulk_resend
+    employee_ids = batch_employee_ids
+    refuse_other_address!(nil)
+    raise EmployeeLinks::Error, "Group resends go by email." unless params[:delivery].nil? || params[:delivery] == "email"
+
+    params[:delivery] = "email"
+    delivery_options
+    start_batch("resend", employee_ids)
+  end
+
   private
+
+  # Any number of employees, each named once, in the order given.
+  def batch_employee_ids
+    employee_ids = params[:employee_ids]
+    unless employee_ids.is_a?(Array) && employee_ids.any? && employee_ids.all? { |id| positive_id?(id) }
+      raise EmployeeLinks::Error, "Select at least one employee."
+    end
+    ids = employee_ids.map(&:to_i).uniq
+    if ids.size > EmployeeAppInviteBatch::MAX_SIZE
+      raise EmployeeLinks::Error, "Select up to #{EmployeeAppInviteBatch::MAX_SIZE} employees at a time."
+    end
+    ids
+  end
+
+  def start_batch(operation, employee_ids)
+    key = params[:request_key]
+    raise EmployeeLinks::Error, "Refresh the page and try again." unless key.is_a?(String) && key.match?(REQUEST_KEY)
+
+    skip_default_audit_log!
+    batch, replayed = EmployeeAppInviteBatch.start!(company: current_company, actor: current_user, operation: operation,
+      employee_ids: employee_ids, request_key: key, request: request)
+    render json: { data: batch.payload }, status: replayed ? :ok : :accepted
+  end
 
   def disable_response_caching
     response.headers["Cache-Control"] = "private, no-store"

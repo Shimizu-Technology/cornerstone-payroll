@@ -382,6 +382,8 @@ Rails.application.routes.draw do
         get "employee_app_status/:company_id/csv", to: "employee_app_statuses#csv"
         get "employee_app_status/:company_id/xlsx", to: "employee_app_statuses#xlsx"
         post "employee_app_rollout/:company_id/invite", to: "employee_app_rollouts#bulk_invite"
+        post "employee_app_rollout/:company_id/resend", to: "employee_app_rollouts#bulk_resend"
+        get "employee_app_rollout/:company_id/batches/:batch_id", to: "employee_app_rollouts#invite_batch"
         get "employees/:employee_id/employee_app", to: "employee_app_rollouts#employee"
         post "employees/:employee_id/employee_app/:operation", to: "employee_app_rollouts#change",
           constraints: { operation: /invite|resend|unlock|revoke|reset_sign_up/ }
@@ -887,6 +889,8 @@ Rails.application.routes.draw do
         get "employee_app_status/:company_id/csv", to: "employee_app_statuses#csv"
         get "employee_app_status/:company_id/xlsx", to: "employee_app_statuses#xlsx"
         post "employee_app_rollout/:company_id/invite", to: "employee_app_rollouts#bulk_invite"
+        post "employee_app_rollout/:company_id/resend", to: "employee_app_rollouts#bulk_resend"
+        get "employee_app_rollout/:company_id/batches/:batch_id", to: "employee_app_rollouts#invite_batch"
         get "employees/:employee_id/employee_app", to: "employee_app_rollouts#employee"
         post "employees/:employee_id/employee_app/:operation", to: "employee_app_rollouts#change",
           constraints: { operation: /invite|resend|unlock|revoke|reset_sign_up/ }

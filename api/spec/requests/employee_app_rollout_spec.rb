@@ -44,6 +44,18 @@ RSpec.describe "Employee app rollout administration", type: :request do
       params: { employee_ids: ids, delivery: delivery }, as: :json
   end
 
+  # An email group goes out in the background: start it, run its job, and
+  # leave the finished group's progress as the response.
+  def email_wave(actor, ids, target: actor.company, path: "invite")
+    perform_enqueued_jobs do
+      post "#{rollout_path(actor, target: target)}/#{path}", headers: headers(actor, target: target),
+        params: { employee_ids: ids, delivery: "email", request_key: SecureRandom.uuid }, as: :json
+    end
+    return unless response.status == 202
+
+    get "#{rollout_path(actor, target: target)}/batches/#{data.fetch('id')}", headers: headers(actor, target: target)
+  end
+
   def get_panel(actor)
     get panel_path(actor), headers: headers(actor)
   end
@@ -183,14 +195,14 @@ RSpec.describe "Employee app rollout administration", type: :request do
         no_email = create(:employee, company: company, email: nil)
         other = create(:employee, company: other_company)
         allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_return(:failed)
-        post "#{rollout_path(actor)}/invite", headers: headers(actor),
-          params: { employee_ids: [ other.id, employee.id, no_email.id, employee.id ], delivery: "email" }, as: :json
+        email_wave(actor, [ other.id, employee.id, no_email.id, employee.id ])
 
         expect(response).to have_http_status(:ok)
-        expect(data).to eq([
-          { "id" => other.id, "error" => "Employee not found in this company." },
-          { "id" => employee.id, "email_status" => "failed" },
-          { "id" => no_email.id, "error" => "Email is required to send an email invite" }
+        expect(data).to include("state" => "finished", "total" => 3, "done" => 3, "sent" => 0, "problems" => 3)
+        expect(data["results"]).to eq([
+          { "id" => other.id, "name" => "Employee", "outcome" => "error", "message" => "Employee not found in this company." },
+          { "id" => employee.id, "name" => employee.display_name, "outcome" => "failed" },
+          { "id" => no_email.id, "name" => no_email.display_name, "outcome" => "error", "message" => "Email is required to send an email invite" }
         ])
         expect(link_audits(employee.employee_account_links.sole, "invited").sole.user_id).to eq(actor.id)
         expect(other.employee_account_links).to be_empty
@@ -264,12 +276,12 @@ RSpec.describe "Employee app rollout administration", type: :request do
         allow(DemoOutbound).to receive(:permit?).and_call_original
         allow(EmployeeLinks::InviteEmail).to receive(:deliver).and_return(:sent)
 
-        invite_wave(staff, [ employee.id, other.id ], delivery: "email")
+        email_wave(staff, [ employee.id, other.id ])
 
         expect(response).to have_http_status(:ok), response.body
-        expect(data).to eq([
-          { "id" => employee.id, "error" => Company::DEMO_RECIPIENT_REFUSED_MESSAGE },
-          { "id" => other.id, "error" => "Employee not found in this company." }
+        expect(data["results"]).to eq([
+          { "id" => employee.id, "name" => employee.display_name, "outcome" => "error", "message" => Company::DEMO_RECIPIENT_REFUSED_MESSAGE },
+          { "id" => other.id, "name" => "Employee", "outcome" => "error", "message" => "Employee not found in this company." }
         ])
         expect(DemoOutbound).to have_received(:permit?).with(company: company, email: employee.email, channel: "employee_link_invite")
         expect(employee.employee_account_links).to be_empty
@@ -464,9 +476,9 @@ RSpec.describe "Employee app rollout administration", type: :request do
         )
       end
 
-      invite_wave(client, [ employee.id ], delivery: "email")
+      email_wave(client, [ employee.id ])
       expect(response).to have_http_status(:ok)
-      expect(data.sole).to include("id" => employee.id, "error" => include('Confirm "this is me"'))
+      expect(data["results"].sole).to include("id" => employee.id, "outcome" => "error", "message" => include('Confirm "this is me"'))
       expect(employee.employee_account_links).to be_empty
 
       mutate(client, "invite", delivery: "email", confirm_same_person_email: true)

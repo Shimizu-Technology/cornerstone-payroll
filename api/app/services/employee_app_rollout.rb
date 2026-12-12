@@ -58,6 +58,9 @@ class EmployeeAppRollout
     candidate_rows = []
     todo = { locked: [], needs_contact_details: [], expiring: [], reset_pending: [], cleanup: [] }
     counts = { ready_to_invite: 0, invited: 0, active: 0, needs_contact_details: 0, locked: 0, former: 0 }
+    people = []
+    logins = User.where(id: latest.values.filter_map(&:user_id)).pluck(:id, :active).to_h
+    own = own_record_hints(actor)
 
     employees.each do |employee|
       access = latest[employee.id]
@@ -67,6 +70,7 @@ class EmployeeAppRollout
       email_ready = EmployeeLinks.email_format?(email) && contact["email_issue"].nil?
       needs_contact = employee.active? && (contact["needs_contact_details"] || !email_ready)
 
+      review_email = false
       if row[:can_invite]
         review_email = email_ready && login_emails.include?(email) &&
           !EmployeeContactValidator.validate_for_invite(employee, company: @company, actor: actor).valid?
@@ -87,12 +91,66 @@ class EmployeeAppRollout
       if employee.status == "inactive" && employee.termination_date.nil? && !employee.portal_pending_approval?
         todo[:cleanup] << row.slice(:id, :name)
       end
+      next unless employee.active?
+
+      people << person(employee, access, row, email_ready: email_ready, email_issue: contact["email_issue"],
+        review_email: review_email, login_active: logins[access&.user_id], own: own.call(employee))
     end
 
-    { enabled: enabled, counts: counts, candidates: candidate_rows, todo: todo, lock_alert: recent_lock_alert }
+    { enabled: enabled, counts: counts, candidates: candidate_rows, todo: todo, lock_alert: recent_lock_alert, people: people }
+  end
+
+  # One active employee's place in the rollout, for the invite list's status
+  # filters. not_invited: no current invite or login (including an earlier
+  # invite that expired unused, or a rehire's closed link). turned_off: a
+  # login or access someone turned off.
+  PERSON_STATES = %i[set_up invited not_invited missing_email locked turned_off].freeze
+
+  def person(employee, access, row, email_ready:, email_issue:, review_email:, login_active:, own:)
+    expired = access&.invited? && access.invite_expires_at.present? && access.invite_expires_at <= @now || false
+    state = case row[:status]
+    when :locked then :locked
+    when :invited then :invited
+    when :active then login_active == false ? :turned_off : :set_up
+    when :revoked then access.revoked_reason == "invite_expired" ? nil : :turned_off
+    end
+    state ||= email_ready ? :not_invited : :missing_email
+    {
+      id: employee.id, name: employee.display_name, email: employee.email.presence,
+      contact_revision: employee.contact_revision, state: state, access_id: access&.id,
+      email_problem: (email_problem(employee.email, email_issue) unless email_ready),
+      email_review_required: review_email,
+      invite_expires_at: (access.invite_expires_at&.iso8601 if access&.invited?), invite_expired: expired,
+      invite_delivery: (access.invite_delivery if access&.invited?), reset_pending: access&.sign_up_reset_pending? || false,
+      can_invite: row[:can_invite] && email_ready && !review_email,
+      can_resend: state == :invited && access.invite_delivery != "code" && !access.sign_up_reset_pending? && email_ready,
+      needs_attention: state.in?(%i[missing_email locked]) || review_email || expired || (state == :invited && row[:reset_pending]),
+      own_record: own
+    }
   end
 
   private
+
+  def email_problem(email, issue)
+    return "missing" if email.blank?
+
+    issue.presence || "invalid"
+  end
+
+  # A client manager's own employee record, by the cheap strong and name
+  # signals EmployeeProfileIdentity uses: a link to their login, their login
+  # email, or their full name. Only where client-managed updates route those
+  # edits to Cornerstone (ClientEmployeeUpdateService); the save itself
+  # stays the authority.
+  def own_record_hints(actor)
+    return ->(_employee) { false } unless actor&.client? && CompanyFeatures.for(@company).client_managed_employee_lifecycle?
+
+    linked = EmployeeAccountLink.where(company: @company, user_id: actor.id).pluck(:employee_id).to_set
+    lambda do |employee|
+      linked.include?(employee.id) || EmployeeProfileIdentity.normalized_email_match?(employee.email, actor.email) ||
+        EmployeeProfileIdentity.normalized_full_name_match?(employee.first_name, employee.last_name, actor.name)
+    end
+  end
 
   def matching_login_emails(employee_emails)
     email = EmployeeContactValidator.normalized_email_node(User.arel_table[:email])
