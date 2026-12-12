@@ -45,6 +45,8 @@ export interface WorkDetailItem {
 
 export interface WorkDetailsWorkspace {
   enabled: boolean;
+  /** False for client companies: work details exist only on the practice company. */
+  practice_company?: boolean;
   rules: WorkDetailRules;
   window: { from: string; to: string };
   /** False when this reviewer isn't assigned to any review group. */

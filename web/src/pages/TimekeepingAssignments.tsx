@@ -298,7 +298,7 @@ export default function TimekeepingAssignments() {
     return (
       <div className="p-6">
         <Alert tone="warning">
-          Phone clock is switched off for this company. Turn on the demo Phone clock module switch to manage schedules and work choices.
+          Time tracking isn&apos;t turned on for this company yet. Ask an administrator to turn on the Phone clock to manage schedules and work choices.
         </Alert>
       </div>
     );

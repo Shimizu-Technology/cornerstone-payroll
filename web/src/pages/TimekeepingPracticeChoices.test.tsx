@@ -84,7 +84,7 @@ describe('TimekeepingPracticeChoices', () => {
     vi.spyOn(timekeepingPracticeChoicesApi, 'getWorkspace').mockRejectedValue(new ApiError('Not found', 404));
     render(<TimekeepingPracticeChoices />);
 
-    await waitFor(() => expect(screen.getByText(/Phone clock is switched off for this company/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Time tracking isn't turned on for this company yet/)).toBeTruthy());
   });
 
   describe('refresh and load problems', () => {

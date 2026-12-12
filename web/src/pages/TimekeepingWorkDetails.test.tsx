@@ -53,6 +53,21 @@ function workspace(overrides: Partial<WorkDetailsWorkspace> = {}): WorkDetailsWo
 }
 
 describe('TimekeepingWorkDetails', () => {
+  it("tells a client company plainly work details aren't used there, instead of pointing to practice choices", async () => {
+    vi.spyOn(timekeepingWorkDetailsApi, 'getWorkspace').mockResolvedValue(workspace({ enabled: false, practice_company: false }));
+    render(<TimekeepingWorkDetails />);
+
+    expect(await screen.findByText(/only used by the organization's practice company/)).toBeTruthy();
+    expect(screen.queryByText(/Refresh them on Client & task choices/)).toBeNull();
+  });
+
+  it('still points the practice company to its client choices when they have not been refreshed', async () => {
+    vi.spyOn(timekeepingWorkDetailsApi, 'getWorkspace').mockResolvedValue(workspace({ enabled: false, practice_company: true }));
+    render(<TimekeepingWorkDetails />);
+
+    expect(await screen.findByText(/Refresh them on Client & task choices first/)).toBeTruthy();
+  });
+
   it('lists time missing details from the required date, with the service period and source of each', async () => {
     vi.spyOn(timekeepingWorkDetailsApi, 'getWorkspace').mockResolvedValue(workspace());
     render(<TimekeepingWorkDetails />);

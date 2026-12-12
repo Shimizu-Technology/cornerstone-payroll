@@ -41,6 +41,7 @@ module Timekeeping
         group_ids = ShiftReview.assigned_review_group_ids_for(company: company, actor: actor)
         payload = {
           "enabled" => enabled,
+          "practice_company" => Timekeeping::PracticeChoices.practice_company?(company),
           "rules" => WorkLines.serialize_settings(setting),
           "window" => { "from" => from.iso8601, "to" => to.iso8601 },
           "reviewer_scope" => group_ids.any?,

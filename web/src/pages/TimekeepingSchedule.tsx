@@ -164,7 +164,7 @@ export default function TimekeepingSchedule() {
   if (switchedOff) {
     return (
       <div className="p-6">
-        <Alert tone="warning">Phone clock is switched off for this company. Turn on the demo Phone clock module switch to schedule shifts.</Alert>
+        <Alert tone="warning">Time tracking isn&apos;t turned on for this company yet. Ask an administrator to turn on the Phone clock to schedule shifts.</Alert>
       </div>
     );
   }
