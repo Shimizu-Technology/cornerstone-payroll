@@ -98,7 +98,11 @@ RSpec.describe "Certified payroll setup", type: :request do
   end
 
   describe "with the switch open on a demo company" do
-    before { open_switch! }
+    # Databases built from schema.rb get the version 1 rows from the seed file.
+    before do
+      open_switch!
+      load Rails.root.join("db/seeds/certified_payroll_rule_sets.rb")
+    end
 
     it "creates a project with the conservative line settings and no regime" do
       created = create_project!(timekeeping_site_id: nil, contracting_agency_name: "NAVFAC Marianas")
