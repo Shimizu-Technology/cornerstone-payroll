@@ -89,6 +89,23 @@ RSpec.describe StaffRolePolicy do
       end
     end
 
+    it "lets payroll operations read certified payroll setup and leaves every change to client configuration (CP-0.3)" do
+      reads = { "projects" => %w[index show], "classifications" => %w[index] }
+      writes = { "projects" => %w[create update], "regimes" => %w[create update destroy], "classifications" => %w[create update] }
+      reads.each do |controller, actions|
+        actions.each do |action|
+          expect(described_class.capability_for(controller_path: "api/v1/admin/certified_payroll/#{controller}", action_name: action))
+            .to eq(:payroll_operations)
+        end
+      end
+      writes.each do |controller, actions|
+        actions.each do |action|
+          expect(described_class.capability_for(controller_path: "api/v1/admin/certified_payroll/#{controller}", action_name: action))
+            .to eq(:manage_client_configuration)
+        end
+      end
+    end
+
     it "gates the Roles & access guide like the shift review it explains" do
       expect(described_class.capability_for(controller_path: "api/v1/admin/timekeeping_roles_access", action_name: "show"))
         .to eq(:manage_client_configuration)
