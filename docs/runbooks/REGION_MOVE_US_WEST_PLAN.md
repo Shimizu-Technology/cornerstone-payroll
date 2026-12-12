@@ -359,8 +359,9 @@ select format('fn %s secdef=%s volatile=%s owner=%s config=%s acl=%s body=%s', p
 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname in ('public','rls_admin') order by 1;
 -- 7. Default privileges, with their schema
 select format('defacl role=%s schema=%s type=%s acl=%s', pg_get_userbyid(defaclrole), coalesce(defaclnamespace::regnamespace::text,'(all)'), defaclobjtype, defaclacl) from pg_default_acl order by 1;
--- 8. Roles: the runtime role and the owner (owner must bypass RLS for the SECURITY DEFINER checks)
-select format('role %s super=%s bypassrls=%s login=%s', rolname, rolsuper, rolbypassrls, rolcanlogin) from pg_roles where rolname in ('payroll_app', current_user) order by 1;
+-- 8. Roles: the runtime role and the database owner (owner must bypass RLS for the SECURITY DEFINER checks).
+--    The owner comes from pg_database, not current_user, so a run as another role still compares equal.
+select format('role %s super=%s bypassrls=%s login=%s', rolname, rolsuper, rolbypassrls, rolcanlogin) from pg_roles where rolname in ('payroll_app', (select pg_get_userbyid(datdba) from pg_database where datname = current_database())) order by 1;
 -- 9. Extensions, triggers, invalid indexes, migrations
 select format('ext %s %s', extname, extversion) from pg_extension order by 1;
 select format('trigger %s.%s enabled=%s', tgrelid::regclass, tgname, tgenabled) from pg_trigger where not tgisinternal order by 1;
@@ -1178,7 +1179,7 @@ Answer each before approving a date. Any "no" moves the date.
 | 8 | NEW_EMP checks proven without SSH Rails (one-off job or Standard plan) | Lead | one-off job proven on Oregon staging Dec 12 (§3.2); confirm on NEW_EMP at D-3 |
 | 9 | `region-move/pinned` branch on the production SHA; all Oregon services on it | Lead | not started |
 | 10 | Verifier (Benjo or Mark) booked; staff, MoSa's, JMC and AIRE told; no payday, deposit or filing deadline within 48 h | Leon | open |
-| 11 | New paid resources approved: Oregon Key Value Starter (+$10/mo), four `us-west-2` buckets, GuardDuty plan, runner | Leon | approved Dec 12. Render services, Key Value and Neon project created (§11); AWS buckets, GuardDuty, IAM and R2 `wnam` bucket are with the lead |
+| 11 | New paid resources approved: Oregon Key Value Starter (+$10/mo), four `us-west-2` buckets, GuardDuty plan, runner | Leon | approved Dec 12. Render services, Key Value and Neon project created (§11.1). AWS step 2 done Dec 12: GuardDuty `us-west-2` plan, bucket policies, IAM stage 1 and the copy user (§11.3). R2 `wnam` bucket is with the lead |
 
 ---
 
@@ -1216,3 +1217,12 @@ The Render service `srv-d5nle894tr6s73da0450` uses Neon project `summer-breeze-5
 A second, older Neon project `aged-grass-61147453` "cornerstone-tax" (`aws-ap-southeast-1`, Singapore) was last active Apr 9, 2026, the day the Sydney project was created. It still holds an older copy: 5 `tax_returns`, 6 `dependents`, 8 `income_sources`, 5 `clients`, 0 `documents`. A third, `orange-smoke-24424899` "cornerstone-payroll" (`aws-us-east-1`), was last active Aug 23, 2026 and reports 0 bytes.
 
 **Answer:** yes. The legacy app holds tax return records, tax intake data (dependents, income sources) and metadata for 8 tax documents stored in the Sydney bucket. These rows may be test entries; telling would mean reading row contents, which this check did not do. Either way, it needs its own move or deletion plan before Tax season, and so does the stale Singapore copy. The S3 bucket check (object count and total size, no file contents) is still open.
+
+### 11.3 AWS step 2 (Dec 12, CloudShell)
+
+Done by the lead in AWS CloudShell on Dec 12, 2026. Nothing changed on the Singapore buckets or the production services, and no access key was created.
+
+- **GuardDuty:** the `us-west-2` Malware Protection plan for `cornerstone-tax-upload-scan-prod-usw2` is `ACTIVE`, with the role `cornerstone-guardduty-malware-usw2`. The `ap-southeast-1` plan and its role stay until decommission (§2.2 stage 2).
+- **Bucket policies:** the `DenyInsecureTransport` bucket policies were mirrored to the three tax `usw2` buckets (`cornerstone-tax-documents-prod-usw2`, `cornerstone-tax-backups-prod-usw2`, `cornerstone-tax-upload-scan-prod-usw2`).
+- **IAM stage 1 (§2.2):** the `usw2` ARNs were added **alongside** the old ones on `cornerstone-tax-storage`, `cornerstone-tax-backup`, `cornerstone-tax-scanner` and the payroll backup writer. The IAM policy simulator allowed every new action on the new ARNs, and payroll backup `s3:DeleteObject` stays explicitly denied.
+- **Copy user:** the temporary `cornerstone-region-move` user exists with the §2.2 read and write policy and **no access keys**. Create its keys at D-3, only when the runner needs them, and delete the user after cutover (§2.2 stage 2).
