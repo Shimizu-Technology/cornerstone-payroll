@@ -5,7 +5,9 @@
 # DatabaseIntegrity.snapshot_sql.
 #
 # include_native_ids (p4.04, #996) lets an UPDATE of a work line record its
-# native Tax ids (NATIVE_ID_COLUMNS) once, from NULL, and nothing else: every
+# native Tax ids (NATIVE_ID_COLUMNS) once, from NULL, and nothing else, and
+# only in the Payroll system scope (app.rls_mode = 'system', the crosswalk
+# backfill): a company session can't pin an id on its own evidence. Every
 # other column stays append-only evidence, and a recorded native id never
 # changes. Without it a work line refuses every UPDATE, as before p4.04.
 module TimekeepingWorkLineGuards
@@ -17,6 +19,7 @@ module TimekeepingWorkLineGuards
   ].freeze
   NATIVE_ID_COLUMNS = %w[native_tax_client_id native_category_id native_task_id].freeze
   NATIVE_ID_FUNCTION_NAME = "protect_timekeeping_work_line_native_ids"
+  TRIGGER_FUNCTION_ATTRIBUTES = { security_definer: false, config: [ "search_path=pg_catalog, pg_temp" ] }.freeze
 
   def self.schema_sql(include_native_ids: false)
     line_function = include_native_ids ? NATIVE_ID_FUNCTION_NAME : "protect_timekeeping_work_line_evidence"
@@ -137,12 +140,19 @@ module TimekeepingWorkLineGuards
     end.join("\n           OR ")
     <<~SQL
       CREATE OR REPLACE FUNCTION #{NATIVE_ID_FUNCTION_NAME}() RETURNS trigger
-      LANGUAGE plpgsql AS $$
+      LANGUAGE plpgsql
+      SET search_path = pg_catalog, pg_temp
+      AS $$
       BEGIN
         IF TG_OP <> 'UPDATE'
            OR (to_jsonb(NEW) - ARRAY[#{columns}]) IS DISTINCT FROM (to_jsonb(OLD) - ARRAY[#{columns}]) THEN
           RAISE EXCEPTION 'Work line revisions are append-only evidence and cannot be changed or deleted'
             USING ERRCODE = 'check_violation';
+        END IF;
+
+        IF COALESCE(current_setting('app.rls_mode', true), '') <> 'system' THEN
+          RAISE EXCEPTION 'Only the Payroll system scope records a work line''s native Tax ids'
+            USING ERRCODE = 'insufficient_privilege';
         END IF;
 
         IF #{once} THEN

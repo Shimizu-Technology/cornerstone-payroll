@@ -10114,7 +10114,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_174524) do
     t.index ["organization_id", "native_tax_client_id"], name: "idx_work_hour_client_links_native_client", where: "(native_tax_client_id IS NOT NULL)"
     t.index ["organization_id", "tax_client_id"], name: "idx_on_organization_id_tax_client_id_1180d70fd4", unique: true
     t.check_constraint "disposition::text = 'company'::text AND company_id IS NOT NULL AND invoice_recipient_id IS NULL OR disposition::text = 'recipient'::text AND invoice_recipient_id IS NOT NULL AND company_id IS NULL OR disposition::text = 'internal'::text AND company_id IS NULL AND invoice_recipient_id IS NULL", name: "work_hour_client_link_disposition_valid"
-    t.check_constraint "native_tax_client_id IS NULL OR native_tax_client_id > 0", name: "work_hour_client_links_native_ids_check"
+    t.check_constraint "native_tax_client_id IS NULL OR native_tax_client_id > 0 AND tax_client_id IS NOT NULL", name: "work_hour_client_links_native_ids_check"
   end
 
   create_table "work_hour_imports", force: :cascade do |t|
@@ -10204,7 +10204,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_174524) do
     t.index ["organization_id", "native_user_id"], name: "idx_work_hour_staff_links_native_user", where: "(native_user_id IS NOT NULL)"
     t.index ["organization_id", "tax_user_id"], name: "index_work_hour_staff_links_on_organization_id_and_tax_user_id", unique: true
     t.check_constraint "disposition::text = 'employee'::text AND employee_id IS NOT NULL OR disposition::text = 'no_payroll'::text AND employee_id IS NULL", name: "work_hour_staff_link_disposition_valid"
-    t.check_constraint "native_user_id IS NULL OR native_user_id > 0", name: "work_hour_staff_links_native_ids_check"
+    t.check_constraint "native_user_id IS NULL OR native_user_id > 0 AND tax_user_id IS NOT NULL", name: "work_hour_staff_links_native_ids_check"
   end
 
   create_table "year_end_acknowledgements", force: :cascade do |t|

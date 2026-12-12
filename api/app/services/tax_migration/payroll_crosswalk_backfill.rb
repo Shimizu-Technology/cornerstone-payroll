@@ -28,11 +28,14 @@ module TaxMigration
   # already links.
   #
   # Before it reads or writes anything it refuses what Runner refuses: a demo
-  # or inactive organization, an operator who isn't an active staff user, and
-  # an isolated Tax runtime it can't verify. It reads the crosswalk in an
-  # audited Tax system scope, then each company's work lines and history in
-  # that company's scope, work_hour_* in the system scope, and links tasks in
-  # a second Tax system scope; no scope nests in another. The run commits as
+  # or inactive organization, an isolated Tax runtime it can't verify, and an
+  # operator who isn't active firm staff (OPERATOR_ROLES). It also refuses
+  # while the RLS context guard is off, since only the Payroll system scope
+  # may record a work line's native IDs (TimekeepingWorkLineGuards). It reads
+  # the crosswalk in an audited Tax system scope, then each company's work
+  # lines and history in that company's scope, writing that company's lines
+  # in the system scope; work_hour_* in the system scope; and links tasks in
+  # a second Tax system scope. No scope nests in another. The run commits as
   # one transaction and ends with a Tax audit entry holding only counts.
   #
   #   TaxMigration::PayrollCrosswalkBackfill.new(organization:, operator:).run!
@@ -41,6 +44,9 @@ module TaxMigration
     ACTION = "tax_migration_payroll_crosswalk_backfill"
     SOURCE_INSTANCE = TimekeepingPracticeChoice::DEFAULT_SOURCE
     SLICE = 1_000
+    # Firm staff who may run it; every employee, client, supervisor and Tax
+    # client login is refused.
+    OPERATOR_ROLES = %w[super_admin admin org_admin manager accountant tax_only].freeze
 
     CLIENT = { "tax_client_id" => %w[native_tax_client_id tax_client] }.freeze
     STAFF = { "tax_user_id" => %w[native_user_id tax_user] }.freeze
@@ -115,7 +121,8 @@ module TaxMigration
       raise Refused, "Crosswalk backfill needs an active organization" unless @organization.active?
       raise Refused, "Crosswalk backfill needs a saved operator user" unless @operator.is_a?(User) && @operator.persisted?
       @operator.reload
-      raise Refused, "Crosswalk backfill needs an active staff operator" unless @operator.active? && !@operator.tax_client?
+      raise Refused, "Crosswalk backfill needs an active staff operator" unless @operator.active? && OPERATOR_ROLES.include?(@operator.role)
+      raise Refused, "Crosswalk backfill needs the RLS context guard on" unless RlsContextGuard.enabled?
 
       RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
     rescue RlsDatabase::IsolatedRuntimeNotReadyError => error
@@ -148,26 +155,35 @@ module TaxMigration
       found.filter_map { |legacy_id, native_ids| [ legacy_id, native_ids.first ] if native_ids.one? }.to_h
     end
 
+    # Each company's lines are read in that company's scope; only the system
+    # scope may record their native IDs, and each UPDATE stays pinned to the
+    # company it read.
     def backfill_work_lines(companies)
       companies.map do |company_id|
-        TenantScope.with_company(company_id) do
+        counts, changes = TenantScope.with_company(company_id) do
           lines = TimekeepingWorkLine.joins(:client_choice)
             .where(company_id: company_id, timekeeping_practice_choices: { source_instance: SOURCE_INSTANCE })
-          backfill(TimekeepingWorkLine, WORK_LINE, scope: lines, tenant: { "company_id" => company_id })
+          collect(TimekeepingWorkLine, WORK_LINE, lines)
         end
+        TenantScope.as_system(reason: REASON) { write!(TimekeepingWorkLine, changes, { "company_id" => company_id }) }
+        counts
       end.reduce(empty_counts(WORK_LINE)) { |sum, counts| merge_counts(sum, counts) }
     end
 
-    def backfill(model, fields, scope: model.where(organization_id: @organization.id), tenant: { "organization_id" => @organization.id },
-                 entries: false)
+    def backfill(model, fields, entries: false)
+      counts, changes = collect(model, fields, model.where(organization_id: @organization.id), entries: entries)
+      write!(model, changes, { "organization_id" => @organization.id })
+      counts
+    end
+
+    # [counts, changes] for the rows of scope.
+    def collect(model, fields, scope, entries: false)
       columns = fields.flat_map { |legacy, (native, _)| [ legacy, native ] }
       columns += %w[entry_ids native_entry_ids] if entries
       rows = scope.order(:id).pluck(model.arel_table[:id], *columns.map { |column| model.arel_table[column] })
         .map { |values| %w[id].concat(columns).zip(values).to_h }
       counts = empty_counts(fields, entries: entries)
-      changes = rows.filter_map { |row| plan(row, fields, counts, entries: entries) }
-      write!(model, changes, tenant)
-      counts
+      [ counts, rows.filter_map { |row| plan(row, fields, counts, entries: entries) } ]
     end
 
     # The native values row still needs ({ "id" => ..., column => value }),

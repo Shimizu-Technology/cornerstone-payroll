@@ -29,6 +29,13 @@ RSpec.describe AddNativeIdsToPayrollCrosswalkTables, :ddl do
     [ WorkHourClientLink, WorkHourRow, WorkHourStaffLink, TimekeepingWorkLine ].each(&:reset_column_information)
   end
 
+  def validated_checks
+    connection.select_rows(<<~SQL).to_h
+      SELECT conname, convalidated FROM pg_constraint
+      WHERE conname IN (#{(described_class::CHECKS.values + [ described_class::ENTRY_IDS_CHECK ]).map { |name| connection.quote(name) }.join(', ')})
+    SQL
+  end
+
   def columns(table)
     connection.columns(table).map(&:name)
   end
@@ -51,6 +58,12 @@ RSpec.describe AddNativeIdsToPayrollCrosswalkTables, :ddl do
       migration.up
       native_columns.each { |table, natives| expect(columns(table)).to include(*natives) }
       expect(work_line_guard).to eq("protect_timekeeping_work_line_native_ids")
+      expect(validated_checks.size).to eq(5)
+      expect(validated_checks.values).to all(be(true))
+      expect(DatabaseIntegrity.verify!(connection)).to be(true)
+
+      # Every step can be repeated after an interruption.
+      migration.up
       expect(DatabaseIntegrity.verify!(connection)).to be(true)
     end
   end
@@ -63,12 +76,15 @@ RSpec.describe AddNativeIdsToPayrollCrosswalkTables, :ddl do
       import = WorkHourImport.create!(organization: organization, status: "succeeded", trigger: "manual",
         range_start: Date.new(2026, 1, 1), range_end: Date.new(2026, 1, 31))
       link = WorkHourClientLink.create!(organization: organization, tax_client_id: 1, disposition: "internal")
+      staff = WorkHourStaffLink.create!(organization: organization, tax_user_id: 2, disposition: "no_payroll")
       row = WorkHourRow.create!(organization: organization, work_hour_import: import, tax_user_id: 2, tax_client_id: 1,
         client_name: "Legacy client 1", approval_state: "approved", hours: 1, work_date: Date.new(2026, 1, 10), entry_ids: [ 5 ])
       expect(row.reload.native_entry_ids).to eq([])
 
       {
         "UPDATE work_hour_client_links SET native_tax_client_id = 0 WHERE id = #{link.id}" => /work_hour_client_links_native_ids_check/,
+        "UPDATE work_hour_staff_links SET native_user_id = 0 WHERE id = #{staff.id}" => /work_hour_staff_links_native_ids_check/,
+        "UPDATE work_hour_staff_links SET native_user_id = -5 WHERE id = #{staff.id}" => /work_hour_staff_links_native_ids_check/,
         "UPDATE work_hour_rows SET native_category_id = 3 WHERE id = #{row.id}" => /work_hour_rows_native_ids_check/,
         "UPDATE work_hour_rows SET native_user_id = -1 WHERE id = #{row.id}" => /work_hour_rows_native_ids_check/,
         "UPDATE work_hour_rows SET native_entry_ids = '{}'::jsonb WHERE id = #{row.id}" => /work_hour_rows_native_entry_ids_check/

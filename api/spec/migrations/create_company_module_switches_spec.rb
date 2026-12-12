@@ -56,6 +56,7 @@ require Rails.root.join("db/migrate/20261211030000_create_timekeeping_work_lines
 require Rails.root.join("db/migrate/20261211070000_create_timekeeping_schedule_board")
 require Rails.root.join("db/migrate/20261211080000_create_timekeeping_period_locks_and_auto_closures")
 require Rails.root.join("db/migrate/20261212120100_create_certified_payroll_projects_and_classifications")
+require Rails.root.join("db/migrate/20261212174524_add_native_ids_to_payroll_crosswalk_tables")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
@@ -114,6 +115,9 @@ RSpec.describe CreateCompanyModuleSwitches do
         shift_review_tables = CreateTimekeepingShiftReviewTables.new
         practice_choices = CreateTimekeepingPracticeChoices.new
         work_lines = CreateTimekeepingWorkLines.new
+        # p4.04's native ID columns and work line guard sit on the work lines.
+        work_line_native_ids = AddNativeIdsToPayrollCrosswalkTables.new
+        work_line_native_ids.suppress_messages { work_line_native_ids.down }
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
         # The certified payroll setup tables reference timekeeping sites and work categories.
         certified_payroll_setup = CreateCertifiedPayrollProjectsAndClassifications.new
@@ -237,6 +241,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         validate_register_import_key.suppress_messages { validate_register_import_key.up }
         practice_choices.suppress_messages { practice_choices.up }
         work_lines.suppress_messages { work_lines.up }
+        work_line_native_ids.suppress_messages { work_line_native_ids.up }
         schedule_board.suppress_messages { schedule_board.up }
         period_locks.suppress_messages { period_locks.up }
         certified_payroll_setup.suppress_messages { certified_payroll_setup.up }

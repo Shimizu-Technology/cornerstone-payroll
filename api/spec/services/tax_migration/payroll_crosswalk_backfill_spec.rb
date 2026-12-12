@@ -71,6 +71,35 @@ RSpec.describe TaxMigration::PayrollCrosswalkBackfill, :rls do
     state.transform_values { |rows| rows.map { |row| row.reject { |column, _| column.start_with?("native_") } } }
   end
 
+  # A day log in company as p2.03 stores it, with one line per [client,
+  # category, task] Tax ID triple. Call it before enforce_as_runtime_role!.
+  def day_log!(company, *lines)
+    admin = create(:user, role: :org_admin, organization: company.organization, company: company)
+    worker = system { create(:employee, company: company) }
+    TenantScope.with_company(company.id) do
+      subject = TimekeepingClockSubject.find_or_create_by!(company: company, employee: worker)
+      log = TimekeepingWorkLog.create!(company: company, clock_subject: subject, employee: worker, kind: "day_log",
+        work_date: Date.new(2026, 3, 2), created_by_user: admin, total_minutes: 30 * lines.size, review_status: "pending")
+      revision = TimekeepingWorkLogRevision.create!(company: company, work_log: log, revision_number: 1, author_user: admin,
+        author_kind: "worker", total_minutes: 30 * lines.size, action_key: "log-#{SecureRandom.hex(6)}",
+        request_fingerprint: SecureRandom.hex(32))
+      lines.each.with_index(1).map do |(client_id, category_id, task_id), position|
+        client, category, task = { "client" => client_id, "category" => category_id, "task" => task_id }
+          .map { |kind, source_id| source_id && practice_choice(company, kind, source_id) }
+        TimekeepingWorkLine.create!(company: company, work_log: log, revision: revision, position: position, minutes: 30,
+          work_date: log.work_date, client_choice: client, client_name_snapshot: client.name, client_source_id: client.source_id,
+          internal_client: client.internal, catalog_revision: "rev-1", category_choice: category,
+          category_name_snapshot: category&.name, category_source_id: category&.source_id, task_choice: task,
+          task_name_snapshot: task&.name, task_source_id: task&.source_id)
+      end
+    end
+  end
+
+  def refuses(sql, message)
+    expect { ActiveRecord::Base.transaction(requires_new: true) { connection.execute(sql) } }
+      .to raise_error(ActiveRecord::StatementInvalid, message)
+  end
+
   def counts(updated: 0, unchanged: 0, conflicting: 0, unmapped: {}, **extra)
     { "updated" => updated, "unchanged" => unchanged, "conflicting" => conflicting, "unmapped" => unmapped, **extra.transform_keys(&:to_s) }
   end
@@ -150,35 +179,11 @@ RSpec.describe TaxMigration::PayrollCrosswalkBackfill, :rls do
   describe "native time entries and work lines" do
     let(:company) { demo_company_for(organization, "p404-practice") }
     let(:admin) { create(:user, role: :org_admin, organization: organization, company: company) }
-    let(:employee) { system { create(:employee, company: company, first_name: "Ana", last_name: "Cruz") } }
 
     before { refresh_practice_choices!(company) }
 
     def in_company(&)
       TenantScope.with_company(company.id, &)
-    end
-
-    # A day log as p2.03 stores it, with one line per [client, category, task]
-    # Tax ID triple.
-    def day_log!(*lines)
-      worker = employee
-      in_company do
-        subject = TimekeepingClockSubject.find_or_create_by!(company: company, employee: worker)
-        log = TimekeepingWorkLog.create!(company: company, clock_subject: subject, employee: worker, kind: "day_log",
-          work_date: Date.new(2026, 3, 2), created_by_user: admin, total_minutes: 30 * lines.size, review_status: "pending")
-        revision = TimekeepingWorkLogRevision.create!(company: company, work_log: log, revision_number: 1, author_user: admin,
-          author_kind: "worker", total_minutes: 30 * lines.size, action_key: "log-#{SecureRandom.hex(6)}",
-          request_fingerprint: SecureRandom.hex(32))
-        lines.each.with_index(1).map do |(client_id, category_id, task_id), position|
-          client, category, task = { "client" => client_id, "category" => category_id, "task" => task_id }
-            .map { |kind, source_id| source_id && practice_choice(company, kind, source_id) }
-          TimekeepingWorkLine.create!(company: company, work_log: log, revision: revision, position: position, minutes: 30,
-            work_date: log.work_date, client_choice: client, client_name_snapshot: client.name, client_source_id: client.source_id,
-            internal_client: client.internal, catalog_revision: "rev-1", category_choice: category,
-            category_name_snapshot: category&.name, category_source_id: category&.source_id, task_choice: task,
-            task_name_snapshot: task&.name, task_source_id: task&.source_id)
-        end
-      end
     end
 
     def native_ids(lines)
@@ -189,7 +194,7 @@ RSpec.describe TaxMigration::PayrollCrosswalkBackfill, :rls do
       crosswalk!("tax_client", 1 => 2, 2 => 1)
       crosswalk!("practice_service_type", 10 => 11, 11 => 10)
       crosswalk!("practice_service_task", 20 => 3)
-      lines = day_log!([ 2, 10, 20 ], [ 1, 11, nil ], [ 2, nil, nil ])
+      lines = day_log!(company, [ 2, 10, 20 ], [ 1, 11, nil ], [ 2, nil, nil ])
       enforce_as_runtime_role!
 
       report = backfill
@@ -201,31 +206,33 @@ RSpec.describe TaxMigration::PayrollCrosswalkBackfill, :rls do
       expect(backfill.tables["timekeeping_work_lines"]).to include("updated" => 0, "unchanged" => 3)
 
       line = lines.first
+      unset = lines.last
       in_company do
-        {
-          "UPDATE timekeeping_work_lines SET native_tax_client_id = 5 WHERE id = #{line.id}" => /native Tax ids once/,
-          "UPDATE timekeeping_work_lines SET native_task_id = NULL WHERE id = #{line.id}" => /native Tax ids once/,
-          "UPDATE timekeeping_work_lines SET minutes = 45 WHERE id = #{line.id}" => /append-only/,
-          "UPDATE timekeeping_work_lines SET client_source_id = 1, native_tax_client_id = 2 WHERE id = #{line.id}" => /append-only/,
-          "DELETE FROM timekeeping_work_lines WHERE id = #{line.id}" => /append-only/
-        }.each do |sql, message|
-          expect { ActiveRecord::Base.transaction(requires_new: true) { connection.execute(sql) } }
-            .to raise_error(ActiveRecord::StatementInvalid, message)
-        end
-        unset = lines.last
-        expect { ActiveRecord::Base.transaction(requires_new: true) { connection.execute("UPDATE timekeeping_work_lines SET native_category_id = 4 WHERE id = #{unset.id}") } }
-          .to raise_error(ActiveRecord::StatementInvalid, /tk_work_lines_native_ids_check/)
+        refuses("UPDATE timekeeping_work_lines SET minutes = 45 WHERE id = #{line.id}", /append-only/)
+        refuses("UPDATE timekeeping_work_lines SET client_source_id = 1, native_tax_client_id = 2 WHERE id = #{line.id}", /append-only/)
+        refuses("DELETE FROM timekeeping_work_lines WHERE id = #{line.id}", /append-only/)
+        refuses("UPDATE timekeeping_work_lines SET native_tax_client_id = 5 WHERE id = #{line.id}", /Only the Payroll system scope/)
+      end
+      system do
+        refuses("UPDATE timekeeping_work_lines SET native_tax_client_id = 5 WHERE id = #{line.id}", /native Tax ids once/)
+        refuses("UPDATE timekeeping_work_lines SET native_task_id = NULL WHERE id = #{line.id}", /native Tax ids once/)
+        refuses("UPDATE timekeeping_work_lines SET native_category_id = 4 WHERE id = #{unset.id}", /tk_work_lines_native_ids_check/)
       end
     end
 
     it "counts a work line whose Tax client has no crosswalk entry" do
       crosswalk!("tax_client", 1 => 2)
-      lines = day_log!([ 2, nil, nil ])
+      lines = day_log!(company, [ 2, nil, nil ])
       enforce_as_runtime_role!
 
       report = backfill
       expect(report).not_to be_ok
       expect(report.tables["timekeeping_work_lines"]["unmapped"]).to include("native_tax_client_id" => 1)
+      expect(native_ids(lines)).to eq([ [ nil, nil, nil ] ])
+      # A company session can't pin an ID on its own evidence, even from NULL.
+      in_company do
+        refuses("UPDATE timekeeping_work_lines SET native_tax_client_id = 99 WHERE id = #{lines.first.id}", /Only the Payroll system scope/)
+      end
       expect(native_ids(lines)).to eq([ [ nil, nil, nil ] ])
     end
 
@@ -256,6 +263,28 @@ RSpec.describe TaxMigration::PayrollCrosswalkBackfill, :rls do
         expect(rows.map { |row| row.reload.slice(:entry_ids, :native_entry_ids).values })
           .to eq([ [ [ 2, 1, 2 ], [ latest[2], latest[1] ] ], [ [ 1, 404 ], [] ] ])
       end
+    end
+
+    it "maps a legacy entry recorded in two of the organization's companies to nothing" do
+      export_id = "p404-first"
+      manifest, chunks = history_export([ history_chunk(export_id, 0, entries: [ history_entry(1), history_entry(2) ]) ],
+        export_id: export_id)
+      import_history!(company, admin, manifest, chunks)
+      second = demo_company_for(organization, "p404-second")
+      refresh_practice_choices!(second)
+      export_id = "p404-second"
+      manifest, chunks = history_export([ history_chunk(export_id, 0, entries: [ history_entry(1) ]) ], export_id: export_id)
+      import_history!(second, create(:user, role: :org_admin, organization: organization, company: second), manifest, chunks)
+      entry_two = in_company { TimekeepingHistoryEntryRevision.find_by!(company_id: company.id, source_entry_id: 2).id }
+
+      rows = system { [ hour_row!(501, nil, entry_ids: [ 1 ]), hour_row!(501, nil, entry_ids: [ 2 ]) ] }
+      enforce_as_runtime_role!
+
+      report = backfill
+      expect(report).not_to be_ok
+      expect(report.tables["work_hour_rows"]).to include("updated" => 1, "unchanged" => 1)
+      expect(report.tables["work_hour_rows"]["unmapped"]).to include("native_entry_ids" => 1)
+      system { expect(rows.map { |row| row.reload.native_entry_ids }).to eq([ [], [ entry_two ] ]) }
     end
   end
 
@@ -365,6 +394,40 @@ RSpec.describe TaxMigration::PayrollCrosswalkBackfill, :rls do
       expect(operation_task_links.map { |source_id, legacy, linked, _| [ source_id, legacy, linked ] })
         .to eq([ [ "1", 1, entries[1] ], [ "2", nil, nil ], [ "3", 1, nil ] ])
     end
+
+    it "leaves another organization's work hours, work lines and tasks untouched" do
+      other = create(:organization)
+      other_operator = create(:user, organization: other, company: nil, role: :tax_only)
+      other_company = demo_company_for(other, "p404-other")
+      system { TaxMigrationFixture.seed_overlapping_work_hours!(other) }
+      refresh_practice_choices!(other_company)
+      other_lines = day_log!(other_company, [ 2, 10, 20 ])
+      system { TaxMigrationFixture.seed_overlapping_work_hours!(organization) }
+      entries = migrate!
+      # The other organization migrates the same legacy IDs, so its crosswalk
+      # and its task's legacy entry 1 overlap this organization's.
+      snapshot = TaxMigrationFixture.build(large_documents: false)
+      TaxMigration::Runner.new(organization: other, operator: other_operator, source: snapshot.source, objects: snapshot.objects,
+        bank_decryptor: snapshot.decryptor, enqueue_scans: false).run!
+      other_state = lambda do
+        hours = system do
+          [ WorkHourClientLink, WorkHourStaffLink, WorkHourRow ].map { |model| model.where(organization_id: other.id).order(:id).map(&:attributes) }
+        end
+        lines = TenantScope.with_company(other_company.id) { TimekeepingWorkLine.where(id: other_lines.map(&:id)).map(&:attributes) }
+        tasks = tax_system do
+          PracticeOperationTask.for_organization(other).order(:id).pluck(:legacy_time_entry_id, :linked_time_entry_id)
+        end
+        [ hours, lines, tasks ]
+      end
+      before = other_state.call
+      expect(before.last).to include([ 1, nil ])
+
+      expect(backfill).to be_ok
+      expect(operation_task_links.find { |source_id, _, _, _| source_id == "1" }[2]).to eq(entries[1])
+      expect(other_state.call).to eq(before)
+      expect(before.first.flatten.pluck("native_tax_client_id", "native_user_id").flatten.compact).to be_empty
+      expect(before[1].pluck("native_tax_client_id")).to eq([ nil ])
+    end
   end
 
   describe "refusals" do
@@ -379,11 +442,17 @@ RSpec.describe TaxMigration::PayrollCrosswalkBackfill, :rls do
       client = create(:user, organization: organization, company: nil, role: :tax_client)
       deactivated = create(:user, organization: organization, company: nil, role: :tax_only)
       deactivated.update_columns(active: false)
+      logins = %i[client employee portal_employee time_supervisor].map do |role|
+        create(:user, organization: organization, company: create(:company, organization: organization), role: role)
+      end
 
       expect { backfill(organization: demo) }.to raise_error(TaxMigration::Refused, /demo organization/)
       expect { backfill(organization: inactive) }.to raise_error(TaxMigration::Refused, /active organization/)
       expect { backfill(operator: client) }.to raise_error(TaxMigration::Refused, /active staff operator/)
       expect { backfill(operator: deactivated) }.to raise_error(TaxMigration::Refused, /active staff operator/)
+      logins.each { |login| expect { backfill(operator: login) }.to raise_error(TaxMigration::Refused, /active staff operator/) }
+      allow(RlsContextGuard).to receive(:mode).and_return("off")
+      expect { backfill }.to raise_error(TaxMigration::Refused, /RLS context guard on/)
       expect([ demo, inactive ].sum { |other| tax_system { TaxAuditLog.where(organization_id: other.id).count } } + audit_count).to eq(0)
     end
 
