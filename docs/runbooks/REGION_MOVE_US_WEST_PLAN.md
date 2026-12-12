@@ -901,7 +901,7 @@ Re-estimated from the Dec 11 staging rehearsal (§10.1). "Measured" means timed 
 | **Full outage total** | **≈ 35 min** | **≈ 60 min** | was 45–75 |
 | C14 smoke tests (system open) | 10 | 15 | |
 
-Book 2 hours. Rehearsal 2 measured the cross-region copy at 213 s. The D-3 dry run repeats it from the production endpoint into the new project. If it exceeds 8 minutes, put the difference into the C6 row before Leon approves the date.
+Book 2 hours. Rehearsal 2 measured the cross-region copy at 213 s. The D-3 dry run repeats it from a production snapshot branch into the new project. If it exceeds 8 minutes, put the difference into the C6 row before Leon approves the date.
 
 ---
 
