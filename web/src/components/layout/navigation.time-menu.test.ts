@@ -20,6 +20,7 @@ function staffContext(company: NavigationCompany): NavigationContext {
     verificationCompany: null,
     staffEntitlements: null,
     permitsCompanyModule: () => true,
+    entitlesCompanyModule: () => true,
     permitsOrganizationModule: () => true,
     w2cCorrectionsAvailable: false,
     accountingHandoffAvailable: false,
