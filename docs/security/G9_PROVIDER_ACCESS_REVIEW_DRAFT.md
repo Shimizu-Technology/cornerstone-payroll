@@ -3,7 +3,7 @@
 **Status:** **DRAFT for Cornerstone's CPA / Qualified Individual and counsel review** (not yet adopted).
 **Date:** December 6, 2026.
 **Covers:** Quarterly and offboarding access reviews for Cornerstone Payroll application roles and all 11 platform infrastructure/sub-processor consoles.
-**Related docs:** [WISP Platform Security Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) (§3.2, §6.1, §6.5, §12 G-9) · [Key and Credential Procedure (G-3)](G3_KEY_AND_CREDENTIAL_PROCEDURE_DRAFT.md) · [Document Backups and Error Alerts](../runbooks/BACKUPS_AND_ALERTS.md) · [Technical Recovery Drill Runbook](../runbooks/RECOVERY_DRILL.md)
+**Related docs:** [WISP Platform Security Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-19.md) (§3.2, §6.1, §6.5, §12 G-9) · [Key and Credential Procedure (G-3)](G3_KEY_AND_CREDENTIAL_PROCEDURE_DRAFT.md) · [Document Backups and Error Alerts](../runbooks/BACKUPS_AND_ALERTS.md) · [Technical Recovery Drill Runbook](../runbooks/RECOVERY_DRILL.md)
 
 > **Public-repo privacy rule:** Never list real people's account emails, login IDs, console account numbers, or credentials in this repository. This document defines access by **role**. The private mapping of roles to specific account emails and console IDs lives only in the MFA-protected WISP evidence folder and recovery binder.
 
@@ -26,7 +26,7 @@ This is an operational security procedure, not legal advice.
 
 ## 2. Provider console and secret inventory
 
-Every sub-processor and infrastructure provider listed in [WISP Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) §3.2 is reviewed every quarter:
+Every sub-processor and infrastructure provider listed in [WISP Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-19.md) §3.2 is reviewed every quarter:
 
 | Provider | Platform role & repo reference | Authorized console roles | What to verify each quarter |
 |---|---|---|---|
@@ -36,7 +36,7 @@ Every sub-processor and infrastructure provider listed in [WISP Addendum](WISP_P
 | **Netlify** | Hosts static frontend bundles for staff/client site and separate employee site (`web/`) | Owner/engineer | Team members, console MFA, deploy keys/PATs, build environment variables contain no backend secrets, deploy previews match Shimizu policy. |
 | **Clerk** | Authentication, invitations, mandatory two-step verification (`REQUIRE_MFA=true`, `api/app/services/mfa_policy.rb:22-53`, `docs/rollout/MFA_ROLLOUT_RUNBOOK.md`) | Owner/engineer (+ break-glass Backup operator via binder) | Dashboard members, console MFA, "Require multi-factor authentication" remains ON in production, Clerk users reconcile 1:1 with active Payroll users, API keys valid. (Routine user MFA resets use in-app reset by `super_admin`/`org_admin`, `api/app/services/two_step_sign_in_reset.rb`, not Clerk Dashboard.) |
 | **Resend** | Transactional email and scrubbed error alerts (`docs/runbooks/BACKUPS_AND_ALERTS.md` §1.B, `api/app/services/employee_documents/tax_form_notice.rb`) | Owner/engineer | Team members, console MFA, API keys scoped to sending, `RESEND_WEBHOOK_SECRET` active, verified domains limited to authorized sending domains. |
-| **AWS** | Private S3 document backup bucket (`cornerstone-payroll-backups`, `ap-southeast-1`, SSE-S3, versioning, 30-day Object Lock, `docs/runbooks/BACKUPS_AND_ALERTS.md` §1.A) + Route 53 health checks, CloudWatch alarms, SNS alerts (§1.B) | Owner/engineer (+ break-glass Backup operator via binder) | Root account MFA enabled and unused day-to-day; IAM users/roles minimal; backup IAM key scoped to `s3:ListBucket`, `s3:GetObject`, `s3:PutObject` with **no** `s3:DeleteObject`; SNS alert subscribers include primary + backup. |
+| **AWS** | Private S3 document backup bucket (`cornerstone-payroll-backups-usw2`, `us-west-2` (Oregon; `cornerstone-payroll-backups` in `ap-southeast-1` until the Dec 19, 2026 region move), SSE-S3, versioning, 30-day Object Lock, `docs/runbooks/BACKUPS_AND_ALERTS.md` §1.A) + Route 53 health checks, CloudWatch alarms, SNS alerts (§1.B) | Owner/engineer (+ break-glass Backup operator via binder) | Root account MFA enabled and unused day-to-day; IAM users/roles minimal; backup IAM key scoped to `s3:ListBucket`, `s3:GetObject`, `s3:PutObject` with **no** `s3:DeleteObject`; SNS alert subscribers include primary + backup. |
 | **GitHub** | Source repository, merge queue, CI workflows (`.github/workflows/quality.yml`, `security-zap-baseline.yml`, `dependency-advisories.yml`) | Owner/engineer | Collaborators, org/repo admins, 2FA enforced, deploy keys, fine-grained PATs, GitHub Actions secrets, branch protection ruleset, secret scanning/push protection (G-6), and private repo visibility (G-18). |
 | **Google** | Google Cloud OAuth client for optional "Sign in with Google" (`web/src/pages/legal/PrivacyPolicy.tsx:11-14`) and organization email/Workspace | Owner/engineer (OAuth project); Qualified Individual (Cornerstone Workspace) | OAuth project IAM members, console MFA, authorized redirect URIs match production origins only, no unused OAuth client secrets. |
 | **PostHog** | Optional privacy-scrubbed anonymous analytics (`VITE_PUBLIC_POSTHOG_ENABLED`, `web/src/lib/analytics.ts`; pending counsel tracker #11) | Owner/engineer | Project members, console MFA, verify whether flag is OFF or ON in production; if ON, spot-check that zero PII/IDs/recordings are ingested. |

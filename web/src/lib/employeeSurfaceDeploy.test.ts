@@ -223,7 +223,7 @@ describe('employee site deploy files', () => {
       .filter((line) => line.trim() && !line.startsWith('#'));
     expect(rules.map((rule) => rule.split(/\s+/))).toEqual([
       ['/terms', '/legal/employee-terms-2026-12-11.html', '200'],
-      ['/privacy', '/legal/employee-privacy-2026-12-11.html', '200'],
+      ['/privacy', '/legal/employee-privacy-2026-12-19.html', '200'],
       ['/manifest/*', 'https://employee-api.example.test/api/v1/public/tenant_branding/manifest/:splat', '200'],
       ['/assets/*', '/404.html', '404'],
       ['/*', '/index.html', '200'],
