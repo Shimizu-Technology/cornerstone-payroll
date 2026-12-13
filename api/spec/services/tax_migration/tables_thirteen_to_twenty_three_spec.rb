@@ -93,7 +93,7 @@ RSpec.describe "TaxMigration Tables 13-23", :rls do
       expect(tasks.fetch(4)).to have_attributes(dependency_template_task_ids: [ template_tasks.fetch(3) ], legacy_readonly: true,
         evidence_required: true, default_assignee_id: ids[:admin], due_offset_value: 4, due_offset_unit: "days",
         due_offset_from: "period_end")
-      # 60 legacy hours from cycle_start land on the same date as 2 days from period_start.
+      # 60 legacy hours from cycle_start's UTC midnight land on the Guam date 2 days after period_start.
       expect(tasks.fetch(2)).to have_attributes(default_assignee_id: nil, legacy_readonly: false, due_offset_value: 2,
         due_offset_unit: "days", due_offset_from: "period_start")
       expect(tasks.fetch(5)).to have_attributes(due_offset_value: nil, due_offset_unit: nil, due_offset_from: nil)

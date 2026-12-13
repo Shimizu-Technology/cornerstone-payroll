@@ -24,7 +24,7 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
       "LEGACY_TAX_DATABASE_URL" => "postgresql://snapshot-reader:snapshot-pass@tax-snapshot.invalid:5432/tax_snapshot" }
   end
   let(:steps) { %w[enum_audit pass_1 pass_2 payroll_backfill portal_onboarding_dry_run native_readers] }
-  let(:audit_ok) { { "ok" => true, "columns_checked" => 29, "unmapped" => {} } }
+  let(:audit_ok) { { "ok" => true, "columns_checked" => 36, "unmapped" => {} } }
 
   before do
     stub_const("TaxDocumentStorage::LOCAL_ROOT", storage_root)
@@ -385,7 +385,7 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
     report = rehearsal(snapshot, verify_native_readers: true).run!
 
     expect(report).not_to be_ok
-    expect(report.to_h["steps"]).to eq("enum_audit" => { "ok" => false, "columns_checked" => 29, "unmapped" => {
+    expect(report.to_h["steps"]).to eq("enum_audit" => { "ok" => false, "columns_checked" => 36, "unmapped" => {
       "clients.filing_status" => { "affected_rows" => 1, "distinct_unrecognized_values" => 1 },
       "operation_tasks.status" => { "affected_rows" => 1, "distinct_unrecognized_values" => 1 },
       "tax_returns.payment_status" => { "affected_rows" => 1, "distinct_unrecognized_values" => 1 }

@@ -61,6 +61,11 @@ module TaxMigration
 
     attr_reader :stats, :bank, :adjustments
 
+    # A legacy stage's slug as TaxWorkflowStage stores it.
+    def self.stage_slug(row)
+      row.fetch("slug").to_s.strip.downcase
+    end
+
     # A legacy filename Payroll can store.
     def self.document_filename(name)
       cleaned = name.to_s.gsub(%r{[/\\[:cntrl:]]}, "_").squish
@@ -256,7 +261,8 @@ module TaxMigration
       end
     end
 
-    # 7. workflow_stages -> tax_workflow_stages, keyed by slug. A legacy
+    # 7. workflow_stages -> tax_workflow_stages, keyed by slug (stripped and
+    # downcased, as TaxWorkflowStage stores it: stage_slug). A legacy
     # default slug takes that platform default's behavior flags explicitly;
     # a custom stage has none. Each Payroll stage is claimed by at most one
     # legacy stage: a legacy default adopts the stage with its
@@ -270,11 +276,11 @@ module TaxMigration
     # before any stage is written.
     def import_workflow_stages
       rows = @source.rows("workflow_stages")
-      reserved = rows.to_set { |row| row.fetch("slug").to_s }
+      reserved = rows.to_set { |row| self.class.stage_slug(row) }
       stages = TaxWorkflowStage.for_organization(@organization).to_a
       claimed = Set.new.compare_by_identity
       planned = rows.to_h do |row|
-        slug = row.fetch("slug").to_s
+        slug = self.class.stage_slug(row)
         stage = exact_stage(stages, claimed, slug, default_stage(slug))
         claimed << stage if stage
         [ row.fetch("id"), stage ]
@@ -282,7 +288,7 @@ module TaxMigration
       rows.each do |row|
         next if planned[row["id"]]
 
-        slug = row.fetch("slug").to_s
+        slug = self.class.stage_slug(row)
         default = default_stage(slug)
         stage = fallback_stage(stages, claimed, slug, default, reserved) || new_stage(stages, row, slug, default, reserved)
         claimed << stage
@@ -290,7 +296,7 @@ module TaxMigration
       end
       each_row("workflow_stages") do |row|
         stage = planned.fetch(row["id"])
-        default = default_stage(row.fetch("slug").to_s)
+        default = default_stage(self.class.stage_slug(row))
         assign("workflow_stages", row, stage,
           name: squished(row["name"], 80).to_s, description: limited(row["description"], 500), color: color(row["color"]),
           position: position(row["position"]), is_active: row["is_active"] != false,
@@ -508,7 +514,6 @@ module TaxMigration
       type = row["document_type"].to_s.strip.downcase
       TaxReturnDocument::CATEGORIES.include?(type) ? type : "other"
     end
-
 
     def uploaded_by_name(row)
       @actors.name(row["uploaded_by_id"]) || (INTAKE_UPLOADER if row["upload_source"] == "intake")

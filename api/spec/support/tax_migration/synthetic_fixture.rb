@@ -18,8 +18,9 @@
 # numbers, doubled spaces, a fee label over 120 characters, a padded document
 # type) that must import the same way twice. Enum values are the ones the
 # legacy forms stored: intake filing statuses (married, married_separate,
-# hoh, other, a padded mixed-case one), mixed-case statuses, and template
-# task offsets from cycle_start or cycle_end, in days or hours.
+# hoh, other, a padded mixed-case one), mixed-case statuses and stage
+# slugs, and template task offsets from cycle_start or cycle_end, in days
+# or hours.
 module TaxMigrationFixture
   LEGACY_PRIMARY_KEY = "synthetic-legacy-primary-key-for-specs-only-0001"
   LEGACY_SALT = "synthetic-legacy-derivation-salt-for-specs-0001"
@@ -225,11 +226,11 @@ module TaxMigrationFixture
   def workflow_stages
     defaults = %w[documents_pending in_preparation in_review ready_to_sign filing ready_for_pickup complete]
     stages = defaults.each_with_index.map do |slug, index|
-      { "id" => index + 1, "slug" => slug, "name" => slug.titleize, "description" => nil, "color" => "#64748B",
+      { "id" => index + 1, "slug" => index == 3 ? "Ready_To_Sign" : slug, "name" => slug.titleize, "description" => nil, "color" => "#64748B",
         "position" => index + 1, "is_active" => true, "notify_client" => %w[documents_pending ready_to_sign].include?(slug),
         **stamps(-300) }
     end
-    stages << { "id" => 8, "slug" => "waiting_on_irs", "name" => " Waiting  on   IRS", "description" => "Custom stage",
+    stages << { "id" => 8, "slug" => " Waiting_On_IRS ", "name" => " Waiting  on   IRS", "description" => "Custom stage",
                 "color" => "#F97316", "position" => 8, "is_active" => true, "notify_client" => false, **stamps(-150) }
   end
 

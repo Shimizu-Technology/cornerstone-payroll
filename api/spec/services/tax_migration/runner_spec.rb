@@ -640,12 +640,14 @@ RSpec.describe TaxMigration::Runner, :rls do
     snapshot = TaxMigrationFixture.build(large_documents: false)
     broken = changed(snapshot,
       clients: ->(row) { row["id"] == 2 ? row.merge("filing_status" => "separated") : row },
-      daily_tasks: ->(row) { row["id"] == 1 ? row.merge("priority" => "someday") : row })
+      daily_tasks: ->(row) { row["id"] == 1 ? row.merge("priority" => "someday") : row },
+      # Legacy Tax allowed an amount on a return with no refund or tax due; Payroll's check doesn't.
+      tax_returns: ->(row) { row["id"] == 1 ? row.merge("tax_outcome_status" => "unknown", "tax_outcome_amount_cents" => 98_765) : row })
     enforce_as_runtime_role!
 
     expect { runner(broken, enqueue_scans: false).run! }.to raise_error(TaxMigration::Refused) do |error|
       expect(error.message).to eq("Tax migration refused: unmapped legacy values in clients.filing_status (affected rows: 1), " \
-        "daily_tasks.priority (affected rows: 1)")
+        "daily_tasks.priority (affected rows: 1), tax_returns.tax_outcome_amount_cents (affected rows: 1)")
       expect(TaxMigration::RehearsalRunner.safe_message(error)).to eq(error.message)
     end
     expect(row_counts.values).to all(eq(0))
@@ -668,12 +670,12 @@ RSpec.describe TaxMigration::Runner, :rls do
   it "reports a failing legacy row by table, ID and constraint, never by value" do
     snapshot = TaxMigrationFixture.build(large_documents: false)
     rows = snapshot.source.rows("tax_returns").map(&:dup)
-    rows[0] = rows[0].merge("tax_outcome_status" => "unknown", "tax_outcome_amount_cents" => 98_765)
+    rows[0] = rows[0].merge("drt_confirmation" => "DRT-#{'9' * 120}")
     tables = (TaxMigration::Source::TABLES.to_h { |table| [ table, snapshot.source.rows(table) ] }).merge("tax_returns" => rows)
     broken = TaxMigrationFixture::Snapshot.new(TaxMigration::MemorySource.new(tables), snapshot.objects, snapshot.decryptor)
 
     expect { runner(broken, enqueue_scans: false).run! }.to raise_error(TaxMigration::RecordFailed) do |error|
-      expect(error.message).to eq("tax_returns legacy row 1 failed: constraint tax_returns_tax_outcome_amount_status")
+      expect(error.message).to eq("tax_returns legacy row 1 failed: constraint tax_returns_drt_confirmation_length")
       expect(error.cause).to be_nil
     end
   end

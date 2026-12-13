@@ -23,9 +23,11 @@ module TaxMigration
   #   "<name> (legacy)".
   # - Daily task statuses Payroll lacks are normalized (DAILY_STATUSES), and
   #   every other enum maps through EnumAudit::RULES.
-  # - A template task's legacy due offset anchors on the cycle's period
-  #   (DUE_OFFSET_FROM), and one in hours becomes the whole days that land
-  #   on the same due date; one Payroll still can't hold is dropped.
+  # - A template task's legacy due offset anchors on the cycle's period, and
+  #   one in hours becomes the Guam calendar days its due time lands on
+  #   (EnumAudit.due_offset). An offset with only some of its fields is
+  #   dropped; a complete one Payroll can't hold fails the row (EnumAudit
+  #   refuses the snapshot first).
   # - A done task, sent transmittal or sent notification without its
   #   timestamp takes the legacy row's updated_at.
   # - A proof link that isn't https moves into the evidence note.
@@ -49,10 +51,6 @@ module TaxMigration
     TEMPLATE_NAME_LIMIT = 120
     # Legacy daily task statuses Payroll doesn't have.
     DAILY_STATUSES = { "done" => "completed" }.freeze
-    # Legacy cycle_start and cycle_end are the cycle's period_start and
-    # period_end (cornerstone-tax GenerateOperationCycleService).
-    DUE_OFFSET_FROM = { "cycle_start" => "period_start", "cycle_end" => "period_end" }.freeze
-    HOURS_PER_DAY = 24
     NOTIFICATION_KINDS = {
       "documents_needed" => "document_request", "ready_to_sign" => "return_update", "return_filed" => "return_update",
       "ready_for_pickup" => "return_update", "status_changed" => "return_update"
@@ -267,26 +265,19 @@ module TaxMigration
       Integer(legacy_id)
     end
 
-    # The due offset's three fields together, or none (counted) when the
-    # legacy row has only some of them or a value Payroll doesn't know.
+    # The due offset's three fields together (EnumAudit.due_offset), or none
+    # (counted) when the legacy row has only some of them.
     def due_offset(row)
-      none = { due_offset_value: nil, due_offset_unit: nil, due_offset_from: nil }
-      value = row["due_offset_value"]
-      unit = EnumAudit.key(row["due_offset_unit"])
-      from = EnumAudit.key(row["due_offset_from"])
-      return none if [ value, unit, from ].all?(&:nil?)
-
-      from = DUE_OFFSET_FROM.fetch(from, from)
-      value &&= Integer(value)
-      # Legacy hours count from the period's midnight, so their floor in
-      # days is the same due date.
-      value, unit, hours = value.div(HOURS_PER_DAY), "days", true if unit == "hours" && value
-      if value.nil? || PracticeOperationTemplateTask::OFFSET_UNITS.exclude?(unit) ||
-          PracticeOperationTemplateTask::OFFSET_FROM.exclude?(from) || !value.between?(-366, 366)
-        @adjustments["template_task_due_offset_dropped"] += 1
-        return none
+      offset = EnumAudit.due_offset(row)
+      fail_row!("operation_template_tasks", row, "unmapped due offset") if offset.equal?(EnumAudit::UNMAPPED)
+      if offset.nil?
+        fields = [ row["due_offset_value"], EnumAudit.key(row["due_offset_unit"]), EnumAudit.key(row["due_offset_from"]) ]
+        @adjustments["template_task_due_offset_dropped"] += 1 unless fields.all?(&:nil?)
+        return { due_offset_value: nil, due_offset_unit: nil, due_offset_from: nil }
       end
-      @adjustments["template_task_due_offset_hours_converted"] += 1 if hours
+
+      @adjustments["template_task_due_offset_hours_converted"] += 1 if EnumAudit.key(row["due_offset_unit"]) == "hours"
+      value, unit, from = offset
       { due_offset_value: value, due_offset_unit: unit, due_offset_from: from }
     end
 

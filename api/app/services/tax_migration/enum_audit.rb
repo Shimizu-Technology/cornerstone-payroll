@@ -15,12 +15,23 @@ module TaxMigration
   # filing status, so it is cleared (TablesOneToTwelve counts it in
   # clients_filing_status_other_needs_review) rather than guessed.
   #
-  # CHECKS cover the other values an importer refuses outright: a document
-  # type Payroll can't store, a workflow stage slug it can't hold, and a
-  # custom schedule without a usable interval.
+  # CHECKS cover the other values an importer refuses outright, none of
+  # which it guesses: a document type Payroll can't store, a workflow stage
+  # slug it can't hold, a custom schedule without a usable interval, a due
+  # offset outside Payroll's range, direct deposit without its bank details,
+  # a business without a business name, an outcome amount on a return with no
+  # refund or tax due, and a user role or employment status LegacyUsers
+  # doesn't know (it binds staff only on exact values, failing closed).
+  #
+  # The other migrated tables have no enum or refused value left to check:
+  # client_contacts, dependents, service_types, service_tasks,
+  # client_service_types, settings and audit_logs keep free text (cut to
+  # length or filled in), and daily task statuses, document categories and
+  # notification kinds always map.
   #
   # The Result names each failing table.column with row and distinct-value
-  # counts only; it never holds a value.
+  # counts only; it never holds a value. A column a rule and a check share
+  # counts each failing row once.
   #
   #   TaxMigration::EnumAudit.new(source:).call.ok?
   class EnumAudit
@@ -92,22 +103,49 @@ module TaxMigration
     # Rows an importer never maps these columns for: the firm's internal
     # client is adopted onto Payroll's own.
     SKIPPED_ROWS = { "clients" => ->(row) { row["system_kind"] == "internal" } }.freeze
-    # table => { column => whether a row fails }; its value is counted, never kept.
+    # table => { column => whether a row fails }; its value is counted, never
+    # kept. Each runs with EnumAudit as self.
     CHECKS = {
-      "workflow_stages" => { "slug" => ->(row) { !row["slug"].to_s.match?(TaxWorkflowStage::SLUG_FORMAT) } },
+      "clients" => {
+        "bank_account_type" => ->(row) { direct_deposit?(row) && key(row["bank_account_type"]).nil? },
+        "bank_routing_number" => ->(row) { direct_deposit?(row) && key(row["bank_routing_number_encrypted"]).nil? },
+        "bank_account_number" => ->(row) { direct_deposit?(row) && key(row["bank_account_number_encrypted"]).nil? },
+        "business_name" => ->(row) { map("clients", "client_type", row["client_type"]) == "business" && key(row["business_name"]).nil? }
+      },
+      "tax_returns" => {
+        "tax_outcome_amount_cents" => lambda do |row|
+          status = map("tax_returns", "tax_outcome_status", row["tax_outcome_status"])
+          amount = Integer(row["tax_outcome_amount_cents"] || 0, exception: false).to_i
+          !status.equal?(UNMAPPED) && TaxReturn::TAX_OUTCOMES_WITH_AMOUNT.exclude?(status) && !amount.zero?
+        end
+      },
+      "workflow_stages" => { "slug" => ->(row) { !TablesOneToTwelve.stage_slug(row).match?(TaxWorkflowStage::SLUG_FORMAT) } },
       "documents" => {
         "content_type" => lambda do |row|
           TablesOneToTwelve.document_content_type(row["content_type"], TablesOneToTwelve.document_filename(row["filename"])).nil?
         end
       },
       "operation_templates" => {
-        "recurrence_interval" => ->(row) { EnumAudit.custom_interval?(row, "operation_templates", "recurrence_type", "recurrence_interval") }
+        "recurrence_interval" => ->(row) { custom_interval?(row, "operation_templates", "recurrence_type", "recurrence_interval") }
       },
+      "operation_template_tasks" => { "due_offset_value" => ->(row) { due_offset(row).equal?(UNMAPPED) } },
       "client_operation_assignments" => {
-        "cadence_interval" => ->(row) { EnumAudit.custom_interval?(row, "client_operation_assignments", "cadence_type", "cadence_interval") }
+        "cadence_interval" => ->(row) { custom_interval?(row, "client_operation_assignments", "cadence_type", "cadence_interval") }
+      },
+      "users" => {
+        "role" => ->(row) { LEGACY_ROLES.exclude?(row["role"]) },
+        "employment_status" => ->(row) { LEGACY_EMPLOYMENT_STATUSES.exclude?(row["employment_status"]) }
       }
     }.freeze
     INTERVALS = 1..366
+    LEGACY_ROLES = (LegacyUsers::STAFF_ROLES + %w[client]).freeze
+    LEGACY_EMPLOYMENT_STATUSES = %w[active terminated].freeze
+    # Legacy cycle_start and cycle_end are the cycle's period_start and
+    # period_end (cornerstone-tax GenerateOperationCycleService).
+    DUE_OFFSET_FROM = { "cycle_start" => "period_start", "cycle_end" => "period_end" }.freeze
+    DUE_OFFSET_DAYS = -366..366
+    # Any date serves: Guam keeps no daylight saving time.
+    HOURS_ANCHOR = Date.new(2026, 1, 1)
 
     Result = Data.define(:columns_checked, :unmapped) do
       def ok?
@@ -117,6 +155,12 @@ module TaxMigration
       def to_h
         { "ok" => ok?, "columns_checked" => columns_checked, "unmapped" => unmapped }
       end
+    end
+
+    # Every table.column the audit checks.
+    def self.columns
+      (RULES.flat_map { |table, rules| rules.keys.map { |column| "#{table}.#{column}" } } +
+        CHECKS.flat_map { |table, checks| checks.keys.map { |column| "#{table}.#{column}" } }).uniq.sort
     end
 
     # A legacy value as the rules compare it, or nil when blank.
@@ -137,28 +181,58 @@ module TaxMigration
       !INTERVALS.cover?(Integer(row[interval_column].to_s, 10, exception: false))
     end
 
+    def self.direct_deposit?(row)
+      row["wants_direct_deposit"] == true
+    end
+
+    # A legacy template task's due offset as Payroll's [days, unit, from]:
+    # nil when the row has none or only some of the three fields, UNMAPPED
+    # when Payroll can't hold it. A legacy offset in hours counted from UTC
+    # midnight of the anchor date (the legacy app's time zone), so it becomes
+    # the Guam calendar days PayrollBusinessClock reads that due time as.
+    def self.due_offset(row)
+      value = row["due_offset_value"]
+      unit = key(row["due_offset_unit"])
+      from = key(row["due_offset_from"])
+      return nil if value.nil? || unit.nil? || from.nil?
+
+      days = Integer(value.to_s, 10, exception: false)
+      days, unit = legacy_hours_in_days(days), "days" if days && unit == "hours"
+      from = DUE_OFFSET_FROM.fetch(from, from)
+      return UNMAPPED unless DUE_OFFSET_DAYS.cover?(days) && PracticeOperationTemplateTask::OFFSET_UNITS.include?(unit) &&
+        PracticeOperationTemplateTask::OFFSET_FROM.include?(from)
+
+      [ days, unit, from ]
+    end
+
+    def self.legacy_hours_in_days(hours)
+      (PayrollBusinessClock.date_for(HOURS_ANCHOR.in_time_zone("UTC") + hours.hours) - HOURS_ANCHOR).to_i
+    end
+
     def initialize(source:)
       @source = source
     end
 
     def call
-      unmapped = {}
-      columns_checked = 0
+      failing = Hash.new { |hash, name| hash[name] = [] }
       RULES.each do |table, rules|
         rows = rows(table)
         rules.each do |column, rule|
-          columns_checked += 1
-          tally(unmapped, table, column, rows.select { |row| rule.map(row[column]).equal?(UNMAPPED) })
+          failing["#{table}.#{column}"].concat(rows.select { |row| rule.map(row[column]).equal?(UNMAPPED) })
         end
       end
       CHECKS.each do |table, checks|
         rows = rows(table)
-        checks.each do |column, check|
-          columns_checked += 1
-          tally(unmapped, table, column, rows.select(&check))
-        end
+        checks.each { |column, check| failing["#{table}.#{column}"].concat(rows.select(&check)) }
       end
-      Result.new(columns_checked: columns_checked, unmapped: unmapped.sort.to_h)
+      unmapped = failing.filter_map do |name, rows|
+        next if rows.empty?
+
+        rows = rows.uniq(&:object_id)
+        column = name.split(".", 2).last
+        [ name, { "affected_rows" => rows.size, "distinct_unrecognized_values" => rows.map { |row| self.class.key(row[column]) }.uniq.size } ]
+      end
+      Result.new(columns_checked: self.class.columns.size, unmapped: unmapped.sort.to_h)
     end
 
     private
@@ -166,14 +240,6 @@ module TaxMigration
     def rows(table)
       skip = SKIPPED_ROWS[table]
       skip ? @source.rows(table).reject(&skip) : @source.rows(table)
-    end
-
-    def tally(unmapped, table, column, failing)
-      return if failing.empty?
-
-      unmapped["#{table}.#{column}"] = {
-        "affected_rows" => failing.size, "distinct_unrecognized_values" => failing.map { |row| self.class.key(row[column]) }.uniq.size
-      }
     end
   end
 end
