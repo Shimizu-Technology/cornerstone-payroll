@@ -316,7 +316,7 @@ function formatDuration(seconds: number | null): string | null {
 function breakTypeLabel(breakType: ClockBreakType): string {
   switch (breakType) {
     case 'paid_rest': return 'Paid rest';
-    case 'unpaid_meal': return 'Unpaid meal';
+    case 'unpaid_meal': return 'Lunch break';
     case 'on_duty_meal': return 'On-duty meal';
   }
 }
@@ -1080,7 +1080,7 @@ function ClockActionControls({
           {activeBreak && (
             <p className="text-sm font-medium text-amber-800">
               {breakTypeLabel(activeBreak.breakType)} started at {formatClockTime(activeBreak.startedAt, activeBreak.timezone)}
-              {activeBreak.breakType === 'unpaid_meal' ? ' (30m+ qualifies as unpaid meal)' : ' (paid)'}
+              {activeBreak.breakType === 'unpaid_meal' ? ` · Unpaid only if you do no work for the entire break and it lasts at least ${(activeBreak.minimumUnpaidMealSeconds ?? 1800) / 60} min.` : ' (paid)'}
             </p>
           )}
           <BreakTotalsLine shift={active} />
@@ -1238,31 +1238,20 @@ function ClockActionControls({
           )}
           {data.status === 'working' && active && (
             <>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <EmpButton
-                  variant="secondary"
-                  disabled={submitting}
-                  onClick={() => startBreak('paid_rest', active.id)}
-                >
-                  <Coffee aria-hidden="true" className="size-4" />
-                  Paid rest
-                </EmpButton>
-                <EmpButton
-                  variant="secondary"
-                  disabled={submitting}
-                  onClick={() => startBreak('unpaid_meal', active.id)}
-                >
-                  <Utensils aria-hidden="true" className="size-4" />
-                  Unpaid meal
-                </EmpButton>
-                <EmpButton
-                  variant="secondary"
-                  disabled={submitting}
-                  onClick={() => startBreak('on_duty_meal', active.id)}
-                >
-                  <Utensils aria-hidden="true" className="size-4" />
-                  On-duty meal
-                </EmpButton>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {(data.breakTypes ?? ['paid_rest', 'unpaid_meal'] as const).map((type) => (
+                  <EmpButton key={type} variant="secondary" disabled={submitting} onClick={() => startBreak(type, active.id)}>
+                    {type === 'paid_rest' ? <Coffee aria-hidden="true" className="size-4 shrink-0" /> : <Utensils aria-hidden="true" className="size-4 shrink-0" />}
+                    <span className="min-w-0 whitespace-normal text-left">
+                      {type === 'paid_rest' ? 'Rest break' : type === 'unpaid_meal' ? 'Lunch break' : 'On-duty meal'}{' '}
+                      <span className="block text-sm font-medium">
+                        {type === 'paid_rest' ? `${data.restBreakMinutes ?? 15} min · Paid`
+                          : type === 'unpaid_meal' ? `Unpaid if ${data.minimumUnpaidMealMinutes ?? 30}+ min off duty · Shorter counts as paid`
+                            : 'Paid · Staying on duty'}
+                      </span>
+                    </span>
+                  </EmpButton>
+                ))}
               </div>
               <EmpButton variant="secondary" block disabled={submitting} onClick={() => clockOut(active.id)}>
                 <LogOut aria-hidden="true" className="size-5" />
@@ -1280,7 +1269,7 @@ function ClockActionControls({
                     checked={mealFullyRelieved}
                     onChange={(e) => setMealFullyRelieved(e.target.checked)}
                   />
-                  <span>I was fully relieved of all duty for the entire meal period (uninterrupted)</span>
+                  <span>I was completely off duty and did no work for the entire lunch break.</span>
                 </label>
               )}
               <EmpButton
@@ -1396,9 +1385,9 @@ function BreakEvidenceList({ breaks }: { breaks: ClockBreak[] }): ReactElement |
           const tag = brk.status === 'active'
             ? 'In progress'
             : brk.qualifyingUnpaidMeal
-              ? 'Unpaid · qualifying 30m+'
+              ? `Unpaid · qualifying ${(brk.minimumUnpaidMealSeconds ?? 1800) / 60}m+`
               : brk.breakType === 'unpaid_meal'
-                ? (brk.fullyRelieved === false ? 'Paid · interrupted' : brk.fullyRelieved === null ? 'Paid · relief unconfirmed' : 'Paid · under 30m')
+                ? (brk.fullyRelieved === false ? 'Paid · interrupted' : brk.fullyRelieved === null ? 'Paid · relief unconfirmed' : `Paid · under ${(brk.minimumUnpaidMealSeconds ?? 1800) / 60}m`)
                 : 'Paid';
           return (
             <li key={brk.id} className="flex flex-wrap items-center justify-between gap-2">

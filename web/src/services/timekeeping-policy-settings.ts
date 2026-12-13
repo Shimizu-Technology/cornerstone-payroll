@@ -1,3 +1,4 @@
+import type { BreakSettings, BreakType } from '@/components/timekeeping/BreakSettingsCard';
 import api from './api';
 
 const PATH = '/admin/timekeeping_policy_settings';
@@ -16,6 +17,8 @@ export type PolicyNumberField =
   | 'late_delivery_review_seconds';
 
 export interface TimekeepingPolicyValues {
+  rest_break_minutes?: number;
+  minimum_unpaid_meal_minutes?: number;
   long_break_pay_policy: LongBreakPayPolicy;
   long_meal_threshold_minutes: number;
   long_rest_threshold_minutes: number;
@@ -60,6 +63,7 @@ export interface KioskWordingApproval {
 }
 
 export interface TimekeepingPolicySettingsResponse {
+  break_types?: BreakType[];
   settings: TimekeepingPolicyValues;
   defaults: TimekeepingPolicyValues;
   bounds: Record<PolicyNumberField, PolicyBound>;
@@ -78,7 +82,7 @@ export const timekeepingPolicySettingsApi = {
   get: (companyId?: number, signal?: AbortSignal) =>
     api.get<TimekeepingPolicySettingsResponse>(PATH, undefined, { companyId, signal }),
 
-  update: (settings: Partial<TimekeepingPolicyValues>, expectedVersion: number, companyId?: number) =>
+  update: (settings: Partial<TimekeepingPolicyValues & BreakSettings>, expectedVersion: number, companyId?: number) =>
     api.put<TimekeepingPolicySettingsResponse>(PATH, { settings, expected_version: expectedVersion }, { companyId }),
 
   // approved: false withdraws a recorded approval.

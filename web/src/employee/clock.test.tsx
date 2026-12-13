@@ -1342,6 +1342,9 @@ describe('employee phone clock UI', () => {
         timezone: 'Pacific/Guam',
         server_now: '2026-12-05T10:15:00+10:00',
         local_date: '2026-12-05',
+        rest_break_minutes: 20,
+        minimum_unpaid_meal_minutes: 45,
+        break_types: ['paid_rest', 'unpaid_meal'],
         active_shift: serverShift,
         recent_shifts: [serverShift],
       }),
@@ -1386,7 +1389,9 @@ describe('employee phone clock UI', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<EmployeeApp />);
-    const paidRestBtn = await screen.findByRole('button', { name: 'Paid rest' });
+    const paidRestBtn = await screen.findByRole('button', { name: 'Rest break 20 min · Paid' });
+    expect(screen.getByRole('button', { name: 'Lunch break Unpaid if 45+ min off duty · Shorter counts as paid' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /On-duty meal/ })).toBeNull();
     await userEvent.click(paidRestBtn);
 
     expect(await screen.findByText(/Paid rest started at Dec 5, 2026/)).toBeTruthy();

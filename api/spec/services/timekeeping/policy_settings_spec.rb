@@ -15,6 +15,27 @@ RSpec.describe Timekeeping::PolicySettings do
     AuditLog.where(company_id: company.id, action: action).order(:id)
   end
 
+  it "saves offerings and lengths atomically, scopes manager writes and preserves the wording approval" do
+    expect(described_class.break_settings(company)).to include("break_types" => %w[paid_rest unpaid_meal],
+      "rest_break_minutes" => 15, "minimum_unpaid_meal_minutes" => 30)
+    described_class.record_wording_approval!(company: company, actor: actor, expected_version: 1)
+    args = { company: company, authorize: ->(locked) { actor if locked == company }, expected_version: 2 }
+    attributes = { rest_break_minutes: 10, minimum_unpaid_meal_minutes: 45, break_types: %w[unpaid_meal on_duty_meal] }
+    result = described_class.update_break_settings!(**args, attributes: attributes)
+    expect(result).to include(attributes.stringify_keys.merge("version" => 3))
+    expect(result).not_to have_key("kiosk_wording")
+    expect(described_class.for(company)).to be_kiosk_wording_approved
+    expect(audit_rows("timekeeping_policy#settings_updated").sole.metadata.dig("changes", "break_types", "from")).to eq(%w[paid_rest unpaid_meal])
+    expect { described_class.update_break_settings!(**args, attributes: attributes) }.to raise_error(described_class::Error, /Reload/)
+    expect { described_class.update_break_settings!(**args.merge(expected_version: 3), attributes: { stale_shift_hours: 15 }) }
+      .to raise_error(described_class::Error, /only break/)
+    [ { minimum_unpaid_meal_minutes: 29 }, { minimum_unpaid_meal_minutes: 91 }, { rest_break_minutes: 31 },
+      { rest_break_minutes: 1.5 }, { break_types: %w[nap] }, { break_types: %w[paid_rest paid_rest] } ].each do |invalid|
+      expect { update({ break_types: [] }.merge(invalid), expected_version: 3) }.to raise_error(described_class::Error)
+      expect(described_class.break_settings(company)).to eq(result)
+    end
+  end
+
   describe ".for" do
     it "reads the defaults without writing a row, and the saved row once there is one" do
       value = nil
@@ -221,6 +242,8 @@ RSpec.describe Timekeeping::PolicySettings do
 
       expect(payload[:defaults]).to eq(TimekeepingPolicySetting::DEFAULTS)
       expect(payload[:bounds]).to eq(
+        "rest_break_minutes" => { min: 1, max: 60, unit: "minutes" },
+        "minimum_unpaid_meal_minutes" => { min: 30, max: 180, unit: "minutes" },
         "long_meal_threshold_minutes" => { min: 60, max: 180, unit: "minutes" },
         "long_rest_threshold_minutes" => { min: 20, max: 60, unit: "minutes" },
         "stale_shift_hours" => { min: 13, max: 24, unit: "hours" },

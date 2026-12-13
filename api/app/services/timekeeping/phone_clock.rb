@@ -192,6 +192,7 @@ module Timekeeping
         active_shift = snapshot.find(&:active?)
         recent_shifts = snapshot.first(RECENT_SHIFTS_LIMIT)
         {
+          **PolicySettings.for(company).break_configuration(PolicySettings.break_types_for(company)),
           "status" => active_shift ? active_shift.status : "clocked_out",
           "can_clock" => self.class.can_clock?(
             link: link,
@@ -609,6 +610,9 @@ module Timekeeping
         end
 
         calendar = resolve_calendar(locked_company.id, occurred_at)
+        unless PolicySettings.break_types_for(locked_company).include?(normalized_break_type)
+          raise ValidationError.new("break_type_not_allowed", "This break type isn't offered at this time clock.")
+        end
         shift.update!(status: "on_break")
 
         brk = TimekeepingBreak.create!(
@@ -620,6 +624,7 @@ module Timekeeping
           actor_user: fresh_user,
           employee_account_link: fresh_link,
           break_type: normalized_break_type,
+          minimum_unpaid_meal_seconds: PolicySettings.for(locked_company).minimum_unpaid_meal_seconds,
           capture_channel: "phone",
           status: "active",
           started_at: occurred_at,
@@ -824,6 +829,7 @@ module Timekeeping
           break_id: brk.id
         )
         comp = TimekeepingBreak.evaluate_compensation(
+          minimum_unpaid_meal_seconds: brk.minimum_unpaid_meal_seconds,
           break_type: brk.break_type,
           started_at: brk.started_at,
           ended_at: occurred_at,
@@ -1689,12 +1695,14 @@ module Timekeeping
       simulated_breaks = parsed_breaks.each_with_index.map do |item, index|
         comp = TimekeepingBreak.evaluate_compensation(
           break_type: item[:break_type],
+          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
           started_at: item[:started_at],
           ended_at: item[:ended_at],
           fully_relieved: break_rules[index][:fully_relieved]
         )
         TimekeepingBreak.new(
           break_type: item[:break_type],
+          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
           status: "completed",
           started_at: item[:started_at],
           ended_at: item[:ended_at],
@@ -1819,6 +1827,7 @@ module Timekeeping
         b_out_cal = resolve_calendar(locked_company.id, item[:ended_at])
         comp = TimekeepingBreak.evaluate_compensation(
           break_type: item[:break_type],
+          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
           started_at: item[:started_at],
           ended_at: item[:ended_at],
           fully_relieved: break_rules[index][:fully_relieved]
@@ -1832,6 +1841,7 @@ module Timekeeping
           actor_user: fresh_user,
           employee_account_link: fresh_link,
           break_type: item[:break_type],
+          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
           capture_channel: "manual_recovery",
           status: "completed",
           started_at: item[:started_at],
@@ -2163,6 +2173,7 @@ module Timekeeping
         )
         active_break_comp = TimekeepingBreak.evaluate_compensation(
           break_type: active_break.break_type,
+          minimum_unpaid_meal_seconds: active_break.minimum_unpaid_meal_seconds,
           started_at: active_break.started_at,
           ended_at: active_break_ended_at,
           fully_relieved: active_break_rule[:fully_relieved]
@@ -2227,6 +2238,7 @@ module Timekeeping
       if active_break
         simulated_completed_breaks << TimekeepingBreak.new(
           id: active_break.id,
+          minimum_unpaid_meal_seconds: active_break.minimum_unpaid_meal_seconds,
           break_type: active_break.break_type,
           status: "completed",
           started_at: active_break.started_at,
@@ -3951,6 +3963,7 @@ module Timekeeping
       {
         "id" => brk.id.to_s,
         "break_type" => brk.break_type,
+        "minimum_unpaid_meal_seconds" => brk.minimum_unpaid_meal_seconds,
         "capture_channel" => brk.capture_channel,
         "status" => brk.status,
         "started_at" => format_instant(brk.started_at, brk.timezone),

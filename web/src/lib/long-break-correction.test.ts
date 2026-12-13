@@ -77,6 +77,17 @@ describe('long-break correction preview', () => {
     });
   });
 
+  it('checks the source break’s 45-minute minimum before previewing any deduction', () => {
+    const shift = overnightShift();
+    shift.breaks[1].minimum_unpaid_meal_seconds = 2700;
+    const preview = (end: string) => previewLongBreakCorrection({
+      shift, drafts: { 2: draft({ end, endEdited: true }) }, ...recordedClock,
+    });
+    expect(preview('2026-12-08T00:05:00').problems['2']).toMatch(/under 45 minutes/);
+    expect(preview('2026-12-08T00:15:00').valid).toBe(false);
+    expect(preview('2026-12-08T00:15:01')).toMatchObject({ valid: true, unpaidSeconds: 2700 });
+  });
+
   it('keeps an untouched start exact when only the end is edited', () => {
     const preview = previewLongBreakCorrection({
       shift: overnightShift(), drafts: { 2: draft({ end: '2026-12-08T00:15:00', endEdited: true }) }, ...recordedClock,

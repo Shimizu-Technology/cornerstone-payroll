@@ -5,7 +5,7 @@ import { t } from './i18n';
 import { Icon } from './icons';
 import { BottomRow, ExitButton, NoticePanel } from './parts';
 import type { WorkerState } from './state';
-import { breakTiles, sinceLine, tilesPerPage, useHeadingFocus, workerHoursTotals } from './view';
+import { breakPayLabel, breakTiles, sinceLine, tilesPerPage, useHeadingFocus, workerHoursTotals } from './view';
 
 const PHONE = '(max-width: 599px)';
 const SHORT_PHONE = '(max-width: 599px) and (max-height: 740px)';
@@ -174,6 +174,11 @@ export function WorkerScreen({
   const shortLandscape = useMediaQuery(SHORT_LANDSCAPE);
   const worker = state.session.data.worker;
   const notice = state.notice ? <NoticePanel notice={state.notice} /> : null;
+  // With three options on a sideways phone, Clock out and Rest share
+  // the first row so the pay text and Exit both stay in view.
+  const allowedBreaks = breakTiles(breakTypes);
+  const threeBreaks = worker.status === 'working' && allowedBreaks.length === 3;
+  const splitRow = compact && threeBreaks;
   const busy = worker.status !== 'clocked_out';
   // Notices sit in the information column on landscape tablets and above band A on phones
   // (where margin-top: auto absorbs the notice height); under band A on portrait tablets (4.5).
@@ -222,7 +227,6 @@ export function WorkerScreen({
       );
     }
   } else if (worker.status === 'working') {
-    const allowedBreaks = breakTiles(breakTypes);
     const chooseBreak = (type: KioskBreakType) => {
       if (onStartBreakType) onStartBreakType(type);
       else onStartBreak?.();
@@ -233,22 +237,23 @@ export function WorkerScreen({
           <Icon name="left" /> {t('actions.clockOut')}
         </button>
         {allowedBreaks.length > 0 ? (
-          <div className={allowedBreaks.length > 1 ? 'k-break-row' : 'k-break-single'} data-kiosk-break-buttons="">
+          <div style={shortPhone && threeBreaks ? { gap: 4 } : undefined} className={allowedBreaks.length > 1 ? 'k-break-row' : 'k-break-single'} data-kiosk-break-buttons="">
             {allowedBreaks.map((type) => (
               <button
                 key={type}
                 type="button"
                 className="k-btn k-btn-brk"
                 data-lock="fwd"
-                data-kiosk-action={type === 'paid_rest' ? 'startRestBreak' : 'startMealBreak'}
+                data-kiosk-action={type === 'paid_rest' ? 'startRestBreak' : type === 'on_duty_meal' ? 'startOnDutyMeal' : 'startMealBreak'}
+                style={splitRow && type !== 'paid_rest' ? { gridColumn: '1 / -1' } : undefined}
                 data-kiosk-break-type={type}
                 onClick={() => chooseBreak(type)}
               >
                 <Icon name={type === 'paid_rest' ? 'cup' : 'meal'} />
                 <span className="k-btn-col">
-                  {type === 'paid_rest' ? t('actions.startRestBreak') : t('actions.startMealBreak')}
+                  {type === 'paid_rest' ? t('actions.startRestBreak') : type === 'on_duty_meal' ? t('actions.onDutyMeal') : t('actions.startMealBreak')}
                   <span className="k-sr">,</span>{' '}
-                  <span className="k-sub">{type === 'paid_rest' ? t('actions.restBreakSub') : t('actions.mealBreakSub')}</span>
+                  <span className="k-sub">{breakPayLabel(type, worker)}</span>
                 </span>
               </button>
             ))}
@@ -287,7 +292,7 @@ export function WorkerScreen({
         {notice && noticeAbove ? <div className="k-notice" data-kiosk-notice="">{notice}</div> : null}
       </section>
       <section className="k-act" aria-label={t('region.actions')} data-kiosk-zone="action">
-        <div className="k-band-a" data-band="A">{actions}</div>
+        <div className="k-band-a" data-band="A" style={splitRow ? { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' } : undefined}>{actions}</div>
         {notice && !noticeAbove ? <div className="k-notice k-notice-act" data-kiosk-notice="">{notice}</div> : null}
         <div className="k-a-lift" aria-hidden="true" />
         <BottomRow right={<ExitButton onClick={onExit} />} />

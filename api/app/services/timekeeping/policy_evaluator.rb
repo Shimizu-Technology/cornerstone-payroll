@@ -11,7 +11,6 @@ module Timekeeping
       "A cross-date corrected shift has an unpaid break deduction that does not match recorded qualifying unpaid meal intervals. " \
       "Review and reconcile the cross-date unpaid break deduction before continuing."
 
-    QUALIFYING_UNPAID_MEAL_SECONDS = TimekeepingBreak::QUALIFYING_UNPAID_MEAL_SECONDS
     MEAL_REQUIRED_THRESHOLD_SECONDS = 5 * 3600
     MEAL_WAIVER_MAX_WORKDAY_SECONDS = 6 * 3600
     SPLIT_SHIFT_MAX_SPAN_SECONDS = 14 * 3600

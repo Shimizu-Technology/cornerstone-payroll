@@ -1040,6 +1040,7 @@ export interface ClockPunch {
 }
 
 export interface ClockBreak {
+  minimumUnpaidMealSeconds?: number;
   id: string;
   breakType: ClockBreakType;
   captureChannel: string;
@@ -1256,6 +1257,9 @@ export interface ClockShift {
 }
 
 export interface PhoneClockState {
+  restBreakMinutes?: number;
+  minimumUnpaidMealMinutes?: number;
+  breakTypes?: ClockBreakType[];
   status: ClockStatusKind;
   canClock: boolean;
   timezone: string;
@@ -1369,6 +1373,7 @@ export function parseClockBreak(value: unknown): ClockBreak | null {
   if (!row || !breakId || !breakType || !status || !startedAt || !startWorkDate || !workweekStartedOn) return null;
   return {
     id: breakId,
+    minimumUnpaidMealSeconds: Math.max(1800, nonNegativeInt(row.minimum_unpaid_meal_seconds) ?? 1800),
     breakType,
     captureChannel: text(row.capture_channel) ?? 'phone',
     status,
@@ -1709,6 +1714,11 @@ export function parseClockState(data: unknown): PhoneClockState | null {
   return {
     status,
     canClock: bool(body.can_clock),
+    restBreakMinutes: nonNegativeInt(body.rest_break_minutes) || 15,
+    minimumUnpaidMealMinutes: Math.max(30, nonNegativeInt(body.minimum_unpaid_meal_minutes) ?? 30),
+    breakTypes: Array.isArray(body.break_types)
+      ? (['paid_rest', 'unpaid_meal', 'on_duty_meal'] as const).filter((type) => list(body.break_types, 'break_types').includes(type))
+      : ['paid_rest', 'unpaid_meal'],
     timezone: text(body.timezone) ?? 'Pacific/Guam',
     serverNow,
     observedAtMs: Date.now(),

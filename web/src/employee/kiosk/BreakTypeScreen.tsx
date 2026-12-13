@@ -1,29 +1,32 @@
 import type { ReactElement } from 'react';
-import type { KioskBreakType } from '../kiosk-api';
+import type { KioskBreakLengths, KioskBreakType } from '../kiosk-api';
 import { t } from './i18n';
 import { Icon } from './icons';
 import { BottomRow, ExitButton, QuestionFrame } from './parts';
-import { breakTiles, useHeadingFocus } from './view';
+import { breakPayLabel, breakTiles, useHeadingFocus } from './view';
 
 const TILE = {
-  paid_rest: { icon: 'cup', title: 'break.rest', sub: 'break.restSub' },
-  unpaid_meal: { icon: 'meal', title: 'break.meal', sub: 'break.mealSub' },
+  paid_rest: { icon: 'cup', title: 'break.rest' },
+  unpaid_meal: { icon: 'meal', title: 'actions.startMealBreak' },
+  on_duty_meal: { icon: 'meal', title: 'actions.onDutyMeal' },
 } as const;
 
 /**
- * Which break (4.8), shown only when two types are allowed; with one, Start break goes straight
+ * Which break (4.8), shown only when multiple types are allowed; with one, Start break goes straight
  * to the countdown. Each tile says what the break pays, so "paid" isn't first read on the
  * countdown after the choice. The tiles sit in band Q, never where Start break was (4.22);
  * Back and Exit share band B.
  */
 export function BreakTypeScreen({
   types,
+  lengths,
   focusSeq,
   onChoose,
   onBack,
   onExit,
 }: {
   types: KioskBreakType[];
+  lengths: KioskBreakLengths;
   focusSeq: number;
   onChoose: (type: KioskBreakType) => void;
   onBack: () => void;
@@ -43,7 +46,7 @@ export function BreakTypeScreen({
             <span>
               {t(tile.title)}
               <span className="k-sr">,</span>{' '}
-              <span className="k-t-sub">{t(tile.sub)}</span>
+              <span className="k-t-sub">{breakPayLabel(type, lengths)}</span>
             </span>
           </button>
         );
