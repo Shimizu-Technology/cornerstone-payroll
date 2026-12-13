@@ -60,12 +60,12 @@ function IdentityFields({ draft, setDraft, problems, token }: { draft: IdentityD
       ) : (
         <Field
           label="Sign-up code"
-          hint="The 10-letter code on the sheet from your manager."
+          hint="Enter the 10 letters from your sheet, with or without the hyphen."
           autoComplete="off"
           autoCapitalize="characters"
           spellCheck={false}
           value={draft.code}
-          onChange={set('code')}
+          onChange={(event) => setDraft({ ...draft, code: normalizeCode(event.target.value) })}
           error={problems.code}
           maxLength={16}
         />

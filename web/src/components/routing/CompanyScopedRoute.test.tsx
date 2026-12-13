@@ -21,6 +21,19 @@ vi.mock('@/contexts/CompanyContext', () => ({
 
 describe('CompanyScopedRoute deep link client selection', () => {
   afterEach(cleanup);
+
+  it('explains view-only access on direct Time links without mounting the page', () => {
+    render(<MemoryRouter initialEntries={['/companies/11/timekeeping-team']}>
+      <Routes>
+        <Route path="companies/:companyId" element={<CompanyScopedRoute isClientViewer />}>
+          <Route path="timekeeping-team" element={<p>Team data</p>} />
+        </Route>
+      </Routes>
+    </MemoryRouter>);
+    expect(screen.getByText(/Ask a company manager to manage time tracking/)).toBeTruthy();
+    expect(screen.queryByText('Team data')).toBeNull();
+  });
+
   beforeEach(() => {
     companyState.companies = [
       { id: 11, name: 'Browser Last Client' },

@@ -275,6 +275,11 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
 
   const recordableWorkers = activity.recordable_workers
     ?? activity.workers.map((worker) => ({ employee_id: worker.employee_id, full_name: worker.full_name }));
+  // The weekly report only includes scheduled or worked shifts. Use the
+  // server's current reviewer scope for actions, even in an empty week.
+  const reportedIds = new Set(activity.workers.map((row) => row.employee_id));
+  const liveIds = new Set(working.working.map((row) => row.employee_id));
+  const otherWorkers = recordableWorkers.filter((row) => !reportedIds.has(row.employee_id));
   const selectableWorkers = (() => {
     if (!recordTarget || recordTarget.employeeId === null) return recordableWorkers;
     if (recordableWorkers.some((worker) => worker.employee_id === recordTarget.employeeId)) return recordableWorkers;
@@ -285,7 +290,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
   return (
     <div className="space-y-6 p-6">
       <div>
-        <h1 className="text-2xl font-semibold">Who&apos;s working & team activity</h1>
+        <h1 className="text-2xl font-semibold">Who&apos;s working</h1>
         <p className="mt-1 text-sm text-neutral-600">
           Workers in your review groups. Who&apos;s working refreshes every 30 seconds. Times are Guam time.
         </p>
@@ -384,6 +389,28 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
           </p>
         </CardHeader>
         <CardContent>
+          {otherWorkers.length > 0 && (
+            <section className="mb-4">
+              <h3 className="font-medium">Workers without shifts this week</h3>
+              <ul className="divide-y">
+                {otherWorkers.map(({ employee_id: employeeId, full_name: name }) => (
+                  <li key={employeeId} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <span>{name}</span>
+                    <div className="flex flex-wrap gap-2">
+                      {!liveIds.has(employeeId) && (
+                        <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => openPunch({ kind: 'in', employeeId, name })}>
+                          Clock in
+                        </Button>
+                      )}
+                      <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => openRecord({ employeeId, name, refusal: null })}>
+                        Record work
+                      </Button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {activity.workers.length === 0 ? (
             <p className="text-sm text-neutral-600">No scheduled or worked time this week.</p>
           ) : (
@@ -418,7 +445,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                       <td className="py-2 pr-3">{row.currently === 'off' ? 'Off' : row.currently === 'on_break' ? 'On break' : 'Working'}</td>
                       <td className="py-2 pr-3 text-right">
                         <span className="inline-flex gap-2">
-                          {row.currently === 'off' && (
+                          {!liveIds.has(row.employee_id) && (
                             <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => openPunch({ kind: 'in', employeeId: row.employee_id, name: row.full_name })}>
                               Clock in
                             </Button>

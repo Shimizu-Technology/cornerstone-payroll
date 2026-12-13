@@ -363,7 +363,7 @@ export default function TimekeepingAssignments({ audience = 'staff' }: { audienc
   return (
     <div className="space-y-6 p-6">
       <div>
-        <h1 className="text-2xl font-semibold">Work schedules</h1>
+        <h1 className="text-2xl font-semibold">Assignments</h1>
         <p className="mt-1 text-sm text-neutral-600">
           Set up schedules, sites, review groups, and work categories for your team. Archived choices stay out of new shifts while keeping past records intact.
         </p>
@@ -695,6 +695,7 @@ export default function TimekeepingAssignments({ audience = 'staff' }: { audienc
               </div>
             </form>
             <ul className="divide-y text-sm">
+              {workspace.schedules.length === 0 && <li className="text-sm text-neutral-600">No schedules yet. Create one above to assign regular hours.</li>}
               {workspace.schedules.map((sched) => (
                 <li key={sched.id} className="flex items-center justify-between py-2">
                   <div>
@@ -740,7 +741,7 @@ export default function TimekeepingAssignments({ audience = 'staff' }: { audienc
                   <th className="py-2 pr-3">Review group</th>
                   <th className="py-2 pr-3">Sites</th>
                   <th className="py-2 pr-3">Work categories</th>
-                  <th className="py-2 pr-3">Evidence</th>
+                  <th className="py-2 pr-3">Recorded work choices</th>
                   <th className="py-2">Action</th>
                 </tr>
               </thead>

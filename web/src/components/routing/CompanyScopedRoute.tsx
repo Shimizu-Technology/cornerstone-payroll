@@ -1,6 +1,6 @@
 import { useLayoutEffect, type ReactElement } from 'react';
 import { AlertTriangle, Building2 } from 'lucide-react';
-import { Link, Outlet, useParams } from 'react-router';
+import { Link, Outlet, useLocation, useParams } from 'react-router';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { useCompany } from '@/contexts/CompanyContext';
 import { employeesPath, payRunsPath } from '@/lib/routes';
@@ -10,7 +10,8 @@ function ScopeLoader(): ReactElement {
   return <WorkspaceLoader label="Opening client workspace" minHeightClassName="min-h-[360px]" />;
 }
 
-export function CompanyScopedRoute(): ReactElement {
+export function CompanyScopedRoute({ isClientViewer = false }: { isClientViewer?: boolean }): ReactElement {
+  const { pathname } = useLocation();
   const { companyId: companyIdParam } = useParams<{ companyId: string }>();
   const { companies, activeCompanyId, loading, scopeChangePending, switchCompany } = useCompany();
   const companyId = parsePositiveRouteId(companyIdParam) ?? 0;
@@ -73,6 +74,16 @@ export function CompanyScopedRoute(): ReactElement {
   }
 
   if (activeCompanyId !== companyId) return <ScopeLoader />;
+
+  if (isClientViewer && /^\/companies\/[^/]+\/timekeeping-/i.test(pathname)) {
+    return (
+      <section className="m-4 rounded-xl border bg-white p-6">
+        <h1 className="text-xl font-semibold">Time tracking</h1>
+        <p className="my-3">Your access is view-only. Ask a company manager to manage time tracking.</p>
+        <Link className="text-primary-700 underline" to="/app">Go to dashboard</Link>
+      </section>
+    );
+  }
 
   return <Outlet />;
 }

@@ -402,7 +402,7 @@ const taxPracticeRoutes = (
 );
 
 function AppRoutes() {
-  const { isClient } = useAuth();
+  const { isClient, isClientViewer } = useAuth();
 
   return (
     <RouteErrorBoundary>
@@ -459,7 +459,7 @@ function AppRoutes() {
         <Route path="departments" element={<Departments />} />
         <Route path="pay-periods" element={<LegacyCompanyRedirect destination="pay-runs" />} />
         <Route path="pay-periods/:id" element={<LegacyCompanyRedirect destination="pay-run" clientMode={isClient} />} />
-        <Route path="companies/:companyId" element={<CompanyScopedRoute />}>
+        <Route path="companies/:companyId" element={<CompanyScopedRoute isClientViewer={isClientViewer} />}>
           <Route path="reports" element={<StaffOnlyRoute><Reports /></StaffOnlyRoute>} />
           <Route path="pay-schedule-settings" element={<StaffOnlyRoute><PayScheduleSettings /></StaffOnlyRoute>} />
           <Route path="audit-logs" element={<AuditHistoryRoute><AuditLogs /></AuditHistoryRoute>} />

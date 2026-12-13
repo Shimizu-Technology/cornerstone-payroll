@@ -149,12 +149,12 @@ describe('Accountant personal connection navigation', () => {
     actor.demo = true;
     view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
     const weekly = screen.getByRole('link', { name: 'Weekly schedule' });
-    const team = screen.getByRole('link', { name: "Who's working & team activity" });
+    const team = screen.getByRole('link', { name: "Who's working" });
     expect(weekly.getAttribute('href')).toContain('/companies/7/timekeeping-schedule');
     expect(team.getAttribute('href')).toContain('/companies/7/timekeeping-team');
     const iconOf = (link: HTMLElement) => link.querySelector('svg')?.getAttribute('class') ?? '';
     // Each item has its own icon, distinct from its neighbours.
-    expect(iconOf(weekly)).not.toBe(iconOf(screen.getByRole('link', { name: 'Work schedules' })));
+    expect(iconOf(weekly)).not.toBe(iconOf(screen.getByRole('link', { name: 'Assignments' })));
     expect(iconOf(team)).not.toBe(iconOf(screen.getByRole('link', { name: 'Review shifts' })));
   });
 
@@ -190,11 +190,11 @@ describe('Re-keying log navigation', () => {
 });
 
 describe('Similar timekeeping choice pages', () => {
-  it('tells Work schedules apart from Client & task choices with a short hint under each', () => {
+  it('tells Assignments apart from Client & task choices with a short hint under each', () => {
     actor.delegated = true;
     actor.demo = true;
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
-    const schedules = screen.getByRole('link', { name: 'Work schedules' });
+    const schedules = screen.getByRole('link', { name: 'Assignments' });
     const clients = screen.getByRole('link', { name: 'Client & task choices' });
     expect(schedules.getAttribute('href')).toBe('/companies/7/timekeeping-assignments');
     expect(clients.getAttribute('href')).toBe('/companies/7/timekeeping-practice-choices');

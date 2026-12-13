@@ -751,7 +751,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   },
   {
     id: 'timekeeping-team',
-    label: "Who's working & team activity",
+    label: "Who's working",
     description: 'See who is currently clocked in and monitor recent team activity.',
     group: 'time',
     scope: 'client',
@@ -795,7 +795,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   },
   {
     id: 'timekeeping-assignments',
-    label: 'Work schedules',
+    label: 'Assignments',
     hint: 'Sites and work categories for hourly staff',
     formerLabel: 'Schedules & work choices',
     description: 'Manage employee work schedules and timekeeping assignments.',

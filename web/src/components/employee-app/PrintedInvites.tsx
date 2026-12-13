@@ -30,7 +30,7 @@ export function PrintedInvites({ invites, companyName, onClose }: {
             <article key={invite.code} className="employee-code-sheet space-y-2 rounded-xl border border-neutral-200 p-4 print:rounded-none print:border-0">
               <p className="text-sm text-neutral-700 [overflow-wrap:anywhere]">{companyName} · Employee app</p>
               <h3 className="text-lg font-semibold [overflow-wrap:anywhere]">{invite.name}</h3>
-              <p className="text-sm">Open <strong className="[overflow-wrap:anywhere]">{invite.url}</strong> and enter this one-time code.</p>
+              <p className="text-sm">Open <strong className="[overflow-wrap:anywhere]">{invite.url}</strong> and enter this one-time code with or without the hyphen.</p>
               <p className="font-mono text-xl font-bold tracking-wider">{invite.code.slice(0, 5)}-{invite.code.slice(5)}</p>
               <p className="text-sm">Have your date of birth and the last four digits of your Social Security number ready.</p>
               <p className="text-sm">You'll also set up two-step sign-in, so keep your phone with you.</p>

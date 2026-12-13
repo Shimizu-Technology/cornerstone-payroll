@@ -1,5 +1,5 @@
 import { BreakSettingsCard, type BreakPolicy } from '@/components/timekeeping/BreakSettingsCard';
-import { clientBreakSettingsApi } from '@/services/timekeeping-policy-settings';
+import { clientBreakSettingsApi, timekeepingPolicySettingsApi, type TimekeepingPolicySettingsResponse } from '@/services/timekeeping-policy-settings';
 import { ManagementAudience, type ManagementProps } from '@/components/timekeeping/ManagementAudience';
 import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
@@ -78,6 +78,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
   const [pinHelpRefresh, setPinHelpRefresh] = useState(0);
   const [devicesBusy, setDevicesBusy] = useState(false);
   const [workersBusy, setWorkersBusy] = useState(false);
+  const [breaksBusy, setBreaksBusy] = useState(false);
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [unsavedBusy, setUnsavedBusy] = useState(false);
   const unsavedSilentRefreshRef = useRef<((signal: AbortSignal) => Promise<void>) | null>(null);
@@ -155,6 +156,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
     || devicesBusy
     || workersBusy
     || settingsBusy
+    || breaksBusy
     || unsavedBusy;
 
   useLiveRefresh({
@@ -588,14 +590,13 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
       {visited.includes('settings') && (
         <div role="tabpanel" id="kiosk-panel-settings" aria-labelledby="kiosk-tab-settings" hidden={tab !== 'settings'} className="space-y-6">
           <KioskSettingsCard
-            editBreaks={audience === 'staff'}
             workspace={workspace}
             onSaved={handleSettingsSaved}
             onGivePins={givePins}
             onBusyChange={setSettingsBusy}
           />
-          {audience === 'client' && workspace.module_open && (
-            <ClientBreakSettings key={workspace.company_id} companyId={workspace.company_id} />
+          {workspace.module_open && (
+            <KioskBreakSettings onBusyChange={setBreaksBusy} audience={audience} key={workspace.company_id} companyId={workspace.company_id} />
           )}
         </div>
       )}
@@ -623,19 +624,32 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
   );
 }
 
-function ClientBreakSettings({ companyId }: { companyId: number }) {
+function staffBreakPolicy({ settings, version, break_types }: TimekeepingPolicySettingsResponse): BreakPolicy {
+  const { rest_break_minutes, minimum_unpaid_meal_minutes } = settings;
+  if (!break_types || !rest_break_minutes || !minimum_unpaid_meal_minutes) throw new Error('Missing break settings');
+  return { ...settings, rest_break_minutes, minimum_unpaid_meal_minutes, break_types, version };
+}
+
+function KioskBreakSettings({ companyId, audience, onBusyChange }: {
+  companyId: number;
+  audience: 'staff' | 'client';
+  onBusyChange: (busy: boolean) => void;
+}) {
   const [policy, setPolicy] = useState<BreakPolicy>();
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
 
   useEffect(() => {
     let current = true;
-    clientBreakSettingsApi.get(companyId).then(
+    const request = audience === 'client'
+      ? clientBreakSettingsApi.get(companyId)
+      : timekeepingPolicySettingsApi.get(companyId).then(staffBreakPolicy);
+    request.then(
       (value) => { if (current) setPolicy(value); },
       () => { if (current) setFailed(true); },
     );
     return () => { current = false; };
-  }, [companyId, revision]);
+  }, [audience, companyId, revision]);
 
   function reload() {
     setFailed(false);
@@ -647,9 +661,12 @@ function ClientBreakSettings({ companyId }: { companyId: number }) {
   if (!policy) return <p role="status">Loading break settings…</p>;
   return (
     <BreakSettingsCard
-      audience="client"
+      audience={audience}
       value={policy}
-      save={async (changes, version) => setPolicy(await clientBreakSettingsApi.update(companyId, changes, version))}
+      onBusyChange={onBusyChange}
+      save={async (changes, version) => setPolicy(audience === 'client'
+        ? await clientBreakSettingsApi.update(companyId, changes, version)
+        : staffBreakPolicy(await timekeepingPolicySettingsApi.update(changes, version, companyId)))}
       reload={reload}
     />
   );
