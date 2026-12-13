@@ -693,8 +693,8 @@ module Timekeeping
         raise ValidationError.new("invalid_identification_mode", "Choose PIN only or worker number + PIN.")
       end
       unless break_types.nil? || (break_types.is_a?(Array) && break_types.all?(String) &&
-          (break_types - TimekeepingKioskSetting::BREAK_TYPES).empty? && break_types.uniq.size == break_types.size)
-        raise ValidationError.new("invalid_break_types", "Break types must be paid_rest and unpaid_meal, each at most once.")
+          (break_types - TimekeepingBreak::BREAK_TYPES).empty? && break_types.uniq.size == break_types.size)
+        raise ValidationError.new("invalid_break_types", "Choose each offered break type at most once.")
       end
       unless pairing_duration_days == UNSET ||
           (pairing_duration_days.is_a?(Integer) && TimekeepingKioskSetting::PAIRING_DURATION_OPTIONS.include?(pairing_duration_days))
@@ -1437,7 +1437,7 @@ module Timekeeping
             "last_action_problem" => KioskDelivery.serialize_problem(problem, calendar[:timezone]),
             "assignment_version" => assignment.version,
             "allowed_work_categories" => allowed_categories,
-            "break_types" => settings.break_types,
+            **policy.break_configuration(settings.break_types),
             "hours_summary" => worker_hours_summary(locked_company, subject, calendar: calendar)
           },
           "session_max_expires_at" => session_max_expires_at(session, device).in_time_zone(calendar[:timezone]).iso8601(3),
@@ -1933,6 +1933,7 @@ module Timekeeping
           kiosk_device: device,
           kiosk_session: session,
           break_type: normalized_type,
+          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
           capture_channel: "kiosk",
           status: "active",
           started_at: occurred_at,
@@ -2129,10 +2130,10 @@ module Timekeeping
         # real one, so the meal is evaluated as unknown: paid, never asked.
         relief = forgot_clock_out ? nil : rule[:fully_relieved]
         if brk.unpaid_meal? && !rule[:long] && !forgot_clock_out && requested_relief.nil? &&
-            (occurred_at.to_r - brk.started_at.to_r) >= TimekeepingBreak::QUALIFYING_UNPAID_MEAL_SECONDS
+            (occurred_at.to_r - brk.started_at.to_r) >= brk.minimum_unpaid_meal_seconds
           raise ValidationError.new(
             "meal_relief_required",
-            "Your break just passed 30 minutes. Answer whether you did any work on your break.",
+            "Your break reached #{brk.minimum_unpaid_meal_seconds / 60} minutes. Answer whether you did any work on your break.",
             details: { "active_break" => serialize_active_break(brk, at: occurred_at, policy: policy) }
           )
         end
@@ -2161,6 +2162,7 @@ module Timekeeping
         calendar = resolve_calendar(locked_company.id, occurred_at)
         stale_check = StaleShiftCheck.call(shift: shift, at: occurred_at, policy: policy)
         comp = TimekeepingBreak.evaluate_compensation(
+          minimum_unpaid_meal_seconds: brk.minimum_unpaid_meal_seconds,
           break_type: brk.break_type,
           started_at: brk.started_at,
           ended_at: occurred_at,
@@ -4092,6 +4094,7 @@ module Timekeeping
       {
         "id" => brk.id.to_s,
         "break_type" => brk.break_type,
+        "minimum_unpaid_meal_seconds" => brk.minimum_unpaid_meal_seconds,
         "started_at" => format_instant(brk.started_at, brk.timezone),
         "open_check" => LongBreakRule.open_check(brk, at: at, policy: policy)
       }
@@ -4101,6 +4104,7 @@ module Timekeeping
       {
         "id" => brk.id.to_s,
         "break_type" => brk.break_type,
+        "minimum_unpaid_meal_seconds" => brk.minimum_unpaid_meal_seconds,
         "status" => brk.status,
         "started_at" => format_instant(brk.started_at, brk.timezone),
         "ended_at" => brk.ended_at ? format_instant(brk.ended_at, brk.timezone) : nil,
@@ -4367,7 +4371,7 @@ module Timekeeping
     def kiosk_configuration_fields(company, device, timezone, settings: KioskSettings.for(company))
       {
         "identification" => settings.identification_payload,
-        "break_types" => settings.break_types,
+        **PolicySettings.for(company).break_configuration(settings.break_types),
         "renew_by" => device.expires_at && format_instant(device.expires_at, timezone),
         "phone_clock_allowed" => phone_clock_allowed?(company)
       }
@@ -4550,7 +4554,7 @@ module Timekeeping
           "active_break" => active_break ? serialize_active_break(active_break, at: now, policy: policy) : nil,
           "assignment_version" => assignment.version,
           "allowed_work_categories" => allowed_work_categories(assignment),
-          "break_types" => settings.break_types,
+          **policy.break_configuration(settings.break_types),
           "hours_summary" => worker_hours_summary(locked_company, subject, calendar: calendar)
         }
       }

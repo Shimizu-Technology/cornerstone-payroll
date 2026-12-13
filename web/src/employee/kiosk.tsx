@@ -387,6 +387,7 @@ function WorkerViews({ state, controller, now }: { state: WorkerState; controlle
     case 'breakType':
       view = (
         <BreakTypeScreen
+          lengths={state.session.data.worker}
           types={breakTypesFor(state.session.data.worker, config.breakTypes)}
           focusSeq={focusSeq}
           onChoose={controller.chooseBreakType}

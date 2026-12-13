@@ -192,8 +192,8 @@ describe('worker screen (4.5 to 4.7)', () => {
     expect(screen.getByText("You're clocked in")).toBeTruthy();
     expect(screen.getByText('since Sunday 10:00 PM · 11:00:00')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Start rest break, Paid break' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Start meal break, Paid if under 30 minutes or you do any work' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Rest break, 15 min · Paid' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Lunch break, Unpaid if 30+ min off duty · Shorter counts as paid' })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/yesterday/i);
   });
 
@@ -238,7 +238,7 @@ describe('worker screen (4.5 to 4.7)', () => {
       break: { id: '90', break_type: 'paid_rest', started_at: '2026-12-07T09:00:07+10:00' }, shift: shift('2026-12-07T05:00:00+10:00'),
     });
     await signIn(session({ ...working(), break_types: ['paid_rest'] }));
-    await tap('Start rest break, Paid break');
+    await tap('Rest break, 15 min · Paid');
     expect(api.startBreak.mock.calls[0][2]).toMatchObject({ breakType: 'paid_rest', shiftId: '201' });
     expect(heading('Your break started')).toBeTruthy();
   });
@@ -323,7 +323,7 @@ describe('immediate tap-time save and audited Undo (Item 5)', () => {
   const intentTaps: { name: string; kind: string; worker: Partial<KioskWorker>; prep?: () => void; taps: (string | RegExp)[]; sent: () => MockInstance }[] = [
     { name: 'clock in', kind: 'clock_in', worker: {}, taps: ['Line cook, Clock in'], sent: () => api.clockIn },
     { name: 'clock out', kind: 'clock_out', worker: working(), taps: ['Clock out'], sent: () => api.clockOut },
-    { name: 'start a rest break', kind: 'break_start', worker: working(), taps: [/^Start rest break/], sent: () => api.startBreak },
+    { name: 'start a rest break', kind: 'break_start', worker: working(), taps: [/^Rest break/], sent: () => api.startBreak },
     {
       name: 'back to work', kind: 'break_end',
       worker: { ...working(), status: 'on_break', active_break: { id: '88', break_type: 'paid_rest', started_at: '2026-12-07T08:50:00+10:00', open_check: { state: 'ok' } } },

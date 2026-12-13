@@ -52,7 +52,7 @@ module Api
         # as turning a module on (manage_organization); managers can read it.
         def with_manage_flag(payload)
           can_manage = StaffRolePolicy.allowed?(current_user, :manage_organization, company: current_company)
-          payload.deep_merge(kiosk_wording: { can_manage: can_manage })
+          payload.deep_merge(kiosk_wording: { can_manage: can_manage }, break_types: Timekeeping::PolicySettings.break_types_for(current_company))
         end
 
         def write_authorizer

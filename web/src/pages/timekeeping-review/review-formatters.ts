@@ -169,18 +169,19 @@ export function shiftNeedsAttention(shift: TimekeepingShiftReviewItem): boolean 
 }
 
 /**
- * Plain-English break label (fixes p1.12 nit #4: short <30 min meal breaks
+ * Plain-English break label (fixes p1.12 nit #4: short meal breaks
  * never read as "Unpaid Meal · Paid", while preserving qualifying unpaid meal detail).
  */
 export function formatBreakLabel(
-  shiftBreak: Pick<TimekeepingShiftBreak, 'break_type' | 'paid' | 'duration_seconds' | 'qualifying_unpaid_meal'>,
+  shiftBreak: Pick<TimekeepingShiftBreak, 'break_type' | 'paid' | 'duration_seconds' | 'qualifying_unpaid_meal' | 'minimum_unpaid_meal_seconds'>,
 ): string {
+  const minimum = shiftBreak.minimum_unpaid_meal_seconds ?? QUALIFYING_UNPAID_MEAL_SECONDS;
   const type = shiftBreak.break_type;
   const isMeal = type === 'unpaid_meal' || type === 'meal';
   if (isMeal) {
     if (shiftBreak.paid) {
-      if (shiftBreak.duration_seconds !== null && shiftBreak.duration_seconds < QUALIFYING_UNPAID_MEAL_SECONDS) {
-        return 'Meal break · Paid (under 30 min)';
+      if (shiftBreak.duration_seconds !== null && shiftBreak.duration_seconds < minimum) {
+        return `Meal break · Paid (under ${minimum / 60} min)`;
       }
       return 'Meal break · Paid';
     }
@@ -210,9 +211,10 @@ export function formatShiftBreakSummary(shift: TimekeepingShiftReviewItem): stri
         return 'Break in progress';
       }
       const seconds = shiftBreak.duration_seconds ?? 0;
+      const minimum = shiftBreak.minimum_unpaid_meal_seconds ?? QUALIFYING_UNPAID_MEAL_SECONDS;
       const isMeal = shiftBreak.break_type === 'unpaid_meal' || shiftBreak.break_type === 'meal';
-      if (isMeal && shiftBreak.paid && shiftBreak.duration_seconds !== null && seconds < QUALIFYING_UNPAID_MEAL_SECONDS) {
-        return `Meal break · Paid (under 30 min, ${formatShortMealDuration(seconds)})`;
+      if (isMeal && shiftBreak.paid && shiftBreak.duration_seconds !== null && seconds < minimum) {
+        return `Meal break · Paid (under ${minimum / 60} min, ${formatShortMealDuration(seconds)})`;
       }
       const mins = Math.round(seconds / 60);
       return mins > 0 ? `${formatBreakLabel(shiftBreak)} (${mins}m)` : formatBreakLabel(shiftBreak);

@@ -2394,6 +2394,7 @@ module Timekeeping
           {
             "id" => brk.id.to_s,
             "break_type" => brk.break_type,
+            "minimum_unpaid_meal_seconds" => brk.minimum_unpaid_meal_seconds,
             "status" => brk.status,
             "paid" => brk.paid?,
             "qualifying_unpaid_meal" => brk.qualifying_unpaid_meal?,
@@ -3279,7 +3280,7 @@ module Timekeeping
     end
 
     # Spec 8.13: an interval corrects a completed, flagged long break of this shift, sits inside that
-    # break and the corrected shift, lasts at least 30:00 unrounded, and overlaps no other meal.
+    # break and the corrected shift, meets its recorded minimum unrounded, and overlaps no other meal.
     def validate_unpaid_meal_intervals!(meal_intervals, breaks:, exceptions:, in_at:, out_at:)
       return if meal_intervals.empty?
 
@@ -3324,11 +3325,11 @@ module Timekeeping
             details: details
           )
         end
-        if interval.duration_seconds < TimekeepingBreak::QUALIFYING_UNPAID_MEAL_SECONDS
+        if interval.duration_seconds < brk.minimum_unpaid_meal_seconds
           raise ValidationError.new(
             "meal_interval_too_short",
-            "A meal under 30 minutes stays paid under the Guam rule, so it can't be deducted.",
-            details: details.merge("duration_seconds" => interval.duration_seconds)
+            "A meal under #{brk.minimum_unpaid_meal_seconds / 60} minutes stays paid, so it can't be deducted.",
+            details: details.merge("duration_seconds" => interval.duration_seconds, "minimum_unpaid_meal_seconds" => brk.minimum_unpaid_meal_seconds)
           )
         end
         previous = index.positive? ? meal_intervals[index - 1] : nil

@@ -3,7 +3,7 @@
 // the .tsx files so those export only components.
 
 import { useEffect, useRef, type RefObject } from 'react';
-import type { KioskBreakSummary, KioskBreakType, KioskWorker } from '../kiosk-api';
+import type { KioskBreakLengths, KioskBreakSummary, KioskBreakType, KioskWorker } from '../kiosk-api';
 import { durationLive, durationShort, durationWords, formatClock, formatWeekday, siteDateKey, t } from './i18n';
 import { PAGE_TILES, type ActionResult, type PendingAction, type Session, type WorkerState } from './state';
 
@@ -106,9 +106,15 @@ export function mealLength(state: WorkerState, serverNow: number | null): string
 }
 
 /** The break tiles in the spec's order, rest then meal, whatever order the server sends (4.8). */
-export const BREAK_TILE_ORDER = ['paid_rest', 'unpaid_meal'] as const satisfies readonly KioskBreakType[];
+export const BREAK_TILE_ORDER = ['paid_rest', 'unpaid_meal', 'on_duty_meal'] as const satisfies readonly KioskBreakType[];
 export function breakTiles(types: readonly KioskBreakType[]): (typeof BREAK_TILE_ORDER)[number][] {
   return BREAK_TILE_ORDER.filter((type) => types.includes(type));
+}
+
+export function breakPayLabel(type: KioskBreakType, lengths: KioskBreakLengths): string {
+  if (type === 'paid_rest') return t('actions.restBreakSub', { minutes: lengths.rest_break_minutes ?? 15 });
+  if (type === 'on_duty_meal') return t('actions.onDutySub');
+  return t('actions.mealBreakSub', { minutes: lengths.minimum_unpaid_meal_minutes ?? 30 });
 }
 
 /** "What will be saved" (4.10): it only repeats what the worker chose. */
@@ -131,7 +137,7 @@ export function pendingDetail(pending: PendingAction, session: Session, serverNo
       if (body.shiftCheck === 'forgot_clock_out') return name;
       return `${name} · ${t('cd.shiftSoFar', { dur: since(worker.active_shift?.clocked_in_at) })}`;
     case 'break_start':
-      return `${t(`type.${body.breakType ?? 'paid_rest'}`)} · ${body.breakType === 'paid_rest' ? t('pay.paid') : t('pay.mealStart')}`;
+      return `${t(`type.${body.breakType ?? 'paid_rest'}`)} · ${breakPayLabel(body.breakType ?? 'paid_rest', worker)}`;
     default: {
       // After "No, I forgot …" the end time is the report time, so no length is stated (4.12).
       if (body.breakCheck === 'forgot_break_end' || body.shiftCheck === 'forgot_clock_out') {
@@ -186,7 +192,7 @@ function breakPay(brk: KioskBreakSummary): string {
   if (brk.break_type === 'on_duty_meal') return t('pay.onDuty');
   if (brk.break_type === 'unpaid_meal') {
     if (brk.qualifying_unpaid_meal) return t('pay.unpaid');
-    return brk.fully_relieved === false ? t('pay.workedPaid') : t('pay.under30');
+    return brk.fully_relieved === false ? t('pay.workedPaid') : t('pay.underMinimum', { minutes: (brk.minimum_unpaid_meal_seconds ?? 1800) / 60 });
   }
   return t('pay.paid');
 }
@@ -230,7 +236,9 @@ export function successContent(result: ActionResult, pending: PendingAction | nu
         title: t('success.break_start'),
         time: isoTime(result.break.started_at, timeZone),
         sub: null,
-        detail: t('success.breakStarted', { type: t(`type.${type}`), pay: type === 'paid_rest' ? t('pay.paid') : t('pay.mealStart') }),
+        detail: t('success.breakStarted', { type: t(`type.${type}`), pay: type === 'unpaid_meal'
+          ? t('pay.mealStart', { minutes: (result.break.minimum_unpaid_meal_seconds ?? 1800) / 60 })
+          : t('pay.paid') }),
         tone,
       };
     }

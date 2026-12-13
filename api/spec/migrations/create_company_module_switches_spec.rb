@@ -58,12 +58,14 @@ require Rails.root.join("db/migrate/20261211080000_create_timekeeping_period_loc
 require Rails.root.join("db/migrate/20261212120100_create_certified_payroll_projects_and_classifications")
 require Rails.root.join("db/migrate/20261212195350_create_certified_payroll_wage_determinations_and_rates")
 require Rails.root.join("db/migrate/20261212174524_add_native_ids_to_payroll_crosswalk_tables")
+require Rails.root.join("db/migrate/20261213034339_configure_timekeeping_break_lengths")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
   # their keys reference the kiosk sessions, so they roll back before them.
   def later_kiosk_migrations
     [
+      ConfigureTimekeepingBreakLengths.new,
       AddKioskPinSelfSetAndWorkerUndo.new,
       AddLocationBlockedRecoverySource.new, AddSiteLocationRules.new,
       CreateTimekeepingKioskLeavingReports.new, LinkKioskIntentsToClockActions.new,

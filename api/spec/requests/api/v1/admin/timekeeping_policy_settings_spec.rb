@@ -44,6 +44,15 @@ RSpec.describe "Timekeeping policy settings", type: :request do
       "revision" => "revision-5", "can_manage" => true)
   end
 
+  it "updates the staff break settings and returns them on reload" do
+    sign_in(manager)
+    put_settings({ rest_break_minutes: 10, minimum_unpaid_meal_minutes: 45, break_types: %w[paid_rest on_duty_meal] })
+    expect(response).to have_http_status(:ok)
+    get path, headers: headers
+    expect(body["break_types"]).to eq(%w[paid_rest on_duty_meal])
+    expect(body["settings"]).to include("rest_break_minutes" => 10, "minimum_unpaid_meal_minutes" => 45)
+  end
+
   it "tells a manager they can read the wording approval but not record it" do
     sign_in(manager)
     get path, headers: headers
