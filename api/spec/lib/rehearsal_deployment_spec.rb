@@ -185,4 +185,49 @@ RSpec.describe RehearsalDeployment do
       expect(TaxDocumentStorage.configuration_failure(env: live, environment: production)).to be_nil
     end
   end
+
+  describe ".rehearsal_time_history_allowed?" do
+    let(:rehearsal_database) { { host: "ep-rehearsal-000003-pooler.us-west-2.aws.neon.tech", database: "payroll_rehearsal" } }
+
+    def allowed?(env = rehearsal_env, database_config: rehearsal_database)
+      described_class.rehearsal_time_history_allowed?(env: env, database_config: database_config)
+    end
+
+    it "allows only the isolated Oregon rehearsal with PRODUCTION_DATABASE_HOSTS set and no Payroll database on it" do
+      expect(allowed?).to be(true)
+
+      [ nil, "production", "staging", "local", "Rehearsal" ].each do |deployment|
+        expect(allowed?(rehearsal_env.merge("DEPLOYMENT_ENV" => deployment).compact)).to be(false), deployment.inspect
+      end
+      [ nil, "", "isolated", "ISOLATED_OREGON" ].each do |mode|
+        expect(allowed?(rehearsal_env.merge("TAX_REHEARSAL_MODE" => mode).compact)).to be(false), mode.inspect
+      end
+      [ nil, "", " , " ].each do |hosts|
+        expect(allowed?(rehearsal_env.merge("PRODUCTION_DATABASE_HOSTS" => hosts).compact)).to be(false), hosts.inspect
+      end
+      expect(allowed?(rehearsal_env.except("DATABASE_URL"))).to be(false)
+    end
+
+    it "refuses when any Payroll database setting or the connected configuration is a production host, pooled or direct" do
+      production = "ep-production-000004.us-west-2.aws.neon.tech"
+      %w[DATABASE_URL RLS_DATABASE_URL MIGRATION_DATABASE_URL].each do |name|
+        [ "postgresql://payroll@#{production}/payroll", "postgresql://payroll@ep-production-000004-pooler.us-west-2.aws.neon.tech/payroll",
+          "host=#{production.upcase} dbname=payroll" ].each do |url|
+          expect(allowed?(rehearsal_env.merge(name => url))).to be(false), "#{name} #{url}"
+        end
+      end
+      expect(allowed?(database_config: { host: "ep-production-000004-pooler.us-west-2.aws.neon.tech" })).to be(false)
+      expect(allowed?(database_config: { url: "postgresql://payroll@#{production}/payroll" })).to be(false)
+    end
+
+    it "reads the connected configuration when none is given, and answers false for anything it can't read" do
+      connected = ActiveRecord::Base.connection_db_config.configuration_hash
+      host = connected[:host].presence || URI.parse(connected[:url].to_s).hostname
+      expect(described_class.rehearsal_time_history_allowed?(env: rehearsal_env)).to be(true)
+      if host.present?
+        expect(described_class.rehearsal_time_history_allowed?(env: rehearsal_env.merge("PRODUCTION_DATABASE_HOSTS" => host))).to be(false)
+      end
+      expect(allowed?(rehearsal_env.merge("RLS_DATABASE_URL" => "postgresql://[broken"))).to be(false)
+    end
+  end
 end

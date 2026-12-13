@@ -201,6 +201,45 @@ module RehearsalDeployment
     end
   end
 
+  # Whether the p4.07 Staff Time History import (#841) may use the Phone
+  # clock switch on a live practice company (ModuleSwitch): only in the
+  # isolated Oregon rehearsal, with PRODUCTION_DATABASE_HOSTS set and none
+  # of Payroll's databases (its settings and the connected configuration,
+  # a Neon pooled host matching its direct one) on it. Reads settings only;
+  # connects to nothing, and anything it can't read answers false.
+  def rehearsal_time_history_allowed?(env: ENV, database_config: nil)
+    return false unless rehearsal?(env) && env["TAX_REHEARSAL_MODE"].to_s.strip == MODE
+
+    production = production_hosts(env)
+    return false if production.empty? || env["DATABASE_URL"].to_s.strip.empty?
+
+    hosts = payroll_database_hosts(env, database_config)
+    hosts.any? && !production.intersect?(hosts)
+  rescue StandardError
+    false
+  end
+
+  # Every host Payroll's database settings and connection configurations
+  # name, as endpoint hosts. A setting that names none (a local socket) adds
+  # nothing.
+  def payroll_database_hosts(env, database_config)
+    configs = [ database_config ]
+    if defined?(ActiveRecord::Base) && defined?(Rails)
+      configs << ActiveRecord::Base.connection_db_config.configuration_hash if database_config.nil?
+      configs += ActiveRecord::Base.configurations.configs_for(env_name: Rails.env).map(&:configuration_hash)
+    end
+    urls = DATABASE_SETTINGS.map { |name| env[name] }
+    configs.compact.each do |config|
+      config = config.to_h.transform_keys(&:to_sym)
+      urls << config[:url]
+      urls << "host=#{config[:host]}" unless config[:host].to_s.strip.empty?
+    end
+    urls.map { |url| url.to_s.strip }.reject(&:empty?).flat_map do |url|
+      options = PG::Connection.conninfo_parse(url).to_h { |option| [ option[:keyword], option[:val] ] }
+      (options["host"].to_s.empty? ? options["hostaddr"] : options["host"]).to_s.split(",").map { |host| StagingDatabasePolicy.endpoint_host(host.strip) }
+    end.reject { |host| host.empty? || host.start_with?("/") }.uniq
+  end
+
   def production_hosts(env)
     env.fetch("PRODUCTION_DATABASE_HOSTS", "").split(",").map { |host| StagingDatabasePolicy.endpoint_host(host.strip) }.reject(&:empty?)
   end

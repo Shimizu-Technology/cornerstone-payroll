@@ -17,6 +17,27 @@ Have all of these ready before Step A. Any missing item means the window doesn't
 - **Email.** Portal email delivery is on (`PORTAL_EMAIL_NOTIFICATIONS_ENABLED=true`) and the sender is configured.
 - **Notice.** The firm's staff know when the window starts and that the old app becomes read-only.
 
+## Isolated rehearsal
+
+The rehearsal (p4.07) runs only in the throwaway Oregon rehearsal job, never against production. Two tasks run there, in this order:
+
+1. `bin/rails operations:tax_migration:rehearse_time_history` builds Tax's Staff Time History export (#841) in memory from the read-only snapshot and imports it into the organization's practice company. It writes no file and opens nothing but the snapshot.
+2. `bin/rails operations:tax_migration:rehearse` runs both migration passes, then the payroll backfill. The backfill maps `work_hour_rows.native_entry_ids` to the entries step 1 imported.
+
+Both tasks refuse unless `DEPLOYMENT_ENV=rehearsal` and `TAX_REHEARSAL_MODE=isolated_oregon`. `rehearse_time_history` also needs `PRODUCTION_DATABASE_HOSTS` set, and none of Payroll's database settings or its connected database (pooled or direct) may be on that list. A refusal exits non-zero with nothing on stdout.
+
+Phone clock is normally available only on demo companies. Those same three conditions are the one exception: under them, the practice company can turn Phone clock on. Anywhere else, Phone clock stays demo-only.
+
+Before step 1, in the rehearsal database:
+
+- The practice company is set in Client profitability settings, and it is a live (not demo) payroll company.
+- The client's approval of the time clock rules and worker wording is recorded in Timekeeping policy.
+- The organization's plan includes Phone clock.
+- Staff with admin access (`super_admin`, `org_admin` or `admin`) turn Phone clock on for the practice company.
+- `OPERATOR_USER_ID` is active firm staff who can administer that company: `super_admin`, `org_admin`, `admin` or `manager`. For `rehearse`, the same person also needs an active Tax admin grant.
+
+Leave `RAILS_LOG_LEVEL` at `info`. At `debug`, stderr would include SQL values. Stdout carries only the counts-only JSON report. Record its `import_id`, `status` and counts in the rehearsal log.
+
 ## Step A: drain (65 minutes)
 
 Set `TAX_WRITE_FENCE_STAGE=drain` on the cornerstone-tax web service and deploy it.
