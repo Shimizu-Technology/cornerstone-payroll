@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_13_034339) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_13_035046) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -574,6 +574,38 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_034339) do
     t.check_constraint "regime_key::text = ANY (ARRAY['federal_dbra'::character varying::text, 'govguam_5gca_5801'::character varying::text, 'govguam_ch55'::character varying::text, 'guam_h2b_ccpwr'::character varying::text])", name: "certified_payroll_rule_sets_regime_key_check"
     t.check_constraint "version > 0", name: "certified_payroll_rule_sets_version_positive"
     t.exclusion_constraint "regime_key WITH =, daterange(effective_from, effective_to, '[]'::text) WITH &&", using: :gist, name: "certified_payroll_rule_sets_no_overlap"
+  end
+
+  create_table "certified_payroll_time_entries", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.bigint "employee_id", null: false
+    t.date "work_date", null: false
+    t.date "workweek_started_on", null: false
+    t.datetime "started_at"
+    t.integer "sequence_in_day", null: false
+    t.bigint "project_id"
+    t.bigint "classification_id"
+    t.decimal "hours_worked", precision: 8, scale: 4, null: false
+    t.string "source_type", limit: 30, null: false
+    t.jsonb "source_reference_ids", default: [], null: false
+    t.bigint "entered_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["classification_id", "company_id"], name: "idx_certified_payroll_time_entries_classification", where: "(classification_id IS NOT NULL)"
+    t.index ["company_id", "employee_id", "work_date"], name: "idx_certified_payroll_time_entries_employee_date"
+    t.index ["employee_id", "company_id"], name: "idx_certified_payroll_time_entries_employee"
+    t.index ["entered_by_user_id"], name: "idx_certified_payroll_time_entries_entered_by"
+    t.index ["id", "company_id"], name: "idx_certified_payroll_time_entries_tenant_key", unique: true
+    t.index ["pay_period_id", "company_id"], name: "idx_certified_payroll_time_entries_pay_period"
+    t.index ["pay_period_id", "employee_id", "work_date", "sequence_in_day"], name: "idx_certified_payroll_time_entries_sequence", unique: true
+    t.index ["project_id", "company_id"], name: "idx_certified_payroll_time_entries_project", where: "(project_id IS NOT NULL)"
+    t.check_constraint "hours_worked > 0::numeric AND hours_worked <= 24::numeric", name: "certified_payroll_time_entries_hours_check"
+    t.check_constraint "jsonb_typeof(source_reference_ids) = 'array'::text", name: "certified_payroll_time_entries_source_refs_check"
+    t.check_constraint "project_id IS NULL OR classification_id IS NOT NULL", name: "certified_payroll_time_entries_classification_check"
+    t.check_constraint "sequence_in_day >= 1 AND sequence_in_day <= 99", name: "certified_payroll_time_entries_sequence_check"
+    t.check_constraint "source_type::text = ANY (ARRAY['native_timekeeping'::character varying, 'foreman_sheet'::character varying, 'manual_entry'::character varying, 'csv_import'::character varying, 'external_time_tracking'::character varying]::text[])", name: "certified_payroll_time_entries_source_type_check"
+    t.check_constraint "workweek_started_on <= work_date AND (work_date - workweek_started_on) < 7", name: "certified_payroll_time_entries_workweek_check"
   end
 
   create_table "certified_payroll_wage_determinations", force: :cascade do |t|
@@ -10399,6 +10431,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_034339) do
   add_foreign_key "certified_payroll_projects", "users", column: "archived_by_user_id", name: "fk_certified_payroll_projects_archived_by", on_delete: :restrict
   add_foreign_key "certified_payroll_projects", "users", column: "created_by_user_id", name: "fk_certified_payroll_projects_created_by", on_delete: :restrict
   add_foreign_key "certified_payroll_rule_sets", "users", column: "approved_by_id", on_delete: :restrict
+  add_foreign_key "certified_payroll_time_entries", "certified_payroll_classifications", column: ["classification_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_time_entries_classification", on_delete: :restrict
+  add_foreign_key "certified_payroll_time_entries", "certified_payroll_projects", column: ["project_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_time_entries_project", on_delete: :restrict
+  add_foreign_key "certified_payroll_time_entries", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_time_entries", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_time_entries_employee", on_delete: :restrict
+  add_foreign_key "certified_payroll_time_entries", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_time_entries_pay_period", on_delete: :restrict
+  add_foreign_key "certified_payroll_time_entries", "users", column: "entered_by_user_id", name: "fk_certified_payroll_time_entries_entered_by", on_delete: :restrict
   add_foreign_key "certified_payroll_wage_determinations", "certified_payroll_project_regimes", column: ["project_regime_id", "company_id", "project_id"], primary_key: ["id", "company_id", "project_id"], name: "fk_certified_payroll_wds_regime", on_delete: :restrict
   add_foreign_key "certified_payroll_wage_determinations", "companies", on_delete: :restrict
   add_foreign_key "certified_payroll_wage_determinations", "users", column: "created_by_user_id", name: "fk_certified_payroll_wds_created_by", on_delete: :restrict

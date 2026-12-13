@@ -3,6 +3,7 @@
 require "rails_helper"
 require Dir[Rails.root.join("db/migrate/*_create_certified_payroll_projects_and_classifications.rb")].fetch(0)
 require Dir[Rails.root.join("db/migrate/*_create_certified_payroll_wage_determinations_and_rates.rb")].fetch(0)
+require Dir[Rails.root.join("db/migrate/*_create_certified_payroll_time_entries.rb")].fetch(0)
 
 # Runs inside one transaction that is rolled back: PostgreSQL DDL is
 # transactional, so the schema is untouched afterwards.
@@ -13,6 +14,7 @@ RSpec.describe CreateCertifiedPayrollProjectsAndClassifications, :ddl do
   let(:migration) { described_class.new.tap { |m| m.verbose = false } }
   # The wage determination tables (CP-0.4) reference the layers, so they roll back first and come back last.
   let(:wage_determinations) { CreateCertifiedPayrollWageDeterminationsAndRates.new.tap { |m| m.verbose = false } }
+  let(:time_entries) { CreateCertifiedPayrollTimeEntries.new.tap { |m| m.verbose = false } }
   let(:tables) { described_class::TABLES.map(&:to_s) }
 
   def rolled_back
@@ -35,6 +37,7 @@ RSpec.describe CreateCertifiedPayrollProjectsAndClassifications, :ddl do
 
   it "rolls back cleanly and comes back with its tables, company policies and guards" do
     rolled_back do
+      time_entries.down
       wage_determinations.down
       migration.down
       tables.each { |table| expect(table_exists?(table)).to be(false) }
@@ -44,6 +47,7 @@ RSpec.describe CreateCertifiedPayrollProjectsAndClassifications, :ddl do
 
       migration.up
       wage_determinations.up
+      time_entries.up
       tables.each do |table|
         expect(table_exists?(table)).to be(true)
         expect(policies(table)).to eq([ "company_isolation" ])

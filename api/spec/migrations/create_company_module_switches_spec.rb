@@ -57,6 +57,7 @@ require Rails.root.join("db/migrate/20261211070000_create_timekeeping_schedule_b
 require Rails.root.join("db/migrate/20261211080000_create_timekeeping_period_locks_and_auto_closures")
 require Rails.root.join("db/migrate/20261212120100_create_certified_payroll_projects_and_classifications")
 require Rails.root.join("db/migrate/20261212195350_create_certified_payroll_wage_determinations_and_rates")
+require Rails.root.join("db/migrate/20261213035046_create_certified_payroll_time_entries")
 require Rails.root.join("db/migrate/20261212174524_add_native_ids_to_payroll_crosswalk_tables")
 require Rails.root.join("db/migrate/20261213034339_configure_timekeeping_break_lengths")
 
@@ -127,6 +128,9 @@ RSpec.describe CreateCompanyModuleSwitches do
         certified_payroll_setup = CreateCertifiedPayrollProjectsAndClassifications.new
         # The wage determination tables reference the layers, so they go first and come back last.
         certified_payroll_wds = CreateCertifiedPayrollWageDeterminationsAndRates.new
+        # The hours entries reference the projects and classifications, so they go first and come back last.
+        certified_payroll_hours = CreateCertifiedPayrollTimeEntries.new
+        certified_payroll_hours.suppress_messages { certified_payroll_hours.down }
         certified_payroll_wds.suppress_messages { certified_payroll_wds.down }
         certified_payroll_setup.suppress_messages { certified_payroll_setup.down }
         period_locks = CreateTimekeepingPeriodLocksAndAutoClosures.new
@@ -253,6 +257,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         period_locks.suppress_messages { period_locks.up }
         certified_payroll_setup.suppress_messages { certified_payroll_setup.up }
         certified_payroll_wds.suppress_messages { certified_payroll_wds.up }
+        certified_payroll_hours.suppress_messages { certified_payroll_hours.up }
         expect(connection.select_value(<<~SQL)).to include("payroll.register_import", "timekeeping.phone_clock", "payroll.filing_corrections_and_notices")
           SELECT pg_get_constraintdef(oid) FROM pg_constraint
           WHERE conrelid = 'company_module_switches'::regclass AND conname = 'company_module_switches_key_check' AND convalidated
@@ -294,6 +299,7 @@ RSpec.describe CreateCompanyModuleSwitches do
       migration = CreateTimekeepingPhoneClockTables.new
       CertifiedPayrollRollbackLocks.acquire!(connection, CreateCertifiedPayrollProjectsAndClassifications)
       dependent_migrations = [
+        CreateCertifiedPayrollTimeEntries.new,
         CreateCertifiedPayrollWageDeterminationsAndRates.new,
         CreateCertifiedPayrollProjectsAndClassifications.new,
         CreateTimekeepingPeriodLocksAndAutoClosures.new,
@@ -319,6 +325,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         CreateTimekeepingPracticeChoices::TABLES +
         CreateCertifiedPayrollProjectsAndClassifications::TABLES.map(&:to_s) +
         CreateCertifiedPayrollWageDeterminationsAndRates::TABLES.map(&:to_s) +
+        CreateCertifiedPayrollTimeEntries::TABLES.map(&:to_s) +
         [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s, AddSiteLocationRules::TABLE.to_s ]
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
