@@ -104,6 +104,13 @@ describe('Time clock PIN card', () => {
     expect(patches.map((init) => JSON.parse(String(init.body)))).toEqual([{ pin: '123456', pin_confirmation: '123456' }]);
   });
 
+  it('asks for a 4–8 digit PIN, not a 6-digit one, while the company signs in with a worker number', async () => {
+    show(() => Response.json({ kiosk_pin: { ...PIN_STATUS, identification_mode: 'worker_code_and_pin', pin_self_set_pending: true } }));
+    const card = await screen.findByRole('region', { name: 'Time clock PIN' });
+    expect(within(card).getByText('Set your 4–8 digit time clock PIN to start clocking in.')).toBeTruthy();
+    expect(card.textContent).not.toContain('6-digit');
+  });
+
   it('generates a one-time PIN and clears it when the worker confirms saving it', async () => {
     const fetchMock = show((init) => Response.json(init?.method === 'POST'
       ? { pin: '482910', kiosk_pin: { ...PIN_STATUS, identification_mode: 'pin_only', pin_length: 6, can_generate: true } }

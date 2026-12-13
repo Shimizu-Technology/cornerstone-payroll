@@ -612,6 +612,29 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(await screen.findByText(/Switched to worker number \+ PIN/)).toBeTruthy();
     });
 
+    it('at 99 of 100 PIN-only workers, gives one PIN and says the other two still need one', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        active_credential_count: 99,
+        workers: [worker('21', 'Ana Cruz', null), worker('22', 'Ben Santos', null), worker('23', 'Cai Reyes', null)],
+        bulk_pins: { repair_count: 0, create_count: 1, skipped_for_limit_count: 2, rotate_count: 99, rotate_slip_count: 100 },
+      }));
+      const assignAll = vi.spyOn(timekeepingKiosksApi, 'assignAllWorkerPins').mockResolvedValue({
+        pins: [{ employee_id: '21', full_name: 'Ana Cruz', worker_code: '1001', credential_id: '30', pin: '482913' }],
+        assigned_count: 1,
+        created_count: 1,
+        skipped_for_limit_count: 2,
+      });
+
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      expect(screen.getByTestId('workers-pin-count').textContent).toContain('1 worker needs a PIN');
+      expect(screen.getByTestId('workers-pin-skipped').textContent).toContain('2 more workers need a PIN');
+      fireEvent.click(screen.getByRole('button', { name: /Give PINs to workers who need one/ }));
+
+      await waitFor(() => expect(assignAll).toHaveBeenCalledWith());
+      expect(await within(toastRegion()).findByText(/Gave new PINs to 1 worker\. Hand out the slips\. 2 workers still need a PIN, but PIN only is full at 100 workers/)).toBeTruthy();
+    });
+
     it('gives PINs only to workers who need one by default', async () => {
       vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
         workers: [
@@ -1374,7 +1397,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       fireEvent.click(screen.getByRole('button', { name: /Rotate all PINs/ }));
       const dialog = await screen.findByRole('dialog');
       expect(within(dialog).getByRole('button', { name: 'Rotate 1 PIN' })).toBeTruthy();
-      expect(dialog.textContent).toContain('Every active worker gets a new PIN, including any who don’t have one yet.');
+      expect(dialog.textContent).toContain('Every active worker who isn’t setting their own PIN gets a new PIN, including any who don’t have one yet.');
       expect(dialog.textContent).toContain('1 current PIN stops working right away');
       expect(dialog.textContent).toContain('hand out 2 new slips');
       const submit = within(dialog).getByRole('button', { name: 'Rotate 1 PIN' });

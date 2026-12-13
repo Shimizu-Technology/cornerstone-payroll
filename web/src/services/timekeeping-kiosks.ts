@@ -80,12 +80,36 @@ export interface AdminKioskCredential {
   pin_self_set_pending?: boolean;
 }
 
+export type KioskWorkerAppStatus = 'active' | 'invited' | 'not_invited' | 'inactive';
+
 export interface AdminKioskWorkerRow {
   employee_id: string;
   full_name: string;
   status: string;
   credential: AdminKioskCredential | null;
   assigned_sites: Array<{ id: string; name: string }>;
+  // Read-only roster summary; absent on servers that predate it.
+  employment_type?: 'hourly' | 'salary' | 'contractor';
+  /** hourly, annual, per_period, variable (salary) or flat_fee (contractor). */
+  pay_type?: string;
+  pay_rate?: string | null;
+  pay_frequency?: string | null;
+  employee_app_status?: KioskWorkerAppStatus;
+  review_group_name?: string | null;
+}
+
+/** What "Give PINs" would do right now, worked out by the server so the Workers list counts the same way. */
+export interface KioskBulkPinsPreview {
+  /** Eligible workers whose credential has no PIN of its own, or a duplicate one. */
+  repair_count: number;
+  /** Eligible workers with no credential yet who would get one now. */
+  create_count: number;
+  /** Eligible workers with no credential who can't get one because PIN only is full. */
+  skipped_for_limit_count: number;
+  /** Eligible workers whose valid PIN a rotation would change. */
+  rotate_count: number;
+  /** Slips a rotation would print. */
+  rotate_slip_count: number;
 }
 
 export interface TimekeepingKiosksWorkspace {
@@ -102,6 +126,7 @@ export interface TimekeepingKiosksWorkspace {
   pin_only_limit?: number;
   pin_only_warning_at?: number;
   active_credential_count?: number;
+  bulk_pins?: KioskBulkPinsPreview;
   company_lock?: KioskCompanyLock | null;
   unsaved_open_count?: number;
 }
@@ -141,6 +166,10 @@ export type CheckWorkerPinResponse =
 export interface AssignAllPinsResponse {
   pins: KioskPinSlip[];
   assigned_count: number;
+  /** Workers who had no credential and got one; absent on older servers. */
+  created_count?: number;
+  /** PIN only workers left without a PIN because the company is at the limit. */
+  skipped_for_limit_count?: number;
 }
 
 export type KioskUnsavedActionKind = 'clock_in' | 'clock_out' | 'break_start' | 'break_end' | 'break_end_clock_out';
