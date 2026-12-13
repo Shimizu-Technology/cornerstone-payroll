@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PrivacyPolicy } from './PrivacyPolicy';
 import { TermsOfService } from './TermsOfService';
-import { LEGAL_LAST_UPDATED } from './LegalLayout';
+import { PRIVACY_LAST_UPDATED, TERMS_LAST_UPDATED } from './LegalLayout';
 
 afterEach(cleanup);
 
@@ -17,7 +17,7 @@ describe('PrivacyPolicy', () => {
     renderPage(<PrivacyPolicy />);
 
     expect(screen.getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeTruthy();
-    expect(screen.getByText(`Last updated ${LEGAL_LAST_UPDATED}`)).toBeTruthy();
+    expect(screen.getByText(`Last updated ${PRIVACY_LAST_UPDATED}`)).toBeTruthy();
     expect(document.title).toBe('Privacy Policy · Cornerstone Payroll');
     expect(screen.getAllByText(/Shimizu Technology/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Cornerstone Accounting and Business Management/).length).toBeGreaterThan(0);
@@ -96,6 +96,7 @@ describe('TermsOfService', () => {
     expect(screen.getByRole('link', { name: 'support@shimizu-technology.com' }).getAttribute('href')).toBe('mailto:support@shimizu-technology.com');
 
     expect(screen.getByRole('heading', { level: 1, name: 'Terms of Service' })).toBeTruthy();
+    expect(screen.getByText(`Last updated ${TERMS_LAST_UPDATED}`)).toBeTruthy();
     expect(screen.getByText(/If your organization has a written agreement with us, that agreement controls/)).toBeTruthy();
     expect(screen.getByText(/separate agreement with\s+Cornerstone governs Cornerstone's payroll and accounting services/)).toBeTruthy();
     expect(screen.getByText(/advance notice when practicable/)).toBeTruthy();

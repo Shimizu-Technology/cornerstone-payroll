@@ -1,5 +1,5 @@
 import { Link } from 'react-router';
-import { LegalLayout, LegalList, LegalSection } from './LegalLayout';
+import { LegalLayout, LegalList, LegalSection, PRIVACY_LAST_UPDATED } from './LegalLayout';
 
 const serviceProviders = [
   { name: 'Clerk', purpose: 'Sign-in, invitations, and account security.' },
@@ -32,6 +32,7 @@ export function PrivacyPolicy() {
   return (
     <LegalLayout
       title="Privacy Policy"
+      lastUpdated={PRIVACY_LAST_UPDATED}
       intro={
         <p>
           Cornerstone Payroll is payroll software for Guam businesses and the accounting firm that serves them. This

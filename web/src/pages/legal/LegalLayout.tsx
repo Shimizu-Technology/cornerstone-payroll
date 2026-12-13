@@ -1,10 +1,13 @@
 import { useEffect, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router';
 
-export const LEGAL_LAST_UPDATED = 'December 13, 2026';
+// Each page keeps its own date, so a change to one page doesn't re-date the other.
+export const PRIVACY_LAST_UPDATED = 'December 13, 2026';
+export const TERMS_LAST_UPDATED = 'November 25, 2026';
 
 interface LegalLayoutProps {
   title: string;
+  lastUpdated: string;
   intro: ReactNode;
   children: ReactNode;
 }
@@ -15,7 +18,7 @@ const footerLinks = [
   { to: '/terms', label: 'Terms of Service' },
 ];
 
-export function LegalLayout({ title, intro, children }: LegalLayoutProps) {
+export function LegalLayout({ title, lastUpdated, intro, children }: LegalLayoutProps) {
   const { pathname } = useLocation();
 
   useEffect(() => {
@@ -43,7 +46,7 @@ export function LegalLayout({ title, intro, children }: LegalLayoutProps) {
       <main>
         <article className="mx-auto max-w-3xl px-5 py-10 sm:px-6 sm:py-14">
           <h1 className="font-display text-3xl font-extrabold tracking-tight text-primary-950 sm:text-4xl">{title}</h1>
-          <p className="mt-3 text-sm font-semibold text-neutral-500">Last updated {LEGAL_LAST_UPDATED}</p>
+          <p className="mt-3 text-sm font-semibold text-neutral-500">Last updated {lastUpdated}</p>
           <div className="mt-6 text-base leading-7 text-neutral-800">{intro}</div>
           <div className="mt-8 space-y-9 text-base leading-7 text-neutral-800">{children}</div>
         </article>
