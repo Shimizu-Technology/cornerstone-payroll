@@ -8,6 +8,8 @@ module Timekeeping
   # same review-group resolution the queue uses, so a reviewer never sees a
   # worker outside their groups or another company.
   class TeamActivity
+    include ManagementAudience
+
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     WINDOW_REFUSAL_CODES = %w[clock_in_too_early scheduled_shift_ended].freeze
     REFUSALS_LIMIT = 50
@@ -175,14 +177,15 @@ module Timekeeping
       raise ModuleSwitch::Off, SWITCH_KEY unless company && ModuleSwitch.on?(company, SWITCH_KEY)
 
       unless Timekeeping::ShiftReview.can_review_company?(
+        audience: @audience,
         user: actor, company: company, request_method: "GET", action_name: action_name,
         controller_path: "api/v1/admin/timekeeping_team_views"
       )
         raise ForbiddenError.new("review_unauthorized", "You are not authorized to view team timekeeping activity for this company.")
       end
 
-      group_ids = Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: actor)
-      if group_ids.empty?
+      group_ids = Timekeeping::ShiftReview.assigned_review_group_ids_for(audience: @audience, company: company, actor: actor)
+      if group_ids.empty? && !client_manager_company_scope?
         raise ForbiddenError.new("reviewer_scope_required", "You are not assigned to any timekeeping review group for this company.")
       end
 
@@ -190,6 +193,7 @@ module Timekeeping
     end
 
     def visible_shifts(company, shifts, assigned_group_ids)
+      return shifts if client_manager_company_scope?
       return [] if shifts.empty?
 
       history = TimekeepingWorkerAssignment.where(company_id: company.id, clock_subject_id: shifts.map(&:clock_subject_id).uniq)
@@ -207,6 +211,7 @@ module Timekeeping
     # assignment in effect when it starts (the current one for future
     # shifts), so a transfer never moves past schedule rows between groups.
     def visible_scheduled(company, rows, assigned_group_ids)
+      return rows if client_manager_company_scope?
       return [] if rows.empty?
 
       history = assignment_history(company, rows.map(&:clock_subject_id))
@@ -244,13 +249,10 @@ module Timekeeping
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id)
       scope = Employee.where(company_id: company.id)
         .where.not(status: "terminated")
-        .joins(
-          "INNER JOIN timekeeping_worker_assignments active_wa " \
-          "ON active_wa.company_id = employees.company_id " \
-          "AND active_wa.employee_id = employees.id " \
-          "AND active_wa.status = 'active'"
-        )
-        .where("active_wa.review_group_id IN (?)", assigned_group_ids)
+      unless client_manager_company_scope?
+        assigned = TimekeepingWorkerAssignment.active.where(company_id: company.id, review_group_id: assigned_group_ids)
+        scope = scope.where(id: assigned.select(:employee_id))
+      end
       scope = scope.where.not(id: self_employee_ids) if self_employee_ids.any?
 
       scope.distinct
@@ -304,7 +306,8 @@ module Timekeeping
       actions = TimekeepingClockAction.where(company_id: company.id, action_type: "clock_in", outcome_kind: "rejected")
         .where("outcome_payload ->> 'code' IN (?)", WINDOW_REFUSAL_CODES)
         .where(created_at: from...to)
-        .where("#{effective_group} IN (?)", assigned_group_ids)
+      actions = actions.where("#{effective_group} IN (?)", assigned_group_ids) unless client_manager_company_scope?
+      actions = actions
         .includes(clock_subject: :employee)
         .order(created_at: :desc, id: :desc)
         .limit(REFUSALS_LIMIT + 1)

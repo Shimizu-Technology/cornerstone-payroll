@@ -3,7 +3,7 @@ import { cleanup, render as rtlRender, screen, waitFor, type RenderOptions } fro
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
-import { parseTimeToMinutes, timekeepingAssignmentsApi, type TimekeepingAssignmentsWorkspace, type TimekeepingWorkerDetail } from '@/services/timekeeping-assignments';
+import { clientTimekeepingAssignmentsApi, parseTimeToMinutes, timekeepingAssignmentsApi, type TimekeepingAssignmentsWorkspace, type TimekeepingWorkerDetail } from '@/services/timekeeping-assignments';
 import TimekeepingAssignments from './TimekeepingAssignments';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
@@ -509,4 +509,23 @@ describe('TimekeepingAssignments', () => {
       expect(screen.queryByTestId('archived-sites-section')).toBeNull();
     });
   });
+});
+
+it('lets client managers create sites without offering staff reviewer grants', async () => {
+  const user = userEvent.setup();
+  const staff = vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace');
+  vi.spyOn(clientTimekeepingAssignmentsApi, 'getWorkspace').mockResolvedValue({
+    ...workspaceFixture,
+    can_manage_reviewers: true,
+    eligible_reviewers: [{ id: 72, name: 'Staff reviewer', role: 'manager', email: 'reviewer@example.test' }],
+  });
+  const create = vi.spyOn(clientTimekeepingAssignmentsApi, 'createSite').mockResolvedValue({ site: workspaceFixture.sites[0] });
+  render(<TimekeepingAssignments audience="client" />);
+  await screen.findByText('Field Crew A', { selector: 'span' });
+  expect(screen.queryByText('Assigned reviewers')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Assign reviewer' })).toBeNull();
+  await user.type(screen.getByPlaceholderText('Site name'), 'West');
+  await user.click(screen.getByRole('button', { name: 'Add site' }));
+  await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: 'West' })));
+  expect(staff).not.toHaveBeenCalled();
 });

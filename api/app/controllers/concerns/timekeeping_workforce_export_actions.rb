@@ -11,7 +11,7 @@ module TimekeepingWorkforceExportActions
     access = workforce_access!
     payload = workforce_export(access).payload
     render json: payload.merge(
-      "audience" => access.supervisor? ? "supervisor" : "staff",
+      "audience" => access.audience.to_s,
       "formats" => Timekeeping::WorkforceHoursExport::FORMATS.map do |key|
         { "key" => key, "label" => Timekeeping::WorkforceHoursExport::FORMAT_LABELS.fetch(key) }
       end,

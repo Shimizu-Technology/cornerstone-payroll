@@ -1,10 +1,10 @@
+import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/services/api';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
-  timekeepingKiosksApi,
   type KioskSiteSummary,
   type KioskUnsavedAction,
   type KioskUnsavedState,
@@ -45,6 +45,7 @@ function loadErrorText(err: unknown): string {
 }
 
 export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, notify, onHandled, onOpenCountChange, onBusyChange, registerSilentRefresh }: UnsavedActionsPanelProps) {
+  const timekeepingKiosksApi = useKiosksApi();
   const timeZoneBySite = new Map(sites.map((site) => [site.id, site.timezone]));
   const [entries, setEntries] = useState<KioskUnsavedAction[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -115,7 +116,7 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, []);
+  }, [timekeepingKiosksApi]);
 
   useEffect(() => {
     void load(filter);
@@ -145,7 +146,7 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
     if (state === 'open' && !page.next_cursor && openCountRef.current !== undefined && openCountRef.current !== loaded.length) {
       onOpenCountChangeRef.current?.(loaded.length);
     }
-  }, []);
+  }, [timekeepingKiosksApi]);
 
   useEffect(() => {
     registerSilentRefresh?.(silentRefresh);

@@ -173,69 +173,76 @@ export interface KioskUnsavedActionsPage {
   next_cursor: string | null;
 }
 
-export const timekeepingKiosksApi = {
-  getWorkspace: () => api.get<TimekeepingKiosksWorkspace>('/admin/timekeeping_kiosks'),
+// Worker controls are shared by the employee and kiosk pages and can be
+// invoked outside a page provider. Keep those calls in the signed-in portal.
+const workerBase = (base: '/admin' | '/client') => api.isClientPortal ? '/client' : base;
+
+const createTimekeepingKiosksApi = (base: '/admin' | '/client') => ({
+  getWorkspace: () => api.get<TimekeepingKiosksWorkspace>(`${base}/timekeeping_kiosks`),
 
   createDevice: (payload: { site_id: string; name: string }) =>
-    api.post<CreateKioskDeviceResponse>('/admin/timekeeping_kiosks', payload),
+    api.post<CreateKioskDeviceResponse>(`${base}/timekeeping_kiosks`, payload),
 
   revokeDevice: (deviceId: string, reason?: string, options?: { pendingOnly?: boolean }) =>
-    api.post<{ device: AdminKioskDevice }>(`/admin/timekeeping_kiosks/${deviceId}/revoke`, {
+    api.post<{ device: AdminKioskDevice }>(`${base}/timekeeping_kiosks/${deviceId}/revoke`, {
       ...(reason ? { reason } : {}),
       ...(options?.pendingOnly ? { pending_only: true } : {}),
     }),
 
   configureWorkerCredential: (employeeId: string, payload: { worker_code: string; pin: string }) =>
-    api.put<{ credential: AdminKioskCredential }>(`/admin/timekeeping_kiosks/workers/${employeeId}/credential`, payload),
+    api.put<{ credential: AdminKioskCredential }>(`${workerBase(base)}/timekeeping_kiosks/workers/${employeeId}/credential`, payload),
 
   disableWorkerCredential: (employeeId: string) =>
-    api.post<{ credential: AdminKioskCredential }>(`/admin/timekeeping_kiosks/workers/${employeeId}/credential/disable`, {}),
+    api.post<{ credential: AdminKioskCredential }>(`${workerBase(base)}/timekeeping_kiosks/workers/${employeeId}/credential/disable`, {}),
 
   updateSettings: (payload: {
     identification_mode?: KioskIdentificationMode;
     break_types?: KioskBreakType[];
     pairing_duration_days?: KioskPairingDurationDays;
   }) =>
-    api.put<UpdateKioskSettingsResponse>('/admin/timekeeping_kiosks/settings', payload),
+    api.put<UpdateKioskSettingsResponse>(`${base}/timekeeping_kiosks/settings`, payload),
 
   assignWorkerPin: (employeeId: string, payload: { mode?: KioskPinMode; pin?: string; worker_code?: string } = {}) =>
-    api.post<AssignWorkerPinResponse>(`/admin/timekeeping_kiosks/workers/${employeeId}/pin`, payload),
+    api.post<AssignWorkerPinResponse>(`${workerBase(base)}/timekeeping_kiosks/workers/${employeeId}/pin`, payload),
 
   // Whether a typed PIN can go to this worker (PIN only). The save checks again.
   checkWorkerPin: (employeeId: string, pin: string) =>
-    api.post<CheckWorkerPinResponse>(`/admin/timekeeping_kiosks/workers/${employeeId}/pin/check`, { pin }),
+    api.post<CheckWorkerPinResponse>(`${workerBase(base)}/timekeeping_kiosks/workers/${employeeId}/pin/check`, { pin }),
 
   // By default only workers with a missing or duplicate PIN get one; rotating
   // every valid PIN needs confirm "ROTATE <n>".
   assignAllWorkerPins: (payload: { rotate_valid: true; confirm: string } | Record<string, never> = {}) =>
-    api.post<AssignAllPinsResponse>('/admin/timekeeping_kiosks/workers/pins/assign_all', payload),
+    api.post<AssignAllPinsResponse>(`${workerBase(base)}/timekeeping_kiosks/workers/pins/assign_all`, payload),
 
   unlockDevice: (deviceId: string) =>
-    api.post<{ device: AdminKioskDevice }>(`/admin/timekeeping_kiosks/${deviceId}/unlock`, {}),
+    api.post<{ device: AdminKioskDevice }>(`${base}/timekeeping_kiosks/${deviceId}/unlock`, {}),
 
   unlockAllDevices: () =>
-    api.post<{ unlocked: boolean; devices_count: number }>('/admin/timekeeping_kiosks/unlock_all', {}),
+    api.post<{ unlocked: boolean; devices_count: number }>(`${base}/timekeeping_kiosks/unlock_all`, {}),
 
   unlockWorkerCredential: (employeeId: string) =>
-    api.post<{ credential: AdminKioskCredential }>(`/admin/timekeeping_kiosks/workers/${employeeId}/credential/unlock`, {}),
+    api.post<{ credential: AdminKioskCredential }>(`${workerBase(base)}/timekeeping_kiosks/workers/${employeeId}/credential/unlock`, {}),
 
   renewDevice: (deviceId: string) =>
-    api.post<{ device: AdminKioskDevice; extended?: boolean }>(`/admin/timekeeping_kiosks/${deviceId}/renew`, {}),
+    api.post<{ device: AdminKioskDevice; extended?: boolean }>(`${base}/timekeeping_kiosks/${deviceId}/renew`, {}),
 
   changeDeviceSite: (deviceId: string, siteId: string) =>
-    api.patch<{ device: AdminKioskDevice }>(`/admin/timekeeping_kiosks/devices/${deviceId}/site`, {
+    api.patch<{ device: AdminKioskDevice }>(`${base}/timekeeping_kiosks/devices/${deviceId}/site`, {
       site_id: siteId,
     }),
 
   listUnsavedActions: (params: { state: KioskUnsavedState; cursor?: string | null }) =>
-    api.get<KioskUnsavedActionsPage>('/admin/timekeeping_kiosks/unsaved_actions', {
+    api.get<KioskUnsavedActionsPage>(`${base}/timekeeping_kiosks/unsaved_actions`, {
       state: params.state,
       cursor: params.cursor || undefined,
     }),
 
   handleUnsavedAction: (id: string, note?: string) =>
     api.post<{ unsaved_action?: KioskUnsavedAction }>(
-      `/admin/timekeeping_kiosks/unsaved_actions/${id}/handle`,
+      `${base}/timekeeping_kiosks/unsaved_actions/${id}/handle`,
       note ? { note } : {},
     ),
-};
+});
+
+export const timekeepingKiosksApi = createTimekeepingKiosksApi('/admin');
+export const clientTimekeepingKiosksApi = createTimekeepingKiosksApi('/client');

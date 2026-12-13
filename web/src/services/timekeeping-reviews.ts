@@ -386,7 +386,7 @@ export function generateReviewActionKey(prefix: string): string {
 }
 
 /** Staff review lives under /admin; a company-scoped time supervisor's under /supervisor (#874). */
-export type TimekeepingReviewsBase = '/admin' | '/supervisor';
+export type TimekeepingReviewsBase = '/admin' | '/supervisor' | '/client';
 
 export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
   return {
@@ -491,4 +491,5 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
 }
 
 export const timekeepingReviewsApi = createTimekeepingReviewsApi('/admin');
+export const clientTimekeepingReviewsApi = createTimekeepingReviewsApi('/client');
 export type TimekeepingReviewsApi = ReturnType<typeof createTimekeepingReviewsApi>;

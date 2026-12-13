@@ -7,6 +7,8 @@ module Timekeeping
   # them. Everything sits behind the company's timekeeping.phone_clock switch,
   # and a company without a policy row is "off".
   class SiteLocationRules
+    include ManagementAudience
+
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
 
     class Error < StandardError

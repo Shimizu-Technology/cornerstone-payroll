@@ -23,6 +23,7 @@ import {
   generateReviewActionKey,
   reviewErrorCode,
   timekeepingReviewsApi,
+  clientTimekeepingReviewsApi,
   type OvertimeAuthorizationStatus,
   type ReviewQueueFlag,
   type ReviewQueueSort,
@@ -34,6 +35,7 @@ import {
 } from '@/services/timekeeping-reviews';
 import {
   timekeepingWorkforceExportsApi,
+  clientTimekeepingWorkforceExportsApi,
   type TimekeepingWorkforceExportsApi,
 } from '@/services/timekeeping-workforce-exports';
 import TimekeepingWorkforceExports from './TimekeepingWorkforceExports';
@@ -70,7 +72,7 @@ import {
 
 interface TimekeepingShiftReviewProps {
   /** A company-scoped time supervisor (#874) reviews through /supervisor and never records employer attestations. */
-  audience?: 'staff' | 'supervisor';
+  audience?: 'staff' | 'supervisor' | 'client';
   reviewsApi?: Omit<TimekeepingReviewsApi, 'bulkDecide'> & Partial<Pick<TimekeepingReviewsApi, 'bulkDecide'>>;
   exportsApi?: TimekeepingWorkforceExportsApi;
 }
@@ -115,7 +117,7 @@ export default function TimekeepingShiftReview(props: TimekeepingShiftReviewProp
 }
 
 function TimekeepingShiftReviewWithRouter(props: TimekeepingShiftReviewProps) {
-  const allowReportTab = (props.audience ?? 'staff') === 'staff';
+  const allowReportTab = props.audience !== 'supervisor';
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = resolveWorkspaceTab(searchParams.get('tab'), allowReportTab);
 
@@ -139,7 +141,7 @@ function TimekeepingShiftReviewWithRouter(props: TimekeepingShiftReviewProps) {
 }
 
 function TimekeepingShiftReviewStandalone(props: TimekeepingShiftReviewProps) {
-  const allowReportTab = (props.audience ?? 'staff') === 'staff';
+  const allowReportTab = props.audience !== 'supervisor';
   const [tab, setTab] = useState<ReviewWorkspaceTab>('review');
   const activeTab: ReviewWorkspaceTab = allowReportTab ? tab : 'review';
 
@@ -161,13 +163,13 @@ interface TimekeepingShiftReviewContentProps extends TimekeepingShiftReviewProps
 
 function TimekeepingShiftReviewContent({
   audience = 'staff',
-  reviewsApi = timekeepingReviewsApi,
-  exportsApi = timekeepingWorkforceExportsApi,
+  reviewsApi = audience === 'client' ? clientTimekeepingReviewsApi : timekeepingReviewsApi,
+  exportsApi = audience === 'client' ? clientTimekeepingWorkforceExportsApi : timekeepingWorkforceExportsApi,
   activeTab,
   onSelectTab,
 }: TimekeepingShiftReviewContentProps) {
-  const canAttest = audience === 'staff';
-  const showReportTab = audience === 'staff';
+  const canAttest = audience !== 'supervisor';
+  const showReportTab = audience !== 'supervisor';
   const [workspace, setWorkspace] = useState<TimekeepingReviewWorkspace | null>(null);
   const [selectedShift, setSelectedShift] = useState<TimekeepingShiftReviewItem | null>(null);
   const [requestedShiftId, setRequestedShiftId] = useState<string | null>(null);
@@ -1195,6 +1197,7 @@ function TimekeepingShiftReviewContent({
         <Alert tone="warning">
           {audience === 'supervisor'
             ? 'Team time review is not switched on for this company yet.'
+            : audience === 'client' ? "Time tracking is paused for this company."
             : "Time tracking isn't turned on for this company yet. Ask an administrator to turn on the Phone clock to review shifts."}
         </Alert>
       </div>
@@ -1438,7 +1441,7 @@ function TimekeepingShiftReviewContent({
                       setGroupFilter(e.target.value);
                     }}
                   >
-                    <option value="">All assigned groups</option>
+                    <option value="">{audience === 'client' ? 'All review groups' : 'All assigned groups'}</option>
                     {workspace.assigned_review_groups.map((group) => (
                       <option key={group.id} value={String(group.id)}>
                         {group.name}
@@ -1552,7 +1555,7 @@ function TimekeepingShiftReviewContent({
             </CardContent>
           </Card>
 
-          {/* Staff-only Bulk Review bar (p1.18c + p2.09; always rendered for staff so selection never jumps layout) */}
+          {/* Bulk Review bar (p1.18c + p2.09; always rendered for staff so selection never jumps layout) */}
           {canAttest && (
             <div className="min-w-0 rounded-2xl border border-neutral-200 bg-white px-3.5 py-2.5">
               <div
@@ -1866,6 +1869,7 @@ function TimekeepingShiftReviewContent({
 
           {canAttest && (
             <PeriodLocksPanel
+              audience={audience}
               onChanged={() => void loadWorkspace({ preserveSelection: true })}
               onDialogOpenChange={setPeriodLockDialogOpen}
             />

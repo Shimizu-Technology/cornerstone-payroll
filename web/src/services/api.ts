@@ -261,6 +261,7 @@ class ApiClient {
   private activeOrganizationId: number | null = null;
   private activeFinanceBookId: number | null = null;
   private userId: number | null = null;
+  private clientPortal = false;
   private prefetchDepth = 0;
   private forgetDepth = 0;
 
@@ -274,9 +275,14 @@ class ApiClient {
   }
 
   /** The signed-in user /auth/me last answered with; part of every prefetch key. */
-  setUserId(userId: number | null) {
-    if (userId !== this.userId) forgetPrefetchedReads();
+  setUserId(userId: number | null, clientPortal = false) {
+    if (userId !== this.userId || clientPortal !== this.clientPortal) forgetPrefetchedReads();
+    this.clientPortal = clientPortal;
     this.userId = userId;
+  }
+
+  get isClientPortal() {
+    return this.clientPortal;
   }
 
   /**
@@ -5062,6 +5068,7 @@ export interface CompanyListItem {
   firm_ops_enabled?: boolean;
   /** Staff only: the phone clock has been on for this client at some point. */
   timekeeping_used?: boolean;
+  manage_client_timekeeping?: boolean;
   /** Staff only: this client has an active AIRE connection. */
   aire_source_active?: boolean;
   has_blocked_lifecycle_activation?: boolean;
@@ -8197,8 +8204,8 @@ type AuthMeResponse =
 
 // Prefetched reads are keyed by the user /auth/me names, so a different person never receives them.
 function rememberSignedInUser(response: AuthMeResponse): AuthMeResponse {
-  const user = (response as { user?: { id?: number } | null } | null)?.user;
-  api.setUserId(typeof user?.id === 'number' ? user.id : null);
+  const user = response?.user;
+  api.setUserId(typeof user?.id === 'number' ? user.id : null, user?.role === 'client');
   return response;
 }
 

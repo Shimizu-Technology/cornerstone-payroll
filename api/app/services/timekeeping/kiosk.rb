@@ -6,6 +6,8 @@ require "json"
 
 module Timekeeping
   class Kiosk
+    include ManagementAudience
+
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     PAIRING_CODE_TTL = 15.minutes
     DEFAULT_DEVICE_TTL_DAYS = TimekeepingKioskSetting::DEFAULT_PAIRING_DURATION_DAYS
@@ -2841,7 +2843,7 @@ module Timekeeping
         .to_a
       page = rows.first(UNSAVED_PAGE_SIZE)
       {
-        unsaved_actions: page.map { |intent| KioskDelivery.serialize_unsaved(intent, worker_told_at: intent.worker_told_at) },
+        unsaved_actions: page.map { |intent| KioskDelivery.serialize_unsaved(intent, audience: @audience, worker_told_at: intent.worker_told_at) },
         next_cursor: rows.size > UNSAVED_PAGE_SIZE ? encode_unsaved_cursor(page.last) : nil
       }
     end
@@ -2885,7 +2887,7 @@ module Timekeeping
           .where("started_at > ?", intent.outcome_at)
           .minimum(:started_at)
         intent.association(:review).target = review
-        { unsaved_action: KioskDelivery.serialize_unsaved(intent, worker_told_at: told_at) }
+        { unsaved_action: KioskDelivery.serialize_unsaved(intent, audience: @audience, worker_told_at: told_at) }
       end
     rescue ActiveRecord::RecordNotUnique => error
       raise already_handled_error if error.message.include?("idx_tk_kiosk_intent_reviews_intent")

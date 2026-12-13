@@ -6,6 +6,8 @@ require "json"
 
 module Timekeeping
   class ShiftReview
+    include ManagementAudience
+
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     MAX_REASON_LENGTH = Timekeeping::PhoneClock::MAX_REASON_LENGTH
     MAX_CORRECTION_SHIFT_SECONDS = Timekeeping::PhoneClock::MAX_RECOVERY_SHIFT_SECONDS
@@ -161,12 +163,14 @@ module Timekeeping
       # endpoints, reviewer eligibility checks, and employer attestation.
       def can_review_company?(
         user:, company:, request_method: "GET", action_name: "index",
-        controller_path: "api/v1/admin/timekeeping_reviews"
+        controller_path: "api/v1/admin/timekeeping_reviews", audience: :staff
       )
         return false if Current.view_as_grant.present?
         return false unless user.is_a?(User) && company.is_a?(Company)
         return false unless user.active? && user.payroll_access_allowed?(deactivate_closed_practice: false)
         return false unless company.active? && company.operating? && !company.practice_copy?
+        return ClientAccess.available?(user, company, write: request_method != "GET") if audience == :client
+        return false if audience == :supervisor && !user.time_supervisor?
         return supervisor_can_review_company?(user: user, company: company) if user.time_supervisor?
         return false unless StaffRolePolicy.allowed?(user, :staff_workspace)
         return false unless StaffRolePolicy.allowed?(user, :manage_client_configuration, company: company)
@@ -194,7 +198,13 @@ module Timekeeping
           user.supervisor_company_ids.include?(company.id)
       end
 
-      def assigned_review_group_ids_for(company:, actor:, lock: nil)
+      def assigned_review_group_ids_for(company:, actor:, lock: nil, audience: :staff)
+        if audience == :client
+          return [] unless ClientAccess.manager?(actor, company)
+
+          return TimekeepingReviewGroup.where(company_id: company.id).ids
+        end
+
         scope = TimekeepingReviewGroupReviewer.active
           .where(company_id: company.id, user_id: actor.id)
         if lock
@@ -322,7 +332,7 @@ module Timekeeping
       ensure_company_reviewer_access!(company: company, actor: actor, request_method: "GET", action_name: "index")
 
       assigned_groups = assigned_review_groups_for(company: company, actor: actor)
-      if assigned_groups.empty?
+      if assigned_groups.empty? && !client_manager_company_scope?
         raise ForbiddenError.new(
           "reviewer_scope_required",
           "You are not assigned to any timekeeping review group for this company."
@@ -361,6 +371,7 @@ module Timekeeping
       authorized_scope = build_authorized_shifts_scope(
         company_id: company.id,
         target_group_ids: target_group_ids,
+        include_unassigned: client_manager_company_scope? && requested_group_id.nil?,
         employee_id: requested_employee_id,
         from_date: from_date,
         to_date: to_date,
@@ -425,7 +436,7 @@ module Timekeeping
           assigned_group_ids: assigned_group_ids,
           review_groups_by_id: review_groups_by_id,
           self_employee_ids: self_employee_ids,
-          supervisor_view: actor.time_supervisor?,
+          restricted_view: client_manager_company_scope? || actor.time_supervisor?,
           location_attempts_by_shift: location_attempts_by_shift,
           period_locks: period_locks,
           now: now
@@ -470,7 +481,7 @@ module Timekeeping
           "period_locked_count" => bounded_shifts.count { |r| r["period_lock"] }
         },
         "filters" => { "flag" => flag, "sort" => sort },
-        "can_correct_locked_time" => Timekeeping::PeriodLocks.can_override?(user: actor, company: company),
+        "can_correct_locked_time" => Timekeeping::PeriodLocks.can_override?(audience: @audience, user: actor, company: company),
         "stuck_after_hours" => Timekeeping::StuckShifts::THRESHOLD.in_hours.to_i,
         "pagination" => {
           "next_cursor" => next_cursor
@@ -489,8 +500,8 @@ module Timekeeping
       ensure_company_reviewer_access!(company: company, actor: actor, request_method: "GET", action_name: "show_shift")
 
       parsed_shift_id = parse_required_positive_id(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
-      assigned_group_ids = self.class.assigned_review_group_ids_for(company: company, actor: actor)
-      if assigned_group_ids.empty?
+      assigned_group_ids = self.class.assigned_review_group_ids_for(audience: @audience, company: company, actor: actor)
+      if assigned_group_ids.empty? && !client_manager_company_scope?
         raise ForbiddenError.new(
           "reviewer_scope_required",
           "You are not assigned to any timekeeping review group for this company."
@@ -517,7 +528,7 @@ module Timekeeping
       unless self.class.shift_accessible_to_reviewer?(
         shift: shift,
         assigned_group_ids: assigned_group_ids,
-        allow_unassigned: false,
+        allow_unassigned: client_manager_company_scope?,
         historical_assignments_by_subject: historical_assignments_by_subject
       )
         raise ForbiddenError.new(
@@ -549,7 +560,7 @@ module Timekeeping
         assigned_group_ids: assigned_group_ids,
         review_groups_by_id: review_groups_by_id,
         self_employee_ids: self_employee_ids,
-        supervisor_view: actor.time_supervisor?,
+        restricted_view: client_manager_company_scope? || actor.time_supervisor?,
         now: now,
         period_locks: locks_for_shifts(company.id, [ shift ]),
         include_history: true
@@ -557,7 +568,7 @@ module Timekeeping
       attach_kiosk_unsaved_actions!(company.id, [ shift ], [ row ])
       {
         "shift" => row,
-        "can_correct_locked_time" => Timekeeping::PeriodLocks.can_override?(user: actor, company: company)
+        "can_correct_locked_time" => Timekeeping::PeriodLocks.can_override?(audience: @audience, user: actor, company: company)
       }
     rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
       raise ValidationError.new(
@@ -724,6 +735,7 @@ module Timekeeping
 
         resolved_ot_status = normalized_ot_status || (policy_facts[:overtime_flagged] ? "pending" : "not_applicable")
 
+        review_group ||= unassigned_audit_group!(locked_company, fresh_actor)
         decision = TimekeepingShiftReviewDecision.create!(
           company: locked_company,
           clock_subject: subject,
@@ -1106,7 +1118,7 @@ module Timekeeping
           if self.class.shift_accessible_to_reviewer?(
             shift: overlapping,
             assigned_group_ids: assigned_group_ids,
-            allow_unassigned: false
+            allow_unassigned: client_manager_company_scope?
           )
             overlap_details["conflicting_shift_id"] = overlapping.id.to_s
           end
@@ -1121,13 +1133,14 @@ module Timekeeping
         # reviewer's confirmation, checked here under the company lock so a
         # concurrent export can't slip in between.
         covered_exports = HoursReport::ExportGuard.require_acknowledged!(
-          company: locked_company, actor: fresh_actor, group_id: review_group.id, person_key: "employee:#{subject.employee_id}",
+          company: locked_company, actor: fresh_actor, group_id: review_group&.id, person_key: "employee:#{subject.employee_id}",
           work_dates: [ latest_correction ? latest_correction.corrected_clock_in_work_date : shift.clock_in_work_date, in_cal[:work_date] ],
           acknowledged: export_acknowledged
         )
 
         prior_effective = effective_shift_values(shift, latest_correction, now: now, breaks: breaks)
 
+        review_group ||= unassigned_audit_group!(locked_company, fresh_actor)
         correction = TimekeepingShiftCorrection.create!(
           company: locked_company,
           clock_subject: subject,
@@ -1214,7 +1227,8 @@ module Timekeeping
       reason:, evidence_summary:, work_date: nil, related_shift_id: nil,
       expected_revision_token: nil
     )
-      Timekeeping::PhoneClock.attest_exception!(
+      service = client_manager_company_scope? ? ClientAttestation : PhoneClock
+      service.attest_exception!(
         company: company,
         actor: actor,
         shift_id: shift_id,
@@ -1225,7 +1239,7 @@ module Timekeeping
         work_date: work_date,
         related_shift_id: related_shift_id,
         expected_revision_token: expected_revision_token,
-        controller_path: "api/v1/admin/timekeeping_reviews",
+        controller_path: "api/v1/#{client_manager_company_scope? ? 'client' : 'admin'}/timekeeping_reviews",
         action_name: "attest_exception"
       )
     end
@@ -1445,7 +1459,7 @@ module Timekeeping
     end
 
     def ensure_company_reviewer_access!(company:, actor:, request_method:, action_name:)
-      return if self.class.can_review_company?(user: actor, company: company, request_method: request_method, action_name: action_name)
+      return if self.class.can_review_company?(audience: @audience, user: actor, company: company, request_method: request_method, action_name: action_name)
 
       raise ForbiddenError.new(
         "review_unauthorized",
@@ -1454,13 +1468,13 @@ module Timekeeping
     end
 
     def assigned_review_groups_for(company:, actor:)
-      group_ids = self.class.assigned_review_group_ids_for(company: company, actor: actor)
+      group_ids = self.class.assigned_review_group_ids_for(audience: @audience, company: company, actor: actor)
       return [] if group_ids.empty?
 
       TimekeepingReviewGroup.where(company_id: company.id, id: group_ids).ordered.to_a
     end
 
-    def build_authorized_shifts_scope(company_id:, target_group_ids:, employee_id:, from_date:, to_date:, cursor: nil, sort: "newest")
+    def build_authorized_shifts_scope(company_id:, target_group_ids:, include_unassigned:, employee_id:, from_date:, to_date:, cursor: nil, sort: "newest")
       resolved_group_sql = "(CASE WHEN wcr.id IS NOT NULL THEN wcr.review_group_id ELSE hist_wa.review_group_id END)"
 
       scope = TimekeepingShift.not_undone.where(company_id: company_id)
@@ -1480,7 +1494,7 @@ module Timekeeping
           "  LIMIT 1" \
           ") hist_wa ON TRUE"
         )
-        .where("#{resolved_group_sql} IN (?)", target_group_ids)
+      scope = scope.where("#{resolved_group_sql} IN (?)", target_group_ids) unless include_unassigned
 
       if employee_id
         scope = scope.joins(:clock_subject).where(timekeeping_clock_subjects: { employee_id: employee_id })
@@ -1835,6 +1849,22 @@ module Timekeeping
         .group_by(&:clock_subject_id)
     end
 
+    # Decisions and corrections require a tenant-scoped group FK. For a
+    # historically unassigned shift, record an archived audit group only on
+    # the first successful write. It can never assign a worker or reviewer,
+    # and the shift's original group (nil) remains the scope for all reads.
+    def unassigned_audit_group!(company, actor)
+      raise ForbiddenError unless client_manager_company_scope?
+
+      connection = ApplicationRecord.connection
+      key = connection.quote("timekeeping_unassigned_reviews:#{company.id}")
+      connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{key}, 0))")
+      TimekeepingReviewGroup.archived.find_or_create_by!(company: company, name: "Unassigned shifts", code: "unassigned-shift-review") do |group|
+        group.created_by_user = group.archived_by_user = actor
+        group.archived_at = Time.current
+      end
+    end
+
     def with_locked_review_context(company:, actor:, shift_id:, request_method:, action_name:)
       raise ForbiddenError unless company.is_a?(Company) && actor.is_a?(User)
 
@@ -1873,11 +1903,12 @@ module Timekeeping
               )
 
               assigned_group_ids = self.class.assigned_review_group_ids_for(
+                audience: @audience,
                 company: locked_company,
                 actor: fresh_actor,
                 lock: "FOR SHARE"
               )
-              if assigned_group_ids.empty?
+              if assigned_group_ids.empty? && !client_manager_company_scope?
                 raise ForbiddenError.new(
                   "reviewer_scope_required",
                   "You are not assigned to any timekeeping review group for this company."
@@ -1913,16 +1944,16 @@ module Timekeeping
               raise NotFoundError unless shift
 
               group_id = self.class.resolve_shift_review_group_id(shift: shift, lock: "FOR SHARE")
-              unless group_id && assigned_group_ids.include?(group_id)
+              unless group_id ? assigned_group_ids.include?(group_id) : client_manager_company_scope?
                 raise ForbiddenError.new(
                   "review_group_unauthorized",
                   "You are not assigned to the review group for this shift."
                 )
               end
 
-              review_group = TimekeepingReviewGroup.where(company_id: locked_company.id)
-                .lock("FOR SHARE")
-                .find(group_id)
+              review_group = if group_id
+                TimekeepingReviewGroup.where(company_id: locked_company.id).lock("FOR SHARE").find(group_id)
+              end
 
               yield(
                 company: locked_company,
@@ -1948,7 +1979,7 @@ module Timekeeping
       lock = Timekeeping::PeriodLocks.covering_lock(company_id: company.id, from: dates.first, to: dates.last)
       return nil unless lock
 
-      can_override = Timekeeping::PeriodLocks.can_override?(user: actor, company: company)
+      can_override = Timekeeping::PeriodLocks.can_override?(audience: @audience, user: actor, company: company)
       if acknowledged && !can_override
         raise ForbiddenError.new("period_lock_override_unauthorized", "Only an organization admin can change time in a locked period.")
       end
@@ -2056,7 +2087,7 @@ module Timekeeping
         assigned_group_ids: assigned_group_ids,
         review_groups_by_id: review_groups_by_id,
         self_employee_ids: self_employee_ids,
-        supervisor_view: actor.time_supervisor?,
+        restricted_view: client_manager_company_scope? || actor.time_supervisor?,
         now: now
       )
 
@@ -2064,7 +2095,7 @@ module Timekeeping
 
       {
         "action" => "decide_shift",
-        "decision" => serialize_decision(decision, supervisor_view: actor.time_supervisor?),
+        "decision" => serialize_decision(decision, restricted_view: client_manager_company_scope? || actor.time_supervisor?),
         "shift" => serialized_shift
       }
     end
@@ -2093,7 +2124,7 @@ module Timekeeping
         assigned_group_ids: assigned_group_ids,
         review_groups_by_id: review_groups_by_id,
         self_employee_ids: self_employee_ids,
-        supervisor_view: actor.time_supervisor?,
+        restricted_view: client_manager_company_scope? || actor.time_supervisor?,
         now: now
       )
       attach_kiosk_unsaved_actions!(company.id, [ shift ], [ serialized_shift ])
@@ -2144,7 +2175,7 @@ module Timekeeping
     def serialize_shift_review(
       company:, shift:, subject_shifts:, historical_assignments_by_subject:,
       assigned_group_ids:, review_groups_by_id:, self_employee_ids:, now:,
-      dated_meal_waivers: [], period_locks: nil, include_history: false, supervisor_view: false, location_attempts_by_shift: nil
+      dated_meal_waivers: [], period_locks: nil, include_history: false, restricted_view: false, location_attempts_by_shift: nil
     )
       corrections = shift.corrections.sort_by { |c| [ c.revision_number, c.id ] }
       decisions = shift.review_decisions.sort_by { |d| [ d.decision_number, d.id ] }
@@ -2181,7 +2212,7 @@ module Timekeeping
         other.id == shift.id || self.class.shift_accessible_to_reviewer?(
           shift: other,
           assigned_group_ids: assigned_group_ids,
-          allow_unassigned: false,
+          allow_unassigned: client_manager_company_scope?,
           historical_assignments_by_subject: historical_assignments_by_subject
         )
       end
@@ -2191,7 +2222,7 @@ module Timekeeping
         exc.shift_id == shift.id || (exc.shift.present? && self.class.shift_accessible_to_reviewer?(
           shift: exc.shift,
           assigned_group_ids: assigned_group_ids,
-          allow_unassigned: false,
+          allow_unassigned: client_manager_company_scope?,
           historical_assignments_by_subject: historical_assignments_by_subject
         ))
       end
@@ -2372,7 +2403,7 @@ module Timekeeping
         },
         "pay_policy" => {
           "workweek" => visible_policy_facts[:workweek],
-          "work_profile" => supervisor_view ? supervisor_work_profile(full_policy_facts[:work_profile]) : full_policy_facts[:work_profile]
+          "work_profile" => restricted_view ? supervisor_work_profile(full_policy_facts[:work_profile]) : full_policy_facts[:work_profile]
         },
         "policy_summary" => policy_summary,
         "work_choice" => shift.work_choice_record ? Timekeeping::Assignments.serialize_shift_work_choice(shift.work_choice_record) : nil,
@@ -2436,12 +2467,12 @@ module Timekeeping
         end,
         "corrections" => corrections.map { |c| serialize_correction(c) },
         "long_break_corrections" => long_break_correction_sources(breaks: breaks, exceptions: exceptions),
-        "decisions" => decisions.map { |d| serialize_decision(d, supervisor_view: supervisor_view) },
+        "decisions" => decisions.map { |d| serialize_decision(d, restricted_view: restricted_view) },
         "auto_closure" => serialize_auto_closure(shift),
         "stuck" => shift.active? && shift.clocked_in_at <= now - Timekeeping::StuckShifts::THRESHOLD,
         "period_lock" => period_lock_for(shift, latest_correction, period_locks),
         "history" => (build_history(shift, punches, recovery_events, corrections, decisions) if include_history),
-        "current_decision" => decision_current ? serialize_decision(latest_decision, supervisor_view: supervisor_view) : nil,
+        "current_decision" => decision_current ? serialize_decision(latest_decision, restricted_view: restricted_view) : nil,
         "reapproval_reason" => reapproval_reason,
         "source_revision" => {
           "shift_id" => shift.id.to_s,
@@ -2453,7 +2484,7 @@ module Timekeeping
           "target_source_revision" => latest_decision&.target_source_revision,
           "decision_covers_latest_correction" => decision_current,
           "decision_covers_current_material" => decision_current,
-          "material_evidence_fingerprint" => material_fp,
+          **(client_manager_company_scope? ? {} : { "material_evidence_fingerprint" => material_fp }),
           "effective_work_date" => effective[:clock_in_work_date].iso8601,
           "effective_workweek_started_on" => effective[:workweek_started_on].iso8601,
           "timezone" => effective[:timezone],
@@ -2937,7 +2968,7 @@ module Timekeeping
         "unpaid_meal_intervals" => serialize_meal_intervals(self.class.meal_intervals_from(correction)),
         "reason" => correction.reason,
         "recorded_at" => self.class.format_precise_iso8601(correction.recorded_at, correction.timezone),
-        "metadata" => correction.metadata
+        "metadata" => client_manager_company_scope? ? correction.metadata.slice("locked_period_override") : correction.metadata
       }
     end
 
@@ -2953,12 +2984,13 @@ module Timekeeping
       }
     end
 
-    def serialize_decision(decision, supervisor_view: false)
+    def serialize_decision(decision, restricted_view: false)
       metadata = Timekeeping::ReviewVisibility.project_decision_metadata(metadata: decision.metadata)
-      SUPERVISOR_HIDDEN_DECISION_METADATA_KEYS.each { |key| metadata.delete(key) } if supervisor_view
+      SUPERVISOR_HIDDEN_DECISION_METADATA_KEYS.each { |key| metadata.delete(key) } if restricted_view
       # Server-side diff state for reapproval_reason: it holds every same-week shift's id and
       # times, in or out of the reviewer's group, so it is never serialized.
       metadata.delete("material_components")
+      metadata = metadata.slice("prior_review_status", "overtime_flagged", "locked_period_override") if client_manager_company_scope?
       {
         "id" => decision.id.to_s,
         "shift_id" => decision.shift_id.to_s,
