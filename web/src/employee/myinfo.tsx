@@ -738,7 +738,7 @@ export function KioskPinCard(): ReactElement | null {
     <Card title="Time clock PIN">
       <div className="space-y-4">
         {!editing && <SavedNotice notice={notice} />}
-        {status.pinSelfSetPending && <FormMessage tone="info"><strong>Set your 6-digit time clock PIN to start clocking in.</strong></FormMessage>}
+        {status.pinSelfSetPending && <FormMessage tone="info"><strong>Set your {pinOnly ? '6-digit' : '4–8 digit'} time clock PIN to start clocking in.</strong></FormMessage>}
         {generatedPin && (
           <div className="rounded-xl border-2 border-emerald-700 bg-emerald-50 p-4" role="status" aria-live="polite">
             <p className="font-semibold text-emerald-950">Your new time clock PIN</p>

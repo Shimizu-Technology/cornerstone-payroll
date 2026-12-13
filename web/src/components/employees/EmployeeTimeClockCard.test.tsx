@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { ApiError } from '@/services/api';
@@ -17,13 +17,17 @@ vi.mock('@/services/timekeeping-kiosks', () => ({
 }));
 vi.mock('@/services/timekeeping-assignments', () => ({ timekeepingAssignmentsApi: { getWorkspace: vi.fn(), assignWorker: vi.fn() } }));
 vi.mock('@/services/module-switches', () => ({ moduleSwitchesApi: { get: vi.fn() } }));
+const appAccess = vi.hoisted(() => ({ employee: vi.fn() }));
+vi.mock('@/services/employee-app-rollout-api', () => ({ employeeAppRolloutApi: () => appAccess }));
 
 import { moduleSwitchesApi } from '@/services/module-switches';
+import type { EmployeeTimeClockApi } from './employee-time-clock-api';
 
 const employee = { id: 21, company_id: 1, first_name: 'Ana', last_name: 'Cruz', status: 'active' } as Employee;
 const credential = { id: 'c1', employee_id: '21', worker_code: '1101', status: 'active' as const, configured_at: '2026-12-01T00:00:00Z', disabled_at: null, locked_until: null, pin_assigned: true };
 
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); window.location.hash = ''; });
+beforeEach(() => { appAccess.employee.mockResolvedValue({ data: { status: 'not_invited' } }); });
 
 function renderCard(): void {
   render(<FeedbackProvider><MemoryRouter><EmployeeTimeClockCard employee={employee} enabled canEdit /></MemoryRouter></FeedbackProvider>);
@@ -76,7 +80,8 @@ describe('EmployeeTimeClockCard', () => {
     renderCard();
     expect(await screen.findByText('Needs a PIN')).toBeTruthy();
     expect(screen.queryByText(/Worker number/)).toBeNull();
-    expect((screen.getByLabelText('Assign site') as HTMLSelectElement).value).toBe('5');
+    // The only active site is chosen for a worker with none yet.
+    expect((screen.getByLabelText('Main') as HTMLInputElement).checked).toBe(true);
     expect(screen.getByLabelText('Let them set it in the app')).toBeTruthy();
     expect(screen.getByLabelText("I'll type one")).toBeTruthy();
     await userEvent.click(screen.getByLabelText("I'll type one"));
@@ -170,5 +175,136 @@ describe('EmployeeTimeClockCard', () => {
     render(<MemoryRouter><EmployeeTimeClockCard employee={employee} enabled canEdit /></MemoryRouter>);
     expect(await screen.findByText('Temporary outage')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+  describe('time hub', () => {
+    const site = (id: number, name: string) => ({ id, name, code: null, timezone: 'Pacific/Guam', status: 'active' as const, archived_at: null });
+    const catalogWorkspace = (assignment: unknown = null) => ({
+      company_id: 1, timezone: 'Pacific/Guam', workweek_starts_on_weekday: 1,
+      sites: [site(5, 'Main'), site(6, 'Annex'), { ...site(7, 'Old yard'), status: 'archived' as const }],
+      review_groups: [{ id: 3, name: 'Clinic leads', code: null, status: 'active' as const, archived_at: null }],
+      work_categories: [{ id: 8, name: 'Front desk', code: null, status: 'active' as const, archived_at: null }],
+      schedules: [{ id: 9, name: 'Weekdays', timezone: 'Pacific/Guam', workdays: [1, 2, 3, 4, 5], start_time_minutes: 540, end_time_minutes: 1020, crosses_midnight: false, early_clock_in_minutes: 0, status: 'active' as const, archived_at: null }],
+      workers: [{ employee_id: 21, full_name: 'Ana Cruz', status: 'active', assignment, evidence_count: 0 }],
+    }) as never;
+    const assigned = (extra: Record<string, unknown> = {}) => ({
+      id: 1, employee_id: 21, version: 1, status: 'active', assigned_at: '2026-12-01T00:00:00Z', assigned_by_name: null, superseded_at: null,
+      flexible_hours: false, schedule: null, review_group: null, sites: [{ ...site(5, 'Main'), is_primary: true }], work_categories: [], ...extra,
+    });
+    const hubWorkspace = (appStatus: string = 'active'): void => {
+      pinOnlyWorkspace();
+      appAccess.employee.mockResolvedValue({ data: { status: appStatus } });
+      vi.mocked(timekeepingAssignmentsApi.getWorkspace).mockResolvedValue(catalogWorkspace(assigned()));
+    };
+
+    it('says whether the worker can set their own PIN in the employee app', async () => {
+      hubWorkspace('active');
+      renderCard();
+      expect((await screen.findByTestId('time-clock-app-readiness')).textContent).toContain('My info → Time clock PIN');
+      cleanup();
+      hubWorkspace('not_invited');
+      renderCard();
+      expect((await screen.findByTestId('time-clock-app-readiness')).textContent).toContain('Kiosk only for now');
+    });
+
+    it('still shows the card when the employee app status cannot be read', async () => {
+      hubWorkspace();
+      appAccess.employee.mockRejectedValue(new Error('nope'));
+      renderCard();
+      expect(await screen.findByText('Needs a PIN')).toBeTruthy();
+      expect(screen.queryByTestId('time-clock-app-readiness')).toBeNull();
+    });
+
+    it('shows pay, sites, review group, categories and schedule on one card with shortcuts', async () => {
+      hubWorkspace();
+      vi.mocked(timekeepingAssignmentsApi.getWorkspace).mockResolvedValue(catalogWorkspace(assigned({
+        sites: [{ ...site(5, 'Main'), is_primary: true }, { ...site(6, 'Annex'), is_primary: false }],
+        review_group: { id: 3, name: 'Clinic leads', code: null, status: 'active', archived_at: null },
+        work_categories: [{ id: 8, name: 'Front desk', code: null, status: 'active', archived_at: null }],
+        flexible_hours: true,
+      })));
+      render(<FeedbackProvider><MemoryRouter><EmployeeTimeClockCard employee={{ ...employee, employment_type: 'hourly', pay_rate: 18.5 } as Employee} enabled canEdit /></MemoryRouter></FeedbackProvider>);
+      expect(await screen.findByText('Main (primary), Annex')).toBeTruthy();
+      expect(screen.getByText('Clinic leads')).toBeTruthy();
+      expect(screen.getByText('Front desk')).toBeTruthy();
+      expect(screen.getByText('Flexible hours')).toBeTruthy();
+      expect(screen.getByText(/Hourly · \$18\.50 \/ hour/)).toBeTruthy();
+      expect(screen.getByRole('link', { name: 'Review shifts' }).getAttribute('href')).toBe('/timekeeping-review');
+      expect(screen.getByRole('link', { name: 'Time clocks → Workers' }).getAttribute('href')).toBe('/timekeeping-kiosks?tab=workers');
+    });
+
+    it('saves several sites, a primary site, review group, schedule, categories and flexible hours together', async () => {
+      hubWorkspace();
+      vi.mocked(timekeepingAssignmentsApi.assignWorker).mockResolvedValue({ assignment: assigned({ sites: [{ ...site(5, 'Main'), is_primary: false }, { ...site(6, 'Annex'), is_primary: true }] }) } as never);
+      renderCard();
+      await userEvent.click(await screen.findByRole('button', { name: 'Edit sites and schedule' }));
+      expect(screen.queryByLabelText(/Old yard/)).toBeNull();
+      await userEvent.click(screen.getByLabelText('Annex'));
+      await userEvent.selectOptions(screen.getByLabelText('Primary site'), '6');
+      await userEvent.selectOptions(screen.getByLabelText('Review group'), '3');
+      await userEvent.selectOptions(screen.getByLabelText('Schedule'), '9');
+      await userEvent.click(screen.getByLabelText(/Flexible hours/));
+      await userEvent.click(screen.getByLabelText('Front desk'));
+      await userEvent.click(screen.getByRole('button', { name: 'Save sites and schedule' }));
+      await waitFor(() => expect(timekeepingAssignmentsApi.assignWorker).toHaveBeenCalledWith(21, {
+        schedule_id: 9, review_group_id: 3, site_ids: [5, 6], primary_site_id: 6, work_category_ids: [8], flexible_hours: true,
+      }));
+      expect(await screen.findByText('Sites and schedule saved for Ana Cruz.')).toBeTruthy();
+      expect(await screen.findByText('Main, Annex (primary)')).toBeTruthy();
+    });
+
+    it('scrolls to itself when the page opens at #time-clock', async () => {
+      hubWorkspace();
+      window.location.hash = '#time-clock';
+      const scroll = vi.fn();
+      Element.prototype.scrollIntoView = scroll;
+      renderCard();
+      await screen.findByText('Needs a PIN');
+      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+      expect(document.getElementById('time-clock')).toBeTruthy();
+    });
+
+    it('hides itself without an error when the server says no (403 or 404)', async () => {
+      pinOnlyWorkspace();
+      vi.mocked(timekeepingKiosksApi.getWorkspace).mockRejectedValue(new ApiError('Forbidden', 403));
+      const { container } = render(<MemoryRouter><EmployeeTimeClockCard employee={employee} enabled canEdit /></MemoryRouter>);
+      await waitFor(() => expect(timekeepingKiosksApi.getWorkspace).toHaveBeenCalled());
+      await waitFor(() => expect(container.querySelector('#time-clock')).toBeNull());
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('renders nothing for the client audience until an adapter is supplied', () => {
+      const { container } = render(<MemoryRouter><EmployeeTimeClockCard employee={employee} enabled canEdit audience="client" /></MemoryRouter>);
+      expect(container.firstChild).toBeNull();
+      expect(moduleSwitchesApi.get).not.toHaveBeenCalled();
+      expect(timekeepingKiosksApi.getWorkspace).not.toHaveBeenCalled();
+    });
+
+    it('runs every call through a supplied adapter and uses its links', async () => {
+      pinOnlyWorkspace();
+      const kiosks = await timekeepingKiosksApi.getWorkspace();
+      const assignments = await timekeepingAssignmentsApi.getWorkspace();
+      vi.clearAllMocks();
+      const clientApi: EmployeeTimeClockApi = {
+        audience: 'client',
+        links: { assignments: null, review: '/client/time', workers: null },
+        isModuleOn: vi.fn().mockResolvedValue(true),
+        getKioskWorkspace: vi.fn().mockResolvedValue(kiosks),
+        getAssignmentsWorkspace: vi.fn().mockResolvedValue(assignments),
+        assignWorker: vi.fn(),
+        assignWorkerPin: vi.fn().mockResolvedValue({ pin: null, mode: 'worker_self_set', credential: { ...credential, pin_self_set_pending: true, pin_assigned: false } }),
+        configureWorkerCredential: vi.fn(),
+        disableWorkerCredential: vi.fn(),
+        unlockWorkerCredential: vi.fn(),
+        checkWorkerPin: vi.fn(),
+      };
+      render(<FeedbackProvider><MemoryRouter><EmployeeTimeClockCard employee={employee} enabled canEdit audience="client" api={clientApi} /></MemoryRouter></FeedbackProvider>);
+      await userEvent.click(await screen.findByRole('button', { name: 'Ask worker to set PIN' }));
+      await waitFor(() => expect(clientApi.assignWorkerPin).toHaveBeenCalledWith('21', { mode: 'worker_self_set' }));
+      expect(screen.getByRole('link', { name: 'Review shifts' }).getAttribute('href')).toBe('/client/time');
+      expect(screen.queryByRole('link', { name: 'Time clocks → Workers' })).toBeNull();
+      expect(moduleSwitchesApi.get).not.toHaveBeenCalled();
+      expect(timekeepingKiosksApi.getWorkspace).not.toHaveBeenCalled();
+      expect(timekeepingKiosksApi.assignWorkerPin).not.toHaveBeenCalled();
+    });
   });
 });

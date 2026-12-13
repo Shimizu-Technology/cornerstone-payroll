@@ -298,11 +298,12 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
 
       post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: {}.to_json, headers: admin_headers
       expect(response).to have_http_status(:ok)
-      expect(response.parsed_body.fetch("assigned_count")).to eq(2)
+      # The two credentials without a digest, plus the third worker who had no credential yet.
+      expect(response.parsed_body.fetch("assigned_count")).to eq(3)
 
       expect(update_settings!(identification_mode: "pin_only")).to include(
         "settings" => include("identification_mode" => "pin_only", "configured" => true),
-        "pin_only_limit" => 100, "active_credential_count" => 2
+        "pin_only_limit" => 100, "active_credential_count" => 3
       )
       expect(audit_rows("timekeeping_kiosk#settings_updated").last.metadata).to include(
         "identification_mode_from" => "worker_code_and_pin", "identification_mode_to" => "pin_only"
@@ -590,22 +591,27 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
       end
     end
 
-    it "touches only missing digests by default, never creates credentials, and audits counts and ids without PINs" do
+    it "fixes missing digests, gives workers without a credential a PIN, and audits counts and ids without PINs" do
       valid_digest = credential_for(employee_a).pin_lookup_digest
 
       post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: {}.to_json, headers: admin_headers
       expect(response).to have_http_status(:ok)
       expect(response.headers["Cache-Control"]).to include("no-store")
       slips = response.parsed_body.fetch("pins")
-      expect(slips.sole).to include("employee_id" => employee_b.id.to_s, "full_name" => employee_b.full_name, "worker_code" => "W-1")
+      expect(slips.map { |slip| slip.fetch("employee_id") }).to contain_exactly(employee_b.id.to_s, employee_other_site.id.to_s)
+      expect(slips.find { |slip| slip.fetch("employee_id") == employee_b.id.to_s }).to include("full_name" => employee_b.full_name, "worker_code" => "W-1")
+      expect(response.parsed_body).to include("assigned_count" => 2, "created_count" => 1, "skipped_for_limit_count" => 0)
       expect(credential_for(employee_a).pin_lookup_digest).to eq(valid_digest)
       expect(credential_for(employee_b).pin_lookup_digest).to be_present
-      expect(TenantScope.with_company(company.id) { TimekeepingKioskWorkerCredential.count }).to eq(2)
+      expect(credential_for(employee_other_site)).to have_attributes(status: "active", pin_lookup_digest: be_present)
+      expect(TenantScope.with_company(company.id) { TimekeepingKioskWorkerCredential.count }).to eq(3)
 
       audit = audit_rows("timekeeping_kiosk#worker_pins_assigned").sole
-      expect(audit.metadata).to include("rotate_valid" => false, "assigned_count" => 1, "needing_count" => 1, "valid_count" => 1,
-        "credential_ids" => [ credential_for(employee_b).id ])
-      expect(audit.metadata.to_json).not_to include(slips.sole.fetch("pin"), @valid_pin)
+      expect(audit.metadata).to include("rotate_valid" => false, "assigned_count" => 2, "needing_count" => 1, "valid_count" => 1,
+        "created_count" => 1, "skipped_for_limit_count" => 0)
+      expect(audit.metadata.fetch("credential_ids"))
+        .to contain_exactly(credential_for(employee_b).id, credential_for(employee_other_site).id)
+      expect(audit.metadata.to_json).not_to include(slips.first.fetch("pin"), slips.last.fetch("pin"), @valid_pin)
 
       # Nothing left to fix: the switch now succeeds.
       update_settings!(identification_mode: "pin_only")
@@ -647,22 +653,100 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
 
     it "rotates valid PINs only with the matching confirm" do
       post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: {}.to_json, headers: admin_headers
-      before_digests = [ employee_a, employee_b ].map { |employee| credential_for(employee).pin_lookup_digest }
+      before_digests = [ employee_a, employee_b, employee_other_site ].map { |employee| credential_for(employee).pin_lookup_digest }
 
-      [ nil, "ROTATE 1", "rotate 2", 2 ].each do |confirm|
+      [ nil, "ROTATE 1", "rotate 3", 3 ].each do |confirm|
         post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: { rotate_valid: true, confirm: confirm }.to_json,
           headers: admin_headers
         expect(response).to have_http_status(:unprocessable_entity), confirm.inspect
-        expect(response.parsed_body).to include("code" => "rotation_confirmation_mismatch", "valid_pin_count" => 2)
+        expect(response.parsed_body).to include("code" => "rotation_confirmation_mismatch", "valid_pin_count" => 3)
       end
 
-      post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: { rotate_valid: true, confirm: "ROTATE 2" }.to_json,
+      post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: { rotate_valid: true, confirm: "ROTATE 3" }.to_json,
         headers: admin_headers
       expect(response).to have_http_status(:ok)
-      expect(response.parsed_body.fetch("assigned_count")).to eq(2)
-      after_digests = [ employee_a, employee_b ].map { |employee| credential_for(employee).pin_lookup_digest }
+      expect(response.parsed_body.fetch("assigned_count")).to eq(3)
+      after_digests = [ employee_a, employee_b, employee_other_site ].map { |employee| credential_for(employee).pin_lookup_digest }
       expect(after_digests & before_digests).to be_empty
-      expect(audit_rows("timekeeping_kiosk#worker_pins_assigned").last.metadata).to include("rotate_valid" => true, "assigned_count" => 2)
+      expect(audit_rows("timekeeping_kiosk#worker_pins_assigned").last.metadata).to include("rotate_valid" => true, "assigned_count" => 3)
+    end
+  end
+
+  describe "POST workers/pins/assign_all for workers without a credential" do
+    def give_pins!(body = {})
+      post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: body.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok), response.body
+      response.parsed_body
+    end
+
+    it "covers the same active workers the Workers list counts as needing a PIN, and never anyone else" do
+      assign_pin!(employee_a)
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{employee_a.id}/credential/disable", params: {}.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      inactive = create(:employee, company: company, department: nil, first_name: "Old", last_name: "Hand", status: "inactive")
+      terminated = create(:employee, company: company, department: nil, first_name: "Gone", last_name: "Away", status: "terminated")
+      other_company_worker = create(:employee, company: create(:company, organization: organization), department: nil)
+
+      body = give_pins!
+      expect(body.fetch("pins").map { |slip| slip.fetch("employee_id") })
+        .to contain_exactly(employee_b.id.to_s, employee_other_site.id.to_s)
+      expect(body).to include("created_count" => 2, "skipped_for_limit_count" => 0)
+      expect(body.fetch("pins")).to all(include("worker_code" => match(/\A\d+\z/), "pin" => match(/\A\d{6}\z/)))
+      expect(credential_for(employee_a).status).to eq("disabled")
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingKioskWorkerCredential.where(employee_id: [ inactive.id, terminated.id ])).to be_empty
+      end
+      TenantScope.with_company(other_company_worker.company_id) do
+        expect(TimekeepingKioskWorkerCredential.where(employee_id: other_company_worker.id)).to be_empty
+      end
+
+      # The new PINs sign in at the kiosk, and a second run has nothing left to do.
+      device = pair_kiosk!("Front desk")
+      slip = body.fetch("pins").find { |row| row.fetch("employee_id") == employee_b.id.to_s }
+      expect(sign_in_pin(device, slip.fetch("pin"))).to have_http_status(:created)
+      expect(give_pins!).to include("pins" => [], "assigned_count" => 0, "created_count" => 0)
+    end
+
+    it "stops at the PIN-only limit and reports who was skipped" do
+      seed_active_credentials!(Timekeeping::KioskSettings::PIN_ONLY_LIMIT - 1)
+
+      body = give_pins!
+      expect(body).to include("created_count" => 1, "skipped_for_limit_count" => 2, "assigned_count" => 1)
+      expect(TenantScope.with_company(company.id) { Timekeeping::KioskSettings.active_credential_count(company.id) })
+        .to eq(Timekeeping::KioskSettings::PIN_ONLY_LIMIT)
+      expect(audit_rows("timekeeping_kiosk#worker_pins_assigned").last.metadata)
+        .to include("created_count" => 1, "skipped_for_limit_count" => 2)
+    end
+  end
+
+  describe "GET timekeeping_kiosks worker roster summary" do
+    it "adds pay, employee app status and review group per worker without crossing companies" do
+      employee_a.update_columns(employment_type: "hourly", pay_rate: 18.5)
+      employee_b.update_columns(employment_type: "salary", salary_type: "annual", pay_rate: 52_000)
+      TenantScope.with_company(company.id) do
+        group = Timekeeping::Assignments.new.create_review_group!(company: company, params: { name: "Clinic leads" }, authorize: auth)[:id]
+        Timekeeping::Assignments.new.assign_worker!(company: company, employee_id: employee_a.id,
+          params: { site_ids: [ @site_a ], primary_site_id: @site_a, review_group_id: group }, authorize: auth)
+      end
+      worker_user = create(:user, role: :portal_employee, organization: organization, company: company, clerk_id: "user_roster_worker",
+        email: "pin.only.kiosk@demo-clock.example")
+      EmployeeAccountLink.create!(user: worker_user, company: company, employee: employee_b, status: "active")
+      EmployeeAccountLink.create!(company: company, employee: employee_other_site, status: "invited")
+      other_company = create(:company, organization: organization)
+      stranger = create(:employee, company: other_company, department: nil, first_name: "Zed", last_name: "Elsewhere")
+
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      workers = response.parsed_body.fetch("workers").index_by { |worker| worker.fetch("employee_id") }
+      expect(workers).not_to have_key(stranger.id.to_s)
+      expect(workers.fetch(employee_a.id.to_s)).to include(
+        "employment_type" => "hourly", "pay_type" => "hourly", "pay_rate" => "18.5",
+        "employee_app_status" => "not_invited", "review_group_name" => "Clinic leads"
+      )
+      expect(workers.fetch(employee_b.id.to_s)).to include(
+        "employment_type" => "salary", "pay_type" => "annual", "pay_rate" => "52000.0", "review_group_name" => nil, "employee_app_status" => "active"
+      )
+      expect(workers.fetch(employee_other_site.id.to_s)).to include("employee_app_status" => "invited")
     end
   end
 

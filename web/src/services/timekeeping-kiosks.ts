@@ -81,12 +81,22 @@ export interface AdminKioskCredential {
   pin_self_set_pending?: boolean;
 }
 
+export type KioskWorkerAppStatus = 'active' | 'invited' | 'not_invited' | 'inactive';
+
 export interface AdminKioskWorkerRow {
   employee_id: string;
   full_name: string;
   status: string;
   credential: AdminKioskCredential | null;
   assigned_sites: Array<{ id: string; name: string }>;
+  // Read-only roster summary; absent on servers that predate it.
+  employment_type?: 'hourly' | 'salary' | 'contractor';
+  /** hourly, annual, per_period, variable (salary) or flat_fee (contractor). */
+  pay_type?: string;
+  pay_rate?: string | null;
+  pay_frequency?: string | null;
+  employee_app_status?: KioskWorkerAppStatus;
+  review_group_name?: string | null;
 }
 
 export interface TimekeepingKiosksWorkspace {
@@ -142,6 +152,10 @@ export type CheckWorkerPinResponse =
 export interface AssignAllPinsResponse {
   pins: KioskPinSlip[];
   assigned_count: number;
+  /** Workers who had no credential and got one; absent on older servers. */
+  created_count?: number;
+  /** PIN only workers left without a PIN because the company is at the limit. */
+  skipped_for_limit_count?: number;
 }
 
 export type KioskUnsavedActionKind = 'clock_in' | 'clock_out' | 'break_start' | 'break_end' | 'break_end_clock_out';

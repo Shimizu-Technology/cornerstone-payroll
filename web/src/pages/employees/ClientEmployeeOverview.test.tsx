@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
+import type { EmployeeTimeClockApi } from '@/components/employees/employee-time-clock-api';
 import { ClientEmployeeOverview } from './ClientEmployeeOverview';
 
 const apiMocks = vi.hoisted(() => ({
@@ -31,6 +32,12 @@ vi.mock('@/components/employees/EmployeeW4SummaryPanel', () => ({
   ),
 }));
 
+vi.mock('@/components/employees/EmployeeTimeClockCard', () => ({
+  EmployeeTimeClockCard: ({ audience, enabled, canEdit, api }: { audience: string; enabled: boolean; canEdit: boolean; api: { audience: string } }) => (
+    <div data-testid="client-time-hub">{`${audience}:${api.audience}:enabled=${enabled}:edit=${canEdit}`}</div>
+  ),
+}));
+
 const dina = {
   id: 2, company_id: 1, first_name: 'Dina', last_name: 'Deposit', status: 'active',
   employment_type: 'hourly', pay_rate: 20, pay_frequency: 'biweekly', email: 'dina.old@example.net', contact_revision: 'rev-1',
@@ -49,10 +56,10 @@ const lifecycle = {
 };
 const returned = { id: 30, employee_id: 2, event_kind: 'w4_change', return_note: 'Please confirm the signed W-4 date.' };
 
-function renderOverview(id = 2, suffix = '/overview') {
+function renderOverview(id = 2, suffix = '/overview', timeClockApi?: EmployeeTimeClockApi | null) {
   return render(
     <MemoryRouter initialEntries={[`/companies/1/employees/${id}${suffix}`]}>
-      <FeedbackProvider><Routes><Route path="/companies/:companyId/employees/:id/:tab?" element={<ClientEmployeeOverview />} /></Routes></FeedbackProvider>
+      <FeedbackProvider><Routes><Route path="/companies/:companyId/employees/:id/:tab?" element={timeClockApi === undefined ? <ClientEmployeeOverview /> : <ClientEmployeeOverview timeClockApi={timeClockApi} />} /></Routes></FeedbackProvider>
     </MemoryRouter>,
   );
 }
@@ -376,5 +383,38 @@ describe('ClientEmployeeOverview', () => {
     apiMocks.get.mockResolvedValue({ data: dina });
     renderOverview();
     expect((await screen.findByTestId('client-w4-summary-panel')).textContent).toBe('client:2');
+  });
+  describe('time hub', () => {
+    const clientTimeApi = { audience: 'client' } as EmployeeTimeClockApi;
+    const asManager = (capabilities: string[], viewOnly = false) => {
+      companyState.activeCompany = { id: 1, client_capabilities: capabilities, client_view_only: viewOnly, workspace_can_write: true, practice_portal: false };
+      apiMocks.get.mockResolvedValue({ data: dina });
+    };
+
+    it('leaves the hub out until the client time endpoints are wired in', async () => {
+      asManager(['manage_client_administration']);
+      renderOverview();
+      await screen.findByText('Employee details');
+      expect(screen.queryByTestId('client-time-hub')).toBeNull();
+    });
+
+    it('shows the hub, editable, to a client manager with timekeeping access', async () => {
+      asManager(['manage_client_administration']);
+      renderOverview(2, '/overview', clientTimeApi);
+      expect((await screen.findByTestId('client-time-hub')).textContent).toBe('client:client:enabled=true:edit=true');
+    });
+
+    it('keeps the hub off for a client without timekeeping access', async () => {
+      asManager(['manage_client_configuration']);
+      renderOverview(2, '/overview', clientTimeApi);
+      await screen.findByText('Employee details');
+      expect(screen.getByTestId('client-time-hub').textContent).toContain('enabled=false');
+    });
+
+    it('makes the hub read-only for a view-only client manager', async () => {
+      asManager(['manage_client_administration'], true);
+      renderOverview(2, '/overview', clientTimeApi);
+      expect((await screen.findByTestId('client-time-hub')).textContent).toContain('edit=false');
+    });
   });
 });

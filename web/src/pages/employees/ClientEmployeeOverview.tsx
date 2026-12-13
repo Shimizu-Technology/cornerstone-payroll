@@ -4,6 +4,8 @@ import { ClientPayStubHistory } from '@/components/client-portal/ClientPayStubHi
 import { EmployeeContactCard } from '@/components/employees/EmployeeContactCard';
 import { EmployeeDocumentReadinessNotice } from '@/components/employees/EmployeeDocumentReadinessNotice';
 import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocumentsPanel';
+import { EmployeeTimeClockCard } from '@/components/employees/EmployeeTimeClockCard';
+import { clientEmployeeTimeClockApi, type EmployeeTimeClockApi } from '@/components/employees/employee-time-clock-api';
 import { EmployeeW4SummaryPanel } from '@/components/employees/EmployeeW4SummaryPanel';
 import { AssistedW4Section } from '@/components/employees/AssistedW4Section';
 import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
@@ -27,16 +29,19 @@ import { clientEmployeesApi, type EmployeeDocumentReadinessResponse } from '@/se
 import { ownEmployeeReviewNotice } from '@/services/clientEmployeeLifecycle';
 import type { Employee } from '@/types';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { ClientEmployeeStatusActions } from './ClientEmployeeStatusActions';
 import { EmployeeReadinessCard } from './EmployeeReadinessCard';
 import { EmployeeReturnedItems } from './EmployeeReturnedItems';
 
-export function ClientEmployeeOverview() {
+/** `timeClockApi` is the client time hub's endpoints; without one the hub stays out of the page. */
+export function ClientEmployeeOverview({ timeClockApi = clientEmployeeTimeClockApi }: { timeClockApi?: EmployeeTimeClockApi | null } = {}) {
   const { companyId: companyIdParam, id: idParam, tab } = useParams<{ companyId: string; id: string; tab: string }>();
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const { activeCompanyId, activeCompany } = useCompany();
   const viewOnly = useClientViewOnly();
+  const canManageTimekeeping = useSelectedCompanyCapability('manage_client_administration', parsePositiveRouteId(companyIdParam));
   const companyId = parsePositiveRouteId(companyIdParam);
   const employeeId = parsePositiveRouteId(idParam);
   const [employee, setEmployee] = useState<Employee | null>(null);
@@ -171,6 +176,16 @@ export function ClientEmployeeOverview() {
               canEditContact={canEditContact}
               onEditContact={() => setContactEditRequest((request) => request + 1)}
             />
+            {timeClockApi && (
+              <EmployeeTimeClockCard
+                key={`time-clock:${companyId}:${employeeId}`}
+                employee={employee}
+                audience="client"
+                api={timeClockApi}
+                enabled={canManageTimekeeping}
+                canEdit={canManageTimekeeping && canWriteDocuments}
+              />
+            )}
             <Card>
               <CardHeader><CardTitle>How this employee is paid</CardTitle></CardHeader>
               <CardContent>

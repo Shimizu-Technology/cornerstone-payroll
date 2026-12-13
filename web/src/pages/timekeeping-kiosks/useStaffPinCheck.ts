@@ -22,7 +22,12 @@ function pinKey(employeeId: string | null, pin: string, digits: number): string 
  * that fails to load allows Save, except a rate limit: the server checks again
  * on save, and `refuse` shows its reason.
  */
-export function useStaffPinCheck(employeeId: string | null, pin: string, digits: number): {
+export function useStaffPinCheck(
+  employeeId: string | null,
+  pin: string,
+  digits: number,
+  checkWorkerPin: typeof timekeepingKiosksApi.checkWorkerPin = timekeepingKiosksApi.checkWorkerPin,
+): {
   check: StaffPinCheck;
   refuse: (refusedEmployeeId: string, refusedPin: string, message: string) => void;
 } {
@@ -41,7 +46,7 @@ export function useStaffPinCheck(employeeId: string | null, pin: string, digits:
   useEffect(() => {
     if (!key || !employeeId) return undefined;
     let live = true;
-    timekeepingKiosksApi.checkWorkerPin(employeeId, pin).then((response) => {
+    checkWorkerPin(employeeId, pin).then((response) => {
       if (!live) return;
       setResult({
         key,

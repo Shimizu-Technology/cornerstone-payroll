@@ -192,8 +192,9 @@ module Timekeeping
         .index_by(&:employee_id)
       assignments_by_emp = TimekeepingWorkerAssignment.active
         .where(company_id: company.id)
-        .includes(assignment_sites: :site)
+        .includes(:review_group, assignment_sites: :site)
         .index_by(&:employee_id)
+      app_links_by_emp = employee_app_links_by_employee(company)
 
       # Typed-number locks for the worker list; one instance shares the key
       # versions across every credential.
@@ -239,6 +240,7 @@ module Timekeeping
             full_name: emp.full_name,
             status: emp.status,
             credential: cred ? serialize_admin_credential(cred, lockout: code_lockout) : nil,
+            **worker_roster_summary(emp, assignment, app_links_by_emp[emp.id]),
             assigned_sites: assigned_sites.sort_by { |s| [ s.name.downcase, s.id ] }.map do |s|
               { id: s.id.to_s, name: s.name }
             end
@@ -905,17 +907,20 @@ module Timekeeping
       end
     end
 
-    # Give PINs to workers who need one (spec 6.2, 8.8): by default only
-    # active credentials with a missing or duplicate lookup digest. Rotating
-    # valid PINs too needs confirm "ROTATE <n>", n being the valid PINs that
-    # change. It never creates a credential, so the active count can't grow.
+    # Give PINs to workers who need one (spec 6.2, 8.8): active credentials
+    # with a missing or duplicate lookup digest, plus active eligible workers
+    # who have no credential yet (so the Workers list's "needs a PIN" count and
+    # this button agree). A disabled credential stays disabled, and a worker
+    # waiting to set their own PIN is left alone. Rotating valid PINs too needs
+    # confirm "ROTATE <n>", n being the valid PINs that change. In PIN only,
+    # new credentials stop at the limit and the rest are reported as skipped.
     # Works in either mode, so a company can get ready to switch.
     def assign_all_worker_pins!(company:, authorize:, rotate_valid: false, confirm: nil)
       rotate = rotate_valid == true
 
       with_admin_locked_company(company, authorize: authorize) do |locked_company, _activation, actor|
         KioskLockout.acquire!(locked_company.id)
-        KioskSettings.lock!(locked_company)
+        settings = KioskSettings.lock!(locked_company)
 
         credentials = TimekeepingKioskWorkerCredential.active.where(company_id: locked_company.id).order(:id).to_a
         eligible_credentials = credentials.reject(&:pin_self_set_pending?)
@@ -962,6 +967,9 @@ module Timekeeping
           }
         end
 
+        created_slips, skipped_count = issue_pins_for_workers_without_credentials!(locked_company, settings, actor: actor, now: now)
+        slips += created_slips
+
         AuditLog.record!(
           user: actor,
           organization_id: locked_company.organization_id,
@@ -975,11 +983,13 @@ module Timekeeping
             assigned_count: slips.size,
             needing_count: needing.size,
             valid_count: valid_count,
+            created_count: created_slips.size,
+            skipped_for_limit_count: skipped_count,
             credential_ids: slips.map { |slip| slip[:credential_id].to_i }
           }
         )
 
-        { pins: slips, assigned_count: slips.size }
+        { pins: slips, assigned_count: slips.size, created_count: created_slips.size, skipped_for_limit_count: skipped_count }
       end
     end
 
@@ -4578,6 +4588,91 @@ module Timekeeping
 
     def code_lockout_for(company, settings: KioskSettings.for(company))
       KioskLockout.new(company: company, device: nil, identification_mode: settings.identification_mode)
+    end
+
+    # Credentials for active eligible workers who have none, each with a
+    # generated PIN. Runs inside assign_all_worker_pins!'s company and settings
+    # locks. In PIN only the active count may not pass the limit, so workers
+    # past it are counted and left for the manager to handle.
+    def issue_pins_for_workers_without_credentials!(locked_company, settings, actor:, now:)
+      credentialed = TimekeepingKioskWorkerCredential.where(company_id: locked_company.id).select(:employee_id)
+      candidates = Employee.where(company_id: locked_company.id, status: "active").where.not(id: credentialed).order(:id).to_a
+      room = settings.pin_only? ? [ KioskSettings::PIN_ONLY_LIMIT - KioskSettings.active_credential_count(locked_company.id), 0 ].max : nil
+      skipped = 0
+
+      slips = candidates.filter_map do |candidate|
+        next unless employee_eligible_for_kiosk?(candidate, now)
+
+        if room && room <= 0
+          skipped += 1
+          next
+        end
+
+        # Worker lock order, as sign-in and punches take it.
+        employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: candidate.id)
+        next unless employee_eligible_for_kiosk?(employee, now)
+
+        subject = lock_clock_subject!(locked_company, employee, create_if_missing: true)
+        next if TimekeepingKioskWorkerCredential.where(company_id: locked_company.id, employee_id: employee.id).lock("FOR UPDATE").exists?
+
+        worker_code = next_worker_code(locked_company)
+        pin = KioskPinLookup.generate!(company_id: locked_company.id, worker_code: worker_code)
+        credential = TimekeepingKioskWorkerCredential.create!(
+          system_pin_attributes(locked_company, pin, actor: actor, now: now).merge(
+            company: locked_company,
+            clock_subject: subject,
+            employee: employee,
+            worker_code: worker_code
+          )
+        )
+        room -= 1 if room
+        {
+          employee_id: employee.id.to_s,
+          full_name: employee.full_name,
+          worker_code: credential.worker_code,
+          credential_id: credential.id.to_s,
+          pin: pin
+        }
+      end
+
+      [ slips, skipped ]
+    end
+
+    # Compact read-only facts for the Workers roster: how the worker is paid,
+    # their review group, and whether the employee app is ready for a
+    # self-set PIN. Every input is already scoped to this company.
+    def worker_roster_summary(employee, assignment, app_link)
+      pay_type = case employee.employment_type
+      when "hourly" then "hourly"
+      when "salary" then employee.salary_type.presence || "annual"
+      else employee.contractor_pay_type.presence || "flat_fee"
+      end
+      {
+        employment_type: employee.employment_type,
+        pay_type: pay_type,
+        pay_rate: employee.pay_rate&.to_s("F"),
+        pay_frequency: employee.pay_frequency,
+        employee_app_status: employee_app_status_for(app_link),
+        review_group_name: assignment&.review_group&.name
+      }
+    end
+
+    def employee_app_status_for(link)
+      case link&.status
+      when nil then "not_invited"
+      when "active" then "active"
+      when "invited" then "invited"
+      else "inactive"
+      end
+    end
+
+    # One link per employee, the most useful first (active, then invited).
+    def employee_app_links_by_employee(company)
+      rank = { "active" => 0, "invited" => 1, "former" => 2, "revoked" => 3 }
+      EmployeeAccountLink.where(company_id: company.id)
+        .select(:id, :employee_id, :status)
+        .group_by(&:employee_id)
+        .transform_values { |links| links.min_by { |link| [ rank.fetch(link.status, 4), -link.id ] } }
     end
 
     # locked_until is the typed-number lock on this worker's number, or a

@@ -1,25 +1,107 @@
-import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import { Link } from 'react-router';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { useFeedback } from '@/components/ui/action-feedback';
-import { timekeepingKiosksApi, type AdminKioskCredential, type KioskIdentificationMode, type KioskPinMode } from '@/services/timekeeping-kiosks';
-import { timekeepingAssignmentsApi, type TimekeepingSite, type TimekeepingWorkerAssignment } from '@/services/timekeeping-assignments';
-import { moduleSwitchesApi } from '@/services/module-switches';
+import { ApiError } from '@/services/api';
+import type { EmployeeAppStatus } from '@/services/employee-app-rollout-api';
+import type { AdminKioskCredential, KioskIdentificationMode, KioskPinMode } from '@/services/timekeeping-kiosks';
+import type {
+  TimekeepingReviewGroup,
+  TimekeepingSchedule,
+  TimekeepingSite,
+  TimekeepingWorkCategory,
+  TimekeepingWorkerAssignment,
+} from '@/services/timekeeping-assignments';
 import { apiErrorCode, staffPinProblemText, suggestWorkerCode } from '@/pages/timekeeping-kiosks/kiosk-admin';
 import { useStaffPinCheck } from '@/pages/timekeeping-kiosks/useStaffPinCheck';
+import { employeePayInput, paySummaryLine } from '@/lib/worker-pay-summary';
 import type { Employee } from '@/types';
+import { staffEmployeeTimeClockApi, type EmployeeTimeClockApi, type EmployeeTimeClockAudience } from './employee-time-clock-api';
 
-interface Props { employee: Employee; enabled: boolean; canEdit: boolean }
+interface Props {
+  employee: Employee;
+  enabled: boolean;
+  canEdit: boolean;
+  /** Who is looking. `client` has no endpoints of its own until an `api` adapter is passed, so it renders nothing without one. */
+  audience?: EmployeeTimeClockAudience;
+  /** The calls this card makes. Defaults to the staff `/admin/timekeeping_*` endpoints; keep the object stable between renders. */
+  api?: EmployeeTimeClockApi;
+}
 
-/** Employee-specific shared clock setup. It mounts no API calls unless the company grants clock access. */
-export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): ReactElement | null {
+interface Catalog {
+  sites: TimekeepingSite[];
+  reviewGroups: TimekeepingReviewGroup[];
+  workCategories: TimekeepingWorkCategory[];
+  schedules: TimekeepingSchedule[];
+}
+
+interface AssignmentDraft {
+  siteIds: number[];
+  primarySiteId: number | null;
+  groupId: string;
+  categoryIds: number[];
+  scheduleId: string;
+  flexibleHours: boolean;
+}
+
+const EMPTY_CATALOG: Catalog = { sites: [], reviewGroups: [], workCategories: [], schedules: [] };
+const HASH = '#time-clock';
+
+function isHiddenFailure(failure: unknown): boolean {
+  return failure instanceof ApiError && (failure.status === 403 || failure.status === 404);
+}
+
+function draftFrom(assignment: TimekeepingWorkerAssignment | null, catalog: Catalog): AssignmentDraft {
+  const activeIds = (rows: Array<{ id: number }>): Set<number> => new Set(rows.map((row) => row.id));
+  const siteIdSet = activeIds(catalog.sites);
+  const categoryIdSet = activeIds(catalog.workCategories);
+  const assigned = (assignment?.sites ?? []).filter((site) => siteIdSet.has(site.id));
+  // The only active site is the obvious first choice for a worker with none yet.
+  const siteIds = assigned.length > 0 ? assigned.map((site) => site.id) : catalog.sites.length === 1 ? [catalog.sites[0].id] : [];
+  const primary = assigned.find((site) => site.is_primary)?.id ?? siteIds[0] ?? null;
+  return {
+    siteIds,
+    primarySiteId: primary,
+    groupId: assignment?.review_group && catalog.reviewGroups.some((group) => group.id === assignment.review_group?.id) ? String(assignment.review_group.id) : '',
+    categoryIds: (assignment?.work_categories ?? []).filter((category) => categoryIdSet.has(category.id)).map((category) => category.id),
+    scheduleId: assignment?.schedule && catalog.schedules.some((schedule) => schedule.id === assignment.schedule?.id) ? String(assignment.schedule.id) : '',
+    flexibleHours: assignment?.flexible_hours === true,
+  };
+}
+
+function appReadiness(status: EmployeeAppStatus | null): { label: string; detail: string } | null {
+  switch (status) {
+    case null:
+      return null;
+    case 'active':
+      return { label: 'Active', detail: 'They can set or change their own PIN in the employee app under My info → Time clock PIN.' };
+    case 'invited':
+      return { label: 'Invited, not signed up yet', detail: 'They can set their own PIN once they finish signing up. Until then, type or generate one.' };
+    case 'locked':
+      return { label: 'Sign-up locked', detail: 'Unlock their sign-up in the Employee app card above, or type or generate a PIN for now.' };
+    case 'former':
+    case 'revoked':
+      return { label: 'App access is off', detail: 'This worker uses the shared time clock only. Type or generate a PIN for them.' };
+    default:
+      return { label: 'Not invited', detail: 'Kiosk only for now. Invite them in the Employee app card above to let them set their own PIN.' };
+  }
+}
+
+/**
+ * The Employee page's time hub: how this person clocks in (PIN, employee app), where they
+ * work (sites, primary site), who reviews their time, and their schedule. It mounts no API
+ * calls unless the company grants clock access.
+ */
+export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = 'staff', api }: Props): ReactElement | null {
+  const adapter = api ?? (audience === 'staff' ? staffEmployeeTimeClockApi : null);
   const [mode, setMode] = useState<KioskIdentificationMode>('pin_only');
   const [credential, setCredential] = useState<AdminKioskCredential | null>(null);
-  const [siteNames, setSiteNames] = useState<string[]>([]);
-  const [sites, setSites] = useState<TimekeepingSite[]>([]);
+  const [catalog, setCatalog] = useState<Catalog>(EMPTY_CATALOG);
   const [assignment, setAssignment] = useState<TimekeepingWorkerAssignment | null>(null);
-  const [siteId, setSiteId] = useState('');
+  const [draft, setDraft] = useState<AssignmentDraft | null>(null);
+  const [editingAssignment, setEditingAssignment] = useState(false);
+  const [appStatus, setAppStatus] = useState<EmployeeAppStatus | null>(null);
   const [pinChoice, setPinChoice] = useState<KioskPinMode>('worker_self_set');
   const [workerCode, setWorkerCode] = useState('');
   const [pin, setPin] = useState('');
@@ -27,64 +109,94 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [assignmentError, setAssignmentError] = useState<string | null>(null);
   const [issuedPin, setIssuedPin] = useState<{ pin: string; workerCode: string | null } | null>(null);
   const [moduleOn, setModuleOn] = useState<boolean | null>(null);
+  const [hidden, setHidden] = useState(false);
   const [reloadSeq, setReloadSeq] = useState(0);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const scrolledRef = useRef(false);
   const { notify } = useFeedback();
-  const pinCheck = useStaffPinCheck(mode === 'pin_only' && pinChoice === 'custom' ? String(employee.id) : null, pin, 6);
+  const pinCheck = useStaffPinCheck(mode === 'pin_only' && pinChoice === 'custom' ? String(employee.id) : null, pin, 6, adapter?.checkWorkerPin);
 
   const load = useCallback(async (isLive: () => boolean): Promise<void> => {
+    if (!adapter) return;
     setLoading(true);
     setLoadError(null);
     try {
-      const switches = await moduleSwitchesApi.get(employee.company_id);
+      const active = await adapter.isModuleOn(employee.company_id);
       if (!isLive()) return;
-      const active = switches.modules.some((item) => item.key === 'timekeeping.phone_clock' && item.on);
       setModuleOn(active);
       if (!active) return;
-      const [kiosks, assignments] = await Promise.all([
-        timekeepingKiosksApi.getWorkspace(),
-        timekeepingAssignmentsApi.getWorkspace(),
+      const [kiosks, assignments, app] = await Promise.all([
+        adapter.getKioskWorkspace(),
+        adapter.getAssignmentsWorkspace(),
+        // Whether they have an app login is a nicety; the card works without it.
+        adapter.getEmployeeAppStatus ? adapter.getEmployeeAppStatus(employee.company_id, employee.id).catch(() => null) : Promise.resolve(null),
       ]);
       if (!isLive()) return;
       const worker = kiosks.workers.find((row) => Number(row.employee_id) === employee.id);
-      const assignmentRow = assignments.workers.find((row) => row.employee_id === employee.id);
-      const current = assignmentRow?.assignment ?? null;
-      const activeSites = assignments.sites.filter((site) => site.status === 'active');
+      const current = assignments.workers.find((row) => row.employee_id === employee.id)?.assignment ?? null;
+      const nextCatalog: Catalog = {
+        sites: assignments.sites.filter((site) => site.status === 'active'),
+        reviewGroups: assignments.review_groups.filter((group) => group.status === 'active'),
+        workCategories: assignments.work_categories.filter((category) => category.status === 'active'),
+        schedules: assignments.schedules.filter((schedule) => schedule.status === 'active'),
+      };
       const nextMode = kiosks.settings?.identification_mode ?? 'pin_only';
       const nextCredential = worker?.credential ?? null;
       setMode(nextMode);
       setCredential(nextCredential);
       setAssignment(current);
-      setSites(activeSites);
-      setSiteNames(current?.sites.map((site) => site.name) ?? []);
-      setSiteId(String(current?.sites.find((site) => site.is_primary)?.id ?? current?.sites[0]?.id ?? (activeSites.length === 1 ? activeSites[0].id : '')));
+      setCatalog(nextCatalog);
+      setDraft(draftFrom(current, nextCatalog));
+      // A worker with no site yet goes straight to choosing one.
+      setEditingAssignment((open) => open || ((current?.sites.length ?? 0) === 0 && nextCatalog.sites.length > 0));
+      setAppStatus(app);
       setWorkerCode(nextCredential?.worker_code ?? suggestWorkerCode(kiosks.workers));
       if (nextMode !== 'pin_only') {
         setPinChoice((currentChoice) => (currentChoice === 'generate' ? 'worker_self_set' : currentChoice));
       }
     } catch (failure: unknown) {
-      if (isLive()) {
-        setLoadError(failure instanceof Error ? failure.message : 'Time clock details could not be loaded.');
-      }
+      if (!isLive()) return;
+      if (isHiddenFailure(failure)) setHidden(true);
+      else setLoadError(failure instanceof Error ? failure.message : 'Time clock details could not be loaded.');
     } finally {
       if (isLive()) setLoading(false);
     }
-  }, [employee.company_id, employee.id]);
+  }, [adapter, employee.company_id, employee.id]);
 
   useEffect(() => {
-    if (!enabled || employee.status !== 'active') return;
+    if (!enabled || employee.status !== 'active' || !adapter) return;
     let live = true;
     void load(() => live);
     return () => { live = false; };
-  }, [enabled, employee.status, load, reloadSeq]);
+  }, [adapter, enabled, employee.status, load, reloadSeq]);
 
-  if (!enabled || employee.status !== 'active' || moduleOn === false) return null;
+  const visible = Boolean(adapter) && enabled && employee.status === 'active' && !hidden && moduleOn === true && !loading && !loadError;
+  // Links like /companies/1/employees/5#time-clock land here once the card has loaded.
+  useEffect(() => {
+    if (!visible || scrolledRef.current || window.location.hash !== HASH) return;
+    scrolledRef.current = true;
+    cardRef.current?.scrollIntoView?.({ block: 'start' });
+    cardRef.current?.focus({ preventScroll: true });
+  }, [visible]);
+
+  if (!adapter || !enabled || employee.status !== 'active' || hidden || moduleOn === false) return null;
   if (moduleOn === null && !loadError) return null;
 
   const pinOnly = mode === 'pin_only';
 
   const workerName = [employee.first_name, employee.last_name].filter(Boolean).join(' ');
+  const readiness = appReadiness(appStatus);
+  const sitesText = assignment?.sites.length
+    ? assignment.sites.map((site) => (site.is_primary && assignment.sites.length > 1 ? `${site.name} (primary)` : site.name)).join(', ')
+    : 'Not assigned';
+  const categoriesText = assignment?.work_categories.length ? assignment.work_categories.map((category) => category.name).join(', ') : 'None chosen';
+  const scheduleText = assignment?.flexible_hours
+    ? 'Flexible hours'
+    : assignment?.schedule ? assignment.schedule.name : 'No set schedule';
+  const siteNameById = new Map(catalog.sites.map((site) => [site.id, site.name]));
 
   const savePin = async (): Promise<void> => {
     if (saving) return;
@@ -94,7 +206,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
     try {
       if (!pinOnly && pinChoice === 'custom') {
         const cleanCode = workerCode.trim().toUpperCase();
-        const result = await timekeepingKiosksApi.configureWorkerCredential(String(employee.id), {
+        const result = await adapter.configureWorkerCredential(String(employee.id), {
           worker_code: cleanCode,
           pin,
         });
@@ -103,7 +215,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
         setIssuedPin({ pin, workerCode: result.credential.worker_code });
         notify({ tone: 'success', message: `PIN saved for ${workerName}.` });
       } else {
-        const result = await timekeepingKiosksApi.assignWorkerPin(String(employee.id), {
+        const result = await adapter.assignWorkerPin(String(employee.id), {
           mode: pinChoice,
           ...(pinChoice === 'custom' ? { pin } : {}),
         });
@@ -133,32 +245,37 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
     }
   };
 
-  const saveSite = async (): Promise<void> => {
-    if (!siteId || saving) return;
+  const saveAssignment = async (): Promise<void> => {
+    if (!draft || saving) return;
     setSaving(true);
-    setSaveError(null);
+    setAssignmentError(null);
     try {
-      // Reload fresh assignment data right before saving so site updates never clobber concurrent schedule/group edits or send archived IDs.
-      const fresh = await timekeepingAssignmentsApi.getWorkspace();
-      const freshRow = fresh.workers.find((row) => row.employee_id === employee.id);
-      const latest = freshRow?.assignment ?? assignment;
-      const activeSiteIds = new Set(fresh.sites.filter((site) => site.status === 'active').map((site) => site.id));
-      const activeCategoryIds = new Set(fresh.work_categories.filter((cat) => cat.status === 'active').map((cat) => cat.id));
-      const retainedSiteIds = (latest?.sites ?? []).map((site) => site.id).filter((id) => activeSiteIds.has(id));
-      const retainedCategoryIds = (latest?.work_categories ?? []).map((category) => category.id).filter((id) => activeCategoryIds.has(id));
-      const selectedSiteId = Number(siteId);
-      const saved = await timekeepingAssignmentsApi.assignWorker(employee.id, {
-        schedule_id: latest?.schedule?.id ?? null,
-        review_group_id: latest?.review_group?.id ?? null,
-        site_ids: [...new Set([...retainedSiteIds, selectedSiteId])],
-        primary_site_id: selectedSiteId,
-        work_category_ids: retainedCategoryIds,
+      // Re-read the catalog right before saving so a site, group or category archived meanwhile is never sent.
+      const fresh = await adapter.getAssignmentsWorkspace();
+      const freshCatalog: Catalog = {
+        sites: fresh.sites.filter((site) => site.status === 'active'),
+        reviewGroups: fresh.review_groups.filter((group) => group.status === 'active'),
+        workCategories: fresh.work_categories.filter((category) => category.status === 'active'),
+        schedules: fresh.schedules.filter((schedule) => schedule.status === 'active'),
+      };
+      const has = (rows: Array<{ id: number }>, id: number): boolean => rows.some((row) => row.id === id);
+      const siteIds = draft.siteIds.filter((id) => has(freshCatalog.sites, id));
+      const primarySiteId = draft.primarySiteId !== null && siteIds.includes(draft.primarySiteId) ? draft.primarySiteId : (siteIds[0] ?? null);
+      const saved = await adapter.assignWorker(employee.id, {
+        schedule_id: draft.scheduleId && has(freshCatalog.schedules, Number(draft.scheduleId)) ? Number(draft.scheduleId) : null,
+        review_group_id: draft.groupId && has(freshCatalog.reviewGroups, Number(draft.groupId)) ? Number(draft.groupId) : null,
+        site_ids: siteIds,
+        primary_site_id: primarySiteId,
+        work_category_ids: draft.categoryIds.filter((id) => has(freshCatalog.workCategories, id)),
+        flexible_hours: draft.flexibleHours,
       });
       setAssignment(saved.assignment);
-      setSites(fresh.sites.filter((site) => site.status === 'active'));
-      setSiteNames(saved.assignment.sites.map((site) => site.name));
+      setCatalog(freshCatalog);
+      setDraft(draftFrom(saved.assignment, freshCatalog));
+      setEditingAssignment(false);
+      notify({ tone: 'success', message: `Sites and schedule saved for ${workerName}.` });
     } catch (failure) {
-      setSaveError(failure instanceof Error ? failure.message : 'Could not update this worker’s site.');
+      setAssignmentError(failure instanceof Error ? failure.message : 'Could not update this worker’s sites and schedule.');
     } finally {
       setSaving(false);
     }
@@ -169,7 +286,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
     setSaving(true);
     setSaveError(null);
     try {
-      await timekeepingKiosksApi.disableWorkerCredential(String(employee.id));
+      await adapter.disableWorkerCredential(String(employee.id));
       setCredential({ ...credential, status: 'disabled' });
     } catch (failure) {
       setSaveError(failure instanceof Error ? failure.message : 'Could not disable this time clock credential.');
@@ -183,7 +300,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
     setSaving(true);
     setSaveError(null);
     try {
-      await timekeepingKiosksApi.unlockWorkerCredential(String(employee.id));
+      await adapter.unlockWorkerCredential(String(employee.id));
       setCredential({ ...credential, locked_until: null });
     } catch (failure) {
       setSaveError(failure instanceof Error ? failure.message : 'Could not unlock this time clock credential.');
@@ -217,13 +334,34 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
     ? pin.length !== 6 || pinCheck.check.state === 'checking' || pinCheck.check.state === 'problem'
     : (pin.length < 4 || pin.length > 8 || workerCode.trim() === '');
 
+  const toggleSite = (siteId: number): void => {
+    setDraft((current) => {
+      if (!current) return current;
+      const siteIds = current.siteIds.includes(siteId) ? current.siteIds.filter((id) => id !== siteId) : [...current.siteIds, siteId];
+      const primarySiteId = current.primarySiteId !== null && siteIds.includes(current.primarySiteId) ? current.primarySiteId : (siteIds[0] ?? null);
+      return { ...current, siteIds, primarySiteId };
+    });
+  };
+  const toggleCategory = (categoryId: number): void => {
+    setDraft((current) => current && ({
+      ...current,
+      categoryIds: current.categoryIds.includes(categoryId) ? current.categoryIds.filter((id) => id !== categoryId) : [...current.categoryIds, categoryId],
+    }));
+  };
+
+  const links: Array<[string | null, string]> = [
+    [adapter.links.review, 'Review shifts'],
+    [adapter.links.workers, 'Time clocks → Workers'],
+    [adapter.links.assignments, 'Timekeeping assignments'],
+  ];
+
   return (
-    <Card>
+    <Card id="time-clock" ref={cardRef} tabIndex={-1} className="scroll-mt-4 focus:outline-none">
       <CardHeader>
         <CardTitle>Time clock</CardTitle>
-        <CardDescription>How does this person clock in?</CardDescription>
+        <CardDescription>How {employee.first_name || 'this person'} clocks in, where they work and who reviews their time.</CardDescription>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-6">
         {loading ? (
           <p role="status" className="text-sm text-neutral-600">Loading time clock setup…</p>
         ) : loadError ? (
@@ -235,48 +373,148 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
           </div>
         ) : (
           <>
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="font-medium">Shared time clock:</span>
-              {credentialStatus === 'Waiting for worker to set PIN'
-                ? <span className="rounded-full bg-amber-100 px-2 py-2 text-xs font-medium text-amber-900">Waiting for worker to set PIN</span>
-                : <span>{credentialStatus}</span>}
-              {!pinOnly && credential?.worker_code && (
-                <span className="text-neutral-700">· Worker number <span className="font-mono font-semibold">{credential.worker_code}</span></span>
+            <section aria-labelledby={`time-clock-method-${employee.id}`} className="space-y-2">
+              <h3 id={`time-clock-method-${employee.id}`} className="text-sm font-semibold text-neutral-900">How they clock in</h3>
+              {employee.employment_type && (
+                <p className="min-w-0 break-words text-sm text-neutral-700">
+                  <span className="font-medium">Paid:</span> {paySummaryLine(employeePayInput(employee))}
+                </p>
               )}
-            </div>
-            <div className="space-y-2">
-              <p className="text-sm text-neutral-700">Site: {siteNames.length ? siteNames.join(', ') : 'Not assigned'}</p>
-              {canEdit && sites.length > 0 && (
-                <div className="flex flex-wrap items-end gap-2">
-                  <div className="min-w-48 flex-1">
-                    <label htmlFor={`employee-clock-site-${employee.id}`} className="text-sm font-medium">Assign site</label>
-                    <select
-                      id={`employee-clock-site-${employee.id}`}
-                      value={siteId}
-                      onChange={(event) => setSiteId(event.target.value)}
-                      className="mt-1 w-full rounded-md border px-4 py-2 text-sm"
-                    >
-                      <option value="">Choose a site</option>
-                      {sites.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}
-                    </select>
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="font-medium">Shared time clock:</span>
+                {credentialStatus === 'Waiting for worker to set PIN'
+                  ? <span className="rounded-full bg-amber-100 px-2 py-2 text-xs font-medium text-amber-900">Waiting for worker to set PIN</span>
+                  : <span>{credentialStatus}</span>}
+                {!pinOnly && credential?.worker_code && (
+                  <span className="text-neutral-700">· Worker number <span className="font-mono font-semibold">{credential.worker_code}</span></span>
+                )}
+              </div>
+              {readiness && (
+                <p className="min-w-0 text-sm text-neutral-700" data-testid="time-clock-app-readiness">
+                  <span className="font-medium">Employee app:</span> {readiness.label}. {readiness.detail}
+                </p>
+              )}
+            </section>
+
+            <section aria-labelledby={`time-clock-where-${employee.id}`} className="space-y-3">
+              <h3 id={`time-clock-where-${employee.id}`} className="text-sm font-semibold text-neutral-900">Sites, review and schedule</h3>
+              <dl className="grid min-w-0 gap-x-4 gap-y-1 text-sm sm:grid-cols-[10rem_minmax(0,1fr)]">
+                <dt className="font-medium text-neutral-700">Sites</dt>
+                <dd className="min-w-0 break-words text-neutral-800">{sitesText}</dd>
+                <dt className="font-medium text-neutral-700">Review group</dt>
+                <dd className="min-w-0 break-words text-neutral-800">{assignment?.review_group?.name ?? 'None'}</dd>
+                <dt className="font-medium text-neutral-700">Work categories</dt>
+                <dd className="min-w-0 break-words text-neutral-800">{categoriesText}</dd>
+                <dt className="font-medium text-neutral-700">Schedule</dt>
+                <dd className="min-w-0 break-words text-neutral-800">{scheduleText}</dd>
+              </dl>
+              {canEdit && draft && !editingAssignment && (
+                <Button type="button" variant="outline" disabled={saving} onClick={() => { setDraft(draftFrom(assignment, catalog)); setAssignmentError(null); setEditingAssignment(true); }}>
+                  Edit sites and schedule
+                </Button>
+              )}
+              {canEdit && draft && editingAssignment && (
+                <form
+                  className="space-y-4 rounded-lg border border-neutral-200 p-4"
+                  onSubmit={(event) => { event.preventDefault(); void saveAssignment(); }}
+                >
+                  {catalog.sites.length === 0 ? (
+                    <p className="text-sm text-neutral-600">No active sites yet. Add one under Timekeeping assignments first.</p>
+                  ) : (
+                    <fieldset className="space-y-1" disabled={saving}>
+                      <legend className="text-sm font-medium">Sites they can clock in at</legend>
+                      {catalog.sites.map((site) => (
+                        <label key={site.id} className="flex min-h-11 min-w-0 items-center gap-2 text-sm">
+                          <input type="checkbox" checked={draft.siteIds.includes(site.id)} onChange={() => toggleSite(site.id)} />
+                          <span className="min-w-0 break-words">{site.name}</span>
+                        </label>
+                      ))}
+                    </fieldset>
+                  )}
+                  {draft.siteIds.length > 1 && (
+                    <div>
+                      <label htmlFor={`employee-primary-site-${employee.id}`} className="text-sm font-medium">Primary site</label>
+                      <select
+                        id={`employee-primary-site-${employee.id}`}
+                        value={draft.primarySiteId ?? ''}
+                        disabled={saving}
+                        onChange={(event) => setDraft((current) => current && ({ ...current, primarySiteId: Number(event.target.value) }))}
+                        className="mt-1 w-full rounded-md border px-4 py-2 text-sm"
+                      >
+                        {draft.siteIds.map((id) => <option key={id} value={id}>{siteNameById.get(id) ?? `Site ${id}`}</option>)}
+                      </select>
+                    </div>
+                  )}
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor={`employee-review-group-${employee.id}`} className="text-sm font-medium">Review group</label>
+                      <select
+                        id={`employee-review-group-${employee.id}`}
+                        value={draft.groupId}
+                        disabled={saving}
+                        onChange={(event) => setDraft((current) => current && ({ ...current, groupId: event.target.value }))}
+                        className="mt-1 w-full rounded-md border px-4 py-2 text-sm"
+                      >
+                        <option value="">No review group</option>
+                        {catalog.reviewGroups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor={`employee-schedule-${employee.id}`} className="text-sm font-medium">Schedule</label>
+                      <select
+                        id={`employee-schedule-${employee.id}`}
+                        value={draft.scheduleId}
+                        disabled={saving}
+                        onChange={(event) => setDraft((current) => current && ({ ...current, scheduleId: event.target.value }))}
+                        className="mt-1 w-full rounded-md border px-4 py-2 text-sm"
+                      >
+                        <option value="">No schedule</option>
+                        {catalog.schedules.map((schedule) => <option key={schedule.id} value={schedule.id}>{schedule.name}</option>)}
+                      </select>
+                    </div>
                   </div>
-                  <Button type="button" variant="outline" disabled={!siteId || saving} onClick={() => { void saveSite(); }}>
-                    {saving ? 'Saving…' : siteNames.length ? 'Change site' : 'Assign site'}
-                  </Button>
-                </div>
+                  <label className="flex min-h-11 items-start gap-3 text-sm">
+                    <input
+                      type="checkbox"
+                      className="mt-1 h-4 w-4"
+                      checked={draft.flexibleHours}
+                      disabled={saving}
+                      onChange={(event) => setDraft((current) => current && ({ ...current, flexibleHours: event.target.checked }))}
+                    />
+                    <span className="min-w-0">
+                      <span className="block font-medium">Flexible hours</span>
+                      <span className="block text-neutral-600">Time worked outside a scheduled shift skips the unscheduled-work review.</span>
+                    </span>
+                  </label>
+                  {catalog.workCategories.length > 0 && (
+                    <fieldset className="space-y-1" disabled={saving}>
+                      <legend className="text-sm font-medium">Work categories they can choose</legend>
+                      {catalog.workCategories.map((category) => (
+                        <label key={category.id} className="flex min-h-11 min-w-0 items-center gap-2 text-sm">
+                          <input type="checkbox" checked={draft.categoryIds.includes(category.id)} onChange={() => toggleCategory(category.id)} />
+                          <span className="min-w-0 break-words">{category.name}</span>
+                        </label>
+                      ))}
+                    </fieldset>
+                  )}
+                  {assignmentError && <p role="alert" className="text-sm text-red-700">{assignmentError}</p>}
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="submit" disabled={saving || draft.siteIds.length === 0}>{saving ? 'Saving…' : 'Save sites and schedule'}</Button>
+                    {(assignment?.sites.length ?? 0) > 0 && (
+                      <Button type="button" variant="ghost" disabled={saving} onClick={() => { setEditingAssignment(false); setDraft(draftFrom(assignment, catalog)); setAssignmentError(null); }}>
+                        Cancel
+                      </Button>
+                    )}
+                  </div>
+                </form>
               )}
-              {sites.length === 1 && siteId && siteNames.length === 0 && (
-                <p className="text-xs text-neutral-600">The only active site is selected for this worker.</p>
-              )}
-            </div>
-            <div className="flex flex-wrap gap-4 text-sm">
-              <Link className="text-primary-700 underline" to="/timekeeping-assignments">Timekeeping assignments</Link>
-              <Link className="text-primary-700 underline" to="/timekeeping-kiosks?tab=workers">Time clocks</Link>
-            </div>
+            </section>
+
             {canEdit && (
-              <>
+              <section aria-labelledby={`time-clock-pin-${employee.id}`} className="space-y-3">
+                <h3 id={`time-clock-pin-${employee.id}`} className="text-sm font-semibold text-neutral-900">Kiosk PIN</h3>
                 <fieldset className="space-y-2" disabled={saving}>
-                  <legend className="text-sm font-medium">PIN choice</legend>
+                  <legend className="sr-only">PIN choice</legend>
                   {pinChoices.map(([value, label]) => (
                     <label key={value} className="flex min-h-11 items-center gap-2 rounded-lg border p-4 text-sm">
                       <input
@@ -342,7 +580,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
                         Worker number <span className="font-mono font-semibold">{issuedPin.workerCode}</span>
                       </p>
                     )}
-                    <p className="my-2 font-mono text-2xl font-bold tracking-widest">{issuedPin.pin}</p>
+                    <p className="my-2 break-all font-mono text-2xl font-bold tracking-widest">{issuedPin.pin}</p>
                     <div className="flex flex-wrap gap-2">
                       <Button type="button" variant="outline" onClick={() => { void navigator.clipboard?.writeText(issuedPin.pin); }}>Copy PIN</Button>
                       <Button type="button" variant="ghost" onClick={() => setIssuedPin(null)}>Done — I saved it</Button>
@@ -357,8 +595,14 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit }: Props): Re
                     )}
                   </div>
                 )}
-              </>
+              </section>
             )}
+
+            <nav aria-label="Time clock shortcuts" className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
+              {links.filter((entry): entry is [string, string] => entry[0] !== null).map(([to, label]) => (
+                <Link key={to} className="text-primary-700 underline" to={to}>{label}</Link>
+              ))}
+            </nav>
           </>
         )}
       </CardContent>

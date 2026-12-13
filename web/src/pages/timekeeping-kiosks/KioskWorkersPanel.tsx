@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link } from 'react-router';
 import { KeyRound, LockOpen, RefreshCw, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -7,8 +8,10 @@ import {
   type AdminKioskWorkerRow,
   type KioskPinMode,
   type KioskPinSlip,
+  type KioskWorkerAppStatus,
   type TimekeepingKiosksWorkspace,
 } from '@/services/timekeeping-kiosks';
+import { payRateText, payTypeLabel } from '@/lib/worker-pay-summary';
 import {
   LETTER_CODE_WARNING,
   pinOnlyWarning,
@@ -30,7 +33,17 @@ import {
 } from './kiosk-admin';
 import { useStaffPinCheck } from './useStaffPinCheck';
 
+/** The calls the roster makes itself; the page supplies the ones that also show slips and reload. */
+export type KioskWorkersApi = Pick<
+  typeof timekeepingKiosksApi,
+  'assignWorkerPin' | 'unlockWorkerCredential' | 'disableWorkerCredential' | 'configureWorkerCredential' | 'assignAllWorkerPins' | 'checkWorkerPin'
+>;
+
 interface KioskWorkersPanelProps {
+  /** `client` has no endpoints of its own until an `api` adapter is passed, so its roster is read-only without one. */
+  audience?: 'staff' | 'client';
+  /** Defaults to the staff `/admin/timekeeping_kiosks` endpoints. */
+  api?: KioskWorkersApi;
   workspace: TimekeepingKiosksWorkspace;
   notify: KioskNotify;
   reload: () => Promise<void>;
@@ -51,8 +64,21 @@ function pinStatus(worker: AdminKioskWorkerRow): string {
   return credential.pin_assigned === false ? 'Needs a PIN' : 'PIN set';
 }
 
-export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePins, switchToWorkerCode, onBusyChange }: KioskWorkersPanelProps) {
-  const moduleOpen = workspace.module_open;
+const APP_STATUS_TEXT: Record<KioskWorkerAppStatus, string> = {
+  active: 'App: Active',
+  invited: 'App: Invited',
+  not_invited: 'App: Not invited',
+  inactive: 'App: Off',
+};
+
+export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, reload, showSlips, givePins, switchToWorkerCode, onBusyChange }: KioskWorkersPanelProps) {
+  const kioskApi = api ?? (audience === 'staff' ? timekeepingKiosksApi : null);
+  // Without an adapter the roster still reads; every change waits for one.
+  const moduleOpen = workspace.module_open && kioskApi !== null;
+  function changeApi(): KioskWorkersApi {
+    if (!kioskApi) throw new Error('This roster has no endpoints to change PINs with.');
+    return kioskApi;
+  }
   const pinOnly = workspace.settings?.identification_mode === 'pin_only';
   const now = new Date();
 
@@ -100,14 +126,17 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
   }, []);
 
   const digits = pinLength(workspace);
-  const pinCheck = useStaffPinCheck(resetTarget && pinMode === 'custom' ? resetTarget.employee_id : null, customPin, digits);
+  const pinCheck = useStaffPinCheck(resetTarget && pinMode === 'custom' ? resetTarget.employee_id : null, customPin, digits, kioskApi?.checkWorkerPin);
   const customPinBlocked = pinMode === 'custom'
     && (customPin.length !== digits || pinCheck.check.state === 'checking' || pinCheck.check.state === 'problem');
   const active = activeCredentialCount(workspace);
   const limit = pinOnlyLimit(workspace);
   const nearLimit = active >= pinOnlyWarningAt(workspace);
+  // The same workers "Give PINs" covers: active workers with no credential yet, or an active one without a PIN.
+  // A disabled credential stays off, and a worker who is setting their own PIN is left to finish.
   const needingPin = workspace.workers.filter((worker) => worker.status === 'active'
-    && (!worker.credential || worker.credential.status !== 'active' || worker.credential.pin_assigned === false)).length;
+    && (!worker.credential
+      || (worker.credential.status === 'active' && worker.credential.pin_assigned === false && !worker.credential.pin_self_set_pending))).length;
   // Pending self-set credentials are excluded from rotation on the server; it corrects this number if it differs.
   const validPinEstimate = workspace.workers.filter((worker) => worker.credential?.status === 'active'
     && worker.credential.pin_assigned !== false
@@ -127,7 +156,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
     setBusy({ employeeId: worker.employee_id, action: 'pin' });
     setRowProblem(worker.employee_id, null);
     try {
-      const res = await timekeepingKiosksApi.assignWorkerPin(worker.employee_id, { mode, ...(pin ? { pin } : {}) });
+      const res = await changeApi().assignWorkerPin(worker.employee_id, { mode, ...(pin ? { pin } : {}) });
       if (res.pin) showSlips([{
         employee_id: worker.employee_id,
         full_name: worker.full_name,
@@ -184,7 +213,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
     setBusy({ employeeId: worker.employee_id, action: 'unlock' });
     setRowProblem(worker.employee_id, null);
     try {
-      await timekeepingKiosksApi.unlockWorkerCredential(worker.employee_id);
+      await changeApi().unlockWorkerCredential(worker.employee_id);
       notify('success', `Unlocked ${worker.full_name}'s worker number.`);
       await reload();
     } catch (err) {
@@ -200,7 +229,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
     setBusy({ employeeId: worker.employee_id, action: 'disable' });
     setRowProblem(worker.employee_id, null);
     try {
-      await timekeepingKiosksApi.disableWorkerCredential(worker.employee_id);
+      await changeApi().disableWorkerCredential(worker.employee_id);
       notify('success', 'Disabled worker kiosk credential.');
       await reload();
     } catch (err) {
@@ -234,7 +263,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
     setRotating(true);
     setRotateStatus('');
     try {
-      const res = await timekeepingKiosksApi.assignAllWorkerPins({ rotate_valid: true, confirm: rotateInput });
+      const res = await changeApi().assignAllWorkerPins({ rotate_valid: true, confirm: rotateInput });
       setRotateOpen(false);
       if (res.pins.length > 0) {
         showSlips(res.pins);
@@ -276,7 +305,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
     setSavingWorker(true);
     setEditorError('');
     try {
-      await timekeepingKiosksApi.configureWorkerCredential(editingWorkerId, {
+      await changeApi().configureWorkerCredential(editingWorkerId, {
         worker_code: workerCode.trim().toUpperCase(),
         pin: workerPin,
       });
@@ -333,15 +362,16 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
         <p className="mt-3 text-sm text-neutral-600">No workers found in this company.</p>
       ) : (
         <div className="mt-4 max-h-[70dvh] overflow-auto rounded-lg border border-neutral-200" data-testid="workers-table-scroll">
-          <table className="w-full min-w-[760px] border-separate border-spacing-0 text-sm">
+          <table className="w-full min-w-[960px] border-separate border-spacing-0 text-sm">
             <caption className="sr-only">Workers and their time clock sign-in</caption>
             <thead>
               <tr>
                 {/* Sticky header and first column (UI-03). */}
                 <th scope="col" className="sticky left-0 top-0 z-20 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Worker</th>
+                <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Pay type &amp; rate</th>
                 <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Sites</th>
                 {!pinOnly && <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Worker number</th>}
-                <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Sign-in</th>
+                <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">PIN &amp; app</th>
                 <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Actions</th>
               </tr>
             </thead>
@@ -356,9 +386,23 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                 return (
                   <Fragment key={worker.employee_id}>
                     <tr data-testid={`worker-row-${worker.employee_id}`} className="align-top">
-                      <th scope="row" className="sticky left-0 z-10 border-b border-neutral-100 bg-white px-3 py-3 text-left font-medium text-neutral-900">{worker.full_name}</th>
-                      <td className="border-b border-neutral-100 px-3 py-3 text-neutral-700">
-                        {worker.assigned_sites.length > 0 ? worker.assigned_sites.map((s) => s.name).join(', ') : 'None assigned'}
+                      <th scope="row" className="sticky left-0 z-10 min-w-0 max-w-[14rem] break-words border-b border-neutral-100 bg-white px-3 py-3 text-left font-medium text-neutral-900">
+                        <Link
+                          className="text-primary-700 underline-offset-2 hover:underline"
+                          to={`/companies/${workspace.company_id}/employees/${worker.employee_id}#time-clock`}
+                        >{worker.full_name}</Link>
+                      </th>
+                      <td className="min-w-0 max-w-[12rem] break-words border-b border-neutral-100 px-3 py-3 text-neutral-700" data-testid={`worker-pay-${worker.employee_id}`}>
+                        {worker.employment_type ? (
+                          <>
+                            <p>{payTypeLabel(worker)}</p>
+                            <p className="mt-0.5 text-xs text-neutral-600">{payRateText(worker)}</p>
+                          </>
+                        ) : '—'}
+                      </td>
+                      <td className="min-w-0 max-w-[14rem] break-words border-b border-neutral-100 px-3 py-3 text-neutral-700">
+                        <p>{worker.assigned_sites.length > 0 ? worker.assigned_sites.map((s) => s.name).join(', ') : 'None assigned'}</p>
+                        {worker.review_group_name && <p className="mt-0.5 text-xs text-neutral-600">Review: {worker.review_group_name}</p>}
                       </td>
                       {!pinOnly && <td className="max-w-xs border-b border-neutral-100 px-3 py-3 text-neutral-700">
                         <span className="font-mono">{credential?.worker_code ?? '—'}</span>
@@ -371,6 +415,9 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                       </td>}
                       <td className="border-b border-neutral-100 px-3 py-3 text-neutral-700">
                         <p>{pinOnly ? pinStatus(worker) : credential ? (credential.status === 'active' ? 'Active' : 'Disabled') : 'Not configured'}</p>
+                        {worker.employee_app_status && (
+                          <p className="mt-0.5 text-xs text-neutral-600" data-testid={`worker-app-${worker.employee_id}`}>{APP_STATUS_TEXT[worker.employee_app_status]}</p>
+                        )}
                         {locked && credential?.locked_until && (
                           <p className="mt-1 text-xs font-medium text-red-700">Locked until {formatTime(credential.locked_until)}</p>
                         )}
@@ -402,7 +449,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                               {credential ? 'Update PIN' : 'Set PIN'}
                             </Button>
                           )}
-                          {locked && (
+                          {kioskApi && locked && (
                             <Button
                               type="button"
                               size="sm"
@@ -415,7 +462,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                               <LockOpen aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />Unlock
                             </Button>
                           )}
-                          {activeCredential && (
+                          {kioskApi && activeCredential && (
                             <Button
                               type="button"
                               size="sm"
@@ -438,7 +485,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                     </tr>
                     {rowProblem?.kind === 'size_limit' && (
                       <tr>
-                      <td colSpan={pinOnly ? 4 : 5} className="border-b border-neutral-100 px-3 pb-3">
+                      <td colSpan={pinOnly ? 5 : 6} className="border-b border-neutral-100 px-3 pb-3">
                           <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
                             <p>{rowProblem.text}</p>
                             <Button type="button" size="sm" className="mt-2" onClick={() => { void handleSwitch(); }} loading={switching} loadingLabel="Switching…">
@@ -450,7 +497,7 @@ export function KioskWorkersPanel({ workspace, notify, reload, showSlips, givePi
                     )}
                     {moduleOpen && !pinOnly && editingWorkerId === worker.employee_id && (
                       <tr>
-                        <td colSpan={pinOnly ? 4 : 5} className="border-b border-neutral-100 px-3 pb-3">
+                        <td colSpan={pinOnly ? 5 : 6} className="border-b border-neutral-100 px-3 pb-3">
                           <form
                             onSubmit={(e) => { void handleSaveWorkerCredential(e); }}
                             className="grid gap-3 rounded-lg bg-neutral-50 p-3 sm:grid-cols-3"
