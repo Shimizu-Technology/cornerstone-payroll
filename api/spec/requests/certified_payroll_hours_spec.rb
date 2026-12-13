@@ -332,6 +332,8 @@ RSpec.describe "Certified payroll hours", type: :request do
       expect(stored.pluck("sequence_in_day")).to eq([ 10, 20 ])
       shown = response.parsed_body["entries"]
       save_grid(shown.map { |row| row.slice("work_date", "sequence_in_day", "start_time", "project_id", "classification_id", "hours_worked") })
+      expect(response).to have_http_status(:ok), -> { response.body }
+      expect(CertifiedPayrollTimeEntry.where(pay_period: period).pluck(:source_type).uniq).to eq([ "manual_entry" ])
       expect(saved_rows).to eq(stored)
     end
 
