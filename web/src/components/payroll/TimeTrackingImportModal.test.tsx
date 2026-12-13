@@ -444,6 +444,44 @@ describe('TimeTrackingImportModal payroll-first review', () => {
     expect(screen.getByText('Earning type mapping required')).toBeTruthy();
   });
 
+  it('blocks a company category rule with no matching pay rate before apply', async () => {
+    const error = "Other requires this employee's active Regular rate; configure that rate before importing";
+    const category = {
+      ...row.categories![0], source_category_id: 'other', key: 'other', name: 'Other',
+      employee_wage_rate_id: null, wage_rate_mapping_error: error,
+    };
+    const { data } = await review({ rows: [{ ...row, categories: [category], ready: false,
+      warnings: [{ code: 'unmapped_wage_rate', message: error, source_category_key: 'other' }],
+    }] }, payPeriod, [{ ...employee, wage_rates: [
+      { id: 23, label: 'Flight Hours', rate: 30, is_primary: true, active: true },
+      { id: 24, label: 'Other', rate: 25, is_primary: false, active: true },
+    ] }]);
+
+    const card = screen.getByRole('article');
+    expect(within(card).getByText(/Other requires this employee's active Regular rate/)).toBeTruthy();
+    expect(within(card).getByText(/Add the required rate.*change the category rule.*Time-clock connections/)).toBeTruthy();
+    expect(within(card).queryByText('Cornerstone rate not mapped', { exact: false })).toBeNull();
+    expect(within(card).queryByRole('combobox', { name: 'Payroll earning type' })).toBeNull();
+
+    const apply = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Add time tracking Hours to Payroll',
+      description: /missing a pay rate required by a company category rule/,
+    });
+    expect(apply.disabled).toBe(true);
+    await userEvent.click(apply);
+    expect(apiMocks.apply).not.toHaveBeenCalled();
+
+    const resolved = { ...category, employee_wage_rate_id: 23, wage_rate_mapping_error: null };
+    apiMocks.preview.mockResolvedValue({ import: { ...data, processed_payload: {
+      ...data.processed_payload, rows: [{ ...row, categories: [resolved] }],
+    } } });
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Retrieve Finalized Batch' }));
+    const refreshedApply = await screen.findByRole<HTMLButtonElement>('button', { name: 'Add time tracking Hours to Payroll' });
+    expect(refreshedApply.disabled).toBe(false);
+    expect(screen.queryByText(/missing a pay rate required by a company category rule/)).toBeNull();
+  });
+
   it.each(['payroll_batch_v2', 'time_summary_v1'] as const)('excludes the exact unset option and keeps %s mapping blocked until a configured rate is selected', async (validationVersion) => {
     // The API/model permits null; the existing shared form type declares number.
     const unset = { id: 23, label: 'Regular', rate: null, is_primary: true, active: true };

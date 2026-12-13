@@ -5,7 +5,7 @@ import { formatCurrency, formatGuamDateTime } from '@/lib/utils';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { controlClassName } from '@/components/ui/field-styles';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Clock3, History, Link2, LoaderCircle, ShieldCheck, X } from 'lucide-react';
 import { Link, useNavigate } from 'react-router';
 import { payrollItemPath, payRunPath, safeInternalReturnPath } from '@/lib/routes';
@@ -114,6 +114,7 @@ export function TimeTrackingImportModal({
   initialSourceId,
   autoPreview = false,
 }: Props) {
+  const requiredRateErrorId = useId();
   const { isAdmin } = useAuth();
   const { activeCompany, companies } = useCompany();
   const payrollCompany = activeCompany?.id === payPeriod.company_id
@@ -335,6 +336,7 @@ export function TimeTrackingImportModal({
     const onlyRateId = !finalized && !requiresCategoryMapping(employeeId, finalized) && activeRates.length === 1 ? activeRates[0]?.id ?? null : null;
 
     return (row.categories || []).reduce<Record<string, number | null>>((acc, category) => {
+      if (finalized && category.wage_rate_mapping_error) return acc;
       const backendMatch = activeRates.some((rate) => rate.id === category.employee_wage_rate_id) ? category.employee_wage_rate_id ?? null : null;
       const labelMatch = ratesByLabel.get(normalizeMatchKey(category.name)) ?? ratesByLabel.get(normalizeMatchKey(category.key || '')) ?? null;
       acc[categoryMappingKey(category)] = backendMatch ?? labelMatch ?? onlyRateId;
@@ -348,8 +350,13 @@ export function TimeTrackingImportModal({
       : categoryHours(category) > 0
   ));
 
+  const rowHasRequiredRateError = (row: TimeTrackingPreviewRow) => (
+    isFinalizedBatch && !isHistoricalReconciliation && rowCategories(row).some((category) => Boolean(category.wage_rate_mapping_error))
+  );
+
   const rowWageRateMappingsComplete = (row: TimeTrackingPreviewRow) => {
     if (isHistoricalReconciliation) return true;
+    if (rowHasRequiredRateError(row)) return false;
     const employeeId = mappings.get(row.source_user_id) || null;
     if (!employeeNeedsRateMapping(employeeId)) return true;
     const categories = rowCategories(row);
@@ -383,6 +390,7 @@ export function TimeTrackingImportModal({
   });
 
   const includedPreviewRows = rows.filter((row) => includedRows.has(row.source_user_id));
+  const hasRequiredRateError = includedPreviewRows.some(rowHasRequiredRateError);
   const includedRegularHours = includedPreviewRows.reduce((sum, row) => sum + Number(row.regular_hours || 0), 0);
   const includedOvertimeHours = includedPreviewRows.reduce((sum, row) => sum + Number(row.overtime_hours || 0), 0);
   const excludedEntryCount = exclusions.filter(exclusion => Number(exclusion.held_total_hours) > 0).length;
@@ -544,7 +552,7 @@ export function TimeTrackingImportModal({
   };
 
   const handleApply = async () => {
-    if (loading || correctionBusy || !preview) return;
+    if (loading || correctionBusy || !preview || !canApply) return;
     const isCurrentRequest = beginScopedRequest();
     setLoading(true);
     setError(null);
@@ -827,7 +835,7 @@ export function TimeTrackingImportModal({
               {(warningCount > 0 || unmappedIncludedCount > 0 || duplicateMappingCount > 0 || rowsNeedingWageRateMapping.length > 0) && (
                 <div className="rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm leading-6 text-warning-900">
                   {isFinalizedBatch
-                    ? 'Resolve every employee and earning-type mapping before applying. Finalized time tracking rows cannot be skipped; the source’s exclusions are shown separately and are not added to this payroll.'
+                    ? 'Resolve the issues shown below before applying. Finalized time tracking rows cannot be skipped. The source’s exclusions are shown separately.'
                     : 'Resolve included employee and earning-type mappings before applying. Ordinary import rows may be skipped when they should not be added to this payroll.'}
                 </div>
               )}
@@ -853,6 +861,7 @@ export function TimeTrackingImportModal({
                   const effectiveWarnings = effectiveWarningsFor(row);
                   const activeWageRates = activeWageRatesFor(mappedEmployeeId);
                   const categories = rowCategories(row);
+                  const rowRateError = rowHasRequiredRateError(row);
                   const lacksActiveWageRates = Boolean(!isHistoricalReconciliation && requiresCategoryMapping(mappedEmployeeId) && included && mapped &&
                     employeeNeedsRateMapping(mappedEmployeeId) && categories.length > 0 && activeWageRates.length === 0);
                   const needsRateMapping = !isHistoricalReconciliation && included && mapped && employeeNeedsRateMapping(mappedEmployeeId) && categories.length > 0 &&
@@ -919,7 +928,7 @@ export function TimeTrackingImportModal({
                               </div>
                             </div>
                           )}
-                          {isFinalizedBatch && !isHistoricalReconciliation && (
+                          {isFinalizedBatch && !isHistoricalReconciliation && !rowRateError && (
                             <div className="mt-2 text-xs font-medium text-neutral-600">
                               Estimated Cornerstone gross adjustment: <span className="font-mono text-neutral-900">{mappedGrossEstimate(row) == null ? 'Select earning types to estimate' : formatCurrency(mappedGrossEstimate(row)!)}</span>
                             </div>
@@ -964,6 +973,7 @@ export function TimeTrackingImportModal({
                           </div>
                           <div className="mt-2 grid gap-2 lg:grid-cols-2">
                             {categories.map((category) => {
+                              const requiredRateError = rowRateError ? category.wage_rate_mapping_error : null;
                               const selectedRateId = rowRateMappings[categoryMappingKey(category)] ?? category.employee_wage_rate_id;
                               const selectedRate = activeWageRates.find((rate) => rate.id === selectedRateId);
                               const selectedRateCents = selectedRate
@@ -976,7 +986,7 @@ export function TimeTrackingImportModal({
                                   <div>
                                     <div className="text-sm font-semibold text-neutral-900">{category.name}</div>
                                     <div className="mt-2 text-xs text-neutral-600">
-                                      {!isHistoricalReconciliation && <>{formatRate(selectedRateCents)} · </>}
+                                      {!isHistoricalReconciliation && !requiredRateError && <>{formatRate(selectedRateCents)} · </>}
                                       {contractorRow
                                         ? <>{formatHours(contractHours(category))} hrs</>
                                         : <>{formatHours(category.regular_hours)} reg / {formatHours(category.overtime_hours)} OT</>}
@@ -987,12 +997,18 @@ export function TimeTrackingImportModal({
                                   ))}
                                 </div>
                                 {Boolean(category.original_work_dates?.length) && <p className="mt-2 break-words text-xs font-medium text-neutral-700">Worked: {[...new Set(category.original_work_dates)].sort().map(date => formatDate(date)).join('; ')}</p>}
-                                {needsRateMapping && lacksActiveWageRates && (
+                                {requiredRateError && (
+                                  <div className="mt-4 space-y-1 rounded-lg border border-warning-200 bg-warning-50 p-2 text-xs text-warning-900">
+                                    <p className="font-medium">{requiredRateError}.</p>
+                                    <p>Add the required rate to the employee’s pay rates, or ask your administrator to change the category rule for the source listed in Time-clock connections.</p>
+                                  </div>
+                                )}
+                                {!requiredRateError && needsRateMapping && lacksActiveWageRates && (
                                   <p className="mt-4 rounded-lg border border-warning-200 bg-warning-50 p-2 text-xs font-medium text-warning-900">
                                     Add an active wage rate with an amount for this employee before importing.
                                   </p>
                                 )}
-                                {needsRateMapping && !lacksActiveWageRates && (
+                                {!requiredRateError && needsRateMapping && !lacksActiveWageRates && (
                                   <label className="mt-4 block text-xs font-medium text-neutral-600">
                                     Payroll earning type
                                     <select
@@ -1028,6 +1044,8 @@ export function TimeTrackingImportModal({
                           <span className="rounded-full bg-warning-100 px-2 py-2 text-xs font-semibold text-warning-900">Employee mapping required</span>
                         ) : duplicateMapping ? (
                           <span className="rounded-full bg-danger-100 px-2 py-2 text-xs font-semibold text-danger-800">Duplicate payroll employee</span>
+                        ) : rowRateError ? (
+                          <span className="rounded-full bg-warning-100 px-2 py-2 text-xs font-semibold text-warning-900">Required pay rate missing</span>
                         ) : lacksActiveWageRates ? (
                           <span className="rounded-full bg-warning-100 px-2 py-2 text-xs font-semibold text-warning-900">Active wage rate required</span>
                         ) : !rowWageRateMappingsComplete(row) ? (
@@ -1204,8 +1222,13 @@ export function TimeTrackingImportModal({
           )}
           {step === 'review' && (
             <>
+              {hasRequiredRateError && (
+                <p id={requiredRateErrorId} className="order-last text-xs text-warning-900 sm:order-none sm:mr-auto sm:self-center">
+                  An employee is missing a pay rate required by a company category rule. Fix the issue shown above and retrieve the batch again.
+                </p>
+              )}
               <Button variant="outline" disabled={loading || correctionBusy} onClick={() => { if (!loading && !correctionBusy) { requestGenerationRef.current += 1; setCorrection(null); setCorrectionReason(''); setCorrectionAcknowledged(false); setStep('select'); } }}>Back</Button>
-              <Button onClick={handleApply} disabled={connectedPaused || loading || correctionBusy || !canApply}>{loading ? 'Saving…' : isHistoricalReconciliation ? 'Verify & Link time tracking Record' : isFinalizedBatch ? 'Add time tracking Hours to Payroll' : 'Apply Import'}</Button>
+              <Button onClick={handleApply} aria-describedby={hasRequiredRateError ? requiredRateErrorId : undefined} disabled={connectedPaused || loading || correctionBusy || !canApply}>{loading ? 'Saving…' : isHistoricalReconciliation ? 'Verify & Link time tracking Record' : isFinalizedBatch ? 'Add time tracking Hours to Payroll' : 'Apply Import'}</Button>
             </>
           )}
           {step === 'done' && <Button onClick={closeModal}>Close</Button>}
