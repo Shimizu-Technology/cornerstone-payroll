@@ -80,6 +80,8 @@ class PayPeriod < ApplicationRecord
   # After payroll_items, so the items' schedule lines (which reference these
   # decisions) are deleted first (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md R2-N2).
   has_many :loan_schedule_decisions, class_name: "PayPeriodLoanScheduleDecision", dependent: :delete_all
+  # Certified payroll hours input (CP-1.1); a period with entries is kept until they are removed.
+  has_many :certified_payroll_time_entries, dependent: :restrict_with_error
   has_many :pay_period_excluded_employees, dependent: :destroy
   has_many :excluded_employees, through: :pay_period_excluded_employees, source: :employee
   has_many :pay_period_verification_acknowledgements, dependent: :restrict_with_error

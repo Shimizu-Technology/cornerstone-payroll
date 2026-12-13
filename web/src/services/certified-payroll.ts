@@ -198,6 +198,96 @@ export interface CertifiedPayrollClassificationInput {
   status?: 'active' | 'archived';
 }
 
+/** A pay period as the certified hours screen lists it. */
+export interface HoursPayPeriod {
+  id: number;
+  start_date: string;
+  end_date: string;
+  pay_date: string;
+  status: string;
+  voided: boolean;
+  correction_run: boolean;
+  /** False once the period is approved, committed or voided: its hours are locked. */
+  open: boolean;
+  days: number;
+  locked_message: string | null;
+}
+
+/** One saved line of certified hours, in day order. */
+export interface CertifiedTimeEntry {
+  id: number;
+  employee_id: number;
+  work_date: string;
+  workweek_started_on: string;
+  sequence_in_day: number;
+  start_time: string | null;
+  started_at: string | null;
+  project_id: number | null;
+  project_code: string | null;
+  classification_id: number | null;
+  classification_name: string | null;
+  hours_worked: string;
+  source_type: 'native_timekeeping' | 'foreman_sheet' | 'manual_entry' | 'csv_import' | 'external_time_tracking';
+}
+
+export interface HoursChoice {
+  id: number;
+  code: string;
+  name: string;
+  status: string;
+}
+
+export interface CertifiedHoursResponse {
+  can_manage: boolean;
+  pay_periods: HoursPayPeriod[];
+  pay_period: HoursPayPeriod | null;
+  workweek: { starts_on_weekday: number; timezone: string } | null;
+  employees: { id: number; name: string; employment_type: string }[];
+  projects: HoursChoice[];
+  classifications: HoursChoice[];
+  entries: CertifiedTimeEntry[];
+  /** A missing rate doesn't stop a save; it blocks approval later. */
+  warnings: { entry_id: number; message: string }[];
+}
+
+/** One grid line as sent: sequence_in_day is its place among that day's lines. */
+export interface CertifiedTimeEntryInput {
+  work_date: string;
+  sequence_in_day: number;
+  start_time: string | null;
+  project_id: number | null;
+  classification_id: number | null;
+  hours_worked: string;
+}
+
+export interface LineProblem {
+  line: number;
+  message: string;
+}
+
+export interface HoursImportRow {
+  line: number;
+  employee_id: number | null;
+  employee_name: string | null;
+  work_date: string | null;
+  sequence_in_day: number | string | null;
+  start_time: string | null;
+  project_code: string | null;
+  classification_name: string | null;
+  hours_worked: string;
+  errors: string[];
+  warnings: string[];
+}
+
+export interface HoursImportPreview {
+  can_import: boolean;
+  counts: { lines: number; employees: number; existing_entries: number };
+  errors: string[];
+  line_errors: LineProblem[];
+  warnings: LineProblem[];
+  rows: HoursImportRow[];
+}
+
 const BASE = '/admin/certified_payroll';
 const wdPath = (projectId: number, wdId?: number): string => `${BASE}/projects/${projectId}/wage_determinations${wdId === undefined ? '' : `/${wdId}`}`;
 
@@ -274,5 +364,22 @@ export const certifiedPayrollApi = {
   },
   updateClassification(companyId: number, classificationId: number, payload: CertifiedPayrollClassificationInput) {
     return api.patch<{ classification: CertifiedPayrollClassificationRecord }>(`${BASE}/classifications/${classificationId}`, payload, { companyId });
+  },
+  listHours(companyId: number, payPeriodId: number | null, signal?: AbortSignal): Promise<CertifiedHoursResponse> {
+    return api.get<CertifiedHoursResponse>(`${BASE}/time_entries`, payPeriodId === null ? undefined : { pay_period_id: payPeriodId }, { companyId, signal });
+  },
+  /** Replaces one employee's lines on the pay period; an empty list clears them. */
+  saveEmployeeHours(companyId: number, payPeriodId: number, employeeId: number, entries: CertifiedTimeEntryInput[]): Promise<CertifiedHoursResponse> {
+    return api.put<CertifiedHoursResponse>(`${BASE}/time_entries/replace`, { pay_period_id: payPeriodId, employee_id: employeeId, entries }, { companyId });
+  },
+  /** Reads and checks pasted hours without saving anything. */
+  previewHoursImport(companyId: number, payPeriodId: number, text: string): Promise<{ import: HoursImportPreview; committed: false }> {
+    return api.post<{ import: HoursImportPreview; committed: false }>(`${BASE}/time_entries/import`, { pay_period_id: payPeriodId, text }, { companyId });
+  },
+  /** Saves every line, or none when any line has an error. */
+  commitHoursImport(companyId: number, payPeriodId: number, text: string): Promise<CertifiedHoursResponse & { import: HoursImportPreview; committed: true }> {
+    return api.post<CertifiedHoursResponse & { import: HoursImportPreview; committed: true }>(
+      `${BASE}/time_entries/import`, { pay_period_id: payPeriodId, text, commit: true }, { companyId },
+    );
   },
 };

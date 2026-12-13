@@ -60,9 +60,14 @@ export function CertifiedPayrollProjects() {
         description="The public-works contracts you report weekly payroll for, and the wage rules that apply to each."
       />
       <div className="mx-auto max-w-5xl space-y-4 px-4 pb-8 sm:px-6">
-        <Link to={`/companies/${companyId}/certified-payroll/classifications`} className="inline-flex min-h-11 items-center text-sm font-medium text-primary-700 underline">
-          Classifications
-        </Link>
+        <div className="flex flex-wrap gap-x-4">
+          <Link to={`/companies/${companyId}/certified-payroll/classifications`} className="inline-flex min-h-11 items-center text-sm font-medium text-primary-700 underline">
+            Classifications
+          </Link>
+          <Link to={`/companies/${companyId}/certified-payroll/hours`} className="inline-flex min-h-11 items-center text-sm font-medium text-primary-700 underline">
+            Certified hours
+          </Link>
+        </div>
         {error && <Alert tone="error">{error}</Alert>}
         {data === undefined && !error && <p role="status" className="text-sm text-neutral-600">Loading projects…</p>}
         {data === null && <CertifiedPayrollOffState companyId={companyId} canOpenModules={!isClient} />}

@@ -73,6 +73,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
       { path: 'certified-payroll/projects' },
       { path: 'certified-payroll/projects/:projectId' },
       { path: 'certified-payroll/classifications' },
+      { path: 'certified-payroll/hours' },
       { path: 'employee-app' },
       { path: 'employee-app/rollout' },
       { path: 'employee-app/status' },

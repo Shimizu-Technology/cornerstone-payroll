@@ -338,4 +338,87 @@ module CertifiedPayrollGuards
       #{WD_TRIGGER_FUNCTION_NAMES.map { |name| "DROP FUNCTION IF EXISTS #{name}();" }.join("\n")}
     SQL
   end
+
+  TIME_ENTRY_TABLE = "certified_payroll_time_entries"
+  TIME_ENTRY_TRIGGER_FUNCTION_NAME = "protect_certified_payroll_time_entries"
+  # Entries can change only while their pay period is open. Anything past
+  # calculated (approved, committed, retired history) or a voided period is locked.
+  OPEN_PAY_PERIOD_STATUSES = %w[draft calculated].freeze
+  TIME_ENTRY_LOCKED_MESSAGE = "certified hours are locked once the pay period is approved or committed; unapprove it first"
+
+  # certified_payroll_time_entries (CP-1.1): the hours input. The trigger reads
+  # the pay period's current status on every insert, update and delete, so
+  # unapproving a period reopens its entries and approving one closes them.
+  # FOR SHARE on the pay period row makes a concurrent approve, commit or void
+  # (which update that row) wait for the entry write, and the entry write wait
+  # for them. An entry keeps its pay period and employee, and its work date
+  # stays inside the pay period. The table can't be truncated.
+  def self.time_entry_schema_sql(schema)
+    target = PG::Connection.quote_ident(schema)
+    open_statuses = OPEN_PAY_PERIOD_STATUSES.map { |status| "'#{status}'" }.join(", ")
+    <<~SQL
+      CREATE OR REPLACE FUNCTION #{TIME_ENTRY_TRIGGER_FUNCTION_NAME}()
+      RETURNS trigger
+      LANGUAGE plpgsql
+      SET search_path = pg_catalog, pg_temp
+      AS $$
+      DECLARE
+        v_row record;
+        v_status text;
+        v_correction text;
+        v_start date;
+        v_end date;
+      BEGIN
+        IF TG_OP = 'TRUNCATE' THEN
+          RAISE EXCEPTION 'certified_payroll_time_entries cannot be truncated'
+            USING ERRCODE = 'check_violation';
+        END IF;
+        IF TG_OP = 'UPDATE' AND (NEW.id, NEW.company_id, NEW.pay_period_id, NEW.employee_id, NEW.created_at)
+          IS DISTINCT FROM (OLD.id, OLD.company_id, OLD.pay_period_id, OLD.employee_id, OLD.created_at) THEN
+          RAISE EXCEPTION 'a certified time entry keeps its pay period and employee; remove it and add a new one instead'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
+        IF TG_OP = 'DELETE' THEN
+          v_row := OLD;
+        ELSE
+          v_row := NEW;
+        END IF;
+        SELECT status, correction_status, start_date, end_date INTO v_status, v_correction, v_start, v_end
+          FROM #{target}.pay_periods WHERE id = v_row.pay_period_id AND company_id = v_row.company_id FOR SHARE;
+        IF NOT FOUND THEN
+          RAISE EXCEPTION 'a certified time entry belongs to a pay period of its own company'
+            USING ERRCODE = 'check_violation';
+        END IF;
+        -- A NULL status is not open.
+        IF NOT coalesce(v_status IN (#{open_statuses}), false) OR v_correction IS NOT DISTINCT FROM 'voided' THEN
+          RAISE EXCEPTION '#{TIME_ENTRY_LOCKED_MESSAGE}'
+            USING ERRCODE = 'check_violation';
+        END IF;
+        IF TG_OP = 'DELETE' THEN
+          RETURN OLD;
+        END IF;
+        IF NEW.work_date < v_start OR NEW.work_date > v_end THEN
+          RAISE EXCEPTION 'a certified time entry''s work date must fall inside its pay period'
+            USING ERRCODE = 'check_violation';
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+
+      DROP TRIGGER IF EXISTS certified_payroll_time_entries_guard ON #{TIME_ENTRY_TABLE};
+      CREATE TRIGGER certified_payroll_time_entries_guard
+        BEFORE INSERT OR UPDATE OR DELETE ON #{TIME_ENTRY_TABLE}
+        FOR EACH ROW EXECUTE FUNCTION #{TIME_ENTRY_TRIGGER_FUNCTION_NAME}();
+
+      DROP TRIGGER IF EXISTS certified_payroll_time_entries_no_truncate ON #{TIME_ENTRY_TABLE};
+      CREATE TRIGGER certified_payroll_time_entries_no_truncate
+        BEFORE TRUNCATE ON #{TIME_ENTRY_TABLE}
+        FOR EACH STATEMENT EXECUTE FUNCTION #{TIME_ENTRY_TRIGGER_FUNCTION_NAME}();
+    SQL
+  end
+
+  def self.drop_time_entry_sql
+    "DROP FUNCTION IF EXISTS #{TIME_ENTRY_TRIGGER_FUNCTION_NAME}();"
+  end
 end

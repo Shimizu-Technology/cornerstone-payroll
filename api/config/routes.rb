@@ -1052,6 +1052,13 @@ Rails.application.routes.draw do
             end
           end
           resources :classifications, only: [ :index, :create, :update ]
+          # Certified hours entry (CP-1.1): the weekly grid saves one employee's lines; the CSV import previews, then saves all or none.
+          resources :time_entries, only: [ :index ] do
+            collection do
+              put :replace
+              post :import
+            end
+          end
         end
         get    "employee_bulk_imports/template", to: "employee_bulk_imports#template"
         post   "employee_bulk_imports/preview",  to: "employee_bulk_imports#preview"

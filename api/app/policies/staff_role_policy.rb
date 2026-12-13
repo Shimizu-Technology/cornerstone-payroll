@@ -230,7 +230,9 @@ class StaffRolePolicy
     "api/v1/admin/certified_payroll/regimes" => :manage_client_configuration,
     "api/v1/admin/certified_payroll/wage_determinations" => :manage_client_configuration,
     "api/v1/admin/certified_payroll/wd_rates" => :manage_client_configuration,
-    "api/v1/admin/certified_payroll/classifications" => :manage_client_configuration
+    "api/v1/admin/certified_payroll/classifications" => :manage_client_configuration,
+    # Certified hours (CP-1.1) are payroll input, like time tracking imports.
+    "api/v1/admin/certified_payroll/time_entries" => :payroll_operations
   }.freeze
 
   ACTION_CAPABILITIES = {
