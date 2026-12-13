@@ -16,6 +16,7 @@ Every QA Agent login shares one email pattern that only the operator knows. The 
 - **No admin roles.** Allowed roles are client, manager, employee app, time supervisor and tax client. Super admin, organization admin, admin, accountant and Tax-only staff are never allowed.
 - **Managers use explicit assignments.** A manager without explicit company assignments falls back to its home company, so every QA manager must have them.
 - **No Tax staff access.** A QA Agent login never holds an active Tax staff access grant.
+- **Tax portal links to demo organizations only.** A QA Agent login never has a Tax Client Portal link, invited or active, to an organization that isn't a demo.
 - **Authenticator app for the second step.** Each login signs in with a password and an authenticator app code, not a text message.
 - **Secrets stay in the operator Mac's Keychain.** Passwords and authenticator secrets live only there. They never go in a file, a repository, a ticket or a chat.
 
@@ -38,7 +39,8 @@ The guard also fails when:
 - the pattern is blank or does not contain `+qa-` (so `%` alone can't check every user);
 - the pattern matches no users (so a typo can't pass);
 - a login holds an unexpired grant to a non-demo company, even one it can't use yet;
-- an employee-app login has a link that isn't revoked to an employee of a non-demo company.
+- an employee-app login has a link that isn't revoked to an employee of a non-demo company;
+- a login has a Tax Client Portal link that isn't revoked to a non-demo organization, even if that organization's portal is off today.
 
 Run it after creating or changing a QA Agent login, and before any agent test run in production.
 

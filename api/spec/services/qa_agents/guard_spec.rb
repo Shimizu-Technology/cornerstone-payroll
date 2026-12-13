@@ -139,12 +139,43 @@ RSpec.describe QaAgents::Guard, :rls do
     expect(guard.reasons).to eq([ "user=#{manager.id} holds an active Tax staff access grant" ])
   end
 
+  describe "Tax Client Portal links" do
+    def portal_link(user, org, status: "active")
+      TenantScope.with_tax_staff(org.id) do
+        client = TaxClient.create!(organization: org, first_name: "Qa", last_name: "Taxpayer", email: "qa.taxpayer@example.test")
+        TaxClientAccountLink.create!(organization: org, tax_client: client, user: user, relationship: "self",
+          status: status, accepted_at: Time.current)
+      end
+    end
+
+    it "fails a link to a real client's organization, even one the portal can't serve today" do
+      manager = demo_manager
+      portal_link(manager, organization)
+
+      expect(guard.reasons).to eq([ "user=#{manager.id} has Tax portal links to non-demo organizations #{organization.id}" ])
+    end
+
+    it "passes a link to a demo organization and a revoked link to a real one" do
+      manager = demo_manager
+      portal_link(manager, create(:organization, demo: true))
+      other_organization = create(:organization)
+      link = portal_link(manager, other_organization)
+      TenantScope.with_tax_staff(other_organization.id) do
+        link.update_columns(status: "revoked", revoked_at: Time.current, revocation_reason: "QA guard spec")
+      end
+
+      expect(guard.reasons).to eq([])
+    end
+  end
+
   it "writes nothing" do
     demo_manager
     allow(AuditLog).to receive(:record!)
+    allow(TaxAuditLog).to receive(:append!)
 
     expect { guard }.not_to(change { TenantScope.as_system(reason: "QA guard spec count") { AuditLog.count } })
     expect(AuditLog).not_to have_received(:record!)
+    expect(TaxAuditLog).not_to have_received(:append!)
   end
 
   describe "qa_agents:verify rake task" do
@@ -172,13 +203,32 @@ RSpec.describe QaAgents::Guard, :rls do
       expect { run_task(pattern) }
         .to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }
         .and output(/QA_AGENTS_OK=no\nFAIL  user=#{admin.id} role admin is not allowed/).to_stdout
-      expect { run_task(pattern) rescue SystemExit }.not_to output(/example\.test/).to_stdout
+      expect { expect { run_task(pattern) }.to raise_error(SystemExit) }.not_to output(/example\.test/).to_stdout
     end
 
-    it "fails closed with no pattern" do
-      expect { run_task(nil) }
-        .to raise_error(SystemExit)
-        .and output("QA_AGENTS_OK=no\nFAIL  pattern is blank\n").to_stdout
+    context "with PATTERN set or cleared" do
+      around do |example|
+        saved = ENV.fetch("PATTERN", nil)
+        ENV.delete("PATTERN")
+        example.run
+      ensure
+        saved.nil? ? ENV.delete("PATTERN") : ENV["PATTERN"] = saved
+      end
+
+      it "fails closed with no pattern" do
+        expect { run_task(nil) }
+          .to raise_error(SystemExit)
+          .and output("QA_AGENTS_OK=no\nFAIL  pattern is blank\n").to_stdout
+      end
+
+      it "reads the pattern from PATTERN when no argument is given" do
+        manager = demo_manager
+        ENV["PATTERN"] = pattern
+
+        expect { run_task(nil) }.to output(
+          "user=#{manager.id} role=manager active=yes companies=#{demo_company.id}\nQA_AGENTS_OK=yes\n"
+        ).to_stdout
+      end
     end
   end
 end

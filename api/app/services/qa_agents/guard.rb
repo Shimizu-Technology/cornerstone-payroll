@@ -28,7 +28,15 @@ module QaAgents
       return Result.new(lines: [], reasons: reasons) if reasons.any?
 
       ActiveRecord::Base.while_preventing_writes do
-        TenantScope.as_system(reason: "QA Agent guard read-only check") { check_users }
+        users, non_demo_organization_ids = TenantScope.as_system(reason: "QA Agent guard read-only check") do
+          [ User.where("LOWER(users.email) LIKE ?", pattern.downcase).order(:id).to_a,
+            Organization.where(demo: false).order(:id).pluck(:id) ]
+        end
+        next Result.new(lines: [], reasons: [ "pattern matches no users" ]) if users.empty?
+
+        # Tax tables sit outside the Payroll scope, so this read runs after it.
+        tax_link_organizations = tax_link_organization_ids(users.map(&:id), non_demo_organization_ids)
+        TenantScope.as_system(reason: "QA Agent guard read-only check") { check_users(users, tax_link_organizations) }
       end
     end
 
@@ -43,18 +51,37 @@ module QaAgents
       []
     end
 
-    def check_users
-      users = User.where("LOWER(users.email) LIKE ?", pattern.downcase).order(:id).to_a
-      return Result.new(lines: [], reasons: [ "pattern matches no users" ]) if users.empty?
-
+    def check_users(users, tax_link_organizations)
       lines = []
       reasons = []
       users.each do |user|
         company_ids = reachable_company_ids(user)
         lines << "user=#{user.id} role=#{user.role} active=#{user.active? ? 'yes' : 'no'} companies=#{company_ids.join(',').presence || 'none'}"
-        reasons.concat(user_reasons(user, company_ids).map { |reason| "user=#{user.id} #{reason}" })
+        user_reasons = user_reasons(user, company_ids)
+        if (organization_ids = tax_link_organization_ids_for(tax_link_organizations, user.id)).any?
+          user_reasons << "has Tax portal links to non-demo organizations #{organization_ids.join(',')}"
+        end
+        reasons.concat(user_reasons.map { |reason| "user=#{user.id} #{reason}" })
       end
       Result.new(lines: lines, reasons: reasons)
+    end
+
+    # Any Tax Client Portal link that isn't revoked (invited or active) to a
+    # non-demo organization, whether or not that organization's portal is on
+    # today. Each organization's links are read in its own Tax staff scope,
+    # which records nothing (unlike TenantScope.as_tax_system).
+    def tax_link_organization_ids(user_ids, organization_ids)
+      organization_ids.each_with_object({}) do |organization_id, found|
+        linked_user_ids = TenantScope.with_tax_staff(organization_id) do
+          TaxClientAccountLink.where(organization_id: organization_id, user_id: user_ids)
+            .where.not(status: "revoked").distinct.pluck(:user_id)
+        end
+        found[organization_id] = linked_user_ids if linked_user_ids.any?
+      end
+    end
+
+    def tax_link_organization_ids_for(tax_link_organizations, user_id)
+      tax_link_organizations.select { |_organization_id, user_ids| user_ids.include?(user_id) }.keys.sort
     end
 
     # Every company the login reaches now, plus any it holds an unexpired grant
