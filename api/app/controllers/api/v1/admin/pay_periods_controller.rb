@@ -759,6 +759,8 @@ module Api
             revision_id: params[:revision_id], acknowledgement: params[:acknowledgement], override_reason: params[:override_reason]
           )
           render json: { payroll_review: PayrollReview::PackagePresenter.call(package) }
+        rescue PayrollReview::RevisionService::TimeChangedError => e
+          render json: { error: e.staff_message, code: e.code }, status: :conflict
         rescue PayrollReview::RevisionService::StaleRevisionError => e
           render json: { error: e.message, code: "stale_payroll_review_revision" }, status: :unprocessable_entity
         rescue PayrollReview::RevisionService::Error => e
@@ -780,6 +782,8 @@ module Api
             revision_id: params[:revision_id]
           )
           render json: { payroll_review: PayrollReview::PackagePresenter.call(review_package) }
+        rescue PayrollReview::RevisionService::TimeChangedError => e
+          render json: { error: e.staff_message, code: e.code }, status: :conflict
         rescue PayrollReview::RevisionService::Error, ActiveRecord::RecordNotFound => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -817,7 +821,7 @@ module Api
           @acknowledged_verification_items = service.acknowledged_verification_items
           render json: { pay_period: pay_period_json(@pay_period) }
         rescue PayPeriodLifecycleService::CommitConflict => e
-          render json: { error: e.message, code: e.code }, status: :conflict
+          render json: { error: e.message, code: e.code, details: e.details.presence }.compact, status: :conflict
         rescue PayPeriodCorrectionService::CorrectionError => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue PayrollLiabilityPostingService::Error => e
