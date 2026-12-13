@@ -53,3 +53,4 @@ export function createKioskPinHelpApi(base: string) {
 
 export const staffKioskPinHelpApi = createKioskPinHelpApi('/admin/timekeeping_kiosk_pins');
 export const supervisorKioskPinHelpApi = createKioskPinHelpApi('/supervisor/kiosk_pins');
+export const clientKioskPinHelpApi = createKioskPinHelpApi('/client/timekeeping_kiosk_pins');

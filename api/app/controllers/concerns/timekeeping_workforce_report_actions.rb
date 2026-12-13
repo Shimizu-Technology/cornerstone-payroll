@@ -28,6 +28,7 @@ module TimekeepingWorkforceReportActions
     Timekeeping::WorkforceAccess.resolve!(
       company: current_company,
       actor: current_user,
+      audience: timekeeping_audience,
       controller_path: controller_path,
       review_group_id: review_group_id,
       action_name: action_name
@@ -51,7 +52,7 @@ module TimekeepingWorkforceReportActions
       record_type: "timekeeping_workforce_report",
       subject_name: label,
       event_category: "export",
-      metadata: metadata.merge("summary" => summary, "audience" => current_user.time_supervisor? ? "supervisor" : "staff")
+      metadata: metadata.merge("summary" => summary, "audience" => timekeeping_audience.to_s)
     )
   end
 

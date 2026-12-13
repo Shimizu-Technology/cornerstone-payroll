@@ -133,7 +133,7 @@ const dailyTasks = [
   }),
 ];
 
-export async function mockPhoneLayoutApi(page: Page): Promise<void> {
+export async function mockPhoneLayoutApi(page: Page, clientManager = false): Promise<void> {
   // Google Fonts come from e2e/fonts, so the checks never wait on the network and measure
   // the app's own fonts: the fallback system font is wider and changes what fits.
   await serveFonts(page);
@@ -148,17 +148,17 @@ export async function mockPhoneLayoutApi(page: Page): Promise<void> {
     if (path === '/auth/me') {
       body = {
         user: {
-          id: 3, email: 'owner@example.test', name: 'Demo Owner', role: 'super_admin', organization_id: 1, organization_name: 'Example Firm',
+          id: 3, email: 'owner@example.test', name: 'Demo Owner', role: clientManager ? 'client' : 'super_admin', client_access_level: clientManager ? 'manager' : null, organization_id: 1, organization_name: 'Example Firm',
           company_id: 1, company_name: 'Demo Bakery Co', home_company_id: 1, assigned_company_ids: [1],
-          capabilities: ['payroll_operations', 'manage_organization', 'manage_client_configuration', 'manage_client_administration'],
+          capabilities: clientManager ? [] : ['payroll_operations', 'manage_organization', 'manage_client_configuration', 'manage_client_administration'],
         },
-        roles: { staff: true, client: false, employee_links_count: 0, tax_staff: true, tax_workspace_active: true },
-        entitlements: { organization_modules: ['org.tax_practice'] },
+        roles: { staff: !clientManager, client: clientManager, employee_links_count: 0, tax_staff: !clientManager, tax_workspace_active: !clientManager },
+        entitlements: { organization_modules: clientManager ? [] : ['org.tax_practice'] },
       };
     } else if (path === '/companies') {
       body = {
-        companies: [{ id: 1, name: 'Demo Bakery Co', active: true, pay_frequency: 'biweekly', active_employees: 2, total_employees: 3, payroll_environment: 'live', client_capabilities: ['manage_client_configuration', 'manage_employee_status'] }],
-        current_company_id: 1, can_switch_company: false, can_manage_clients: true,
+        companies: [{ id: 1, name: 'Demo Bakery Co', active: true, pay_frequency: 'biweekly', active_employees: 2, total_employees: 3, payroll_environment: 'live', manage_client_timekeeping: clientManager, client_capabilities: clientManager ? [] : ['manage_client_configuration', 'manage_employee_status'] }],
+        current_company_id: 1, can_switch_company: false, can_manage_clients: !clientManager,
       };
     } else if (path === '/admin/employees') {
       body = { data: employees, meta: { current_page: 1, total_pages: 1, total_count: employees.length } };
@@ -174,7 +174,7 @@ export async function mockPhoneLayoutApi(page: Page): Promise<void> {
       body = { verified_years: [2026], warnings: [] };
     } else if (path === '/notification_settings') {
       body = { data: { email_delivery_enabled: true, digest_time_label: '5:00 PM Guam time', recent_alerts: [], categories: [] } };
-    } else if (path === '/admin/timekeeping_reviews') {
+    } else if (path === '/admin/timekeeping_reviews' || path === '/client/timekeeping_reviews') {
       body = {
         company_id: 1, timezone: 'Pacific/Guam', workweek_starts_on_weekday: 0,
         assigned_review_groups: [{ id: 3, name: 'North Operations', code: 'NORTH', status: 'active' }],
@@ -226,10 +226,21 @@ export async function mockPhoneLayoutApi(page: Page): Promise<void> {
         },
         shift: updated,
       };
-    } else if (path === '/admin/timekeeping_period_locks') {
+    } else if (path === '/admin/timekeeping_period_locks' || path === '/client/timekeeping_period_locks') {
       body = { company_id: 1, timezone: 'Pacific/Guam', can_lock: true, can_unlock: true, locks: [] };
-    } else if (path === '/admin/timekeeping_workforce_exports') {
-      body = hoursPreview;
+    } else if (path === '/admin/timekeeping_workforce_exports' || path === '/client/timekeeping_workforce_exports') {
+      body = clientManager ? { ...hoursPreview, audience: 'client' } : hoursPreview;
+    } else if (path === '/client/timekeeping_kiosks') {
+      body = {
+        company_id: 1, module_open: true, devices: [], sites: [],
+        settings: { identification_mode: 'pin_only', break_types: [] },
+        workers: [{ employee_id: '21', full_name: 'Ana Cruz', status: 'active', credential: null, assigned_sites: [] }],
+      };
+    } else if (path === '/client/timekeeping_kiosk_pins') {
+      body = { scope: 'company', module_open: true, can_reset: true, identification_mode: 'pin_only', locked_count: 0,
+        kiosk_pauses: { company_paused: false, paused_device_count: 0, requires_manager: false }, workers: [] };
+    } else if (path === '/client/timekeeping_kiosks/workers/21/pin') {
+      body = { mode: 'worker_self_set', pin: null };
     } else if (path === '/tax_practice/context') {
       body = { organization_id: 1, organization_name: 'Example Firm', demo: true, user_id: 3, grant_id: 4, tax_role: 'admin' };
     } else if (path === '/tax_practice/daily_tasks') {

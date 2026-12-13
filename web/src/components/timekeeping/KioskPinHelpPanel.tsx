@@ -33,7 +33,7 @@ function failureMessage(error: unknown, fallback: string): string {
 }
 
 /** Null when no time clock is paused. A pause that needs a manager says who unlocks it. */
-function pauseMessage(pauses: KioskPauses, audience: 'staff' | 'supervisor'): string | null {
+function pauseMessage(pauses: KioskPauses, audience: 'staff' | 'supervisor' | 'client'): string | null {
   if (!pauses.company_paused && pauses.paused_device_count === 0) return null;
   const what = pauses.company_paused
     ? 'Every time clock is paused after too many wrong PINs.'
@@ -41,6 +41,7 @@ function pauseMessage(pauses: KioskPauses, audience: 'staff' | 'supervisor'): st
       ? 'A time clock is paused after too many wrong PINs.'
       : `${pauses.paused_device_count} time clocks are paused after too many wrong PINs.`;
   if (!pauses.requires_manager) return `${what} It reopens by itself when its timer ends.`;
+  if (audience === 'client') return `${what} Unlock it in the Devices tab.`;
   return audience === 'supervisor'
     ? `${what} It stays paused until a Payroll administrator unlocks it. Tell your administrator.`
     : `${what} It stays paused until Payroll unlocks the time clock.`;
@@ -58,7 +59,7 @@ type Dialogue =
  */
 export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
   helpApi: KioskPinHelpApi;
-  audience: 'staff' | 'supervisor';
+  audience: 'staff' | 'supervisor' | 'client';
   /** Change it to reload the list, e.g. after PINs change elsewhere on the page. */
   refreshKey?: number;
 }): ReactElement | null {
@@ -291,7 +292,9 @@ export function KioskPinHelpPanel({ helpApi, audience, refreshKey = 0 }: {
               <p className="text-sm">
                 {pinOnly
                   ? 'Keep it private. They type just this PIN at the time clock, and can change or replace it anytime in the employee app.'
-                  : 'Keep it private. They can change it in the employee app. If they forget it, ask a manager.'}
+                  : audience === 'client'
+                    ? 'Keep it private. They can change it in the employee app. You can reset it here if they forget it.'
+                    : 'Keep it private. They can change it in the employee app. If they forget it, ask a manager.'}
               </p>
             </div>
             <DialogFooter>

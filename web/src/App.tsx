@@ -1,7 +1,7 @@
 import { HoursSourceConflictDialog } from '@/components/payroll/HoursSourceConflictDialog';
 import { WorksheetDraftPromptDialog } from '@/components/payroll/WorksheetDraftPromptDialog';
 // Staff surface entry. Vite resolves the employee surface to EmployeeApp.tsx.
-import { Suspense, useEffect, useRef, type ReactElement, type ReactNode } from 'react';
+import { Suspense, useEffect, useRef, type JSXElementConstructor, type ReactElement, type ReactNode } from 'react';
 import { AppErrorFallback } from '@/components/AppErrorFallback';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { createBrowserRouter, RouterProvider, Routes, Route, Navigate, useLocation } from 'react-router';
@@ -271,6 +271,27 @@ function StaffOnlyRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
+function CompanyTimeRoute({ page: Page, capability }: {
+  page: JSXElementConstructor<{ audience?: 'staff' | 'client' }>;
+  capability: 'manage_client_configuration' | 'manage_client_administration';
+}) {
+  const { isClient, isLoading, user } = useAuth();
+  const { activeCompany, activeCompanyId, loading } = useCompany();
+  if (isLoading || loading) return <PageLoader />;
+  if (isClient) {
+    if (user?.client_access_level !== 'manager' || !activeCompany?.manage_client_timekeeping || activeCompany.id !== activeCompanyId) {
+      return <Navigate to="/app" replace />;
+    }
+    return <Page key={activeCompany.id} audience="client" />;
+  }
+
+  return (
+    <StaffOnlyRoute>
+      <CapabilityRoute capability={capability} clientCapability={capability}><Page /></CapabilityRoute>
+    </StaffOnlyRoute>
+  );
+}
+
 interface HistoricalPayrollRouteProps {
   children: React.ReactNode;
 }
@@ -458,19 +479,19 @@ function AppRoutes() {
           <Route path="certified-payroll/projects/:projectId" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollProject /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="certified-payroll/classifications" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollClassifications /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="certified-payroll/hours" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollHours /></CapabilityRoute></StaffOnlyRoute>} />
-          <Route path="timekeeping-assignments" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingAssignments /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-assignments" element={<CompanyTimeRoute page={TimekeepingAssignments} capability="manage_client_administration" />} />
           <Route path="timekeeping-practice-choices" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingPracticeChoices /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-staff-time-history" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingStaffTimeHistory /></CapabilityRoute></StaffOnlyRoute>} />
-          <Route path="timekeeping-kiosks" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingKiosks /></CapabilityRoute></StaffOnlyRoute>} />
-          <Route path="timekeeping-review" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingShiftReview /></CapabilityRoute></StaffOnlyRoute>} />
-          <Route path="timekeeping-schedule" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingSchedule /></CapabilityRoute></StaffOnlyRoute>} />
-          <Route path="timekeeping-team" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingTeam /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-kiosks" element={<CompanyTimeRoute page={TimekeepingKiosks} capability="manage_client_administration" />} />
+          <Route path="timekeeping-review" element={<CompanyTimeRoute page={TimekeepingShiftReview} capability="manage_client_configuration" />} />
+          <Route path="timekeeping-schedule" element={<CompanyTimeRoute page={TimekeepingSchedule} capability="manage_client_administration" />} />
+          <Route path="timekeeping-team" element={<CompanyTimeRoute page={TimekeepingTeam} capability="manage_client_configuration" />} />
           <Route path="timekeeping-work-details" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingWorkDetails /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-hours-report" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingHoursReport /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-roles-access" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration"><TimekeepingRolesAccess /></CapabilityRoute></StaffOnlyRoute>} />
-          <Route path="timekeeping-location-rules" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingLocationRules /></CapabilityRoute></StaffOnlyRoute>} />
-          <Route path="timekeeping-workforce-exports" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingWorkforceExports /></CapabilityRoute></StaffOnlyRoute>} />
-          <Route path="timekeeping-activity-history" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingActivityHistory /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-location-rules" element={<CompanyTimeRoute page={TimekeepingLocationRules} capability="manage_client_configuration" />} />
+          <Route path="timekeeping-workforce-exports" element={<CompanyTimeRoute page={TimekeepingWorkforceExports} capability="manage_client_configuration" />} />
+          <Route path="timekeeping-activity-history" element={<CompanyTimeRoute page={TimekeepingActivityHistory} capability="manage_client_configuration" />} />
           <Route path="messages" element={<ClientOnlyRoute><ClientMessages /></ClientOnlyRoute>} />
           <Route path="documents" element={<ClientOnlyRoute><ClientDocuments /></ClientOnlyRoute>} />
           <Route path="change-requests" element={<ClientOnlyRoute><ClientChangeRequests /></ClientOnlyRoute>} />

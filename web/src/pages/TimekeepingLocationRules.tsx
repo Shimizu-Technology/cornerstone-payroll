@@ -1,3 +1,5 @@
+import { ManagementAudience, type ManagementProps } from '@/components/timekeeping/ManagementAudience';
+import { useLocationRulesApi } from '@/components/timekeeping/useLocationRulesApi';
 import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Link } from 'react-router';
 import { ChevronDown, Crosshair, MapPin, Search, SlidersHorizontal, X } from 'lucide-react';
@@ -17,7 +19,6 @@ import {
   FEET_PER_METER,
   mapLink,
   radiusText,
-  timekeepingLocationRulesApi,
   validatePinDraft,
   type LocationEnforcement,
   type LocationRules,
@@ -66,6 +67,7 @@ const ENFORCEMENT_HELP: Record<LocationEnforcement, string> = {
 type ApplyRules = (expectedCompanyId: number, change: (current: LocationRules) => LocationRules) => void;
 
 function PolicyCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRules }): ReactElement {
+  const timekeepingLocationRulesApi = useLocationRulesApi();
   const [enforcement, setEnforcement] = useState<LocationEnforcement>(rules.policy.enforcement);
   const [unavailable, setUnavailable] = useState<LocationUnavailableAction>(rules.policy.unavailable_action);
   const [saving, setSaving] = useState(false);
@@ -338,6 +340,7 @@ function SitePinEditor({
   onCancel: () => void;
   onSavingChange?: (saving: boolean) => void;
 }): ReactElement {
+  const timekeepingLocationRulesApi = useLocationRulesApi();
   const [draft, setDraft] = useState<PinDraft>(() => draftFor(site));
   const [touched, setTouched] = useState(false);
   const [coordsOpen, setCoordsOpen] = useState<boolean>(() => !rules.place_search_available && !site.pin);
@@ -907,6 +910,7 @@ function SitePinEditor({
 }
 
 function SitePinsCard({ rules, onApply }: { rules: LocationRules; onApply: ApplyRules }): ReactElement {
+  const timekeepingLocationRulesApi = useLocationRulesApi();
   const [editing, setEditing] = useState<{ siteId: number; token: number } | null>(null);
   const [removingIds, setRemovingIds] = useState<Set<number>>(() => new Set());
   const [savingIds, setSavingIds] = useState<Set<number>>(() => new Set());
@@ -1061,7 +1065,16 @@ function SitePinsCard({ rules, onApply }: { rules: LocationRules; onApply: Apply
 }
 
 /** Site location rules for phone punches (p3.03, #876). */
-export default function TimekeepingLocationRules(): ReactElement {
+export default function TimekeepingLocationRules({ audience = 'staff' }: ManagementProps) {
+  return (
+    <ManagementAudience value={audience}>
+      <LocationRulesPage />
+    </ManagementAudience>
+  );
+}
+
+function LocationRulesPage() {
+  const timekeepingLocationRulesApi = useLocationRulesApi();
   const { activeCompanyId } = useCompany();
   const [state, setState] = useState<LoadState>({ status: 'loading' });
 
@@ -1077,7 +1090,7 @@ export default function TimekeepingLocationRules(): ReactElement {
       },
     );
     return () => { cancelled = true; };
-  }, [activeCompanyId]);
+  }, [activeCompanyId, timekeepingLocationRulesApi]);
 
   const applyRules: ApplyRules = (expectedCompanyId, change) => {
     setState((prev) => (prev.status === 'ready' && prev.rules.company_id === expectedCompanyId

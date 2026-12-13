@@ -13,11 +13,12 @@ import {
 } from '@/pages/timekeeping-review/review-formatters';
 import {
   timekeepingReviewsApi,
+  clientTimekeepingReviewsApi,
   type TimekeepingReviewWorkspace,
   type TimekeepingShiftExceptionItem,
   type TimekeepingShiftReviewItem,
 } from '@/services/timekeeping-reviews';
-import { timekeepingPeriodLocksApi } from '@/services/timekeeping-period-locks';
+import { clientTimekeepingPeriodLocksApi, timekeepingPeriodLocksApi } from '@/services/timekeeping-period-locks';
 
 vi.mock('@/services/timekeeping-reviews', async () => {
   const actual = await vi.importActual<typeof import('@/services/timekeeping-reviews')>(
@@ -244,6 +245,23 @@ describe('TimekeepingShiftReview', () => {
       can_correct_locked_time: false,
       locks: [],
     });
+  });
+
+  it('uses company-wide client review and locks and offers the report tab', async () => {
+    const queue = vi.spyOn(clientTimekeepingReviewsApi, 'getWorkspace').mockResolvedValue(buildWorkspace([buildShift()]));
+    const locks = vi.spyOn(clientTimekeepingPeriodLocksApi, 'list').mockResolvedValue({
+      timezone: 'Pacific/Guam', can_lock: true, can_unlock: true, can_correct_locked_time: true, locks: [],
+    });
+    render(<TimekeepingShiftReview audience="client" />);
+    await screen.findByText('Ana Cruz');
+    expect(screen.getByRole('tab', { name: /Hours report/ })).toBeTruthy();
+    expect(await screen.findByText(/Give a reason to unlock/)).toBeTruthy();
+    expect(queue).toHaveBeenCalled();
+    expect(locks).toHaveBeenCalled();
+    expect(timekeepingReviewsApi.getWorkspace).not.toHaveBeenCalled();
+    expect(timekeepingPeriodLocksApi.list).not.toHaveBeenCalled();
+    queue.mockRestore();
+    locks.mockRestore();
   });
 
   it('formats short (<30 min) meal breaks, qualifying unpaid meals, and rest breaks in plain English (p1.12 nit #4)', () => {

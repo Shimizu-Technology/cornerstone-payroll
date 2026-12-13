@@ -56,3 +56,45 @@ describe('Time & shifts for staff', () => {
     expect(timeLabels({ id: 7, demo: true })).toEqual(expect.arrayContaining(['Review shifts', 'Time-clock kiosks', 'Review time history']));
   });
 });
+
+describe('Client portal Time navigation', () => {
+  const company = { id: 7, manage_client_timekeeping: true };
+  const manager = {
+    ...staffContext(company),
+    isAdmin: false,
+    isClient: true,
+    user: { role: 'client', client_access_level: 'manager' as const },
+    hasCapability: () => false,
+    canManageClientConfiguration: false,
+    canManageClientAdministration: false,
+  };
+
+  it('links to all eight company pages and never to practice or reviewer tools, including in search', () => {
+    const groups = getVisibleNavigationGroups(manager, { includeSearchOnly: true });
+    const time = groups.find(({ group }) => group.id === 'time');
+    expect(time?.label).toBe('Time');
+    expect(Object.fromEntries(time!.entries.map((entry) => [entry.label, entry.href(manager)]))).toEqual({
+      'Review shifts': '/companies/7/timekeeping-review',
+      'Time-clock kiosks': '/companies/7/timekeeping-kiosks',
+      'Location rules': '/companies/7/timekeeping-location-rules',
+      'Schedule': '/companies/7/timekeeping-schedule',
+      "Who's working": '/companies/7/timekeeping-team',
+      'Hours report': '/companies/7/timekeeping-review?tab=report',
+      'Assignments': '/companies/7/timekeeping-assignments',
+      'Activity history': '/companies/7/timekeeping-activity-history',
+    });
+    expect(groups.flatMap(({ entries }) => entries.map((entry) => entry.href(manager))).join(' '))
+      .not.toMatch(/timekeeping-(practice-choices|work-details|staff-time-history|roles-access|hours-report)/);
+  });
+
+  it('fails closed for viewers, stale company selections and missing or revoked capability', () => {
+    for (const ctx of [
+      { ...manager, user: { role: 'client', client_access_level: 'viewer' as const } },
+      { ...manager, activeCompanyId: 8 },
+      { ...manager, activeCompany: { id: 7 } },
+      { ...manager, activeCompany: { id: 7, manage_client_timekeeping: false } },
+    ]) {
+      expect(getVisibleNavigationGroups(ctx).some(({ group }) => group.id === 'time')).toBe(false);
+    }
+  });
+});

@@ -15,6 +15,7 @@ import {
   guamLocalToIso,
   isoToGuamLocal,
   timekeepingScheduleApi,
+  clientTimekeepingScheduleApi,
   type RecoverySource,
   type RefusedClockIn,
   type TeamActivity,
@@ -74,6 +75,8 @@ function guamNowLocal(): string {
   return isoToGuamLocal(new Date().toISOString());
 }
 
+const CLIENT_LOCKED_MESSAGE = 'Open Review shifts to unlock the period or correct the shift with a reason.';
+
 function punchErrorMessage(err: unknown): string {
   const code = errorCode(err);
   if (code === 'action_key_conflict') return 'This punch was already submitted with different details. Check the time and reason, then try again.';
@@ -82,7 +85,8 @@ function punchErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : 'Could not save the punch.';
 }
 
-export default function TimekeepingTeam() {
+export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'staff' | 'client' }) {
+  const workspaceApi = audience === 'client' ? clientTimekeepingScheduleApi : timekeepingScheduleApi;
   const [working, setWorking] = useState<WhosWorking | null>(null);
   const [activity, setActivity] = useState<TeamActivity | null>(null);
   const [weekStart, setWeekStart] = useState<string | undefined>(undefined);
@@ -115,8 +119,8 @@ export default function TimekeepingTeam() {
     if (!quiet) setLoading(true);
     try {
       const [who, week] = await Promise.all([
-        timekeepingScheduleApi.getWhosWorking(),
-        timekeepingScheduleApi.getActivity(targetWeek),
+        workspaceApi.getWhosWorking(),
+        workspaceApi.getActivity(targetWeek),
       ]);
       if (seq !== seqRef.current) return;
       setWorking(who);
@@ -133,7 +137,7 @@ export default function TimekeepingTeam() {
     } finally {
       if (seq === seqRef.current) setLoading(false);
     }
-  }, []);
+  }, [workspaceApi]);
 
   useEffect(() => {
     void load(weekStart);
@@ -177,7 +181,7 @@ export default function TimekeepingTeam() {
     setRecordSaving(true);
     setRecordError('');
     try {
-      const result = await timekeepingScheduleApi.createStaffAssistedEntry({
+      const result = await workspaceApi.createStaffAssistedEntry({
         employee_id: recordTarget.employeeId,
         action_key: actionKeyRef.current,
         clocked_in_at: clockedInAt,
@@ -196,7 +200,9 @@ export default function TimekeepingTeam() {
       // details would otherwise collide with this one). Network and server
       // errors keep the key so a retry stays duplicate-safe.
       if (err instanceof ApiError && err.status >= 400 && err.status < 500) actionKeyRef.current = newActionKey();
-      setRecordError(errorCode(err) === 'action_key_conflict'
+      setRecordError(audience === 'client' && errorCode(err) === 'period_locked'
+        ? CLIENT_LOCKED_MESSAGE
+        : errorCode(err) === 'action_key_conflict'
         ? 'This entry was already submitted with different details. Check the times and reason, then record it again.'
         : err instanceof Error ? err.message : 'Could not record the time.');
     } finally {
@@ -224,10 +230,10 @@ export default function TimekeepingTeam() {
     setPunchError('');
     try {
       const result = punchTarget.kind === 'in'
-        ? await timekeepingScheduleApi.staffClockIn({
+        ? await workspaceApi.staffClockIn({
           employee_id: punchTarget.employeeId, action_key: actionKeyRef.current, clocked_in_at: at, reason: punchReason.trim(),
         })
-        : await timekeepingScheduleApi.staffClockOut({
+        : await workspaceApi.staffClockOut({
           employee_id: punchTarget.employeeId, shift_id: punchTarget.shiftId ?? '', action_key: actionKeyRef.current,
           clocked_out_at: at, reason: punchReason.trim(),
         });
@@ -239,7 +245,9 @@ export default function TimekeepingTeam() {
       await load(weekStart, true);
     } catch (err) {
       if (err instanceof ApiError && err.status >= 400 && err.status < 500) actionKeyRef.current = newActionKey();
-      setPunchError(punchErrorMessage(err));
+      setPunchError(audience === 'client' && errorCode(err) === 'period_locked'
+        ? CLIENT_LOCKED_MESSAGE
+        : punchErrorMessage(err));
     } finally {
       setPunchSaving(false);
     }

@@ -164,7 +164,7 @@ class Rack::Attack
 
   # Site pin place search (p3.03) proxies a public geocoder; keep each
   # administrator's browser well inside its usage policy.
-  PLACE_SEARCH_PATH = %r{\A/api/v1/admin/timekeeping_location_rules/place_search/?\z}
+  PLACE_SEARCH_PATH = %r{\A/api/v1/(?:admin|client)/timekeeping_location_rules/place_search/?\z}
 
   throttle("place_search/ip", limit: 20, period: 1.minute) do |request|
     throttle_ip(request) if PLACE_SEARCH_PATH.match?(throttle_path(request))

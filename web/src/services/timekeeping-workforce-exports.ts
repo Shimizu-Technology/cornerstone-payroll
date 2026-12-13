@@ -72,7 +72,7 @@ export interface WorkforceHoursPreview {
     employee_id: number | null;
     timezone: string;
   };
-  audience: 'staff' | 'supervisor';
+  audience: 'staff' | 'supervisor' | 'client';
   formats: { key: WorkforceExportKind; label: string }[];
   review_group_options: { id: number; name: string }[];
   pay_periods: { id: number; start_date: string; end_date: string }[];
@@ -115,7 +115,7 @@ export interface TimekeepingWorkforceExportsApi {
 }
 
 /** Staff (`/admin`) or time supervisor (`/supervisor`) hours exports (#883). */
-export function createTimekeepingWorkforceExportsApi(prefix: '/admin' | '/supervisor'): TimekeepingWorkforceExportsApi {
+export function createTimekeepingWorkforceExportsApi(prefix: '/admin' | '/supervisor' | '/client'): TimekeepingWorkforceExportsApi {
   return {
     preview: (scope) => api.get<WorkforceHoursPreview>(`${prefix}/timekeeping_workforce_exports`, query(scope)),
     download: (kind, scope) => api.getBlobWithParams(`${prefix}/timekeeping_workforce_exports/download`, { kind, ...query(scope) }),
@@ -123,4 +123,5 @@ export function createTimekeepingWorkforceExportsApi(prefix: '/admin' | '/superv
 }
 
 export const timekeepingWorkforceExportsApi = createTimekeepingWorkforceExportsApi('/admin');
+export const clientTimekeepingWorkforceExportsApi = createTimekeepingWorkforceExportsApi('/client');
 export const supervisorWorkforceExportsApi = createTimekeepingWorkforceExportsApi('/supervisor');

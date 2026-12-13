@@ -103,7 +103,7 @@ module Timekeeping
       {
         "company_id" => @company.id,
         "timezone" => PayrollBusinessClock::TIME_ZONE,
-        "audience" => @supervisor ? "supervisor" : "staff",
+        "audience" => @access.audience.to_s,
         # Load-more pages reuse the first page's filter options.
         "filters" => cursor.present? ? nil : filter_options,
         "events" => rows.map { |row| serialize(row) },
@@ -277,7 +277,8 @@ module Timekeeping
         SQL
         export_source
       ]
-      list.concat(staff_sources) unless @supervisor
+      list.concat(company_sources) unless @supervisor
+      list.concat(reviewer_sources) if @access.audience == :staff
       list.map { |fragment| sql(fragment.squish, binds) }
     end
 
@@ -306,24 +307,31 @@ module Timekeeping
       SQL
     end
 
-    def staff_sources
+    def reviewer_sources
+      [
+        <<~SQL,
+          SELECT rr.assigned_at, 'reviewer_on'::text, rr.id, 'access'::text, 'reviewer_assigned'::text, rr.assigned_by_user_id, NULL::bigint,
+            NULL::bigint, rr.review_group_id, rr.user_id, NULL::bigint, NULL::text, NULL::text
+          FROM timekeeping_review_group_reviewers rr WHERE rr.company_id = :company_id AND rr.review_group_id IN (:group_ids)
+        SQL
+        <<~SQL
+          SELECT rr.revoked_at, 'reviewer_off'::text, rr.id, 'access'::text, 'reviewer_revoked'::text, rr.revoked_by_user_id, NULL::bigint,
+            NULL::bigint, rr.review_group_id, rr.user_id, NULL::bigint, NULL::text, NULL::text
+          FROM timekeeping_review_group_reviewers rr
+          WHERE rr.company_id = :company_id AND rr.review_group_id IN (:group_ids) AND rr.revoked_at IS NOT NULL
+        SQL
+      ]
+    end
+
+    # Both group events use the same catalog IDs as the filter options.
+    # The internal group for unassigned shifts never generated a user action.
+    def company_sources
       [
         <<~SQL,
           SELECT k.occurred_at, 'kiosk_lock'::text, k.id, 'kiosk'::text, ('kiosk_' || k.kind)::text, k.actor_user_id, NULL::bigint, NULL::bigint,
             NULL::bigint, NULL::bigint, k.kiosk_device_id, NULL::text,
             concat_ws(' ', 'Scope:', replace(k.scope, '_', ' '), CASE WHEN k.trigger IS NOT NULL THEN concat('(', replace(k.trigger, '_', ' '), ')') END)
           FROM timekeeping_kiosk_lock_events k WHERE k.company_id = :company_id
-        SQL
-        <<~SQL,
-          SELECT rr.assigned_at, 'reviewer_on'::text, rr.id, 'access'::text, 'reviewer_assigned'::text, rr.assigned_by_user_id, NULL::bigint,
-            NULL::bigint, rr.review_group_id, rr.user_id, NULL::bigint, NULL::text, NULL::text
-          FROM timekeeping_review_group_reviewers rr WHERE rr.company_id = :company_id AND rr.review_group_id IN (:group_ids)
-        SQL
-        <<~SQL,
-          SELECT rr.revoked_at, 'reviewer_off'::text, rr.id, 'access'::text, 'reviewer_revoked'::text, rr.revoked_by_user_id, NULL::bigint,
-            NULL::bigint, rr.review_group_id, rr.user_id, NULL::bigint, NULL::text, NULL::text
-          FROM timekeeping_review_group_reviewers rr
-          WHERE rr.company_id = :company_id AND rr.review_group_id IN (:group_ids) AND rr.revoked_at IS NOT NULL
         SQL
         <<~SQL,
           SELECT wa.assigned_at, 'assignment'::text, wa.id, 'access'::text, 'worker_assigned'::text, wa.assigned_by_user_id, wa.employee_id,

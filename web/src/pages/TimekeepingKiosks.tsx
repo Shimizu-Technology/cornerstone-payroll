@@ -1,3 +1,5 @@
+import { ManagementAudience, type ManagementProps } from '@/components/timekeeping/ManagementAudience';
+import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { PageSkeleton } from '@/components/ui/skeleton';
 import { Link, useSearchParams } from 'react-router';
@@ -5,9 +7,8 @@ import { KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
 import { Button } from '@/components/ui/button';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
-import { staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
+import { staffKioskPinHelpApi, clientKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import {
-  timekeepingKiosksApi,
   type AdminKioskDevice,
   type CreateKioskDeviceResponse,
   type KioskPinSlip,
@@ -32,7 +33,16 @@ function readTab(value: string | null): KioskTab {
   return TABS.includes(value as KioskTab) ? value as KioskTab : 'devices';
 }
 
-export default function TimekeepingKiosks() {
+export default function TimekeepingKiosks({ audience = 'staff' }: ManagementProps) {
+  return (
+    <ManagementAudience value={audience}>
+      <KiosksPage audience={audience} />
+    </ManagementAudience>
+  );
+}
+
+function KiosksPage({ audience = 'staff' }: ManagementProps) {
+  const timekeepingKiosksApi = useKiosksApi();
   const [workspace, setWorkspace] = useState<TimekeepingKiosksWorkspace | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -123,7 +133,7 @@ export default function TimekeepingKiosks() {
     } finally {
       if (!silent && seq === loadSeqRef.current) setLoading(false);
     }
-  }, [notify]);
+  }, [notify, timekeepingKiosksApi]);
 
   const reloadWorkspace = useCallback(async () => {
     setPinHelpRefresh((count) => count + 1);
@@ -180,7 +190,7 @@ export default function TimekeepingKiosks() {
       stopped = true;
       window.clearInterval(timer);
     };
-  }, [waitingDeviceId, waitingUntil, loadWorkspace]);
+  }, [waitingDeviceId, waitingUntil, loadWorkspace, timekeepingKiosksApi]);
 
   async function handleCreateDevice(event: FormEvent) {
     event.preventDefault();
@@ -281,7 +291,7 @@ export default function TimekeepingKiosks() {
       }
       return false;
     }
-  }, [reloadWorkspace, notify, showSlips]);
+  }, [reloadWorkspace, notify, showSlips, timekeepingKiosksApi]);
 
   const switchToWorkerCode = useCallback(async (): Promise<boolean> => {
     try {
@@ -293,7 +303,7 @@ export default function TimekeepingKiosks() {
       notify('error', errorText(err, 'Unable to switch the sign-in setting.'));
       return false;
     }
-  }, [reloadWorkspace, notify]);
+  }, [reloadWorkspace, notify, timekeepingKiosksApi]);
 
   const handleSettingsSaved = useCallback(async (response: UpdateKioskSettingsResponse) => {
     // The accepted response is the truth even if the refresh below fails.
@@ -601,7 +611,7 @@ export default function TimekeepingKiosks() {
         </div>
       )}
 
-      <KioskPinHelpPanel helpApi={staffKioskPinHelpApi} audience="staff" refreshKey={pinHelpRefresh} />
+      <KioskPinHelpPanel helpApi={audience === 'client' ? clientKioskPinHelpApi : staffKioskPinHelpApi} audience={audience} refreshKey={pinHelpRefresh} />
 
       <PinSlipsDialog slips={slips} onClose={() => setSlips(null)} />
     </div>
