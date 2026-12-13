@@ -365,7 +365,7 @@ export default function TimekeepingAssignments({ audience = 'staff' }: { audienc
       <div>
         <h1 className="text-2xl font-semibold">Work schedules</h1>
         <p className="mt-1 text-sm text-neutral-600">
-          Assign representative schedules, sites, review groups, and work categories for demo timekeeping. Archived choices stay out of new work while preserving historical evidence.
+          Set up schedules, sites, review groups, and work categories for your team. Archived choices stay out of new shifts while keeping past records intact.
         </p>
       </div>
 

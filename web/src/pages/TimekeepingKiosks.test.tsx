@@ -835,7 +835,7 @@ describe('TimekeepingKiosks', () => {
 
       // Dirty settings form -> pauses live refresh
       openTab(/Settings/);
-      const mealCheckbox = await screen.findByRole('checkbox', { name: /Meal break/ });
+      const mealCheckbox = await screen.findByRole('checkbox', { name: /Lunch break/ });
       fireEvent.click(mealCheckbox);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(90_000);

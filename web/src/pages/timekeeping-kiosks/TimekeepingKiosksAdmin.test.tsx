@@ -238,9 +238,11 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(save.disabled).toBe(true);
 
       fireEvent.click(screen.getByRole('radio', { name: /PIN only/ }));
-      fireEvent.click(screen.getByRole('checkbox', { name: /Meal break/ }));
+      fireEvent.click(screen.getByRole('checkbox', { name: /Lunch break/ }));
       expect((screen.getByRole('checkbox', { name: /On-duty/i }) as HTMLInputElement).checked).toBe(true);
       expect(screen.getByText(/These options also apply to the phone clock/)).toBeTruthy();
+      expect(screen.getByRole('link', { name: 'Timekeeping policy' }).getAttribute('href')).toBe('/companies/1/operating-profile');
+      expect(screen.queryByRole('checkbox', { name: /Meal break/ })).toBeNull();
       fireEvent.click(save);
 
       await waitFor(() => {
@@ -308,13 +310,13 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
 
       renderPage('/timekeeping-kiosks?tab=settings');
       await screen.findByText('Sign-in settings');
-      fireEvent.click(screen.getByRole('checkbox', { name: /Meal break/ }));
+      fireEvent.click(screen.getByRole('checkbox', { name: /Lunch break/ }));
       fireEvent.click(screen.getByRole('radio', { name: /PIN only/ }));
       fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
       await screen.findByText('Some workers need a new PIN before the switch');
       fireEvent.click(await screen.findByRole('button', { name: /Give PINs to workers who need one/ }));
       await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
-      expect((screen.getByRole('checkbox', { name: /Meal break/ }) as HTMLInputElement).checked).toBe(false);
+      expect((screen.getByRole('checkbox', { name: /Lunch break/ }) as HTMLInputElement).checked).toBe(false);
       expect((screen.getByRole('radio', { name: /PIN only/ }) as HTMLInputElement).checked).toBe(true);
     });
 

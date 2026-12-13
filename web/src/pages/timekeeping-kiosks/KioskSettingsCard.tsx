@@ -1,5 +1,7 @@
 import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router';
+import { companyOperatingProfilePath } from '@/lib/routes';
 import { KeyRound, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -54,7 +56,7 @@ const modes = (
 
 const BREAKS: Array<{ value: KioskBreakType; label: string; help: string }> = [
   { value: 'paid_rest', label: 'Rest break', help: 'A short break · paid' },
-  { value: 'unpaid_meal', label: 'Meal break', help: 'Paid if shorter than the company minimum or the worker does any work' },
+  { value: 'unpaid_meal', label: 'Lunch break', help: 'Paid if shorter than the company minimum or the worker does any work' },
   { value: 'on_duty_meal', label: 'On-duty meal', help: 'Always paid' },
 ];
 
@@ -281,7 +283,7 @@ export function KioskSettingsCard({ workspace, editBreaks = true, onSaved, onGiv
             ))}
           </div>
           <p className="mt-2 text-xs text-neutral-600">
-            These options also apply to the phone clock. Set break lengths in Timekeeping policy. A lunch is unpaid only when the worker confirms they did no work for the entire break and met the company minimum.
+            These options also apply to the phone clock. Set break lengths in <Link to={companyOperatingProfilePath(workspace.company_id)} className="font-medium text-primary-700 underline">Timekeeping policy</Link>. A lunch is unpaid only when the worker confirms they did no work for the entire break and met the company minimum.
           </p>
           {breakTypes.length === 0 && (
             <p className="mt-1 text-xs text-neutral-700">Workers can’t start breaks at the time clock.</p>
