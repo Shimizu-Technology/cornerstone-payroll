@@ -196,21 +196,24 @@ module CertifiedPayroll
       record.status = status
     end
 
-    def persist!(record)
+    def persist!(record, overlap_message: "That layer overlaps another layer of the same regime on this project.")
       record.save!
     rescue ActiveRecord::RecordInvalid => error
       raise Invalid.new(error.record.errors.full_messages.to_sentence, details: error.record.errors.to_hash)
     rescue ActiveRecord::RecordNotUnique
       raise Conflict, "Another record already uses that code, name or link. Reload and try again."
+    rescue ActiveRecord::CheckViolation => error
+      # The database guards (CertifiedPayrollGuards) word their refusals for people.
+      raise Conflict, error.cause.try(:result)&.error_field(PG::Result::PG_DIAG_MESSAGE_PRIMARY).presence || "That change isn't allowed."
     rescue ActiveRecord::StatementInvalid => error
       raise unless error.cause.is_a?(PG::ExclusionViolation)
 
-      raise Conflict, "That layer overlaps another layer of the same regime on this project."
+      raise Conflict, overlap_message
     end
 
     # A create records every value; an update records the changed fields with
     # their values before and after.
-    def audit!(company, actor, switch, action, record, created: false, **extra)
+    def audit!(company, actor, switch, action, record, created: false, subject: nil, **extra)
       if created
         values = record.attributes.except(*AUDIT_IGNORED)
         metadata = { changed_fields: values.keys.sort, after_values: values }
@@ -219,10 +222,10 @@ module CertifiedPayroll
         metadata = { changed_fields: changes.keys.sort, before_values: changes.transform_values(&:first),
                      after_values: changes.transform_values(&:last) }
       end
-      audit_record!(company, actor, switch, action, record, metadata.merge(extra))
+      audit_record!(company, actor, switch, action, record, metadata.merge(extra), subject: subject)
     end
 
-    def audit_record!(company, actor, switch, action, record, metadata)
+    def audit_record!(company, actor, switch, action, record, metadata, subject: nil)
       AuditLog.record!(
         user: actor,
         company_id: company.id,
@@ -230,7 +233,7 @@ module CertifiedPayroll
         action: action,
         record_type: record.class.name,
         record_id: record.id,
-        subject_name: record.try(:name) || record.try(:regime_key),
+        subject_name: subject || record.try(:name) || record.try(:regime_key),
         event_category: "activity",
         metadata: metadata.merge(module_switch_id: switch.id)
       )

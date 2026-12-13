@@ -79,6 +79,7 @@ module DatabaseIntegrity
     TaxClientPortalCoreGuards::GUARD_FUNCTION_NAME => TaxClientPortalCoreGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     CertifiedPayrollGuards::TRIGGER_FUNCTION_NAME => CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     **CertifiedPayrollGuards::PROJECT_TRIGGER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    **CertifiedPayrollGuards::WD_TRIGGER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     TaxIntakeGuards::GUARD_FUNCTION_NAME => TaxIntakeGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     LegacyTaxIdMappingGuards::GUARD_FUNCTION_NAME => LegacyTaxIdMappingGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     TimekeepingWorkLineGuards::NATIVE_ID_FUNCTION_NAME => TimekeepingWorkLineGuards::TRIGGER_FUNCTION_ATTRIBUTES,
@@ -188,6 +189,7 @@ module DatabaseIntegrity
       TaxClientPortalCoreGuards.schema_sql(schema) +
       CertifiedPayrollGuards.schema_sql(schema) +
       CertifiedPayrollGuards.project_schema_sql +
+      CertifiedPayrollGuards.wd_schema_sql(schema) +
       TaxIntakeGuards.schema_sql(schema, include_legacy_source_id: true) +
       LegacyTaxIdMappingGuards.schema_sql(schema) +
       LegacyTaxRedirectGuards.schema_sql(schema)

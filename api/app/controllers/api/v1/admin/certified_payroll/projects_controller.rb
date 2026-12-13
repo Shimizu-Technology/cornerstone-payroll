@@ -8,10 +8,14 @@ module Api
           def index
             projects = CertifiedPayrollProject.where(company_id: current_company.id)
               .includes(:timekeeping_site, :regimes).ordered.to_a
+            counts = ::CertifiedPayroll::SetupPresenter.determination_counts_for(projects.flat_map(&:regimes))
             render json: {
               can_manage: can_manage?,
               options: ::CertifiedPayroll::SetupPresenter.options(current_company),
-              projects: projects.map { |project| ::CertifiedPayroll::SetupPresenter.project(project, regimes: project.regimes.sort_by { |r| [ r.effective_on, r.regime_key, r.id ] }) }
+              projects: projects.map do |project|
+                ::CertifiedPayroll::SetupPresenter.project(project, regimes: project.regimes.sort_by { |r| [ r.effective_on, r.regime_key, r.id ] },
+                  determination_counts: counts)
+              end
             }
           end
 

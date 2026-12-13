@@ -1,4 +1,4 @@
-import api, { ApiError } from '@/services/api';
+import api, { ApiError, type BlobDownload } from '@/services/api';
 
 export type CertifiedPayrollRegimeKey = 'federal_dbra' | 'govguam_5gca_5801' | 'govguam_ch55' | 'guam_h2b_ccpwr';
 export type CertifiedPayrollProjectStatus = 'active' | 'completed' | 'archived';
@@ -16,6 +16,10 @@ export interface CertifiedPayrollRegime {
   paid_holidays_per_year_required: number;
   effective_on: string;
   ends_on: string | null;
+  /** False for the H-2B layer, which takes its rates from the Guam CCPWR schedule. */
+  takes_wage_determination: boolean;
+  /** A layer with any wage determination can't be removed, only ended. */
+  wage_determination_count: number;
 }
 
 export interface CertifiedPayrollProjectRecord {
@@ -54,6 +58,92 @@ export interface CertifiedPayrollClassificationRecord {
   timekeeping_work_category_name: string | null;
   guam_ccpwr_occupation_key: string | null;
   archived_at: string | null;
+}
+
+export type WdSourceType = 'sam_dba' | 'sam_sca_govguam' | 'gdol_ch55';
+export type WdConstructionType = 'building' | 'heavy' | 'highway' | 'residential' | 'multi' | 'service_procurement';
+export type WdChangeReason = 'initial_award' | 'option_exercise' | 'annual_anniversary' | 'renewal' | 'scope_modification' | 'conformance';
+export type ConformanceStatus = 'none' | 'pending_dol' | 'approved' | 'denied';
+
+export interface WdRateRecord {
+  id: number;
+  wage_determination_id: number;
+  classification_id: number;
+  classification_code: string;
+  classification_name: string;
+  classification_archived: boolean;
+  /** Dollars per hour as a plain decimal string, for example "11.45". */
+  basic_hourly_rate: string;
+  fringe_hourly_rate: string;
+  is_conformance: boolean;
+  conformance_sf1444_status: ConformanceStatus;
+  conformance_retroactive_from: string | null;
+}
+
+export interface WageDeterminationRecord {
+  id: number;
+  project_id: number;
+  project_regime_id: number;
+  label: string;
+  wd_number: string;
+  modification_number: string;
+  wd_source_type: WdSourceType;
+  construction_type: WdConstructionType | null;
+  effective_on: string;
+  ends_on: string | null;
+  change_reason: WdChangeReason;
+  source_url: string | null;
+  document: { filename: string; byte_size: number; sha256: string; uploaded_at: string | null } | null;
+  rates: WdRateRecord[];
+}
+
+export interface WageDeterminationsResponse {
+  can_manage: boolean;
+  wage_determinations: WageDeterminationRecord[];
+  /** Active classifications, for choosing a rate's trade. */
+  classifications: CertifiedPayrollClassificationRecord[];
+}
+
+export interface WageDeterminationInput {
+  project_regime_id?: number;
+  wd_number?: string;
+  modification_number?: string;
+  construction_type?: WdConstructionType | null;
+  effective_on?: string;
+  ends_on?: string | null;
+  change_reason?: WdChangeReason;
+  source_url?: string | null;
+}
+
+export interface WdRateInput {
+  classification_id?: number;
+  basic_hourly_rate?: string;
+  fringe_hourly_rate?: string;
+  is_conformance?: boolean;
+  conformance_sf1444_status?: ConformanceStatus;
+  conformance_retroactive_from?: string | null;
+}
+
+export type RateImportAction = 'add' | 'update' | 'unchanged' | null;
+
+export interface RateImportRow {
+  line: number;
+  classification_id: number | null;
+  classification_code: string | null;
+  classification_name: string | null;
+  action: RateImportAction;
+  error: string | null;
+  basic_hourly_rate: string | null;
+  fringe_hourly_rate: string | null;
+  previous_basic_hourly_rate: string | null;
+  previous_fringe_hourly_rate: string | null;
+}
+
+export interface RateImportPreview {
+  can_import: boolean;
+  counts: { add: number; update: number; unchanged: number };
+  errors: Array<{ line: number; message: string }>;
+  rows: RateImportRow[];
 }
 
 export interface CertifiedPayrollOptions {
@@ -109,6 +199,7 @@ export interface CertifiedPayrollClassificationInput {
 }
 
 const BASE = '/admin/certified_payroll';
+const wdPath = (projectId: number, wdId?: number): string => `${BASE}/projects/${projectId}/wage_determinations${wdId === undefined ? '' : `/${wdId}`}`;
 
 /** The server answers 403 with this code on every endpoint while the module is off for the company. */
 export function isCertifiedPayrollOff(problem: unknown): boolean {
@@ -138,6 +229,42 @@ export const certifiedPayrollApi = {
   },
   removeRegime(companyId: number, projectId: number, regimeId: number) {
     return api.delete<void>(`${BASE}/projects/${projectId}/regimes/${regimeId}`, { companyId });
+  },
+  listWageDeterminations(companyId: number, projectId: number, signal?: AbortSignal): Promise<WageDeterminationsResponse> {
+    return api.get<WageDeterminationsResponse>(wdPath(projectId), undefined, { companyId, signal });
+  },
+  createWageDetermination(companyId: number, projectId: number, payload: WageDeterminationInput): Promise<{ wage_determination: WageDeterminationRecord }> {
+    return api.post<{ wage_determination: WageDeterminationRecord }>(wdPath(projectId), payload, { companyId });
+  },
+  updateWageDetermination(companyId: number, projectId: number, wdId: number, payload: WageDeterminationInput): Promise<{ wage_determination: WageDeterminationRecord }> {
+    return api.patch<{ wage_determination: WageDeterminationRecord }>(wdPath(projectId, wdId), payload, { companyId });
+  },
+  uploadWageDeterminationDocument(companyId: number, projectId: number, wdId: number, file: File): Promise<{ wage_determination: WageDeterminationRecord }> {
+    const form = new FormData();
+    form.append('file', file);
+    return api.postForm<{ wage_determination: WageDeterminationRecord }>(`${wdPath(projectId, wdId)}/document`, form, { companyId });
+  },
+  downloadWageDeterminationDocument(companyId: number, projectId: number, wdId: number): Promise<BlobDownload> {
+    return api.getBlobWithParams(`${wdPath(projectId, wdId)}/document`, undefined, { companyId });
+  },
+  addRate(companyId: number, projectId: number, wdId: number, payload: WdRateInput): Promise<{ rate: WdRateRecord }> {
+    return api.post<{ rate: WdRateRecord }>(`${wdPath(projectId, wdId)}/rates`, payload, { companyId });
+  },
+  updateRate(companyId: number, projectId: number, wdId: number, rateId: number, payload: WdRateInput): Promise<{ rate: WdRateRecord }> {
+    return api.patch<{ rate: WdRateRecord }>(`${wdPath(projectId, wdId)}/rates/${rateId}`, payload, { companyId });
+  },
+  removeRate(companyId: number, projectId: number, wdId: number, rateId: number): Promise<void> {
+    return api.delete<void>(`${wdPath(projectId, wdId)}/rates/${rateId}`, { companyId });
+  },
+  /** Reads and checks pasted rates without saving anything. */
+  previewRateImport(companyId: number, projectId: number, wdId: number, text: string): Promise<{ import: RateImportPreview; committed: false }> {
+    return api.post<{ import: RateImportPreview; committed: false }>(`${wdPath(projectId, wdId)}/rates/import`, { text }, { companyId });
+  },
+  /** Saves every row, or none when any row has an error. */
+  commitRateImport(companyId: number, projectId: number, wdId: number, text: string): Promise<{ import: RateImportPreview; committed: true; wage_determination: WageDeterminationRecord }> {
+    return api.post<{ import: RateImportPreview; committed: true; wage_determination: WageDeterminationRecord }>(
+      `${wdPath(projectId, wdId)}/rates/import`, { text, commit: true }, { companyId },
+    );
   },
   listClassifications(companyId: number, signal?: AbortSignal) {
     return api.get<CertifiedPayrollClassificationsResponse>(`${BASE}/classifications`, undefined, { companyId, signal });

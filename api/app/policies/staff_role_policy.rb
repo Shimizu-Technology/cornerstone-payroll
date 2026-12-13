@@ -228,6 +228,8 @@ class StaffRolePolicy
     # Certified payroll setup (CP-0.3): reading is payroll operations, changing it is client configuration.
     "api/v1/admin/certified_payroll/projects" => :manage_client_configuration,
     "api/v1/admin/certified_payroll/regimes" => :manage_client_configuration,
+    "api/v1/admin/certified_payroll/wage_determinations" => :manage_client_configuration,
+    "api/v1/admin/certified_payroll/wd_rates" => :manage_client_configuration,
     "api/v1/admin/certified_payroll/classifications" => :manage_client_configuration
   }.freeze
 
@@ -249,6 +251,8 @@ class StaffRolePolicy
     "api/v1/admin/certified_payroll/projects#index" => :payroll_operations,
     "api/v1/admin/certified_payroll/projects#show" => :payroll_operations,
     "api/v1/admin/certified_payroll/classifications#index" => :payroll_operations,
+    "api/v1/admin/certified_payroll/wage_determinations#index" => :payroll_operations,
+    "api/v1/admin/certified_payroll/wage_determinations#download_document" => :payroll_operations,
     "api/v1/admin/company_credential_types#index" => :payroll_operations,
     "api/v1/admin/company_credential_types#create" => :manage_client_configuration,
     "api/v1/admin/company_credential_types#update" => :manage_client_configuration,

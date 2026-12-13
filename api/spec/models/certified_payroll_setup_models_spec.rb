@@ -197,7 +197,10 @@ RSpec.describe "Certified payroll projects, regimes and classifications" do
       layer.reload
       db_error(ActiveRecord::StatementInvalid, /keeps its project and regime/) { layer.update_columns(project_id: other_project.id) }
       layer.reload.update!(ends_on: Date.new(2026, 12, 31))
-      db_error(ActiveRecord::StatementInvalid, /cannot be truncated/) { ApplicationRecord.connection.execute("TRUNCATE certified_payroll_project_regimes") }
+      # CASCADE because the wage determination table (CP-0.4) now references the layers.
+      db_error(ActiveRecord::StatementInvalid, /certified_payroll_project_regimes cannot be truncated/) do
+        ApplicationRecord.connection.execute("TRUNCATE certified_payroll_project_regimes CASCADE")
+      end
       expect { layer.destroy! }.to change(described_class, :count).by(-1)
     end
 
