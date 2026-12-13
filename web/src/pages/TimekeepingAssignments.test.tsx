@@ -392,6 +392,14 @@ describe('TimekeepingAssignments', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('describes the page in plain words with no demo wording', async () => {
+    vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace').mockResolvedValue(workspaceFixture);
+
+    render(<TimekeepingAssignments />);
+    const subtitle = await screen.findByText(/Set up schedules, sites, review groups, and work categories for your team/);
+    expect(subtitle.textContent).not.toMatch(/demo/i);
+  });
+
   it('shows switched-off alert when Phone clock is off', async () => {
     vi.spyOn(timekeepingAssignmentsApi, 'getWorkspace').mockRejectedValue(
       new ApiError('Phone clock is switched off', 404),
