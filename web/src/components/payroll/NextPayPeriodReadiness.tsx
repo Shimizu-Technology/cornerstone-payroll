@@ -70,7 +70,7 @@ export function NextPayPeriodReadiness({ companyId, onNavigate, showCompany = fa
     return (
       <div role="status" className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-white p-4 text-sm text-neutral-700 ${className ?? ''}`}>
         <span>Couldn't check whether the next pay period is ready.</span>
-        <Button variant="outline" size="sm" onClick={() => void load()}>Try again</Button>
+        <Button variant="outline" onClick={() => void load()}>Try again</Button>
       </div>
     );
   }
@@ -118,16 +118,16 @@ export function NextPayPeriodReadiness({ companyId, onNavigate, showCompany = fa
                     </div>
                     <div className="flex shrink-0 flex-wrap gap-2">
                       {alert.state === 'needs_publication' && alert.can_publish && (
-                        <Button size="sm" loading={publishing === alert.key} loadingLabel="Publishing…" disabled={publishing !== null} onClick={() => void publish(alert)}>
+                        <Button loading={publishing === alert.key} loadingLabel="Publishing…" disabled={publishing !== null} onClick={() => void publish(alert)}>
                           Publish cutoff
                         </Button>
                       )}
                       {openPath ? (
-                        <Button size="sm" variant={alert.state === 'needs_publication' && alert.can_publish ? 'outline' : 'primary'} onClick={() => onNavigate(alert, openPath)}>
+                        <Button variant={alert.state === 'needs_publication' && alert.can_publish ? 'outline' : 'primary'} onClick={() => onNavigate(alert, openPath)}>
                           Open pay run
                         </Button>
                       ) : (
-                        <Button size="sm" onClick={() => onNavigate(alert, createPayRunPath(alert))}>Create pay run</Button>
+                        <Button onClick={() => onNavigate(alert, createPayRunPath(alert))}>Create pay run</Button>
                       )}
                     </div>
                   </div>
