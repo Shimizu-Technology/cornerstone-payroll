@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
-import { ArrowLeft, CheckCheck, Download, Pencil, Send, Trash2 } from 'lucide-react';
+import { ArrowLeft, CheckCheck, Download, Pencil, Printer, Send, Trash2 } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
@@ -11,6 +11,7 @@ import { TransmittalFormDialog } from '@/components/tax/transmittals/Transmittal
 import { TransmittalStatusBadge } from '@/components/tax/transmittals/TransmittalStatusBadge';
 import { transmittalProblem } from '@/components/tax/transmittals/transmittalCopy';
 import { formatDate } from '@/lib/display-date';
+import { printBlob } from '@/lib/print-blob';
 import { saveBlob } from '@/lib/save-blob';
 import {
   formatCents, guamDateTime, TAX_TRANSMITTALS_PATH, taxClientPath, taxReturnPath, TRANSMITTAL_ITEM_KIND_LABELS,
@@ -43,6 +44,9 @@ export function TaxTransmittalDetail(): ReactElement {
   const [notice, setNotice] = useState<string | undefined>(() => ((location.state as { created?: boolean } | null)?.created ? 'Draft created. Add anything missing, then mark it sent when it’s handed over.' : undefined));
   const [busy, run] = useSingleFlight();
   const [downloading, download] = useSingleFlight();
+  const [printing, print] = useSingleFlight();
+  const printCleanup = useRef<(() => void) | null>(null);
+  useEffect(() => () => printCleanup.current?.(), []);
 
   // Another transmittal opened: drop the one on screen (and its dialogs) so
   // none of its actions run while the next one loads.
@@ -99,6 +103,20 @@ export function TaxTransmittalDetail(): ReactElement {
     });
   }
 
+  function printPdf(): void {
+    if (!transmittal) return;
+    void print(async () => {
+      setProblem(undefined);
+      try {
+        const file = await taxWorkApi.downloadTransmittalPdf(transmittal.id);
+        printCleanup.current?.();
+        printCleanup.current = printBlob(file.blob);
+      } catch (error) {
+        setProblem(transmittalProblem(error, 'The PDF couldn’t be opened for printing.'));
+      }
+    });
+  }
+
   return (
     <div className="mx-auto max-w-4xl space-y-5">
       <Link to={TAX_TRANSMITTALS_PATH} className="inline-flex min-h-11 items-center gap-1.5 rounded-full pr-3 text-sm font-semibold text-neutral-700 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
@@ -126,6 +144,7 @@ export function TaxTransmittalDetail(): ReactElement {
             </div>
             <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
               <Button type="button" variant="outline" loading={downloading} onClick={downloadPdf}><Download aria-hidden="true" className="mr-2 h-4 w-4" />Download PDF</Button>
+              <Button type="button" variant="outline" loading={printing} onClick={printPdf}><Printer aria-hidden="true" className="mr-2 h-4 w-4" />Print</Button>
               {transmittal.status === 'draft' && (
                 <span className="flex flex-col gap-1 sm:items-end">
                   <Button type="button" disabled={transmittal.items.length === 0} aria-describedby={transmittal.items.length === 0 ? 'transmittal-send-hint' : undefined} onClick={() => { setConfirmError(undefined); setConfirm('sent'); }}><Send aria-hidden="true" className="mr-2 h-4 w-4" />Mark as sent</Button>
@@ -152,7 +171,7 @@ export function TaxTransmittalDetail(): ReactElement {
               )}
             </div>
             <dl className="mt-3 grid gap-4 sm:grid-cols-3">
-              <DetailItem label="Date (Guam, ChST)" value={formatDate(transmittal.transmittal_date)} />
+              <DetailItem label="Date" value={formatDate(transmittal.transmittal_date)} />
               <DetailItem label="Recipient" value={transmittal.recipient_name ?? 'Not named'} />
               <DetailItem label="Recipient email" value={transmittal.recipient_email ?? 'None'} />
               <DetailItem label="Sent" value={transmittal.sent_at ? guamDateTime(transmittal.sent_at) : 'Not yet'} />

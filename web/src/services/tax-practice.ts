@@ -20,6 +20,10 @@ export interface TaxPracticeContext {
   user_id: number;
   grant_id: number;
   tax_role: TaxStaffRoleName;
+  /** org.tax_practice.client_portal is on: Staff Portal Access shows only then (#990). */
+  client_portal_active?: boolean;
+  /** org.tax_practice.public_intake is on: Intake review shows only then (#991). */
+  public_intake_active?: boolean;
 }
 
 export interface TaxClientSummary {
@@ -273,6 +277,9 @@ export interface TaxStageReference {
 
 export interface TaxPersonReference { id: number | null; name: string }
 
+/** One active Tax staff member from the firm directory, for preparer and reviewer pickers. */
+export interface TaxStaffMember { id: number; name: string; tax_role: TaxPracticeContext['tax_role'] }
+
 export interface TaxNoticeRouting {
   handled_in_tax_practice: string[];
   payroll_agency_notice_forms: string[];
@@ -507,6 +514,8 @@ const returnPath = (id: number) => `${base}/returns/${id}`;
 
 export const taxPracticeApi = {
   context: (signal?: AbortSignal) => api.get<TaxPracticeContext>(`${base}/context`, undefined, { signal }),
+  listStaffMembers: async (signal?: AbortSignal): Promise<TaxStaffMember[]> =>
+    (await api.get<{ staff_members: TaxStaffMember[] }>(`${base}/staff_members`, undefined, { signal })).staff_members,
 
   listClients: async (
     params: { q?: string; client_type?: TaxClientType; archived?: TaxArchiveFilter; page?: number; per_page?: number },
@@ -662,6 +671,9 @@ export const taxPracticeApi = {
   documentDownloadUrl: (returnId: number, id: number, disposition: 'attachment' | 'inline' = 'attachment') =>
     api.post<{ url: string; disposition: string; expires_in: number; expires_at: string }>(
       `${returnPath(returnId)}/documents/${id}/download_url`, { disposition }),
+  /** Re-queues a document whose malware scan ended in error (never infected/clean, never marks clean). */
+  rescanDocument: (returnId: number, id: number) =>
+    api.post<{ document: TaxDocument }>(`${returnPath(returnId)}/documents/${id}/rescan`).then((response) => response.document),
   deleteDocument: (returnId: number, id: number) =>
     api.delete<{ document: TaxDocument & { deleted: true }; storage_purged: boolean }>(`${returnPath(returnId)}/documents/${id}`),
 

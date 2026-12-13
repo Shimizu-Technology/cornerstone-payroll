@@ -7,8 +7,11 @@
 #
 # While the legacy Tax app is still the timekeeping master, this stays off for
 # every live organization: it runs only for a demo organization, or once the
-# native timekeeping switchover (p4.05, flipped at the p4.08 cutover) makes the
-# platform the master. Both the enqueue and the job check that gate.
+# organization's Tax Practice timekeeping master (p4.05, TaxPracticeNativeMaster,
+# turned on at the p4.08 cutover) makes the platform the master. Both the
+# enqueue and the job check that gate. With the master on, a catalog change
+# also refreshes the practice company's client, category and task choices
+# (TimekeepingNativePracticeChoicesSyncJob).
 #
 # A synced category carries a code naming its source (TAXSVC-<id> for a
 # service type, TAXTASK-<id> for a task). A full reconcile creates, renames,
@@ -22,6 +25,7 @@ module TaxServiceCatalogSync
   # Codes match case-insensitively, like idx_timekeeping_work_categories_active_code,
   # so a hand-typed "taxsvc-5" is treated as the synced category it collides with.
   SYNCED_CODE = /\A(?:#{TYPE_CODE_PREFIX}|#{TASK_CODE_PREFIX})\d+\z/i
+  SUPPRESSED_KEY = :tax_service_catalog_sync_suppressed
 
   Result = Data.define(:created, :renamed, :reactivated, :archived, :skipped)
 
@@ -31,14 +35,34 @@ module TaxServiceCatalogSync
     organization.present? && organization.active? && (organization.demo? || native_timekeeping_master?(organization))
   end
 
-  # p4.05 replaces this with the organization's reader switchover flag. Until
-  # then the legacy Tax app is the master for every live organization.
-  def native_timekeeping_master?(_organization)
-    false
+  # The organization's Tax Practice timekeeping master switch (p4.05). Off for
+  # every live organization until the p4.08 cutover.
+  def native_timekeeping_master?(organization)
+    TaxPracticeNativeMaster.enabled?(organization)
   end
 
-  # Called after a catalog change commits. Returns whether a sync was queued.
+  # Runs the block with enqueue refusing every organization, so the Phase 4
+  # historical import (#994) never pushes a legacy catalog into live
+  # timekeeping before the native switchover, whatever enabled_for? says.
+  def suppressed
+    previous = ActiveSupport::IsolatedExecutionState[SUPPRESSED_KEY]
+    ActiveSupport::IsolatedExecutionState[SUPPRESSED_KEY] = true
+    yield
+  ensure
+    ActiveSupport::IsolatedExecutionState[SUPPRESSED_KEY] = previous
+  end
+
+  def suppressed?
+    ActiveSupport::IsolatedExecutionState[SUPPRESSED_KEY] == true
+  end
+
+  # Called after a catalog change commits. Returns whether a category sync was
+  # queued; with the Tax Practice timekeeping master on, it also queues the
+  # practice company's choices refresh.
   def enqueue(organization, actor:)
+    return false if suppressed?
+
+    TimekeepingNativePracticeChoicesSyncJob.enqueue(organization)
     return false unless enabled_for?(organization) && organization.primary_company_id && actor&.id
 
     TaxServiceCatalogSyncJob.perform_later(organization.id, actor.id)

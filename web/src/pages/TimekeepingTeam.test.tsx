@@ -60,6 +60,11 @@ const activity: TeamActivity = {
     { employee_id: 77, full_name: 'Cora Lim', scheduled_seconds: 0, scheduled_count: 0, worked_seconds: 1_800, shift_count: 1,
       early_count: 0, on_time_count: 0, late_count: 0, unscheduled_count: 1, review_flag_count: 1, currently: 'on_break' },
   ],
+  recordable_workers: [
+    { employee_id: 55, full_name: 'Ana Cruz' },
+    { employee_id: 77, full_name: 'Cora Lim' },
+    { employee_id: 99, full_name: 'Elena Gomez' },
+  ],
   refused_clock_ins: [
     { clock_action_id: '4001', employee_id: 55, full_name: 'Ana Cruz', attempted_at: '2026-12-07T17:30:00+10:00', code: 'scheduled_shift_ended',
       message: 'Your shift ended at 5:00 PM. Ask your manager to record any time you worked after it.', scheduled_shift: shiftSummary, work_recorded: false },
@@ -250,5 +255,50 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     expect(second).not.toBe(first);
     expect(third).toBe(second);
     expect(await screen.findByText(/Recorded 1.5 h for Ana Cruz/)).toBeTruthy();
+  });
+
+  it('lets staff record assisted work for an eligible worker with no activity yet and pre-selects row workers', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue({
+      ...activity,
+      workers: [],
+      refused_clock_ins: [],
+      summary: { ...activity.summary, worker_count: 0, refused_clock_in_count: 0 },
+    });
+    const createEntry = vi.spyOn(timekeepingScheduleApi, 'createStaffAssistedEntry').mockResolvedValue({
+      saved: true,
+      employee_id: 99,
+      shift: { id: '602', clocked_in_at: '2026-12-07T09:00:00+10:00', clocked_out_at: '2026-12-07T12:00:00+10:00', worked_seconds: 10_800 },
+      attendance: null,
+    });
+
+    render(<TimekeepingTeam />);
+    expect(await screen.findByText('No scheduled or worked time this week.')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Record work' }));
+
+    const dialog = await screen.findByRole('dialog');
+    const workerSelect = within(dialog).getByLabelText('Worker') as HTMLSelectElement;
+    expect(Array.from(workerSelect.options).map((option) => option.text)).toEqual([
+      'Choose a worker',
+      'Ana Cruz',
+      'Cora Lim',
+      'Elena Gomez',
+    ]);
+    await user.selectOptions(workerSelect, '99');
+    await user.type(within(dialog).getByLabelText('Started'), '2026-12-07T09:00');
+    await user.type(within(dialog).getByLabelText('Stopped'), '2026-12-07T12:00');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Worked during internet outage');
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+
+    await waitFor(() => expect(createEntry).toHaveBeenCalledTimes(1));
+    expect(createEntry.mock.calls[0][0]).toMatchObject({
+      employee_id: 99,
+      clocked_in_at: '2026-12-07T09:00:00+10:00',
+      clocked_out_at: '2026-12-07T12:00:00+10:00',
+      reason: 'Worked during internet outage',
+      recovery_source: 'missed_punch',
+    });
+    expect(await screen.findByText(/Recorded 3 h for Elena Gomez\. It goes to shift review\./)).toBeTruthy();
   });
 });

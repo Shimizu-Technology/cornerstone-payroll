@@ -1,23 +1,34 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import { TaxAdminRoute, TaxPracticeShell } from './TaxPracticeShell';
+import { useTaxPractice } from './TaxPracticeContext';
 
 const mocks = vi.hoisted(() => ({
   context: vi.fn(),
-  user: { id: 3, role: 'org_admin', organization_name: 'Example Firm', tax_staff: true, tax_workspace_active: true, tax_staff_entrance_url: null as string | null },
+  user: {
+    id: 3, name: 'Avery Demo', role: 'org_admin', organization_id: 1, organization_name: 'Example Firm', tax_staff: true, tax_workspace_active: true,
+    tax_staff_entrance_url: null as string | null, employee_app_url: null as string | null, time_entry_url: null as string | null,
+  },
+  // Without a CompanyProvider (tax-only logins) useCompany answers its defaults.
+  company: { activeOrganizationId: null as number | null, activeOrganizationName: null as string | null, loading: true },
   refreshUser: vi.fn(),
   support: null as string | null,
   leaveSupportView: vi.fn(),
   signOut: vi.fn(),
+  captureException: vi.fn(),
 }));
+
+vi.mock('@/lib/sentry', () => ({ captureException: mocks.captureException }));
 
 vi.mock('@/services/tax-practice', () => ({ taxPracticeApi: { context: mocks.context } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: mocks.user, signOut: mocks.signOut, refreshUser: mocks.refreshUser }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => mocks.company }));
 vi.mock('@/support/grant', () => ({
   get supportToken() { return mocks.support; },
   leaveSupportView: mocks.leaveSupportView,
@@ -30,18 +41,37 @@ function Where() {
   return <p data-testid="where">{location.pathname}</p>;
 }
 
-function renderShell(path = '/tax/clients') {
-  return render(
+function OrganizationPage() {
+  const { organization_name: organizationName } = useTaxPractice();
+  const [clicks, setClicks] = useState(0);
+  return <button type="button" onClick={() => setClicks((value) => value + 1)}>{`${organizationName} page, ${clicks} clicks`}</button>;
+}
+
+function BrokenPage(): never {
+  throw new Error('Broken page');
+}
+
+function shellTree(path = '/tax/clients') {
+  return (
     <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/tax" element={<TaxPracticeShell />}>
+          <Route index element={<p>Tax home</p>} />
           <Route path="clients" element={<p>Client list</p>} />
+          <Route path="returns" element={<OrganizationPage />} />
+          <Route path="stages" element={<p>Stages page</p>} />
+          <Route path="broken" element={<BrokenPage />} />
+          <Route path="settings" element={<TaxAdminRoute><p>Settings page</p></TaxAdminRoute>} />
           <Route path="import" element={<TaxAdminRoute><p>Import page</p></TaxAdminRoute>} />
         </Route>
         <Route path="*" element={<Where />} />
       </Routes>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+}
+
+function renderShell(path = '/tax/clients') {
+  return render(shellTree(path));
 }
 
 const refusal = (code: string, status = 403) => new ApiError('Refused', status, undefined, { code });
@@ -49,37 +79,97 @@ const refusal = (code: string, status = 403) => new ApiError('Refused', status, 
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.support = null;
-  mocks.user = { id: 3, role: 'org_admin', organization_name: 'Example Firm', tax_staff: true, tax_workspace_active: true, tax_staff_entrance_url: null };
+  mocks.user = {
+    id: 3, name: 'Avery Demo', role: 'org_admin', organization_id: 1, organization_name: 'Example Firm', tax_staff: true, tax_workspace_active: true,
+    tax_staff_entrance_url: null, employee_app_url: null, time_entry_url: null,
+  };
+  mocks.company = { activeOrganizationId: null, activeOrganizationName: null, loading: true };
   mocks.refreshUser.mockResolvedValue(undefined);
   mocks.context.mockResolvedValue(granted);
 });
 afterEach(cleanup);
 
 describe('Tax Practice shell access', () => {
-  it('opens the workspace with its own navigation once the server confirms access', async () => {
-    renderShell();
-    expect(await screen.findByText('Client list')).toBeTruthy();
+  it('opens the workspace with 7 clean top tabs for admins and groups setup pages under Settings', async () => {
+    renderShell('/tax/settings');
+    expect(await screen.findByText('Settings page')).toBeTruthy();
     const nav = screen.getByRole('navigation', { name: 'Tax Practice' });
-    expect(nav.textContent).toContain('Clients');
-    expect(nav.textContent).toContain('Import clients');
-    expect(nav.textContent).toContain('Returns and notices');
-    expect(nav.textContent).toContain('Workflow stages');
-    for (const tab of ['Daily tasks', 'Operations', 'Transmittals', 'Settings', 'Audit log']) expect(nav.textContent).toContain(tab);
+    const topLinks = Array.from(nav.querySelectorAll('a'));
+    expect(topLinks).toHaveLength(7);
+    for (const tab of ['Home', 'Clients', 'Returns', 'Daily tasks', 'Recurring work', 'Transmittals', 'Settings']) {
+      expect(nav.textContent).toContain(tab);
+    }
+    expect(nav.textContent).not.toContain('Import clients');
+    expect(nav.textContent).not.toContain('Workflow stages');
+    expect(nav.textContent).not.toContain('Audit log');
+
+    const settingsNav = screen.getByRole('navigation', { name: 'Tax Practice settings' });
+    for (const subTab of ['Practice settings', 'Workflow stages', 'Service types', 'Import clients', 'Audit log']) {
+      expect(settingsNav.textContent).toContain(subTab);
+    }
     expect(screen.getByText('Demo')).toBeTruthy();
     expect(screen.getByRole('link', { name: /Payroll/ }).getAttribute('href')).toBe('/app');
   });
 
-  it('hides admin tabs from Tax staff and explains admin-only pages instead of showing them', async () => {
+  it('shows Intake review only while online tax intake is on (#991)', async () => {
+    renderShell('/tax/settings');
+    await screen.findByText('Settings page');
+    expect(screen.getByRole('navigation', { name: 'Tax Practice' }).textContent).not.toContain('Intake review');
+    cleanup();
+
+    mocks.context.mockResolvedValue({ ...granted, tax_role: 'employee', public_intake_active: true });
+    renderShell('/tax/settings');
+    const nav = await screen.findByRole('navigation', { name: 'Tax Practice' });
+    expect(within(nav).getByRole('link', { name: 'Intake review' }).getAttribute('href')).toBe('/tax/intake');
+  });
+
+  it('shows who is signed in with a plain role, for admins and for tax_only staff', async () => {
+    renderShell();
+    expect(await screen.findByText('Client list')).toBeTruthy();
+    expect(screen.getByTestId('tax-signed-in-as').textContent).toBe('Signed in as Avery Demo · Tax admin');
+    cleanup();
+
+    mocks.user = { ...mocks.user, name: 'Morgan Demo', role: 'tax_only' };
+    mocks.context.mockResolvedValue({ ...granted, tax_role: 'employee' });
+    renderShell();
+    expect(await screen.findByText('Client list')).toBeTruthy();
+    expect(screen.getByTestId('tax-signed-in-as').textContent).toBe('Signed in as Morgan Demo · Tax staff');
+  });
+
+  it('offers Log my time only when the account has a time link, and never an unsafe one', async () => {
+    renderShell();
+    expect(await screen.findByText('Client list')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Log my time' })).toBeNull();
+    cleanup();
+
+    for (const unsafeUrl of ['javascript:alert(1)', '//evil.example.test/clock', 'data:text/html,<script>alert(1)</script>', 'relative/path']) {
+      mocks.user = { ...mocks.user, time_entry_url: unsafeUrl };
+      renderShell();
+      expect(await screen.findByText('Client list')).toBeTruthy();
+      expect(screen.queryByRole('link', { name: 'Log my time' })).toBeNull();
+      cleanup();
+    }
+
+    mocks.user = { ...mocks.user, time_entry_url: 'https://time.example.test/clock' };
+    renderShell();
+    expect(await screen.findByText('Client list')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Log my time' }).getAttribute('href')).toBe('https://time.example.test/clock');
+  });
+
+  it('hides Settings from Tax staff and explains admin-only pages instead of showing them', async () => {
     mocks.context.mockResolvedValue({ ...granted, tax_role: 'employee' });
     renderShell('/tax/import');
     expect(await screen.findByRole('heading', { name: 'This page is for Tax admins' })).toBeTruthy();
     expect(screen.queryByText('Import page')).toBeNull();
     const nav = screen.getByRole('navigation', { name: 'Tax Practice' });
+    expect(Array.from(nav.querySelectorAll('a'))).toHaveLength(6);
     expect(nav.textContent).not.toContain('Import clients');
     expect(nav.textContent).not.toContain('Audit log');
     expect(nav.textContent).not.toContain('Settings');
-    for (const tab of ['Daily tasks', 'Operations', 'Transmittals']) expect(nav.textContent).toContain(tab);
-    expect(screen.getByRole('link', { name: /Back to Tax clients/ }).getAttribute('href')).toBe('/tax/clients');
+    expect(nav.textContent).not.toContain('Workflow stages');
+    for (const tab of ['Home', 'Clients', 'Returns', 'Daily tasks', 'Recurring work', 'Transmittals']) expect(nav.textContent).toContain(tab);
+    expect(screen.queryByRole('navigation', { name: 'Tax Practice settings' })).toBeNull();
+    expect(screen.getByRole('link', { name: /Back to Tax Home/ }).getAttribute('href')).toBe('/tax');
   });
 
   it('explains a missing grant to an ungranted organization admin without asking Tax, and checks again on request', async () => {
@@ -140,10 +230,173 @@ describe('Tax Practice shell access', () => {
     expect(mocks.context).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the header and tabs when a page fails to draw, and clears the problem on another tab', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    mocks.captureException.mockClear();
+    try {
+      renderShell('/tax/broken');
+      expect(await screen.findByRole('heading', { name: 'This page ran into a problem. Nothing was lost.' })).toBeTruthy();
+      expect(mocks.captureException).toHaveBeenCalledWith(expect.any(Error));
+      const nav = screen.getByRole('navigation', { name: 'Tax Practice' });
+      expect(nav.textContent).toContain('Clients');
+      expect(screen.getByRole('link', { name: /Payroll/ })).toBeTruthy();
+
+      await userEvent.click(screen.getByRole('link', { name: 'Clients' }));
+      expect(await screen.findByText('Client list')).toBeTruthy();
+      expect(screen.queryByRole('heading', { name: 'This page ran into a problem. Nothing was lost.' })).toBeNull();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   it('sends client portal logins back to their own workspace without asking Tax', async () => {
     mocks.user = { ...mocks.user, role: 'client', tax_staff: false };
     renderShell();
     await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/app'));
     expect(mocks.context).not.toHaveBeenCalled();
+  });
+});
+
+describe('Tax Practice shell for a platform admin viewing another organization', () => {
+  const demoOrg = { activeOrganizationId: 3, activeOrganizationName: 'Tax Practice Demo', loading: false };
+  const demoContext = { ...granted, organization_id: 3, organization_name: 'Tax Practice Demo' };
+
+  beforeEach(() => {
+    // Home organization #1 has Tax Practice off and no grant there.
+    mocks.user = { ...mocks.user, role: 'super_admin', tax_staff: false, tax_workspace_active: false };
+  });
+
+  it('asks the server for the active organization and opens its workspace', async () => {
+    mocks.company = demoOrg;
+    mocks.context.mockResolvedValue(demoContext);
+    renderShell();
+    expect(await screen.findByText('Client list')).toBeTruthy();
+    expect(mocks.context).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Tax Practice Demo')).toBeTruthy();
+    expect(screen.queryByText('Example Firm')).toBeNull();
+  });
+
+  it.each([
+    ['tax_grant_required', 'You don’t have Tax Practice access yet'],
+    ['tax_workspace_off', 'Tax Practice isn’t turned on for your organization'],
+  ])('shows the active organization’s own %s refusal under its name, and checks the server again', async (code, heading) => {
+    mocks.company = demoOrg;
+    mocks.context.mockRejectedValue(refusal(code));
+    renderShell();
+    expect(await screen.findByRole('heading', { name: heading })).toBeTruthy();
+    expect(screen.getByText('Tax Practice Demo')).toBeTruthy();
+    expect(screen.queryByText('Example Firm')).toBeNull();
+    expect(screen.getByRole('link', { name: /Open Tax Practice setup/ })).toBeTruthy();
+    expect(mocks.context).toHaveBeenCalledTimes(1);
+
+    mocks.context.mockResolvedValue(demoContext);
+    await userEvent.click(screen.getByRole('button', { name: /Check again/ }));
+    expect(mocks.refreshUser).toHaveBeenCalledWith({ skipTokenCache: true });
+    expect(await screen.findByText('Client list')).toBeTruthy();
+    expect(mocks.context).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for the organization list before asking Tax, then asks for the restored organization', async () => {
+    // While loading, the active organization falls back to the home organization.
+    mocks.company = { activeOrganizationId: 1, activeOrganizationName: 'Example Firm', loading: true };
+    mocks.context.mockResolvedValue(demoContext);
+    const { rerender } = renderShell();
+    expect(screen.getByText('Checking your Tax Practice access')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'You don’t have Tax Practice access yet' })).toBeNull();
+    expect(mocks.context).not.toHaveBeenCalled();
+
+    mocks.company = demoOrg;
+    rerender(shellTree());
+    expect(await screen.findByText('Client list')).toBeTruthy();
+    expect(mocks.context).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops the last organization’s answer and asks again when the active organization changes', async () => {
+    mocks.company = demoOrg;
+    mocks.context.mockRejectedValue(refusal('tax_workspace_off'));
+    const { rerender } = renderShell();
+    expect(await screen.findByRole('heading', { name: 'Tax Practice isn’t turned on for your organization' })).toBeTruthy();
+
+    mocks.company = { activeOrganizationId: 4, activeOrganizationName: 'Other Demo Firm', loading: false };
+    mocks.context.mockResolvedValue({ ...granted, organization_id: 4, organization_name: 'Other Demo Firm' });
+    rerender(shellTree());
+    expect(await screen.findByText('Client list')).toBeTruthy();
+    expect(screen.getByText('Other Demo Firm')).toBeTruthy();
+    expect(mocks.context).toHaveBeenCalledTimes(2);
+  });
+
+  it('still refuses a support view locally with no Tax request', async () => {
+    mocks.support = 'grant-token';
+    mocks.company = demoOrg;
+    renderShell();
+    expect(await screen.findByRole('heading', { name: 'Support views can’t open Tax Practice' })).toBeTruthy();
+    expect(mocks.context).not.toHaveBeenCalled();
+  });
+
+  it('keeps the local refusal, with no Tax request, on the home organization', async () => {
+    mocks.company = { activeOrganizationId: 1, activeOrganizationName: 'Example Firm', loading: false };
+    renderShell();
+    expect(await screen.findByRole('heading', { name: 'You don’t have Tax Practice access yet' })).toBeTruthy();
+    expect(screen.getByText('Example Firm')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: /Check again/ }));
+    expect(mocks.refreshUser).toHaveBeenCalledWith({ skipTokenCache: true });
+    expect(mocks.context).not.toHaveBeenCalled();
+
+    cleanup();
+    mocks.user = { ...mocks.user, tax_staff: true };
+    renderShell();
+    expect(await screen.findByRole('heading', { name: 'Tax Practice isn’t turned on for your organization' })).toBeTruthy();
+    expect(mocks.context).not.toHaveBeenCalled();
+  });
+
+  it('never applies the active organization to a Tax-only login, which has no organization list', async () => {
+    mocks.user = { ...mocks.user, role: 'tax_only', tax_staff: true, tax_workspace_active: false };
+    renderShell();
+    expect(await screen.findByRole('heading', { name: 'Tax Practice isn’t turned on for your organization' })).toBeTruthy();
+    expect(mocks.context).not.toHaveBeenCalled();
+    cleanup();
+
+    mocks.user = { ...mocks.user, tax_workspace_active: true };
+    renderShell();
+    expect(await screen.findByText('Client list')).toBeTruthy();
+    expect(mocks.context).toHaveBeenCalledTimes(1);
+  });
+
+  it('remounts the workspace for the new organization and ignores a late answer for the last one', async () => {
+    const otherOrg = { activeOrganizationId: 4, activeOrganizationName: 'Other Demo Firm', loading: false };
+    const otherContext = { ...granted, organization_id: 4, organization_name: 'Other Demo Firm' };
+    mocks.company = demoOrg;
+    mocks.context.mockResolvedValue(demoContext);
+    const { rerender } = render(shellTree('/tax/returns'));
+    await userEvent.click(await screen.findByRole('button', { name: 'Tax Practice Demo page, 0 clicks' }));
+    expect(screen.getByRole('button', { name: 'Tax Practice Demo page, 1 clicks' })).toBeTruthy();
+
+    // Switching to #4 starts that page over, with nothing left from #3.
+    mocks.company = otherOrg;
+    mocks.context.mockResolvedValue(otherContext);
+    rerender(shellTree('/tax/returns'));
+    expect(await screen.findByRole('button', { name: 'Other Demo Firm page, 0 clicks' })).toBeTruthy();
+    expect(screen.queryByText(/Tax Practice Demo/)).toBeNull();
+    cleanup();
+
+    // #3's answer arrives after the switch to #4: it is aborted and never shown.
+    let answerDemo: (value: typeof demoContext) => void = () => undefined;
+    mocks.context.mockReset();
+    mocks.context.mockImplementationOnce(() => new Promise((resolve) => { answerDemo = resolve; }));
+    mocks.context.mockResolvedValueOnce(otherContext);
+    mocks.company = demoOrg;
+    const late = render(shellTree('/tax/returns'));
+    await waitFor(() => expect(mocks.context).toHaveBeenCalledTimes(1));
+    const demoSignal = mocks.context.mock.calls[0][0] as AbortSignal;
+
+    mocks.company = otherOrg;
+    late.rerender(shellTree('/tax/returns'));
+    expect(await screen.findByRole('button', { name: 'Other Demo Firm page, 0 clicks' })).toBeTruthy();
+    expect(demoSignal.aborted).toBe(true);
+    answerDemo(demoContext);
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    expect(screen.getByRole('button', { name: 'Other Demo Firm page, 0 clicks' })).toBeTruthy();
+    expect(screen.queryByText(/Tax Practice Demo/)).toBeNull();
+    expect(mocks.context).toHaveBeenCalledTimes(2);
   });
 });

@@ -176,6 +176,47 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments", type: :request do
     expect(stored(id).scan_status).to eq("pending")
   end
 
+  it "still fails closed (503 uploads, scan job refusal, and clean-only downloads) on an immutable demo organization" do
+    demo_org = create(:organization, demo: true)
+    demo_staff = create(:user, organization: demo_org, company: nil, role: :tax_only, clerk_id: "user_demo_doc_staff", name: "Demo Preparer")
+    tax_workspace_on!(demo_org)
+    tax_grant!(demo_staff, demo_org)
+    demo_client = as_tax_staff(demo_org) { TaxClient.create!(organization: demo_org, first_name: "Demo", last_name: "Taxpayer") }
+    demo_return = as_tax_staff(demo_org) { TaxReturn.create!(organization: demo_org, tax_client: demo_client, tax_year: 2026) }
+    demo_docs_path = "/api/v1/tax_practice/returns/#{demo_return.id}/documents"
+
+    # Without a real scanner, demo uploads return 503 and write nothing.
+    TaxDocumentScanner.allow_noop = false
+    TaxDocumentScanner.adapter = ClientDocumentScanner::Noop.new
+    post demo_docs_path, headers: tax_sign_in(demo_staff), params: { file: upload_file, category: "w2" }
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.parsed_body.fetch("code")).to eq("tax_document_uploads_unavailable")
+    expect(as_tax_staff(demo_org) { TaxReturnDocument.count }).to eq(0)
+
+    # Without dedicated Tax storage (even with a real scanner), demo uploads still return 503.
+    TaxDocumentScanner.adapter = scanner
+    allow(TaxDocumentStorage).to receive(:configuration_failure).and_return("Tax document storage isn't configured")
+    post demo_docs_path, headers: tax_sign_in(demo_staff), params: { file: upload_file, category: "w2" }
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.parsed_body.fetch("code")).to eq("tax_document_uploads_unavailable")
+    expect(as_tax_staff(demo_org) { TaxReturnDocument.count }).to eq(0)
+
+    # Even if a pending row exists on a demo org, ScanTaxReturnDocumentJob and download_url both fail closed.
+    allow(TaxDocumentStorage).to receive(:configuration_failure).and_call_original
+    post demo_docs_path, headers: tax_sign_in(demo_staff), params: { file: upload_file, category: "w2" }
+    expect(response).to have_http_status(:created), response.body
+    doc_id = response.parsed_body.dig("document", "id")
+
+    post "#{demo_docs_path}/#{doc_id}/download_url", headers: tax_sign_in(demo_staff), as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "tax_document_not_clean", "scan_status" => "pending")
+    expect(as_tax_staff(demo_org) { TaxReturnDocument.find(doc_id).downloadable? }).to be(false)
+
+    TaxDocumentScanner.adapter = ClientDocumentScanner::Noop.new
+    expect { ScanTaxReturnDocumentJob.perform_now(doc_id, demo_org.id) }.to raise_error(TaxDocumentScanner::Unavailable)
+    expect(as_tax_staff(demo_org) { TaxReturnDocument.find(doc_id).scan_status }).to eq("pending")
+  end
+
   it "refuses preview and download links for every status but clean, logged as 409s" do
     upload!
     id = response.parsed_body.dig("document", "id")
@@ -416,5 +457,57 @@ RSpec.describe "Api::V1::TaxPractice::TaxReturnDocuments", type: :request do
     expect(response).to have_http_status(:not_found)
     expect(tax_audit_entries.last(3)).to all(have_attributes(outcome: "denied", http_status: 404))
     expect(payroll_audit_actions.grep(/tax_practice/)).to be_empty
+  end
+
+  it "allows staff to rescan an errored document back to pending, and refuses rescanning clean, pending, infected, or unavailable rows" do
+    scanner.result = "error"
+    upload!
+    errored_id = response.parsed_body.dig("document", "id")
+    perform_enqueued_jobs
+    expect(stored(errored_id)).to have_attributes(scan_status: "error", storage_key: nil)
+
+    # Rescan resets error -> pending and enqueues a forced upload scan.
+    expect do
+      post "#{documents_path}/#{errored_id}/rescan", headers: tax_sign_in(preparer), as: :json
+    end.to have_enqueued_job(ScanTaxReturnDocumentJob).with(errored_id, organization.id, force_upload: true)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("document")).to include("id" => errored_id, "scan_status" => "pending", "downloadable" => false)
+    expect(stored(errored_id)).to have_attributes(scan_status: "pending", scanned_at: nil)
+
+    # Pending document cannot be rescanned again (409).
+    post "#{documents_path}/#{errored_id}/rescan", headers: tax_sign_in(preparer), as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "tax_document_not_rescanable", "scan_status" => "pending")
+
+    # Subsequent clean scan promotes it to the vault.
+    scanner.result = "clean"
+    perform_enqueued_jobs
+    expect(stored(errored_id)).to have_attributes(scan_status: "clean", quarantine_key: nil)
+
+    # Clean document cannot be rescanned (409).
+    post "#{documents_path}/#{errored_id}/rescan", headers: tax_sign_in(preparer), as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "tax_document_not_rescanable", "scan_status" => "clean")
+
+    # Infected document cannot be rescanned (409).
+    scanner.result = "infected"
+    upload!
+    infected_id = response.parsed_body.dig("document", "id")
+    perform_enqueued_jobs
+    post "#{documents_path}/#{infected_id}/rescan", headers: tax_sign_in(preparer), as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "tax_document_not_rescanable", "scan_status" => "infected")
+
+    # Unavailable scanner refuses rescan with 503.
+    scanner.result = "error"
+    upload!
+    second_error_id = response.parsed_body.dig("document", "id")
+    perform_enqueued_jobs
+    TaxDocumentScanner.allow_noop = false
+    TaxDocumentScanner.adapter = ClientDocumentScanner::Noop.new
+    post "#{documents_path}/#{second_error_id}/rescan", headers: tax_sign_in(preparer), as: :json
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.parsed_body.fetch("code")).to eq("tax_document_uploads_unavailable")
+    expect(stored(second_error_id).scan_status).to eq("error")
   end
 end

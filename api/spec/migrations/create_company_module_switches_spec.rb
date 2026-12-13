@@ -50,16 +50,24 @@ require Rails.root.join("db/migrate/20261208200100_add_loan_deduction_schedules_
 require Rails.root.join("db/migrate/20261208200200_validate_loan_deduction_schedules_module_switch_key")
 require Rails.root.join("db/migrate/20261209140000_add_payroll_register_import_module_switch_key")
 require Rails.root.join("db/migrate/20261209140050_validate_payroll_register_import_module_switch_key")
-require Rails.root.join("db/migrate/20261209161000_create_timekeeping_practice_choices")
-require Rails.root.join("db/migrate/20261209162000_create_timekeeping_work_lines")
-require Rails.root.join("db/migrate/20261209170000_create_timekeeping_schedule_board")
-require Rails.root.join("db/migrate/20261209171000_create_timekeeping_period_locks_and_auto_closures")
+require Rails.root.join("db/migrate/20261209153000_add_kiosk_pin_self_set_and_worker_undo")
+require Rails.root.join("db/migrate/20261211020000_create_timekeeping_practice_choices")
+require Rails.root.join("db/migrate/20261211030000_create_timekeeping_work_lines")
+require Rails.root.join("db/migrate/20261211070000_create_timekeeping_schedule_board")
+require Rails.root.join("db/migrate/20261211080000_create_timekeeping_period_locks_and_auto_closures")
+require Rails.root.join("db/migrate/20261212120100_create_certified_payroll_projects_and_classifications")
+require Rails.root.join("db/migrate/20261212195350_create_certified_payroll_wage_determinations_and_rates")
+require Rails.root.join("db/migrate/20261213035046_create_certified_payroll_time_entries")
+require Rails.root.join("db/migrate/20261212174524_add_native_ids_to_payroll_crosswalk_tables")
+require Rails.root.join("db/migrate/20261213034339_configure_timekeeping_break_lengths")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
   # their keys reference the kiosk sessions, so they roll back before them.
   def later_kiosk_migrations
     [
+      ConfigureTimekeepingBreakLengths.new,
+      AddKioskPinSelfSetAndWorkerUndo.new,
       AddLocationBlockedRecoverySource.new, AddSiteLocationRules.new,
       CreateTimekeepingKioskLeavingReports.new, LinkKioskIntentsToClockActions.new,
       KioskPlainIndexMigration.wrap(IndexKioskIntentReferences.new), CreateTimekeepingKioskActionIntents.new,
@@ -111,7 +119,20 @@ RSpec.describe CreateCompanyModuleSwitches do
         shift_review_tables = CreateTimekeepingShiftReviewTables.new
         practice_choices = CreateTimekeepingPracticeChoices.new
         work_lines = CreateTimekeepingWorkLines.new
+        # p4.04's native ID columns and work line guard sit on the work lines.
+        work_line_native_ids = AddNativeIdsToPayrollCrosswalkTables.new
+        work_line_native_ids.suppress_messages { work_line_native_ids.down }
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        CertifiedPayrollRollbackLocks.acquire!(connection, CreateCertifiedPayrollProjectsAndClassifications)
+        # The certified payroll setup tables reference timekeeping sites and work categories.
+        certified_payroll_setup = CreateCertifiedPayrollProjectsAndClassifications.new
+        # The wage determination tables reference the layers, so they go first and come back last.
+        certified_payroll_wds = CreateCertifiedPayrollWageDeterminationsAndRates.new
+        # The hours entries reference the projects and classifications, so they go first and come back last.
+        certified_payroll_hours = CreateCertifiedPayrollTimeEntries.new
+        certified_payroll_hours.suppress_messages { certified_payroll_hours.down }
+        certified_payroll_wds.suppress_messages { certified_payroll_wds.down }
+        certified_payroll_setup.suppress_messages { certified_payroll_setup.down }
         period_locks = CreateTimekeepingPeriodLocksAndAutoClosures.new
         period_locks.suppress_messages { period_locks.down }
         schedule_board = CreateTimekeepingScheduleBoard.new
@@ -231,8 +252,12 @@ RSpec.describe CreateCompanyModuleSwitches do
         validate_register_import_key.suppress_messages { validate_register_import_key.up }
         practice_choices.suppress_messages { practice_choices.up }
         work_lines.suppress_messages { work_lines.up }
+        work_line_native_ids.suppress_messages { work_line_native_ids.up }
         schedule_board.suppress_messages { schedule_board.up }
         period_locks.suppress_messages { period_locks.up }
+        certified_payroll_setup.suppress_messages { certified_payroll_setup.up }
+        certified_payroll_wds.suppress_messages { certified_payroll_wds.up }
+        certified_payroll_hours.suppress_messages { certified_payroll_hours.up }
         expect(connection.select_value(<<~SQL)).to include("payroll.register_import", "timekeeping.phone_clock", "payroll.filing_corrections_and_notices")
           SELECT pg_get_constraintdef(oid) FROM pg_constraint
           WHERE conrelid = 'company_module_switches'::regclass AND conname = 'company_module_switches_key_check' AND convalidated
@@ -250,6 +275,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         TimekeepingKioskWorkerCredential.reset_column_information
         TimekeepingKioskSession.reset_column_information
         TimekeepingKioskDevice.reset_column_information
+        TimekeepingShift.reset_column_information
+        TimekeepingPunch.reset_column_information
         TimekeepingBreak.reset_column_information
         TimekeepingShiftException.reset_column_information
         TimekeepingSite.reset_column_information
@@ -270,7 +297,11 @@ RSpec.describe CreateCompanyModuleSwitches do
       tables = CreateTimekeepingPhoneClockTables::TABLES
       child_tables = CreateTimekeepingBreaksAndRecoveryTables::NEW_TABLES
       migration = CreateTimekeepingPhoneClockTables.new
+      CertifiedPayrollRollbackLocks.acquire!(connection, CreateCertifiedPayrollProjectsAndClassifications)
       dependent_migrations = [
+        CreateCertifiedPayrollTimeEntries.new,
+        CreateCertifiedPayrollWageDeterminationsAndRates.new,
+        CreateCertifiedPayrollProjectsAndClassifications.new,
         CreateTimekeepingPeriodLocksAndAutoClosures.new,
         CreateTimekeepingScheduleBoard.new,
         CreateTimekeepingWorkLines.new,
@@ -292,6 +323,9 @@ RSpec.describe CreateCompanyModuleSwitches do
         CreateTimekeepingScheduleBoard::TABLES +
         CreateTimekeepingWorkLines::TABLES +
         CreateTimekeepingPracticeChoices::TABLES +
+        CreateCertifiedPayrollProjectsAndClassifications::TABLES.map(&:to_s) +
+        CreateCertifiedPayrollWageDeterminationsAndRates::TABLES.map(&:to_s) +
+        CreateCertifiedPayrollTimeEntries::TABLES.map(&:to_s) +
         [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s, AddSiteLocationRules::TABLE.to_s ]
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")

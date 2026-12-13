@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isPublicPath } from './public-routes';
+import { isPublicIntakePath, isPublicPath, isPublicWebsitePath } from './public-routes';
 
 describe('isPublicPath', () => {
   it('lets the legal pages render without waiting for sign-in', () => {
@@ -19,9 +19,36 @@ describe('isPublicPath', () => {
     expect(isPublicPath('/assisted-w4/extra')).toBe(false);
   });
 
+  it('allows the invitation landing page for one invited login and no other subpaths', () => {
+    expect(isPublicPath('/login/invite/42')).toBe(true);
+    expect(isPublicPath('/login/invite/')).toBe(false);
+    expect(isPublicPath('/login/invite/42/extra')).toBe(false);
+    expect(isPublicPath('/login/other')).toBe(false);
+    expect(['0', '042', 'abc', '-1', '1.5'].some((id) => isPublicPath(`/login/invite/${id}`))).toBe(false);
+  });
+
   it('keeps the existing public pages and nothing else', () => {
     expect(['/', '/login', '/invite'].every(isPublicPath)).toBe(true);
     expect(isPublicPath('/app')).toBe(false);
     expect(isPublicPath('/privacy/extra')).toBe(false);
+  });
+});
+
+describe('isPublicWebsitePath', () => {
+  it('matches the Website template preview and nothing that only starts with the same letters', () => {
+    expect(isPublicWebsitePath('/website-preview')).toBe(true);
+    expect(isPublicWebsitePath('/website-preview/accounting_tax_firm/intake/business')).toBe(true);
+    expect(isPublicWebsitePath('/website-previews')).toBe(false);
+    expect(isPublicWebsitePath('/app/website')).toBe(false);
+  });
+});
+
+describe('isPublicIntakePath', () => {
+  it('matches the intake forms at a site root and nothing that only starts with the same letters (#991)', () => {
+    expect(['/intake', '/intake/personal', '/intake/business'].every(isPublicIntakePath)).toBe(true);
+    expect(isPublicIntakePath('/intakes')).toBe(false);
+    expect(isPublicIntakePath('/app/intake')).toBe(false);
+    // Part of the public Website surface: no service worker, no analytics.
+    expect(isPublicWebsitePath('/intake/personal')).toBe(true);
   });
 });

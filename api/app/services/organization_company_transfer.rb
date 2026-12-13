@@ -202,7 +202,7 @@ class OrganizationCompanyTransfer
     if InvoiceRecipient.where(id: selected_invoices.select(:invoice_recipient_id), tax_practice_origin: true).exists?
       issues << "Selected invoices bill a Tax Practice recipient"
     end
-    issues << "Company is linked from Tax Practice clients; unlink them in Tax Practice first" if company_has_tax_or_website_links?
+    issues << "Company is linked from Tax Practice clients or a Website site; unlink or tear down first" if company_has_tax_or_website_links?
     open_keys = organization_module_switch_keys
     if open_keys.any?
       modules = open_keys.flat_map { |key| organization_modules_for(key) }.uniq

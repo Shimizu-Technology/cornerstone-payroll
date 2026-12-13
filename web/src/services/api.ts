@@ -126,6 +126,7 @@ export function isMfaRequiredCode(code: unknown): code is 'mfa_required' | 'mfa_
 }
 
 import { SUPPORT_HEADER, supportToken } from '@/support/grant';
+import { currentReadGeneration, invalidateReads, isReadRequest, trackedFetch, writeInFlight } from '@/lib/tracked-fetch';
 import type { AuthEntitlements } from './platform-entitlements';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1';
@@ -141,6 +142,8 @@ interface RequestOptions extends RequestInit {
   params?: Record<string, string | number | boolean | undefined>;
   companyId?: number | null;
   notifyMaintenance?: boolean;
+  /** False for a read whose refusal another request reports (the sign-in client list beside /auth/me). */
+  notifyMfa?: boolean;
 }
 
 export interface TenantBranding {
@@ -168,9 +171,7 @@ function parseContentDispositionFilename(header: string | null): string | undefi
   return undefined;
 }
 
-function isReadOnlyRequest(init?: RequestInit): boolean {
-  return ['GET', 'HEAD'].includes((init?.method || 'GET').toUpperCase());
-}
+const isReadOnlyRequest = isReadRequest;
 
 // Imports and item edits that overlap saved draft edits, and deleting a run
 // that has them, prompt and retry. Other draft conflicts go to the caller.
@@ -178,6 +179,33 @@ function worksheetDraftPromptCode(payload: Record<string, unknown>, method?: str
   return payload.code === 'worksheet_draft_overlap'
     || (payload.code === 'worksheet_draft_pending' && (method || '').toUpperCase() === 'DELETE');
 }
+
+// A prefetched read is handed to the first identical read that follows within
+// this window. Each round trip to the API costs 100-200 ms from Guam, so a
+// screen that knows what it will ask for next can ask at the same time.
+export const PREFETCH_TTL_MS = 10_000;
+interface PrefetchedRead { promise: Promise<unknown>; expiresAt: number; generation: number }
+const prefetchedReads = new Map<string, PrefetchedRead>();
+
+// What a skipped prefetch or a forget hands back: it never settles, so it never
+// rejects, and a wrapper that chains .then (authApi.me does) never runs on a
+// made-up answer.
+function unanswered<T>(): Promise<T> {
+  return new Promise<T>(() => {});
+}
+
+function servable(entry: PrefetchedRead, now = Date.now()): boolean {
+  return entry.generation === currentReadGeneration() && entry.expiresAt > now;
+}
+
+/** Forgets every prefetched read: identity, scope or permissions changed. */
+function forgetPrefetchedReads(): void {
+  invalidateReads();
+  prefetchedReads.clear();
+}
+
+// A step-up prompt means the server now wants more proof; nothing read before it is reused.
+globalThis.window?.addEventListener?.(MFA_REQUIRED_EVENT, forgetPrefetchedReads);
 
 async function fetchWithFeedback(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   if (supportToken) {
@@ -193,7 +221,7 @@ async function fetchWithFeedback(input: RequestInfo | URL, init?: RequestInit): 
     init = { ...init, headers, cache: 'no-store', redirect: 'error' };
   }
   try {
-    return await fetch(input, init);
+    return await trackedFetch(input, init);
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error;
     // A read or download changes nothing, so don't ask the user to check for saved changes.
@@ -206,7 +234,7 @@ async function fetchWithFeedback(input: RequestInfo | URL, init?: RequestInit): 
   }
 }
 
-async function readApiError(response: Response, options?: { readOnly?: boolean; notifyMaintenance?: boolean }): Promise<ApiError> {
+async function readApiError(response: Response, options?: { readOnly?: boolean; notifyMaintenance?: boolean; notifyMfa?: boolean }): Promise<ApiError> {
   const data: unknown = await response.json().catch(() => ({}));
   const payload = record(data);
   const headerSeconds = Number(response.headers.get('Retry-After'));
@@ -215,7 +243,9 @@ async function readApiError(response: Response, options?: { readOnly?: boolean; 
   const message = apiErrorMessage(data, response.status, { ...options, retryAfterSeconds });
   const error = new ApiError(message, response.status, payload.details as ApiError['details'], data);
   if (response.status === 403 && isMfaRequiredCode(payload.code)) {
-    globalThis.window?.dispatchEvent(new CustomEvent(MFA_REQUIRED_EVENT, { detail: { code: payload.code, message } }));
+    forgetPrefetchedReads();
+    // A silent read leaves the second-step prompt to the request that reports it.
+    if (options?.notifyMfa !== false) globalThis.window?.dispatchEvent(new CustomEvent(MFA_REQUIRED_EVENT, { detail: { code: payload.code, message } }));
   }
   if (isPayrollReleaseRefusal(response.url, response.status)) notifyPayrollSourceFreshness();
   if (error.isWriteMaintenance) {
@@ -236,13 +266,97 @@ class ApiClient {
   private activeCompanyId: number | null = null;
   private activeOrganizationId: number | null = null;
   private activeFinanceBookId: number | null = null;
+  private userId: number | null = null;
+  private clientPortal = false;
+  private prefetchDepth = 0;
+  private forgetDepth = 0;
 
   constructor(baseUrl: string) {
     this.baseUrl = baseUrl;
   }
 
   setAuthToken(token: string | null) {
+    if (token !== this.authToken) forgetPrefetchedReads();
     this.authToken = token;
+  }
+
+  /** The signed-in user /auth/me last answered with; part of every prefetch key. */
+  setUserId(userId: number | null, clientPortal = false) {
+    if (userId !== this.userId || clientPortal !== this.clientPortal) forgetPrefetchedReads();
+    this.clientPortal = clientPortal;
+    this.userId = userId;
+  }
+
+  get isClientPortal() {
+    return this.clientPortal;
+  }
+
+  /**
+   * Starts the GET reads that `reads` makes without waiting for them. The next
+   * identical GET (same user, URL, client and finance scope) within
+   * PREFETCH_TTL_MS receives that response once; any later read asks the
+   * server again. A prefetched read is never served once a write has started
+   * after it (see tracked-fetch.ts), and a failed one is dropped so the screen
+   * asks again. While a write is in flight nothing is sent: the read inside
+   * `reads` gets a promise that never settles, and the screen's own read
+   * goes to the server.
+   */
+  prefetch(reads: () => unknown): void {
+    this.prefetchDepth += 1;
+    try {
+      const pending = reads();
+      if (pending instanceof Promise) pending.catch(() => {});
+    } catch {
+      // A prefetch is only a head start; the screen's own read reports errors.
+    } finally {
+      this.prefetchDepth -= 1;
+    }
+  }
+
+  /**
+   * Drops the prefetched reads that `reads` names without sending anything,
+   * for a screen that learns a panel won't mount after all. Each read inside
+   * gets a promise that never settles: it never rejects, and wrappers that
+   * chain on it never run.
+   */
+  forgetPrefetch(reads: () => unknown): void {
+    this.forgetDepth += 1;
+    try {
+      reads();
+    } catch {
+      // Nothing to drop.
+    } finally {
+      this.forgetDepth -= 1;
+    }
+  }
+
+  private prefetchKey(endpoint: string, params: Record<string, string | number | boolean | undefined> | undefined, options: Pick<RequestOptions, 'companyId' | 'signal' | 'authToken' | 'financeBookId'>): string | null {
+    if (options.signal || options.authToken !== undefined || options.financeBookId !== undefined) return null;
+    const companyId = options.companyId === undefined ? this.activeCompanyId : options.companyId;
+    return JSON.stringify([this.userId, supportToken, companyId, this.financeHeaders(endpoint), this.buildUrl(endpoint, params)]);
+  }
+
+  private takePrefetched<T>(key: string): Promise<T> | null {
+    const entry = prefetchedReads.get(key);
+    if (!entry) return null;
+    prefetchedReads.delete(key);
+    return servable(entry) ? entry.promise as Promise<T> : null;
+  }
+
+  private startPrefetch<T>(key: string, read: () => Promise<T>): Promise<T> {
+    const existing = prefetchedReads.get(key);
+    if (existing && servable(existing)) return existing.promise as Promise<T>;
+    // A write in flight could change what this read returns: send nothing; the screen asks after it.
+    if (writeInFlight()) return unanswered<T>();
+    const promise = read();
+    const now = Date.now();
+    for (const [staleKey, stale] of prefetchedReads) if (!servable(stale, now)) prefetchedReads.delete(staleKey);
+    const entry: PrefetchedRead = { promise, expiresAt: now + PREFETCH_TTL_MS, generation: currentReadGeneration() };
+    prefetchedReads.set(key, entry);
+    promise.catch(() => {
+      if (prefetchedReads.get(key) === entry) prefetchedReads.delete(key);
+    });
+    return promise;
   }
 
   setAuthTokenProvider(provider: (() => Promise<string | null>) | null) {
@@ -250,6 +364,7 @@ class ApiClient {
   }
 
   setActiveCompanyId(companyId: number | null) {
+    if (companyId !== this.activeCompanyId) forgetPrefetchedReads();
     this.activeCompanyId = companyId;
   }
 
@@ -258,18 +373,23 @@ class ApiClient {
   }
 
   setActiveOrganizationId(organizationId: number | null) {
-    if (this.activeOrganizationId !== organizationId) this.activeFinanceBookId = null;
+    if (this.activeOrganizationId !== organizationId) {
+      this.activeFinanceBookId = null;
+      forgetPrefetchedReads();
+    }
     this.activeOrganizationId = organizationId;
   }
 
   setActiveFinanceBookId(financeBookId: number | null) {
+    if (financeBookId !== this.activeFinanceBookId) forgetPrefetchedReads();
     this.activeFinanceBookId = financeBookId;
   }
 
   private financeHeaders(endpoint: string, financeBookId?: number): Record<string, string> {
-    // Client profitability and admin release notes are organization-wide
-    // without a finance-book header, so they get only the selected organization.
-    if (/^\/admin\/(client_profitability|release_notes)(\/|$)/.test(endpoint)) {
+    // Client profitability, admin release notes and Tax Practice are
+    // organization-wide without a finance-book header, so they get only the
+    // selected organization.
+    if (/^(\/admin\/(client_profitability|release_notes)|\/tax_practice)(\/|$)/.test(endpoint)) {
       return this.activeOrganizationId ? { 'X-Organization-Id': String(this.activeOrganizationId) } : {};
     }
     if (!/^\/admin\/(invoice|expense|finance_)/.test(endpoint)) return {};
@@ -293,7 +413,7 @@ class ApiClient {
     try {
       const freshToken = await this.authTokenProvider();
       if (freshToken) {
-        this.authToken = freshToken;
+        this.setAuthToken(freshToken);
       }
       return freshToken || this.authToken;
     } catch {
@@ -314,7 +434,7 @@ class ApiClient {
   }
 
   private async request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
-    const { params, companyId, notifyMaintenance, authToken, financeBookId, ...fetchOptions } = options;
+    const { params, companyId, notifyMaintenance, notifyMfa, authToken, financeBookId, ...fetchOptions } = options;
     const activeCompanyAtRequest = this.activeCompanyId;
     const initiatingCompanyId = companyId === undefined ? activeCompanyAtRequest : companyId;
     const financeHeaders = this.financeHeaders(endpoint, financeBookId);
@@ -372,7 +492,7 @@ class ApiClient {
       response = await resend();
     }
 
-    if (!response.ok) throw await readApiError(response, { notifyMaintenance });
+    if (!response.ok) throw await readApiError(response, { notifyMaintenance, notifyMfa });
 
     // Handle 204 No Content
     if (response.status === 204) {
@@ -394,12 +514,44 @@ class ApiClient {
     return response.json();
   }
 
-  async get<T>(
+  /**
+   * A branded Tax Client Portal host's firm name (#990), or null when the host
+   * isn't an open portal. A simple GET with no token, cookies or Content-Type,
+   * so it needs no CORS preflight and a closed host reads its 404.
+   */
+  async getTaxPortalBranding(host: string, signal?: AbortSignal): Promise<{ name: string; portal_host_label: string } | null> {
+    const response = await fetchWithFeedback(this.buildUrl('/public/tax_portal_branding', { host }), {
+      credentials: 'omit',
+      cache: 'no-store',
+      signal,
+    });
+    if (response.status === 404) return null;
+    if (!response.ok) throw await readApiError(response, { readOnly: true, notifyMaintenance: false, notifyMfa: false });
+
+    return response.json();
+  }
+
+  // Not async: a prefetch must hand back the very promise it stored, so the
+  // caller's discarded copy carries the same catch handler.
+  get<T>(
     endpoint: string,
     params?: Record<string, string | number | boolean | undefined>,
-    options: Pick<RequestOptions, 'companyId' | 'signal' | 'notifyMaintenance' | 'authToken' | 'financeBookId'> = {},
+    options: Pick<RequestOptions, 'companyId' | 'signal' | 'notifyMaintenance' | 'notifyMfa' | 'authToken' | 'financeBookId'> = {},
   ): Promise<T> {
-    return this.request<T>(endpoint, { method: 'GET', params, ...options });
+    let key: string | null = null;
+    try {
+      // A silent read never shares a prefetch: a later caller would lose its second-step prompt.
+      if (options.notifyMfa !== false) key = this.prefetchKey(endpoint, params, options);
+    } catch {
+      // An unbuildable URL is reported by the read itself.
+    }
+    const read = () => this.request<T>(endpoint, { method: 'GET', params, ...options });
+    if (this.forgetDepth > 0) {
+      if (key) prefetchedReads.delete(key);
+      return unanswered<T>();
+    }
+    if (key && this.prefetchDepth > 0) return this.startPrefetch(key, read);
+    return (key && this.takePrefetched<T>(key)) || read();
   }
 
   async post<T>(endpoint: string, data?: unknown, options: Pick<RequestOptions, 'companyId' | 'notifyMaintenance' | 'signal'> = {}): Promise<T> {
@@ -607,6 +759,9 @@ export const setAuthTokenProvider = (provider: (() => Promise<string | null>) | 
   api.setAuthTokenProvider(provider);
 export const getAuthToken = () => api.getResolvedAuthToken();
 export const getActiveCompanyId = () => api.getActiveCompanyId();
+export const prefetchReads = (reads: () => unknown) => api.prefetch(reads);
+/** Drops the prefetched reads `reads` names, without sending them. */
+export const forgetPrefetch = (reads: () => unknown) => api.forgetPrefetch(reads);
 export const setActiveFinanceBookId = (financeBookId: number | null) => api.setActiveFinanceBookId(financeBookId);
 export const getApiBaseUrl = () => API_BASE_URL;
 
@@ -1011,15 +1166,26 @@ export type UserUpdatePayload = Partial<Pick<User, 'name' | 'role' | 'active'>> 
   };
 };
 
-function sendUserWriteWithToken(token: string, path: string, method: 'POST' | 'PATCH', body: object): Promise<Response> {
+function sendUserWriteWithToken(
+  token: string,
+  path: string,
+  method: 'POST' | 'PATCH' | 'DELETE',
+  body?: object
+): Promise<Response> {
   // A support view is read only, and this raw request skips the app's request wrapper.
   if (supportToken) return Promise.reject(new ApiError('This support session is view only.', 403));
-  return fetch(`${getApiBaseUrl()}${path}`, {
+  const headers: Record<string, string> = {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  return trackedFetch(`${getApiBaseUrl()}${path}`, {
     method,
     cache: 'no-store',
     redirect: 'error',
-    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    headers,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
 }
 
@@ -1078,8 +1244,20 @@ export interface OrganizationAdminSummary {
   active: boolean;
   invitation_status?: string;
   invitation_pending?: boolean;
+  invite_email_status?: string | null;
+  invite_email_status_at?: string | null;
+  platform_owner?: boolean;
   last_login_at?: string | null;
 }
+
+export interface OrganizationAdminWriteResponse extends InvitationDeliveryResponse {
+  data: OrganizationAdminSummary;
+  warnings?: string[];
+}
+
+export type OrganizationAdminDeleteResponse =
+  | { removed_mode: 'deleted'; deleted_user_id: number }
+  | { removed_mode: 'deactivated'; data: OrganizationAdminSummary; message: string };
 
 export interface OrganizationCompanySummary {
   id: number;
@@ -1162,10 +1340,23 @@ export const organizationsApi = {
   update: (id: number, data: Partial<Pick<OrganizationSummary, 'name' | 'slug' | 'status' | 'client_limit' | 'unlimited_clients'>>) =>
     api.patch<{ data: OrganizationSummary }>(`/admin/organizations/${id}`, { organization: data }),
   createAdminUser: (id: number, data: { email: string; name?: string }) =>
-    api.post<InvitationDeliveryResponse & { data: OrganizationAdminSummary }>(
+    api.post<OrganizationAdminWriteResponse>(
       `/admin/organizations/${id}/admin_users`,
       { user: data }
     ),
+  createAdminUserWithToken: (token: string, organizationId: number, data: { email: string; name?: string }): Promise<Response> =>
+    sendUserWriteWithToken(token, `/admin/organizations/${organizationId}/admin_users`, 'POST', { user: data }),
+  updateAdminUserWithToken: (
+    token: string,
+    organizationId: number,
+    userId: number,
+    data: { name?: string; email?: string; active?: boolean }
+  ): Promise<Response> =>
+    sendUserWriteWithToken(token, `/admin/organizations/${organizationId}/admin_users/${userId}`, 'PATCH', { user: data }),
+  resendAdminInvitationWithToken: (token: string, organizationId: number, userId: number): Promise<Response> =>
+    sendUserWriteWithToken(token, `/admin/organizations/${organizationId}/admin_users/${userId}/resend_invitation`, 'POST', {}),
+  deleteAdminUserWithToken: (token: string, organizationId: number, userId: number): Promise<Response> =>
+    sendUserWriteWithToken(token, `/admin/organizations/${organizationId}/admin_users/${userId}`, 'DELETE'),
 };
 
 // Audit Logs (Admin API)
@@ -4898,6 +5089,11 @@ export interface CompanyListItem {
   hr_checklists_enabled?: boolean;
   form_941x_workspace_available?: boolean;
   firm_ops_enabled?: boolean;
+  /** Staff only: the phone clock has been on for this client at some point. */
+  timekeeping_used?: boolean;
+  manage_client_timekeeping?: boolean;
+  /** Staff only: this client has an active AIRE connection. */
+  aire_source_active?: boolean;
   has_blocked_lifecycle_activation?: boolean;
   has_open_employee_verifications?: boolean;
   employee_lifecycle_mode?: import('@/services/clientEmployeeLifecycle').EmployeeLifecycleMode;
@@ -5117,6 +5313,8 @@ export interface CompanyFormData {
   active?: boolean;
   address_line1?: string;
   address_line2?: string;
+  ssa_address_line1?: string;
+  ssa_address_line2?: string;
   city?: string;
   state?: string;
   zip?: string;
@@ -5132,7 +5330,7 @@ export interface CompanyFormData {
   client_payroll_approval_required?: boolean;
 }
 
-interface CompanyListResponse {
+export interface CompanyListResponse {
   companies: CompanyListItem[];
   can_manage_clients: boolean;
   can_view_client_management?: boolean;
@@ -5213,9 +5411,9 @@ export const yearEndApi = {
 };
 
 export const companiesApi = {
-  list: (params?: { active?: boolean }) => {
+  list: (params?: { active?: boolean }, options: Pick<RequestOptions, 'authToken' | 'notifyMaintenance' | 'notifyMfa'> = {}) => {
     const query = params?.active !== undefined ? `?active=${params.active}` : '';
-    return api.get<CompanyListResponse>(`/companies${query}`);
+    return api.get<CompanyListResponse>(`/companies${query}`, undefined, options);
   },
   get: (id: number, companyId?: number) =>
     api.get<{ company: CompanyDetail }>(`/admin/companies/${id}`, undefined, { companyId }),
@@ -7996,6 +8194,8 @@ const STAFF_DRAFT_STORAGE_PREFIXES = [
   'firm-defaults-draft:',
   'firm-checklist-draft:',
   'company-checklist-draft:',
+  // Unsaved Website editor drafts (pages, brand and search details).
+  'website-draft:',
 ] as const;
 
 // Auth
@@ -8017,23 +8217,34 @@ type AuthMeResponse =
      * tax_staff: an active Tax staff grant, never true in a support (View-As) session.
      * tax_workspace_active: tax_staff and the organization's Tax Practice workspace switch is on.
      */
-    roles?: { tax_staff?: boolean; tax_workspace_active?: boolean };
+    roles?: { tax_staff?: boolean; tax_workspace_active?: boolean; tax_client_links_count?: number };
     entitlements?: AuthEntitlements | null;
+    /** Each firm's branded Tax Client Portal where this login has a profile (#990); empty in a support (View-As) session. */
+    tax_portal_workspaces?: { organization_id: number; organization_name: string; portal_host_label: string | null; portal_url: string | null; links_count: number }[];
   }
   /** The 200 bootstrap for a session MFA turns away: code says what to do next, as on every MFA 403. */
   | { user?: never; mfa_required: true; mfa_verified: false; code?: 'mfa_required' | 'mfa_enrollment_required'; error?: string };
 
+// Prefetched reads are keyed by the user /auth/me names, so a different person never receives them.
+function rememberSignedInUser(response: AuthMeResponse): AuthMeResponse {
+  const user = response?.user;
+  api.setUserId(typeof user?.id === 'number' ? user.id : null, user?.role === 'client');
+  return response;
+}
+
 export const authApi = {
   me: (authToken?: string | null, companyId?: number) =>
-    api.get<AuthMeResponse>('/auth/me', undefined, { notifyMaintenance: false, authToken, ...(companyId === undefined ? {} : { companyId }) }),
+    api.get<AuthMeResponse>('/auth/me', undefined, { notifyMaintenance: false, authToken, ...(companyId === undefined ? {} : { companyId }) })
+      .then(rememberSignedInUser),
   createCableTicket: (companyId: number) => api.post<{ ticket: string; expires_in: number }>('/cable_ticket', undefined, { companyId, notifyMaintenance: false }),
   login: (token: string) => {
     api.setAuthToken(token);
-    return api.get<AuthMeResponse>('/auth/me', undefined, { notifyMaintenance: false });
+    return api.get<AuthMeResponse>('/auth/me', undefined, { notifyMaintenance: false }).then(rememberSignedInUser);
   },
   logout: () => {
     clearPriorProviderDrafts();
     api.setAuthToken(null);
+    api.setUserId(null);
     companiesApi.clearActiveCompanyId();
   },
 };

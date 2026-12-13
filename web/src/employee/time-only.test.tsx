@@ -331,6 +331,164 @@ describe('time entry form', () => {
     expect(document.getElementById('emp-main')?.getAttribute('tabindex')).toBe('-1');
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Time for costing' })));
   });
+
+  it('refreshes date limits on window focus after business-day rollover while preserving the draft', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/time');
+    let rolledOver = false;
+    const posted: unknown[] = [];
+    vi.stubGlobal('fetch', respond({
+      '/employee/workspaces': () => Response.json({ employee_app: false, staff_console_url: null, time_only_grants: [GRANT] }),
+      'GET /employee/time_only': () => Response.json(
+        rolledOver
+          ? { ...TIME_STATE, limits: { earliest_work_date: '2026-11-08', latest_work_date: '2026-12-09', max_minutes: 1440 }, entries: [] }
+          : { ...TIME_STATE, entries: [] },
+      ),
+      'POST /employee/time_only/entries': (init) => {
+        posted.push(JSON.parse(String(init?.body)));
+        return Response.json(
+          { entry: { id: '11', work_date: '2026-12-09', minutes: 30, description: 'Carry-over review', submitted_at: '' } },
+          { status: 201 },
+        );
+      },
+    }));
+    render(<EmployeeApp />);
+
+    await userEvent.type(await screen.findByLabelText('Minutes'), '30');
+    await userEvent.type(screen.getByLabelText('What did you work on?'), 'Carry-over review');
+    expect((screen.getByLabelText('Work date') as HTMLInputElement).max).toBe('2026-12-08');
+
+    rolledOver = true;
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect((screen.getByLabelText('Work date') as HTMLInputElement).max).toBe('2026-12-09'));
+    expect((screen.getByLabelText('Work date') as HTMLInputElement).min).toBe('2026-11-08');
+    expect((screen.getByLabelText('Minutes') as HTMLInputElement).value).toBe('30');
+    expect((screen.getByLabelText('What did you work on?') as HTMLTextAreaElement).value).toBe('Carry-over review');
+
+    fireEvent.change(screen.getByLabelText('Work date'), { target: { value: '2026-12-09' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Submit time' }));
+    expect(await screen.findByText('Saved 30 min for Wed, Dec 9.')).toBeTruthy();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ work_date: '2026-12-09', minutes: 30, description: 'Carry-over review' });
+  });
+
+  it('retains the original action key after an uncertain failure even if the user edits and restores a field', async () => {
+    const keys: string[] = [];
+    let attempt = 0;
+    await openForm((init) => {
+      const body = JSON.parse(String(init?.body)) as { action_key: string; description: string };
+      keys.push(body.action_key);
+      attempt += 1;
+      if (attempt === 1) throw new TypeError('Failed to fetch');
+      return Response.json(
+        { entry: { id: `1${attempt}`, work_date: '2026-12-08', minutes: 20, description: body.description, submitted_at: '' } },
+        { status: 201 },
+      );
+    });
+
+    await userEvent.type(screen.getByLabelText('Minutes'), '20');
+    const description = screen.getByLabelText('What did you work on?');
+    await userEvent.type(description, 'Review');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit time' }));
+    expect(await screen.findByText(/Your entry is still here/)).toBeTruthy();
+
+    // Edit away and restore back to the original payload: must still reuse keys[0].
+    await userEvent.type(description, ' extra');
+    await userEvent.clear(description);
+    await userEvent.type(description, 'Review');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit time' }));
+    expect(await screen.findByText('Saved 20 min for Tue, Dec 8.')).toBeTruthy();
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it('disables form fields and company picker while a save is in flight', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/time');
+    const OTHER = { id: '72', company_name: 'Coral Ledger Partners', demo: false };
+    let resolvePost!: (response: Response) => void;
+    vi.stubGlobal('fetch', respond({
+      '/employee/workspaces': () => Response.json({ employee_app: false, staff_console_url: null, time_only_grants: [GRANT, OTHER] }),
+      'GET /employee/time_only': () => Response.json({ ...TIME_STATE, entries: [] }),
+      'POST /employee/time_only/entries': () => new Promise<Response>((resolve) => { resolvePost = resolve; }),
+    }));
+    render(<EmployeeApp />);
+
+    await userEvent.type(await screen.findByLabelText('Minutes'), '25');
+    await userEvent.type(screen.getByLabelText('What did you work on?'), 'In-flight test');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit time' }));
+
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Saving…' }) as HTMLButtonElement).disabled).toBe(true));
+    expect((screen.getByLabelText('Work date') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Hours') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Minutes') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText('What did you work on?') as HTMLTextAreaElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Company') as HTMLSelectElement).disabled).toBe(true);
+
+    resolvePost(Response.json(
+      { entry: { id: '12', work_date: '2026-12-08', minutes: 25, description: 'In-flight test', submitted_at: '' } },
+      { status: 201 },
+    ));
+    expect(await screen.findByText('Saved 25 min for Tue, Dec 8.')).toBeTruthy();
+    expect((screen.getByLabelText('What did you work on?') as HTMLTextAreaElement).disabled).toBe(false);
+    expect((screen.getByLabelText('Company') as HTMLSelectElement).disabled).toBe(false);
+  });
+
+  it('does not prepend a late save from another grant after switching companies', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/time?grant=71');
+    const OTHER = { id: '72', company_name: 'Coral Ledger Partners', demo: false };
+    let resolvePost!: (response: Response) => void;
+    vi.stubGlobal('fetch', respond({
+      '/employee/workspaces': () => Response.json({ employee_app: false, staff_console_url: null, time_only_grants: [GRANT, OTHER] }),
+      'GET /employee/time_only': (init) => {
+        const grantId = (init?.headers as Record<string, string>)['X-Time-Only-Grant-Id'];
+        return Response.json({ ...TIME_STATE, grant: grantId === '72' ? OTHER : GRANT, entries: [] });
+      },
+      'POST /employee/time_only/entries': () => new Promise<Response>((resolve) => { resolvePost = resolve; }),
+    }));
+    render(<EmployeeApp />);
+
+    await userEvent.type(await screen.findByLabelText('Minutes'), '20');
+    await userEvent.type(screen.getByLabelText('What did you work on?'), 'Grant 71 work');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit time' }));
+    await waitFor(() => expect(resolvePost).toBeDefined());
+
+    // Simulate navigation to grant 72 before grant 71's POST resolves.
+    window.history.pushState({}, '', '/time?grant=72');
+    fireEvent(window, new PopStateEvent('popstate'));
+    expect(await screen.findByRole('heading', { name: 'Coral Ledger Partners' })).toBeTruthy();
+
+    resolvePost(Response.json(
+      { entry: { id: '710', work_date: '2026-12-08', minutes: 20, description: 'Grant 71 work', submitted_at: '' } },
+      { status: 201 },
+    ));
+    await waitFor(() => expect(screen.getByText('Nothing submitted in the last 31 days.')).toBeTruthy());
+    expect(screen.queryByText('Grant 71 work')).toBeNull();
+  });
+
+  it('signs out cleanly on 401 during initial load without showing generic error', async () => {
+    signedIn();
+    window.history.pushState({}, '', '/time');
+    vi.stubGlobal('fetch', respond({
+      '/employee/workspaces': () => new Response(null, { status: 401 }),
+    }));
+    render(<EmployeeApp />);
+
+    await waitFor(() => expect(sessionStorage.getItem('employee-dev-preview-signed-in')).toBeNull());
+    expect(screen.queryByText('Something went wrong')).toBeNull();
+  });
+
+  it('signs out cleanly on 401 during submit without showing generic error', async () => {
+    await openForm(() => new Response(null, { status: 401 }));
+
+    await userEvent.type(screen.getByLabelText('Minutes'), '15');
+    await userEvent.type(screen.getByLabelText('What did you work on?'), 'Expired session submit');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit time' }));
+
+    await waitFor(() => expect(sessionStorage.getItem('employee-dev-preview-signed-in')).toBeNull());
+    expect(screen.queryByText('Something went wrong')).toBeNull();
+  });
 });
 
 describe('dual-role view switch', () => {

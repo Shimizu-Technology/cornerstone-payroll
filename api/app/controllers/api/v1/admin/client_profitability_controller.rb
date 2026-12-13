@@ -38,6 +38,13 @@ module Api
         end
 
         def refresh
+          # Once the Tax Practice timekeeping master is on (p4.05), hours come
+          # from Payroll's own time and the legacy Tax feed never replaces them.
+          if TaxPracticeNativeMaster.enabled?(current_organization)
+            error = TaxWorkHours::Error.new(TaxWorkHours::Error::NATIVE_CLOCK_MASTER)
+            return render json: { error: error.message, code: error.code }, status: :unprocessable_entity
+          end
+
           configuration = TaxWorkHours::Configuration.current
           unless configuration.connected?
             return render json: { error: TaxWorkHours::Error.new("not_connected").message, code: "not_connected" }, status: :unprocessable_entity
@@ -319,7 +326,9 @@ module Api
 
         # Saved services from the book's senders plus product/service names
         # already used on issued fee lines, for choosing what is tax prep. Fee
-        # lines on Tax Practice invoices never appear (#976).
+        # lines on Tax Practice invoices never appear (#976). Once the Tax
+        # Practice timekeeping master is on (p4.05), the native service type
+        # names the practice company's choices mirror are offered too.
         def service_names(book)
           return [] unless book
 
@@ -328,7 +337,15 @@ module Api
           used = InvoiceLineItem.joins(:invoice).merge(Invoice.payroll_visible)
                                 .where(invoices: { finance_book_id: book.id }, line_kind: "service_fee")
                                 .where.not(item_name: "").distinct.limit(200).pluck(:item_name)
-          (catalog + used).map(&:squish).uniq { |name| name.downcase }.sort_by(&:downcase)
+          (catalog + used + native_service_names).map(&:squish).uniq { |name| name.downcase }.sort_by(&:downcase)
+        end
+
+        def native_service_names
+          company = settings.effective_practice_company
+          return [] unless company && TaxPracticeNativeMaster.enabled?(current_organization)
+
+          TimekeepingPracticeChoice.where(company_id: company.id, source_instance: TaxPracticeNativeMaster::CHOICE_SOURCE, kind: "category")
+                                   .order(:position, :name).pluck(:name)
         end
       end
     end

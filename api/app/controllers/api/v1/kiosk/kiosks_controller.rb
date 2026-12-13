@@ -7,7 +7,7 @@ module Api
         FORBIDDEN_IDENTIFIER_KEYS = %w[company_id employee_id kiosk_device_id kiosk_session_id clock_subject_id].freeze
         # Delivery routes find the session from its token or grant and the
         # intent from the client's own key, never from a raw id (spec 8.10).
-        DELIVERY_ACTIONS = %w[record_intent cancel_intent report_failed report_leaving].freeze
+        DELIVERY_ACTIONS = %w[record_intent cancel_intent report_failed report_leaving undo_action].freeze
         DELIVERY_FORBIDDEN_KEYS = %w[session_id intent_id device_id].freeze
 
         before_action :set_private_no_store_headers!
@@ -237,6 +237,21 @@ module Api
           end
         end
 
+        # Immediate audited worker undo for a just-saved kiosk punch.
+        def undo_action
+          with_resolved_device do |company_id, device_id, device_token|
+            result = service.undo_action!(
+              company_id: company_id,
+              device_id: device_id,
+              device_token: device_token,
+              session_token: session_token_header,
+              action_key: params[:action_key]
+            )
+            response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+            render json: result.payload, status: result.status_code
+          end
+        end
+
         private
 
         def service
@@ -255,7 +270,28 @@ module Api
 
           device_id, company_id = resolved
           TenantScope.with_company(company_id) do
-            yield company_id, device_id, token
+            retrying_deadlock_once { yield company_id, device_id, token }
+          end
+        end
+
+        # A deadlock rolls the request's whole transaction back, so nothing was
+        # saved and the request runs once more from the top. The tablet would
+        # otherwise tell the worker it doesn't know whether the punch saved.
+        # Only when no transaction of a caller's is still open to roll back
+        # with it (a test's own transaction is not joinable, so it isn't one).
+        def retrying_deadlock_once
+          retried = false
+          begin
+            yield
+          rescue ActiveRecord::Deadlocked => error
+            raise if retried || ApplicationRecord.with_connection { |connection| connection.current_transaction.joinable? }
+
+            # Logged so a new lock-order problem shows up before it fails twice.
+            Rails.logger.warn("[kiosk] retrying after deadlock action=#{action_name} request_id=#{request.request_id} " \
+              "error=#{error.message.lines.first&.strip}")
+            ApplicationRecord.with_connection(&:clear_query_cache)
+            retried = true
+            retry
           end
         end
 

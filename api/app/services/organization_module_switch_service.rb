@@ -8,7 +8,9 @@ module OrganizationModuleSwitchService
     OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY => "Tax staff shared login",
     OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY => "Tax Practice workspace",
     OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY => "Tax Client Portal",
-    OrganizationModuleSwitch::TAX_PRACTICE_PUBLIC_INTAKE_KEY => "Tax public intake"
+    OrganizationModuleSwitch::TAX_PRACTICE_PUBLIC_INTAKE_KEY => "Tax public intake",
+    OrganizationModuleSwitch::TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY => "Tax Practice timekeeping master",
+    OrganizationModuleSwitch::WEBSITE_PUBLISHING_KEY => "Website publishing"
   }.freeze
 
   # Turning these switches on requires the actor's own second factor verified
@@ -126,6 +128,27 @@ module OrganizationModuleSwitchService
       end
 
       checks.concat(tax_practice_readiness(organization, label, memo)) if OrganizationModuleSwitch::TAX_PRACTICE_KEYS.include?(key)
+      if key == OrganizationModuleSwitch::TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY
+        checks << readiness_check(
+          "tax_practice_workspace_on",
+          "Tax Practice workspace is on",
+          OrganizationModuleSwitch.for_organization(organization).for_key(OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY).open.exists?,
+          passed: "The Tax Practice workspace is on.",
+          failed: "Turn on the Tax Practice workspace before turning on #{label}."
+        )
+      end
+      if key == OrganizationModuleSwitch::WEBSITE_PUBLISHING_KEY
+        checks.concat(website_publishing_readiness(label, memo))
+      end
+      if key == OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY
+        checks << readiness_check(
+          "portal_host_label_configured",
+          "Branded portal host label is configured",
+          organization.portal_host_label.present?,
+          passed: "Branded portal host label is configured.",
+          failed: "Configure a portal host label before turning on #{label}."
+        )
+      end
       checks
     end
 
@@ -133,12 +156,20 @@ module OrganizationModuleSwitchService
     # them: a demo, one entitled to org.tax_practice, or one where a Tax switch
     # is already on (#970). Every other organization sees only the switches it
     # had before, and its status read never asks Clerk anything.
+    #
+    # The Tax Practice timekeeping master stays hidden until it is on: the
+    # p4.08 cutover turns it on through turn_on!, not a settings screen.
     def visible_keys(organization, entitlement_view)
-      return KEYS if organization.demo? || entitlement_view.entitled?("org.tax_practice") ||
-        OrganizationModuleSwitch.for_organization(organization).open
-          .where(key: OrganizationModuleSwitch::TAX_PRACTICE_KEYS).exists?
+      open_keys = OrganizationModuleSwitch.for_organization(organization).open.distinct.pluck(:key)
+      keys = if organization.demo? || entitlement_view.entitled?("org.tax_practice") ||
+          open_keys.intersect?(OrganizationModuleSwitch::TAX_PRACTICE_KEYS)
+        KEYS
+      else
+        KEYS - OrganizationModuleSwitch::TAX_PRACTICE_KEYS
+      end
+      return keys if open_keys.include?(OrganizationModuleSwitch::TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY)
 
-      KEYS - OrganizationModuleSwitch::TAX_PRACTICE_KEYS
+      keys - [ OrganizationModuleSwitch::TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY ]
     end
 
     def status_for(organization)
@@ -439,16 +470,26 @@ module OrganizationModuleSwitchService
     # - RlsDatabase.verify_isolated_runtime! passing on this connection;
     # - an active organization admin with two-step sign-in set up, so grants
     #   can be managed under the unconditional second-factor step-up;
-    # - an active tax_practice_counsel clearance, unless the organization is a
-    #   demo;
+    # - an active tax_practice_counsel clearance, unless the organization is an
+    #   immutable demo;
     # - a real malware scanner for Tax documents (the no-op scanner is refused
     #   outside the test environment) and a configured private Tax document
-    #   storage target (#973).
+    #   storage target (#973), unless the organization is an immutable demo.
+    #   Demo organizations may enable Tax switches without them so non-upload
+    #   flows can be exercised; TaxReturnDocumentsController#create,
+    #   ScanTaxReturnDocumentJob, and TaxReturnDocument#downloadable? stay
+    #   100% fail-closed (503 / clean-only) for every organization, demo included.
     def tax_practice_readiness(organization, label, memo)
       isolation_failure = memo.fetch(:isolated_runtime) { memo[:isolated_runtime] = isolated_runtime_failure }
       mfa = memo.fetch(:org_admin_mfa) { memo[:org_admin_mfa] = OrganizationAdminMfaEnrollment.status(organization) }
       cleared = organization.demo? ||
         OrganizationComplianceClearance.active_for?(organization, OrganizationComplianceClearance::TAX_PRACTICE_COUNSEL)
+      scanner_ready = TaxDocumentScanner.readiness_failure.nil?
+      storage_ready = TaxDocumentStorage.configuration_failure.nil?
+      region_result = memo.fetch(:tax_hosting_region) do
+        setting = resolve_tax_practice_setting(organization)
+        memo[:tax_hosting_region] = TaxComplianceRegionCheck.evaluate(setting: setting, demo: organization.demo?)
+      end
 
       [
         readiness_check("tax_isolation_ready", "Tax data isolation is ready", isolation_failure.nil?,
@@ -465,13 +506,44 @@ module OrganizationModuleSwitchService
           passed: organization.demo? ? "Demo organizations don't need counsel clearance." : "An active counsel clearance is on file.",
           failed: "A platform admin must record counsel clearance before turning on #{label}."),
         readiness_check("tax_malware_scanner_ready", "Tax document malware scanning is configured",
-          TaxDocumentScanner.readiness_failure.nil?,
-          passed: "Tax documents are scanned for malware before anyone can open them.",
+          scanner_ready || organization.demo?,
+          passed: if scanner_ready
+                    "Tax documents are scanned for malware before anyone can open them."
+                  else
+                    "Demo organizations can turn on #{label} without a malware scanner; Tax document uploads stay paused until a real scanner is configured."
+                  end,
           failed: "A real malware scanner must be configured for Tax documents before turning on #{label}."),
         readiness_check("tax_document_storage_ready", "Private Tax document storage is configured",
-          TaxDocumentStorage.configuration_failure.nil?,
-          passed: "Tax documents have their own private storage and quarantine.",
-          failed: "Private Tax document storage must be configured before turning on #{label}.")
+          storage_ready || organization.demo?,
+          passed: if storage_ready
+                    "Tax documents have their own private storage and quarantine."
+                  else
+                    "Demo organizations can turn on #{label} without private Tax document storage; Tax document uploads stay paused until dedicated storage is configured."
+                  end,
+          failed: "Private Tax document storage must be configured before turning on #{label}."),
+        readiness_check("tax_hosting_region_ready", "Tax hosting regions match compliance policy",
+          region_result.passed?,
+          passed: if organization.demo?
+                    "Demo organizations are exempt from live Tax hosting region enforcement (#{region_result.detail})."
+                  else
+                    "#{region_result.summary}."
+                  end,
+          failed: "#{region_result.summary}. Update the hosting region or compliance policy before turning on #{label}.")
+      ]
+    end
+
+    def resolve_tax_practice_setting(organization)
+      TaxPracticeSetting.lookup_region_policy(organization)
+    rescue ActiveRecord::StatementInvalid, RlsDatabase::IsolatedRuntimeNotReadyError
+      TaxPracticeSetting.new(organization_id: organization.id)
+    end
+
+    def website_publishing_readiness(label, memo)
+      isolation_failure = memo.fetch(:isolated_runtime) { memo[:isolated_runtime] = isolated_runtime_failure }
+      [
+        readiness_check("website_isolation_ready", "Website data isolation is ready", isolation_failure.nil?,
+          passed: "Website data isolation is ready.",
+          failed: "Website data isolation isn't ready, so #{label} can't be turned on.")
       ]
     end
 

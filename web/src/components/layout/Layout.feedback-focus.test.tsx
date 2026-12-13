@@ -40,7 +40,7 @@ it('returns notification-dismiss focus to the real open mobile navigation and pe
   await user.click(screen.getByRole('button', { name: 'Open navigation' }));
   const navigation = screen.getByRole('dialog', { name: 'Navigation' });
   await waitFor(() => expect(document.activeElement).toBe(within(navigation).getByRole('link', { name: 'Employees' })));
-  await user.click(screen.getByRole('button', { name: 'Dismiss notification: Synthetic action failed' }));
+  await user.click(screen.getByRole('button', { name: 'Dismiss notification', description: 'Synthetic action failed' }));
   expect(screen.queryByRole('alert')).toBeNull();
   expect(document.activeElement).toBe(navigation);
   await user.tab();
@@ -57,7 +57,7 @@ it('restores focus to the top managed dialog instead of mobile navigation or an 
   rerender(view(true));
   const topDialog = screen.getByRole('dialog', { name: 'Top dialog' });
   await waitFor(() => expect(topDialog.contains(document.activeElement)).toBe(true));
-  await user.click(screen.getByRole('button', { name: 'Dismiss notification: Synthetic action failed' }));
+  await user.click(screen.getByRole('button', { name: 'Dismiss notification', description: 'Synthetic action failed' }));
   expect(screen.queryByRole('alert')).toBeNull();
   expect(document.activeElement).toBe(topDialog);
   expect(navigation.contains(document.activeElement)).toBe(false);

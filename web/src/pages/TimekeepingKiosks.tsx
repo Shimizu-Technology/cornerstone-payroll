@@ -1,10 +1,16 @@
+import { BreakSettingsCard, type BreakPolicy } from '@/components/timekeeping/BreakSettingsCard';
+import { clientBreakSettingsApi } from '@/services/timekeeping-policy-settings';
+import { ManagementAudience, type ManagementProps } from '@/components/timekeeping/ManagementAudience';
+import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { useSearchParams } from 'react-router';
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { PageSkeleton } from '@/components/ui/skeleton';
+import { Link, useSearchParams } from 'react-router';
 import { KioskPinHelpPanel } from '@/components/timekeeping/KioskPinHelpPanel';
-import { staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
+import { Button } from '@/components/ui/button';
+import { useFeedback } from '@/components/ui/action-feedback';
+import { useLiveRefresh } from '@/hooks/useLiveRefresh';
+import { staffKioskPinHelpApi, clientKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import {
-  timekeepingKiosksApi,
   type AdminKioskDevice,
   type CreateKioskDeviceResponse,
   type KioskPinSlip,
@@ -17,27 +23,31 @@ import { KioskSettingsCard } from './timekeeping-kiosks/KioskSettingsCard';
 import { KioskWorkersPanel } from './timekeeping-kiosks/KioskWorkersPanel';
 import { PinSlipsDialog } from './timekeeping-kiosks/PinSlipsDialog';
 import { UnsavedActionsPanel } from './timekeeping-kiosks/UnsavedActionsPanel';
-import { devicePause, errorText, pinsMayHaveChanged, type KioskToastTone } from './timekeeping-kiosks/kiosk-admin';
+import { devicePause, errorText, isConflict, pinsMayHaveChanged, type KioskToastTone } from './timekeeping-kiosks/kiosk-admin';
 
 type KioskTab = 'devices' | 'workers' | 'settings' | 'unsaved';
 const TABS: KioskTab[] = ['devices', 'workers', 'settings', 'unsaved'];
+
+const PAIRING_POLL_MS = 15_000;
+const KIOSK_LIVE_POLL_MS = 30_000;
 
 function readTab(value: string | null): KioskTab {
   return TABS.includes(value as KioskTab) ? value as KioskTab : 'devices';
 }
 
-const toastStyles: Record<KioskToastTone, { icon: typeof Info; style: string }> = {
-  success: { icon: CheckCircle2, style: 'border-emerald-300 text-emerald-950' },
-  error: { icon: AlertCircle, style: 'border-red-300 text-red-950' },
-  info: { icon: Info, style: 'border-blue-300 text-blue-950' },
-};
+export default function TimekeepingKiosks({ audience = 'staff' }: ManagementProps) {
+  return (
+    <ManagementAudience value={audience}>
+      <KiosksPage audience={audience} />
+    </ManagementAudience>
+  );
+}
 
-export default function TimekeepingKiosks() {
+function KiosksPage({ audience = 'staff' }: ManagementProps) {
+  const kiosksApi = useKiosksApi();
   const [workspace, setWorkspace] = useState<TimekeepingKiosksWorkspace | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ tone: KioskToastTone; message: string; id: number } | null>(null);
-  const toastSeq = useRef(0);
 
   // Tab and filter live in the URL so they survive back and reload (UX-05).
   const [searchParams, setSearchParams] = useSearchParams();
@@ -66,53 +76,66 @@ export default function TimekeepingKiosks() {
   const [slips, setSlips] = useState<KioskPinSlip[] | null>(null);
   // Bumped when worker PINs, settings, or kiosk pauses change here, so the PIN help panel reloads.
   const [pinHelpRefresh, setPinHelpRefresh] = useState(0);
+  const [devicesBusy, setDevicesBusy] = useState(false);
+  const [workersBusy, setWorkersBusy] = useState(false);
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [unsavedBusy, setUnsavedBusy] = useState(false);
+  const unsavedSilentRefreshRef = useRef<((signal: AbortSignal) => Promise<void>) | null>(null);
+  const registerUnsavedSilentRefresh = useCallback((fn: ((signal: AbortSignal) => Promise<void>) | null) => {
+    unsavedSilentRefreshRef.current = fn;
+  }, []);
 
   // A new batch never replaces PINs still on screen: they can't be shown again.
   const showSlips = useCallback((next: KioskPinSlip[]) => {
+    const visible = workspace?.settings?.identification_mode === 'pin_only'
+      ? next.map((slip) => ({ ...slip, worker_code: null }))
+      : next;
     setSlips((current) => {
-      if (!current || current.length === 0) return next;
-      const incoming = new Set(next.map((slip) => slip.employee_id));
-      return [...current.filter((slip) => !incoming.has(slip.employee_id)), ...next];
+      if (!current || current.length === 0) return visible;
+      const incoming = new Set(visible.map((slip) => slip.employee_id));
+      return [...current.filter((slip) => !incoming.has(slip.employee_id)), ...visible];
     });
-  }, []);
+  }, [workspace?.settings?.identification_mode]);
 
+  // The app's shared toasts sit above dialogs (the PIN slips open in one) and
+  // pause while hovered or focused.
+  const feedback = useFeedback();
   const notify = useCallback((tone: KioskToastTone, message: string) => {
-    setToast({ tone, message, id: ++toastSeq.current });
-  }, []);
-
-  useEffect(() => {
-    if (!toast || toast.tone === 'error') return;
-    const timer = window.setTimeout(() => setToast((current) => (current?.id === toast.id ? null : current)), 8000);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
+    feedback.notify({ tone, message });
+  }, [feedback]);
 
   // Only the latest load may update the page, so an older response cannot
   // replace data refreshed after a revoke or save.
   const loadSeqRef = useRef(0);
   const loadedRef = useRef(false);
-  const loadWorkspace = useCallback(async () => {
+  const loadWorkspace = useCallback(async (opts?: { silent?: boolean; signal?: AbortSignal }) => {
+    const silent = Boolean(opts?.silent);
     const seq = ++loadSeqRef.current;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
-      const data = await timekeepingKiosksApi.getWorkspace();
-      if (seq !== loadSeqRef.current) return;
+      const data = await kiosksApi.getWorkspace();
+      if (opts?.signal?.aborted || seq !== loadSeqRef.current) return;
       loadedRef.current = true;
       setWorkspace(data);
       setLoadError(null);
-      const firstActiveSite = data.sites.find((s) => s.status === 'active');
-      if (firstActiveSite) {
-        setSelectedSiteId((current) => current || firstActiveSite.id);
-      }
+      const activeSiteList = data.sites.filter((s) => s.status === 'active');
+      setSelectedSiteId((current) => {
+        if (current && activeSiteList.some((s) => s.id === current)) return current;
+        return activeSiteList[0]?.id ?? '';
+      });
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (opts?.signal?.aborted || seq !== loadSeqRef.current) return;
+      if (silent) {
+        throw err;
+      }
       const message = errorText(err, 'Unable to load site kiosks.');
       // After the first load a failed refresh keeps the page and says so.
       if (loadedRef.current) notify('error', message);
       else setLoadError(message);
     } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
+      if (!silent && seq === loadSeqRef.current) setLoading(false);
     }
-  }, [notify]);
+  }, [notify, kiosksApi]);
 
   const reloadWorkspace = useCallback(async () => {
     setPinHelpRefresh((count) => count + 1);
@@ -123,6 +146,54 @@ export default function TimekeepingKiosks() {
     void loadWorkspace();
   }, [loadWorkspace]);
 
+  const liveRefreshPaused =
+    loading
+    || creating
+    || revokingId !== null
+    || issuedPairing !== null
+    || slips !== null
+    || devicesBusy
+    || workersBusy
+    || settingsBusy
+    || unsavedBusy;
+
+  useLiveRefresh({
+    intervalMs: KIOSK_LIVE_POLL_MS,
+    enabled: workspace !== null,
+    paused: liveRefreshPaused,
+    resetKey: `${workspace?.company_id ?? 'none'}:${tab}:${unsavedFilter}`,
+    onRefresh: async (signal) => {
+      const tasks: Promise<void>[] = [loadWorkspace({ silent: true, signal })];
+      if (tab === 'unsaved' && unsavedSilentRefreshRef.current) {
+        tasks.push(unsavedSilentRefreshRef.current(signal));
+      }
+      await Promise.all(tasks);
+    },
+  });
+
+  // While a pairing code is on screen, check quietly for the tablet to pair so
+  // the code and its New code action give way to "paired" without a reload.
+  const waitingDeviceId = issuedPairing
+    && workspace?.devices.find((device) => device.id === issuedPairing.device.id)?.status === 'pending_pairing'
+    ? issuedPairing.device.id
+    : null;
+  const waitingUntil = issuedPairing?.pairing_expires_at;
+  useEffect(() => {
+    if (!waitingDeviceId) return;
+    let stopped = false;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible' || (waitingUntil && Date.parse(waitingUntil) < Date.now())) return;
+      kiosksApi.getWorkspace().then((latest) => {
+        if (stopped) return;
+        if (latest.devices.find((device) => device.id === waitingDeviceId)?.status !== 'pending_pairing') void loadWorkspace();
+      }).catch(() => { /* The next check or a manual refresh catches up. */ });
+    }, PAIRING_POLL_MS);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [waitingDeviceId, waitingUntil, loadWorkspace, kiosksApi]);
+
   async function handleCreateDevice(event: FormEvent) {
     event.preventDefault();
     // A second Enter must not issue a second pairing code while the first is in flight.
@@ -130,7 +201,7 @@ export default function TimekeepingKiosks() {
     creatingRef.current = true;
     setCreating(true);
     try {
-      const res = await timekeepingKiosksApi.createDevice({
+      const res = await kiosksApi.createDevice({
         site_id: selectedSiteId,
         name: deviceName.trim(),
       });
@@ -145,10 +216,50 @@ export default function TimekeepingKiosks() {
     }
   }
 
+  async function createFreshPairing(siteId: string, name: string, revokeId?: string): Promise<void> {
+    if (creatingRef.current) return;
+    creatingRef.current = true;
+    setCreating(true);
+    let revoked = false;
+    try {
+      if (revokeId) {
+        await kiosksApi.revokeDevice(revokeId, 'Pairing code replaced', { pendingOnly: true });
+        revoked = true;
+      }
+      const result = await kiosksApi.createDevice({ site_id: siteId, name });
+      setIssuedPairing(result);
+      notify('success', `New pairing code ready for "${name}".`);
+      await reloadWorkspace();
+    } catch (err) {
+      if (revoked) {
+        setIssuedPairing((current) => (current?.device.id === revokeId ? null : current));
+        await reloadWorkspace();
+        notify('error', `${errorText(err, 'Unable to create a fresh pairing code.')} The previous pending code was revoked; create a new code above.`);
+      } else {
+        notify('error', errorText(err, 'Unable to create a fresh pairing code.'));
+        // The server refuses to revoke a device that paired since this page loaded; show it as paired.
+        if (isConflict(err)) void reloadWorkspace();
+      }
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
+    }
+  }
+
+  async function copyKioskLink(url: string): Promise<void> {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(url);
+      notify('success', 'Time clock link copied.');
+    } catch {
+      notify('error', 'Could not copy automatically. Copy the link shown in Step 1.');
+    }
+  }
+
   async function handleRevokeDevice(device: AdminKioskDevice) {
     setRevokingId(device.id);
     try {
-      await timekeepingKiosksApi.revokeDevice(
+      await kiosksApi.revokeDevice(
         device.id,
         device.re_pair_required ? 'Old pairing removed; re-pair required' : 'Revoked by site operator',
       );
@@ -166,9 +277,11 @@ export default function TimekeepingKiosks() {
   // Give PINs to workers who need one: only missing or duplicate PINs change.
   const givePins = useCallback(async (): Promise<boolean> => {
     try {
-      const res = await timekeepingKiosksApi.assignAllWorkerPins();
-      if (res.pins.length > 0) showSlips(res.pins);
-      else notify('info', 'Every worker with a time clock sign-in already has a PIN.');
+      const res = await kiosksApi.assignAllWorkerPins();
+      if (res.pins.length > 0) {
+        showSlips(res.pins);
+        notify('success', `Gave new PINs to ${res.pins.length} ${res.pins.length === 1 ? 'worker' : 'workers'}. Hand out the slips.`);
+      } else notify('info', 'Every worker with a time clock sign-in already has a PIN.');
       await reloadWorkspace();
       return true;
     } catch (err) {
@@ -180,11 +293,11 @@ export default function TimekeepingKiosks() {
       }
       return false;
     }
-  }, [reloadWorkspace, notify, showSlips]);
+  }, [reloadWorkspace, notify, showSlips, kiosksApi]);
 
   const switchToWorkerCode = useCallback(async (): Promise<boolean> => {
     try {
-      await timekeepingKiosksApi.updateSettings({ identification_mode: 'worker_code_and_pin' });
+      await kiosksApi.updateSettings({ identification_mode: 'worker_code_and_pin' });
       notify('success', 'Switched to worker number + PIN. Existing PINs keep working; workers also type their number.');
       await reloadWorkspace();
       return true;
@@ -192,7 +305,7 @@ export default function TimekeepingKiosks() {
       notify('error', errorText(err, 'Unable to switch the sign-in setting.'));
       return false;
     }
-  }, [reloadWorkspace, notify]);
+  }, [reloadWorkspace, notify, kiosksApi]);
 
   const handleSettingsSaved = useCallback(async (response: UpdateKioskSettingsResponse) => {
     // The accepted response is the truth even if the refresh below fails.
@@ -220,11 +333,7 @@ export default function TimekeepingKiosks() {
   }, []);
 
   if (loading && !workspace) {
-    return (
-      <div className="p-6">
-        <p role="status" className="text-sm text-neutral-600">Loading site kiosks…</p>
-      </div>
-    );
+    return <PageSkeleton label="Loading site kiosks…" />;
   }
 
   if (!workspace) {
@@ -248,12 +357,11 @@ export default function TimekeepingKiosks() {
     settings: { label: 'Settings' },
     unsaved: { label: 'Didn’t save', count: openCount || undefined, tone: 'danger' },
   };
-  const ToastIcon = toast ? toastStyles[toast.tone].icon : null;
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
       <header>
-        <h1 className="text-2xl font-bold text-neutral-900">Site Kiosks</h1>
+        <h1 className="text-2xl font-bold text-neutral-900">Time-clock kiosks</h1>
         <p className="mt-1 text-sm text-neutral-600">
           Pair shared time clocks, choose how workers sign in, give PINs, unlock paused time clocks and follow up on clock actions that didn’t save.
         </p>
@@ -300,14 +408,29 @@ export default function TimekeepingKiosks() {
       {visited.includes('devices') && (
         <div role="tabpanel" id="kiosk-panel-devices" aria-labelledby="kiosk-tab-devices" hidden={tab !== 'devices'} className="space-y-6">
             <section className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
-              <h2 className="text-lg font-semibold text-neutral-900">Pair a new kiosk</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-semibold text-neutral-900">Pair a new kiosk</h2>
+                <Link
+                  to={`/companies/${workspace.company_id}/timekeeping-assignments`}
+                  className="inline-flex min-h-11 shrink-0 items-center text-sm font-medium text-primary-700 underline underline-offset-4 hover:text-primary-800"
+                >
+                  Manage sites
+                </Link>
+              </div>
               {!moduleOpen ? (
                 <p className="mt-2 text-sm text-neutral-600">
                   Turn phone clock back on to pair a new kiosk.
                 </p>
               ) : activeSites.length === 0 ? (
                 <p className="mt-2 text-sm text-neutral-600">
-                  Create an active site in Schedules &amp; work choices before pairing a kiosk.
+                  Create an active site in{' '}
+                  <Link
+                    to={`/companies/${workspace.company_id}/timekeeping-assignments`}
+                    className="font-medium text-primary-700 underline underline-offset-4"
+                  >
+                    Schedules &amp; work choices
+                  </Link>{' '}
+                  before pairing a kiosk.
                 </p>
               ) : (
                 <form onSubmit={(e) => { void handleCreateDevice(e); }} className="mt-4 grid gap-4 sm:grid-cols-3">
@@ -359,23 +482,53 @@ export default function TimekeepingKiosks() {
               )}
 
               {/* Below the form, so the new code never pushes the button down (UI-07). */}
-              {issuedPairing && (
+              {issuedPairing && (() => {
+                const liveDevice = workspace.devices.find((device) => device.id === issuedPairing.device.id);
+                const stillPending = !liveDevice || liveDevice.status === 'pending_pairing';
+                const kioskUrl = workspace.kiosk_url ?? null;
+                if (liveDevice?.status === 'paired') {
+                  return (
+                    <div role="status" className="mt-4 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-sm text-emerald-950">
+                      <p className="font-semibold">{issuedPairing.device.name} is paired and ready.</p>
+                      <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => setIssuedPairing(null)}>Done</Button>
+                    </div>
+                  );
+                }
+                return (
                 <div
                   role="region"
                   aria-label="New kiosk pairing code"
                   className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-5"
                 >
                   <p className="text-sm font-semibold text-amber-900">
-                    One-time pairing code for {issuedPairing.device.name} ({issuedPairing.device.site_name})
+                    Step 2 of 3 · Type this pairing code for {issuedPairing.device.name} ({issuedPairing.device.site_name})
                   </p>
                   <p className="mt-2 font-mono text-2xl font-bold tracking-widest text-neutral-900">
                     {issuedPairing.pairing_code}
                   </p>
                   <p className="mt-1 text-xs text-amber-800">
-                    Shown once. On the shared tablet, open /kiosk on this company’s Employee App site and enter the code before it expires.
+                    Expires {new Date(issuedPairing.pairing_expires_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. Shown once.
                   </p>
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    {kioskUrl && (
+                      <Button type="button" variant="outline" onClick={() => { void copyKioskLink(kioskUrl); }}>
+                        Copy link
+                      </Button>
+                    )}
+                    {workspace.module_open && stillPending && (
+                      <Button type="button" variant="outline" disabled={creating} onClick={() => { void createFreshPairing(issuedPairing.device.site_id, issuedPairing.device.name, issuedPairing.device.id); }}>{creating ? 'Creating…' : 'New code'}</Button>
+                    )}
+                  </div>
+                  <p className="mt-4 text-sm text-neutral-800">
+                    <strong>Step 1:</strong>{' '}
+                    {kioskUrl
+                      ? <>Open <span className="break-all font-mono">{kioskUrl}</span> on the tablet or phone.</>
+                      : <>Open this company&apos;s employee time clock link (<span className="font-mono">/kiosk</span>) on the tablet or phone.</>}
+                  </p>
+                  <p className="mt-1 text-sm text-neutral-800"><strong>Step 3:</strong> When pairing completes, the device name appears quietly on its keypad.</p>
                 </div>
-              )}
+                );
+              })()}
             </section>
 
             <KioskDevicesPanel
@@ -384,6 +537,37 @@ export default function TimekeepingKiosks() {
               reload={reloadWorkspace}
               revokingId={revokingId}
               onRevoke={(device) => { void handleRevokeDevice(device); }}
+              onNewCode={(device) => { void createFreshPairing(device.site_id, device.name, device.id); }}
+              onBusyChange={setDevicesBusy}
+              onDeviceMoved={(previousDevice, movedDevice) => {
+                setWorkspace((current) => {
+                  if (!current) return current;
+                  const destinationName = movedDevice.site_name ?? 'another site';
+                  const revokedPredecessor: AdminKioskDevice = {
+                    ...previousDevice,
+                    status: 'revoked',
+                    revoked_at: new Date().toISOString(),
+                    revocation_reason: `Moved to ${destinationName}`,
+                    active_session_present: false,
+                    lock: null,
+                  };
+                  const movedAlreadyPresent = current.devices.some((device) => device.id === movedDevice.id);
+                  const nextDevices = current.devices.map((device) => (
+                    device.id === previousDevice.id
+                      ? (movedDevice.id === previousDevice.id ? movedDevice : revokedPredecessor)
+                      : device
+                  ));
+                  if (movedDevice.id !== previousDevice.id && !movedAlreadyPresent) {
+                    nextDevices.unshift(movedDevice);
+                  }
+                  return { ...current, devices: nextDevices };
+                });
+                setIssuedPairing((current) => (
+                  current?.device.id === previousDevice.id
+                    ? { ...current, device: movedDevice }
+                    : current
+                ));
+              }}
             />
         </div>
       )}
@@ -395,8 +579,8 @@ export default function TimekeepingKiosks() {
             notify={notify}
             reload={reloadWorkspace}
             showSlips={showSlips}
-            givePins={givePins}
             switchToWorkerCode={switchToWorkerCode}
+            onBusyChange={setWorkersBusy}
           />
         </div>
       )}
@@ -404,10 +588,15 @@ export default function TimekeepingKiosks() {
       {visited.includes('settings') && (
         <div role="tabpanel" id="kiosk-panel-settings" aria-labelledby="kiosk-tab-settings" hidden={tab !== 'settings'} className="space-y-6">
           <KioskSettingsCard
+            editBreaks={audience === 'staff'}
             workspace={workspace}
             onSaved={handleSettingsSaved}
             onGivePins={givePins}
+            onBusyChange={setSettingsBusy}
           />
+          {audience === 'client' && workspace.module_open && (
+            <ClientBreakSettings key={workspace.company_id} companyId={workspace.company_id} />
+          )}
         </div>
       )}
 
@@ -421,40 +610,47 @@ export default function TimekeepingKiosks() {
             notify={notify}
             onHandled={handleUnsavedHandled}
             onOpenCountChange={handleOpenCountChange}
+            onBusyChange={setUnsavedBusy}
+            registerSilentRefresh={registerUnsavedSilentRefresh}
           />
         </div>
       )}
 
-      <KioskPinHelpPanel helpApi={staffKioskPinHelpApi} audience="staff" refreshKey={pinHelpRefresh} />
+      <KioskPinHelpPanel helpApi={audience === 'client' ? clientKioskPinHelpApi : staffKioskPinHelpApi} audience={audience} refreshKey={pinHelpRefresh} />
 
       <PinSlipsDialog slips={slips} onClose={() => setSlips(null)} />
-
-      {/* Fixed toast at the top, so it never covers the action buttons at the bottom of a phone screen
-          and nothing moves (UI-07). The live region stays mounted so screen readers announce each message. */}
-      <div
-        role="status"
-        aria-live="polite"
-        className="pointer-events-none fixed inset-x-4 top-4 z-50 flex justify-end sm:left-auto sm:right-6"
-        data-testid="kiosk-toast-region"
-      >
-        {toast && ToastIcon && (
-          <div
-            key={toast.id}
-            className={`pointer-events-auto flex w-full max-w-md items-start gap-3 rounded-xl border bg-white p-3 text-sm shadow-lg ${toastStyles[toast.tone].style}`}
-          >
-            <ToastIcon aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0" />
-            <p className="min-w-0 flex-1">{toast.message}</p>
-            <button
-              type="button"
-              aria-label="Dismiss"
-              onClick={() => setToast(null)}
-              className="-m-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100"
-            >
-              <X aria-hidden="true" className="h-4 w-4" />
-            </button>
-          </div>
-        )}
-      </div>
     </div>
+  );
+}
+
+function ClientBreakSettings({ companyId }: { companyId: number }) {
+  const [policy, setPolicy] = useState<BreakPolicy>();
+  const [failed, setFailed] = useState(false);
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    let current = true;
+    clientBreakSettingsApi.get(companyId).then(
+      (value) => { if (current) setPolicy(value); },
+      () => { if (current) setFailed(true); },
+    );
+    return () => { current = false; };
+  }, [companyId, revision]);
+
+  function reload() {
+    setFailed(false);
+    setPolicy(undefined);
+    setRevision((value) => value + 1);
+  }
+
+  if (failed) return <div role="alert">Could not load break settings. <Button onClick={reload}>Try again</Button></div>;
+  if (!policy) return <p role="status">Loading break settings…</p>;
+  return (
+    <BreakSettingsCard
+      audience="client"
+      value={policy}
+      save={async (changes, version) => setPolicy(await clientBreakSettingsApi.update(companyId, changes, version))}
+      reload={reload}
+    />
   );
 }

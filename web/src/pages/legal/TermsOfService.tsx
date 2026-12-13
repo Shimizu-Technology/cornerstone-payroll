@@ -1,10 +1,11 @@
 import { Link } from 'react-router';
-import { LegalLayout, LegalList, LegalSection } from './LegalLayout';
+import { LegalLayout, LegalList, LegalSection, TERMS_LAST_UPDATED } from './LegalLayout';
 
 export function TermsOfService() {
   return (
     <LegalLayout
       title="Terms of Service"
+      lastUpdated={TERMS_LAST_UPDATED}
       intro={
         <>
           <p>

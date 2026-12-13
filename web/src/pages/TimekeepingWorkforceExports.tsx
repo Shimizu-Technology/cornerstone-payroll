@@ -19,6 +19,7 @@ import {
 import { useGuamToday } from '@/lib/useGuamToday';
 import {
   timekeepingWorkforceExportsApi,
+  clientTimekeepingWorkforceExportsApi,
   type TimekeepingWorkforceExportsApi,
   type WorkforceExportKind,
   type WorkforceHoursPreview,
@@ -43,17 +44,35 @@ type LoadState =
   | { status: 'error'; message: string };
 
 interface TimekeepingWorkforceExportsProps {
-  audience?: 'staff' | 'supervisor';
+  audience?: 'staff' | 'supervisor' | 'client';
   exportsApi?: TimekeepingWorkforceExportsApi;
+  /** Render inside Review shifts (?tab=report) without a duplicate page <h1> or outer page padding. */
+  embedded?: boolean;
 }
 
-function SummaryFigure({ label, value, note }: { label: string; value: string; note?: string }): ReactElement {
+function SummaryFigure({
+  label,
+  value,
+  note,
+  tone = 'default',
+}: {
+  label: string;
+  value: string;
+  note?: string;
+  tone?: 'default' | 'success';
+}): ReactElement {
   return (
-    <Card>
-      <CardContent className="pt-4">
-        <p className="text-xs text-neutral-600">{label}</p>
-        <p className="text-2xl font-semibold tabular-nums text-neutral-950">{value}</p>
-        {note && <p className="text-xs text-neutral-600">{note}</p>}
+    <Card className="min-w-0">
+      <CardContent className="min-w-0 pt-4">
+        <p className="text-xs font-medium text-neutral-600">{label}</p>
+        <p
+          className={`mt-0.5 text-2xl font-semibold tabular-nums ${
+            tone === 'success' ? 'text-success-700' : 'text-neutral-950'
+          }`}
+        >
+          {value}
+        </p>
+        {note && <p className="mt-0.5 break-words text-xs text-neutral-600">{note}</p>}
       </CardContent>
     </Card>
   );
@@ -80,7 +99,8 @@ export default function TimekeepingWorkforceExports(props: TimekeepingWorkforceE
 
 function WorkforceExportsPage({
   audience = 'staff',
-  exportsApi = timekeepingWorkforceExportsApi,
+  exportsApi = audience === 'client' ? clientTimekeepingWorkforceExportsApi : timekeepingWorkforceExportsApi,
+  embedded = false,
 }: TimekeepingWorkforceExportsProps): ReactElement {
   const today = useGuamToday();
   const ranges = useMemo(() => quickRanges(today), [today]);
@@ -148,21 +168,38 @@ function WorkforceExportsPage({
   };
 
   const title = audience === 'supervisor' ? 'Team hours' : 'Hours exports';
-  const heading = (
+  const heading = embedded ? (
+    <div className="rounded-2xl border border-neutral-200 bg-gradient-to-br from-success-50/60 via-white to-primary-50/50 p-4 sm:p-5">
+      <h2 className="text-base font-semibold tracking-tight text-neutral-900">
+        Period hours &amp; payroll readiness
+      </h2>
+      <p className="mt-1 text-sm text-neutral-600">
+        {audience === 'supervisor'
+          ? 'Hours for your review groups in Pacific/Guam time.'
+          : 'Hours for the whole company, including shifts with no review group, in Pacific/Guam time.'}
+        {' '}Approved hours are ready for payroll; paid hours are finalized when you run and commit the pay period.
+        All four downloads match these exact totals.
+      </p>
+    </div>
+  ) : (
     <div>
       <h1 className="text-2xl font-semibold">{title}</h1>
       <p className="text-sm text-neutral-600">
         {audience === 'supervisor'
           ? 'Hours for your review groups in Pacific/Guam time.'
           : 'Hours for the whole company, including shifts with no review group, in Pacific/Guam time.'}
-        {' '}All four downloads come from the same numbers, so their totals always agree.
+        {' '}Approved hours are ready for payroll; paid hours are finalized when you run and commit the pay period.
+        All four downloads come from the same numbers, so their totals always agree.
       </p>
     </div>
   );
 
+  const pageClass = (space: 'space-y-4' | 'space-y-6') =>
+    embedded ? space : audience !== 'supervisor' ? `${space} p-4 sm:p-6 lg:p-8` : space;
+
   if (state.status === 'switched_off') {
     return (
-      <div className="space-y-4">
+      <div className={pageClass('space-y-4')}>
         {heading}
         <Alert tone="warning">
           {audience === 'supervisor' ? 'Team time is not switched on for this company yet.' : 'The phone clock is switched off for this company.'}
@@ -172,7 +209,7 @@ function WorkforceExportsPage({
   }
   if (state.status === 'denied') {
     return (
-      <div className="space-y-4">
+      <div className={pageClass('space-y-4')}>
         {heading}
         <Alert tone="error">{state.message}</Alert>
       </div>
@@ -186,7 +223,7 @@ function WorkforceExportsPage({
   const downloadsDisabled = downloading !== null || !previewIsCurrent || !!invalidRange;
 
   return (
-    <div className="space-y-6">
+    <div className={pageClass('space-y-6')}>
       {heading}
 
       <Card>
@@ -210,7 +247,7 @@ function WorkforceExportsPage({
             })}
           </div>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {audience === 'staff' && (preview?.pay_periods.length ?? 0) > 0 && (
+            {audience !== 'supervisor' && (preview?.pay_periods.length ?? 0) > 0 && (
               <Select label="Pay period" value={payPeriodId} onChange={(event) => setPayPeriodId(event.target.value)}>
                 <option value="">Custom dates</option>
                 {preview?.pay_periods.map((period) => (
@@ -263,16 +300,25 @@ function WorkforceExportsPage({
       {preview && totals && (
         <>
           <section aria-label="Totals" className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <SummaryFigure label="Worked hours" value={totals.worked_hours} note={`${totals.shift_count} shifts counted`} />
+            <SummaryFigure
+              label="Worked hours"
+              value={totals.worked_hours}
+              note={`${totals.shift_count} ${totals.shift_count === 1 ? 'shift' : 'shifts'} counted`}
+            />
             <SummaryFigure label="Regular" value={totals.regular_hours} />
             <SummaryFigure label="Overtime" value={totals.overtime_hours} />
-            <SummaryFigure label="Approved" value={totals.approved_hours} note={`Waiting ${totals.pending_hours} · Needs correction ${totals.needs_correction_hours}`} />
+            <SummaryFigure
+              label="Approved"
+              value={totals.approved_hours}
+              tone="success"
+              note={`Ready for payroll · Waiting ${totals.pending_hours} · Needs a fix ${totals.needs_correction_hours}`}
+            />
           </section>
 
           <Card>
             <CardHeader>
               <CardTitle>Downloads</CardTitle>
-              <p className="text-sm text-neutral-600">
+              <p className="break-words text-sm text-neutral-600">
                 {preview.scope.from_date} to {preview.scope.to_date} · {preview.scope.review_groups.map((group) => group.name).join(', ')}
                 {preview.scope.unassigned_included ? `${preview.scope.review_groups.length > 0 ? ', ' : ''}shifts with no review group` : ''}.
                 Every file shows reference <span className="font-mono">{preview.reference}</span>.
@@ -326,7 +372,7 @@ function WorkforceExportsPage({
                   <TableHeader>
                     <TableRow>
                       <TableHead stickyLeft>Worker</TableHead>
-                      {['Shifts', 'Regular', 'Overtime', 'Worked', 'Approved', 'Waiting', 'Needs correction'].map((label) => (
+                      {['Shifts', 'Regular', 'Overtime', 'Worked', 'Approved', 'Waiting', 'Needs a fix'].map((label) => (
                         <TableHead key={label} className="text-right">{label}</TableHead>
                       ))}
                     </TableRow>

@@ -28,10 +28,14 @@ module TaxTransmittalPayload
     summary(transmittal).merge(items: transmittal.items, notes: transmittal.notes, recipient_email: transmittal.recipient_email)
   end
 
-  def settings(setting)
+  def settings(setting, organization: nil)
+    org = organization || setting.organization
+    runtime_regions = TaxComplianceRegionCheck.evaluate(setting: setting, demo: org&.demo? == true).as_json
     setting.slice(*SETTING_FIELDS).symbolize_keys.merge(
+      contractor_notice_acknowledged_at: setting.contractor_notice_acknowledged_at&.iso8601,
       firm_display_name: setting.firm_display_name, saved: setting.persisted?,
       number_format: "#{setting.transmittal_prefix}-YYYY-NNNN",
+      runtime_regions: runtime_regions,
       updated_at: setting.updated_at&.iso8601
     )
   end

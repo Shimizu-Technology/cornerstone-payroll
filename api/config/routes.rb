@@ -17,6 +17,8 @@ Rails.application.routes.draw do
     namespace :v1 do
       namespace :public do
         get :employee_terms, to: "employee_terms#show", format: false if employee_routes
+        get "employee_terms/:kind/:version_number", to: "employee_terms#document", format: false,
+            constraints: { kind: /terms|privacy/, version_number: /[1-9]\d{0,5}/ } if employee_routes
         get :tenant_branding, to: "tenant_branding#show", format: false
         get "tenant_branding/logo/:slug/:file", to: "tenant_branding#logo", format: false,
             constraints: { slug: /[a-z0-9-]+/, file: /[0-9a-f]{16}\.(?:png|webp)/ }
@@ -26,8 +28,20 @@ Rails.application.routes.draw do
               file: /v\d+-[0-9a-f]{16}(?:-[0-9a-f]{6})?-(?:apple-touch-180|icon-192|icon-512|maskable-512|favicon-32|favicon-48)\.png/
             }
         get "tenant_branding/manifest", to: "tenant_branding#manifest", format: false
+        # Staged Public Personal Tax Intake (#987): anonymous, host-resolved,
+        # non-credentialed CORS, never Clerk.
+        if payroll_routes
+          post "tax_intake/submissions", to: "tax_intake#create", format: false
+          post "tax_intake/submissions/:submission_id/documents", to: "tax_intake#upload", format: false,
+              constraints: { submission_id: /\h{8}-\h{4}-\h{4}-\h{4}-\h{12}/ }
+        end
         get "tenant_branding/manifest/:file", to: "tenant_branding#manifest", format: false,
             constraints: { file: /[a-z0-9-]+\.webmanifest/ }
+        post :website_forms, to: "website_forms#create", format: false if payroll_routes
+        # Firm name for a branded Tax Client Portal host, before sign-in (#990).
+        get :tax_portal_branding, to: "tax_portal_branding#show", format: false if payroll_routes
+        # Legacy cornerstone-tax URLs from a migrated firm's static site (p4.06).
+        get :legacy_tax_redirect, to: "legacy_tax_redirects#show", format: false if payroll_routes
         scope "w9_invites", controller: :w9_invites, format: false do
           get "/", action: :show
           post :send_otp
@@ -103,6 +117,8 @@ Rails.application.routes.draw do
       namespace :tax_practice, format: false do
         get :context, to: "context#show"
         get :admin_context, to: "context#admin"
+        # Active Tax staff directory for preparer and reviewer pickers, every Tax staff role.
+        resources :staff_members, only: :index
         # Tax Client Master and service catalog (#971).
         resources :clients, only: %i[index show create update] do
           collection { post :ensure_internal }
@@ -119,6 +135,10 @@ Rails.application.routes.draw do
             member { post :revoke }
           end
           resource :payroll_link, only: %i[show update destroy]
+          # Staff Portal Access: Tax admins invite and revoke Tax Client Portal links (#985).
+          get :portal_access, to: "portal_access#index"
+          post "portal_access/invitations", to: "portal_access#invitations"
+          post "portal_access/:id/revoke", to: "portal_access#revoke", as: :revoke_portal_access
         end
         resources :service_types, only: %i[index create update] do
           resources :tasks, controller: "service_tasks", only: %i[index create update destroy]
@@ -146,7 +166,10 @@ Rails.application.routes.draw do
           resources :income_sources, controller: "tax_return_income_sources", only: %i[index create update destroy]
           # Private Tax Documents Vault (#973).
           resources :documents, controller: "tax_return_documents", only: %i[index show create update destroy] do
-            member { post :download_url }
+            member do
+              post :download_url
+              post :rescan
+            end
           end
           # §7216-safe Invoice Center link and one-click payment sync (#976).
           resource :invoice_link, controller: "tax_return_invoice_links", only: %i[show create destroy] do
@@ -189,11 +212,50 @@ Rails.application.routes.draw do
           end
         end
         resource :settings, controller: "practice_settings", only: %i[show update]
+        # The Intake Match Review queue for staged public intake (#987).
+        resources :intake_submissions, only: %i[index show] do
+          member do
+            post :approve_new
+            post :merge
+            post :keep_separate
+            post :reject
+          end
+        end
+        resources :compliance_templates, only: %i[index show create update destroy] do
+          member { post :publish }
+        end
         resources :notifications, controller: "practice_notifications", only: %i[index show create update] do
           member do
             post :mark_read
             post :dismiss
           end
+        end
+      end if payroll_routes
+
+      # Tax Client Portal APIs (#983): independent of CompanyRlsScoped and Payroll
+      # home-org access, with fail-closed Tax isolation, mandatory MFA, and
+      # cross-org multi-account links.
+      namespace :tax_portal, format: false do
+        get :context, to: "context#show"
+        get :profiles, to: "profiles#index"
+        post "invitations/redeem", to: "invitations#redeem"
+        # Published returns, stage progress, documents and preferences (#984).
+        resources :returns, only: %i[index show] do
+          resources :documents, only: %i[index create] do
+            get :download, on: :member
+          end
+        end
+        resource :preferences, only: %i[show update]
+        # §7216 consents and account links under acting-link authority (#985).
+        resources :consents, only: %i[index show] do
+          member do
+            get :download
+            post :sign
+            post :revoke
+          end
+        end
+        resources :account_links, only: :index do
+          member { post :revoke }
         end
       end if payroll_routes
 
@@ -214,6 +276,7 @@ Rails.application.routes.draw do
         post "profile/email/confirm", to: "profile#confirm_email", format: false
         resources :emergency_contacts, only: %i[create update destroy], format: false
         resources :address_requests, only: %i[create update destroy], format: false
+        post :terms_acceptance, to: "terms_acceptances#create", format: false
         get :delivery_consents, to: "delivery_consents#show", format: false
         post :delivery_consents, to: "delivery_consents#create", format: false
         post "delivery_consents/withdraw", to: "delivery_consents#withdraw", format: false
@@ -243,6 +306,7 @@ Rails.application.routes.draw do
         get :schedule, to: "schedule#show", format: false
         get :kiosk_pin, to: "kiosk_pin#show", format: false
         patch :kiosk_pin, to: "kiosk_pin#update", format: false
+        post "kiosk_pin/generate", to: "kiosk_pin#generate", format: false
         resources :statements, only: [ :index, :show ], format: false do
           get :pdf, on: :member
         end
@@ -284,6 +348,7 @@ Rails.application.routes.draw do
         post "actions/intent", to: "kiosks#record_intent"
         post "actions/:action_key/cancel", to: "kiosks#cancel_intent", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
         post "actions/:action_key/failed", to: "kiosks#report_failed", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
+        post "actions/:action_key/undo", to: "kiosks#undo_action", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
       end if employee_routes
 
       # Company-scoped time supervisor workspace (#874): team review, the
@@ -306,7 +371,76 @@ Rails.application.routes.draw do
         post "kiosk_pins/workers/:employee_id/reset", to: "kiosk_pins#reset"
       end if payroll_routes
 
+      # Company operations only. Reviewer grants and practice tools stay in admin.
+      concern :company_timekeeping do
+        get "timekeeping_assignments", to: "timekeeping_assignments#index"
+        get "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#show_worker"
+        put "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#assign_worker"
+        post "timekeeping_assignments/sites", to: "timekeeping_assignments#create_site"
+        patch "timekeeping_assignments/sites/:id", to: "timekeeping_assignments#update_site"
+        post "timekeeping_assignments/sites/:id/archive", to: "timekeeping_assignments#archive_site"
+        post "timekeeping_assignments/sites/:id/unarchive", to: "timekeeping_assignments#unarchive_site"
+        post "timekeeping_assignments/review_groups", to: "timekeeping_assignments#create_review_group"
+        post "timekeeping_assignments/review_groups/:id/archive", to: "timekeeping_assignments#archive_review_group"
+        post "timekeeping_assignments/work_categories", to: "timekeeping_assignments#create_work_category"
+        post "timekeeping_assignments/work_categories/:id/archive", to: "timekeeping_assignments#archive_work_category"
+        post "timekeeping_assignments/schedules", to: "timekeeping_assignments#create_schedule"
+        post "timekeeping_assignments/schedules/:id/archive", to: "timekeeping_assignments#archive_schedule"
+        get  "timekeeping_schedule_board", to: "timekeeping_schedule_boards#show"
+        post "timekeeping_schedule_board/presets", to: "timekeeping_schedule_boards#create_preset"
+        patch "timekeeping_schedule_board/presets/:id", to: "timekeeping_schedule_boards#update_preset"
+        post "timekeeping_schedule_board/presets/:id/archive", to: "timekeeping_schedule_boards#archive_preset"
+        post "timekeeping_schedule_board/shifts", to: "timekeeping_schedule_boards#create_shifts"
+        post "timekeeping_schedule_board/shifts/:id/clear", to: "timekeeping_schedule_boards#clear_shift"
+        post "timekeeping_schedule_board/clear_week", to: "timekeeping_schedule_boards#clear_week"
+        get  "timekeeping_team/whos_working", to: "timekeeping_team_views#whos_working"
+        get  "timekeeping_team/activity", to: "timekeeping_team_views#activity_summary"
+        post "timekeeping_team/staff_assisted_entries", to: "timekeeping_team_views#create_staff_assisted_entry"
+        post "timekeeping_team/staff_assisted_clock_ins", to: "timekeeping_team_views#create_staff_assisted_clock_in"
+        post "timekeeping_team/staff_assisted_clock_outs", to: "timekeeping_team_views#create_staff_assisted_clock_out"
+        get  "timekeeping_period_locks", to: "timekeeping_period_locks#index"
+        post "timekeeping_period_locks", to: "timekeeping_period_locks#create"
+        post "timekeeping_period_locks/:id/unlock", to: "timekeeping_period_locks#unlock"
+        get "timekeeping_kiosks", to: "timekeeping_kiosks#index"
+        post "timekeeping_kiosks", to: "timekeeping_kiosks#create"
+        post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"
+        post "timekeeping_kiosks/:id/unlock", to: "timekeeping_kiosks#unlock"
+        post "timekeeping_kiosks/:id/renew", to: "timekeeping_kiosks#renew"
+        patch "timekeeping_kiosks/devices/:id/site", to: "timekeeping_kiosks#change_site"
+        post "timekeeping_kiosks/unlock_all", to: "timekeeping_kiosks#unlock_all"
+        get "timekeeping_kiosks/unsaved_actions", to: "timekeeping_kiosks#unsaved_actions"
+        post "timekeeping_kiosks/unsaved_actions/:id/handle", to: "timekeeping_kiosks#handle_unsaved_action"
+        put "timekeeping_kiosks/settings", to: "timekeeping_kiosks#update_settings"
+        post "timekeeping_kiosks/workers/pins/assign_all", to: "timekeeping_kiosks#assign_all_worker_pins"
+        post "timekeeping_kiosks/workers/:employee_id/pin", to: "timekeeping_kiosks#assign_worker_pin"
+        post "timekeeping_kiosks/workers/:employee_id/pin/check", to: "timekeeping_kiosks#check_worker_pin"
+        put "timekeeping_kiosks/workers/:employee_id/credential", to: "timekeeping_kiosks#configure_worker_credential"
+        post "timekeeping_kiosks/workers/:employee_id/credential/disable", to: "timekeeping_kiosks#disable_worker_credential"
+        post "timekeeping_kiosks/workers/:employee_id/credential/unlock", to: "timekeeping_kiosks#unlock_worker_credential"
+        get "timekeeping_kiosk_pins", to: "timekeeping_kiosk_pins#index"
+        post "timekeeping_kiosk_pins/workers/:employee_id/unlock", to: "timekeeping_kiosk_pins#unlock"
+        post "timekeeping_kiosk_pins/workers/:employee_id/reset", to: "timekeeping_kiosk_pins#reset"
+        get "timekeeping_location_rules", to: "timekeeping_location_rules#show"
+        put "timekeeping_location_rules/policy", to: "timekeeping_location_rules#update_policy"
+        get "timekeeping_location_rules/place_search", to: "timekeeping_location_rules#place_search", format: false
+        put "timekeeping_location_rules/sites/:id/pin", to: "timekeeping_location_rules#update_site"
+        delete "timekeeping_location_rules/sites/:id/pin", to: "timekeeping_location_rules#clear_site"
+        get  "timekeeping_reviews", to: "timekeeping_reviews#index"
+        get  "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
+        post "timekeeping_reviews/bulk_decisions", to: "timekeeping_reviews#bulk_decisions"
+        post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
+        post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
+        post "timekeeping_reviews/shifts/:shift_id/exceptions/attest", to: "timekeeping_reviews#attest_exception", format: false
+        get  "timekeeping_activity_history", to: "timekeeping_activity_history#index", format: false
+        get  "timekeeping_activity_history/export", to: "timekeeping_activity_history#export", format: false
+        get  "timekeeping_workforce_exports", to: "timekeeping_workforce_exports#show", format: false
+        get  "timekeeping_workforce_exports/download", to: "timekeeping_workforce_exports#download", format: false
+      end
+
       namespace :client do
+        get "timekeeping_break_settings", to: "timekeeping_break_settings#show"
+        patch "timekeeping_break_settings", to: "timekeeping_break_settings#update"
+        concerns :company_timekeeping
         get "dashboard_summary", to: "dashboard_summaries#show"
         resources :support_access_logs, only: :index
         resource :team_access, only: [ :show ], controller: :team_access do
@@ -319,6 +453,8 @@ Rails.application.routes.draw do
         get "employee_app_status/:company_id/csv", to: "employee_app_statuses#csv"
         get "employee_app_status/:company_id/xlsx", to: "employee_app_statuses#xlsx"
         post "employee_app_rollout/:company_id/invite", to: "employee_app_rollouts#bulk_invite"
+        post "employee_app_rollout/:company_id/resend", to: "employee_app_rollouts#bulk_resend"
+        get "employee_app_rollout/:company_id/batches/:batch_id", to: "employee_app_rollouts#invite_batch"
         get "employees/:employee_id/employee_app", to: "employee_app_rollouts#employee"
         post "employees/:employee_id/employee_app/:operation", to: "employee_app_rollouts#change",
           constraints: { operation: /invite|resend|unlock|revoke|reset_sign_up/ }
@@ -605,6 +741,23 @@ Rails.application.routes.draw do
           resource :hr_offboarding_options, only: [ :show, :update ]
           resource :module_switches, only: [ :show, :update ], controller: :company_module_switches
           resource :entitlements, only: [ :show, :update ], controller: "companies/entitlements"
+          resource :website, only: %i[show], controller: "companies/website", format: false do
+            match "/", action: :upsert, via: %i[put patch]
+            get :pages, action: :pages_index
+            match "pages/:page_key", action: :upsert_page, via: %i[put patch]
+            get :domains, action: :domains_index
+            post :domains, action: :create_domain
+            get "domains/:id", action: :show_domain
+            post "domains/:id/verify", action: :verify_domain
+            delete "domains/:id", action: :destroy_domain
+            get :releases, action: :releases_index
+            post "releases/:id/rollback", action: :rollback_release
+            get :publishing, action: :publishing_status
+            post :publish, action: :publish
+            get :submissions, action: :submissions_index
+            patch "submissions/:id", action: :update_submission
+            post "submissions/:id/purge", action: :purge_submission
+          end
           resource :checklist_items, only: [ :show, :update ], controller: "companies/checklist_items"
           resource :operating_profile, only: [ :show ], controller: :client_operating_profiles do
             patch :update, on: :member, path: ""
@@ -635,10 +788,31 @@ Rails.application.routes.draw do
           end
           member do
             post "admin_users", to: "organizations#create_admin_user"
+            patch "admin_users/:user_id", to: "organizations#update_admin_user"
+            post "admin_users/:user_id/resend_invitation", to: "organizations#resend_admin_invitation"
+            delete "admin_users/:user_id", to: "organizations#destroy_admin_user"
           end
           resource :entitlements, only: [ :show, :update ], controller: "organizations/entitlements"
           resource :config_defaults, only: [ :show, :update ], controller: "organizations/config_defaults"
           resource :checklist_defaults, only: [ :show, :update ], controller: "organizations/checklist_defaults"
+          resource :portal_host, only: [ :show, :update ], controller: "organizations/portal_host"
+          resource :website, only: %i[show], controller: "organizations/website", format: false do
+            match "/", action: :upsert, via: %i[put patch]
+            get :pages, action: :pages_index
+            match "pages/:page_key", action: :upsert_page, via: %i[put patch]
+            get :domains, action: :domains_index
+            post :domains, action: :create_domain
+            get "domains/:id", action: :show_domain
+            post "domains/:id/verify", action: :verify_domain
+            delete "domains/:id", action: :destroy_domain
+            get :releases, action: :releases_index
+            post "releases/:id/rollback", action: :rollback_release
+            get :publishing, action: :publishing_status
+            post :publish, action: :publish
+            get :submissions, action: :submissions_index
+            patch "submissions/:id", action: :update_submission
+            post "submissions/:id/purge", action: :purge_submission
+          end
           resources :module_switches, only: [ :index, :update ], param: :key,
             constraints: { key: /[^\/]+/ }, format: false, controller: "organizations/module_switches"
           resources :compliance_clearances, only: [ :index, :create ], controller: "organizations/compliance_clearances" do
@@ -660,6 +834,9 @@ Rails.application.routes.draw do
         post "demo_access/:company_id/emails", to: "demo_access#create_email", constraints: { company_id: /\d+/ }
         delete "demo_access/:company_id/emails/:id", to: "demo_access#destroy_email", constraints: { company_id: /\d+/, id: /\d+/ }
         resources :users, only: [ :index, :show, :create, :update, :destroy ] do
+          collection do
+            post :lookup_phone_number
+          end
           member do
             post :activate
             post :deactivate
@@ -689,6 +866,9 @@ Rails.application.routes.draw do
         get "activity", to: "activity#show"
         get "activity/deploy_readiness", to: "activity#deploy_readiness"
         resources :annual_retirement_limits, only: [ :index, :create, :update ]
+        resources :employee_legal_texts, only: %i[index create update destroy], format: false do
+          post :publish, on: :member
+        end
         get "record_activities/:record_type/:record_id", to: "record_activities#index"
         resources :prior_provider_histories, only: %i[index create] do
           post :preview, on: :collection
@@ -780,6 +960,8 @@ Rails.application.routes.draw do
         get "employee_app_status/:company_id/csv", to: "employee_app_statuses#csv"
         get "employee_app_status/:company_id/xlsx", to: "employee_app_statuses#xlsx"
         post "employee_app_rollout/:company_id/invite", to: "employee_app_rollouts#bulk_invite"
+        post "employee_app_rollout/:company_id/resend", to: "employee_app_rollouts#bulk_resend"
+        get "employee_app_rollout/:company_id/batches/:batch_id", to: "employee_app_rollouts#invite_batch"
         get "employees/:employee_id/employee_app", to: "employee_app_rollouts#employee"
         post "employees/:employee_id/employee_app/:operation", to: "employee_app_rollouts#change",
           constraints: { operation: /invite|resend|unlock|revoke|reset_sign_up/ }
@@ -923,6 +1105,30 @@ Rails.application.routes.draw do
           post :versions, action: :publish_version, on: :member
         end
         resources :credential_types, only: [ :index, :create, :update ], controller: :company_credential_types
+        # Certified payroll setup (CP-0.3); every endpoint answers 403 module_off while the switch is off.
+        namespace :certified_payroll do
+          resources :projects, only: [ :index, :show, :create, :update ] do
+            resources :regimes, only: [ :create, :update, :destroy ]
+            # Wage determination revisions with their trade rates and PDF (CP-0.4).
+            resources :wage_determinations, only: [ :index, :create, :update ] do
+              member do
+                post :document, action: :upload_document
+                get :document, action: :download_document
+              end
+              resources :rates, only: [ :create, :update, :destroy ], controller: :wd_rates do
+                post :import, on: :collection
+              end
+            end
+          end
+          resources :classifications, only: [ :index, :create, :update ]
+          # Certified hours entry (CP-1.1): the weekly grid saves one employee's lines; the CSV import previews, then saves all or none.
+          resources :time_entries, only: [ :index ] do
+            collection do
+              put :replace
+              post :import
+            end
+          end
+        end
         get    "employee_bulk_imports/template", to: "employee_bulk_imports#template"
         post   "employee_bulk_imports/preview",  to: "employee_bulk_imports#preview"
         delete "employee_bulk_imports/preview/:preview_id", to: "employee_bulk_imports#cancel_preview"
@@ -945,70 +1151,17 @@ Rails.application.routes.draw do
         post "timekeeping_staff_time_history/imports/:import_id/chunks", to: "timekeeping_staff_time_history#apply_chunk"
         post "timekeeping_staff_time_history/imports/:import_id/stop", to: "timekeeping_staff_time_history#stop_import"
         post "timekeeping_staff_time_history/items/:item_id/disposition", to: "timekeeping_staff_time_history#dispose_item"
-        get "timekeeping_assignments", to: "timekeeping_assignments#index"
-        get "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#show_worker"
-        put "timekeeping_assignments/workers/:employee_id", to: "timekeeping_assignments#assign_worker"
-        post "timekeeping_assignments/sites", to: "timekeeping_assignments#create_site"
-        post "timekeeping_assignments/sites/:id/archive", to: "timekeeping_assignments#archive_site"
-        post "timekeeping_assignments/review_groups", to: "timekeeping_assignments#create_review_group"
-        post "timekeeping_assignments/review_groups/:id/archive", to: "timekeeping_assignments#archive_review_group"
+        concerns :company_timekeeping
         post "timekeeping_assignments/review_groups/:id/reviewers", to: "timekeeping_assignments#assign_reviewer"
         post "timekeeping_assignments/review_groups/:id/reviewers/:user_id/revoke", to: "timekeeping_assignments#revoke_reviewer"
-        post "timekeeping_assignments/work_categories", to: "timekeeping_assignments#create_work_category"
-        post "timekeeping_assignments/work_categories/:id/archive", to: "timekeeping_assignments#archive_work_category"
-        post "timekeeping_assignments/schedules", to: "timekeeping_assignments#create_schedule"
-        post "timekeeping_assignments/schedules/:id/archive", to: "timekeeping_assignments#archive_schedule"
-        get  "timekeeping_schedule_board", to: "timekeeping_schedule_boards#show"
-        post "timekeeping_schedule_board/presets", to: "timekeeping_schedule_boards#create_preset"
-        patch "timekeeping_schedule_board/presets/:id", to: "timekeeping_schedule_boards#update_preset"
-        post "timekeeping_schedule_board/presets/:id/archive", to: "timekeeping_schedule_boards#archive_preset"
-        post "timekeeping_schedule_board/shifts", to: "timekeeping_schedule_boards#create_shifts"
-        post "timekeeping_schedule_board/shifts/:id/clear", to: "timekeeping_schedule_boards#clear_shift"
-        post "timekeeping_schedule_board/clear_week", to: "timekeeping_schedule_boards#clear_week"
-        get  "timekeeping_team/whos_working", to: "timekeeping_team_views#whos_working"
-        get  "timekeeping_team/activity", to: "timekeeping_team_views#activity_summary"
-        post "timekeeping_team/staff_assisted_entries", to: "timekeeping_team_views#create_staff_assisted_entry"
-        post "timekeeping_team/staff_assisted_clock_ins", to: "timekeeping_team_views#create_staff_assisted_clock_in"
-        post "timekeeping_team/staff_assisted_clock_outs", to: "timekeeping_team_views#create_staff_assisted_clock_out"
-        get  "timekeeping_period_locks", to: "timekeeping_period_locks#index"
-        post "timekeeping_period_locks", to: "timekeeping_period_locks#create"
-        post "timekeeping_period_locks/:id/unlock", to: "timekeeping_period_locks#unlock"
         get "timekeeping_policy_settings", to: "timekeeping_policy_settings#show"
         put "timekeeping_policy_settings", to: "timekeeping_policy_settings#update"
         post "timekeeping_policy_settings/wording_approval", to: "timekeeping_policy_settings#wording_approval"
-        get "timekeeping_kiosks", to: "timekeeping_kiosks#index"
-        post "timekeeping_kiosks", to: "timekeeping_kiosks#create"
-        post "timekeeping_kiosks/:id/revoke", to: "timekeeping_kiosks#revoke"
-        post "timekeeping_kiosks/:id/unlock", to: "timekeeping_kiosks#unlock"
-        post "timekeeping_kiosks/:id/renew", to: "timekeeping_kiosks#renew"
-        post "timekeeping_kiosks/unlock_all", to: "timekeeping_kiosks#unlock_all"
-        get "timekeeping_kiosks/unsaved_actions", to: "timekeeping_kiosks#unsaved_actions"
-        post "timekeeping_kiosks/unsaved_actions/:id/handle", to: "timekeeping_kiosks#handle_unsaved_action"
-        put "timekeeping_kiosks/settings", to: "timekeeping_kiosks#update_settings"
-        post "timekeeping_kiosks/workers/pins/assign_all", to: "timekeeping_kiosks#assign_all_worker_pins"
-        post "timekeeping_kiosks/workers/:employee_id/pin", to: "timekeeping_kiosks#assign_worker_pin"
-        put "timekeeping_kiosks/workers/:employee_id/credential", to: "timekeeping_kiosks#configure_worker_credential"
-        post "timekeeping_kiosks/workers/:employee_id/credential/disable", to: "timekeeping_kiosks#disable_worker_credential"
-        post "timekeeping_kiosks/workers/:employee_id/credential/unlock", to: "timekeeping_kiosks#unlock_worker_credential"
-        get "timekeeping_kiosk_pins", to: "timekeeping_kiosk_pins#index"
-        post "timekeeping_kiosk_pins/workers/:employee_id/unlock", to: "timekeeping_kiosk_pins#unlock"
-        post "timekeeping_kiosk_pins/workers/:employee_id/reset", to: "timekeeping_kiosk_pins#reset"
         get "timekeeping_time_only_grants", to: "timekeeping_time_only_grants#index"
         post "timekeeping_time_only_grants", to: "timekeeping_time_only_grants#create"
         post "timekeeping_time_only_grants/:id/revoke", to: "timekeeping_time_only_grants#revoke"
 
         get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
-        get "timekeeping_location_rules", to: "timekeeping_location_rules#show"
-        put "timekeeping_location_rules/policy", to: "timekeeping_location_rules#update_policy"
-        get "timekeeping_location_rules/place_search", to: "timekeeping_location_rules#place_search", format: false
-        put "timekeeping_location_rules/sites/:id/pin", to: "timekeeping_location_rules#update_site"
-        delete "timekeeping_location_rules/sites/:id/pin", to: "timekeeping_location_rules#clear_site"
-        get  "timekeeping_reviews", to: "timekeeping_reviews#index"
-        get  "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
-        post "timekeeping_reviews/bulk_decisions", to: "timekeeping_reviews#bulk_decisions"
-        post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
-        post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
-        post "timekeeping_reviews/shifts/:shift_id/exceptions/attest", to: "timekeeping_reviews#attest_exception", format: false
         get  "timekeeping_work_details", to: "timekeeping_work_details#index"
         put  "timekeeping_work_details/settings", to: "timekeeping_work_details#update_settings"
         post "timekeeping_work_details/shifts/:shift_id/lines", to: "timekeeping_work_details#correct_shift"
@@ -1019,10 +1172,6 @@ Rails.application.routes.draw do
         post "timekeeping_hours_report/exports", to: "timekeeping_hours_reports#create_export"
         get  "timekeeping_hours_report/exports/:id/download", to: "timekeeping_hours_reports#download_export", format: false
         post "timekeeping_hours_report/corrections", to: "timekeeping_hours_reports#correct"
-        get  "timekeeping_activity_history", to: "timekeeping_activity_history#index", format: false
-        get  "timekeeping_activity_history/export", to: "timekeeping_activity_history#export", format: false
-        get  "timekeeping_workforce_exports", to: "timekeeping_workforce_exports#show", format: false
-        get  "timekeeping_workforce_exports/download", to: "timekeeping_workforce_exports#download", format: false
         get  "pay_periods/:pay_period_id/native_hours_preview", to: "timekeeping_native_hours_previews#show"
         post "pay_periods/:pay_period_id/native_hours_preview", to: "timekeeping_native_hours_previews#create"
         get  "pay_periods/:pay_period_id/source_freshness", to: "payroll_source_freshness#show"

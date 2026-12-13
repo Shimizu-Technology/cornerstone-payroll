@@ -91,7 +91,7 @@ module ViewAsEnforcement
     if grant.employee_view?
       TenantSubdomainRegistry.enabled_origin_company_id(azp) == grant.company_id
     else
-      !TenantSubdomainRegistry.client_origin?(azp)
+      !TenantSubdomainRegistry.client_origin?(azp) && !TaxPortalOriginRegistry.portal_origin?(azp)
     end
   end
 

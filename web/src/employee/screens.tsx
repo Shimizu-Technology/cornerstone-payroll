@@ -1,12 +1,14 @@
-import { useEffect, useState, type ReactElement } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactElement } from 'react';
 import { ChevronLeft } from 'lucide-react';
 import { Link, useLocation } from 'react-router';
 import { useBrand, useEmployeeAuth } from './contexts';
-import { CantSignIn } from './help';
 import { useDocumentTitle } from './hooks';
 import { clearSigningOut } from './routing';
 import { forgetInviteToken, signInReturn } from './signupState';
 import { BrandMark, DemoPill, EmpButtonLink } from './ui';
+
+// Its phone-number formatting library is large; the sign-in screens show without waiting for it.
+const CantSignIn = lazy(() => import('./help').then((m) => ({ default: m.CantSignIn })));
 
 function firstTimeLine(name: string | null): string {
   return `First time here? Your manager${name ? ` at ${name}` : ''} will send you a link to set up your account.`;
@@ -47,7 +49,7 @@ export function WelcomeScreen(): ReactElement {
         <EmpButtonLink to="/sign-in" block>Sign in</EmpButtonLink>
         <p className="text-center text-[0.88rem] text-neutral-600">{firstTimeLine(brand.isFallback ? null : brand.name)}</p>
         <SetUpLink />
-        <CantSignIn />
+        <Suspense fallback={null}><CantSignIn /></Suspense>
       </div>
     </main>
   );
@@ -80,7 +82,7 @@ export function SignInScreen(): ReactElement {
       <div className="mt-4 space-y-4">
         <p className="text-center text-[0.88rem] text-neutral-600">{firstTimeLine(brand.isFallback ? null : brand.name)}</p>
         <SetUpLink />
-        <CantSignIn />
+        <Suspense fallback={null}><CantSignIn /></Suspense>
       </div>
     </main>
   );

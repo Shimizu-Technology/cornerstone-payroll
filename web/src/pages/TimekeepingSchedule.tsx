@@ -13,6 +13,7 @@ import {
   formatMinutesOfDay,
   formatShiftRange,
   timekeepingScheduleApi,
+  clientTimekeepingScheduleApi,
   type BoardShift,
   type ScheduleBoard,
   type ScheduleConflict,
@@ -49,7 +50,8 @@ interface ClearShiftTarget {
 
 type ActionResult = { ok: true } | { ok: false; error: unknown };
 
-export default function TimekeepingSchedule() {
+export default function TimekeepingSchedule({ audience = 'staff' }: { audience?: 'staff' | 'client' }) {
+  const workspaceApi = audience === 'client' ? clientTimekeepingScheduleApi : timekeepingScheduleApi;
   const [board, setBoard] = useState<ScheduleBoard | null>(null);
   const [weekStart, setWeekStart] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(true);
@@ -91,7 +93,7 @@ export default function TimekeepingSchedule() {
     setLoading(true);
     setError('');
     try {
-      const data = await timekeepingScheduleApi.getBoard(target);
+      const data = await workspaceApi.getBoard(target);
       if (seq !== requestSeqRef.current) return;
       setBoard(data);
       setSwitchedOff(false);
@@ -106,7 +108,7 @@ export default function TimekeepingSchedule() {
     } finally {
       if (seq === requestSeqRef.current) setLoading(false);
     }
-  }, []);
+  }, [workspaceApi]);
 
   useEffect(() => {
     void loadBoard(weekStart);
@@ -164,7 +166,7 @@ export default function TimekeepingSchedule() {
   if (switchedOff) {
     return (
       <div className="p-6">
-        <Alert tone="warning">Phone clock is switched off for this company. Turn on the demo Phone clock module switch to schedule shifts.</Alert>
+        <Alert tone="warning">{audience === 'client' ? 'Time tracking is paused for this company.' : "Time tracking isn't turned on for this company yet. Ask an administrator to turn on the Phone clock to schedule shifts."}</Alert>
       </div>
     );
   }
@@ -200,7 +202,10 @@ export default function TimekeepingSchedule() {
     ? 'Add a preset first.'
     : bulkPresetId === '' ? 'Choose a preset.' : bulkDays.length === 0 ? 'Choose at least one day.' : bulkWorkers.length === 0 ? 'Choose at least one worker.' : '';
   const allShifts = board.workers.flatMap((worker) => worker.shifts);
-  const clearableCount = allShifts.filter((shift) => !shift.worked).length;
+  const clearableShiftIds = board.summary.clearable_shift_ids
+    ? [...board.summary.clearable_shift_ids].sort((a, b) => a - b)
+    : allShifts.filter((shift) => !shift.worked).map((shift) => shift.id).sort((a, b) => a - b);
+  const clearableCount = clearableShiftIds.length;
   const keptCount = allShifts.length - clearableCount;
 
   function toggle<T>(list: T[], value: T): T[] {
@@ -241,10 +246,10 @@ export default function TimekeepingSchedule() {
                 setPresetError('');
                 void runAction(async () => {
                   if (editing) {
-                    await timekeepingScheduleApi.updatePreset(editing.id, input);
+                    await workspaceApi.updatePreset(editing.id, input);
                     return `Saved ${input.name}. Shifts already scheduled keep their times.`;
                   }
-                  await timekeepingScheduleApi.createPreset(input);
+                  await workspaceApi.createPreset(input);
                   return 'Preset added.';
                 }).then((result) => {
                   if (result.ok) resetPresetForm();
@@ -343,7 +348,7 @@ export default function TimekeepingSchedule() {
                 setBulkError('');
                 setBulkConflicts([]);
                 void runAction(async () => {
-                  await timekeepingScheduleApi.createShifts({
+                  await workspaceApi.createShifts({
                     preset_id: Number(bulkPresetId),
                     employee_ids: bulkWorkers,
                     work_dates: [...bulkDays].sort(),
@@ -535,7 +540,7 @@ export default function TimekeepingSchedule() {
                 if (!target) return;
                 setClearShiftError('');
                 void runAction(async () => {
-                  await timekeepingScheduleApi.clearShift(target.shift.id, clearShiftReason.trim());
+                  await workspaceApi.clearShift(target.shift.id, clearShiftReason.trim());
                   return `Cleared ${target.workerName}'s shift.`;
                 }).then((result) => {
                   if (result.ok) {
@@ -576,10 +581,11 @@ export default function TimekeepingSchedule() {
               onClick={() => {
                 setClearWeekError('');
                 void runAction(async () => {
-                  const result = await timekeepingScheduleApi.clearWeek({
+                  const result = await workspaceApi.clearWeek({
                     week_start: board.week_start,
                     reason: clearWeekReason.trim(),
                     expected_count: clearableCount,
+                    expected_clearable_shift_ids: clearableShiftIds,
                   });
                   const kept = result.kept_worked_count > 0 ? ` Kept ${result.kept_worked_count} with recorded work.` : '';
                   return `Cleared ${result.cleared_count} ${result.cleared_count === 1 ? 'shift' : 'shifts'}.${kept}`;
@@ -618,7 +624,7 @@ export default function TimekeepingSchedule() {
                 if (!target) return;
                 setArchiveError('');
                 void runAction(async () => {
-                  await timekeepingScheduleApi.archivePreset(target.id);
+                  await workspaceApi.archivePreset(target.id);
                   return `Archived ${target.name}.`;
                 }).then((result) => {
                   if (result.ok) {

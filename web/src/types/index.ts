@@ -1080,6 +1080,9 @@ export interface EmployeeFormData {
   w9_on_file?: boolean;
   address_line1?: string;
   address_line2?: string;
+  /** Address for SSA filing: replaces the stored line in the W-2 e-file only. */
+  ssa_address_line1?: string;
+  ssa_address_line2?: string;
   city?: string;
   state?: string;
   zip?: string;

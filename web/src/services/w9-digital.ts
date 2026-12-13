@@ -1,4 +1,5 @@
 import api, { ApiError } from '@/services/api';
+import { trackedFetch } from '@/lib/tracked-fetch';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '/api/v1').replace(/\/+$/, '');
 
@@ -198,7 +199,7 @@ export interface W9ReviewDetail extends W9ReviewRow {
 }
 
 async function publicRequest<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
+  const response = await trackedFetch(`${API_BASE}${path}`, {
     ...init,
     cache: 'no-store',
     referrerPolicy: 'no-referrer',

@@ -325,6 +325,7 @@ class PayrollCalculator
     end
     payroll_item[:loan_deduction] = payroll_item.requested_loan_deduction
     payroll_item.payroll_item_deductions.clear
+    payroll_item.floor_capped_loan_payments = {} unless historical_calculation?
     @built_in_employer_match_rows = {}
 
     aggregate_loan = 0.0
@@ -627,7 +628,9 @@ class PayrollCalculator
   end
 
   def calculate_net_pay
+    @floor_cut_loan_amounts = {}
     reconcile_available_pay!
+    record_floor_capped_loans! unless historical_calculation?
     @retirement_engine&.reconcile_final!
     sync_final_employer_match_rows!
 
@@ -1034,6 +1037,23 @@ class PayrollCalculator
     deduction_type.category == "post_tax" || deduction_type.name.to_s.match?(/roth/i)
   end
 
+  # Issue #1119: an every-payday loan row the floor cuts to $0 is removed, so
+  # record what was asked and why. Scheduled loans carry the cut in their line.
+  def record_floor_capped_loans!
+    kept = payroll_item.payroll_item_deductions.map(&:employee_loan_id)
+    cut = @floor_cut_loan_amounts.except(*kept)
+    loans = cut.any? ? employee.employee_loans.where(id: cut.keys).reject { |loan| LoanSchedules.applies?(loan) } : []
+    payroll_item.floor_capped_loan_payments = loans.to_h do |loan|
+      [ loan.id.to_s, { "requested" => cut.fetch(loan.id).to_s("F"), "reason" => PayrollItem::NET_PAY_FLOOR_REASON } ]
+    end
+  end
+
+  def remember_floor_cut_loan!(deduction)
+    return unless deduction.employee_loan_id && deduction.amount.to_d.positive?
+
+    @floor_cut_loan_amounts[deduction.employee_loan_id] ||= deduction.amount.to_d
+  end
+
   def cap_additional_withholding_to_available_pay!
     return if payroll_item.correction_entry?
     return unless payroll_item.additional_withholding.to_f.positive?
@@ -1155,6 +1175,7 @@ class PayrollCalculator
         end
         next unless same_loan || mirrored
 
+        remember_floor_cut_loan!(deduction) if reduction.positive?
         deduction.amount = next_amount
       end
       amount = (amount - reduction).round(2)
@@ -1178,6 +1199,7 @@ class PayrollCalculator
     employee_deductions.reverse_each do |deduction|
       current = deduction.amount.to_f
       reduction = [ current, amount ].min
+      remember_floor_cut_loan!(deduction) if reduction.positive?
       deduction.amount = (current - reduction).round(2)
       amount = (amount - reduction).round(2)
       break unless amount.positive?

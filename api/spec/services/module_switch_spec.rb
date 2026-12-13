@@ -543,13 +543,13 @@ RSpec.describe ModuleSwitch do
         checks = described_class::CHECKS.fetch(module_key, {}).transform_values { "Verified fixture" }
         expect(described_class.turn_on!(company, module_key, actor: actor, expected_id: nil, checks: checks)).to be_persisted
       end
-      expect(described_class::SECOND_FACTOR_KEYS).to eq(%w[hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads])
+      expect(described_class::SECOND_FACTOR_KEYS).to eq(%w[hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads payroll.certified_payroll])
     end
 
     it "keeps timekeeping.phone_clock demo-only in Phase 1 even if a stray activation row exists on a real company" do
       expect do
         described_class.turn_on!(company, "timekeeping.phone_clock", actor: actor, expected_id: nil)
-      end.to raise_error(described_class::Invalid, described_class::DEMO_ONLY_KEY_BLOCKER)
+      end.to raise_error(described_class::Invalid, described_class.demo_only_blocker("timekeeping.phone_clock"))
 
       # Even a stray persisted row in a real company stays switched off.
       CompanyModuleSwitch.create!(company: company, key: "timekeeping.phone_clock", turned_on_at: Time.current, turned_on_by: actor)
@@ -691,7 +691,7 @@ RSpec.describe ModuleSwitch do
 
     it "keeps the Phase 1 demo-only blocker first for a real company" do
       expect { described_class.turn_on!(company, phone_clock, actor: actor, expected_id: nil) }
-        .to raise_error(described_class::Invalid, described_class::DEMO_ONLY_KEY_BLOCKER)
+        .to raise_error(described_class::Invalid, described_class.demo_only_blocker("timekeeping.phone_clock"))
     end
 
     context "once the demo-only gate is lifted" do

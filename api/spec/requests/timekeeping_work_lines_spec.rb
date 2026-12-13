@@ -573,6 +573,28 @@ RSpec.describe "Timekeeping work lines: Log my day, split sessions and required 
     end
   end
 
+  describe "telling a company why it has no work details" do
+    it "flags an unset practice company only for a live, non-demo company, never for a demo company or a client company" do
+      review = Timekeeping::WorkLines::Review.new
+      other_org = create(:organization)
+      live = create(:company, organization: other_org, name: "Live Co", payroll_environment: "live", demo: false)
+      expect(live.live_payroll?).to be(true)
+      expect(review.send(:practice_company_unset?, live)).to be(true)
+
+      # A demo company in the same unset organization is not told to pick a practice company.
+      demo = create(:company, organization: other_org, name: "Demo Co", payroll_environment: "live", demo: true,
+        subdomain_slug: "unset-demo-#{SecureRandom.hex(3)}",
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "unset-demo" })
+      expect(review.send(:practice_company_unset?, demo)).to be(false)
+
+      # Once the organization has a practice company, the others are just client companies.
+      ClientProfitabilitySetting.create!(organization: other_org, practice_company: live)
+      client = create(:company, organization: other_org, name: "Client Co", payroll_environment: "live", demo: false)
+      expect(review.send(:practice_company_unset?, live)).to be(false)
+      expect(review.send(:practice_company_unset?, client)).to be(false)
+    end
+  end
+
   describe "the review window and what it can drop" do
     def work_details(as: reviewer, **params)
       get "/api/v1/admin/timekeeping_work_details", params: params, headers: staff_headers(as)
@@ -801,6 +823,74 @@ RSpec.describe "Timekeeping work lines: Log my day, split sessions and required 
       expect(by_log[@approved_id.to_i]).to include(source: "day_log", review_status: "approved", shift_id: nil, revision_number: 1)
       expect(by_log[@pending_id.to_i]).to include(source: "day_log", review_status: "pending", shift_id: nil, revision_number: 1)
       expect(by_log[split_id.to_i]).to include(source: "shift_split", review_status: "pending", shift_id: shift_id.to_i, revision_number: 1)
+    end
+  end
+
+  describe "with the Tax Practice timekeeping master on (p4.05)" do
+    include NativeClockMasterHelpers
+
+    before { RlsDatabase.reset_isolated_runtime_cache! }
+    after { RlsDatabase.reset_isolated_runtime_cache! }
+
+    let!(:native) do
+      as_tax_staff(organization) do
+        internal, = TaxClient.find_or_create_internal(organization)
+        client = TaxClient.create!(organization: organization, client_type: "business", business_name: "Native Harbor Co")
+        type = PracticeServiceType.create!(organization: organization, name: "Monthly books")
+        task = type.tasks.create!(organization: organization, name: "Close the month")
+        { internal: internal, client: client, type: type, task: task }
+      end
+    end
+
+    def native_choice_id(kind, record)
+      in_company do
+        TimekeepingPracticeChoice.find_by!(company_id: company.id, source_instance: TaxPracticeNativeMaster::CHOICE_SOURCE, kind: kind,
+          source_id: record.id).id.to_s
+      end
+    end
+
+    def stored_native_ids
+      in_company do
+        TimekeepingWorkLine.order(:work_log_id, :position).pluck(:client_source_id, :native_tax_client_id, :native_category_id, :native_task_id)
+      end
+    end
+
+    it "offers only Tax Practice choices and records their native IDs on each new line when it is inserted" do
+      native_clock_master_on!(organization)
+      TimekeepingNativePracticeChoicesSyncJob.perform_now(organization.id)
+
+      travel_to(guam.local(2026, 12, 7, 9, 0)) { get "/api/v1/employee/work_lines", headers: worker_headers }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("choices", "clients").pluck("name")).to contain_exactly(native[:internal].display_name, "Native Harbor Co")
+      expect(response.parsed_body.dig("choices", "categories").pluck("name", "has_active_tasks")).to eq([ [ "Monthly books", true ] ])
+
+      lines = [
+        { minutes: 60, client_id: native_choice_id("client", native[:client]), category_id: native_choice_id("category", native[:type]),
+          task_id: native_choice_id("task", native[:task]) },
+        # Tax Practice has no internal categories, so any of its categories fits the internal client.
+        { minutes: 30, client_id: native_choice_id("client", native[:internal]), category_id: native_choice_id("category", native[:type]) }
+      ]
+      travel_to(guam.local(2026, 12, 7, 17, 0)) { submit_day_log("native-1", "2026-12-07", lines) }
+      expect(response).to have_http_status(:created), response.body
+      expect(stored_native_ids).to eq([
+        [ native[:client].id, native[:client].id, native[:type].id, native[:task].id ],
+        [ native[:internal].id, native[:internal].id, native[:type].id, nil ]
+      ])
+
+      # A Cornerstone Tax choice is no longer accepted for new time.
+      travel_to(guam.local(2026, 12, 7, 17, 5)) { submit_day_log("legacy-after", "2026-12-06", [ alpha_bookkeeping(30) ]) }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["code"]).to eq("work_choice_retired")
+      expect(in_company { TimekeepingWorkLine.count }).to eq(2)
+    end
+
+    it "keeps recording Cornerstone Tax choices, without native IDs, while the switch is off" do
+      TimekeepingNativePracticeChoicesSyncJob.perform_now(organization.id)
+      travel_to(guam.local(2026, 12, 7, 17, 0)) { submit_day_log("legacy-off", "2026-12-07", [ alpha_bookkeeping(30) ]) }
+
+      expect(response).to have_http_status(:created), response.body
+      expect(stored_native_ids).to eq([ [ 2, nil, nil, nil ] ])
+      expect(in_company { TimekeepingPracticeChoice.where(source_instance: TaxPracticeNativeMaster::CHOICE_SOURCE).count }).to eq(0)
     end
   end
 end

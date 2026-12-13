@@ -310,11 +310,10 @@ export function ContactEditor({
           onDiscard={onUseTheirs}
         />
       )}
-      {state.error && !state.conflict && !state.samePersonRequired && !Object.entries(state.fieldErrors).some(([field, messages]) => field !== 'base' && messages.length > 0) && (
+      {/* The error itself is a toast from the page; this stays only to link the pending request. */}
+      {state.error && state.pendingAddressRequestId && !state.conflict && !state.samePersonRequired && !Object.entries(state.fieldErrors).some(([field, messages]) => field !== 'base' && messages.length > 0) && (
         <Alert tone="error">
-          {state.error}{state.pendingAddressRequestId && (
-            <> <Link className="font-medium underline" to={`/change-requests?request_id=${state.pendingAddressRequestId}`}>View address request</Link></>
-          )}
+          {state.error} <Link className="font-medium underline" to={`/change-requests?request_id=${state.pendingAddressRequestId}`}>View address request</Link>
         </Alert>
       )}
 

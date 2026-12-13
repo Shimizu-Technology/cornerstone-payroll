@@ -8,20 +8,29 @@ import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { CheckboxRow, TaxDialog } from '@/components/tax/TaxFormParts';
+import { ClientPicker } from '@/components/tax/TaxPickers';
+import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { useSingleFlight } from '@/components/tax/useSingleFlight';
 import { saveBlob } from '@/lib/save-blob';
 import { addDays, boardDateLabel, DAILY_PRIORITY_LABELS, formatFileSize, validDay } from '@/lib/tax-practice';
-import { taxWorkApi, type DailyTaskImportSummary, type DailyTaskPriority } from '@/services/tax-practice-work';
+import {
+  taxWorkApi, type DailyTaskImportSummary, type DailyTaskPriority, type DailyTaskStaffMember,
+} from '@/services/tax-practice-work';
+import { StaffSelect } from './DailyTaskDialog';
 import { DAILY_IMPORT_LIMITS, dailyImportTemplateCsv, dailyProblem, importProblem } from './dailyCopy';
 
 const PRIORITIES: DailyTaskPriority[] = ['low', 'normal', 'high', 'urgent'];
 
 /** Several tasks at once, one per line, all or none. */
-export function DailyBulkDialog({ open, day, onClose, onCreated }: {
-  open: boolean; day: string; onClose: () => void; onCreated: (count: number) => void;
+export function DailyBulkDialog({ open, day, staffMembers = [], onClose, onCreated }: {
+  open: boolean; day: string; staffMembers?: DailyTaskStaffMember[]; onClose: () => void; onCreated: (count: number) => void;
 }): ReactElement {
+  const context = useTaxPractice();
   const [text, setText] = useState('');
   const [priority, setPriority] = useState<DailyTaskPriority>('normal');
+  const [assignedToId, setAssignedToId] = useState('');
+  const [clientId, setClientId] = useState<number | null>(null);
+  const [clientName, setClientName] = useState('');
   const [failure, setFailure] = useState<string>();
   const [busy, run] = useSingleFlight();
   const titles = text.split('\n').map((line) => line.trim()).filter(Boolean);
@@ -34,11 +43,23 @@ export function DailyBulkDialog({ open, day, onClose, onCreated }: {
     if (titles.length > 100) return setFailure(`That’s ${titles.length} tasks. Add up to 100 at a time.`);
     const tooLong = titles.findIndex((title) => title.length > 300);
     if (tooLong >= 0) return setFailure(`Line ${tooLong + 1} is longer than 300 characters. Shorten it and try again.`);
+    const sharedAssignee = assignedToId ? Number(assignedToId) : null;
     void run(async () => {
       setFailure(undefined);
       try {
-        const response = await taxWorkApi.bulkCreateDailyTasks(day, titles.map((title) => ({ title, priority })));
+        const response = await taxWorkApi.bulkCreateDailyTasks(
+          day,
+          titles.map((title) => ({
+            title,
+            priority,
+            assigned_to_id: sharedAssignee,
+            tax_client_id: clientId,
+          })),
+        );
         setText('');
+        setAssignedToId('');
+        setClientId(null);
+        setClientName('');
         onCreated(response.created_count);
       } catch (error) {
         setFailure(dailyProblem(error, 'The tasks couldn’t be added.'));
@@ -52,7 +73,7 @@ export function DailyBulkDialog({ open, day, onClose, onCreated }: {
       onOpenChange={(next) => { if (!next) onClose(); }}
       busy={busy}
       title="Add several tasks"
-      description={`For ${boardDateLabel(day)} (Guam, ChST). If any line is refused, none are added.`}
+      description={`For ${boardDateLabel(day)}. If any line is refused, none are added.`}
       footer={<>
         <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
         <Button type="submit" form="daily-bulk-form" loading={busy}>{titles.length > 0 ? `Add ${titles.length} task${titles.length === 1 ? '' : 's'}` : 'Add tasks'}</Button>
@@ -64,11 +85,25 @@ export function DailyBulkDialog({ open, day, onClose, onCreated }: {
           <label htmlFor="daily-bulk-titles" className={FIELD_LABEL}>Tasks, one per line</label>
           <Textarea id="daily-bulk-titles" rows={6} value={text} onChange={(event) => setText(event.target.value)} />
         </div>
-        <div className="sm:w-56">
+        <div className="grid gap-3 sm:grid-cols-2">
           <Select label="Priority for all of them" value={priority} onChange={(event) => setPriority(event.target.value as DailyTaskPriority)}>
             {PRIORITIES.map((value) => <option key={value} value={value}>{DAILY_PRIORITY_LABELS[value]}</option>)}
           </Select>
+          <StaffSelect
+            label="Staff (optional)"
+            value={assignedToId}
+            staffMembers={staffMembers}
+            userId={context.user_id}
+            onChange={setAssignedToId}
+          />
         </div>
+        <ClientPicker
+          label="Client (optional)"
+          value={clientId}
+          name={clientName}
+          onPick={(client) => { setClientId(client?.id ?? null); setClientName(client?.display_name ?? ''); }}
+          emptyHint="No active client matches. Leave it blank for firm work."
+        />
       </form>
     </TaxDialog>
   );
@@ -118,7 +153,7 @@ export function DailyCopyDialog({ open, day, taskIds, onClose, onCopied }: {
     >
       <form id="daily-copy-form" noValidate onSubmit={submit} className="space-y-4">
         {failure && <Alert tone="error">{failure}</Alert>}
-        <Input label="Copy to (Guam, ChST)" type="date" value={target} onChange={(event) => setTarget(event.target.value)} helperText={validDay(target) ? boardDateLabel(target) : undefined} />
+        <Input label="Copy to" type="date" value={target} onChange={(event) => setTarget(event.target.value)} helperText={validDay(target) ? boardDateLabel(target) : undefined} />
       </form>
     </TaxDialog>
   );
@@ -200,7 +235,7 @@ export function DailyImportDialog({ open, day, onClose, onImported }: {
       busy={busy}
       wide
       title="Import tasks from a spreadsheet"
-      description={`Into ${boardDateLabel(day)} (Guam, ChST). Check the file first; nothing is added until you import.`}
+      description={`Into ${boardDateLabel(day)}. Check the file first; nothing is added until you import.`}
       footer={<>
         <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
         {preview ? (

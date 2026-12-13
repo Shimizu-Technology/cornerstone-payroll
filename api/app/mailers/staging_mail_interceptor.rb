@@ -4,6 +4,14 @@ class StagingMailInterceptor
   def self.delivering_email(message)
     # A local production copy captures every message to files, unredacted.
     return message.delivery_method(StagingActionMailerDelivery) if LocalDeployment.local?
+    # A rehearsal sends no mail at all: the staging adapter hands each message
+    # to StagingMailTransport, which suppresses it, so even Mail's forced
+    # deliver! (which ignores perform_deliveries) reaches no transport.
+    if RehearsalDeployment.rehearsal?
+      message.delivery_method(StagingActionMailerDelivery)
+      message.perform_deliveries = false
+      return
+    end
     return unless StagingOutboundPolicy.staging?
     message.delivery_method(StagingActionMailerDelivery)
     payload = StagingOutboundPolicy.mail_payload({ to: message.to, cc: message.cc, bcc: message.bcc, reply_to: message.reply_to, subject: message.subject })

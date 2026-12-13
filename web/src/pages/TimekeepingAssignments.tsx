@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useRunWithFeedback } from '@/components/ui/run-with-feedback';
+import { ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
+import { ArchivedListSection } from '@/components/ui/ArchivedListSection';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { ApiError } from '@/services/api';
 import {
   parseTimeToMinutes,
   timekeepingAssignmentsApi,
+  clientTimekeepingAssignmentsApi,
   type TimekeepingAssignmentsWorkspace,
+  type TimekeepingSite,
   type TimekeepingWorkerDetail,
 } from '@/services/timekeeping-assignments';
 
@@ -56,16 +62,23 @@ function formatMinutes(minutes: number): string {
   return `${h12}:${String(mins).padStart(2, '0')} ${suffix}`;
 }
 
-export default function TimekeepingAssignments() {
+export default function TimekeepingAssignments({ audience = 'staff' }: { audience?: 'staff' | 'client' }) {
+  const workspaceApi = audience === 'client' ? clientTimekeepingAssignmentsApi : timekeepingAssignmentsApi;
   const [workspace, setWorkspace] = useState<TimekeepingAssignmentsWorkspace | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const { notify } = useFeedback();
+  const run = useRunWithFeedback();
   const [switchedOff, setSwitchedOff] = useState(false);
-  const [feedback, setFeedback] = useState('');
 
   // Catalog form state
   const [siteName, setSiteName] = useState('');
   const [siteCode, setSiteCode] = useState('');
+  const [editingSite, setEditingSite] = useState<TimekeepingSite | null>(null);
+  const [editSiteName, setEditSiteName] = useState('');
+  const [editSiteCode, setEditSiteCode] = useState('');
+  const [editSiteError, setEditSiteError] = useState('');
+  const [savingSiteEdit, setSavingSiteEdit] = useState(false);
   const [groupName, setGroupName] = useState('');
   const [reviewerSelections, setReviewerSelections] = useState<Record<number, string>>({});
   const [categoryName, setCategoryName] = useState('');
@@ -87,34 +100,38 @@ export default function TimekeepingAssignments() {
   const detailRequestSeqRef = useRef(0);
   selectedEmployeeIdRef.current = selectedEmployeeId;
 
-  const loadWorkspace = useCallback(async () => {
+  // After a save, a failed reload rejects so the caller shows one "saved, reload"
+  // warning instead of a separate page error.
+  const loadWorkspace = useCallback(async ({ afterSave = false }: { afterSave?: boolean } = {}) => {
     setLoading(true);
     setError('');
     setSwitchedOff(false);
     try {
-      const data = await timekeepingAssignmentsApi.getWorkspace();
+      const data = await workspaceApi.getWorkspace();
       setWorkspace(data);
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setSwitchedOff(true);
+      } else if (afterSave) {
+        throw err;
       } else {
         setError(err instanceof Error ? err.message : 'Failed to load schedules and work choices.');
       }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [workspaceApi]);
 
   const loadWorkerDetail = useCallback(async (
     employeeId: number,
     page = 1,
-    options?: { preserveDraft?: boolean },
+    options?: { preserveDraft?: boolean; afterSave?: boolean },
   ) => {
     const requestSeq = ++detailRequestSeqRef.current;
     evidencePageRef.current = page;
     setDetailLoading(true);
     try {
-      const detail = await timekeepingAssignmentsApi.getWorkerDetail(employeeId, { evidencePage: page });
+      const detail = await workspaceApi.getWorkerDetail(employeeId, { evidencePage: page });
       if (
         detailRequestSeqRef.current !== requestSeq
         || selectedEmployeeIdRef.current !== employeeId
@@ -134,13 +151,14 @@ export default function TimekeepingAssignments() {
       if (detailRequestSeqRef.current !== requestSeq || selectedEmployeeIdRef.current !== employeeId) {
         return;
       }
+      if (options?.afterSave) throw err;
       setError(err instanceof Error ? err.message : 'Failed to load worker assignment detail.');
     } finally {
       if (detailRequestSeqRef.current === requestSeq && selectedEmployeeIdRef.current === employeeId) {
         setDetailLoading(false);
       }
     }
-  }, []);
+  }, [workspaceApi]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -169,38 +187,79 @@ export default function TimekeepingAssignments() {
 
   async function runCatalogAction(action: () => Promise<void>, successMessage: string) {
     setSaving(true);
-    setError('');
-    setFeedback('');
+    // Results go straight to the toast, so a repeated identical failure shows again;
+    // a reload that fails after the save is one warning.
+    await run(action, {
+      success: successMessage,
+      error: 'Action failed.',
+      refresh: async () => {
+        await loadWorkspace({ afterSave: true });
+        if (selectedEmployeeIdRef.current !== null) {
+          await loadWorkerDetail(selectedEmployeeIdRef.current, evidencePageRef.current, { preserveDraft: true, afterSave: true });
+        }
+      },
+    });
+    setSaving(false);
+  }
+
+  function openRenameSite(site: TimekeepingSite) {
+    setEditingSite(site);
+    setEditSiteName(site.name);
+    setEditSiteCode(site.code ?? '');
+    setEditSiteError('');
+  }
+
+  function closeRenameSite() {
+    if (savingSiteEdit) return;
+    setEditingSite(null);
+    setEditSiteError('');
+  }
+
+  async function handleSaveSiteRename(event: FormEvent) {
+    event.preventDefault();
+    if (!editingSite || savingSiteEdit) return;
+    const trimmedName = editSiteName.trim();
+    if (!trimmedName) {
+      setEditSiteError('Enter a site name.');
+      return;
+    }
+    setSavingSiteEdit(true);
+    setEditSiteError('');
     try {
-      await action();
-      setFeedback(successMessage);
-      await loadWorkspace();
-      if (selectedEmployeeIdRef.current !== null) {
-        await loadWorkerDetail(selectedEmployeeIdRef.current, evidencePageRef.current, { preserveDraft: true });
+      await workspaceApi.updateSite(editingSite.id, {
+        name: trimmedName,
+        code: editSiteCode.trim() || null,
+      });
+      setEditingSite(null);
+      notify({ tone: 'success', message: `Renamed site to "${trimmedName}".` });
+      try {
+        await loadWorkspace({ afterSave: true });
+        if (selectedEmployeeIdRef.current !== null) {
+          await loadWorkerDetail(selectedEmployeeIdRef.current, evidencePageRef.current, { preserveDraft: true, afterSave: true });
+        }
+      } catch {
+        notify({ tone: 'warning', message: 'Site saved, but the page could not refresh. Reload to see the latest list.' });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Action failed.');
+      setEditSiteError(err instanceof Error && err.message ? err.message : 'Unable to rename site.');
     } finally {
-      setSaving(false);
+      setSavingSiteEdit(false);
     }
   }
 
   async function runAssignmentSave(targetEmployeeId: number, action: () => Promise<void>, successMessage: string) {
     setSaving(true);
-    setError('');
-    setFeedback('');
-    try {
-      await action();
-      setFeedback(successMessage);
-      await loadWorkspace();
-      if (selectedEmployeeIdRef.current === targetEmployeeId) {
-        await loadWorkerDetail(targetEmployeeId, evidencePageRef.current, { preserveDraft: false });
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Action failed.');
-    } finally {
-      setSaving(false);
-    }
+    await run(action, {
+      success: successMessage,
+      error: 'Action failed.',
+      refresh: async () => {
+        await loadWorkspace({ afterSave: true });
+        if (selectedEmployeeIdRef.current === targetEmployeeId) {
+          await loadWorkerDetail(targetEmployeeId, evidencePageRef.current, { preserveDraft: false, afterSave: true });
+        }
+      },
+    });
+    setSaving(false);
   }
 
   function toggleDay(day: number) {
@@ -241,7 +300,7 @@ export default function TimekeepingAssignments() {
     return (
       <div className="p-6">
         <Alert tone="warning">
-          Phone clock is switched off for this company. Turn on the demo Phone clock module switch to manage schedules and work choices.
+          {audience === 'client' ? 'Time tracking is paused for this company.' : "Time tracking isn't turned on for this company yet. Ask an administrator to turn on the Phone clock to manage schedules and work choices."}
         </Alert>
       </div>
     );
@@ -256,6 +315,7 @@ export default function TimekeepingAssignments() {
   }
 
   const activeSites = workspace.sites.filter((s) => s.status === 'active');
+  const archivedSites = workspace.sites.filter((s) => s.status === 'archived');
   const activeGroups = workspace.review_groups.filter((g) => g.status === 'active');
   const activeCategories = workspace.work_categories.filter((c) => c.status === 'active');
   const activeSchedules = workspace.schedules.filter((s) => s.status === 'active');
@@ -303,14 +363,13 @@ export default function TimekeepingAssignments() {
   return (
     <div className="space-y-6 p-6">
       <div>
-        <h1 className="text-2xl font-semibold">Schedules & work choices</h1>
+        <h1 className="text-2xl font-semibold">Work schedules</h1>
         <p className="mt-1 text-sm text-neutral-600">
-          Assign representative schedules, sites, review groups, and work categories for demo timekeeping. Archived choices stay out of new work while preserving historical evidence.
+          Set up schedules, sites, review groups, and work categories for your team. Archived choices stay out of new shifts while keeping past records intact.
         </p>
       </div>
 
-      {error && <Alert tone="error">{error}</Alert>}
-      {feedback && <Alert tone="success">{feedback}</Alert>}
+      {error && <ActionFeedback tone="error" message={error} />}
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
@@ -322,7 +381,7 @@ export default function TimekeepingAssignments() {
                 e.preventDefault();
                 if (!siteName.trim()) return;
                 void runCatalogAction(async () => {
-                  await timekeepingAssignmentsApi.createSite({
+                  await workspaceApi.createSite({
                     name: siteName.trim(),
                     code: siteCode.trim() || undefined,
                   });
@@ -335,32 +394,82 @@ export default function TimekeepingAssignments() {
               <Input value={siteCode} onChange={(e) => setSiteCode(e.target.value)} placeholder="Code (optional)" aria-label="Site code" className="w-32" />
               <Button type="submit" disabled={saving || !siteName.trim()}>Add site</Button>
             </form>
-            <ul className="divide-y text-sm">
-              {workspace.sites.map((site) => (
-                <li key={site.id} className="flex items-center justify-between py-2">
-                  <span>
-                    {site.name}{site.code ? ` (${site.code})` : ''}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <Badge variant={site.status === 'active' ? 'success' : 'default'}>{site.status}</Badge>
-                    {site.status === 'active' && (
+            {activeSites.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-neutral-200 bg-neutral-50/60 px-3 py-3 text-sm text-neutral-600">
+                No active sites yet. Add a site above{archivedSites.length > 0 ? ' or restore an archived site below' : ''}.
+              </p>
+            ) : (
+              <ul className="divide-y text-sm" data-testid="active-sites-list">
+                {activeSites.map((site) => (
+                  <li key={site.id} data-testid={`site-row-${site.id}`} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <span className="min-w-0 break-words font-medium text-neutral-900">
+                      {site.name}{site.code ? ` (${site.code})` : ''}
+                    </span>
+                    <div className="flex flex-nowrap items-center gap-2 overflow-x-auto">
+                      <Badge variant="success">active</Badge>
                       <Button
+                        type="button"
                         size="sm"
                         variant="outline"
-                        disabled={saving}
+                        className="min-h-11 shrink-0 whitespace-nowrap"
+                        disabled={saving || savingSiteEdit}
+                        onClick={() => openRenameSite(site)}
+                      >
+                        Rename
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11 shrink-0 whitespace-nowrap"
+                        disabled={saving || savingSiteEdit}
                         onClick={() => {
                           void runCatalogAction(async () => {
-                            await timekeepingAssignmentsApi.archiveSite(site.id);
+                            await workspaceApi.archiveSite(site.id);
                           }, `Archived site ${site.name}.`);
                         }}
                       >
                         Archive
                       </Button>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <ArchivedListSection
+              label="Archived"
+              count={archivedSites.length}
+              description="Kept for audit history"
+              data-testid="archived-sites-section"
+            >
+              <ul className="divide-y divide-neutral-200/80 rounded-lg border border-neutral-200 bg-white text-sm">
+                {archivedSites.map((site) => (
+                  <li key={site.id} data-testid={`site-row-${site.id}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
+                    <span className="min-w-0 break-words text-neutral-700">
+                      {site.name}{site.code ? ` (${site.code})` : ''}
+                    </span>
+                    <div className="flex flex-nowrap items-center gap-2 overflow-x-auto">
+                      <Badge variant="default">archived</Badge>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11 shrink-0 whitespace-nowrap"
+                        disabled={saving || savingSiteEdit}
+                        onClick={() => {
+                          void runCatalogAction(async () => {
+                            await workspaceApi.unarchiveSite(site.id);
+                          }, `Restored site ${site.name}.`);
+                        }}
+                      >
+                        Restore
+                      </Button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </ArchivedListSection>
           </CardContent>
         </Card>
 
@@ -373,7 +482,7 @@ export default function TimekeepingAssignments() {
                 e.preventDefault();
                 if (!groupName.trim()) return;
                 void runCatalogAction(async () => {
-                  await timekeepingAssignmentsApi.createReviewGroup({ name: groupName.trim() });
+                  await workspaceApi.createReviewGroup({ name: groupName.trim() });
                   setGroupName('');
                 }, 'Review group added.');
               }}
@@ -403,7 +512,7 @@ export default function TimekeepingAssignments() {
                             disabled={saving}
                             onClick={() => {
                               void runCatalogAction(async () => {
-                                await timekeepingAssignmentsApi.archiveReviewGroup(group.id);
+                                await workspaceApi.archiveReviewGroup(group.id);
                               }, `Archived review group ${group.name}.`);
                             }}
                           >
@@ -412,72 +521,74 @@ export default function TimekeepingAssignments() {
                         )}
                       </div>
                     </div>
-                    <div className="space-y-1 pl-2">
-                      <p className="text-xs text-muted-foreground">Assigned reviewers</p>
-                      {assignedReviewers.length === 0 ? (
-                        <p className="text-xs text-muted-foreground">No reviewers assigned yet.</p>
-                      ) : (
-                        <div className="flex flex-wrap gap-1.5">
-                          {assignedReviewers.map((rev) => (
-                            <span
-                              key={rev.id}
-                              className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs"
-                            >
-                              <span>{rev.user_name || rev.user_email || `User #${rev.user_id}`}</span>
-                              {workspace.can_manage_reviewers !== false && (
-                                <button
-                                  type="button"
-                                  className="text-muted-foreground hover:text-destructive"
-                                  disabled={saving}
-                                  aria-label={`Revoke ${rev.user_name || rev.user_id} from ${group.name}`}
-                                  onClick={() => {
-                                    void runCatalogAction(async () => {
-                                      await timekeepingAssignmentsApi.revokeReviewer(group.id, rev.user_id);
-                                    }, `Revoked reviewer access for ${rev.user_name || 'reviewer'} on ${group.name}.`);
-                                  }}
-                                >
-                                  ×
-                                </button>
-                              )}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {workspace.can_manage_reviewers !== false && group.status === 'active' && availableReviewers.length > 0 && (
-                        <div className="flex items-center gap-2 pt-1">
-                          <select
-                            aria-label={`Select reviewer for ${group.name}`}
-                            className="h-8 rounded-md border bg-background px-2 text-xs"
-                            value={selectedReviewerId}
-                            onChange={(e) =>
-                              setReviewerSelections((prev) => ({ ...prev, [group.id]: e.target.value }))
-                            }
-                          >
-                            <option value="">Select staff reviewer…</option>
-                            {availableReviewers.map((candidate) => (
-                              <option key={candidate.id} value={String(candidate.id)}>
-                                {candidate.name} ({candidate.role})
-                              </option>
+                    {audience === 'staff' && (
+                      <div className="space-y-1 pl-2">
+                        <p className="text-xs text-muted-foreground">Assigned reviewers</p>
+                        {assignedReviewers.length === 0 ? (
+                          <p className="text-xs text-muted-foreground">No reviewers assigned yet.</p>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {assignedReviewers.map((rev) => (
+                              <span
+                                key={rev.id}
+                                className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs"
+                              >
+                                <span>{rev.user_name || rev.user_email || `User #${rev.user_id}`}</span>
+                                {workspace.can_manage_reviewers !== false && (
+                                  <button
+                                    type="button"
+                                    className="text-muted-foreground hover:text-destructive"
+                                    disabled={saving}
+                                    aria-label={`Revoke ${rev.user_name || rev.user_id} from ${group.name}`}
+                                    onClick={() => {
+                                      void runCatalogAction(async () => {
+                                        await timekeepingAssignmentsApi.revokeReviewer(group.id, rev.user_id);
+                                      }, `Revoked reviewer access for ${rev.user_name || 'reviewer'} on ${group.name}.`);
+                                    }}
+                                  >
+                                    ×
+                                  </button>
+                                )}
+                              </span>
                             ))}
-                          </select>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={saving || !selectedReviewerId}
-                            onClick={() => {
-                              const userId = Number(selectedReviewerId);
-                              if (!userId) return;
-                              void runCatalogAction(async () => {
-                                await timekeepingAssignmentsApi.assignReviewer(group.id, userId);
-                                setReviewerSelections((prev) => ({ ...prev, [group.id]: '' }));
-                              }, `Assigned reviewer to ${group.name}.`);
-                            }}
-                          >
-                            Assign reviewer
-                          </Button>
-                        </div>
-                      )}
-                    </div>
+                          </div>
+                        )}
+                        {workspace.can_manage_reviewers !== false && group.status === 'active' && availableReviewers.length > 0 && (
+                          <div className="flex items-center gap-2 pt-1">
+                            <select
+                              aria-label={`Select reviewer for ${group.name}`}
+                              className="h-8 rounded-md border bg-background px-2 text-xs"
+                              value={selectedReviewerId}
+                              onChange={(e) =>
+                                setReviewerSelections((prev) => ({ ...prev, [group.id]: e.target.value }))
+                              }
+                            >
+                              <option value="">Select staff reviewer…</option>
+                              {availableReviewers.map((candidate) => (
+                                <option key={candidate.id} value={String(candidate.id)}>
+                                  {candidate.name} ({candidate.role})
+                                </option>
+                              ))}
+                            </select>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={saving || !selectedReviewerId}
+                              onClick={() => {
+                                const userId = Number(selectedReviewerId);
+                                if (!userId) return;
+                                void runCatalogAction(async () => {
+                                  await timekeepingAssignmentsApi.assignReviewer(group.id, userId);
+                                  setReviewerSelections((prev) => ({ ...prev, [group.id]: '' }));
+                                }, `Assigned reviewer to ${group.name}.`);
+                              }}
+                            >
+                              Assign reviewer
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </li>
                 );
               })}
@@ -494,7 +605,7 @@ export default function TimekeepingAssignments() {
                 e.preventDefault();
                 if (!categoryName.trim()) return;
                 void runCatalogAction(async () => {
-                  await timekeepingAssignmentsApi.createWorkCategory({ name: categoryName.trim() });
+                  await workspaceApi.createWorkCategory({ name: categoryName.trim() });
                   setCategoryName('');
                 }, 'Work category added.');
               }}
@@ -515,7 +626,7 @@ export default function TimekeepingAssignments() {
                         disabled={saving}
                         onClick={() => {
                           void runCatalogAction(async () => {
-                            await timekeepingAssignmentsApi.archiveWorkCategory(cat.id);
+                            await workspaceApi.archiveWorkCategory(cat.id);
                           }, `Archived work category ${cat.name}.`);
                         }}
                       >
@@ -538,11 +649,11 @@ export default function TimekeepingAssignments() {
                 e.preventDefault();
                 if (!scheduleName.trim() || scheduleDays.length === 0) return;
                 if (parsedStartMinutes === null || parsedEndMinutes === null || !scheduleWindowValid) {
-                  setError('Enter valid start and end times (HH:MM) for the schedule window.');
+                  notify({ tone: 'error', message: 'Enter valid start and end times (HH:MM) for the schedule window.' });
                   return;
                 }
                 void runCatalogAction(async () => {
-                  await timekeepingAssignmentsApi.createSchedule({
+                  await workspaceApi.createSchedule({
                     name: scheduleName.trim(),
                     workdays: scheduleDays,
                     start_time_minutes: parsedStartMinutes,
@@ -602,7 +713,7 @@ export default function TimekeepingAssignments() {
                         disabled={saving}
                         onClick={() => {
                           void runCatalogAction(async () => {
-                            await timekeepingAssignmentsApi.archiveSchedule(sched.id);
+                            await workspaceApi.archiveSchedule(sched.id);
                           }, `Archived schedule ${sched.name}.`);
                         }}
                       >
@@ -693,7 +804,7 @@ export default function TimekeepingAssignments() {
                         ? draft.primarySiteId
                         : (validSiteIds[0] ?? null);
                       void runAssignmentSave(targetEmployeeId, async () => {
-                        await timekeepingAssignmentsApi.assignWorker(targetEmployeeId, {
+                        await workspaceApi.assignWorker(targetEmployeeId, {
                           schedule_id: draft.scheduleId ? Number(draft.scheduleId) : null,
                           review_group_id: draft.groupId ? Number(draft.groupId) : null,
                           site_ids: validSiteIds,
@@ -920,6 +1031,64 @@ export default function TimekeepingAssignments() {
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={editingSite !== null} onOpenChange={(next) => { if (!next) closeRenameSite(); }}>
+        <DialogContent className="w-full max-w-md overflow-x-hidden">
+          <DialogHeader>
+            <DialogTitle>Rename site</DialogTitle>
+            <DialogDescription>
+              Update the site name or optional short code. Past shifts keep their recorded site snapshot.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={(e) => { void handleSaveSiteRename(e); }} className="mt-4 space-y-4">
+            <div className="space-y-1.5">
+              <label htmlFor="rename-site-name" className="block text-sm font-medium text-neutral-800">
+                Site name
+              </label>
+              <Input
+                id="rename-site-name"
+                value={editSiteName}
+                onChange={(e) => {
+                  setEditSiteName(e.target.value);
+                  if (editSiteError) setEditSiteError('');
+                }}
+                maxLength={120}
+                disabled={savingSiteEdit}
+                placeholder="e.g. Tamuning Main Clinic"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="rename-site-code" className="block text-sm font-medium text-neutral-800">
+                Code (optional)
+              </label>
+              <Input
+                id="rename-site-code"
+                value={editSiteCode}
+                onChange={(e) => {
+                  setEditSiteCode(e.target.value);
+                  if (editSiteError) setEditSiteError('');
+                }}
+                maxLength={40}
+                disabled={savingSiteEdit}
+                placeholder="e.g. TAM"
+              />
+            </div>
+            {editSiteError && (
+              <p role="alert" className="text-sm text-red-700">
+                {editSiteError}
+              </p>
+            )}
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" className="min-h-11" disabled={savingSiteEdit} onClick={closeRenameSite}>
+                Cancel
+              </Button>
+              <Button type="submit" className="min-h-11" loading={savingSiteEdit} loadingLabel="Saving…">
+                Save changes
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -1567,7 +1567,15 @@ module Api
         def pay_period_json(pay_period, include_items: false, list: false)
           agg = pay_period_aggregates(pay_period)
           lifecycle = pay_period_lifecycle_summary(pay_period)
-          fica_review = pay_period.annual_fica_review
+          fica_review = if action_name == "show"
+            # Detail already loaded every item. FICA includes retained rows,
+            # but excludes reversals and voided runs, like financially_reportable.
+            items = pay_period.payroll_items.to_a
+            ActiveRecord::Associations::Preloader.new(records: items, associations: :employee).call
+            pay_period.annual_fica_review(items: items.select(&:payroll_included?))
+          else
+            pay_period.annual_fica_review
+          end
           fica_review_note = pay_period.annual_fica_review_note(review: fica_review)
 
           w4_notices = if include_items && !pay_period.committed?

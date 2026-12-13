@@ -25,6 +25,7 @@ RSpec.describe "Isolated Tax RLS foundation", :rls do
     allow(RlsContextGuard).to receive(:mode).and_return("raise")
     stub_const("RlsTables::RLS_TAX_PROTECTED_TABLES", [ PROBE ].freeze)
     stub_const("RlsTables::RLS_TAX_POLICY_OPTIONS", { PROBE => PROBE_OPTIONS }.freeze)
+    stub_const("RlsTables::RLS_WEBSITE_PROTECTED_TABLES", [].freeze)
     RlsDatabase.reset_isolated_runtime_cache!
     connection.execute(<<~SQL)
       CREATE TABLE #{PROBE} (

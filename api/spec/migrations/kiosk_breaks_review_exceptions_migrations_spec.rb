@@ -7,6 +7,7 @@ require Rails.root.join("db/migrate/20261207120200_validate_kiosk_break_constrai
 require Rails.root.join("db/migrate/20261207120300_allow_review_exceptions")
 require Rails.root.join("db/migrate/20261207120400_index_review_exceptions")
 require Rails.root.join("db/migrate/20261207120500_validate_review_exception_constraints")
+require Rails.root.join("db/migrate/20261213034339_configure_timekeeping_break_lengths")
 
 # p1.08 B3 migrations (spec 8.0, 8.1 M4, M4b, M4c, M7a, M7b, M7c; 11.3 B3).
 RSpec.describe "Kiosk breaks and review exception migrations" do
@@ -83,6 +84,7 @@ RSpec.describe "Kiosk breaks and review exception migrations" do
   describe AddKioskToTimekeepingBreaks do
     it "runs down and up on an empty database, restoring the checks and the break guard" do
       ApplicationRecord.with_connection do |connection|
+        migrate(ConfigureTimekeepingBreakLengths.new, :down)
         force_rls!(connection, "timekeeping_breaks")
         migrate(described_class.new, :down)
         expect(connection.column_exists?(:timekeeping_breaks, :kiosk_device_id)).to be(false)
@@ -93,6 +95,7 @@ RSpec.describe "Kiosk breaks and review exception migrations" do
           .not_to include("kiosk_device_id")
 
         migrate(described_class.new, :up)
+        migrate(ConfigureTimekeepingBreakLengths.new, :up)
         expect(connection.check_constraints(:timekeeping_breaks).map(&:name)).to include(*break_checks)
         expect(connection.foreign_key_exists?(:timekeeping_breaks, name: :fk_timekeeping_breaks_kiosk_session)).to be(true)
         expect(DatabaseIntegrity.verify!(connection)).to be(true)

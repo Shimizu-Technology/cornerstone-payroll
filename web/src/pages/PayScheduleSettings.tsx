@@ -966,7 +966,7 @@ export function PayScheduleSettings() {
   if (isReadOnlySummaryOnly) {
     return (
       <div className="min-w-0">
-        <Header title="Pay Schedule & Workweek" description="Set when payroll runs separately from the employer’s legal overtime workweek" />
+        <Header title="Pay schedule & workweek" description="Set when payroll runs separately from the employer’s legal overtime workweek" />
         <div className="space-y-6 p-4 sm:p-6 lg:p-8">
           {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
 
@@ -1012,7 +1012,7 @@ export function PayScheduleSettings() {
 
   return (
     <div className="min-w-0">
-      <Header title="Pay Schedule & Workweek" description="Set when payroll runs separately from the employer’s legal overtime workweek" />
+      <Header title="Pay schedule & workweek" description="Set when payroll runs separately from the employer’s legal overtime workweek" />
       <div className="space-y-6 p-4 pb-[calc(9rem+env(safe-area-inset-bottom))] sm:p-6 sm:pb-[calc(8rem+env(safe-area-inset-bottom))] lg:p-8 lg:pb-32">
         {error && (
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error}>

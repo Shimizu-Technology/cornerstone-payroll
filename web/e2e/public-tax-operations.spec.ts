@@ -252,7 +252,7 @@ async function mockApi(page: Page, scenario: Scenario = {}): Promise<MockState> 
       const entries = [
         audit(1),
         audit(2, { action: 'api/v1/tax_practice/returns#index', outcome: 'denied', http_status: 403, event_category: 'security', reason: 'Tax admin role required', actor_name: 'Example Staff', tax_client_id: null, tax_client_name: null }),
-        audit(3, { action: 'api/v1/tax_practice/transmittals#pdf', event_category: 'download' }),
+        audit(3, { action: 'api/v1/tax_practice/tax_transmittals#pdf', event_category: 'download' }),
       ].filter((entry) => !outcome || entry.outcome === outcome);
       return json({ audit_logs: entries, meta: { per_page: 50, has_more: false, next_cursor: null, time_zone: 'Pacific/Guam' }, filter_options: {} });
     }
@@ -312,8 +312,8 @@ for (const viewport of VIEWPORTS) {
     test('J2: a monthly template with two dependent tasks, assigned, generated and completed with proof; payroll stays read-only', async ({ page }) => {
       const state = await mockApi(page);
       await page.goto('/tax/operations?view=templates');
-      await expect(page.getByRole('heading', { name: 'Operations', exact: true })).toBeVisible();
-      await expect(page.getByRole('navigation', { name: 'Tax Practice', exact: true }).getByRole('link', { name: 'Operations' })).toHaveAttribute('aria-current', 'page');
+      await expect(page.getByRole('heading', { name: 'Recurring work', exact: true })).toBeVisible();
+      await expect(page.getByRole('navigation', { name: 'Tax Practice', exact: true }).getByRole('link', { name: /Recurring work/ })).toHaveAttribute('aria-current', 'page');
       await expect(page.getByText('Migrated history · read-only').first()).toBeVisible();
 
       await page.getByRole('button', { name: 'New template' }).click();
@@ -362,25 +362,26 @@ for (const viewport of VIEWPORTS) {
 
       const tasks = page.getByRole('list', { name: 'Checklist tasks' });
       const filing = tasks.locator('li').filter({ hasText: 'File the GRT return' });
-      await expect(filing.getByRole('button', { name: 'Complete' })).toBeDisabled();
+      await expect(filing.getByRole('option', { name: 'Done (finish earlier steps first)' })).toBeDisabled();
       await expect(filing.getByText('Finish Reconcile bank accounts first; then this task can be completed.')).toBeVisible();
-      await tasks.locator('li').filter({ hasText: 'Reconcile bank accounts' }).first().getByRole('button', { name: 'Complete' }).click();
+      await page.getByLabel('Status of Reconcile bank accounts').selectOption('done');
       await expectFooterOnScreen(page, 'Complete Reconcile bank accounts', 'Mark complete', viewport.height);
       const proof = page.getByRole('dialog', { name: 'Complete Reconcile bank accounts' });
       await proof.getByLabel('Proof note').fill('December statement reconciled');
       await proof.getByLabel('Link to the proof (optional)').fill('https://example.test/proof/december');
       await proof.getByRole('button', { name: 'Mark complete' }).click();
       await expect(page.getByText('Proof: December statement reconciled')).toBeVisible();
-      await expect(filing.getByRole('button', { name: 'Complete' })).toBeEnabled();
+      await expect(filing.getByRole('option', { name: 'Done (mark complete)' })).toBeEnabled();
       expect(state.cycleTasks[0]).toMatchObject({ status: 'done', evidence_note: 'December statement reconciled', proof_url: 'https://example.test/proof/december' });
       expect(await horizontalOverflow(page)).toBe(0);
       if (phone) expect(await smallTargets(page, 'main button:not([disabled]), main [role="radio"], main a[href]')).toEqual([]);
     });
 
-    test('J2: the Daily Task Board is labelled Guam (ChST); a task is added and copied to the next day', async ({ page }) => {
+    test('J2: the Daily Task Board notes Guam time plainly; a task is added and copied to the next day', async ({ page }) => {
       const state = await mockApi(page);
       await page.goto('/tax/daily-tasks?scope=firm');
-      await expect(page.getByText('Board date · Guam (ChST)')).toBeVisible();
+      await expect(page.getByText(/All dates and times are Guam time\./)).toBeVisible();
+      await expect(page.getByText('Board date', { exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: /open (navigation|menu|sidebar)/i })).toHaveCount(0);
       await page.getByRole('button', { name: 'Add a task' }).first().click();
       await expectFooterOnScreen(page, 'Add a task', 'Add task', viewport.height);
@@ -450,22 +451,23 @@ for (const viewport of VIEWPORTS) {
       await page.goto('/tax/audit-logs');
       await expect(page.getByRole('heading', { name: 'Tax audit log' })).toBeVisible();
       if (!phone) {
-        await expect(page.getByRole('columnheader', { name: 'When (Guam, ChST)' })).toBeVisible();
+        await expect(page.getByRole('columnheader', { name: 'When', exact: true })).toBeVisible();
         await expectStickyTable(page, 'Audit entries');
       }
-      await page.getByRole('radio', { name: 'Refused attempts' }).click();
-      await expect(page).toHaveURL(/outcome=denied/);
       const entries = phone ? page.getByRole('list', { name: 'Audit entries' }) : page.getByRole('table', { name: 'Audit entries' });
+      await expect(entries.getByText('Downloaded transmittal PDF')).toBeVisible();
+      await page.getByRole('button', { name: 'Refused attempts' }).click();
+      await expect(page).toHaveURL(/outcome=denied/);
       await expect(entries.getByText('Tax admin role required')).toBeVisible();
-      await expect(entries.getByText('Transmittals · pdf')).toHaveCount(0);
-      expect(state.requests.some((entry) => entry.startsWith('GET /tax_practice/audit_logs?') && entry.includes('outcome=denied'))).toBe(true);
+      await expect(entries.getByText('Downloaded transmittal PDF')).toHaveCount(0);
+      await expect.poll(() => state.requests.some((entry) => entry.startsWith('GET /tax_practice/audit_logs?') && entry.includes('outcome=denied'))).toBe(true);
 
       const downloadPromise = page.waitForEvent('download');
       await page.getByRole('button', { name: 'Export CSV' }).click();
       const download = await downloadPromise;
       expect(download.suggestedFilename()).toBe('tax-audit-log-20261208-1015-chst.csv');
       await expect(page.getByText(/The export itself is now in the audit log/)).toBeVisible();
-      expect(state.requests.some((entry) => entry.startsWith('GET /tax_practice/audit_logs/export?') && entry.includes('outcome=denied') && entry.includes('export_format=csv'))).toBe(true);
+      await expect.poll(() => state.requests.some((entry) => entry.startsWith('GET /tax_practice/audit_logs/export?') && entry.includes('outcome=denied') && entry.includes('export_format=csv'))).toBe(true);
       expect(await horizontalOverflow(page)).toBe(0);
       if (phone) expect(await smallTargets(page)).toEqual([]);
     });

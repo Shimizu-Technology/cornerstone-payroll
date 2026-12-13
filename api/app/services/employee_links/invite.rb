@@ -36,6 +36,7 @@ module EmployeeLinks
       EmployeeLinks.require_invitation_management!(@actor, company)
       EmployeeLinks.require_code_issuer!(@actor, company) if @delivery == "code"
       EmployeeAppSwitch::Enforcement.warm_attestation!(company)
+      AppUrl.require_live_address!(company)
 
       result = ApplicationRecord.transaction do
         EmployeeLinks.lock_for_issuance!(company)

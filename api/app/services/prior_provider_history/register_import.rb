@@ -245,8 +245,10 @@ module PriorProviderHistory
     end
 
     # The draft's takeover date when it still follows every imported pay date
-    # in the year; otherwise the first of the month after the last pay date
-    # (December 31 for a December pay date), as the page suggests.
+    # in the year; otherwise the day after the last pay date, as the page
+    # suggests (December 31 after a December 31 pay date, which the page
+    # explains has no takeover date left). The live pay-period guard then
+    # needs the first run to start and pay after that history.
     def takeover_on(current, last_pay, year)
       date = begin
         Date.iso8601(current.to_s)
@@ -255,7 +257,7 @@ module PriorProviderHistory
       end
       return date.iso8601 if date && date.year == year && date > last_pay
 
-      following = last_pay.next_month.beginning_of_month
+      following = last_pay + 1
       (following.year == year ? following : Date.new(year, 12, 31)).iso8601
     end
 

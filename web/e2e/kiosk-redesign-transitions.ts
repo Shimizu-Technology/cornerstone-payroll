@@ -45,11 +45,10 @@ export const EXIT = '[data-kiosk-exit]';
 const PREV = '[data-kiosk-page="prev"]';
 const act = (name: string) => `[data-kiosk-action="${name}"]`;
 const answer = (name: string) => `[data-kiosk-answer="${name}"]`;
-const NOW_BTN = '[data-kiosk-now]';
 
 const signedIn: Reach = (page) => signIn(page);
 /** Signed in, then a settled tap on `selector`: the screen it opens. */
-const counting = (selector: string): Reach => async (page) => {
+const afterTap = (selector: string): Reach => async (page) => {
   await signIn(page);
   await step(page, selector);
   await advance(page, 150);
@@ -92,75 +91,67 @@ export const TRANSITIONS: Transition[] = [
   { id: 'continue→lost clock-in', worker: 'lost', reach: (page) => enterPin(page), from: 'idle', trigger: '[data-kiosk-continue]', to: 'worker', allowed: [EXIT], taps: true },
   // ----- Worker → question screens -----
   { id: 'clockOut(short)→shortCheck', worker: 'short', reach: signedIn, from: 'worker', trigger: act('clockOut'), to: 'shortCheck', taps: true },
-  { id: 'startBreak→breakType', worker: 'working', reach: signedIn, from: 'worker', trigger: act('startBreak'), to: 'breakType', taps: true },
   { id: 'backToWork(meal)→mealQuestion', worker: 'meal', reach: signedIn, from: 'worker', trigger: act('endBreak'), to: 'mealQuestion', taps: true },
   { id: 'goHome(meal)→mealQuestion', worker: 'meal', reach: signedIn, from: 'worker', trigger: act('endBreakOut'), to: 'mealQuestion', taps: true },
   // ----- Check answers, Back, Go back -----
   { id: 'stillWorking→actions', worker: 'stale', reach: signedIn, from: 'shiftCheck', trigger: answer('still_working'), to: 'worker', taps: true },
   { id: 'stillOnBreak→actions', worker: 'longBreak', reach: signedIn, from: 'breakCheck', trigger: answer('still_on_break'), to: 'worker', taps: true },
   { id: 'forgotBreak→actions', worker: 'longBreak', reach: signedIn, from: 'breakCheck', trigger: answer('forgot_break_end'), to: 'worker', taps: true },
-  { id: 'goBack(short)→actions', worker: 'short', reach: counting(act('clockOut')), from: 'shortCheck', trigger: answer('back'), to: 'worker', taps: true },
-  { id: 'back(breakType)→actions', worker: 'working', reach: counting(act('startBreak')), from: 'breakType', trigger: '[data-kiosk-back]', to: 'worker', taps: true },
-  { id: 'back(mealQuestion)→actions', worker: 'meal', reach: counting(act('endBreak')), from: 'mealQuestion', trigger: '[data-kiosk-back]', to: 'worker', taps: true },
+  { id: 'goBack(short)→actions', worker: 'short', reach: afterTap(act('clockOut')), from: 'shortCheck', trigger: answer('back'), to: 'worker', taps: true },
+  { id: 'back(mealQuestion)→actions', worker: 'meal', reach: afterTap(act('endBreak')), from: 'mealQuestion', trigger: '[data-kiosk-back]', to: 'worker', taps: true },
   // ----- Job pager -----
   { id: 'moreJobs→page 2', worker: 'out', reach: signedIn, from: 'worker', trigger: '[data-kiosk-page="next"]', to: 'worker', allowed: [PREV], taps: true },
-  // ----- Countdown triggers -----
-  { id: 'clockIn→countdown', worker: 'outOne', reach: signedIn, from: 'worker', trigger: act('clockIn'), to: 'countdown' },
-  { id: 'tile→countdown', worker: 'out', reach: signedIn, from: 'worker', trigger: '[data-kiosk-tile]', to: 'countdown', taps: true },
-  { id: 'clockOut→countdown', worker: 'working', reach: signedIn, from: 'worker', trigger: act('clockOut'), to: 'countdown', taps: true },
-  { id: 'startBreak(one type)→countdown', worker: 'workingOneBreak', reach: signedIn, from: 'worker', trigger: act('startBreak'), to: 'countdown' },
-  { id: 'backToWork→countdown', worker: 'rest', reach: signedIn, from: 'worker', trigger: act('endBreak'), to: 'countdown' },
-  { id: 'goHome→countdown', worker: 'rest', reach: signedIn, from: 'worker', trigger: act('endBreakOut'), to: 'countdown' },
-  { id: 'leaving→countdown', worker: 'lost', reach: signedIn, from: 'worker', trigger: act('leaving'), to: 'countdown', taps: true },
-  { id: 'clockOutAnyway→countdown', worker: 'short', reach: counting(act('clockOut')), from: 'shortCheck', trigger: answer('anyway'), to: 'countdown', taps: true },
-  { id: 'forgotOut→countdown', worker: 'stale', reach: signedIn, from: 'shiftCheck', trigger: answer('forgot_clock_out'), to: 'countdown', taps: true },
-  { id: 'forgotOut(on break)→countdown', worker: 'staleLongBreak', reach: signedIn, from: 'shiftCheck', trigger: answer('forgot_clock_out'), to: 'countdown' },
-  { id: 'breakTile(rest)→countdown', worker: 'working', reach: counting(act('startBreak')), from: 'breakType', trigger: answer('paid_rest'), to: 'countdown', taps: true },
-  { id: 'breakTile(meal)→countdown', worker: 'working', reach: counting(act('startBreak')), from: 'breakType', trigger: answer('unpaid_meal'), to: 'countdown', taps: true },
-  { id: 'mealNo(back to work)→countdown', worker: 'meal', reach: counting(act('endBreak')), from: 'mealQuestion', trigger: answer('no-work'), to: 'countdown', taps: true },
-  { id: 'mealYes(back to work)→countdown', worker: 'meal', reach: counting(act('endBreak')), from: 'mealQuestion', trigger: answer('some-work'), to: 'countdown', taps: true },
-  { id: 'mealNo(go home)→countdown', worker: 'meal', reach: counting(act('endBreakOut')), from: 'mealQuestion', trigger: answer('no-work'), to: 'countdown', taps: true },
-  { id: 'mealYes(go home)→countdown', worker: 'meal', reach: counting(act('endBreakOut')), from: 'mealQuestion', trigger: answer('some-work'), to: 'countdown', taps: true },
-  { id: 'long still → goHome→countdown', worker: 'longBreak', reach: counting(answer('still_on_break')), from: 'worker', trigger: act('endBreakOut'), to: 'countdown', taps: true },
-  { id: 'long forgot → backToWork→countdown', worker: 'longBreak', reach: counting(answer('forgot_break_end')), from: 'worker', trigger: act('endBreak'), to: 'countdown' },
+  // ----- Immediate durable saves (Item 5) -----
+  { id: 'clockIn→success', worker: 'outOne', reach: signedIn, from: 'worker', trigger: act('clockIn'), to: 'success', sends: 1 },
+  { id: 'tile→success', worker: 'out', reach: signedIn, from: 'worker', trigger: '[data-kiosk-tile]', to: 'success', sends: 1, taps: true },
+  { id: 'clockOut→success', worker: 'working', reach: signedIn, from: 'worker', trigger: act('clockOut'), to: 'success', sends: 1, taps: true },
+  { id: 'clockOut→saving', worker: 'working', options: { holdPunches: true }, reach: signedIn, from: 'worker', trigger: act('clockOut'), to: 'saving', sends: 1 },
+  { id: 'clockOut→saveFailed', worker: 'working', options: { netDown: true }, reach: signedIn, from: 'worker', trigger: act('clockOut'), to: 'saveFailed', sends: 1 },
+  { id: 'startRestBreak→success', worker: 'working', reach: signedIn, from: 'worker', trigger: act('startRestBreak'), to: 'success', sends: 1, taps: true },
+  { id: 'startMealBreak→success', worker: 'working', reach: signedIn, from: 'worker', trigger: act('startMealBreak'), to: 'success', sends: 1, taps: true },
+  { id: 'startBreak(one type)→success', worker: 'workingOneBreak', reach: signedIn, from: 'worker', trigger: act('startRestBreak'), to: 'success', sends: 1 },
+  { id: 'backToWork→success', worker: 'rest', reach: signedIn, from: 'worker', trigger: act('endBreak'), to: 'success', sends: 1 },
+  { id: 'backToWork(422 over 30)→mealQuestion', worker: 'meal28', options: { mealRefuse: true }, reach: signedIn, from: 'worker', trigger: act('endBreak'), to: 'mealQuestion', sends: 1 },
+  { id: 'goHome→success', worker: 'rest', reach: signedIn, from: 'worker', trigger: act('endBreakOut'), to: 'success', sends: 1 },
+  { id: 'leaving→success', worker: 'lost', reach: signedIn, from: 'worker', trigger: act('leaving'), to: 'success', sends: 1, taps: true },
+  { id: 'clockOutAnyway→success', worker: 'short', reach: afterTap(act('clockOut')), from: 'shortCheck', trigger: answer('anyway'), to: 'success', sends: 1, taps: true },
+  { id: 'forgotOut→success', worker: 'stale', reach: signedIn, from: 'shiftCheck', trigger: answer('forgot_clock_out'), to: 'success', sends: 1, taps: true },
+  { id: 'forgotOut(on break)→success', worker: 'staleLongBreak', reach: signedIn, from: 'shiftCheck', trigger: answer('forgot_clock_out'), to: 'success', sends: 1 },
+  { id: 'mealNo(back to work)→success', worker: 'meal', reach: afterTap(act('endBreak')), from: 'mealQuestion', trigger: answer('no-work'), to: 'success', sends: 1, taps: true },
+  { id: 'mealYes(back to work)→success', worker: 'meal', reach: afterTap(act('endBreak')), from: 'mealQuestion', trigger: answer('some-work'), to: 'success', sends: 1, taps: true },
+  { id: 'mealNo(go home)→success', worker: 'meal', reach: afterTap(act('endBreakOut')), from: 'mealQuestion', trigger: answer('no-work'), to: 'success', sends: 1, taps: true },
+  { id: 'mealYes(go home)→success', worker: 'meal', reach: afterTap(act('endBreakOut')), from: 'mealQuestion', trigger: answer('some-work'), to: 'success', sends: 1, taps: true },
+  { id: 'long still → goHome→success', worker: 'longBreak', reach: afterTap(answer('still_on_break')), from: 'worker', trigger: act('endBreakOut'), to: 'success', sends: 1, taps: true },
+  { id: 'long forgot → backToWork→success', worker: 'longBreak', reach: afterTap(answer('forgot_break_end')), from: 'worker', trigger: act('endBreak'), to: 'success', sends: 1 },
   // ----- The chained check (stale shift, then a long break) -----
   { id: 'stillWorking(long break)→chained check', worker: 'staleLongBreak', reach: signedIn, from: 'shiftCheck', trigger: answer('still_working'), to: 'breakCheck', taps: true },
-  { id: 'chained stillOnBreak→actions', worker: 'staleLongBreak', reach: counting(answer('still_working')), from: 'breakCheck', trigger: answer('still_on_break'), to: 'worker', taps: true },
-  { id: 'chained forgotBreak→actions', worker: 'staleLongBreak', reach: counting(answer('still_working')), from: 'breakCheck', trigger: answer('forgot_break_end'), to: 'worker', taps: true },
-  { id: 'chained still → goHome→countdown', worker: 'staleLongBreak', reach: thenTap(counting(answer('still_working')), answer('still_on_break')), from: 'worker', trigger: act('endBreakOut'), to: 'countdown' },
-  { id: 'chained forgot → backToWork→countdown', worker: 'staleLongBreak', reach: thenTap(counting(answer('still_working')), answer('forgot_break_end')), from: 'worker', trigger: act('endBreak'), to: 'countdown' },
-  // ----- Countdown: Cancel and "… now" -----
-  { id: 'cancel→actions', worker: 'working', reach: counting(act('clockOut')), from: 'countdown', trigger: '[data-kiosk-cancel]', to: 'worker', taps: true },
-  { id: 'cancel(break start)→actions', worker: 'working', reach: thenTap(counting(act('startBreak')), answer('unpaid_meal')), from: 'countdown', trigger: '[data-kiosk-cancel]', to: 'worker' },
-  { id: 'cancel(meal go home)→actions', worker: 'meal', reach: thenTap(counting(act('endBreakOut')), answer('no-work')), from: 'countdown', trigger: '[data-kiosk-cancel]', to: 'worker' },
-  { id: 'now→saving', worker: 'working', options: { holdPunches: true }, reach: counting(act('clockOut')), from: 'countdown', trigger: NOW_BTN, to: 'saving', sends: 1 },
-  { id: 'now→success', worker: 'working', reach: counting(act('clockOut')), from: 'countdown', trigger: NOW_BTN, to: 'success', sends: 1, taps: true },
-  { id: 'now(break start)→success', worker: 'working', reach: thenTap(counting(act('startBreak')), answer('unpaid_meal')), from: 'countdown', trigger: NOW_BTN, to: 'success', sends: 1, taps: true },
-  { id: 'now(meal go home)→success', worker: 'meal', reach: thenTap(counting(act('endBreakOut')), answer('no-work')), from: 'countdown', trigger: NOW_BTN, to: 'success', sends: 1, taps: true },
-  { id: 'now(leaving)→success', worker: 'lost', reach: counting(act('leaving')), from: 'countdown', trigger: NOW_BTN, to: 'success', sends: 1, taps: true },
-  { id: 'now→saveFailed', worker: 'working', options: { netDown: true }, reach: counting(act('clockOut')), from: 'countdown', trigger: NOW_BTN, to: 'saveFailed', sends: 1 },
-  { id: 'now(422 over 30)→mealQuestion', worker: 'meal28', options: { mealRefuse: true }, reach: counting(act('endBreak')), from: 'countdown', trigger: NOW_BTN, to: 'mealQuestion', sends: 1 },
+  { id: 'chained stillOnBreak→actions', worker: 'staleLongBreak', reach: afterTap(answer('still_working')), from: 'breakCheck', trigger: answer('still_on_break'), to: 'worker', taps: true },
+  { id: 'chained forgotBreak→actions', worker: 'staleLongBreak', reach: afterTap(answer('still_working')), from: 'breakCheck', trigger: answer('forgot_break_end'), to: 'worker', taps: true },
+  { id: 'chained still → goHome→success', worker: 'staleLongBreak', reach: thenTap(afterTap(answer('still_working')), answer('still_on_break')), from: 'worker', trigger: act('endBreakOut'), to: 'success', sends: 1 },
+  { id: 'chained forgot → backToWork→success', worker: 'staleLongBreak', reach: thenTap(afterTap(answer('still_working')), answer('forgot_break_end')), from: 'worker', trigger: act('endBreak'), to: 'success', sends: 1 },
+  // ----- Success Undo (audited post-save reversal) -----
+  { id: 'undo→actions', worker: 'working', reach: afterTap(act('clockOut')), from: 'success', trigger: '[data-kiosk-undo]', to: 'worker', taps: true },
+  { id: 'undo(break start)→actions', worker: 'working', reach: afterTap(act('startMealBreak')), from: 'success', trigger: '[data-kiosk-undo]', to: 'worker' },
+  { id: 'undo(meal go home)→actions', worker: 'meal', reach: thenTap(afterTap(act('endBreakOut')), answer('no-work')), from: 'success', trigger: '[data-kiosk-undo]', to: 'worker' },
   // ----- Results and exits -----
   {
     id: 'tryNow(saveFailed)→success', worker: 'working', options: { netDown: true },
-    reach: thenTap(counting(act('clockOut')), NOW_BTN),
+    reach: afterTap(act('clockOut')),
     before: async (page, state) => { await retryIdle(page); state.netDown = false; },
     from: 'saveFailed', trigger: act('retry'), to: 'success', sends: 1,
   },
-  { id: 'done→idle', worker: 'working', reach: thenTap(counting(act('clockOut')), NOW_BTN), from: 'success', trigger: '[data-kiosk-done]', to: 'idle', taps: true },
-  { id: 'done(break success)→idle', worker: 'meal', reach: thenTap(thenTap(counting(act('endBreakOut')), answer('no-work')), NOW_BTN), from: 'success', trigger: '[data-kiosk-done]', to: 'idle' },
-  { id: 'newShift→actions', worker: 'stale', reach: thenTap(counting(answer('forgot_clock_out')), NOW_BTN), from: 'success', trigger: '[data-kiosk-new-shift]', to: 'worker' },
+  { id: 'done→idle', worker: 'working', reach: afterTap(act('clockOut')), from: 'success', trigger: '[data-kiosk-done]', to: 'idle', taps: true },
+  { id: 'done(break success)→idle', worker: 'meal', reach: thenTap(afterTap(act('endBreakOut')), answer('no-work')), from: 'success', trigger: '[data-kiosk-done]', to: 'idle' },
+  { id: 'newShift→actions', worker: 'stale', reach: afterTap(answer('forgot_clock_out')), from: 'success', trigger: '[data-kiosk-new-shift]', to: 'worker' },
   { id: 'exit→idle', worker: 'working', reach: signedIn, from: 'worker', trigger: EXIT, to: 'idle', taps: true },
   { id: 'notMe→idle', worker: 'working', reach: signedIn, from: 'worker', trigger: '.k-hdr-btn', to: 'idle' },
-  { id: 'exit(breakType)→idle', worker: 'working', reach: counting(act('startBreak')), from: 'breakType', trigger: EXIT, to: 'idle' },
-  { id: 'exit(mealQuestion)→idle', worker: 'meal', reach: counting(act('endBreakOut')), from: 'mealQuestion', trigger: EXIT, to: 'idle' },
-  { id: 'exit(chained check)→idle', worker: 'staleLongBreak', reach: counting(answer('still_working')), from: 'breakCheck', trigger: EXIT, to: 'idle' },
-  { id: 'failedExit→idle', worker: 'working', options: { netDown: true }, reach: thenTap(counting(act('clockOut')), NOW_BTN), from: 'saveFailed', trigger: EXIT, to: 'idle' },
+  { id: 'exit(mealQuestion)→idle', worker: 'meal', reach: afterTap(act('endBreakOut')), from: 'mealQuestion', trigger: EXIT, to: 'idle' },
+  { id: 'exit(chained check)→idle', worker: 'staleLongBreak', reach: afterTap(answer('still_working')), from: 'breakCheck', trigger: EXIT, to: 'idle' },
+  { id: 'failedExit→idle', worker: 'working', options: { netDown: true }, reach: afterTap(act('clockOut')), from: 'saveFailed', trigger: EXIT, to: 'idle' },
   {
     id: 'unconfirmedExit→idle', worker: 'working', options: { netDown: true, grantSeconds: 22 },
     reach: async (page, state) => {
-      await counting(act('clockOut'))(page, state);
-      await step(page, NOW_BTN);
+      await afterTap(act('clockOut'))(page, state);
       await waitForUnconfirmed(page);
     },
     from: 'unconfirmed', trigger: EXIT, to: 'idle',

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
-import { ApiError } from '@/services/api';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+import api, { ApiError } from '@/services/api';
 import {
   timekeepingKiosksApi,
   type AdminKioskCredential,
@@ -11,7 +12,7 @@ import {
   type KioskUnsavedAction,
   type TimekeepingKiosksWorkspace,
 } from '@/services/timekeeping-kiosks';
-import { staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
+import { clientKioskPinHelpApi, staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import TimekeepingKiosks from '../TimekeepingKiosks';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -64,7 +65,7 @@ function workspace(overrides: Partial<TimekeepingKiosksWorkspace> = {}): Timekee
     sites: [{ id: '5', name: 'Tamuning Clinic', code: 'TAM', timezone: 'Pacific/Guam', status: 'active' }],
     devices: [device],
     workers: [worker('21', 'Ana Cruz', null)],
-    settings: { identification_mode: 'pin_only', pin_length: 6, break_types: ['paid_rest', 'unpaid_meal'], configured: true },
+    settings: { identification_mode: 'pin_only', pin_length: 6, break_types: ['paid_rest', 'unpaid_meal'], pairing_duration_days: 90, configured: true },
     pin_only_limit: 100,
     pin_only_warning_at: 90,
     active_credential_count: 12,
@@ -86,7 +87,16 @@ function deferred<T>() {
 }
 
 function renderPage(path = '/timekeeping-kiosks') {
-  return render(<MemoryRouter initialEntries={[path]}><TimekeepingKiosks /></MemoryRouter>);
+  return render(<FeedbackProvider><MemoryRouter initialEntries={[path]}><TimekeepingKiosks /></MemoryRouter></FeedbackProvider>);
+}
+
+// The app's shared toasts (portaled to the body, above dialogs).
+function toastRegion(): HTMLElement {
+  return screen.getByRole('region', { name: 'Notifications' });
+}
+
+async function chooseGeneratePin(): Promise<void> {
+  fireEvent.click(await screen.findByRole('button', { name: 'Generate PIN' }));
 }
 
 // Position of an element in document order. If feedback were inserted above a
@@ -168,13 +178,58 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
     cleanup();
   });
 
+  it('saves client breaks once and omits them from subsequent kiosk settings writes', async () => {
+    vi.spyOn(clientKioskPinHelpApi, 'getHelp').mockImplementation(staffKioskPinHelpApi.getHelp);
+    const policy = {
+      version: 4, rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30,
+      long_rest_threshold_minutes: 20, long_meal_threshold_minutes: 60, break_types: ['paid_rest', 'unpaid_meal'],
+    };
+    const get = vi.spyOn(api, 'get').mockImplementation(async (path) =>
+      path === '/client/timekeeping_break_settings' ? policy : workspace());
+    const patch = vi.spyOn(api, 'patch').mockResolvedValue({
+      ...policy, version: 5, rest_break_minutes: 12, break_types: [...policy.break_types, 'on_duty_meal'],
+    });
+    const put = vi.spyOn(api, 'put').mockResolvedValue({ settings: workspace().settings });
+    render(<FeedbackProvider><MemoryRouter initialEntries={['/companies/1/timekeeping-kiosks?tab=settings']}>
+      <TimekeepingKiosks audience="client" />
+    </MemoryRouter></FeedbackProvider>);
+    fireEvent.change(await screen.findByLabelText('Paid rest length (minutes)'), { target: { value: '12' } });
+    expect(screen.getAllByLabelText('Rest break')).toHaveLength(1);
+    fireEvent.click(screen.getByLabelText('On-duty meal'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save break settings' }));
+    await screen.findByText('Break settings saved.');
+    expect(patch).toHaveBeenCalledWith('/client/timekeeping_break_settings', {
+      settings: { rest_break_minutes: 12, break_types: ['paid_rest', 'unpaid_meal', 'on_duty_meal'] }, expected_version: 4,
+    }, { companyId: 1 });
+    fireEvent.click(screen.getByRole('radio', { name: /6 months/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(put).toHaveBeenCalledWith('/client/timekeeping_kiosks/settings', {
+      identification_mode: 'pin_only', pairing_duration_days: 180,
+    }));
+    expect(get.mock.calls.every(([path]) => path.startsWith('/client/'))).toBe(true);
+  });
+
   describe('settings card', () => {
+    it('shows the PIN setup callout as soon as PIN-only is selected', async () => {
+      const save = vi.spyOn(timekeepingKiosksApi, 'updateSettings');
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        settings: { identification_mode: 'worker_code_and_pin', break_types: ['paid_rest', 'unpaid_meal'] },
+        workers: [worker('21', 'Ana Cruz', credential({ pin_assigned: false })), worker('22', 'Ben Santos', credential())],
+      }));
+      renderPage('/timekeeping-kiosks?tab=settings');
+      await screen.findByText('Sign-in settings');
+      fireEvent.click(screen.getByRole('radio', { name: /PIN only/ }));
+      expect(screen.getByText('1 active worker still needs a 6-digit PIN before this sign-in setup is ready.')).toBeTruthy();
+      expect(screen.getByRole('button', { name: /Give PINs to workers who need one/ })).toBeTruthy();
+      expect(save).not.toHaveBeenCalled();
+    });
+
     it('switches to PIN only with the chosen break types and refreshes', async () => {
       const getSpy = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
-        settings: { identification_mode: 'worker_code_and_pin', break_types: ['paid_rest', 'unpaid_meal'] },
+        settings: { identification_mode: 'worker_code_and_pin', break_types: ['paid_rest', 'unpaid_meal', 'on_duty_meal'] },
       }));
       const saveSpy = vi.spyOn(timekeepingKiosksApi, 'updateSettings').mockResolvedValue({
-        settings: { identification_mode: 'pin_only', break_types: ['paid_rest'] },
+        settings: { identification_mode: 'pin_only', break_types: ['paid_rest', 'on_duty_meal'] },
       });
 
       renderPage('/timekeeping-kiosks?tab=settings');
@@ -183,16 +238,24 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(save.disabled).toBe(true);
 
       fireEvent.click(screen.getByRole('radio', { name: /PIN only/ }));
-      fireEvent.click(screen.getByRole('checkbox', { name: /Meal break/ }));
-      expect(screen.queryByRole('checkbox', { name: /On-duty/i })).toBeNull();
-      expect(screen.getByText(/On-duty meals aren’t offered at the time clock/)).toBeTruthy();
+      fireEvent.click(screen.getByRole('checkbox', { name: /Lunch break/ }));
+      expect((screen.getByRole('checkbox', { name: /On-duty/i }) as HTMLInputElement).checked).toBe(true);
+      expect(screen.getByText(/These options also apply to the phone clock/)).toBeTruthy();
+      expect(screen.getByRole('link', { name: 'Timekeeping policy' }).getAttribute('href')).toBe('/companies/1/operating-profile');
+      expect(screen.queryByRole('checkbox', { name: /Meal break/ })).toBeNull();
       fireEvent.click(save);
 
       await waitFor(() => {
-        expect(saveSpy).toHaveBeenCalledWith({ identification_mode: 'pin_only', break_types: ['paid_rest'] });
+        expect(saveSpy).toHaveBeenCalledWith({
+          identification_mode: 'pin_only',
+          break_types: ['paid_rest', 'on_duty_meal'],
+          pairing_duration_days: 90,
+        });
       });
       await waitFor(() => {
-        expect(screen.getByTestId('settings-status').textContent).toContain('Settings saved');
+        expect(screen.getByTestId('settings-status').textContent).toBe(
+          'Settings saved. Sign-in rules apply at the next sign-in; setup length applies to new setups and renewals.',
+        );
       });
       expect(getSpy).toHaveBeenCalledTimes(2);
     });
@@ -247,12 +310,13 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
 
       renderPage('/timekeeping-kiosks?tab=settings');
       await screen.findByText('Sign-in settings');
-      fireEvent.click(screen.getByRole('checkbox', { name: /Meal break/ }));
+      fireEvent.click(screen.getByRole('checkbox', { name: /Lunch break/ }));
       fireEvent.click(screen.getByRole('radio', { name: /PIN only/ }));
       fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+      await screen.findByText('Some workers need a new PIN before the switch');
       fireEvent.click(await screen.findByRole('button', { name: /Give PINs to workers who need one/ }));
       await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
-      expect((screen.getByRole('checkbox', { name: /Meal break/ }) as HTMLInputElement).checked).toBe(false);
+      expect((screen.getByRole('checkbox', { name: /Lunch break/ }) as HTMLInputElement).checked).toBe(false);
       expect((screen.getByRole('radio', { name: /PIN only/ }) as HTMLInputElement).checked).toBe(true);
     });
 
@@ -262,9 +326,9 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       }));
       renderPage('/timekeeping-kiosks?tab=settings');
       await screen.findByText('Sign-in settings');
-      expect(screen.getByText(/Workers type the 8-digit PIN/)).toBeTruthy();
+      expect(screen.getByText(/Workers type their 8-digit PIN/)).toBeTruthy();
       fireEvent.click(screen.getByRole('tab', { name: /Workers/ }));
-      expect(screen.getByText(/Workers sign in with the 8-digit PIN/)).toBeTruthy();
+      expect(screen.getByText(/Workers sign in with their 8-digit PIN/)).toBeTruthy();
     });
 
     it('explains the PIN-only worker limit in plain English', async () => {
@@ -332,9 +396,66 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(screen.getByText(/This code has letters/)).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Update PIN' })).toBeTruthy();
     });
+
+    it('lets managers pick from the 4 setup lengths (30d, 90d default, 6mo, 1yr) with no infinite option', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      const saveSpy = vi.spyOn(timekeepingKiosksApi, 'updateSettings').mockResolvedValue({
+        settings: {
+          identification_mode: 'pin_only',
+          pin_length: 6,
+          break_types: ['paid_rest', 'unpaid_meal'],
+          pairing_duration_days: 180,
+          configured: true,
+        },
+      });
+
+      renderPage('/timekeeping-kiosks?tab=settings');
+      await screen.findByText('How long a time clock stays connected');
+
+      const durationRadios = screen.getAllByRole('radio', { name: /30 days|90 days \(recommended\)|6 months|1 year/ });
+      expect(durationRadios).toHaveLength(4);
+      expect((screen.getByRole('radio', { name: /90 days \(recommended\)/ }) as HTMLInputElement).checked).toBe(true);
+      expect(screen.queryByText(/doesn’t expire|doesn't expire|never expires|infinite/i)).toBeNull();
+      expect(screen.getByText(/renew with one click up to 1 year from original pairing/i)).toBeTruthy();
+
+      const save = screen.getByRole('button', { name: 'Save settings' }) as HTMLButtonElement;
+      expect(save.disabled).toBe(true);
+
+      fireEvent.click(screen.getByRole('radio', { name: /6 months/ }));
+      expect(save.disabled).toBe(false);
+      fireEvent.click(save);
+
+      await waitFor(() => {
+        expect(saveSpy).toHaveBeenCalledWith({
+          identification_mode: 'pin_only',
+          break_types: ['paid_rest', 'unpaid_meal'],
+          pairing_duration_days: 180,
+        });
+      });
+    });
   });
 
   describe('worker PINs', () => {
+    it('lets a worker self-set a PIN and distinguishes the waiting status', async () => {
+      let loads = 0;
+      const get = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockImplementation(async () => workspace({
+        workers: [worker('21', 'Ana Cruz', ++loads > 1 ? credential({ pin_assigned: false, pin_self_set_pending: true }) : null)],
+      }));
+      const assign = vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin').mockResolvedValue({
+        pin: null, mode: 'worker_self_set', credential: credential({ pin_assigned: false, pin_self_set_pending: true }),
+      });
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      expect(screen.queryByRole('columnheader', { name: 'Worker number' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      fireEvent.click(await screen.findByRole('radio', { name: 'Let them set it in the app' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Ask worker to set PIN' }));
+      await waitFor(() => expect(assign).toHaveBeenCalledWith('21', { mode: 'worker_self_set' }));
+      expect(await screen.findByText('Waiting for worker to set PIN')).toBeTruthy();
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(within(toastRegion()).getByText('Ana Cruz can now set their PIN in the employee app.')).toBeTruthy();
+    });
+
     it('assigns a PIN and shows it once on a slip that is never stored', async () => {
       vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
       const assign = vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin').mockResolvedValue({
@@ -349,8 +470,10 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       renderPage('/timekeeping-kiosks?tab=workers');
       await screen.findByText('Ana Cruz');
       fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      await chooseGeneratePin();
 
-      await waitFor(() => expect(assign).toHaveBeenCalledWith('21'));
+      await waitFor(() => expect(assign).toHaveBeenCalledWith('21', { mode: 'generate' }));
+      await screen.findByText('PIN slip for Ana Cruz');
       const dialog = await screen.findByRole('dialog');
       expect(within(dialog).getByText('PIN slip for Ana Cruz')).toBeTruthy();
       expect(dialog.textContent).toContain('Your time clock PIN: 246 810. Keep it private. If you forget it, ask your manager.');
@@ -398,12 +521,102 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       await screen.findByText('Ana Cruz');
       fireEvent.click(screen.getByRole('button', { name: 'Reset PIN' }));
       const confirm = await screen.findByRole('dialog');
-      expect(within(confirm).getByText('Reset Ana Cruz’s PIN?')).toBeTruthy();
+      expect(within(confirm).getByText('Change Ana Cruz’s time clock PIN')).toBeTruthy();
       expect(assign).not.toHaveBeenCalled();
-      fireEvent.click(within(confirm).getByRole('button', { name: 'Reset PIN' }));
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Generate PIN' }));
 
-      await waitFor(() => expect(assign).toHaveBeenCalledWith('21'));
+      await waitFor(() => expect(assign).toHaveBeenCalledWith('21', { mode: 'generate' }));
       expect(await screen.findByText('135 792')).toBeTruthy();
+      expect(within(toastRegion()).getByText('PIN saved for Ana Cruz. Hand them the slip.')).toBeTruthy();
+    });
+
+    it('says why a typed PIN can’t be used before Save, and allows a simple one', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      const check = vi.spyOn(timekeepingKiosksApi, 'checkWorkerPin').mockImplementation(async (_id, pin) => (pin === '482917'
+        ? { available: false, code: 'pin_in_use', error: 'That PIN is already in use at this company. Pick a different one.' }
+        : { available: true }));
+      const assign = vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin').mockResolvedValue({ pin: null, mode: 'custom', credential: credential() });
+
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('radio', { name: "I'll type one" }));
+      const input = within(dialog).getByLabelText('6-digit PIN');
+      const save = within(dialog).getByRole('button', { name: 'Save PIN' }) as HTMLButtonElement;
+
+      fireEvent.change(input, { target: { value: '48291' } });
+      expect(check).not.toHaveBeenCalled();
+      fireEvent.change(input, { target: { value: '482917' } });
+      expect(save.disabled).toBe(true);
+      expect(await within(dialog).findByText('That PIN is already in use at this company. Pick a different one.')).toBeTruthy();
+      expect(check).toHaveBeenCalledWith('21', '482917');
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      expect(save.disabled).toBe(true);
+
+      fireEvent.change(input, { target: { value: '123456' } });
+      await waitFor(() => expect(save.disabled).toBe(false));
+      expect(within(dialog).getByTestId('worker-custom-pin-status').textContent).toBe('');
+      fireEvent.click(save);
+
+      await waitFor(() => expect(assign).toHaveBeenCalledWith('21', { mode: 'custom', pin: '123456' }));
+      expect(await within(toastRegion()).findByText('PIN saved for Ana Cruz.')).toBeTruthy();
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    });
+
+    it('locks the typed PIN while saving and clears it on Cancel', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      vi.spyOn(timekeepingKiosksApi, 'checkWorkerPin').mockResolvedValue({ available: true });
+      const pending = deferred<{ pin: null; mode: 'custom'; credential: AdminKioskCredential }>();
+      vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin').mockReturnValue(pending.promise);
+
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      let dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('radio', { name: "I'll type one" }));
+      fireEvent.change(within(dialog).getByLabelText('6-digit PIN'), { target: { value: '246810' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('radio', { name: "I'll type one" }));
+      const input = within(dialog).getByLabelText('6-digit PIN') as HTMLInputElement;
+      expect(input.value).toBe('');
+      expect(input.getAttribute('autocomplete')).toBe('off');
+      fireEvent.change(input, { target: { value: '739184' } });
+      const save = within(dialog).getByRole('button', { name: 'Save PIN' }) as HTMLButtonElement;
+      await waitFor(() => expect(save.disabled).toBe(false));
+      fireEvent.click(save);
+      await waitFor(() => expect(input.readOnly).toBe(true));
+      await act(async () => { pending.resolve({ pin: null, mode: 'custom', credential: credential() }); });
+    });
+
+    it('keeps a PIN the server refuses on save in the dialog, with the reason', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      vi.spyOn(timekeepingKiosksApi, 'checkWorkerPin').mockResolvedValue({ available: true });
+      const assign = vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin').mockRejectedValue(apiError(422, {
+        code: 'pin_in_use', error: 'That PIN is already in use at this company. Pick a different one.',
+      }));
+
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('radio', { name: "I'll type one" }));
+      fireEvent.change(within(dialog).getByLabelText('6-digit PIN'), { target: { value: '739184' } });
+      const save = within(dialog).getByRole('button', { name: 'Save PIN' }) as HTMLButtonElement;
+      await waitFor(() => expect(save.disabled).toBe(false));
+      fireEvent.click(save);
+
+      await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+      expect(await within(dialog).findByText('That PIN is already in use at this company. Pick a different one.')).toBeTruthy();
+      expect(screen.getByRole('dialog')).toBe(dialog);
+      expect((within(dialog).getByLabelText('6-digit PIN') as HTMLInputElement).value).toBe('739184');
+      await waitFor(() => expect(save.disabled).toBe(true));
+      expect(screen.getByTestId('worker-status-21').textContent).toBe('');
+      expect(within(toastRegion()).queryByText(/PIN saved/)).toBeNull();
     });
 
     it('refuses a 101st worker and offers Switch to worker number + PIN', async () => {
@@ -421,6 +634,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       renderPage('/timekeeping-kiosks?tab=workers');
       await screen.findByText('Ana Cruz');
       fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      await chooseGeneratePin();
 
       const alert = await screen.findByRole('alert');
       expect(alert.textContent).toContain('PIN only allows at most 100 workers');
@@ -429,6 +643,29 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
         expect(save).toHaveBeenCalledWith({ identification_mode: 'worker_code_and_pin' });
       });
       expect(await screen.findByText(/Switched to worker number \+ PIN/)).toBeTruthy();
+    });
+
+    it('at 99 of 100 PIN-only workers, gives one PIN and says the other two still need one', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        active_credential_count: 99,
+        workers: [worker('21', 'Ana Cruz', null), worker('22', 'Ben Santos', null), worker('23', 'Cai Reyes', null)],
+        bulk_pins: { repair_count: 0, create_count: 1, skipped_for_limit_count: 2, rotate_count: 99, rotate_slip_count: 100 },
+      }));
+      const assignAll = vi.spyOn(timekeepingKiosksApi, 'assignAllWorkerPins').mockResolvedValue({
+        pins: [{ employee_id: '21', full_name: 'Ana Cruz', worker_code: '1001', credential_id: '30', pin: '482913' }],
+        assigned_count: 1,
+        created_count: 1,
+        skipped_for_limit_count: 2,
+      });
+
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      expect(screen.getByTestId('workers-pin-count').textContent).toContain('1 worker needs a PIN');
+      expect(screen.getByTestId('workers-pin-skipped').textContent).toContain('2 more workers need a PIN');
+      fireEvent.click(screen.getByRole('button', { name: /Give PINs to workers who need one/ }));
+
+      await waitFor(() => expect(assignAll).toHaveBeenCalledWith());
+      expect(await within(toastRegion()).findByText(/Gave new PINs to 1 worker\. Hand out the slips\. 2 workers still need a PIN, but PIN only is full at 100 workers/)).toBeTruthy();
     });
 
     it('gives PINs only to workers who need one by default', async () => {
@@ -452,7 +689,12 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       await waitFor(() => expect(assignAll).toHaveBeenCalledWith());
       const dialog = await screen.findByRole('dialog');
       expect(within(dialog).getByText('482 913')).toBeTruthy();
+      expect(within(toastRegion()).getByText('Gave new PINs to 1 worker. Hand out the slips.')).toBeTruthy();
+      // The slips dialog makes the page inert; the toast stays outside it, above the backdrop.
+      expect(toastRegion().closest('[inert]')).toBeNull();
+      expect(toastRegion().className).toContain('z-[10000]');
       expect(within(dialog).queryByText('Ben Santos')).toBeNull();
+      expect(within(dialog).queryByText(/worker number 1001/i)).toBeNull();
     });
 
     it('rotates every PIN only after the exact ROTATE <n> confirmation', async () => {
@@ -504,6 +746,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       await waitFor(() => expect(assignAll).toHaveBeenLastCalledWith({ rotate_valid: true, confirm: 'ROTATE 3' }));
       expect(await screen.findByText('2 PIN slips')).toBeTruthy();
       expect(screen.getByText('333 444')).toBeTruthy();
+      expect(within(toastRegion()).getByText('Changed 2 PINs. Hand out the new slips.')).toBeTruthy();
     });
 
     it('flags letter codes and suggests a 4-digit number code', async () => {
@@ -634,25 +877,75 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(await screen.findByText('Renewed "Lobby Tablet". Setup now ends Jan 6, 2027.')).toBeTruthy();
     });
 
-    it('explains a renew refusal and blocks Renew at the 90-day cap', async () => {
-      const atCap = { ...device, id: '11', name: 'Back Tablet', paired_at: iso(-85 * DAY), expires_at: iso(5 * DAY) };
-      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({ devices: [device, atCap] }));
-      vi.spyOn(timekeepingKiosksApi, 'renewDevice').mockRejectedValue(apiError(422, {
-        code: 'renew_not_allowed',
-        error: 'This kiosk can’t be renewed.',
-        reason: 'pairing_age_limit',
+    it('allows one-click Renew past 90 days up to 1 year, handles no-op renew accurately, guards double-submit, and blocks 365-day setups', async () => {
+      const longLived = {
+        ...device,
+        id: '11',
+        name: 'Back Tablet',
+        paired_at: iso(-85 * DAY),
+        expires_at: iso(5 * DAY),
+        renew_limit_at: iso(280 * DAY),
+        renewable: true,
+      };
+      const annualTablet = {
+        ...device,
+        id: '12',
+        name: 'Annual Tablet',
+        paired_at: iso(-10 * DAY),
+        expires_at: iso(355 * DAY),
+        renew_limit_at: iso(355 * DAY),
+        renewable: false,
+      };
+      const pendingRenew = deferred<{ device: AdminKioskDevice; extended: boolean }>();
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
+        settings: { identification_mode: 'pin_only', pin_length: 6, break_types: ['paid_rest', 'unpaid_meal'], pairing_duration_days: 30, configured: true },
+        devices: [device, longLived, annualTablet],
       }));
+      const renewSpy = vi.spyOn(timekeepingKiosksApi, 'renewDevice')
+        .mockReturnValueOnce(pendingRenew.promise)
+        .mockResolvedValueOnce({
+          device: { ...device, expires_at: '2027-06-03T08:00:00+10:00' },
+          extended: false,
+        })
+        .mockRejectedValueOnce(apiError(422, {
+          code: 'renew_not_allowed',
+          error: 'This kiosk can’t be renewed.',
+          reason: 'pairing_age_limit',
+        }));
 
       renderPage();
-      const capRow = await screen.findByTestId('device-row-11');
-      expect((within(capRow).getByRole('button', { name: 'Renew' }) as HTMLButtonElement).disabled).toBe(true);
-      expect(within(capRow).getByText(/Setup already runs to the 90-day limit/)).toBeTruthy();
+      const longRow = await screen.findByTestId('device-row-11');
+      const longRenewBtn = within(longRow).getByRole('button', { name: 'Renew' }) as HTMLButtonElement;
+      expect(longRenewBtn.disabled).toBe(false);
+      expect(longRenewBtn.className).toContain('min-h-11');
 
+      // 365-day setup is non-renewable once paired and prompts re-pairing by the 1-year limit.
+      const annualRow = screen.getByTestId('device-row-12');
+      expect((within(annualRow).getByRole('button', { name: 'Renew' }) as HTMLButtonElement).disabled).toBe(true);
+      expect(within(annualRow).getByText(/Set up again by .* with a new code \(1-year limit\)\./)).toBeTruthy();
+
+      // Rapid double-click only sends one renew request.
+      fireEvent.click(longRenewBtn);
+      fireEvent.click(longRenewBtn);
+      expect(renewSpy).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        pendingRenew.resolve({ device: { ...longLived, expires_at: '2027-03-11T08:00:00+10:00' }, extended: true });
+      });
+      expect(await screen.findByText('Renewed "Back Tablet". Setup now ends Mar 11, 2027.')).toBeTruthy();
+
+      // No-op renew (extended: false) explains why expiry didn't move instead of saying "Renewed ...".
       const row = screen.getByTestId('device-row-10');
+      fireEvent.click(within(row).getByRole('button', { name: 'Renew' }));
+      expect(await screen.findByText(
+        'Lobby Tablet already runs through Jun 3, 2027, which is longer than the current 30-day setting.',
+      )).toBeTruthy();
+      expect(screen.queryByText(/Renewed "Lobby Tablet"/)).toBeNull();
+
+      // Server 422 pairing_age_limit explains the 1-year limit inline.
       fireEvent.click(within(row).getByRole('button', { name: 'Renew' }));
       await waitFor(() => {
         expect(screen.getByTestId('device-feedback-10').textContent)
-          .toBe('This time clock was paired 90 days ago, so it must be paired again with a new code.');
+          .toBe('This time clock has reached its 1-year limit, so it must be set up again with a new code.');
       });
     });
   });
@@ -867,7 +1160,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       const disableBefore = { index: docIndex(disable), className: disable.className };
       fireEvent.click(disable);
       const toast = await screen.findByText('Disabled worker kiosk credential.');
-      const region = screen.getByTestId('kiosk-toast-region');
+      const region = toastRegion();
       expect(region.contains(toast)).toBe(true);
       expect(region.className).toContain('fixed');
       // The toast sits after every control in the page, so nothing above them grew.
@@ -895,6 +1188,22 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
     });
   });
   describe('review fixes', () => {
+    it('sends one assignment when Generate PIN is clicked twice', async () => {
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+      const pending = deferred<{ pin: string; credential: AdminKioskCredential }>();
+      const assign = vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin').mockReturnValue(pending.promise);
+      renderPage('/timekeeping-kiosks?tab=workers');
+      await screen.findByText('Ana Cruz');
+      fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      const submit = await screen.findByRole('button', { name: 'Generate PIN' });
+      fireEvent.click(submit);
+      fireEvent.click(submit);
+      await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+      pending.resolve({ pin: '246810', credential: credential() });
+      expect(await screen.findByText('246 810')).toBeTruthy();
+      expect(assign).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps a PIN request owned when the admin switches tabs mid-assign', async () => {
       vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
       const pending = deferred<{ pin: string; credential: AdminKioskCredential }>();
@@ -902,6 +1211,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       renderPage('/timekeeping-kiosks?tab=workers');
       await screen.findByText('Ana Cruz');
       fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      await chooseGeneratePin();
       await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
 
       fireEvent.click(screen.getByRole('tab', { name: /Settings/ }));
@@ -923,11 +1233,15 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       renderPage('/timekeeping-kiosks?tab=workers');
       await screen.findByText('Ana Cruz');
       fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      await chooseGeneratePin();
+      await screen.findByText('PIN slip for Ana Cruz');
       const dialog = await screen.findByRole('dialog');
       fireEvent.click(within(dialog).getByRole('button', { name: 'Copy' }));
       fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
       fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      await chooseGeneratePin();
+      await screen.findByText('PIN slip for Ana Cruz');
       await screen.findByRole('dialog');
       copy.resolve();
       await Promise.resolve();
@@ -957,6 +1271,8 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       const view = renderPage('/timekeeping-kiosks?tab=workers');
       await screen.findByText('Ana Cruz');
       fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      await chooseGeneratePin();
+      await screen.findByText('PIN slip for Ana Cruz');
       const dialog = await screen.findByRole('dialog');
       return { view, dialog };
     }
@@ -1114,7 +1430,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       fireEvent.click(screen.getByRole('button', { name: /Rotate all PINs/ }));
       const dialog = await screen.findByRole('dialog');
       expect(within(dialog).getByRole('button', { name: 'Rotate 1 PIN' })).toBeTruthy();
-      expect(dialog.textContent).toContain('Every active worker gets a new PIN, including any who don’t have one yet.');
+      expect(dialog.textContent).toContain('Every active worker who isn’t setting their own PIN gets a new PIN, including any who don’t have one yet.');
       expect(dialog.textContent).toContain('1 current PIN stops working right away');
       expect(dialog.textContent).toContain('hand out 2 new slips');
       const submit = within(dialog).getByRole('button', { name: 'Rotate 1 PIN' });
@@ -1197,6 +1513,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       renderPage('/timekeeping-kiosks?tab=workers');
       await screen.findByText('Ana Cruz');
       fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+      await chooseGeneratePin();
       await waitFor(() => expect(screen.getByTestId('worker-status-21').textContent).toBe('Worker is not eligible.'));
       await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
     });
@@ -1224,10 +1541,12 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       await screen.findByText('Ana Cruz');
       const [first, second] = screen.getAllByRole('button', { name: 'Assign PIN' });
       fireEvent.click(first);
+      await chooseGeneratePin();
       const alert = await screen.findByRole('alert');
       const secondBefore = { index: docIndex(second), className: second.className };
 
       fireEvent.click(second);
+      await chooseGeneratePin();
       await waitFor(() => expect(screen.getByTestId('worker-status-22').textContent).toBe('Not allowed.'));
       expect(alert.isConnected).toBe(true);
       expect(alert.textContent).toContain('PIN only allows at most 100 workers');
@@ -1258,11 +1577,13 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
       renderPage();
       await screen.findByTestId('device-row-10');
-      const region = screen.getByTestId('kiosk-toast-region');
-      expect(region.getAttribute('role')).toBe('status');
-      expect(region.getAttribute('aria-live')).toBe('polite');
-      expect(region.className).toContain('top-4');
-      expect(region.className).not.toContain('bottom-4');
+      const region = toastRegion();
+      // The shared feedback region: portaled to the body, so dialogs never cover it.
+      expect(region.hasAttribute('data-feedback-portal')).toBe(true);
+      expect(region.parentElement).toBe(document.body);
+      expect(region.className).toContain('fixed');
+      expect(region.className).toContain('top-[');
+      expect(region.className).not.toContain('bottom-');
       expect(region.textContent).toBe('');
     });
 
@@ -1371,7 +1692,57 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       renderPage();
       const row = await screen.findByTestId('device-row-10');
       expect((within(row).getByRole('button', { name: 'Renew' }) as HTMLButtonElement).disabled).toBe(true);
-      expect(within(row).getByText(/Setup already runs to the 90-day limit/)).toBeTruthy();
+      expect(within(row).getByText(/Set up again by .* with a new code \(1-year limit\)\./)).toBeTruthy();
+    });
+
+    it('hides Change site while the module is paused and updates an active pairing banner when a pending kiosk moves', async () => {
+      const secondSite = { id: '6', name: 'Hagatna Annex', code: 'HAG', timezone: 'Pacific/Guam', status: 'active' as const };
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValueOnce(workspace({
+        module_open: false,
+        sites: [workspace().sites[0], secondSite],
+      }));
+      const firstRender = renderPage();
+      const pausedRow = await screen.findByTestId('device-row-10');
+      expect(within(pausedRow).queryByRole('button', { name: 'Change site' })).toBeNull();
+      firstRender.unmount();
+
+      const pendingDevice: AdminKioskDevice = {
+        ...device,
+        id: '11',
+        name: 'Back Desk',
+        status: 'pending_pairing',
+        paired_at: null,
+        expires_at: null,
+        pairing_expires_at: iso(15 * 60_000),
+      };
+      const movedPending: AdminKioskDevice = {
+        ...pendingDevice,
+        id: '12',
+        site_id: '6',
+        site_name: 'Hagatna Annex',
+      };
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace')
+        .mockResolvedValueOnce(workspace({ sites: [workspace().sites[0], secondSite], devices: [] }))
+        .mockResolvedValueOnce(workspace({ sites: [workspace().sites[0], secondSite], devices: [pendingDevice] }))
+        .mockResolvedValue(workspace({ sites: [workspace().sites[0], secondSite], devices: [movedPending] }));
+      vi.spyOn(timekeepingKiosksApi, 'createDevice').mockResolvedValue({
+        device: pendingDevice,
+        pairing_code: 'M0V3-C0DE',
+        pairing_expires_at: iso(15 * 60_000),
+      });
+      vi.spyOn(timekeepingKiosksApi, 'changeDeviceSite').mockResolvedValue({ device: movedPending });
+
+      renderPage();
+      fireEvent.change(await screen.findByLabelText('Kiosk name'), { target: { value: 'Back Desk' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create pairing code' }));
+      expect(await screen.findByText(/Back Desk \(Tamuning Clinic\)/)).toBeTruthy();
+
+      const pendingRow = await screen.findByTestId('device-row-11');
+      fireEvent.click(within(pendingRow).getByRole('button', { name: 'Change site' }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Move time clock' }));
+
+      expect(await screen.findByText(/Back Desk \(Hagatna Annex\)/)).toBeTruthy();
     });
   });
 });

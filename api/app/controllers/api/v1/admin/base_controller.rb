@@ -37,6 +37,10 @@ module Api
 
         private
 
+        def timekeeping_audience
+          :staff
+        end
+
         def hours_source_write
           @hours_source_write ||= begin
             choices = params.permit(hours_source_choices: {})[:hours_source_choices]&.to_h.to_h

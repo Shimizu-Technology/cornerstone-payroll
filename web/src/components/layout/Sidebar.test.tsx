@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
 import { Sidebar } from './Sidebar';
@@ -11,7 +11,6 @@ const actor = vi.hoisted(() => ({
   role: 'accountant',
   access: 'manager',
   mosa: false,
-  demo: false,
   queue: false,
   otherOpen: false,
   logoDigest: null as string | null,
@@ -21,8 +20,11 @@ const actor = vi.hoisted(() => ({
   accountingHandoff: false,
   employeeAppUrl: null as string | null,
   timeEntryUrl: null as string | null,
+  taxPortals: [] as { organization_id: number; organization_name: string; portal_url: string }[],
+  demo: false,
 }));
 const getBlobMock = vi.hoisted(() => vi.fn());
+const signOutMock = vi.hoisted(() => vi.fn());
 vi.mock('@/services/api', () => ({ apiClient: { getBlobWithParams: getBlobMock } }));
 const releaseNotesUnread = vi.hoisted(() => ({ hasUnread: false }));
 vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => null }));
@@ -48,8 +50,9 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({
     email: 'accountant@example.test',
     employee_app_url: actor.employeeAppUrl,
     time_entry_url: actor.timeEntryUrl,
+    tax_portal_workspaces: actor.taxPortals,
   },
-  isAccountant: true, signOut: vi.fn(),
+  isAccountant: true, signOut: signOutMock,
   hasCapability: (capability: string) => actor.allowed && ['manage_own_aire_account_link', 'payroll_operations'].includes(capability),
 }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
@@ -76,11 +79,12 @@ vi.mock('@/hooks/useAccountingHandoffAvailability', () => ({
 vi.mock('./CompanySwitcher', () => ({ CompanySwitcher: () => null }));
 vi.mock('./OrganizationSwitcher', () => ({ OrganizationSwitcher: () => null }));
 beforeEach(() => {
+  actor.taxPortals = [];
   clearClientBrandLogoCache();
   getBlobMock.mockReset();
+  signOutMock.mockReset().mockResolvedValue(undefined);
   actor.allowed = true;
   actor.delegated = false;
-  actor.demo = false;
   actor.selectedId = 7;
   actor.role = 'accountant';
   actor.access = 'manager';
@@ -94,34 +98,49 @@ beforeEach(() => {
   actor.accountingHandoff = false;
   actor.employeeAppUrl = null;
   actor.timeEntryUrl = null;
+  actor.demo = false;
   releaseNotesUnread.hasUnread = false;
 });
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   clearClientBrandLogoCache();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
+/** Opens every folded sidebar group (Client setup, Your firm…) and the account menu. */
+function openEverything(): void {
+  for (const fold of screen.queryAllByRole('button', { expanded: false }).filter((button) => button.hasAttribute('data-nav-fold'))) {
+    fireEvent.click(fold);
+  }
+  const accountButton = screen.queryByRole('button', { name: /^Open account menu/ });
+  if (accountButton?.getAttribute('aria-expanded') === 'false') fireEvent.click(accountButton);
+}
+
 describe('Accountant personal connection navigation', () => {
-  it('offers personal connection and read-only Pay Schedule without source or calendar configuration rights', () => {
+  it('offers My time-clock login in the account menu and read-only Pay schedule & workweek without source or calendar configuration rights', () => {
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.getByRole('link', { name: 'Time tracking account' }).getAttribute('href')).toBe('/app/aire-account-connection');
-    expect(screen.getByRole('link', { name: 'Pay Schedule' }).getAttribute('href')).toBe('/pay-schedule-settings');
-    expect(screen.queryByRole('link', { name: /Time Tracking Sources|Standing Changes|Payroll Fields/ })).toBeNull();
+    openEverything();
+    expect(screen.getByRole('link', { name: 'My time-clock login' }).getAttribute('href')).toBe('/app/aire-account-connection');
+    expect(screen.getByRole('link', { name: 'Pay schedule & workweek' }).getAttribute('href')).toBe('/pay-schedule-settings');
+    expect(screen.queryByRole('link', { name: /Time-clock connections|Recurring pay changes|Pay items & deductions/ })).toBeNull();
   });
-  it('hides personal connection and Pay Schedule when the server does not grant their capabilities', () => {
+  it('hides My time-clock login and Pay schedule & workweek when the server does not grant their capabilities', () => {
     actor.allowed = false;
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.queryByRole('link', { name: 'Time tracking account' })).toBeNull();
-    expect(screen.queryByRole('link', { name: 'Pay Schedule' })).toBeNull();
+    openEverything();
+    expect(screen.queryByRole('link', { name: 'My time-clock login' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Pay schedule & workweek' })).toBeNull();
   });
   it('offers selected-client settings after a grant while keeping Users, tax and source credentials restricted', () => {
     actor.delegated = true;
     const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.getByRole('link', { name: 'Standing Changes' })).toBeTruthy();
-    expect(screen.queryByRole('link', { name: /Time Tracking Sources|Users|Tax Configuration/ })).toBeNull();
+    openEverything();
+    expect(screen.getByRole('link', { name: 'Recurring pay changes' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /Time-clock connections|Users|Tax rates/ })).toBeNull();
     actor.selectedId = 8;
     view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.queryByRole('link', { name: 'Standing Changes' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Recurring pay changes' })).toBeNull();
   });
   it('shows the weekly schedule and team views for a demo client with their own icons', () => {
     actor.delegated = true;
@@ -135,8 +154,8 @@ describe('Accountant personal connection navigation', () => {
     expect(team.getAttribute('href')).toContain('/companies/7/timekeeping-team');
     const iconOf = (link: HTMLElement) => link.querySelector('svg')?.getAttribute('class') ?? '';
     // Each item has its own icon, distinct from its neighbours.
-    expect(iconOf(weekly)).not.toBe(iconOf(screen.getByRole('link', { name: 'Schedules & work choices' })));
-    expect(iconOf(team)).not.toBe(iconOf(screen.getByRole('link', { name: 'Shift review & corrections' })));
+    expect(iconOf(weekly)).not.toBe(iconOf(screen.getByRole('link', { name: 'Work schedules' })));
+    expect(iconOf(team)).not.toBe(iconOf(screen.getByRole('link', { name: 'Review shifts' })));
   });
 
 });
@@ -144,34 +163,38 @@ describe('Accountant personal connection navigation', () => {
 describe('Re-keying log navigation', () => {
   it('shows the re-keying log only when a reachable client can log or has logged sessions', () => {
     const { unmount } = render(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.queryByRole('link', { name: 'Re-keying Log' })).toBeNull();
+    openEverything();
+    expect(screen.queryByRole('link', { name: 'Re-keying log' })).toBeNull();
     unmount();
 
     actor.accountingHandoff = true;
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.getByRole('link', { name: 'Re-keying Log' }).getAttribute('href')).toBe('/reports/accounting-handoff');
+    openEverything();
+    expect(screen.getByRole('link', { name: 'Re-keying log' }).getAttribute('href')).toBe('/reports/accounting-handoff');
   });
 
   it('never shows it to client users or staff without payroll operations', () => {
     actor.accountingHandoff = true;
     actor.allowed = false;
     const { unmount } = render(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.queryByRole('link', { name: 'Re-keying Log' })).toBeNull();
+    openEverything();
+    expect(screen.queryByRole('link', { name: 'Re-keying log' })).toBeNull();
     unmount();
 
     actor.allowed = true;
     actor.role = 'client';
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.queryByRole('link', { name: 'Re-keying Log' })).toBeNull();
+    openEverything();
+    expect(screen.queryByRole('link', { name: 'Re-keying log' })).toBeNull();
   });
 });
 
 describe('Similar timekeeping choice pages', () => {
-  it('tells Schedules & work choices apart from Client & task choices with a short hint under each', () => {
+  it('tells Work schedules apart from Client & task choices with a short hint under each', () => {
     actor.delegated = true;
     actor.demo = true;
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
-    const schedules = screen.getByRole('link', { name: 'Schedules & work choices' });
+    const schedules = screen.getByRole('link', { name: 'Work schedules' });
     const clients = screen.getByRole('link', { name: 'Client & task choices' });
     expect(schedules.getAttribute('href')).toBe('/companies/7/timekeeping-assignments');
     expect(clients.getAttribute('href')).toBe('/companies/7/timekeeping-practice-choices');
@@ -180,17 +203,17 @@ describe('Similar timekeeping choice pages', () => {
     expect(screen.getByRole('link', { name: /Tax time history/ }).getAttribute('href')).toBe('/companies/7/timekeeping-staff-time-history');
   });
 
-  it('links Staff hours & exports for a demo client only, so live clients see no change while it ships dark', () => {
+  it('links Staff hours for a demo client only, so live clients see no change while it ships dark', () => {
     actor.delegated = true;
     actor.demo = true;
     const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
-    const hours = screen.getByRole('link', { name: /Staff hours & exports/ });
+    const hours = screen.getByRole('link', { name: 'Staff hours' });
     expect(hours.getAttribute('href')).toBe('/companies/7/timekeeping-hours-report');
     expect(hours.textContent).toContain('Period hours, flags and saved exports');
 
     actor.demo = false;
     view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.queryByRole('link', { name: /Staff hours & exports/ })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Staff hours' })).toBeNull();
   });
 });
 
@@ -215,6 +238,19 @@ describe('Account menu', () => {
     expect(screen.getByRole('button', { name: 'Log out' }).className).toContain('min-h-11');
   });
 
+  it('offers each firm’s tax portal to a login that also has a tax profile', () => {
+    const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    expect(screen.queryByRole('link', { name: /My tax portal/ })).toBeNull();
+
+    actor.taxPortals = [{ organization_id: 1, organization_name: 'Sample Tax Firm', portal_url: 'https://sample-firm.portal.portal-base.example.test' }];
+    view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+    const portal = screen.getByRole('link', { name: /My tax portal/ });
+    expect(portal.getAttribute('href')).toBe('https://sample-firm.portal.portal-base.example.test');
+    expect(portal.textContent).toContain('Sample Tax Firm');
+    expect(portal.className).toContain('min-h-11');
+  });
+
   it('never turns an unsafe server link into a menu entry', () => {
     actor.employeeAppUrl = 'javascript:alert(1)';
     actor.timeEntryUrl = 'http://employees.example.test/time';
@@ -222,6 +258,32 @@ describe('Account menu', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
     expect(screen.queryByRole('link', { name: 'My employee app' })).toBeNull();
     expect(screen.queryByRole('link', { name: /^Time for costing/ })).toBeNull();
+  });
+
+  it('hands Log out to Clerk and never routes to the lazy /login page in place', async () => {
+    vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
+    let finishSignOut!: () => void;
+    signOutMock.mockReturnValue(new Promise<void>((resolve) => { finishSignOut = resolve; }));
+    function Path() { return <output data-testid="path">{useLocation().pathname}</output>; }
+    render(<MemoryRouter initialEntries={['/app']}><Sidebar /><Path /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    expect(signOutMock).toHaveBeenCalledExactlyOnceWith({ redirectUrl: '/login', showSigningOut: true });
+
+    // Let the whole handler finish: after a deploy the old sign-in chunk is
+    // gone, so an in-app route to /login showed "Something went wrong".
+    await act(async () => { finishSignOut(); await Promise.resolve(); });
+    await act(async () => {});
+    expect(screen.getByTestId('path').textContent).toBe('/app');
+  });
+
+  it('routes to /login itself in dev mode, where no Clerk page change follows', async () => {
+    vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', '');
+    function Path() { return <output data-testid="path">{useLocation().pathname}</output>; }
+    render(<MemoryRouter initialEntries={['/app']}><Sidebar /><Path /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Open account menu' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    await waitFor(() => expect(screen.getByTestId('path').textContent).toBe('/login'));
   });
 
   it('links to account & security and personal notification settings for staff and clients', () => {
@@ -256,10 +318,10 @@ describe('Account menu', () => {
 });
 
 
-it('highlights only Client Inbox when visiting its route', () => {
+it('highlights only Inbox when visiting its route', () => {
   render(<MemoryRouter initialEntries={['/app/client-inbox']}><Sidebar /></MemoryRouter>);
-  expect(screen.getByRole('link', { name: 'Home' }).getAttribute('aria-current')).toBeNull();
-  expect(screen.getByRole('link', { name: 'Client Inbox' }).getAttribute('aria-current')).toBe('page');
+  expect(screen.getByRole('link', { name: 'Client overview' }).getAttribute('aria-current')).toBeNull();
+  expect(screen.getByRole('link', { name: 'Inbox' }).getAttribute('aria-current')).toBe('page');
 });
 
 it('shows sentence-case client navigation including Pay period files to every portal client', () => {
@@ -274,15 +336,36 @@ it('shows sentence-case client navigation including Pay period files to every po
   expect(screen.getByRole('link', { name: 'Pay period files' })).toBeTruthy();
 });
 
-it('highlights only Contact Details when visiting its route', () => {
+it('highlights only Contact details when visiting its route', () => {
   render(<MemoryRouter initialEntries={['/companies/7/employees/contact-details']}><Sidebar /></MemoryRouter>);
   expect(screen.getByRole('link', { name: 'Employees' }).getAttribute('aria-current')).toBeNull();
-  expect(screen.getByRole('link', { name: 'Contact Details' }).getAttribute('aria-current')).toBe('page');
+  expect(screen.getByRole('link', { name: 'Contact details' }).getAttribute('aria-current')).toBe('page');
+});
+
+it('routes Hours exports to ?tab=report and highlights the matching Time & shifts entry on review, report, and legacy export URLs', () => {
+  actor.demo = true;
+  actor.delegated = true;
+
+  const reviewView = render(<MemoryRouter initialEntries={['/companies/7/timekeeping-review']}><Sidebar /></MemoryRouter>);
+  const hoursExportsLink = screen.getByRole('link', { name: 'Hours exports' });
+  expect(hoursExportsLink.getAttribute('href')).toBe('/companies/7/timekeeping-review?tab=report');
+  expect(screen.getByRole('link', { name: 'Review shifts' }).getAttribute('aria-current')).toBe('page');
+  expect(hoursExportsLink.getAttribute('aria-current')).toBeNull();
+  reviewView.unmount();
+
+  const reportView = render(<MemoryRouter initialEntries={['/companies/7/timekeeping-review?tab=report']}><Sidebar /></MemoryRouter>);
+  expect(screen.getByRole('link', { name: 'Review shifts' }).getAttribute('aria-current')).toBeNull();
+  expect(screen.getByRole('link', { name: 'Hours exports' }).getAttribute('aria-current')).toBe('page');
+  reportView.unmount();
+
+  render(<MemoryRouter initialEntries={['/companies/7/timekeeping-workforce-exports']}><Sidebar /></MemoryRouter>);
+  expect(screen.getByRole('link', { name: 'Review shifts' }).getAttribute('aria-current')).toBeNull();
+  expect(screen.getByRole('link', { name: 'Hours exports' }).getAttribute('aria-current')).toBe('page');
 });
 
 it('hides the command shortcut badge on mobile viewports', () => {
   render(<MemoryRouter><Sidebar onOpenCommandPalette={vi.fn()} /></MemoryRouter>);
-  const commandButton = screen.getByRole('button', { name: 'Open command menu' });
+  const commandButton = screen.getByRole('button', { name: 'Find a page or client…' });
   const shortcutBadge = commandButton.querySelector('span.ml-auto');
   expect(shortcutBadge?.className).toContain('hidden');
   expect(shortcutBadge?.className).toContain('lg:inline-flex');
@@ -317,18 +400,18 @@ it('shows Team Access navigation only to client managers when payroll.firm_ops i
   expect(screen.queryByRole('link', { name: 'Team Access' })).toBeNull();
 });
 
-it('keeps To verify dormant and exposes it to payroll operators when a client is active or has open work', () => {
+it('keeps Updates to verify dormant and exposes it to payroll operators when a client is active or has open work', () => {
   const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
-  expect(screen.queryByRole('link', { name: 'To verify' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Updates to verify' })).toBeNull();
   actor.otherOpen = true;
   view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
-  expect(screen.getByRole('link', { name: 'To verify' }).getAttribute('href')).toBe('/companies/9/verifications');
+  expect(screen.getByRole('link', { name: 'Updates to verify' }).getAttribute('href')).toBe('/companies/9/verifications');
   actor.queue = true;
   view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
-  expect(screen.getByRole('link', { name: 'To verify' }).getAttribute('href')).toBe('/companies/7/verifications');
+  expect(screen.getByRole('link', { name: 'Updates to verify' }).getAttribute('href')).toBe('/companies/7/verifications');
   actor.role = 'client';
   view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
-  expect(screen.queryByRole('link', { name: 'To verify' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Updates to verify' })).toBeNull();
 });
 
 describe('Client portal sidebar branding', () => {

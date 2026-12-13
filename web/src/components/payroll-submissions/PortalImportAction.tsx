@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Button } from '@/components/ui/button';
 import { ImportModal } from '@/components/import/ImportModal';
 import { useOptionalWorkerStatusAccess } from '@/hooks/useSelectedCompanyCapability';
@@ -17,7 +18,7 @@ export function PortalImportAction({ period, companyId, onApplied }: { period: P
   const [replacement, setReplacement] = useState<ReplacementPackage | null>(null);
   const [preview, setPreview] = useState<ImportPreviewResponse | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { notify } = useFeedback();
   const [resolve, setResolve] = useState(false);
   const [tipsPaid, setTipsPaid] = useState(period.intake_descriptor?.tips_default === 'already_paid_out');
   const [staffWorkbook, setStaffWorkbook] = useState<File | null>(null);
@@ -30,7 +31,7 @@ export function PortalImportAction({ period, companyId, onApplied }: { period: P
     setReplaceReason('');
   };
   const open = async () => {
-    setBusy(true); setError(null);
+    setBusy(true);
     try {
       const result = await payPeriodsApi.previewPortalSubmission(runId, selected.id, {
         offer_replacement: replace ? undefined : true,
@@ -53,21 +54,21 @@ export function PortalImportAction({ period, companyId, onApplied }: { period: P
         resetReplacement(details.current_package);
         if (!replace) return;
       }
-      setError(err instanceof Error ? err.message : 'Could not open import review');
+      notify({ tone: 'error', message: err instanceof Error ? err.message : 'Could not open import review' });
     } finally { setBusy(false); }
   };
   const disposition = async () => {
     const current = period.submissions.find(row => row.current);
     if (!current) return;
-    setBusy(true); setError(null);
-    try { await payPeriodsApi.resolvePortalSource(runId, current.id, dispositionReason.trim()); setResolve(false); setDispositionReason(''); onApplied(); }
-    catch (err) { setError(err instanceof Error ? err.message : 'Could not record why this submission is not being used'); }
+    setBusy(true);
+    try { await payPeriodsApi.resolvePortalSource(runId, current.id, dispositionReason.trim()); setResolve(false); setDispositionReason(''); notify({ tone: 'success', message: 'Reason recorded. This submission is marked as not used.' }); onApplied(); }
+    catch (err) { notify({ tone: 'error', message: err instanceof Error ? err.message : 'Could not record why this submission is not being used' }); }
     finally { setBusy(false); }
   };
   return <section aria-label="Portal import" className="space-y-3">
     <h3 className="font-semibold">Review the client’s payroll files</h3>
     <p className="text-sm text-neutral-700">The client’s revision number counts each time they sent files. The import version is separate: it counts the sets of files loaded into import review.</p>
-    {period.submissions.length > 1 && <label className="block text-sm">Client’s revision<select className="mt-1 block min-h-11 w-full rounded-md border border-neutral-300 bg-white px-3" value={selectedId} disabled={busy} onChange={e => { setSelectedId(Number(e.target.value)); setStaffWorkbook(null); setSupersededReason(''); resetReplacement(); setError(null); }}>
+    {period.submissions.length > 1 && <label className="block text-sm">Client’s revision<select className="mt-1 block min-h-11 w-full rounded-md border border-neutral-300 bg-white px-3" value={selectedId} disabled={busy} onChange={e => { setSelectedId(Number(e.target.value)); setStaffWorkbook(null); setSupersededReason(''); resetReplacement(); }}>
       {period.submissions.map(row => <option key={row.id} value={row.id}>Revision {row.revision}{row.current ? ' (latest)' : ' (older, replaced by a newer one)'}</option>)}
     </select></label>}
     {!selected.current && <label className="block text-sm">Why use an older revision instead of the latest?<textarea className="mt-1 block min-h-20 w-full rounded-md border border-neutral-300 p-2" maxLength={2000} value={supersededReason} onChange={e => setSupersededReason(e.target.value)} /></label>}
@@ -91,7 +92,6 @@ export function PortalImportAction({ period, companyId, onApplied }: { period: P
       <Button variant="outline" disabled={busy} onClick={() => setResolve(!resolve)}>Don’t use this submission — record why</Button>
     </div>
     {resolve && <Button variant="outline" disabled={busy || !dispositionReason.trim()} onClick={() => void disposition()}>Save: don’t use the latest revision</Button>}
-    {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
     {preview && <ImportModal key={`${preview.import_id}-${preview.portal_source?.selection_id}`} open initialPreview={preview} payPeriodId={runId} companyId={companyId} onOpenChange={open => { if (!open) setPreview(null); }} onImportComplete={onApplied} canReactivateWorkers={workerStatusAccess.canReactivate} canRehireWorkers={workerStatusAccess.canRehire} />}
   </section>;
 }

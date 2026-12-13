@@ -80,6 +80,8 @@ class PayPeriod < ApplicationRecord
   # After payroll_items, so the items' schedule lines (which reference these
   # decisions) are deleted first (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md R2-N2).
   has_many :loan_schedule_decisions, class_name: "PayPeriodLoanScheduleDecision", dependent: :delete_all
+  # Certified payroll hours input (CP-1.1); a period with entries is kept until they are removed.
+  has_many :certified_payroll_time_entries, dependent: :restrict_with_error
   has_many :pay_period_excluded_employees, dependent: :destroy
   has_many :excluded_employees, through: :pay_period_excluded_employees, source: :employee
   has_many :pay_period_verification_acknowledgements, dependent: :restrict_with_error
@@ -633,8 +635,8 @@ class PayPeriod < ApplicationRecord
     company_workweek || CompanyWorkweek.for_date(company_id, start_date)
   end
 
-  def annual_fica_review
-    items = payroll_items.financially_reportable.select do |item|
+  def annual_fica_review(items: payroll_items.financially_reportable)
+    items = items.select do |item|
       context = item.tax_rule_snapshot.to_h["annual_fica_context"]
       context.is_a?(Hash) && context["history_review_open"] == true
     end
@@ -659,16 +661,16 @@ class PayPeriod < ApplicationRecord
     review.fetch(:entries).map { |entry| "#{entry[:employee_name]}: #{entry[:note]}" }.uniq.sort.join("\n")
   end
 
-  def compliance_warnings(fica_review_note: annual_fica_review_note)
+  def compliance_warnings(fica_review_note: annual_fica_review_note, workweek: resolved_company_workweek, deduction_items: nil)
     # Deduction review warnings only guide runs that can still be calculated.
     warnings = []
     if status.in?(%w[draft calculated])
-      payroll_items.includes(:employee).each do |item|
+      deduction_items ||= payroll_items.includes(employee: :employee_loans)
+      deduction_items.each do |item|
         item.deduction_review_warnings.each { |message| warnings << "#{item.employee.full_name}: #{message}" }
       end
     end
     warnings << fica_review_note if fica_review_note
-    workweek = resolved_company_workweek
     if workweek.nil?
       warnings << "No legal overtime workweek is configured for this pay period. Confirm the employer's workweek before relying on overtime results."
     elsif !workweek.confirmed?

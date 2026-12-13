@@ -5,6 +5,12 @@ module TaxWorkHours
   # replaces every stored row in that range in a single transaction. If any
   # month fails, nothing already stored changes. Once the practice company
   # uses Payroll's own time, BoundedReplace decides which rows change.
+  #
+  # An organization whose Tax Practice timekeeping master is on (p4.05) is
+  # refused before Tax is asked anything, and again under the organization
+  # lock that turning the switch on also takes, so the legacy feed never
+  # overwrites a switched-over organization's hours. The import fails with
+  # code native_clock_master and nothing is changed.
   class Importer
     # Raised inside the replacement transaction when this worker no longer
     # holds a live claim; rolls the replacement back.
@@ -25,6 +31,7 @@ module TaxWorkHours
     def call
       @token = @import.claim!
       return @import unless @token
+      raise Error, Error::NATIVE_CLOCK_MASTER if TaxPracticeNativeMaster.enabled?(@import.organization_id)
 
       payloads = []
       month_ranges.each do |first, last|
@@ -81,6 +88,7 @@ module TaxWorkHours
         # Entitlement writes lock the same organization row, so Firm
         # Operations revoked while this import was fetching is seen here.
         raise Error, PlatformEntitlements::FirmOperations::ERROR_CODE unless PlatformEntitlements::FirmOperations.permits?(organization)
+        raise Error, Error::NATIVE_CLOCK_MASTER if TaxPracticeNativeMaster.enabled?(organization)
 
         # Commit only while this worker holds a live claim. The status, token
         # and lease are checked by the database while the row is locked; a
