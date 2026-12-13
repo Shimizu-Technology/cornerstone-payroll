@@ -130,20 +130,16 @@ RSpec.describe CreateNativeTimePayApplications do
         item = period.payroll_items.find_by!(employee_id: ana.id)
         native = item.payroll_time_allocations.native_clock.order(:work_date).first
         other = item.payroll_time_allocations.native_clock.order(:work_date).second
-        # Same applied item, same native day, but labeled as a manual allocation.
+        # Same applied item, same native day, labeled otherwise. Raw inserts skip
+        # model validations, so each one meets the database guard directly.
         [ { "ledger_key" => "authoritative", "source" => "manual" },
           { "ledger_key" => "native_clock", "source" => "manual" },
           { "ledger_key" => "authoritative", "source" => "native_clock" } ].each do |labels|
-          attributes = other.attributes.except("id", "created_at", "updated_at")
+          raw = other.attributes.except("id", "created_at", "updated_at")
             .merge("daily_time_record_id" => native.daily_time_record_id, "work_date" => native.work_date).merge(labels)
-          expect { in_savepoint { PayrollTimeAllocation.new(attributes).save!(validate: false) } }
+          expect { in_savepoint { PayrollTimeAllocation.insert_all!([ raw.symbolize_keys ]) } }
             .to raise_error(ActiveRecord::CheckViolation)
         end
-        raw = other.attributes.except("id", "created_at", "updated_at")
-          .merge("daily_time_record_id" => native.daily_time_record_id, "work_date" => native.work_date,
-            "ledger_key" => "authoritative", "source" => "manual")
-        expect { in_savepoint { PayrollTimeAllocation.insert_all!([ raw.symbolize_keys ]) } }
-          .to raise_error(ActiveRecord::CheckViolation, /applied Payroll time/)
       end
     end
 

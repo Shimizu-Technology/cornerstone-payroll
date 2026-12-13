@@ -321,7 +321,7 @@ class PayPeriodCorrectionService
   # native claim, so it would pay the same days a second time. A correction run
   # copies hours that may trace back through earlier corrections to the run
   # that held the native claim, so the whole lineage is checked.
-  NATIVE_LINEAGE_DEPTH = 50
+  MAX_CORRECTION_LINEAGE_DEPTH = 50
 
   private_class_method def self.ensure_native_time_not_paid_elsewhere!(source)
     copy_source = correction_copy_source(source)
@@ -351,17 +351,23 @@ class PayPeriodCorrectionService
   end
 
   # The payroll, the run its hours are copied from, and every earlier payroll
-  # each one corrects, back to the root. Visited ids and a depth cap stop a cycle.
+  # each one corrects, back to the root. A repeated id ends a walk (a cycle). A
+  # chain longer than the depth cap is refused, never checked in part, because
+  # the original native claim could sit beyond what was walked.
   private_class_method def self.correction_lineage_ids(source, copy_source)
     seen = Set.new
     [ source, copy_source ].each do |start|
       current = start
-      NATIVE_LINEAGE_DEPTH.times do
+      MAX_CORRECTION_LINEAGE_DEPTH.times do
         break if current.nil? || !seen.add?(current.id)
 
         current = current.source_pay_period_id && PayPeriod.find_by(id: current.source_pay_period_id,
           company_id: source.company_id)
       end
+      next if current.nil? || seen.include?(current.id)
+
+      raise NativeTimeClaimedError, "This payroll has been corrected too many times to confirm its Payroll time is paid " \
+        "only once. Ask support to review it before creating another correction run."
     end
     seen.to_a
   end

@@ -560,6 +560,38 @@ RSpec.describe Timekeeping::NativePayApply do
       expect(first_redo.reload.superseded_by_id).to be_nil
     end
 
+    it "refuses a correction run when the correction chain is longer than the lineage check can walk" do
+      void_final!
+      first_redo = TenantScope.with_company(company.id) do
+        PayPeriodCorrectionService.create_correction_run!(source_pay_period: final.reload, actor: admin,
+          reason: "Redo the rehearsal run")
+      end
+      calculate_native_period!(first_redo, admin)
+      TenantScope.with_company(company.id) do
+        native_lifecycle(first_redo.reload, admin).approve!
+        native_lifecycle(first_redo.reload, admin).commit!
+        PayPeriodCorrectionService.void!(authorization: rollback, pay_period: first_redo.reload, actor: admin,
+          reason: "Void the redo too", acknowledge_later_runs: true)
+      end
+      stub_const("PayPeriodCorrectionService::MAX_CORRECTION_LINEAGE_DEPTH", 1)
+
+      expect {
+        TenantScope.with_company(company.id) do
+          PayPeriodCorrectionService.create_correction_run!(source_pay_period: first_redo.reload, actor: admin,
+            reason: "Redo the redo")
+        end
+      }.to raise_error(PayPeriodCorrectionService::NativeTimeClaimedError, /corrected too many times/)
+      expect(first_redo.reload.superseded_by_id).to be_nil
+
+      # Two levels cover the whole chain (the redo and the payroll it corrects).
+      stub_const("PayPeriodCorrectionService::MAX_CORRECTION_LINEAGE_DEPTH", 2)
+      redo_of_redo = TenantScope.with_company(company.id) do
+        PayPeriodCorrectionService.create_correction_run!(source_pay_period: first_redo.reload, actor: admin,
+          reason: "Redo the redo")
+      end
+      expect(first_redo.reload.superseded_by_id).to eq(redo_of_redo.id)
+    end
+
     it "keeps the day with the correction run that replaces a voided payroll (void and redo)" do
       void_final!
       correction = TenantScope.with_company(company.id) do
