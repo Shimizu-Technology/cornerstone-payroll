@@ -76,5 +76,63 @@ namespace :operations do
       puts JSON.pretty_generate(report.to_h)
       abort "Tax migration rehearsal failed: see the report above." unless report.ok?
     end
+
+    # Staff Time History (#841) for the same rehearsal: builds Tax's export
+    # in memory from the snapshot and imports it into the organization's
+    # practice company (TaxMigration::RehearsalTimeHistoryImport), so the
+    # rehearse task's payroll backfill can map Payroll's hours to native
+    # entries. Run it before rehearse. Nothing is written to disk and nothing
+    # but the snapshot is opened.
+    #
+    # Required ENV: everything rehearse's preflight reads, plus
+    # PRODUCTION_DATABASE_HOSTS (no Payroll database may be on it),
+    # ORGANIZATION_ID, OPERATOR_USER_ID (active firm staff who may administer
+    # the practice company) and LEGACY_TAX_DATABASE_URL. Optional: COMPANY_ID,
+    # which must be the organization's practice company. Phone clock must
+    # already be on for that company (docs/runbooks/TAX_CUTOVER_WRITE_FENCE_AND_DRAIN.md).
+    #
+    # Same output rules as rehearse: stdout holds only the report's JSON
+    # (counts, ids and timings); a refusal prints only its error class and a
+    # plain-words reason.
+    desc "Import Tax staff time history in the isolated Oregon rehearsal (p4.07); prints counts-only JSON"
+    task rehearse_time_history: :environment do
+      required = %w[ORGANIZATION_ID OPERATOR_USER_ID LEGACY_TAX_DATABASE_URL]
+      loggers = [ Rails.logger, ActiveRecord::Base.logger, ActiveJob::Base.logger ]
+      stderr = ActiveSupport::Logger.new($stderr, level: Rails.logger&.level || :info)
+      Rails.logger = ActiveRecord::Base.logger = ActiveJob::Base.logger = stderr
+      begin
+        TaxMigration::RehearsalRunner.preflight!(ENV)
+        missing = required.reject { |name| ENV[name].to_s.strip.present? }
+        abort "Staff time history rehearsal needs #{missing.join(', ')}" if missing.any?
+
+        organization = Organization.find_by(id: Integer(ENV.fetch("ORGANIZATION_ID"), exception: false))
+        operator = User.find_by(id: Integer(ENV.fetch("OPERATOR_USER_ID"), exception: false))
+        abort "Staff time history rehearsal needs an existing ORGANIZATION_ID" unless organization
+        abort "Staff time history rehearsal needs an existing OPERATOR_USER_ID" unless operator
+        company = nil
+        if ENV["COMPANY_ID"].to_s.strip.present?
+          company_id = Integer(ENV.fetch("COMPANY_ID").strip, exception: false)
+          company = company_id && TenantScope.as_system(reason: TaxMigration::RehearsalTimeHistoryImport::REASON) do
+            Company.find_by(id: company_id, organization_id: organization.id)
+          end
+          abort "Staff time history rehearsal needs COMPANY_ID to be a company in ORGANIZATION_ID" unless company
+        end
+
+        TaxMigration::RehearsalTimeHistoryImport.ready!(organization: organization, operator: operator, company: company, env: ENV)
+        report = TaxMigration::PostgresSource.open(ENV.fetch("LEGACY_TAX_DATABASE_URL")) do |source|
+          TaxMigration::RehearsalTimeHistoryImport.new(organization: organization, operator: operator, source: source,
+            company: company, env: ENV).run!
+        end
+      rescue TaxMigration::Error => error
+        abort "Staff time history rehearsal refused (#{error.class.name}): #{TaxMigration::RehearsalRunner.safe_message(error)}"
+      rescue StandardError => error
+        abort "Staff time history rehearsal failed (#{error.class.name})"
+      ensure
+        Rails.logger, ActiveRecord::Base.logger, ActiveJob::Base.logger = loggers
+      end
+
+      puts JSON.pretty_generate(report.to_h)
+      abort "Staff time history rehearsal failed: see the report above." unless report.ok?
+    end
   end
 end

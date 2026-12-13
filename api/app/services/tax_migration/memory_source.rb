@@ -15,6 +15,10 @@ module TaxMigration
       @tables.fetch(known_table!(table), [].freeze)
     end
 
+    def table?(table)
+      @tables.key?(known_table!(table))
+    end
+
     private
 
     def deep_freeze(value)

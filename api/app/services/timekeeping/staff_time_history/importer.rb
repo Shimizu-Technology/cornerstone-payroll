@@ -211,7 +211,10 @@ module Timekeeping
           [ "failed_attempts = failed_attempts + 1, last_error_code = ?, last_error_message = ?, last_failed_at = ?, updated_at = ?",
             "unexpected", "The chunk stopped before it finished. Nothing from it was saved. Resume to try it again.", Time.current, Time.current ]
         )
-        Rails.logger.error("[StaffTimeHistory] chunk for import #{import_id} failed: #{error.class}: #{error.message}")
+        # A database error's message can carry row values; the isolated
+        # rehearsal (RehearsalDeployment) logs only the error's class.
+        detail = RehearsalDeployment.rehearsal? ? error.class.name : "#{error.class}: #{error.message}"
+        Rails.logger.error("[StaffTimeHistory] chunk for import #{import_id} failed: #{detail}")
       rescue StandardError
         nil
       end

@@ -632,7 +632,7 @@ RSpec.describe TaxMigration::Runner, :rls do
     expect(Marshal.dump(TaxMigration::Source::TABLES.to_h { |table| [ table, snapshot.source.rows(table) ] })).to eq(before)
     expect { snapshot.source.rows("clients").first["first_name"] << "x" }.to raise_error(FrozenError)
     expect { snapshot.source.rows("tax_returns").first["fee_line_items"] << {} }.to raise_error(FrozenError)
-    expect(TaxMigration::Source.instance_methods(false)).to contain_exactly(:rows, :find, :count)
+    expect(TaxMigration::Source.instance_methods(false)).to contain_exactly(:rows, :find, :count, :table?)
     expect(TaxMigration::ObjectSource.instance_methods(false)).to contain_exactly(:byte_size, :each_chunk)
   end
 
