@@ -12,7 +12,9 @@ module TaxMigration
   #   Tax client portal user);
   # - an isolated Tax runtime that RlsDatabase.verify_isolated_runtime! can't
   #   verify (fail closed);
-  # - a source or object store that isn't a read-only TaxMigration adapter.
+  # - a source or object store that isn't a read-only TaxMigration adapter;
+  # - a snapshot holding any enum value it can't map (EnumAudit), named by
+  #   table.column and counts, never by value.
   #
   # It then runs inside one audited TenantScope.as_tax_system entry, with
   # TaxServiceCatalogSync suppressed so the legacy catalog never reaches live
@@ -85,6 +87,12 @@ module TaxMigration
       raise Refused, "Tax migration reads only a TaxMigration::Source" unless @source.is_a?(Source)
       raise Refused, "Tax migration reads only a TaxMigration::ObjectSource" unless @objects.is_a?(ObjectSource)
       raise Refused, "Tax migration needs a LegacyBankDecryptor" unless @bank_decryptor.is_a?(LegacyBankDecryptor)
+
+      audit = EnumAudit.new(source: @source).call
+      unless audit.ok?
+        columns = audit.unmapped.map { |column, counts| "#{column} (affected rows: #{counts['affected_rows']})" }
+        raise Refused, "Tax migration refused: unmapped legacy values in #{columns.join(', ')}"
+      end
 
       RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
     rescue RlsDatabase::IsolatedRuntimeNotReadyError => error

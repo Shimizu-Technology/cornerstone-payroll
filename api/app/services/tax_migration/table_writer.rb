@@ -114,6 +114,14 @@ module TaxMigration
       { legacy_source_id: row["id"].to_s, created_at: row["created_at"], updated_at: row["updated_at"] }.compact
     end
 
+    # A legacy row's enum value as Payroll's (EnumAudit::RULES); one it can't
+    # map fails the row without echoing it.
+    def enum(table, column, row)
+      value = EnumAudit.map(table, column, row[column])
+      fail_row!(table, row, "unmapped #{column}") if value.equal?(EnumAudit::UNMAPPED)
+      value
+    end
+
     def text(value)
       value.to_s.strip.presence
     end

@@ -21,7 +21,11 @@ module TaxMigration
   #   payroll assignments are counted as a cutover precondition.
   # - A template whose name is held by another template becomes
   #   "<name> (legacy)".
-  # - Daily task statuses Payroll lacks are normalized (DAILY_STATUSES).
+  # - Daily task statuses Payroll lacks are normalized (DAILY_STATUSES), and
+  #   every other enum maps through EnumAudit::RULES.
+  # - A template task's legacy due offset anchors on the cycle's period
+  #   (DUE_OFFSET_FROM), and one in hours becomes the whole days that land
+  #   on the same due date; one Payroll still can't hold is dropped.
   # - A done task, sent transmittal or sent notification without its
   #   timestamp takes the legacy row's updated_at.
   # - A proof link that isn't https moves into the evidence note.
@@ -45,6 +49,10 @@ module TaxMigration
     TEMPLATE_NAME_LIMIT = 120
     # Legacy daily task statuses Payroll doesn't have.
     DAILY_STATUSES = { "done" => "completed" }.freeze
+    # Legacy cycle_start and cycle_end are the cycle's period_start and
+    # period_end (cornerstone-tax GenerateOperationCycleService).
+    DUE_OFFSET_FROM = { "cycle_start" => "period_start", "cycle_end" => "period_end" }.freeze
+    HOURS_PER_DAY = 24
     NOTIFICATION_KINDS = {
       "documents_needed" => "document_request", "ready_to_sign" => "return_update", "return_filed" => "return_update",
       "ready_for_pickup" => "return_update", "status_changed" => "return_update"
@@ -150,14 +158,15 @@ module TaxMigration
       names = PracticeOperationTemplate.for_organization(@organization).pluck(:id, :name).to_h { |id, name| [ name.downcase, id ] }
       each_row("operation_templates") do |row|
         template = existing[row["id"].to_s] || new_record(PracticeOperationTemplate)
-        payroll = row["category"] == "payroll"
+        category = enum("operation_templates", "category", row)
+        payroll = category == "payroll"
         active = row["is_active"] != false
         auto = row["auto_generate"] != false
         @adjustments["payroll_templates_deactivated"] += 1 if payroll && (active || auto)
-        recurrence = row["recurrence_type"].presence || "monthly"
+        recurrence = enum("operation_templates", "recurrence_type", row)
         assign("operation_templates", row, template,
           name: template_name(row, template, names), description: limited(row["description"], 2_000),
-          category: row["category"].presence || "general", recurrence_type: recurrence,
+          category: category, recurrence_type: recurrence,
           recurrence_interval: recurrence == "custom" ? row["recurrence_interval"] : nil,
           is_active: active && !payroll, auto_generate: auto && !payroll, legacy_readonly: payroll,
           created_by_id: staff_id(row["created_by_id"]), **legacy_keys(row)
@@ -261,17 +270,24 @@ module TaxMigration
     # The due offset's three fields together, or none (counted) when the
     # legacy row has only some of them or a value Payroll doesn't know.
     def due_offset(row)
+      none = { due_offset_value: nil, due_offset_unit: nil, due_offset_from: nil }
       value = row["due_offset_value"]
-      unit = row["due_offset_unit"].presence
-      from = row["due_offset_from"].presence
-      return { due_offset_value: nil, due_offset_unit: nil, due_offset_from: nil } if [ value, unit, from ].all?(&:nil?)
+      unit = EnumAudit.key(row["due_offset_unit"])
+      from = EnumAudit.key(row["due_offset_from"])
+      return none if [ value, unit, from ].all?(&:nil?)
 
+      from = DUE_OFFSET_FROM.fetch(from, from)
+      value &&= Integer(value)
+      # Legacy hours count from the period's midnight, so their floor in
+      # days is the same due date.
+      value, unit, hours = value.div(HOURS_PER_DAY), "days", true if unit == "hours" && value
       if value.nil? || PracticeOperationTemplateTask::OFFSET_UNITS.exclude?(unit) ||
-          PracticeOperationTemplateTask::OFFSET_FROM.exclude?(from) || !Integer(value).between?(-366, 366)
+          PracticeOperationTemplateTask::OFFSET_FROM.exclude?(from) || !value.between?(-366, 366)
         @adjustments["template_task_due_offset_dropped"] += 1
-        return { due_offset_value: nil, due_offset_unit: nil, due_offset_from: nil }
+        return none
       end
-      { due_offset_value: Integer(value), due_offset_unit: unit, due_offset_from: from }
+      @adjustments["template_task_due_offset_hours_converted"] += 1 if hours
+      { due_offset_value: value, due_offset_unit: unit, due_offset_from: from }
     end
 
     # Legacy template task IDs, each in this snapshot under the row's
@@ -290,9 +306,9 @@ module TaxMigration
         template = template_for("client_operation_assignments", row)
         assignment = existing[row["id"].to_s] || new_record(PracticeClientOperationAssignment)
         history = template.legacy_readonly
-        active = (row["assignment_status"].presence || "active") == "active"
+        active = enum("client_operation_assignments", "assignment_status", row) == "active"
         @adjustments["payroll_assignments_active"] += 1 if history && active
-        cadence = row["cadence_type"].presence
+        cadence = enum("client_operation_assignments", "cadence_type", row)
         assign("client_operation_assignments", row, assignment,
           tax_client_id: required_mapping("tax_client", row["client_id"]), practice_operation_template_id: template.id,
           cadence_type: cadence, cadence_interval: cadence == "custom" ? row["cadence_interval"] : nil,
@@ -317,13 +333,14 @@ module TaxMigration
           @assignments.fetch(Integer(id)) { fail_row!("operation_cycles", row, "unmigrated client operation assignment") }
         end
         history = template.legacy_readonly || assignment&.legacy_readonly == true
+        mode = enum("operation_cycles", "generation_mode", row)
         cycle = existing[row["id"].to_s] || new_record(PracticeOperationCycle)
         assign("operation_cycles", row, cycle,
           tax_client_id: required_mapping("tax_client", row["client_id"]), practice_operation_template_id: template.id,
           practice_client_operation_assignment_id: assignment&.id, category: template.category,
           cycle_label: squished(row["cycle_label"], 300).to_s, period_start: row["period_start"], period_end: row["period_end"],
-          due_on: row["pay_date"], status: row["status"].presence || "active",
-          generation_mode: history ? "legacy_import" : row["generation_mode"].presence || "manual",
+          due_on: row["pay_date"], status: enum("operation_cycles", "status", row),
+          generation_mode: history ? "legacy_import" : mode,
           generated_at: row["generated_at"], generated_by_id: staff_id(row["generated_by_id"]), legacy_readonly: history,
           **legacy_keys(row)
         )
@@ -339,7 +356,7 @@ module TaxMigration
       each_row("operation_tasks") do |row|
         cycle = @cycles.fetch(Integer(row["operation_cycle_id"])) { fail_row!("operation_tasks", row, "unmigrated operation cycle") }
         task = existing[row["id"].to_s] || new_record(PracticeOperationTask)
-        status = row["status"].presence || "not_started"
+        status = enum("operation_tasks", "status", row)
         done = status == "done"
         completed_at = done ? filled(row["completed_at"], row["updated_at"], "operation_task_completed_at_filled") : nil
         started_at = row["started_at"]
@@ -388,7 +405,7 @@ module TaxMigration
         tax_return_id = row["tax_return_id"] && required_mapping("tax_return", row["tax_return_id"])
         attributes = {
           task_date: row["task_date"], title: squished(row["title"], 300).to_s, description: daily_description(row),
-          priority: row["priority"].presence || "normal", status: status,
+          priority: enum("daily_tasks", "priority", row), status: status,
           position: position(row["position"], PracticeDailyTask::MAX_POSITION), due_on: row["due_date"],
           assigned_to_id: staff_id(row["assigned_to_id"]), created_by_id: staff_id(row["created_by_id"]),
           completed_at: completed_at, completed_by_id: done ? staff_id(row["completed_by_id"]) : nil,
@@ -405,7 +422,7 @@ module TaxMigration
     end
 
     def daily_status(value)
-      status = value.presence || "not_started"
+      status = EnumAudit.key(value) || "not_started"
       return status if PracticeDailyTask::STATUSES.include?(status)
 
       @adjustments["daily_task_status_normalized"] += 1
@@ -465,7 +482,7 @@ module TaxMigration
           fail_row!("transmittals", row, "transmittal number held by another transmittal")
         end
         transmittal = existing[row["id"].to_s] || new_record(TaxTransmittal)
-        status = row["status"].presence || "draft"
+        status = enum("transmittals", "status", row)
         sent_at = status == "draft" ? nil : filled(row["sent_at"], row["updated_at"], "transmittal_timestamps_filled")
         acknowledged_at = status == "acknowledged" ? filled(row["acknowledged_at"], row["updated_at"], "transmittal_timestamps_filled") : nil
         assign("transmittals", row, transmittal,
@@ -528,7 +545,7 @@ module TaxMigration
         channel = type == "email" && recipient ? "email" : "manual"
         @adjustments["notifications_recorded_manual"] += 1 if channel == "manual"
         template = text(row["template"])
-        status = row["status"].presence || "pending"
+        status = enum("notifications", "status", row)
         assign("notifications", row, notification,
           tax_client_id: required_mapping("tax_client", row["client_id"]),
           tax_return_id: row["tax_return_id"] && required_mapping("tax_return", row["tax_return_id"]),
