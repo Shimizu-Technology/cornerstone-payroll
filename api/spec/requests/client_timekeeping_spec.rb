@@ -16,7 +16,7 @@ RSpec.describe "Client portal Time workspace", type: :request do
 
   around do |example|
     saved = ENV[DemoOutbound::ENV_KEY]
-    ENV[DemoOutbound::ENV_KEY] = "manager@client-time.example,viewer@client-time.example"
+    ENV[DemoOutbound::ENV_KEY] = "manager@client-time.example,viewer@client-time.example,supervisor@client-time.example"
     travel_to(Time.find_zone!("Pacific/Guam").local(2026, 12, 7, 14)) { example.run }
   ensure
     ENV[DemoOutbound::ENV_KEY] = saved
@@ -47,6 +47,53 @@ RSpec.describe "Client portal Time workspace", type: :request do
     expect(response.status).to eq(status), "#{verb} #{path}: #{response.status} #{response.parsed_body['code'] if response.media_type == 'application/json'}"
     expect(response.headers["Cache-Control"]).to include("private", "no-store")
     response.parsed_body
+  end
+
+  it "denies both kiosk rosters to time supervisors without disclosing pay" do
+    worker
+    supervisor = create(:user, role: :time_supervisor, organization: organization, company: company,
+      email: "supervisor@client-time.example", clerk_id: "user_time_supervisor")
+    CompanyAssignment.create!(user: supervisor, company: company, granted_by: admin)
+    %w[admin client].each do |scope|
+      get "/api/v1/#{scope}/timekeeping_kiosks", headers: headers_for(supervisor)
+      expect(response.status).to eq(403)
+      expect(response.body).not_to match(/pay_rate|pay_type|pay_frequency/)
+    end
+  end
+
+  it "keeps pay and break settings out of viewer responses" do
+    worker
+    [ [ :get, "kiosks" ], [ :get, "break_settings" ], [ :patch, "break_settings" ] ].each do |verb, path|
+      call_time(verb, path, { settings: { rest_break_minutes: 12 }, expected_version: 1 }, headers: headers_for(viewer), status: 403)
+      expect(response.body).not_to match(/pay_rate|pay_type|pay_frequency|break_types|rest_break_minutes|minimum_unpaid_meal_minutes/)
+    end
+  end
+
+  it "refuses break settings for an unassigned company" do
+    other = create_live_demo_company(organization: organization, name: "Other", fixture_key: "other-time")
+    %i[get patch].each do |verb|
+      process(verb, "/api/v1/client/timekeeping_break_settings", headers: headers_for(manager, target: other))
+      expect(response.status).to be_in([ 403, 404 ])
+      expect(response.body).not_to include("break_types")
+    end
+  end
+
+  it "reads and audits only the versioned break policy" do
+    policy = call_time(:get, "break_settings")
+    expect(policy.keys).to match_array(%w[version rest_break_minutes minimum_unpaid_meal_minutes long_rest_threshold_minutes long_meal_threshold_minutes break_types])
+    changes = { rest_break_minutes: 12, minimum_unpaid_meal_minutes: 35, break_types: %w[paid_rest unpaid_meal on_duty_meal] }
+    input = { settings: changes, expected_version: policy.fetch("version") }
+    saved = call_time(:patch, "break_settings", input)
+    expect(saved).to eq(policy.merge(changes.stringify_keys).merge("version" => policy["version"] + 1))
+    expect(call_time(:get, "break_settings")).to eq(saved)
+    TenantScope.with_company(company.id) do
+      expect(AuditLog.exists?(company: company, user: manager, action: "timekeeping_policy#settings_updated")).to be(true)
+    end
+    call_time(:patch, "break_settings", input, status: 409)
+    [ { minimum_unpaid_meal_minutes: 29 }, { rest_break_minutes: 0 }, { kiosk_wording: true } ].each do |invalid|
+      call_time(:patch, "break_settings", { settings: invalid, expected_version: saved["version"] }, status: 422)
+    end
+    expect(call_time(:get, "break_settings")).to eq(saved)
   end
 
   def recorded_shift
@@ -263,6 +310,9 @@ RSpec.describe "Client portal Time workspace", type: :request do
     get "/api/v1/companies", headers: headers_for
     expect(response.parsed_body.fetch("companies").sole.fetch("manage_client_timekeeping")).to be(true)
     call_time(:get, "kiosks")
+    %i[get patch].each do |verb|
+      expect(call_time(verb, "break_settings", status: 404)).to include("code" => "module_switched_off")
+    end
     call_time(:post, "kiosks", status: 404)
     call_time(:get, "reviews", status: 404)
   end
@@ -322,6 +372,9 @@ RSpec.describe "Client portal Time workspace", type: :request do
   it "keeps real companies dark while the phone clock is off" do
     live = create(:company, organization: organization)
     headers = headers_for(portal_user(live, "manager"), target: live)
+    %i[get patch].each do |verb|
+      expect(call_time(verb, "break_settings", status: 404, headers: headers)).to include("code" => "module_switched_off")
+    end
     call_time(:get, "reviews", status: 404, headers: headers)
     call_time(:post, "kiosks", status: 404, headers: headers)
   end

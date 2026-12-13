@@ -133,8 +133,15 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
       if (!isLive()) return;
       setModuleOn(active);
       if (!active) return;
+      // Paused companies keep kiosk safety access, but assignments would return 404.
+      const clientKiosks = adapter.audience === 'client' ? await adapter.getKioskWorkspace() : null;
+      if (!isLive()) return;
+      if (clientKiosks && !clientKiosks.module_open) {
+        setModuleOn(false);
+        return;
+      }
       const [kiosks, assignments] = await Promise.all([
-        adapter.getKioskWorkspace(),
+        clientKiosks ?? adapter.getKioskWorkspace(),
         adapter.getAssignmentsWorkspace(),
       ]);
       if (!isLive()) return;

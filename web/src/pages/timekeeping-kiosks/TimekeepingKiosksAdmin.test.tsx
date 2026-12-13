@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
-import { ApiError } from '@/services/api';
+import api, { ApiError } from '@/services/api';
 import {
   timekeepingKiosksApi,
   type AdminKioskCredential,
@@ -12,7 +12,7 @@ import {
   type KioskUnsavedAction,
   type TimekeepingKiosksWorkspace,
 } from '@/services/timekeeping-kiosks';
-import { staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
+import { clientKioskPinHelpApi, staffKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import TimekeepingKiosks from '../TimekeepingKiosks';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -176,6 +176,37 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it('saves client breaks once and omits them from subsequent kiosk settings writes', async () => {
+    vi.spyOn(clientKioskPinHelpApi, 'getHelp').mockImplementation(staffKioskPinHelpApi.getHelp);
+    const policy = {
+      version: 4, rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30,
+      long_rest_threshold_minutes: 20, long_meal_threshold_minutes: 60, break_types: ['paid_rest', 'unpaid_meal'],
+    };
+    const get = vi.spyOn(api, 'get').mockImplementation(async (path) =>
+      path === '/client/timekeeping_break_settings' ? policy : workspace());
+    const patch = vi.spyOn(api, 'patch').mockResolvedValue({
+      ...policy, version: 5, rest_break_minutes: 12, break_types: [...policy.break_types, 'on_duty_meal'],
+    });
+    const put = vi.spyOn(api, 'put').mockResolvedValue({ settings: workspace().settings });
+    render(<FeedbackProvider><MemoryRouter initialEntries={['/companies/1/timekeeping-kiosks?tab=settings']}>
+      <TimekeepingKiosks audience="client" />
+    </MemoryRouter></FeedbackProvider>);
+    fireEvent.change(await screen.findByLabelText('Paid rest length (minutes)'), { target: { value: '12' } });
+    expect(screen.getAllByLabelText('Rest break')).toHaveLength(1);
+    fireEvent.click(screen.getByLabelText('On-duty meal'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save break settings' }));
+    await screen.findByText('Break settings saved.');
+    expect(patch).toHaveBeenCalledWith('/client/timekeeping_break_settings', {
+      settings: { rest_break_minutes: 12, break_types: ['paid_rest', 'unpaid_meal', 'on_duty_meal'] }, expected_version: 4,
+    }, { companyId: 1 });
+    fireEvent.click(screen.getByRole('radio', { name: /6 months/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(put).toHaveBeenCalledWith('/client/timekeeping_kiosks/settings', {
+      identification_mode: 'pin_only', pairing_duration_days: 180,
+    }));
+    expect(get.mock.calls.every(([path]) => path.startsWith('/client/'))).toBe(true);
   });
 
   describe('settings card', () => {

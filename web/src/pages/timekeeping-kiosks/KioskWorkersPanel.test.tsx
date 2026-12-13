@@ -30,7 +30,6 @@ function renderPanel(ws: TimekeepingKiosksWorkspace, props: Partial<React.Compon
         notify={vi.fn()}
         reload={vi.fn().mockResolvedValue(undefined)}
         showSlips={vi.fn()}
-        givePins={vi.fn().mockResolvedValue(true)}
         switchToWorkerCode={vi.fn().mockResolvedValue(true)}
         {...props}
       />

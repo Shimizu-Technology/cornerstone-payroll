@@ -5,11 +5,11 @@ import { EmployeeContactCard } from '@/components/employees/EmployeeContactCard'
 import { EmployeeDocumentReadinessNotice } from '@/components/employees/EmployeeDocumentReadinessNotice';
 import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocumentsPanel';
 import { EmployeeTimeClockCard } from '@/components/employees/EmployeeTimeClockCard';
-import { clientEmployeeTimeClockApi, type EmployeeTimeClockApi } from '@/components/employees/employee-time-clock-api';
+import { clientEmployeeTimeClockApi } from '@/components/employees/employee-time-clock-api';
 import { EmployeeW4SummaryPanel } from '@/components/employees/EmployeeW4SummaryPanel';
 import { AssistedW4Section } from '@/components/employees/AssistedW4Section';
 import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
 import { ArrowLeft, FileText, Pencil, UserRound } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
@@ -29,19 +29,23 @@ import { clientEmployeesApi, type EmployeeDocumentReadinessResponse } from '@/se
 import { ownEmployeeReviewNotice } from '@/services/clientEmployeeLifecycle';
 import type { Employee } from '@/types';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
-import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
+import { useAuth } from '@/contexts/AuthContext';
 import { ClientEmployeeStatusActions } from './ClientEmployeeStatusActions';
 import { EmployeeReadinessCard } from './EmployeeReadinessCard';
 import { EmployeeReturnedItems } from './EmployeeReturnedItems';
 
-/** `timeClockApi` is the client time hub's endpoints; without one the hub stays out of the page. */
-export function ClientEmployeeOverview({ timeClockApi = clientEmployeeTimeClockApi }: { timeClockApi?: EmployeeTimeClockApi | null } = {}) {
+export function ClientEmployeeOverview() {
   const { companyId: companyIdParam, id: idParam, tab } = useParams<{ companyId: string; id: string; tab: string }>();
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const { activeCompanyId, activeCompany } = useCompany();
   const viewOnly = useClientViewOnly();
-  const canManageTimekeeping = useSelectedCompanyCapability('manage_client_administration', parsePositiveRouteId(companyIdParam));
+  const { user } = useAuth();
+  const timeClockApi = useMemo(() => (
+    user?.client_access_level === 'manager' && activeCompany?.manage_client_timekeeping
+      ? clientEmployeeTimeClockApi(activeCompany)
+      : null
+  ), [activeCompany, user?.client_access_level]);
   const companyId = parsePositiveRouteId(companyIdParam);
   const employeeId = parsePositiveRouteId(idParam);
   const [employee, setEmployee] = useState<Employee | null>(null);
@@ -182,8 +186,8 @@ export function ClientEmployeeOverview({ timeClockApi = clientEmployeeTimeClockA
                 employee={employee}
                 audience="client"
                 api={timeClockApi}
-                enabled={canManageTimekeeping}
-                canEdit={canManageTimekeeping && canWriteDocuments}
+                enabled
+                canEdit={canWriteDocuments}
               />
             )}
             <Card>

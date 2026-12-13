@@ -438,6 +438,8 @@ Rails.application.routes.draw do
       end
 
       namespace :client do
+        get "timekeeping_break_settings", to: "timekeeping_break_settings#show"
+        patch "timekeeping_break_settings", to: "timekeeping_break_settings#update"
         concerns :company_timekeeping
         get "dashboard_summary", to: "dashboard_summaries#show"
         resources :support_access_logs, only: :index

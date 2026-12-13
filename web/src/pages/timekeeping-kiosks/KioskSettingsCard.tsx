@@ -24,6 +24,7 @@ import {
 
 interface KioskSettingsCardProps {
   workspace: TimekeepingKiosksWorkspace;
+  editBreaks?: boolean;
   onSaved: (response: UpdateKioskSettingsResponse) => Promise<void> | void;
   // Gives new PINs to workers with a missing or duplicate one and shows the slips.
   onGivePins: () => Promise<boolean>;
@@ -61,7 +62,7 @@ function sameBreaks(a: KioskBreakType[], b: KioskBreakType[]): boolean {
   return a.length === b.length && a.every((type) => b.includes(type));
 }
 
-export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange }: KioskSettingsCardProps) {
+export function KioskSettingsCard({ workspace, editBreaks = true, onSaved, onGivePins, onBusyChange }: KioskSettingsCardProps) {
   const timekeepingKiosksApi = useKiosksApi();
   const settings = workspace.settings;
   const moduleOpen = workspace.module_open;
@@ -110,7 +111,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
   const dirty = settings
     ? (
       mode !== settings.identification_mode
-      || !sameBreaks(breakTypes, settings.break_types)
+      || (editBreaks && !sameBreaks(breakTypes, settings.break_types))
       || pairingDuration !== savedDuration
     )
     : false;
@@ -147,7 +148,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
       const ordered = BREAKS.map((option) => option.value).filter((value) => breakTypes.includes(value));
       const response = await timekeepingKiosksApi.updateSettings({
         identification_mode: mode,
-        break_types: ordered,
+        ...(editBreaks && { break_types: ordered }),
         pairing_duration_days: pairingDuration,
       });
       setStatus({
@@ -194,7 +195,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
   return (
     <section aria-labelledby="kiosk-settings-heading" className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
       <h2 id="kiosk-settings-heading" className="text-lg font-semibold text-neutral-900">Sign-in settings</h2>
-      <p className="mt-1 text-sm text-neutral-600">How workers sign in at every time clock in this company, which breaks they can take there, and how long each setup stays connected.</p>
+      <p className="mt-1 text-sm text-neutral-600">How workers sign in at every time clock in this company{editBreaks ? ', which breaks they can take there,' : ''} and how long each setup stays connected.</p>
 
       <fieldset className="mt-4" disabled={!moduleOpen || saving}>
         <legend className="text-sm font-medium text-neutral-800">How workers sign in</legend>
@@ -260,31 +261,33 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
         </div>
       )}
 
-      <fieldset className="mt-5" disabled={!moduleOpen || saving}>
-        <legend className="text-sm font-medium text-neutral-800">Breaks at the time clock</legend>
-        <div className="mt-2 space-y-2">
-          {BREAKS.map((option) => (
-            <label key={option.value} className="flex items-start gap-3">
-              <input
-                type="checkbox"
-                checked={breakTypes.includes(option.value)}
-                onChange={(event) => toggleBreak(option.value, event.target.checked)}
-                className="mt-1"
-              />
-              <span>
-                <span className="block text-sm font-medium text-neutral-900">{option.label}</span>
-                <span className="block text-xs text-neutral-600">{option.help}</span>
-              </span>
-            </label>
-          ))}
-        </div>
-        <p className="mt-2 text-xs text-neutral-600">
-          These options also apply to the phone clock. Set break lengths in Timekeeping policy. A lunch is unpaid only when the worker confirms they did no work for the entire break and met the company minimum.
-        </p>
-        {breakTypes.length === 0 && (
-          <p className="mt-1 text-xs text-neutral-700">Workers can’t start breaks at the time clock.</p>
-        )}
-      </fieldset>
+      {editBreaks && (
+        <fieldset className="mt-5" disabled={!moduleOpen || saving}>
+          <legend className="text-sm font-medium text-neutral-800">Breaks at the time clock</legend>
+          <div className="mt-2 space-y-2">
+            {BREAKS.map((option) => (
+              <label key={option.value} className="flex items-start gap-3">
+                <input
+                  type="checkbox"
+                  checked={breakTypes.includes(option.value)}
+                  onChange={(event) => toggleBreak(option.value, event.target.checked)}
+                  className="mt-1"
+                />
+                <span>
+                  <span className="block text-sm font-medium text-neutral-900">{option.label}</span>
+                  <span className="block text-xs text-neutral-600">{option.help}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+          <p className="mt-2 text-xs text-neutral-600">
+            These options also apply to the phone clock. Set break lengths in Timekeeping policy. A lunch is unpaid only when the worker confirms they did no work for the entire break and met the company minimum.
+          </p>
+          {breakTypes.length === 0 && (
+            <p className="mt-1 text-xs text-neutral-700">Workers can’t start breaks at the time clock.</p>
+          )}
+        </fieldset>
+      )}
 
       <fieldset className="mt-5" disabled={!moduleOpen || saving}>
         <legend className="text-sm font-medium text-neutral-800">How long a time clock stays connected</legend>
