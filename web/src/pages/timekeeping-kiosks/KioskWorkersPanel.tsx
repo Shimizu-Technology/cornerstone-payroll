@@ -98,6 +98,7 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
   const [givingPins, setGivingPins] = useState(false);
   const [rotateOpen, setRotateOpen] = useState(false);
   const [rotateCount, setRotateCount] = useState(0);
+  const [rotateSlips, setRotateSlips] = useState(0);
   const [rotateInput, setRotateInput] = useState('');
   const [rotateStatus, setRotateStatus] = useState('');
   const [rotating, setRotating] = useState(false);
@@ -284,6 +285,7 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
 
   function openRotate() {
     setRotateCount(validPinEstimate);
+    setRotateSlips(rotateSlipCount);
     setRotateInput('');
     setRotateStatus('');
     setRotateOpen(true);
@@ -306,6 +308,8 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
       const serverCount = apiErrorNumber(err, 'valid_pin_count');
       if (apiErrorCode(err) === 'rotation_confirmation_mismatch' && serverCount !== null) {
         setRotateCount(serverCount);
+        // The server's slip count when it sends one; otherwise the same workers' change applied to what we showed.
+        setRotateSlips(apiErrorNumber(err, 'slip_count') ?? Math.max(serverCount, rotateSlips + serverCount - rotateCount));
         setRotateInput('');
         setRotateStatus(`The number of PINs that will change is ${serverCount}. Type ROTATE ${serverCount} to confirm.`);
       } else if (pinsMayHaveChanged(err)) {
@@ -677,7 +681,7 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
           <DialogHeader>
             <DialogTitle>Rotate all PINs?</DialogTitle>
             <DialogDescription>
-              Every active worker gets a new PIN, including any who don’t have one yet. {rotateCount} current {rotateCount === 1 ? 'PIN stops' : 'PINs stop'} working right away, and you’ll need to hand out {rotateSlipCount} new {rotateSlipCount === 1 ? 'slip' : 'slips'}.{skippedForLimit > 0 ? ` ${skippedForLimit} more ${skippedForLimit === 1 ? 'worker has' : 'workers have'} no PIN and PIN only is full.` : ''}
+              Every active worker who isn’t setting their own PIN gets a new PIN, including any who don’t have one yet. {rotateCount} current {rotateCount === 1 ? 'PIN stops' : 'PINs stop'} working right away, and you’ll need to hand out {rotateSlips} new {rotateSlips === 1 ? 'slip' : 'slips'}.{skippedForLimit > 0 ? ` ${skippedForLimit} more ${skippedForLimit === 1 ? 'worker has' : 'workers have'} no PIN and PIN only is full.` : ''}
             </DialogDescription>
           </DialogHeader>
           <form

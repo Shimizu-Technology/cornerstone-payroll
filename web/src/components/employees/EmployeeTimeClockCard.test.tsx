@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { ApiError } from '@/services/api';
@@ -17,8 +17,6 @@ vi.mock('@/services/timekeeping-kiosks', () => ({
 }));
 vi.mock('@/services/timekeeping-assignments', () => ({ timekeepingAssignmentsApi: { getWorkspace: vi.fn(), assignWorker: vi.fn() } }));
 vi.mock('@/services/module-switches', () => ({ moduleSwitchesApi: { get: vi.fn() } }));
-const appAccess = vi.hoisted(() => ({ employee: vi.fn() }));
-vi.mock('@/services/employee-app-rollout-api', () => ({ employeeAppRolloutApi: () => appAccess }));
 
 import { moduleSwitchesApi } from '@/services/module-switches';
 import type { EmployeeTimeClockApi } from './employee-time-clock-api';
@@ -27,17 +25,16 @@ const employee = { id: 21, company_id: 1, first_name: 'Ana', last_name: 'Cruz', 
 const credential = { id: 'c1', employee_id: '21', worker_code: '1101', status: 'active' as const, configured_at: '2026-12-01T00:00:00Z', disabled_at: null, locked_until: null, pin_assigned: true };
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); window.location.hash = ''; });
-beforeEach(() => { appAccess.employee.mockResolvedValue({ data: { status: 'not_invited' } }); });
 
 function renderCard(): void {
   render(<FeedbackProvider><MemoryRouter><EmployeeTimeClockCard employee={employee} enabled canEdit /></MemoryRouter></FeedbackProvider>);
 }
 
-function pinOnlyWorkspace(): void {
+function pinOnlyWorkspace(appStatus?: 'active' | 'invited' | 'not_invited' | 'inactive'): void {
   vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ modules: [{ key: 'timekeeping.phone_clock', on: true }] } as never);
   vi.mocked(timekeepingKiosksApi.getWorkspace).mockResolvedValue({
     company_id: 1, module_open: true, sites: [], devices: [], settings: { identification_mode: 'pin_only', break_types: [] },
-    workers: [{ employee_id: '21', full_name: 'Ana Cruz', status: 'active', credential: null, assigned_sites: [] }],
+    workers: [{ employee_id: '21', full_name: 'Ana Cruz', status: 'active', credential: null, assigned_sites: [], ...(appStatus ? { employee_app_status: appStatus } : {}) }],
   });
   vi.mocked(timekeepingAssignmentsApi.getWorkspace).mockResolvedValue({
     company_id: 1, timezone: 'Pacific/Guam', workweek_starts_on_weekday: 1,
@@ -190,13 +187,12 @@ describe('EmployeeTimeClockCard', () => {
       id: 1, employee_id: 21, version: 1, status: 'active', assigned_at: '2026-12-01T00:00:00Z', assigned_by_name: null, superseded_at: null,
       flexible_hours: false, schedule: null, review_group: null, sites: [{ ...site(5, 'Main'), is_primary: true }], work_categories: [], ...extra,
     });
-    const hubWorkspace = (appStatus: string = 'active'): void => {
-      pinOnlyWorkspace();
-      appAccess.employee.mockResolvedValue({ data: { status: appStatus } });
+    const hubWorkspace = (appStatus: 'active' | 'invited' | 'not_invited' | 'inactive' = 'active'): void => {
+      pinOnlyWorkspace(appStatus);
       vi.mocked(timekeepingAssignmentsApi.getWorkspace).mockResolvedValue(catalogWorkspace(assigned()));
     };
 
-    it('says whether the worker can set their own PIN in the employee app', async () => {
+    it('says whether the worker can set their own PIN, from the status the server worked out', async () => {
       hubWorkspace('active');
       renderCard();
       expect((await screen.findByTestId('time-clock-app-readiness')).textContent).toContain('My info → Time clock PIN');
@@ -204,11 +200,17 @@ describe('EmployeeTimeClockCard', () => {
       hubWorkspace('not_invited');
       renderCard();
       expect((await screen.findByTestId('time-clock-app-readiness')).textContent).toContain('Kiosk only for now');
+      cleanup();
+      // Signed up but switched off or locked: never described as ready to self-set.
+      hubWorkspace('inactive');
+      renderCard();
+      const line = (await screen.findByTestId('time-clock-app-readiness')).textContent ?? '';
+      expect(line).toContain('Not available for a self-set PIN');
+      expect(line).not.toContain('My info → Time clock PIN');
     });
 
-    it('still shows the card when the employee app status cannot be read', async () => {
-      hubWorkspace();
-      appAccess.employee.mockRejectedValue(new Error('nope'));
+    it('shows no app readiness line when the server sends no status, and makes no extra app request', async () => {
+      pinOnlyWorkspace();
       renderCard();
       expect(await screen.findByText('Needs a PIN')).toBeTruthy();
       expect(screen.queryByTestId('time-clock-app-readiness')).toBeNull();
@@ -250,6 +252,61 @@ describe('EmployeeTimeClockCard', () => {
       }));
       expect(await screen.findByText('Sites and schedule saved for Ana Cruz.')).toBeTruthy();
       expect(await screen.findByText('Main, Annex (primary)')).toBeTruthy();
+    });
+
+    it('does not save over a change someone else made while the form was open', async () => {
+      hubWorkspace();
+      renderCard();
+      await userEvent.click(await screen.findByRole('button', { name: 'Edit sites and schedule' }));
+      // Meanwhile another operator moves Ana to the Clinic leads group (a new revision).
+      vi.mocked(timekeepingAssignmentsApi.getWorkspace).mockResolvedValue(catalogWorkspace(assigned({
+        version: 2, review_group: { id: 3, name: 'Clinic leads', code: null, status: 'active', archived_at: null },
+      })));
+      await userEvent.click(screen.getByLabelText('Annex'));
+      await userEvent.click(screen.getByRole('button', { name: 'Save sites and schedule' }));
+      expect((await screen.findByRole('status', { name: '' })).textContent).toContain('Someone else changed Ana Cruz’s sites or schedule');
+      expect(timekeepingAssignmentsApi.assignWorker).not.toHaveBeenCalled();
+      // The form now shows the latest server state, not the edit that would have overwritten it.
+      expect((screen.getByLabelText('Review group') as HTMLSelectElement).value).toBe('3');
+      expect((screen.getByLabelText('Annex') as HTMLInputElement).checked).toBe(false);
+
+      vi.mocked(timekeepingAssignmentsApi.assignWorker).mockResolvedValue({ assignment: assigned({ version: 3 }) } as never);
+      await userEvent.click(screen.getByRole('button', { name: 'Save sites and schedule' }));
+      await waitFor(() => expect(timekeepingAssignmentsApi.assignWorker).toHaveBeenCalledWith(21, expect.objectContaining({ review_group_id: 3, site_ids: [5] })));
+    });
+
+    it('asks again instead of silently saving a smaller set when a chosen site was archived', async () => {
+      hubWorkspace();
+      vi.mocked(timekeepingAssignmentsApi.getWorkspace).mockResolvedValue(catalogWorkspace(assigned({
+        sites: [{ ...site(5, 'Main'), is_primary: true }, { ...site(6, 'Annex'), is_primary: false }],
+      })));
+      renderCard();
+      await userEvent.click(await screen.findByRole('button', { name: 'Edit sites and schedule' }));
+      // Annex is archived by someone else after the form opened; the assignment itself is unchanged.
+      const archived = catalogWorkspace(assigned({ sites: [{ ...site(5, 'Main'), is_primary: true }, { ...site(6, 'Annex'), is_primary: false }] })) as unknown as { sites: Array<{ id: number; status: string }> };
+      archived.sites = archived.sites.map((row) => (row.id === 6 ? { ...row, status: 'archived' } : row));
+      vi.mocked(timekeepingAssignmentsApi.getWorkspace).mockResolvedValue(archived as never);
+      await userEvent.click(screen.getByRole('button', { name: 'Save sites and schedule' }));
+      expect((await screen.findByRole('status', { name: '' })).textContent).toContain('Annex is no longer active');
+      expect(timekeepingAssignmentsApi.assignWorker).not.toHaveBeenCalled();
+      expect(screen.queryByLabelText('Annex')).toBeNull();
+
+      vi.mocked(timekeepingAssignmentsApi.assignWorker).mockResolvedValue({ assignment: assigned() } as never);
+      await userEvent.click(screen.getByRole('button', { name: 'Save sites and schedule' }));
+      await waitFor(() => expect(timekeepingAssignmentsApi.assignWorker).toHaveBeenCalledWith(21, expect.objectContaining({ site_ids: [5], primary_site_id: 5 })));
+    });
+
+    it('never submits an empty site list when the only chosen site was archived', async () => {
+      hubWorkspace();
+      renderCard();
+      await userEvent.click(await screen.findByRole('button', { name: 'Edit sites and schedule' }));
+      const archived = catalogWorkspace(assigned()) as unknown as { sites: Array<{ id: number; status: string }> };
+      archived.sites = archived.sites.map((row) => (row.id === 5 ? { ...row, status: 'archived' } : row));
+      vi.mocked(timekeepingAssignmentsApi.getWorkspace).mockResolvedValue(archived as never);
+      await userEvent.click(screen.getByRole('button', { name: 'Save sites and schedule' }));
+      expect((await screen.findByRole('status', { name: '' })).textContent).toContain('Main is no longer active');
+      expect(timekeepingAssignmentsApi.assignWorker).not.toHaveBeenCalled();
+      expect((screen.getByRole('button', { name: 'Save sites and schedule' }) as HTMLButtonElement).disabled).toBe(true);
     });
 
     it('scrolls to itself when the page opens at #time-clock', async () => {

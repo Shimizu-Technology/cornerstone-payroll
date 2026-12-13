@@ -4,8 +4,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { ApiError } from '@/services/api';
-import type { EmployeeAppStatus } from '@/services/employee-app-rollout-api';
-import type { AdminKioskCredential, KioskIdentificationMode, KioskPinMode } from '@/services/timekeeping-kiosks';
+import type { AdminKioskCredential, KioskIdentificationMode, KioskPinMode, KioskWorkerAppStatus } from '@/services/timekeeping-kiosks';
 import type {
   TimekeepingReviewGroup,
   TimekeepingSchedule,
@@ -48,6 +47,11 @@ interface AssignmentDraft {
 const EMPTY_CATALOG: Catalog = { sites: [], reviewGroups: [], workCategories: [], schedules: [] };
 const HASH = '#time-clock';
 
+/** Which saved revision of the assignment this is; any change by anyone creates a new one. */
+function assignmentStamp(assignment: TimekeepingWorkerAssignment | null): string {
+  return assignment ? `${assignment.id}:${assignment.version}` : 'none';
+}
+
 function isHiddenFailure(failure: unknown): boolean {
   return failure instanceof ApiError && (failure.status === 403 || failure.status === 404);
 }
@@ -70,7 +74,9 @@ function draftFrom(assignment: TimekeepingWorkerAssignment | null, catalog: Cata
   };
 }
 
-function appReadiness(status: EmployeeAppStatus | null): { label: string; detail: string } | null {
+// From the kiosk roster's employee_app_status, which the server works out with the same test the
+// "Let them set it in the app" choice applies, so this line and that choice always agree.
+function appReadiness(status: KioskWorkerAppStatus | null): { label: string; detail: string } | null {
   switch (status) {
     case null:
       return null;
@@ -78,11 +84,8 @@ function appReadiness(status: EmployeeAppStatus | null): { label: string; detail
       return { label: 'Active', detail: 'They can set or change their own PIN in the employee app under My info → Time clock PIN.' };
     case 'invited':
       return { label: 'Invited, not signed up yet', detail: 'They can set their own PIN once they finish signing up. Until then, type or generate one.' };
-    case 'locked':
-      return { label: 'Sign-up locked', detail: 'Unlock their sign-up in the Employee app card above, or type or generate a PIN for now.' };
-    case 'former':
-    case 'revoked':
-      return { label: 'App access is off', detail: 'This worker uses the shared time clock only. Type or generate a PIN for them.' };
+    case 'inactive':
+      return { label: 'Not available for a self-set PIN', detail: 'Their app sign-in is off, locked or not allowed right now, so type or generate a PIN for them.' };
     default:
       return { label: 'Not invited', detail: 'Kiosk only for now. Invite them in the Employee app card above to let them set their own PIN.' };
   }
@@ -101,7 +104,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
   const [assignment, setAssignment] = useState<TimekeepingWorkerAssignment | null>(null);
   const [draft, setDraft] = useState<AssignmentDraft | null>(null);
   const [editingAssignment, setEditingAssignment] = useState(false);
-  const [appStatus, setAppStatus] = useState<EmployeeAppStatus | null>(null);
+  const [appStatus, setAppStatus] = useState<KioskWorkerAppStatus | null>(null);
   const [pinChoice, setPinChoice] = useState<KioskPinMode>('worker_self_set');
   const [workerCode, setWorkerCode] = useState('');
   const [pin, setPin] = useState('');
@@ -110,6 +113,8 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [assignmentError, setAssignmentError] = useState<string | null>(null);
+  // Asks the manager to look again before saving: what they were editing changed underneath them.
+  const [assignmentNotice, setAssignmentNotice] = useState<string | null>(null);
   const [issuedPin, setIssuedPin] = useState<{ pin: string; workerCode: string | null } | null>(null);
   const [moduleOn, setModuleOn] = useState<boolean | null>(null);
   const [hidden, setHidden] = useState(false);
@@ -128,11 +133,9 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
       if (!isLive()) return;
       setModuleOn(active);
       if (!active) return;
-      const [kiosks, assignments, app] = await Promise.all([
+      const [kiosks, assignments] = await Promise.all([
         adapter.getKioskWorkspace(),
         adapter.getAssignmentsWorkspace(),
-        // Whether they have an app login is a nicety; the card works without it.
-        adapter.getEmployeeAppStatus ? adapter.getEmployeeAppStatus(employee.company_id, employee.id).catch(() => null) : Promise.resolve(null),
       ]);
       if (!isLive()) return;
       const worker = kiosks.workers.find((row) => Number(row.employee_id) === employee.id);
@@ -152,7 +155,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
       setDraft(draftFrom(current, nextCatalog));
       // A worker with no site yet goes straight to choosing one.
       setEditingAssignment((open) => open || ((current?.sites.length ?? 0) === 0 && nextCatalog.sites.length > 0));
-      setAppStatus(app);
+      setAppStatus(worker?.employee_app_status ?? null);
       setWorkerCode(nextCredential?.worker_code ?? suggestWorkerCode(kiosks.workers));
       if (nextMode !== 'pin_only') {
         setPinChoice((currentChoice) => (currentChoice === 'generate' ? 'worker_self_set' : currentChoice));
@@ -249,8 +252,10 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
     if (!draft || saving) return;
     setSaving(true);
     setAssignmentError(null);
+    setAssignmentNotice(null);
     try {
-      // Re-read the catalog right before saving so a site, group or category archived meanwhile is never sent.
+      // Read the latest right before saving, so we never save over another operator's change
+      // or send something that was archived while this form was open.
       const fresh = await adapter.getAssignmentsWorkspace();
       const freshCatalog: Catalog = {
         sites: fresh.sites.filter((site) => site.status === 'active'),
@@ -258,15 +263,36 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
         workCategories: fresh.work_categories.filter((category) => category.status === 'active'),
         schedules: fresh.schedules.filter((schedule) => schedule.status === 'active'),
       };
+      const freshAssignment = fresh.workers.find((row) => row.employee_id === employee.id)?.assignment ?? null;
+      if (assignmentStamp(freshAssignment) !== assignmentStamp(assignment)) {
+        setAssignment(freshAssignment);
+        setCatalog(freshCatalog);
+        setDraft(draftFrom(freshAssignment, freshCatalog));
+        setAssignmentNotice(`Someone else changed ${workerName}’s sites or schedule while you were editing. The form now shows the latest setup. Review it, then click Save again.`);
+        return;
+      }
+
       const has = (rows: Array<{ id: number }>, id: number): boolean => rows.some((row) => row.id === id);
-      const siteIds = draft.siteIds.filter((id) => has(freshCatalog.sites, id));
-      const primarySiteId = draft.primarySiteId !== null && siteIds.includes(draft.primarySiteId) ? draft.primarySiteId : (siteIds[0] ?? null);
+      const gone: string[] = [];
+      const nameOf = (rows: Array<{ id: number; name: string }>, id: number): string => rows.find((row) => row.id === id)?.name ?? `#${id}`;
+      const siteIds = draft.siteIds.filter((id) => has(freshCatalog.sites, id) || !gone.push(nameOf(catalog.sites, id)));
+      const categoryIds = draft.categoryIds.filter((id) => has(freshCatalog.workCategories, id) || !gone.push(nameOf(catalog.workCategories, id)));
+      const groupId = draft.groupId && !has(freshCatalog.reviewGroups, Number(draft.groupId)) ? (gone.push(nameOf(catalog.reviewGroups, Number(draft.groupId))), '') : draft.groupId;
+      const scheduleId = draft.scheduleId && !has(freshCatalog.schedules, Number(draft.scheduleId)) ? (gone.push(nameOf(catalog.schedules, Number(draft.scheduleId))), '') : draft.scheduleId;
+      if (gone.length > 0) {
+        const primarySiteId = draft.primarySiteId !== null && siteIds.includes(draft.primarySiteId) ? draft.primarySiteId : (siteIds[0] ?? null);
+        setCatalog(freshCatalog);
+        setDraft({ ...draft, siteIds, primarySiteId, categoryIds, groupId, scheduleId });
+        setAssignmentNotice(`${gone.join(', ')} ${gone.length === 1 ? 'is' : 'are'} no longer active, so ${gone.length === 1 ? 'it was' : 'they were'} taken out of the form. Confirm your choices, then click Save again.`);
+        return;
+      }
+
       const saved = await adapter.assignWorker(employee.id, {
-        schedule_id: draft.scheduleId && has(freshCatalog.schedules, Number(draft.scheduleId)) ? Number(draft.scheduleId) : null,
-        review_group_id: draft.groupId && has(freshCatalog.reviewGroups, Number(draft.groupId)) ? Number(draft.groupId) : null,
+        schedule_id: scheduleId ? Number(scheduleId) : null,
+        review_group_id: groupId ? Number(groupId) : null,
         site_ids: siteIds,
-        primary_site_id: primarySiteId,
-        work_category_ids: draft.categoryIds.filter((id) => has(freshCatalog.workCategories, id)),
+        primary_site_id: draft.primarySiteId !== null && siteIds.includes(draft.primarySiteId) ? draft.primarySiteId : (siteIds[0] ?? null),
+        work_category_ids: categoryIds,
         flexible_hours: draft.flexibleHours,
       });
       setAssignment(saved.assignment);
@@ -409,7 +435,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
                 <dd className="min-w-0 break-words text-neutral-800">{scheduleText}</dd>
               </dl>
               {canEdit && draft && !editingAssignment && (
-                <Button type="button" variant="outline" disabled={saving} onClick={() => { setDraft(draftFrom(assignment, catalog)); setAssignmentError(null); setEditingAssignment(true); }}>
+                <Button type="button" variant="outline" disabled={saving} onClick={() => { setDraft(draftFrom(assignment, catalog)); setAssignmentError(null); setAssignmentNotice(null); setEditingAssignment(true); }}>
                   Edit sites and schedule
                 </Button>
               )}
@@ -497,11 +523,12 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
                       ))}
                     </fieldset>
                   )}
+                  {assignmentNotice && <p role="status" className="rounded-md bg-amber-50 p-3 text-sm text-amber-900">{assignmentNotice}</p>}
                   {assignmentError && <p role="alert" className="text-sm text-red-700">{assignmentError}</p>}
                   <div className="flex flex-wrap gap-2">
                     <Button type="submit" disabled={saving || draft.siteIds.length === 0}>{saving ? 'Saving…' : 'Save sites and schedule'}</Button>
                     {(assignment?.sites.length ?? 0) > 0 && (
-                      <Button type="button" variant="ghost" disabled={saving} onClick={() => { setEditingAssignment(false); setDraft(draftFrom(assignment, catalog)); setAssignmentError(null); }}>
+                      <Button type="button" variant="ghost" disabled={saving} onClick={() => { setEditingAssignment(false); setDraft(draftFrom(assignment, catalog)); setAssignmentError(null); setAssignmentNotice(null); }}>
                         Cancel
                       </Button>
                     )}

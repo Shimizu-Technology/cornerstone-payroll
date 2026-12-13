@@ -1,5 +1,4 @@
 import { moduleSwitchesApi } from '@/services/module-switches';
-import { employeeAppRolloutApi, type EmployeeAppStatus } from '@/services/employee-app-rollout-api';
 import { timekeepingAssignmentsApi, type TimekeepingAssignmentsWorkspace, type TimekeepingWorkerAssignment } from '@/services/timekeeping-assignments';
 import {
   timekeepingKiosksApi,
@@ -43,8 +42,6 @@ export interface EmployeeTimeClockApi {
   disableWorkerCredential: (employeeId: string) => Promise<unknown>;
   unlockWorkerCredential: (employeeId: string) => Promise<unknown>;
   checkWorkerPin: typeof timekeepingKiosksApi.checkWorkerPin;
-  /** The worker's employee app account, so the card can say whether they can set their own PIN. Optional. */
-  getEmployeeAppStatus?: (companyId: number, employeeId: number) => Promise<EmployeeAppStatus>;
 }
 
 /** Cornerstone staff. Each call looks the service up when it runs, so tests can swap the services. */
@@ -67,10 +64,6 @@ export const staffEmployeeTimeClockApi: EmployeeTimeClockApi = {
   disableWorkerCredential: (employeeId) => timekeepingKiosksApi.disableWorkerCredential(employeeId),
   unlockWorkerCredential: (employeeId) => timekeepingKiosksApi.unlockWorkerCredential(employeeId),
   checkWorkerPin: (employeeId, pin) => timekeepingKiosksApi.checkWorkerPin(employeeId, pin),
-  getEmployeeAppStatus: async (companyId, employeeId) => {
-    const { data } = await employeeAppRolloutApi(companyId, 'admin').employee(employeeId);
-    return data.status;
-  },
 };
 
 /**

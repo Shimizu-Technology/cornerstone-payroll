@@ -310,6 +310,25 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
       )
     end
 
+    it "does not let a credential on a worker who is no longer eligible block the switch, but still counts duplicates across all credentials" do
+      update_settings!(identification_mode: "worker_code_and_pin")
+      kiosk = Timekeeping::Kiosk.new
+      TenantScope.with_company(company.id) do
+        kiosk.configure_worker_credential!(company: company, employee_id: employee_a.id, worker_code: "1101", pin: "2468", authorize: auth)
+        kiosk.configure_worker_credential!(company: company, employee_id: employee_b.id, worker_code: "1102", pin: "2468", authorize: auth)
+      end
+      employee_b.update_columns(status: "terminated")
+
+      # Only the eligible worker is missing a digest; Give PINs can fix exactly that.
+      body = update_settings!({ identification_mode: "pin_only" }, status: :conflict)
+      expect(body).to include("code" => "pin_only_blocked", "missing_digest_count" => 1, "duplicate_digest_count" => 0)
+      post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: {}.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.fetch("pins").map { |slip| slip.fetch("employee_id") })
+        .to contain_exactly(employee_a.id.to_s, employee_other_site.id.to_s)
+      expect(update_settings!(identification_mode: "pin_only")).to include("settings" => include("identification_mode" => "pin_only"))
+    end
+
     it "refuses a switch to PIN only with duplicate digests" do
       update_settings!(identification_mode: "worker_code_and_pin")
       post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: {}.to_json, headers: admin_headers
@@ -739,11 +758,46 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
       expect([ credential_for(employee_a).pin_lookup_digest, credential_for(employee_b).pin_lookup_digest ]).to eq(eligible_digest_before)
     end
 
-    it "treats a worker whose termination date has passed as ineligible" do
-      employee_b.update_columns(termination_date: Date.current)
+    it "gives nothing to a worker whose termination date has passed, even with an active credential" do
+      assign_pin!(employee_a)
+      employee_a.update_columns(termination_date: Date.current - 1.day)
+      digest_before = credential_for(employee_a).pin_lookup_digest
+
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      # Ben and Lina have no credential yet; Ana is out of both the PIN and the rotation counts.
+      expect(response.parsed_body.fetch("bulk_pins")).to include(
+        "repair_count" => 0, "create_count" => 2, "rotate_count" => 0, "rotate_slip_count" => 2
+      )
+
+      post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: { rotate_valid: true, confirm: "ROTATE 1" }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "rotation_confirmation_mismatch", "valid_pin_count" => 0, "slip_count" => 2)
+
+      body = give_pins!
+      expect(body.fetch("pins").map { |slip| slip.fetch("employee_id") })
+        .to contain_exactly(employee_b.id.to_s, employee_other_site.id.to_s)
+      expect(credential_for(employee_a).pin_lookup_digest).to eq(digest_before)
+    end
+
+    it "re-issues an eligible worker whose PIN is shared with a terminated worker's active credential" do
+      assign_pin!(employee_a)
+      assign_pin!(employee_b)
+      employee_b.update_columns(status: "terminated")
+      # Duplicates can't exist under the unique index; drop it to prove the check.
+      ActiveRecord::Base.connection.execute("DROP INDEX idx_tk_kiosk_creds_pin_lookup")
+      shared_digest = credential_for(employee_a).pin_lookup_digest
+      TenantScope.with_company(company.id) { credential_for(employee_b).update_columns(pin_lookup_digest: shared_digest) }
+
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      expect(response.parsed_body.fetch("bulk_pins")).to include("repair_count" => 1, "rotate_count" => 0)
+
       body = give_pins!
       expect(body.fetch("pins").map { |slip| slip.fetch("employee_id") })
         .to contain_exactly(employee_a.id.to_s, employee_other_site.id.to_s)
+      expect(credential_for(employee_a).pin_lookup_digest).to be_present
+      expect(credential_for(employee_a).pin_lookup_digest).not_to eq(shared_digest)
+      expect(credential_for(employee_b).pin_lookup_digest).to eq(shared_digest)
     end
 
     it "stops at the PIN-only limit and reports who was skipped" do

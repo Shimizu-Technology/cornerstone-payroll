@@ -1397,7 +1397,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       fireEvent.click(screen.getByRole('button', { name: /Rotate all PINs/ }));
       const dialog = await screen.findByRole('dialog');
       expect(within(dialog).getByRole('button', { name: 'Rotate 1 PIN' })).toBeTruthy();
-      expect(dialog.textContent).toContain('Every active worker gets a new PIN, including any who don’t have one yet.');
+      expect(dialog.textContent).toContain('Every active worker who isn’t setting their own PIN gets a new PIN, including any who don’t have one yet.');
       expect(dialog.textContent).toContain('1 current PIN stops working right away');
       expect(dialog.textContent).toContain('hand out 2 new slips');
       const submit = within(dialog).getByRole('button', { name: 'Rotate 1 PIN' });

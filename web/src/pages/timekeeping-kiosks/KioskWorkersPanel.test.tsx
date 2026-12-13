@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AdminKioskCredential, AdminKioskWorkerRow, KioskBulkPinsPreview, TimekeepingKiosksWorkspace } from '@/services/timekeeping-kiosks';
+import { ApiError } from '@/services/api';
 import { KioskWorkersPanel, type KioskWorkersApi } from './KioskWorkersPanel';
 
 const credential = (overrides: Partial<AdminKioskCredential> = {}): AdminKioskCredential => ({
@@ -193,5 +194,21 @@ describe('KioskWorkersPanel bulk PINs match the server', () => {
     const dialog = screen.getByRole('dialog');
     expect(dialog.textContent).toContain('1 current PIN stops working right away');
     expect(dialog.textContent).toContain('hand out 2 new slips');
+  });
+
+  it('refreshes the slip count with the PIN count when the server corrects the rotate confirmation', async () => {
+    const rotate = vi.fn().mockRejectedValue(Object.assign(new ApiError('Type ROTATE 3 to give every worker a new PIN.', 422, undefined, {
+      code: 'rotation_confirmation_mismatch', valid_pin_count: 3, slip_count: 5,
+    })));
+    const api = { assignAllWorkerPins: rotate } as unknown as KioskWorkersApi;
+    renderPanel(withPreview([worker('21', 'Ana Cruz', credential())], preview({ rotate_count: 1, rotate_slip_count: 2 })), { api });
+    fireEvent.click(screen.getByRole('button', { name: /Rotate all PINs/ }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('hand out 2 new slips');
+    fireEvent.change(within(dialog).getByLabelText(/Type ROTATE 1 to confirm/), { target: { value: 'ROTATE 1' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Rotate 1 PIN' }));
+    await waitFor(() => expect(within(dialog).getByTestId('rotate-status').textContent).toContain('ROTATE 3'));
+    expect(dialog.textContent).toContain('3 current PINs stop working right away');
+    expect(dialog.textContent).toContain('hand out 5 new slips');
   });
 });

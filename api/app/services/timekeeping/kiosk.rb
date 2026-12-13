@@ -933,7 +933,7 @@ module Timekeeping
         valid_count = plan[:valid_count]
         if rotate && confirm != "ROTATE #{valid_count}"
           raise ValidationError.new("rotation_confirmation_mismatch", "Type ROTATE #{valid_count} to give every worker a new PIN.",
-            details: { "valid_pin_count" => valid_count })
+            details: { "valid_pin_count" => valid_count, "slip_count" => bulk_pin_summary(plan)[:rotate_slip_count] })
         end
 
         slips = (rotate ? eligible_credentials : needing).filter_map do |candidate|
@@ -941,7 +941,8 @@ module Timekeeping
           employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: candidate.employee_id)
           TimekeepingClockSubject.where(company_id: locked_company.id).lock("FOR UPDATE").find_by(id: candidate.clock_subject_id)
           credential = TimekeepingKioskWorkerCredential.where(company_id: locked_company.id).lock("FOR UPDATE").find_by(id: candidate.id)
-          next unless employee && employee_eligible_for_kiosk?(employee, now) && credential&.active? && !credential.pin_self_set_pending?
+          # Eligibility is rechecked with the clock as of now: the locks above can wait.
+          next unless employee && employee_eligible_for_kiosk?(employee, Time.current) && credential&.active? && !credential.pin_self_set_pending?
 
           pin = KioskPinLookup.generate!(company_id: locked_company.id)
           credential.update!(system_pin_attributes(locked_company, pin, actor: actor, now: now))
@@ -4404,7 +4405,14 @@ module Timekeeping
           details: { "active_count" => active_count, "limit" => KioskSettings::PIN_ONLY_LIMIT })
       end
 
-      missing = active.where(pin_lookup_digest: nil, pin_self_set_pending: false).count
+      # A worker who is no longer eligible can't sign in and isn't given a PIN by "Give PINs", so a
+      # credential left on one never blocks the switch. Duplicates still count across every active
+      # credential, since the unique PIN lookup spans them all.
+      today = PayrollBusinessClock.date_for(Time.current)
+      eligible_employee_ids = Employee.where(company_id: locked_company.id, status: "active")
+        .where("employees.termination_date IS NULL OR employees.termination_date > ?", today)
+        .select(:id)
+      missing = active.where(pin_lookup_digest: nil, pin_self_set_pending: false, employee_id: eligible_employee_ids).count
       duplicate = active.where.not(pin_lookup_digest: nil)
         .group(:pin_lookup_key_version, :pin_lookup_digest)
         .having("count(*) > 1")
@@ -4603,7 +4611,9 @@ module Timekeeping
       active_credentials = TimekeepingKioskWorkerCredential.active.where(company_id: company.id).order(:id).to_a
       credentialed_ids = TimekeepingKioskWorkerCredential.where(company_id: company.id).pluck(:employee_id).to_set
       eligible_credentials = active_credentials.select { |credential| eligible_ids.include?(credential.employee_id) && !credential.pin_self_set_pending? }
-      duplicate_keys = eligible_credentials.select(&:pin_assigned?)
+      # A PIN shared with any active credential is a duplicate, even one on a worker who is no longer
+      # eligible, the same test the switch to PIN only applies. Only eligible workers are given new PINs.
+      duplicate_keys = active_credentials.select(&:pin_assigned?)
         .group_by { |credential| [ credential.pin_lookup_key_version, credential.pin_lookup_digest ] }
         .select { |_key, group| group.size > 1 }
         .keys
@@ -4650,7 +4660,7 @@ module Timekeeping
 
         # Worker lock order, as sign-in and punches take it.
         employee = Employee.where(company_id: locked_company.id).lock("FOR SHARE").find_by(id: employee_id)
-        next unless employee_eligible_for_kiosk?(employee, now)
+        next unless employee_eligible_for_kiosk?(employee, Time.current)
 
         subject = lock_clock_subject!(locked_company, employee, create_if_missing: true)
         next if TimekeepingKioskWorkerCredential.where(company_id: locked_company.id, employee_id: employee.id).lock("FOR UPDATE").exists?
