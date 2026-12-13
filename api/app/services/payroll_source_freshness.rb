@@ -108,16 +108,16 @@ class PayrollSourceFreshness
   # Shifts dated in the range, shifts whose raw or corrected clock interval
   # overlaps it (an overnight shift that began the day before), and shifts a
   # correction moves into it. `subject_ids` may be an array or a subquery.
-  # `with_work_only` leaves out a shift whose only tie to the range is a
-  # clock-out date: one that ends at the opening midnight pays nothing in it.
+  # `with_work_only` leaves out a shift whose only tie to the range is a raw or
+  # corrected clock-out date: one that ends at the opening midnight pays nothing in it.
   def self.shifts_touching_dates(company_id, subject_ids, starts_on, ends_on, with_work_only: false)
     window_start, = Timekeeping::PolicyEvaluator.guam_day_bounds(starts_on)
     _, window_end = Timekeeping::PolicyEvaluator.guam_day_bounds(ends_on)
     shifts = TimekeepingShift.where(company_id: company_id, clock_subject_id: subject_ids)
     overlapping = shifts.overlapping_raw_or_effective_interval(window_start, window_end).pluck("timekeeping_shifts.id")
+    corrected_out_clause = with_work_only ? "" : " OR corrected_clock_out_work_date BETWEEN :from AND :to"
     corrected = TimekeepingShiftCorrection.where(company_id: company_id, clock_subject_id: subject_ids)
-      .where("corrected_clock_in_work_date BETWEEN :from AND :to OR corrected_clock_out_work_date BETWEEN :from AND :to",
-        from: starts_on, to: ends_on)
+      .where("corrected_clock_in_work_date BETWEEN :from AND :to#{corrected_out_clause}", from: starts_on, to: ends_on)
       .select(:shift_id)
     clock_out_clause = with_work_only ? "" : "OR clock_out_work_date BETWEEN :from AND :to "
     shifts.where("clock_in_work_date BETWEEN :from AND :to #{clock_out_clause}OR id IN (:corrected) " \

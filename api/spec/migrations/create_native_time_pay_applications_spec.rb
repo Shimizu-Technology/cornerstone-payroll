@@ -116,6 +116,37 @@ RSpec.describe CreateNativeTimePayApplications do
       end
     end
 
+    it "keeps a native clock day off an allocation labeled as another ledger even on an applied Payroll time item" do
+      setup = native_pay_setup!(company, admin)
+      ana = native_pay_employee!(company, admin, setup[:group], first_name: "Ana")
+      approved_native_shifts!(company: company, employee: ana, admin: admin, setup: setup,
+        dates: (7..11).map { |day| Date.new(2026, 12, day) })
+      authorize_native_pay!(company, admin)
+      period = native_pay_period!(company)
+      ensure_verified_test_tax_years(2026)
+      apply_native_time!(period, admin)
+
+      TenantScope.with_company(company.id) do
+        item = period.payroll_items.find_by!(employee_id: ana.id)
+        native = item.payroll_time_allocations.native_clock.order(:work_date).first
+        other = item.payroll_time_allocations.native_clock.order(:work_date).second
+        # Same applied item, same native day, but labeled as a manual allocation.
+        [ { "ledger_key" => "authoritative", "source" => "manual" },
+          { "ledger_key" => "native_clock", "source" => "manual" },
+          { "ledger_key" => "authoritative", "source" => "native_clock" } ].each do |labels|
+          attributes = other.attributes.except("id", "created_at", "updated_at")
+            .merge("daily_time_record_id" => native.daily_time_record_id, "work_date" => native.work_date).merge(labels)
+          expect { in_savepoint { PayrollTimeAllocation.new(attributes).save!(validate: false) } }
+            .to raise_error(ActiveRecord::CheckViolation)
+        end
+        raw = other.attributes.except("id", "created_at", "updated_at")
+          .merge("daily_time_record_id" => native.daily_time_record_id, "work_date" => native.work_date,
+            "ledger_key" => "authoritative", "source" => "manual")
+        expect { in_savepoint { PayrollTimeAllocation.insert_all!([ raw.symbolize_keys ]) } }
+          .to raise_error(ActiveRecord::CheckViolation, /applied Payroll time/)
+      end
+    end
+
     it "keeps native allocations on the matching item and worker, and holds an item on Payroll time while they exist" do
       setup = native_pay_setup!(company, admin)
       ana = native_pay_employee!(company, admin, setup[:group], first_name: "Ana")

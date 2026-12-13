@@ -531,6 +531,35 @@ RSpec.describe Timekeeping::NativePayApply do
       expect(final.reload.superseded_by_id).to eq(correction.id)
     end
 
+    it "refuses a second correction run that would copy hours whose native days a later run has taken" do
+      void_final!
+      first_redo = TenantScope.with_company(company.id) do
+        PayPeriodCorrectionService.create_correction_run!(source_pay_period: final.reload, actor: admin,
+          reason: "Redo the rehearsal run")
+      end
+      calculate_native_period!(first_redo, admin)
+      TenantScope.with_company(company.id) do
+        native_lifecycle(first_redo.reload, admin).approve!
+        native_lifecycle(first_redo.reload, admin).commit!
+        PayPeriodCorrectionService.void!(authorization: rollback, pay_period: first_redo.reload, actor: admin,
+          reason: "Void the redo too", acknowledge_later_runs: true)
+      end
+      expect(first_redo.reload).to be_voided
+      # The redo copied hours without native claims, so only the first payroll holds them.
+      TenantScope.with_company(company.id) do
+        expect(PayrollTimeAllocation.native_clock.where(payroll_item_id: first_redo.payroll_items.select(:id))).to be_empty
+      end
+      expect(apply_native_time!(regular, admin).replayed).to be(false)
+
+      expect {
+        TenantScope.with_company(company.id) do
+          PayPeriodCorrectionService.create_correction_run!(source_pay_period: first_redo.reload, actor: admin,
+            reason: "Redo the redo")
+        end
+      }.to raise_error(PayPeriodCorrectionService::NativeTimeClaimedError, /already paid on payroll ##{regular.id}/)
+      expect(first_redo.reload.superseded_by_id).to be_nil
+    end
+
     it "keeps the day with the correction run that replaces a voided payroll (void and redo)" do
       void_final!
       correction = TenantScope.with_company(company.id) do
@@ -614,6 +643,25 @@ RSpec.describe Timekeeping::NativePayApply do
     it "does not block on an out-of-scope worker whose shift ended at the opening midnight and paid nothing in the period" do
       raw_shift!(cara, in_at: guam(Date.new(2026, 12, 5), 16), out_at: guam(Date.new(2026, 12, 6), 0),
         in_date: Date.new(2026, 12, 5), out_date: Date.new(2026, 12, 6))
+
+      result = apply_native_time!(period, manager)
+
+      expect(result.replayed).to be(false)
+      expect(items(period).map(&:employee_id)).to eq([ ana.id ])
+    end
+
+    it "does not block on an out-of-scope worker whose corrected shift ends at the opening midnight" do
+      shift = raw_shift!(cara, in_at: guam(Date.new(2026, 12, 5), 16), out_at: guam(Date.new(2026, 12, 5), 23),
+        in_date: Date.new(2026, 12, 5), out_date: Date.new(2026, 12, 5))
+      TenantScope.with_company(company.id) do
+        TimekeepingShiftCorrection.create!(company: company, clock_subject: shift.clock_subject, shift: shift,
+          module_switch: setup[:activation], review_group: other_group, actor_user: admin, revision_number: 1,
+          corrected_clocked_in_at: guam(Date.new(2026, 12, 5), 16), corrected_clocked_out_at: guam(Date.new(2026, 12, 6), 0),
+          corrected_clock_in_work_date: Date.new(2026, 12, 5), corrected_clock_out_work_date: Date.new(2026, 12, 6),
+          corrected_workweek_started_on: Date.new(2026, 11, 29), corrected_worked_seconds: 8 * 3600,
+          reason: "Forgot to clock out at midnight", action_key: "native-pay-midnight-#{SecureRandom.hex(4)}",
+          request_fingerprint: Digest::SHA256.hexdigest("native-pay-midnight"), recorded_at: Time.current)
+      end
 
       result = apply_native_time!(period, manager)
 

@@ -47,8 +47,8 @@ module NativeTimePayGuards
       CREATE OR REPLACE FUNCTION guard_native_clock_payroll_time_allocation() RETURNS trigger
       LANGUAGE plpgsql AS $$
       BEGIN
-        -- The referenced day counts too, so a raw write cannot attach a native
-        -- clock day to an allocation labeled as another ledger.
+        -- The referenced day counts too: a native clock day needs both native labels
+        -- and an applied Payroll time item, so a raw write cannot relabel it.
         IF NEW.ledger_key = 'native_clock' OR NEW.source = 'native_clock' OR EXISTS (
           SELECT 1 FROM daily_time_records referenced_day
           WHERE referenced_day.id = NEW.daily_time_record_id AND referenced_day.ledger_key = 'native_clock'
@@ -57,6 +57,7 @@ module NativeTimePayGuards
             SELECT 1 FROM payroll_items item
             JOIN daily_time_records native_day ON native_day.id = NEW.daily_time_record_id
             WHERE item.id = NEW.payroll_item_id
+              AND NEW.ledger_key = 'native_clock' AND NEW.source = 'native_clock'
               AND item.company_id = NEW.company_id AND item.employee_id = NEW.employee_id
               AND item.hours_source_key = 'payroll_time' AND item.timekeeping_source = 'native_time'
               AND native_day.company_id = NEW.company_id
