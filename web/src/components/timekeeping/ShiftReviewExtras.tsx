@@ -9,6 +9,7 @@ import { formatGuamInstant, readableSummary } from '@/lib/guam-instant';
 import { ApiError } from '@/services/api';
 import {
   timekeepingPeriodLocksApi,
+  clientTimekeepingPeriodLocksApi,
   type TimekeepingPeriodLock,
   type TimekeepingPeriodLocksWorkspace,
 } from '@/services/timekeeping-period-locks';
@@ -193,12 +194,15 @@ export function BulkReviewDialog({ open, status, items, bulkDecide, onClose }: B
 
 /** Locked periods, locking a reviewed range, and the audited unlock. */
 export function PeriodLocksPanel({
+  audience = 'staff',
   onChanged,
   onDialogOpenChange,
 }: {
+  audience?: 'staff' | 'client';
   onChanged: () => void;
   onDialogOpenChange?: (open: boolean) => void;
 }) {
+  const locks = audience === 'client' ? clientTimekeepingPeriodLocksApi : timekeepingPeriodLocksApi;
   const [workspace, setWorkspace] = useState<TimekeepingPeriodLocksWorkspace | null>(null);
   const [hidden, setHidden] = useState(false);
   const [startsOn, setStartsOn] = useState('');
@@ -217,12 +221,12 @@ export function PeriodLocksPanel({
   const load = useCallback(async () => {
     const seq = ++loadSeqRef.current;
     try {
-      const next = await timekeepingPeriodLocksApi.list();
+      const next = await locks.list();
       if (seq === loadSeqRef.current) setWorkspace(next && Array.isArray(next.locks) ? next : null);
     } catch (err) {
       if (seq === loadSeqRef.current && err instanceof ApiError && (err.status === 403 || err.status === 404)) setHidden(true);
     }
-  }, []);
+  }, [locks]);
 
   useEffect(() => {
     void load();
@@ -242,7 +246,7 @@ export function PeriodLocksPanel({
     setSaving(true);
     setError('');
     try {
-      await timekeepingPeriodLocksApi.lock({ action_key: lockKeyRef.current, starts_on: startsOn, ends_on: endsOn, reason: reason.trim() });
+      await locks.lock({ action_key: lockKeyRef.current, starts_on: startsOn, ends_on: endsOn, reason: reason.trim() });
       lockKeyRef.current = generateReviewActionKey('lock');
       setStartsOn('');
       setEndsOn('');
@@ -263,7 +267,7 @@ export function PeriodLocksPanel({
     setSaving(true);
     setUnlockError('');
     try {
-      await timekeepingPeriodLocksApi.unlock(unlockTarget.id, { action_key: unlockKeyRef.current, reason: unlockReason.trim() });
+      await locks.unlock(unlockTarget.id, { action_key: unlockKeyRef.current, reason: unlockReason.trim() });
       setUnlockTarget(null);
       await load();
       onChanged();
@@ -281,7 +285,9 @@ export function PeriodLocksPanel({
       <CardHeader>
         <CardTitle>Locked periods</CardTitle>
         <p className="text-sm text-neutral-600">
-          Lock past dates once shifts are checked so routine edits stop. Only an organization admin can unlock a period or record an audited override inside it.
+          Lock past dates once shifts are checked so routine edits stop. {audience === 'client'
+            ? 'Give a reason to unlock a period or correct a locked shift. Both changes are recorded.'
+            : 'Only an organization admin can unlock a period or record an audited override inside it.'}
         </p>
       </CardHeader>
       <CardContent className="min-w-0 space-y-3">

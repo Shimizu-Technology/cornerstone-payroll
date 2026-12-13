@@ -1,8 +1,8 @@
+import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
 import { useEffect, useRef, useState } from 'react';
 import { KeyRound, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
-  timekeepingKiosksApi,
   type KioskBreakType,
   type KioskIdentificationMode,
   type KioskPairingDurationDays,
@@ -62,6 +62,7 @@ function sameBreaks(a: KioskBreakType[], b: KioskBreakType[]): boolean {
 }
 
 export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange }: KioskSettingsCardProps) {
+  const timekeepingKiosksApi = useKiosksApi();
   const settings = workspace.settings;
   const moduleOpen = workspace.module_open;
   const [mode, setMode] = useState<KioskIdentificationMode>(settings?.identification_mode ?? 'pin_only');

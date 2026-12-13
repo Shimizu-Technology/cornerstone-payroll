@@ -244,3 +244,31 @@ for (const viewport of VIEWPORTS) {
     });
   });
 }
+
+for (const viewport of [...VIEWPORTS, { width: 1280, height: 800 }]) {
+  test(`client manager reviews hours and requests a worker PIN at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await mockPhoneLayoutApi(page, true);
+    const requests: string[] = [];
+    page.on('request', (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path.includes('/timekeeping_')) requests.push(path);
+    });
+
+    for (const route of ['review', 'review?tab=report', 'kiosks?tab=workers']) {
+      await page.goto(`/companies/1/timekeeping-${route}`);
+      await expect(page.getByText('Ana Cruz').filter({ visible: true }).first()).toBeVisible();
+      await expectNoSidewaysScroll(page, route);
+    }
+    await page.getByRole('button', { name: 'Assign PIN', exact: true }).click();
+    await page.getByLabel('Let them set it in the app').check();
+    await expectNoSidewaysScroll(page, 'Assign PIN');
+    const saved = page.waitForResponse('**/timekeeping_kiosks/workers/21/pin');
+    await page.getByRole('button', { name: 'Ask worker to set PIN' }).click();
+    await saved;
+    expect(requests).toContain('/api/v1/client/timekeeping_reviews');
+    expect(requests).toContain('/api/v1/client/timekeeping_workforce_exports');
+    expect(requests).toContain('/api/v1/client/timekeeping_kiosks/workers/21/pin');
+    expect(requests.filter((path) => !path.startsWith('/api/v1/client/'))).toEqual([]);
+  });
+}

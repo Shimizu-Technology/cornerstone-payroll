@@ -1,3 +1,4 @@
+import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { CalendarClock, LockOpen, ShieldAlert } from 'lucide-react';
 import { ArchivedListSection } from '@/components/ui/ArchivedListSection';
@@ -5,7 +6,6 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
-  timekeepingKiosksApi,
   type AdminKioskDevice,
   type TimekeepingKiosksWorkspace,
 } from '@/services/timekeeping-kiosks';
@@ -55,6 +55,7 @@ function formatRevokedAt(iso: string, timeZone?: string): string {
 }
 
 export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRevoke, onNewCode, onDeviceMoved, onBusyChange }: KioskDevicesPanelProps) {
+  const timekeepingKiosksApi = useKiosksApi();
   const now = new Date();
   const timeZoneBySite = new Map(workspace.sites.map((site) => [site.id, site.timezone]));
   const activeSites = workspace.sites.filter((site) => site.status === 'active');

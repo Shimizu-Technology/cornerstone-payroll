@@ -130,6 +130,9 @@ module Api
         summary[:hr_checklists_enabled] = true if @hr_checklists_company_ids&.include?(company.id)
         summary[:form_941x_workspace_available] = true if @form_941x_company_ids&.include?(company.id)
         summary[:firm_ops_enabled] = true if @firm_ops_company_ids&.include?(company.id)
+        if current_user.client?
+          summary[:manage_client_timekeeping] = Timekeeping::ClientAccess.available?(current_user, company, history: true)
+        end
         if @time_menu_company_ids
           summary[:timekeeping_used] = @time_menu_company_ids[:timekeeping].include?(company.id)
           summary[:aire_source_active] = @time_menu_company_ids[:aire].include?(company.id)

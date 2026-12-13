@@ -85,7 +85,7 @@ module TimekeepingReviewActions
   private
 
   def review_service
-    @review_service ||= Timekeeping::ShiftReview.new
+    @review_service ||= Timekeeping::ShiftReview.new(audience: timekeeping_audience)
   end
 
   def require_module_enabled!

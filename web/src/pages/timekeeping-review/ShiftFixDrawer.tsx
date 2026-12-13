@@ -77,7 +77,7 @@ interface ShiftFixDrawerProps {
   open: boolean;
   onClose: () => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
-  audience: 'staff' | 'supervisor';
+  audience: 'staff' | 'supervisor' | 'client';
   canAttest: boolean;
   shift: TimekeepingShiftReviewItem | null;
   detailLoading: boolean;

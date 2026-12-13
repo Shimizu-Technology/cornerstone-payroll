@@ -213,18 +213,18 @@ export interface ScheduleConflict {
   existing_scheduled_shift_id: number;
 }
 
-export const timekeepingScheduleApi = {
+const createTimekeepingScheduleApi = (base: '/admin' | '/client') => ({
   getBoard: (weekStart?: string) =>
-    api.get<ScheduleBoard>('/admin/timekeeping_schedule_board', weekStart ? { week_start: weekStart } : undefined),
-  createPreset: (payload: PresetInput) => api.post<{ preset: SchedulePreset }>('/admin/timekeeping_schedule_board/presets', payload),
+    api.get<ScheduleBoard>(`${base}/timekeeping_schedule_board`, weekStart ? { week_start: weekStart } : undefined),
+  createPreset: (payload: PresetInput) => api.post<{ preset: SchedulePreset }>(`${base}/timekeeping_schedule_board/presets`, payload),
   updatePreset: (id: number, payload: Partial<PresetInput>) =>
-    api.patch<{ preset: SchedulePreset }>(`/admin/timekeeping_schedule_board/presets/${id}`, payload),
+    api.patch<{ preset: SchedulePreset }>(`${base}/timekeeping_schedule_board/presets/${id}`, payload),
   archivePreset: (id: number) =>
-    api.post<{ preset: SchedulePreset }>(`/admin/timekeeping_schedule_board/presets/${id}/archive`, {}),
+    api.post<{ preset: SchedulePreset }>(`${base}/timekeeping_schedule_board/presets/${id}/archive`, {}),
   createShifts: (payload: { preset_id: number; employee_ids: number[]; work_dates: string[] }) =>
-    api.post<{ scheduled_shifts: BoardShift[] }>('/admin/timekeeping_schedule_board/shifts', payload),
+    api.post<{ scheduled_shifts: BoardShift[] }>(`${base}/timekeeping_schedule_board/shifts`, payload),
   clearShift: (id: number, reason: string) =>
-    api.post<{ scheduled_shift: BoardShift }>(`/admin/timekeeping_schedule_board/shifts/${id}/clear`, { reason }),
+    api.post<{ scheduled_shift: BoardShift }>(`${base}/timekeeping_schedule_board/shifts/${id}/clear`, { reason }),
   clearWeek: (payload: {
     week_start: string;
     reason: string;
@@ -232,17 +232,20 @@ export const timekeepingScheduleApi = {
     expected_clearable_shift_ids: number[];
     employee_id?: number;
   }) =>
-    api.post<{ cleared_count: number; kept_worked_count: number }>('/admin/timekeeping_schedule_board/clear_week', payload),
-  getWhosWorking: () => api.get<WhosWorking>('/admin/timekeeping_team/whos_working'),
+    api.post<{ cleared_count: number; kept_worked_count: number }>(`${base}/timekeeping_schedule_board/clear_week`, payload),
+  getWhosWorking: () => api.get<WhosWorking>(`${base}/timekeeping_team/whos_working`),
   getActivity: (weekStart?: string) =>
-    api.get<TeamActivity>('/admin/timekeeping_team/activity', weekStart ? { week_start: weekStart } : undefined),
+    api.get<TeamActivity>(`${base}/timekeeping_team/activity`, weekStart ? { week_start: weekStart } : undefined),
   createStaffAssistedEntry: (payload: StaffAssistedEntryPayload) =>
-    api.post<StaffAssistedEntryResult>('/admin/timekeeping_team/staff_assisted_entries', payload),
+    api.post<StaffAssistedEntryResult>(`${base}/timekeeping_team/staff_assisted_entries`, payload),
   staffClockIn: (payload: { employee_id: number; action_key: string; clocked_in_at: string; reason: string }) =>
-    api.post<StaffAssistedPunchResult>('/admin/timekeeping_team/staff_assisted_clock_ins', payload),
+    api.post<StaffAssistedPunchResult>(`${base}/timekeeping_team/staff_assisted_clock_ins`, payload),
   staffClockOut: (payload: { employee_id: number; shift_id: string; action_key: string; clocked_out_at: string; reason: string }) =>
-    api.post<StaffAssistedPunchResult>('/admin/timekeeping_team/staff_assisted_clock_outs', payload),
-};
+    api.post<StaffAssistedPunchResult>(`${base}/timekeeping_team/staff_assisted_clock_outs`, payload),
+});
+
+export const timekeepingScheduleApi = createTimekeepingScheduleApi('/admin');
+export const clientTimekeepingScheduleApi = createTimekeepingScheduleApi('/client');
 
 const GUAM_FORMAT = new Intl.DateTimeFormat('en-US', { timeZone: 'Pacific/Guam', hour: 'numeric', minute: '2-digit' });
 const GUAM_DAY_FORMAT = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' });

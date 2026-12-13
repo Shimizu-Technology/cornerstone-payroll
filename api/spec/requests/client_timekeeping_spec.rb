@@ -1,0 +1,328 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe "Client portal Time workspace", type: :request do
+  include ActiveSupport::Testing::TimeHelpers
+  include EmployeeLinkHelpers
+
+  let(:organization) { create(:organization) }
+  let(:company) { create_live_demo_company(organization: organization, subdomain_slug: "time-manager") }
+  let(:admin) { create(:user, role: :org_admin, clerk_id: "user_time_admin", organization: organization, company: company) }
+  let(:manager) { portal_user(company, "manager") }
+  let(:viewer) { portal_user(company, "viewer") }
+  let(:worker) { create(:employee, company: company, department: nil) }
+  let(:range) { { from_date: "2026-12-01", to_date: "2026-12-07" } }
+
+  around do |example|
+    saved = ENV[DemoOutbound::ENV_KEY]
+    ENV[DemoOutbound::ENV_KEY] = "manager@client-time.example,viewer@client-time.example"
+    travel_to(Time.find_zone!("Pacific/Guam").local(2026, 12, 7, 14)) { example.run }
+  ensure
+    ENV[DemoOutbound::ENV_KEY] = saved
+  end
+
+  before do
+    allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
+      .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
+    EmployeeAppSwitch::Enforcement.reset_cache!
+    TenantScope.with_company(company.id) do
+      @activation = ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: nil)
+    end
+  end
+
+  def portal_user(target, level)
+    create(:user, organization: organization, company: target, role: :client, client_access_level: level,
+      email: "#{level}@client-time.example", clerk_id: "user_time_#{level}").tap do |user|
+      CompanyAssignment.create!(user: user, company: target)
+    end
+  end
+
+  def headers_for(user = manager, target: company, **claims)
+    bearer(user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true, **claims).merge("X-Company-Id" => target.id.to_s)
+  end
+
+  def call_time(verb, path, params = {}, status: 200, headers: headers_for)
+    process(verb, "/api/v1/client/timekeeping_#{path}", params: params, headers: headers, as: (verb == :get ? nil : :json))
+    expect(response.status).to eq(status), "#{verb} #{path}: #{response.status} #{response.parsed_body['code'] if response.media_type == 'application/json'}"
+    expect(response.headers["Cache-Control"]).to include("private", "no-store")
+    response.parsed_body
+  end
+
+  def recorded_shift
+    call_time(:post, "team/staff_assisted_entries",
+      { employee_id: worker.id, action_key: "record-work", reason: "Timesheet", recovery_source: "missed_punch",
+        clocked_in_at: "2026-12-03T09:00:00+10:00", clocked_out_at: "2026-12-03T15:00:00+10:00" }, status: 201).dig("shift", "id")
+  end
+
+  def revision(id)
+    rev = call_time(:get, "reviews/shifts/#{id}").dig("shift", "source_revision")
+    { expected_correction_revision: rev.fetch("correction_revision"), expected_decision_number: rev.fetch("decision_number"),
+      expected_revision_token: rev.fetch("revision_token") }
+  end
+
+  it "offers Time only to the assigned manager and keeps explicit company selection mandatory" do
+    [ manager, viewer ].each do |user|
+      get "/api/v1/companies", headers: headers_for(user)
+      expect(response.parsed_body.fetch("companies").sole.fetch("manage_client_timekeeping")).to eq(user == manager)
+    end
+    call_time(:get, "reviews", status: 403, headers: bearer(manager.clerk_id))
+    call_time(:get, "reviews", status: 403, headers: headers_for(viewer))
+    call_time(:get, "reviews", status: 403, headers: headers_for(admin))
+    call_time(:post, "assignments/sites", { name: "Blocked" }, status: 403,
+      headers: headers_for(manager, act: { "sub" => "user_support" }))
+  end
+
+  it "does not fall back to a home company after the assignment expires" do
+    # Keep the login valid so the request reaches the company access check.
+    other = create_live_demo_company(organization: organization, name: "Still assigned", fixture_key: "still-assigned")
+    CompanyAssignment.create!(user: manager, company: other)
+    expect(Timekeeping::ClientAccess.available?(manager, company)).to be(true)
+    manager.company_assignments.find_by!(company: company).update!(expires_at: 1.second.ago)
+    expect(Timekeeping::ClientAccess.available?(manager, company)).to be(false)
+    expect(Timekeeping::ShiftReview.can_review_company?(company: company, user: manager, audience: :client)).to be(false)
+    get "/api/v1/client/timekeeping_reviews", headers: headers_for
+    expect(response.status).to eq(403)
+  end
+
+  it "manages sites, location rules, work choices and assignments without granting reviewer access" do
+    site = call_time(:post, "assignments/sites", { name: "Front desk" }, status: 201).dig("site", "id")
+    call_time(:patch, "assignments/sites/#{site}", { name: "Lobby" })
+    call_time(:put, "location_rules/sites/#{site}/pin", { latitude: "13.474500", longitude: "144.750500", radius_meters: 100 })
+    call_time(:put, "location_rules/policy", { enforcement: "flag", unavailable_action: "flag" })
+    expect(call_time(:get, "location_rules").dig("policy", "enforcement")).to eq("flag")
+    call_time(:put, "location_rules/policy", { enforcement: "off", unavailable_action: "block" })
+    call_time(:delete, "location_rules/sites/#{site}/pin")
+    group = call_time(:post, "assignments/review_groups", { name: "Day" }, status: 201).dig("review_group", "id")
+    category = call_time(:post, "assignments/work_categories", { name: "Sales" }, status: 201).dig("work_category", "id")
+    schedule = call_time(:post, "assignments/schedules", { name: "Morning", workdays: [ 1, 2 ], start_time_minutes: 480,
+      end_time_minutes: 720, timezone: "Pacific/Guam", crosses_midnight: false, early_clock_in_minutes: 5 }, status: 201).dig("schedule", "id")
+    call_time(:put, "assignments/workers/#{worker.id}", { site_ids: [ site ], primary_site_id: site, review_group_id: group,
+      schedule_id: schedule, flexible_hours: false, work_category_ids: [ category ] })
+    call_time(:get, "assignments/workers/#{worker.id}")
+    expect(call_time(:get, "assignments")).to include("can_manage_reviewers" => false, "eligible_reviewers" => [])
+    expect(response.body).not_to include("user_email")
+  end
+
+  it "sets up a kiosk and manages worker PINs without caching secrets" do
+    site = call_time(:post, "assignments/sites", { name: "Kitchen" }, status: 201).dig("site", "id")
+    call_time(:put, "kiosks/settings", { identification_mode: "pin_only", pairing_duration_days: 90, break_types: %w[paid_rest unpaid_meal] })
+    device = call_time(:post, "kiosks", { name: "Counter", site_id: site }, status: 201)
+    expect(device.fetch("pairing_code")).to be_present
+    call_time(:get, "kiosks")
+    call_time(:get, "kiosks/unsaved_actions")
+    call_time(:post, "kiosks/workers/#{worker.id}/pin", { mode: "generate" })
+    expect(call_time(:get, "kiosk_pins").fetch("scope")).to eq("company")
+    call_time(:post, "kiosk_pins/workers/#{worker.id}/reset")
+    call_time(:post, "kiosks/workers/pins/assign_all")
+    call_time(:post, "kiosks/workers/#{worker.id}/credential/disable")
+    call_time(:post, "kiosks/#{device.dig('device', 'id')}/revoke", { reason: "Replaced" })
+  end
+
+  it "schedules a worker, clears the shift and archives the preset" do
+    preset = call_time(:post, "schedule_board/presets", { name: "Day", start_time_minutes: 540, end_time_minutes: 1020,
+      early_clock_in_minutes: 5 }, status: 201).dig("preset", "id")
+    call_time(:patch, "schedule_board/presets/#{preset}", { name: "Weekday" })
+    shift = call_time(:post, "schedule_board/shifts", { employee_ids: [ worker.id ], work_dates: [ "2026-12-08" ],
+      preset_id: preset }, status: 201).dig("scheduled_shifts", 0, "id")
+    call_time(:get, "schedule_board")
+    call_time(:post, "schedule_board/shifts/#{shift}/clear", { reason: "Swap" })
+    call_time(:post, "schedule_board/presets/#{preset}/archive")
+  end
+
+  it "records live time and sees the whole team without any reviewer grants" do
+    punch = { employee_id: worker.id, reason: "Phone unavailable" }
+    id = call_time(:post, "team/staff_assisted_clock_ins", punch.merge(action_key: "clock-in", clocked_in_at: "2026-12-07T09:00:00+10:00"),
+      status: 201).dig("shift", "id")
+    call_time(:get, "team/whos_working")
+    expect(response.body).to include(worker.full_name)
+    call_time(:post, "team/staff_assisted_clock_outs", punch.merge(action_key: "clock-out", shift_id: id, clocked_out_at: "2026-12-07T13:00:00+10:00"))
+    expect(call_time(:get, "team/activity").fetch("recordable_workers")).to include(include("employee_id" => worker.id))
+  end
+
+  it "keeps the audit group out of both portals without hiding an actual archived group with the same name" do
+    id = recorded_shift
+    call_time(:post, "reviews/shifts/#{id}/decisions", revision(id).merge(action_key: "approve", review_status: "approved"), status: 201)
+    expect(response.parsed_body.fetch("decision")).to include("review_group_id" => nil)
+    expect(response.parsed_body.dig("shift", "current_decision")).to include("review_group_id" => nil)
+    audit_group = TenantScope.with_company(company.id) do
+      TimekeepingReviewGroup.unassigned_audit.where(company: company).sole
+    end
+    expect(call_time(:get, "reviews").fetch("assigned_review_groups")).to be_empty
+    call_time(:get, "reviews", { review_group_id: audit_group.id }, status: 403)
+    call_time(:get, "workforce_exports", range.merge(review_group_id: audit_group.id), status: 403)
+    call_time(:post, "assignments/review_groups", { name: "Reserved", code: audit_group.code }, status: 422)
+
+    real = call_time(:post, "assignments/review_groups", { name: "Unassigned shifts" }, status: 201).fetch("review_group")
+    call_time(:post, "assignments/review_groups/#{real.fetch('id')}/archive")
+    expect(call_time(:get, "reviews").fetch("assigned_review_groups").pluck("id")).to eq([ real["id"] ])
+    { "admin" => admin, "client" => manager }.each do |prefix, user|
+      get "/api/v1/#{prefix}/timekeeping_assignments", headers: headers_for(user)
+      expect(response.parsed_body.fetch("review_groups").pluck("id")).to eq([ real["id"] ])
+      get "/api/v1/#{prefix}/timekeeping_workforce_exports", params: range, headers: headers_for(user)
+      expect(response.parsed_body.fetch("review_group_options").pluck("id")).to eq([ real["id"] ])
+      expect(response.parsed_body.dig("totals", "shift_count")).to eq(1)
+      get "/api/v1/#{prefix}/timekeeping_activity_history", params: range, headers: headers_for(user)
+      expect(response.parsed_body.dig("filters", "review_groups").pluck("id")).to eq([ real["id"] ])
+      events = response.parsed_body.fetch("events")
+      expect(events.pluck("action")).to include("review_approved")
+      group_events = events.select { |event| %w[review_group_created review_group_archived].include?(event["action"]) }
+      expect(group_events.map { |event| event.dig("review_group", "id") }).to eq([ real["id"], real["id"] ])
+    end
+  end
+
+  it "reviews unassigned shifts, requires a reason for locked edits and audits the override" do
+    id = recorded_shift
+    expect(call_time(:get, "reviews").fetch("shifts").sole).to include("id" => id, "review_group" => nil)
+    decision = revision(id).merge(action_key: "approve-first", review_status: "approved")
+    call_time(:post, "reviews/shifts/#{id}/decisions", decision, status: 201)
+    expect(response.body).not_to match(/material_components|work_profile_pay_basis|material_evidence_fingerprint|pay_basis/)
+    period = call_time(:post, "period_locks", { action_key: "lock-first", starts_on: "2026-12-01", ends_on: "2026-12-05",
+      reason: "Reviewed" }, status: 201).dig("lock", "id")
+    expect(call_time(:get, "period_locks")).to include("can_unlock" => true, "can_correct_locked_time" => true)
+    fix = revision(id).merge(action_key: "fix-clock", corrected_clocked_in_at: "2026-12-03T09:00:00+10:00",
+      corrected_clocked_out_at: "2026-12-03T14:00:00+10:00", reason: "Left early")
+    call_time(:post, "reviews/shifts/#{id}/corrections", fix, status: 409)
+    call_time(:post, "reviews/shifts/#{id}/corrections", fix.merge(locked_period_override: true, reason: ""), status: 422)
+    call_time(:post, "reviews/shifts/#{id}/corrections", fix.merge(locked_period_override: true), status: 201)
+    expect(response.parsed_body.dig("correction", "metadata", "locked_period_override", "id")).to eq(period)
+    expect(response.parsed_body.fetch("correction")).to include("review_group_id" => nil)
+    expect(response.parsed_body.dig("shift", "corrections").sole).to include("review_group_id" => nil)
+    expect(response.parsed_body.dig("shift", "decisions").sole).to include("review_group_id" => nil)
+    TenantScope.with_company(company.id) do
+      expect(AuditLog.exists?(company: company, user: manager, action: "timekeeping_period_lock#authorized_override")).to be(true)
+    end
+    call_time(:post, "period_locks/#{period}/unlock", { action_key: "unlock-first", reason: " " }, status: 422)
+    call_time(:post, "period_locks/#{period}/unlock", { action_key: "unlock-first", reason: "Reopen" })
+    TenantScope.with_company(company.id) do
+      entry = AuditLog.find_by!(company: company, user: manager, action: "timekeeping_period_lock#unlock", record_id: period)
+      expect(entry.metadata.fetch("reason")).to eq("Reopen")
+    end
+    bulk = { action_key: "bulk-review", review_status: "approved", reason: "Verified", items: [ revision(id).merge(shift_id: id) ] }
+    expect(call_time(:post, "reviews/bulk_decisions", bulk).dig("summary", "saved")).to eq(1)
+  end
+
+  it "attests exceptions and filters both fresh and replayed employer evidence" do
+    id = recorded_shift
+    attestation = { action_key: "confirm-meal", exception_type: "meal_waiver", work_date: "2026-12-03",
+      reason: "Mutual agreement", evidence_summary: "Signed waiver", expected_revision_token: revision(id)[:expected_revision_token] }
+    call_time(:post, "reviews/shifts/#{id}/exceptions/attest", attestation.merge(expected_revision_token: "0" * 64), status: 409)
+    2.times do
+      call_time(:post, "reviews/shifts/#{id}/exceptions/attest", attestation, status: 201)
+      expect(response.body).not_to match(/practice_choice|metadata|material_components/)
+    end
+    expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+    call_time(:post, "reviews/shifts/#{id}/exceptions/attest", attestation.merge(reason: "Different waiver"), status: 409)
+    TenantScope.with_company(company.id) do
+      expect(TimekeepingShiftException.where(company: company, actor_user: manager, authority_kind: "employer_attestation").count).to eq(1)
+      expect(AuditLog.exists?(company: company, user: manager, action: "timekeeping_phone_clock#attest_exception")).to be(true)
+    end
+  end
+
+  it "includes other groups in the queue and workforce downloads, even without any reviewer assignment" do
+    TenantScope.with_company(company.id) do
+      group = TimekeepingReviewGroup.create!(company: company, name: "Front", created_by_user: admin)
+      subject = TimekeepingClockSubject.create!(company: company, employee: worker)
+      TimekeepingWorkerAssignment.create!(company: company, clock_subject: subject, employee: worker, review_group: group,
+        assigned_at: 7.days.ago, assigned_by_user: admin, version: 1)
+    end
+    id = recorded_shift
+    expect(call_time(:get, "reviews").dig("shifts", 0, "review_group", "name")).to eq("Front")
+    call_time(:post, "reviews/shifts/#{id}/decisions", revision(id).merge(action_key: "approve-group", review_status: "approved"), status: 201)
+    expect(call_time(:get, "workforce_exports", range)).to include("audience" => "client", "totals" => include("shift_count" => 1))
+    %w[detailed_csv timesheet_pdf].each do |kind|
+      call_time(:get, "workforce_exports/download", range.merge(kind: kind))
+      expect(response.media_type).to eq(kind.end_with?("pdf") ? "application/pdf" : "text/csv")
+    end
+    expect(call_time(:get, "activity_history", range).fetch("audience")).to eq("client")
+    call_time(:get, "activity_history/export", range)
+    expect(response.media_type).to eq("text/csv")
+  end
+
+  it "refuses decisions, corrections, bulk review and assisted entries on a linked employee" do
+    id = recorded_shift
+    TenantScope.with_company(company.id) do
+      EmployeeAccountLink.create!(company: company, employee: worker, user: manager, status: "active", activated_at: 5.days.ago)
+    end
+    expect(call_time(:get, "reviews").dig("shifts", 0, "self_review_blocked")).to be(true)
+    rev = revision(id)
+    call_time(:post, "reviews/shifts/#{id}/decisions", rev.merge(action_key: "self-check", review_status: "approved"), status: 403)
+    call_time(:post, "reviews/shifts/#{id}/corrections", rev.merge(action_key: "self-fix", reason: "Left early",
+      corrected_clocked_in_at: "2026-12-03T09:00:00+10:00", corrected_clocked_out_at: "2026-12-03T14:00:00+10:00"), status: 403)
+    call_time(:post, "reviews/shifts/#{id}/exceptions/attest", rev.merge(action_key: "self-attest", exception_type: "meal_waiver",
+      reason: "Mutual agreement", evidence_summary: "Signed waiver"), status: 403)
+    bulk = { action_key: "bulk-self", review_status: "approved", reason: "Check", items: [ rev.merge(shift_id: id) ] }
+    expect(call_time(:post, "reviews/bulk_decisions", bulk).dig("results", 0, "code")).to eq("self_review_forbidden")
+    call_time(:post, "team/staff_assisted_clock_ins", { action_key: "self-punch", clocked_in_at: "2026-12-07T09:00:00+10:00", employee_id: worker.id, reason: "Phone unavailable" }, status: 403)
+  end
+
+  it "keeps kiosk history after a pause but refuses new setups and normal review" do
+    TenantScope.with_company(company.id) do
+      ModuleSwitch.turn_off!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: @activation.id, reason: "Pause")
+    end
+    get "/api/v1/companies", headers: headers_for
+    expect(response.parsed_body.fetch("companies").sole.fetch("manage_client_timekeeping")).to be(true)
+    call_time(:get, "kiosks")
+    call_time(:post, "kiosks", status: 404)
+    call_time(:get, "reviews", status: 404)
+  end
+
+  it "requires the Timekeeping entitlement even with the switch enabled" do
+    TenantScope.with_company(company.id) do
+      CompanyEntitlement.create!(company: company, organization: organization, effective_on: PayrollBusinessClock.today,
+        version: 1, plan_key: "portals_hr", payer_type: "client", enforcement_mode: "enforced", reason: "Portals only")
+    end
+    get "/api/v1/companies", headers: headers_for
+    expect(response.parsed_body.fetch("companies").sole.fetch("manage_client_timekeeping")).to be(false)
+    call_time(:get, "reviews", status: 403)
+    call_time(:post, "assignments/sites", { name: "Blocked" }, status: 403)
+  end
+
+  def time_routes(namespace)
+    Rails.application.routes.routes.filter_map do |route|
+      next unless route.defaults[:controller].to_s.start_with?("api/v1/#{namespace}/timekeeping_")
+
+      [ route.verb.downcase.to_sym, route.path.spec.to_s.sub("(.:format)", "").gsub(/:\w+/, "999") ]
+    end
+  end
+
+  it "refuses every client write for viewers and exposes no practice or reviewer grant routes" do
+    routes = time_routes("client")
+    expect(routes.size).to be > 40
+    expect(routes.map(&:last).join).not_to match(/practice_choices|work_details|staff_time_history|reviewers|time_only_grants/)
+    headers = headers_for(viewer)
+    routes.each do |verb, path|
+      next if verb == :get
+
+      process(verb, path, headers: headers, as: :json)
+      expect(response.status).to eq(403), "#{verb} #{path}"
+      expect(response.parsed_body["code"]).to eq("client_view_only")
+    end
+  end
+
+  it "keeps all staff Time endpoints including practice tools closed to client managers" do
+    headers = headers_for
+    routes = time_routes("admin")
+    expect(routes.map(&:last).join).to include("practice_choices", "work_details", "staff_time_history")
+    routes.each do |verb, path|
+      process(verb, path, headers: headers, as: (verb == :get ? nil : :json))
+      expect(response.status).to eq(403), "#{verb} #{path}"
+    end
+  end
+
+  it "rejects the wrong company across the whole client namespace" do
+    other = create_live_demo_company(organization: organization, name: "Other demo", fixture_key: "other-demo")
+    headers = headers_for(portal_user(other, "manager"))
+    time_routes("client").each do |verb, path|
+      process(verb, path, headers: headers, as: (verb == :get ? nil : :json))
+      expect(response.status).to eq(403), "#{verb} #{path}"
+    end
+  end
+
+  it "keeps real companies dark while the phone clock is off" do
+    live = create(:company, organization: organization)
+    headers = headers_for(portal_user(live, "manager"), target: live)
+    call_time(:get, "reviews", status: 404, headers: headers)
+    call_time(:post, "kiosks", status: 404, headers: headers)
+  end
+end
