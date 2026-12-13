@@ -285,6 +285,56 @@ RSpec.describe "Certified payroll hours", type: :request do
       expect(CertifiedPayrollTimeEntry.where(employee: second_worker).pluck(:hours_worked)).to eq([ 3 ])
     end
 
+    it "refuses a project or classification name that fits more than one, and a header with two columns for one field" do
+      CertifiedPayrollProject.create!(company: company, code: "PROJ-B", name: "Project A", contractor_role: "prime", created_by: admin)
+      import_csv("employee,work_date,project,classification,hours\nJoaquin Cruz,2026-06-08,Project A,LAB,8\n", commit: true)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("import", "line_errors").sole["message"]).to eq("matches more than one project: “Project A”. Use the code of the one you mean.")
+      import_csv("employee,work_date,project,classification,hours\nJoaquin Cruz,2026-06-08,PROJ-A,LAB,8\n", commit: true)
+      expect(response).to have_http_status(:ok), -> { response.body }
+      expect(CertifiedPayrollTimeEntry.sole.project_id).to eq(project.id)
+
+      import_csv("employee,work_date,hours,hours_worked\nJoaquin Cruz,2026-06-10,4,8\n", commit: false)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("Line 1: the header has 2 hours columns (hours, hours_worked). Keep one.")
+      expect(CertifiedPayrollTimeEntry.sole.hours_worked).to eq(8)
+    end
+
+    it "reads and shows each start time in the workweek timezone of its own work date, so an unchanged grid save keeps it" do
+      CompanyWorkweek.create!(company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
+        effective_on: Date.new(2026, 1, 1), ends_on: Date.new(2026, 6, 9), source: "operator_confirmed", confirmation_status: "confirmed",
+        confirmed_by: admin, confirmed_at: Time.current, notes: "Confirmed Sunday workweek")
+      CompanyWorkweek.create!(company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Asia/Tokyo",
+        effective_on: Date.new(2026, 6, 10), source: "operator_confirmed", confirmation_status: "confirmed",
+        confirmed_by: admin, confirmed_at: Time.current, notes: "Confirmed Sunday workweek, new office")
+      import_csv(j2_csv, commit: true)
+      expect(response).to have_http_status(:ok), -> { response.body }
+      wednesday = CertifiedPayrollTimeEntry.where(work_date: Date.new(2026, 6, 10)).order(:sequence_in_day)
+      expect(wednesday.map { |entry| entry.started_at.in_time_zone("Asia/Tokyo").strftime("%H:%M") }).to eq(%w[07:00 11:00])
+      stored = saved_rows
+
+      get hours_path, params: { pay_period_id: period.id }, headers: headers(admin)
+      shown = response.parsed_body["entries"]
+      expect(shown.select { |row| row["work_date"] == "2026-06-10" }.pluck("start_time")).to eq(%w[07:00 11:00])
+      save_grid(shown.map { |row| row.slice("work_date", "sequence_in_day", "start_time", "project_id", "classification_id", "hours_worked") })
+      expect(response).to have_http_status(:ok), -> { response.body }
+      expect(saved_rows).to eq(stored)
+    end
+
+    it "keeps a CSV's own sequence numbers when the grid saves the day unchanged" do
+      import_csv(<<~CSV, commit: true)
+        employee,work_date,project,classification,hours,sequence
+        Joaquin Cruz,2026-06-10,PROJ-A,LAB,4,10
+        Joaquin Cruz,2026-06-10,PROJ-A,CARP,4,20
+      CSV
+      expect(response).to have_http_status(:ok), -> { response.body }
+      stored = saved_rows
+      expect(stored.pluck("sequence_in_day")).to eq([ 10, 20 ])
+      shown = response.parsed_body["entries"]
+      save_grid(shown.map { |row| row.slice("work_date", "sequence_in_day", "start_time", "project_id", "classification_id", "hours_worked") })
+      expect(saved_rows).to eq(stored)
+    end
+
     it "explains bad lines without saving: hours, dates outside the period, archived work and start times out of order" do
       project.update!(status: "archived", archived_at: Time.current, archived_by: admin)
       save_grid([

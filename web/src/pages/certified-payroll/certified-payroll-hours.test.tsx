@@ -279,7 +279,9 @@ describe('certified hours screen', () => {
 });
 
 describe('hours grid helpers', () => {
-  const line = (key: string, work_date: string, hours: string): GridLine => ({ key, work_date, project_id: '', classification_id: '', hours, start_time: '' });
+  const line = (key: string, work_date: string, hours: string, sequence: number | null = null): GridLine => (
+    { key, sequence, work_date, project_id: '', classification_id: '', hours, start_time: '' }
+  );
 
   it('lists every date of the period, including across a month end', () => {
     expect(periodDates('2026-06-28', '2026-07-04')).toEqual(['2026-06-28', '2026-06-29', '2026-06-30', '2026-07-01', '2026-07-02', '2026-07-03', '2026-07-04']);
@@ -290,6 +292,19 @@ describe('hours grid helpers', () => {
     const { entries, keys } = gridPayload(lines, periodDates('2026-06-07', '2026-06-13'));
     expect(entries.map((sent) => [sent.work_date, sent.sequence_in_day])).toEqual([['2026-06-08', 1], ['2026-06-10', 1], ['2026-06-10', 2]]);
     expect(keys).toEqual(['b', 'a', 'c']);
+  });
+
+  it('keeps saved sequences while the day keeps its order, and renumbers a day that was reordered or added to', () => {
+    const dates = periodDates('2026-06-07', '2026-06-13');
+    const imported = [line('a', '2026-06-10', '4', 10), line('b', '2026-06-10', '4', 20), line('c', '2026-06-08', '8', 1)];
+    expect(gridPayload(imported, dates).entries.map((sent) => sent.sequence_in_day)).toEqual([1, 10, 20]);
+    expect(gridPayload(moveWithinDay(imported, 'b', -1), dates).entries.map((sent) => sent.sequence_in_day)).toEqual([1, 1, 2]);
+    expect(gridPayload([...imported, line('d', '2026-06-10', '1')], dates).entries.map((sent) => sent.sequence_in_day)).toEqual([1, 1, 2, 3]);
+    expect(gridPayload(imported.filter((kept) => kept.key !== 'a'), dates).entries.map((sent) => sent.sequence_in_day)).toEqual([1, 20]);
+  });
+
+  it('covers a long pay period day by day', () => {
+    expect(periodDates('2026-01-01', '2026-03-31')).toHaveLength(90);
   });
 
   it('moves a line only among the lines of its own day', () => {

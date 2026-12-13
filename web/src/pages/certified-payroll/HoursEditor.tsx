@@ -45,6 +45,8 @@ export function HoursEditor({ companyId, data, period, initialEmployeeId, onSave
   const dates = periodDates(period.start_date, period.end_date);
   const employee = data.employees.find((candidate) => candidate.id === employeeId) ?? null;
   const total = lines.reduce((sum, line) => sum + hoursValue(line.hours), 0);
+  // Saving replaces every line the worker has on the period, so never save a grid that can't show them all.
+  const unshown = lines.filter((line) => !dates.includes(line.work_date)).length;
 
   function chooseEmployee(value: string) {
     const id = value === '' ? null : Number(value);
@@ -59,7 +61,7 @@ export function HoursEditor({ companyId, data, period, initialEmployeeId, onSave
   }
 
   function addLine(date: string) {
-    setLines((current) => [...current, { key: newLineKey(), work_date: date, project_id: '', classification_id: '', hours: '', start_time: '' }]);
+    setLines((current) => [...current, { key: newLineKey(), sequence: null, work_date: date, project_id: '', classification_id: '', hours: '', start_time: '' }]);
   }
 
   async function save() {
@@ -90,6 +92,11 @@ export function HoursEditor({ companyId, data, period, initialEmployeeId, onSave
       </CardHeader>
       <CardContent className="space-y-4">
         {error && <Alert tone="error">{error}</Alert>}
+        {unshown > 0 && (
+          <Alert tone="error">
+            {`${unshown} saved ${unshown === 1 ? 'line falls' : 'lines fall'} outside the days this grid can show, so it can't be saved here. Use the CSV import instead.`}
+          </Alert>
+        )}
         {initialEmployeeId === null && (
           <div className="max-w-md">
             <Select label="Worker" value={employeeId === null ? '' : String(employeeId)} onChange={(event) => chooseEmployee(event.target.value)}>
@@ -143,7 +150,7 @@ export function HoursEditor({ companyId, data, period, initialEmployeeId, onSave
 
         <div className="flex flex-wrap gap-2">
           {employee && (
-            <Button type="button" className="min-h-11" onClick={() => void save()} disabled={busy}>
+            <Button type="button" className="min-h-11" onClick={() => void save()} disabled={busy || unshown > 0}>
               {busy ? 'Saving…' : `Save hours for ${employee.name}`}
             </Button>
           )}

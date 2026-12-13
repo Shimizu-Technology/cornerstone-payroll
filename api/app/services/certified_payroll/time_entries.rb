@@ -90,6 +90,13 @@ module CertifiedPayroll
       end
     end
 
+    # The workweek in effect on a work date: its first weekday and the timezone start times are read in.
+    # Sunday and Guam time when the company has none set.
+    def workweek_for(pay_period, date)
+      week = CompanyWorkweek.for_date(pay_period.company_id, date) || pay_period.resolved_company_workweek
+      { start_weekday: week&.starts_on_weekday || 0, timezone: week&.timezone.presence || DEFAULT_TIMEZONE }
+    end
+
     def iso_date(value)
       Date.iso8601(value.to_s.strip)
     rescue Date::Error
@@ -381,10 +388,7 @@ module CertifiedPayroll
 
       def workweek(date)
         @workweeks ||= {}
-        @workweeks[date] ||= begin
-          week = CompanyWorkweek.for_date(@company_id, date) || pay_period.resolved_company_workweek
-          { start_weekday: week&.starts_on_weekday || 0, timezone: week&.timezone.presence || DEFAULT_TIMEZONE }
-        end
+        @workweeks[date] ||= TimeEntries.workweek_for(pay_period, date)
       end
     end
   end

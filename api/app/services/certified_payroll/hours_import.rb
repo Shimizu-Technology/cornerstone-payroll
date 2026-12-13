@@ -100,6 +100,13 @@ module CertifiedPayroll
 
     def locate_columns(line, header)
       names = header.map { |cell| cell.downcase.gsub(/[^a-z0-9]+/, "_").gsub(/\A_|_\z/, "") }
+      # Two columns for one field (hours and hours_worked, say) would leave one of them unread.
+      HEADERS.each do |key, accepted|
+        repeated = header.select.with_index { |_cell, index| accepted.include?(names[index]) }
+        next if repeated.size < 2
+
+        raise Invalid, "Line #{line}: the header has #{repeated.size} #{key.to_s.tr('_', ' ')} columns (#{repeated.join(', ')}). Keep one."
+      end
       columns = HEADERS.to_h { |key, accepted| [ key, names.index { |name| accepted.include?(name) } ] }
       missing = REQUIRED.reject { |key| columns[key] }
       if missing.any?
@@ -118,8 +125,8 @@ module CertifiedPayroll
           by_name[squish(name)] << employee unless by_name[squish(name)].include?(employee)
         end
       end
-      projects = CertifiedPayrollProject.where(company_id: @company_id).to_a
-      classifications = CertifiedPayrollClassification.where(company_id: @company_id).to_a
+      projects = CertifiedPayrollProject.where(company_id: @company_id).order(:id).to_a
+      classifications = CertifiedPayrollClassification.where(company_id: @company_id).order(:id).to_a
       {
         employees_by_id: employees.index_by(&:id), employees_by_name: by_name,
         projects: { code: projects.group_by { |record| record.code.downcase }, name: projects.group_by { |record| squish(record.name) } },
@@ -189,7 +196,7 @@ module CertifiedPayroll
           line.errors << "doesn't match a certified payroll project: “#{project_label}”. Use its code, or leave it blank for private work."
         elsif project == :ambiguous
           line.reported << :project
-          line.errors << "matches two projects by code and name: “#{project_label}”. Use the code of the one you mean."
+          line.errors << "matches more than one project: “#{project_label}”. Use the code of the one you mean."
         else
           line.project_id = project.id
         end
@@ -202,17 +209,22 @@ module CertifiedPayroll
         line.errors << "doesn't match any classification: “#{classification_label}”. Add it on the Classifications page first, or fix the spelling."
       elsif classification == :ambiguous
         line.reported << :classification
-        line.errors << "matches two classifications by code and name: “#{classification_label}”. Use the code of the one you mean."
+        line.errors << "matches more than one classification: “#{classification_label}”. Use the code of the one you mean."
       else
         line.classification_id = classification.id
       end
     end
 
-    # A code match, a name match (preferring an active record), or :ambiguous when they disagree.
+    # A code match or a name match, or :ambiguous when the code and the name point at different
+    # records or the name fits more than one record in use. Codes are unique per company. An archived
+    # record is matched only when nothing in use has the name, so the line says it is archived.
     def find(index, label)
       by_code = index[:code][label.downcase]&.first
-      named = index[:name][squish(label)]
-      by_name = named&.find { |record| record.status == "active" } || named&.first
+      named = index[:name][squish(label)] || []
+      in_use = named.reject { |record| record.status == "archived" }
+      return :ambiguous if in_use.size > 1
+
+      by_name = in_use.first || named.first
       return :ambiguous if by_code && by_name && by_code.id != by_name.id
 
       by_code || by_name

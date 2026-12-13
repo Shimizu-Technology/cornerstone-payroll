@@ -11,13 +11,12 @@ module CertifiedPayroll
     # The screen for one pay period: what can be chosen, and the entries in day order.
     def screen(company:, pay_period:, can_manage:)
       entries = pay_period ? entries_for(pay_period) : []
-      week = pay_period && workweek(pay_period)
-      zone = ActiveSupport::TimeZone[week&.fetch(:timezone) || TimeEntries::DEFAULT_TIMEZONE]
+      zone = zones(pay_period)
       {
         can_manage: can_manage,
         pay_periods: pay_periods(company, pay_period),
         pay_period: pay_period && self.pay_period(pay_period),
-        workweek: week,
+        workweek: pay_period && workweek(pay_period),
         employees: pay_period ? employees(company, pay_period, entries) : [],
         projects: projects(company, entries),
         classifications: classifications(company, entries),
@@ -50,8 +49,8 @@ module CertifiedPayroll
     end
 
     def workweek(period)
-      week = CompanyWorkweek.for_date(period.company_id, period.start_date) || period.resolved_company_workweek
-      { starts_on_weekday: week&.starts_on_weekday || 0, timezone: week&.timezone.presence || TimeEntries::DEFAULT_TIMEZONE }
+      week = TimeEntries.workweek_for(period, period.start_date)
+      { starts_on_weekday: week.fetch(:start_weekday), timezone: week.fetch(:timezone) }
     end
 
     def entries_for(period)
@@ -65,7 +64,17 @@ module CertifiedPayroll
       [ entry.work_date, entry.started_at ? 0 : 1, entry.started_at || Time.at(0), entry.sequence_in_day, entry.pay_period_id, entry.id ]
     end
 
-    # zone: the workweek timezone the start time is shown in.
+    # The timezone of the workweek in effect on each work date, the one the start time was entered in,
+    # so a period whose workweek changes partway shows each start time as it was typed.
+    def zones(period)
+      cache = {}
+      lambda do |date|
+        cache[date] ||= ActiveSupport::TimeZone[TimeEntries.workweek_for(period, date).fetch(:timezone)] ||
+          ActiveSupport::TimeZone[TimeEntries::DEFAULT_TIMEZONE]
+      end
+    end
+
+    # zone: date -> the timezone the start time is shown in.
     def entry(record, zone)
       {
         id: record.id, employee_id: record.employee_id, work_date: record.work_date.iso8601,
@@ -78,7 +87,7 @@ module CertifiedPayroll
     end
 
     def start_time(record, zone)
-      record.started_at&.in_time_zone(zone)&.strftime("%H:%M")
+      record.started_at&.in_time_zone(zone.call(record.work_date))&.strftime("%H:%M")
     end
 
     # W-2 employees on payroll during the period, and anyone who already has entries on it.

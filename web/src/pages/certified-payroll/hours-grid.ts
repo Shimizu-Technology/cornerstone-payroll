@@ -1,8 +1,12 @@
 import type { CertifiedTimeEntry, CertifiedTimeEntryInput } from '@/services/certified-payroll';
 
-/** One editable line in the weekly grid. project_id '' is private or shop work. */
+/**
+ * One editable line in the weekly grid. project_id '' is private or shop work. sequence is the saved
+ * sequence_in_day (null for a new line), kept on save while the day's order is unchanged.
+ */
 export interface GridLine {
   key: string;
+  sequence: number | null;
   work_date: string;
   project_id: string;
   classification_id: string;
@@ -16,12 +20,15 @@ export function newLineKey(): string {
   return `line-${nextKey}`;
 }
 
+/** A year of days: far longer than any pay period, and a stop for a malformed range. */
+export const MAX_PERIOD_DAYS = 366;
+
 /** Every date of the pay period, first to last, as YYYY-MM-DD. */
 export function periodDates(start: string, end: string): string[] {
   const dates: string[] = [];
   const cursor = new Date(`${start}T00:00:00Z`);
   const last = new Date(`${end}T00:00:00Z`);
-  while (cursor <= last && dates.length < 62) {
+  while (cursor <= last && dates.length < MAX_PERIOD_DAYS) {
     dates.push(cursor.toISOString().slice(0, 10));
     cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
@@ -37,6 +44,7 @@ export function dayLabel(date: string): string {
 export function linesFromEntries(entries: CertifiedTimeEntry[], employeeId: number): GridLine[] {
   return entries.filter((entry) => entry.employee_id === employeeId).map((entry) => ({
     key: newLineKey(),
+    sequence: entry.sequence_in_day,
     work_date: entry.work_date,
     project_id: entry.project_id === null ? '' : String(entry.project_id),
     classification_id: entry.classification_id === null ? '' : String(entry.classification_id),
@@ -51,17 +59,29 @@ export function linesOn(lines: GridLine[], date: string): GridLine[] {
 }
 
 /**
- * What the grid sends: day by day in date order, each day's lines numbered 1, 2, … in grid order.
+ * A day's sequence numbers in grid order. Saved numbers stay as they are while they still rise in grid order
+ * (a CSV may number a day 10, 20), so an unchanged save writes the same rows; otherwise the day is numbered 1, 2, ….
+ */
+function daySequences(day: GridLine[]): number[] {
+  const saved = day.map((line) => line.sequence);
+  const keep = saved.every((value, index) => value !== null && (index === 0 || value > (saved[index - 1] as number)));
+  return keep ? (saved as number[]) : day.map((_line, index) => index + 1);
+}
+
+/**
+ * What the grid sends: day by day in date order, each day's lines in grid order with their sequence (see daySequences).
  * keys[i] is the grid line behind payload line i + 1, so the server's line errors map back to it.
  */
 export function gridPayload(lines: GridLine[], dates: string[]): { entries: CertifiedTimeEntryInput[]; keys: string[] } {
   const entries: CertifiedTimeEntryInput[] = [];
   const keys: string[] = [];
   for (const date of dates) {
-    linesOn(lines, date).forEach((line, index) => {
+    const day = linesOn(lines, date);
+    const sequences = daySequences(day);
+    day.forEach((line, index) => {
       entries.push({
         work_date: date,
-        sequence_in_day: index + 1,
+        sequence_in_day: sequences[index],
         start_time: line.start_time.trim() === '' ? null : line.start_time.trim(),
         project_id: line.project_id === '' ? null : Number(line.project_id),
         classification_id: line.classification_id === '' ? null : Number(line.classification_id),
