@@ -86,7 +86,10 @@ module DemoCompany
         end
         companies.each { |company| company_scope(company) { apply_company_profile!(company) } }
         kitchen = companies.find { |company| fixture_key(company) == Roster::KITCHEN }
-        company_scope(kitchen) { seed_quickbooks_history!(kitchen) }
+        company_scope(kitchen) do
+          seed_quickbooks_history!(kitchen)
+          Timekeeping::KioskSettings.ensure_demo_pin_only!(kitchen)
+        end
         companies.each { |company| company_scope(company) { seed_native_payroll!(company) } }
         if @include_lifecycle_showcase
           market = system_scope { ensure_company!(LIFECYCLE_COMPANY) }

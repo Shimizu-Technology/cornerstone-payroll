@@ -119,6 +119,8 @@ module TrainingReplay
       target = create_period!(source, maps, role: "practice", status: "draft")
       source.payroll_items.financially_reportable.reportable.order(:id).each do |source_item|
         attributes = source_item.attributes.slice(*PRACTICE_INPUT_COLUMNS)
+        # The floor-cut record is calculation output and names live loans.
+        attributes["custom_columns_data"] = attributes["custom_columns_data"].to_h.except(PayrollItem::FLOOR_CAPPED_LOANS_KEY)
         target_item = PayrollItem.create!(attributes.merge(
           company: company,
           pay_period: target,

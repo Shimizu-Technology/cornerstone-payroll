@@ -22,7 +22,7 @@ const catalog = {
       { key: 'company.portals_and_hr', scope: 'company', label: 'Portals & HR', kind: 'tier', description: 'Client Portal, Employee App, and HR and onboarding tools.', always_entitled: false, placeholder: false, requires: [], implies: [], surfaces: [], switch_keys: ['hr.checklists', 'hr.policies'] },
       { key: 'company.timekeeping', scope: 'company', label: 'Timekeeping', kind: 'tier', description: 'Phone clock, kiosk, schedules, leave, and shift review.', always_entitled: false, placeholder: false, requires: ['company.portals_and_hr'], implies: [], surfaces: [], switch_keys: [] },
       { key: 'company.register_import', scope: 'company', label: 'Register Import', kind: 'addon', description: 'Import payroll registers from another provider.', always_entitled: false, placeholder: false, requires: [], implies: [], surfaces: [], switch_keys: [] },
-      { key: 'company.certified_payroll', scope: 'company', label: 'Certified Payroll', kind: 'addon', description: 'Reserved for certified payroll.', always_entitled: false, placeholder: true, requires: [], implies: [], surfaces: [], switch_keys: [] },
+      { key: 'company.certified_payroll', scope: 'company', label: 'Certified Payroll', kind: 'addon', description: 'Prevailing-wage projects, wage determinations, weekly certified payroll reports (WH-347), and Guam government contract rules.', always_entitled: false, placeholder: false, requires: [], implies: [], surfaces: [], switch_keys: ['payroll.certified_payroll'] },
       { key: 'company.website', scope: 'company', label: 'Website', kind: 'addon', description: "A client employer's own website.", always_entitled: false, placeholder: false, requires: [], implies: [], surfaces: [], switch_keys: [] },
     ],
     switches: [],
@@ -241,11 +241,11 @@ test.describe('Company package journeys', () => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`/companies/${companyId}/package`);
 
-    await expect(page.getByRole('heading', { name: 'Company package', level: 1 })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Client plan & features', level: 1 })).toBeVisible();
     await expect(page.getByText('Legacy / plan not assigned (advisory)')).toBeVisible();
     await expect(page.getByText('Advisory', { exact: true })).toBeVisible();
     await expect(page.getByText(/doesn’t have a plan yet\. Nothing is limited/)).toBeVisible();
-    await expect(page.getByRole('navigation').getByRole('link', { name: 'Company package' })).toBeVisible();
+    await expect(page.getByRole('navigation').getByRole('link', { name: 'Client plan & features' })).toBeVisible();
 
     await page.getByRole('button', { name: 'Change package' }).click();
     await expect(page).toHaveURL(/tab=change/);
@@ -285,7 +285,7 @@ test.describe('Company package journeys', () => {
     await expect(checklists.getByText('Not in plan', { exact: true })).toBeVisible();
     await expect(checklists.getByText(/can’t be turned on\. It needs Portals & HR/)).toBeVisible();
     await expect(checklists.getByRole('button', { name: /Turn on/ })).toHaveCount(0);
-    await expect(page.getByRole('navigation').getByRole('link', { name: 'Employee app switch' })).toHaveCount(0);
+    await expect(page.getByRole('navigation').getByRole('link', { name: 'Turn employee app on or off' })).toHaveCount(0);
 
     await checklists.getByRole('link', { name: 'See company package' }).click();
     await expect(page).toHaveURL(new RegExp(`/companies/${companyId}/package$`));
@@ -383,12 +383,12 @@ test.describe('Company package journeys', () => {
       await page.goto(viewAs ? `/app#support-view=${supportToken}` : '/app');
       if (viewAs) await expect(page.getByRole('region', { name: 'View only' })).toContainText('Viewing as Example Client Manager');
       await expect(page.getByText('Client portal', { exact: true }).first()).toBeVisible();
-      await expect(page.getByRole('link', { name: 'Company package' })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Client plan & features' })).toHaveCount(0);
       await expect(page.getByText(/Firm pays|Client pays|Workforce Suite|Plan enforcement/)).toHaveCount(0);
       // The route itself is staff only.
       await page.goto(`/companies/${companyId}/package`);
       await expect(page).not.toHaveURL(/\/package/);
-      await expect(page.getByRole('heading', { name: 'Company package' })).toHaveCount(0);
+      await expect(page.getByRole('heading', { name: 'Client plan & features' })).toHaveCount(0);
     }
   });
 

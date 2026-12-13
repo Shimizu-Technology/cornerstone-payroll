@@ -147,6 +147,52 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
   end
 
   describe "start and end" do
+    it "uses the recorded minimum after a policy edit and guards the snapshot and pay against direct writes" do
+      in_company { TimekeepingPolicySetting.create!(company: company, minimum_unpaid_meal_minutes: 45, rest_break_minutes: 20) }
+      clock_in_at("2026-12-08 07:00")
+      id = start_break_at("2026-12-08 08:00")
+      expect(@session.fetch("worker")).to include("rest_break_minutes" => 20, "minimum_unpaid_meal_minutes" => 45)
+      expect(response.parsed_body.dig("break", "minimum_unpaid_meal_seconds")).to eq(2700)
+      in_company do
+        TimekeepingPolicySetting.find_by!(company: company).update!(minimum_unpaid_meal_minutes: 30, version: 2)
+        row = TimekeepingBreak.find(id)
+        expect { row.update!(minimum_unpaid_meal_seconds: 1800) }.to raise_error(ActiveRecord::ReadonlyAttributeError)
+        expect(row.update(paid: false)).to be(false)
+        expect(row.errors[:paid]).to be_present
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            TimekeepingBreak.insert_all!([ row.attributes.except("id").merge("start_action_key" => "unpaid-active") ])
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /timekeeping_breaks_compensation_check/)
+        attrs = { status: "completed", ended_at: row.started_at + 35.minutes, duration_seconds: 2100, end_work_date: row.start_work_date,
+          fully_relieved: true, end_action_key: "forged", paid: false, qualifying_unpaid_meal: true }
+        [ attrs, attrs.merge(minimum_unpaid_meal_seconds: 1800) ].each do |values|
+          expect do
+            ApplicationRecord.transaction(requires_new: true) { TimekeepingBreak.where(id: id).update_all(values) }
+          end.to raise_error(ActiveRecord::StatementInvalid, /PG::CheckViolation/)
+        end
+      end
+      end_break_at("2026-12-08 08:35", fully_relieved: true)
+      expect(response.parsed_body.fetch("break")).to include("paid" => true, "minimum_unpaid_meal_seconds" => 2700)
+    end
+
+    it "requires a relief answer at exactly the configured minimum and pays on-duty meals" do
+      in_company do
+        Timekeeping::PolicySettings.update!(company: company, actor: admin, expected_version: 1,
+          attributes: { minimum_unpaid_meal_minutes: 45, break_types: %w[unpaid_meal on_duty_meal] })
+      end
+      clock_in_at("2026-12-08 07:00")
+      start_break_at("2026-12-08 08:00")
+      end_break_at("2026-12-08 08:45")
+      expect(response.parsed_body["code"]).to eq("meal_relief_required")
+      expect(response.parsed_body.dig("active_break", "minimum_unpaid_meal_seconds")).to eq(2700)
+      end_break_at("2026-12-08 08:45", fully_relieved: true)
+      expect(response.parsed_body.dig("break", "paid")).to be(false)
+      start_break_at("2026-12-08 09:00", "on_duty_meal")
+      end_break_at("2026-12-08 09:50")
+      expect(response.parsed_body.dig("break", "paid")).to be(true)
+    end
+
     %w[paid_rest unpaid_meal].each do |type|
       it "starts and ends a #{type}, records kiosk evidence, and replays" do
         shift_id = clock_in_at("2026-12-08 08:00")
@@ -325,6 +371,46 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
       expect(response.headers["X-Idempotent-Replay"]).to eq("true")
       expect(response.parsed_body).to eq(body)
       expect(in_company { [ TimekeepingClockAction.count, TimekeepingPunch.count ] }).to eq(counts)
+    end
+
+    # Production, Dec 10: a deadlock answered 500 and the tablet told the
+    # worker it didn't know whether Back to work saved. The first attempt
+    # here deadlocks after its writes, inside the punch transaction.
+    it "runs a deadlocked save once more and saves it once, and answers a second deadlock with the error" do
+      shift_id = clock_in_at("2026-12-08 08:00")
+      break_id = start_break_at("2026-12-08 12:00", "paid_rest")
+      kiosk = Timekeeping::Kiosk.new
+      allow(Timekeeping::Kiosk).to receive(:new).and_return(kiosk)
+      deadlocks = 1
+      allow(kiosk).to receive(:finalize_delivery!).and_wrap_original do |original, *args|
+        if deadlocks.positive?
+          deadlocks -= 1
+          raise ActiveRecord::Deadlocked, "PG::TRDeadlockDetected: ERROR:  deadlock detected"
+        end
+        original.call(*args)
+      end
+
+      counts = in_company { [ TimekeepingClockAction.count, TimekeepingPunch.count ] }
+      allow(Rails.logger).to receive(:warn).and_call_original
+      end_break_at("2026-12-08 12:10", action_key: "go-home-retried", clock_out: true)
+      expect(response).to have_http_status(:ok), response.body
+      expect(Rails.logger).to have_received(:warn).with(/\[kiosk\] retrying after deadlock action=end_break/).once
+      expect(response.headers["X-Idempotent-Replay"]).to be_nil
+      expect(kiosk).to have_received(:finalize_delivery!).twice
+      in_company do
+        expect([ TimekeepingClockAction.count, TimekeepingPunch.count ]).to eq([ counts[0] + 2, counts[1] + 1 ])
+        expect(TimekeepingBreak.find(break_id).ended_at).to eq(guam.parse("2026-12-08 12:10"))
+        expect(TimekeepingShift.find(shift_id).status).to eq("completed")
+      end
+
+      clock_in_at("2026-12-08 12:30")
+      break_id = start_break_at("2026-12-08 13:00", "paid_rest")
+      deadlocks = 2
+      expect do
+        end_break_at("2026-12-08 13:10", action_key: "go-home-deadlocked", clock_out: true)
+      end.to raise_error(ActiveRecord::Deadlocked)
+      expect(deadlocks).to eq(0)
+      in_company { expect(TimekeepingBreak.find(break_id).status).to eq("active") }
     end
 
     it "checks every clock-out refusal before writing: the break stays active and only the stored rejection saves" do

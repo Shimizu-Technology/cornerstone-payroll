@@ -1,4 +1,5 @@
 import { isReverificationCancelledError } from '@clerk/react/errors';
+import { ActionFeedback } from '@/components/ui/action-feedback';
 import HrOffboardingOptions from '@/components/employees/HrOffboardingOptions';
 import { TimekeepingPolicySettingsCard } from '@/components/timekeeping/TimekeepingPolicySettingsCard';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -11,6 +12,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
+import { useCompany } from '@/contexts/CompanyContext';
+import { announceRemittanceQueueChange } from '@/hooks/useRemittanceQueueAvailability';
 import { companyPackagePath } from '@/lib/routes';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
@@ -71,6 +74,7 @@ function neededModules(item: CompanyModule): string {
 }
 
 export function CompanyModules({ companyId, canManage }: { companyId: number; canManage: boolean }) {
+  const { refreshCompanies } = useCompany();
   const [status, setStatus] = useState<ModuleSwitchStatus>();
   const [loadError, setLoadError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -158,6 +162,10 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
       setStatus(updated);
       setEditing(undefined);
       setSaved(`${item.label} turned ${item.on ? 'off' : 'on'}.`);
+      // The layout's "Withheld money" answer depends on which clients have the queue.
+      announceRemittanceQueueChange();
+      // So do the companies list's menu hints, such as Time & shifts after the phone clock.
+      void refreshCompanies();
     } catch (problem) {
       if (isReverificationCancelledError(problem)) {
         setError({ message: 'Sign-in check cancelled. Nothing was changed.', conflict: false });
@@ -190,7 +198,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
           {status.practice_copy
             ? <p className="text-sm text-neutral-600">Modules are off in practice copies.</p>
             : <p className="text-sm text-neutral-600">{canManage && 'Changes take effect immediately. '}Times shown are Guam time.</p>}
-          {saved && <Alert tone="success" role="status">{saved}</Alert>}
+          {saved && <ActionFeedback tone="success" message={saved} />}
           {status.w4_readiness && <section aria-labelledby="w4-readiness-heading" className="rounded-md border border-neutral-200 p-4">
             <h3 id="w4-readiness-heading" className="font-medium">W-4 readiness</h3>
             <div className="mt-3 grid gap-4 lg:grid-cols-2">

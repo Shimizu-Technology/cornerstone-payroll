@@ -36,18 +36,42 @@ module Api
 
         private
 
+        CANDIDATE_LIMIT = 200
+        CANDIDATE_BATCH_SIZE = 200
+
         # Logins in this organization that could be authorized: not already
         # authorized, eligible (Timekeeping::TimeOnly.grantable?) and not on
-        # this company's payroll. Grant creation rechecks all of it under locks.
+        # this company's payroll. Scans ordered batches until collecting up to
+        # CANDIDATE_LIMIT eligible logins so ineligible users cannot clip the
+        # list. Grant creation rechecks all of it under locks.
         def candidates
           return [] unless EmployeeAccountLink.portal_enabled_for?(current_company)
 
           granted = TimekeepingTimeOnlyGrant.active.where(company_id: current_company.id).pluck(:user_id)
-          users = User.active.where(organization_id: current_company.organization_id)
+          scope = User.active.where(organization_id: current_company.organization_id)
             .where.not(role: Timekeeping::TimeOnly::REFUSED_ROLES).where.not(id: granted)
-            .includes(:company).order(:name).limit(200).select { |user| Timekeeping::TimeOnly.grantable?(user, current_company) }
-          payable = Timekeeping::TimeOnly.payable_worker_ids(current_company, users)
-          users.reject { |user| payable.include?(user.id) }.map { |user| { id: user.id.to_s, name: user.name, email: user.email } }
+            .includes(:company, :organization).order(:name, :id)
+
+          eligible = []
+          offset = 0
+          while eligible.size < CANDIDATE_LIMIT
+            batch = scope.limit(CANDIDATE_BATCH_SIZE).offset(offset).to_a
+            break if batch.empty?
+
+            grantable = batch.select { |user| Timekeeping::TimeOnly.grantable?(user, current_company) }
+            payable = Timekeeping::TimeOnly.payable_worker_ids(current_company, grantable)
+            grantable.each do |user|
+              next if payable.include?(user.id)
+
+              eligible << { id: user.id.to_s, name: user.name, email: user.email }
+              break if eligible.size >= CANDIDATE_LIMIT
+            end
+
+            break if batch.size < CANDIDATE_BATCH_SIZE
+
+            offset += batch.size
+          end
+          eligible
         end
 
         def write_authorizer

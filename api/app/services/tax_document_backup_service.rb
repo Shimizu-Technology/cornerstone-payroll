@@ -22,6 +22,7 @@ class TaxDocumentBackupService
   MAX_BATCH_SIZE = 1_000
   DEFAULT_MAX_OBJECTS = 2_000
   REQUIRED_ENV = %w[TAX_BACKUP_S3_BUCKET TAX_BACKUP_S3_REGION TAX_BACKUP_S3_ACCESS_KEY_ID TAX_BACKUP_S3_SECRET_ACCESS_KEY].freeze
+  CONFIG_ENV = (REQUIRED_ENV + %w[TAX_BACKUP_S3_ENDPOINT]).freeze
   BATCH_COLUMNS = %i[id organization_id storage_key checksum_sha256 content_type].freeze
 
   Item = Data.define(*BATCH_COLUMNS)
@@ -38,13 +39,17 @@ class TaxDocumentBackupService
     end
   end
 
+  def self.configured_any?(env: ENV)
+    CONFIG_ENV.any? { |name| env[name].to_s.strip.present? }
+  end
+
   def self.configuration_failure(env: ENV)
     missing = REQUIRED_ENV.reject { |name| env[name].to_s.strip.present? }
     return "Tax document backup isn't configured: #{missing.join(', ')}" if missing.any?
 
     backup = env["TAX_BACKUP_S3_BUCKET"].to_s.strip
-    others = [ env["TAX_DOCUMENTS_BUCKET"], env["TAX_QUARANTINE_BUCKET"], env["BACKUP_S3_BUCKET"], env["R2_BUCKET_NAME"],
-      env["R2_BUCKET"] ].map { |name| name.to_s.strip }
+    others = [ env["TAX_DOCUMENTS_BUCKET"], env["TAX_QUARANTINE_BUCKET"], env["UPLOAD_SCAN_BUCKET"],
+      env["BACKUP_S3_BUCKET"], env["R2_BUCKET_NAME"], env["R2_BUCKET"] ].map { |name| name.to_s.strip }.compact_blank
     return "Tax document backup must use its own bucket" if others.include?(backup)
 
     nil

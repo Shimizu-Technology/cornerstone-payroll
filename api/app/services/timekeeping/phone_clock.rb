@@ -178,7 +178,7 @@ module Timekeeping
         related_context = []
 
         if subject
-          shifts = subject.shifts.where(company_id: company.id)
+          shifts = subject.shifts.not_undone.where(company_id: company.id)
           recent_ids = shifts.recent_first.limit(RECENT_SHIFTS_LIMIT).select(:id)
           snapshot = shifts.where(id: recent_ids).or(shifts.active).recent_first
             .eager_load(:punches)
@@ -192,6 +192,7 @@ module Timekeeping
         active_shift = snapshot.find(&:active?)
         recent_shifts = snapshot.first(RECENT_SHIFTS_LIMIT)
         {
+          **PolicySettings.for(company).break_configuration(PolicySettings.break_types_for(company)),
           "status" => active_shift ? active_shift.status : "clocked_out",
           "can_clock" => self.class.can_clock?(
             link: link,
@@ -609,6 +610,9 @@ module Timekeeping
         end
 
         calendar = resolve_calendar(locked_company.id, occurred_at)
+        unless PolicySettings.break_types_for(locked_company).include?(normalized_break_type)
+          raise ValidationError.new("break_type_not_allowed", "This break type isn't offered at this time clock.")
+        end
         shift.update!(status: "on_break")
 
         brk = TimekeepingBreak.create!(
@@ -620,6 +624,7 @@ module Timekeeping
           actor_user: fresh_user,
           employee_account_link: fresh_link,
           break_type: normalized_break_type,
+          minimum_unpaid_meal_seconds: PolicySettings.for(locked_company).minimum_unpaid_meal_seconds,
           capture_channel: "phone",
           status: "active",
           started_at: occurred_at,
@@ -824,6 +829,7 @@ module Timekeeping
           break_id: brk.id
         )
         comp = TimekeepingBreak.evaluate_compensation(
+          minimum_unpaid_meal_seconds: brk.minimum_unpaid_meal_seconds,
           break_type: brk.break_type,
           started_at: brk.started_at,
           ended_at: occurred_at,
@@ -965,7 +971,7 @@ module Timekeeping
           next replayed
         end
 
-        shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+        shift = TimekeepingShift.not_undone.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .lock("FOR UPDATE").find_by(id: requested_shift_id)
         recorded_at = capture_punch_at!(fresh_employee)
 
@@ -993,7 +999,7 @@ module Timekeeping
         )
 
         related = load_related_shifts(locked_company, subject, shift, recorded_at)
-        shift_breaks = shift.breaks.where(company_id: locked_company.id).chronological.to_a
+        shift_breaks = shift.breaks.not_undone.where(company_id: locked_company.id).chronological.to_a
         evaluated = evaluate_worker_exception(
           exc_spec: exc_spec,
           shift: shift,
@@ -1530,7 +1536,7 @@ module Timekeeping
         shift.association(:work_attribution).reset
       end
 
-      punches = existing_punches ? existing_punches + [ punch ] : shift.punches.order(:occurred_at, :id).to_a
+      punches = existing_punches ? existing_punches + [ punch ] : shift.punches.not_undone.order(:occurred_at, :id).to_a
       related = load_related_shifts(company, subject, shift, occurred_at)
       payload = build_outcome_payload(
         action: action_type,
@@ -1689,12 +1695,14 @@ module Timekeeping
       simulated_breaks = parsed_breaks.each_with_index.map do |item, index|
         comp = TimekeepingBreak.evaluate_compensation(
           break_type: item[:break_type],
+          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
           started_at: item[:started_at],
           ended_at: item[:ended_at],
           fully_relieved: break_rules[index][:fully_relieved]
         )
         TimekeepingBreak.new(
           break_type: item[:break_type],
+          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
           status: "completed",
           started_at: item[:started_at],
           ended_at: item[:ended_at],
@@ -1819,6 +1827,7 @@ module Timekeeping
         b_out_cal = resolve_calendar(locked_company.id, item[:ended_at])
         comp = TimekeepingBreak.evaluate_compensation(
           break_type: item[:break_type],
+          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
           started_at: item[:started_at],
           ended_at: item[:ended_at],
           fully_relieved: break_rules[index][:fully_relieved]
@@ -1832,6 +1841,7 @@ module Timekeeping
           actor_user: fresh_user,
           employee_account_link: fresh_link,
           break_type: item[:break_type],
+          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
           capture_channel: "manual_recovery",
           status: "completed",
           started_at: item[:started_at],
@@ -2163,6 +2173,7 @@ module Timekeeping
         )
         active_break_comp = TimekeepingBreak.evaluate_compensation(
           break_type: active_break.break_type,
+          minimum_unpaid_meal_seconds: active_break.minimum_unpaid_meal_seconds,
           started_at: active_break.started_at,
           ended_at: active_break_ended_at,
           fully_relieved: active_break_rule[:fully_relieved]
@@ -2227,6 +2238,7 @@ module Timekeeping
       if active_break
         simulated_completed_breaks << TimekeepingBreak.new(
           id: active_break.id,
+          minimum_unpaid_meal_seconds: active_break.minimum_unpaid_meal_seconds,
           break_type: active_break.break_type,
           status: "completed",
           started_at: active_break.started_at,
@@ -2722,7 +2734,7 @@ module Timekeeping
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
               # Unlocked read to discover the worker (employee_id) before taking the
               # canonical Employee -> User -> CompanyAssignment -> Reviewer -> Subject -> Shift locks.
-              shift_probe = TimekeepingShift.where(company_id: locked_company.id)
+              shift_probe = TimekeepingShift.not_undone.where(company_id: locked_company.id)
                 .joins(:clock_subject)
                 .where(id: requested_shift_id)
                 .pick(:clock_subject_id, "timekeeping_clock_subjects.employee_id")
@@ -2791,7 +2803,7 @@ module Timekeeping
                 requested_shift_id,
                 (requested_related_shift_id if normalized_type == "split_shift_emergency")
               ].compact.uniq.sort
-              locked_shifts = TimekeepingShift.where(
+              locked_shifts = TimekeepingShift.not_undone.where(
                 company_id: locked_company.id,
                 clock_subject_id: subject.id,
                 id: shift_ids_to_lock
@@ -2948,7 +2960,7 @@ module Timekeeping
               end
 
               now = Time.current.floor(6)
-              shift_breaks = shift.breaks.where(company_id: locked_company.id).chronological.to_a
+              shift_breaks = shift.breaks.not_undone.where(company_id: locked_company.id).chronological.to_a
               snapshot = Timekeeping::ShiftReview.new.material_snapshot_for_shift(
                 company: locked_company,
                 shift: shift,
@@ -3309,7 +3321,7 @@ module Timekeeping
       window_start = [ first_day_start, effective_shift.clocked_in_at - 24.hours ].min
       window_end = [ last_day_end, anchor_end + 24.hours ].max
 
-      rows = subject.shifts.where(company_id: locked_company.id)
+      rows = subject.shifts.not_undone.where(company_id: locked_company.id)
         .joins(
           "LEFT JOIN LATERAL (" \
           "  SELECT c.corrected_clocked_in_at, c.corrected_clocked_out_at " \
@@ -3341,7 +3353,7 @@ module Timekeeping
       window_start = [ first_day_start, starts_at - 24.hours ].min
       window_end = [ last_day_end, ends_at + 24.hours ].max
 
-      scope = subject.shifts.where(company_id: company_id)
+      scope = subject.shifts.not_undone.where(company_id: company_id)
         .where("clocked_in_at < ? AND (clocked_out_at IS NULL OR clocked_out_at > ?)", window_end, window_start)
       scope = scope.where.not(id: exclude_shift_id) if exclude_shift_id
       scope.includes(:breaks, { shift_exceptions: %i[actor_user kiosk_device] }).to_a
@@ -3361,7 +3373,7 @@ module Timekeeping
       window_end = [ last_day_end, max_end + 24.hours ].max
 
       snapshot_ids = snapshot.map(&:id)
-      extra = subject.shifts.where(company_id: company_id)
+      extra = subject.shifts.not_undone.where(company_id: company_id)
         .where.not(id: snapshot_ids)
         .where("clocked_in_at < ? AND (clocked_out_at IS NULL OR clocked_out_at > ?)", window_end, window_start)
         .includes(:breaks, { shift_exceptions: %i[actor_user kiosk_device] })
@@ -3860,7 +3872,7 @@ module Timekeeping
       return shift.entry_source unless shift.entry_source == "phone"
 
       opening = punch_rows.find { |row| row.punch_type == "clock_in" }
-      channel = opening ? opening.capture_channel : shift.punches.where(punch_type: "clock_in").order(:occurred_at, :id).pick(:capture_channel)
+      channel = opening ? opening.capture_channel : shift.punches.not_undone.where(punch_type: "clock_in").order(:occurred_at, :id).pick(:capture_channel)
       channel == "kiosk" ? "kiosk" : shift.entry_source
     end
 
@@ -3877,9 +3889,9 @@ module Timekeeping
     end
 
     def serialize_shift(shift, punches: nil, breaks: nil, exceptions: nil, recoveries: nil, related_shifts: nil, now: Time.current, work_choice: :load, policy_shift: nil, policy_related_shifts: nil, extra_exceptions: nil)
-      punch_rows = punches || shift.punches.sort_by { |row| [ row.occurred_at, row.id ] }
+      punch_rows = (punches || shift.punches.sort_by { |row| [ row.occurred_at, row.id ] }).reject(&:undone?)
       choice_row = work_choice == :load ? shift.work_choice_record : work_choice
-      break_rows = breaks || shift.breaks.sort_by { |row| [ row.started_at, row.id ] }
+      break_rows = (breaks || shift.breaks.sort_by { |row| [ row.started_at, row.id ] }).reject(&:undone?)
       own_exception_rows = exceptions || begin
         scope = shift.association(:shift_exceptions).loaded? ? shift.shift_exceptions : shift.shift_exceptions.includes(:actor_user, :kiosk_device)
         scope.sort_by { |row| [ row.recorded_at, row.id ] }
@@ -3951,6 +3963,7 @@ module Timekeeping
       {
         "id" => brk.id.to_s,
         "break_type" => brk.break_type,
+        "minimum_unpaid_meal_seconds" => brk.minimum_unpaid_meal_seconds,
         "capture_channel" => brk.capture_channel,
         "status" => brk.status,
         "started_at" => format_instant(brk.started_at, brk.timezone),

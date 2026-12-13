@@ -32,6 +32,7 @@ class TaxClient < ApplicationRecord
   has_many :dependents, class_name: "TaxDependent", dependent: :restrict_with_error
   has_many :client_service_types, class_name: "TaxClientServiceType", dependent: :restrict_with_error
   has_many :consents, class_name: "TaxReturnConsent", dependent: :restrict_with_error
+  has_many :account_links, class_name: "TaxClientAccountLink", dependent: :restrict_with_error
   has_many :service_types, through: :client_service_types, source: :practice_service_type
 
   attr_readonly :system_kind

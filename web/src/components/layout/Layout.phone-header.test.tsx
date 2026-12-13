@@ -10,6 +10,8 @@ const scope = vi.hoisted(() => ({
   companyName: 'Harbor Bakery LLC',
   organizationName: 'Cornerstone Accounting',
   hasUnreadReleaseNotes: false,
+  companies: undefined as Array<{ id: number; name: string; organization_id: number }> | undefined,
+  canSwitchCompany: false,
 }));
 
 vi.mock('@/hooks/useReleaseNotesUnread', async (importOriginal) => {
@@ -38,6 +40,8 @@ vi.mock('@/contexts/CompanyContext', () => ({
     activeCompanyId: 7,
     activeOrganizationId: 1,
     activeOrganizationName: scope.organizationName,
+    companies: scope.companies,
+    canSwitchCompany: scope.canSwitchCompany,
   }),
 }));
 
@@ -59,6 +63,8 @@ beforeEach(() => {
   scope.companyName = 'Harbor Bakery LLC';
   scope.organizationName = 'Cornerstone Accounting';
   scope.hasUnreadReleaseNotes = false;
+  scope.companies = undefined;
+  scope.canSwitchCompany = false;
 });
 
 afterEach(() => {
@@ -123,6 +129,7 @@ describe('Behavior fix 2: Phone header shows active client name only on client-s
     '/settings/payroll-submissions',
     '/settings/client-change-requests',
     '/settings/audit-logs?company_id=7',
+    '/companies/7/verifications',
   ])('shows the active client name on client-scoped route %s', (path) => {
     const topBar = renderAt(path);
     expect(within(topBar).getByText(scope.companyName)).toBeTruthy();
@@ -149,6 +156,67 @@ describe('Behavior fix 2: Phone header shows active client name only on client-s
     expect(within(topBar).getByText(scope.organizationName)).toBeTruthy();
     expect(within(topBar).queryByText(scope.companyName)).toBeNull();
     expect(within(topBar).queryByText('Demo')).toBeNull();
+  });
+});
+
+describe('Phone header says what the page acts on, and offers Find', () => {
+  it.each([
+    { path: '/app/client-inbox', scopeLabel: 'All clients', page: 'Inbox' },
+    { path: '/year-end', scopeLabel: 'All clients', page: 'Year-end filing' },
+    { path: '/settings/organization-package?tab=checklists', scopeLabel: 'All clients', page: 'Pay-run checklist (all clients)' },
+    { path: '/settings/organization-package?tab=firm-defaults', scopeLabel: 'All clients', page: 'Firm plan & defaults' },
+    { path: '/reports/overrides', scopeLabel: 'All clients', page: 'Exceptions & approvals' },
+    { path: '/check-settings', scopeLabel: 'Just you', page: 'My printer & checks' },
+    { path: '/app/aire-account-connection', scopeLabel: 'Just you', page: 'My time-clock login' },
+    { path: '/app/time-account-connection', scopeLabel: 'Just you', page: 'My time-clock login' },
+    { path: '/app/account-security', scopeLabel: 'Just you', page: 'Account & security' },
+    { path: '/settings/organizations', scopeLabel: 'Platform', page: 'Organizations' },
+  ])('shows "$scopeLabel" and the page name on $path', ({ path, scopeLabel, page }) => {
+    const scopeBlock = within(renderAt(path)).getByTestId('phone-header-scope');
+    expect(scopeBlock.textContent).toBe(`${scopeLabel}${page}`);
+  });
+
+  it('says All clients once on the All clients page', () => {
+    const scopeBlock = within(renderAt('/settings/clients')).getByTestId('phone-header-scope');
+    expect(scopeBlock.textContent).toBe('All clients');
+  });
+
+  it('shows "Working on" and the client on client pages', () => {
+    const scopeBlock = within(renderAt('/companies/7/pay-runs')).getByTestId('phone-header-scope');
+    expect(scopeBlock.textContent).toContain('Working on');
+    expect(scopeBlock.textContent).toContain(scope.companyName);
+  });
+
+  it('keeps Updates to verify a client page even though a firm-wide shortcut opens it too', () => {
+    const scopeBlock = within(renderAt('/companies/7/verifications')).getByTestId('phone-header-scope');
+    expect(scopeBlock.textContent).toContain('Working on');
+    expect(scopeBlock.textContent).not.toContain('All clients');
+  });
+
+  it('offers client switching only among the active organization’s clients, naming duplicates by number', () => {
+    scope.canSwitchCompany = true;
+    scope.companies = [
+      { id: 7, name: scope.companyName, organization_id: 1 },
+      { id: 9, name: 'Second Client', organization_id: 2 },
+    ];
+    const onlyOne = within(renderAt('/companies/7/pay-runs')).getByTestId('phone-header-scope');
+    expect((onlyOne as HTMLButtonElement).disabled).toBe(true);
+    expect(onlyOne.textContent).not.toContain('Client #');
+    cleanup();
+
+    scope.companies = [
+      { id: 7, name: scope.companyName, organization_id: 1 },
+      { id: 8, name: scope.companyName, organization_id: 1 },
+    ];
+    const duplicate = within(renderAt('/companies/7/pay-runs')).getByTestId('phone-header-scope');
+    expect((duplicate as HTMLButtonElement).disabled).toBe(false);
+    expect(duplicate.textContent).toContain(`${scope.companyName} · Client #7`);
+    expect(duplicate.getAttribute('aria-label')).toBe(`Working on ${scope.companyName} · Client #7. Switch client`);
+  });
+
+  it('puts a Find button in the phone top bar', () => {
+    const topBar = renderAt('/app');
+    expect(within(topBar).getByRole('button', { name: 'Find a page or client' }).textContent).toBe('Find');
   });
 });
 

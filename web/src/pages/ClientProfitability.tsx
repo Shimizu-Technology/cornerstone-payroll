@@ -98,7 +98,7 @@ export function ClientProfitability() {
         {overview && (
           <>
             {!overview.connection.connected && <ConnectionSteps overview={overview} showDiagnostics={showDiagnostics} />}
-            <nav aria-label="Client profitability sections" className="-mx-4 overflow-x-auto px-4">
+            <nav aria-label="Client profitability sections" data-scroll-row className="-mx-4 overflow-x-auto px-4">
               <div className="inline-flex min-w-max gap-1 rounded-full border border-neutral-200 bg-white p-1">
                 {TABS.map((entry) => (
                   <button key={entry.id} type="button" aria-current={tab === entry.id ? 'page' : undefined} onClick={() => goTo(entry.id)}

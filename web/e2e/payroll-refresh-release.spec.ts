@@ -100,8 +100,8 @@ test.describe('Synthetic payroll refresh and unpaid correction', () => {
     expect(Number(saved.payroll_items[0].hours_worked)).toBe(80.3);
     expect(Number(saved.payroll_items[0].overtime_hours)).toBe(14);
     expect(saved.payroll_items[0].employee_id).not.toBe(fixture.unselected_employee_id);
-    await expect(page.locator('#payroll-feedback').getByText(/Payroll calculated for/)).toBeVisible();
-    await expect(page.locator('#payroll-feedback')).toBeFocused();
+    // A success confirms as a polite toast and leaves focus where the user is.
+    await expect(page.locator('[data-feedback-portal] [role="status"]').getByText(/Payroll calculated for/)).toBeVisible();
     for (const [label, path] of [['Reports', 'reports'], ['Checks & payments', 'checks'], ['Activity', 'activity']] as const) {
       await showPayrollTab(page, label);
       await expect(page).toHaveURL(new RegExp(`/pay-runs/${id}/${path}(?:\\?|$)`));

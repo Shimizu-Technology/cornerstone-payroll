@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 class TimekeepingShift < ApplicationRecord
-  STATUSES = %w[working on_break completed].freeze
+  STATUSES = %w[working on_break completed undone].freeze
   ACTIVE_STATUSES = %w[working on_break].freeze
   ENTRY_SOURCES = %w[phone manual_recovery].freeze
 
@@ -22,6 +22,7 @@ class TimekeepingShift < ApplicationRecord
   has_one :work_attribution, -> { order(:id) }, class_name: "TimekeepingWorkAttribution", foreign_key: :shift_id, dependent: :restrict_with_error
 
   scope :active, -> { where(status: ACTIVE_STATUSES) }
+  scope :not_undone, -> { where.not(status: "undone") }
   scope :recent_first, -> { order(clocked_in_at: :desc, id: :desc) }
   scope :overlapping_interval, ->(starts_at, ends_at) do
     where("tsrange(clocked_in_at, clocked_out_at, '[)') && tsrange(?, ?, '[)')", starts_at, ends_at)
@@ -95,6 +96,10 @@ class TimekeepingShift < ApplicationRecord
     status == "completed"
   end
 
+  def undone?
+    status == "undone"
+  end
+
   def crosses_midnight?
     clock_out_work_date.present? && clock_out_work_date > clock_in_work_date
   end
@@ -115,10 +120,14 @@ class TimekeepingShift < ApplicationRecord
       errors.add(:clocked_out_at, "must be blank while shift is active") if clocked_out_at.present?
       errors.add(:clock_out_work_date, "must be blank while shift is active") if clock_out_work_date.present?
       errors.add(:worked_seconds, "must be blank while shift is active") unless worked_seconds.nil?
+      errors.add(:undone_at, "must be blank while shift is active") if undone_at.present?
+      errors.add(:undone_action_key, "must be blank while shift is active") if undone_action_key.present?
     elsif completed?
       errors.add(:clocked_out_at, "must be present when shift is completed") if clocked_out_at.blank?
       errors.add(:clock_out_work_date, "must be present when shift is completed") if clock_out_work_date.blank?
       errors.add(:worked_seconds, "must be present when shift is completed") if worked_seconds.nil?
+      errors.add(:undone_at, "must be blank when shift is completed") if undone_at.present?
+      errors.add(:undone_action_key, "must be blank when shift is completed") if undone_action_key.present?
       if clocked_in_at && clocked_out_at && clocked_out_at < clocked_in_at
         errors.add(:clocked_out_at, "cannot be earlier than clocked_in_at")
       end
@@ -132,6 +141,14 @@ class TimekeepingShift < ApplicationRecord
           worked_seconds > self.class.rounded_interval_seconds(clocked_in_at, clocked_out_at)
         errors.add(:worked_seconds, "cannot exceed the elapsed shift interval")
       end
+    elsif undone?
+      errors.add(:clocked_out_at, "must equal clocked_in_at when shift is undone") if clocked_out_at != clocked_in_at
+      errors.add(:clock_out_work_date, "must equal clock_in_work_date when shift is undone") if clock_out_work_date != clock_in_work_date
+      errors.add(:worked_seconds, "must be 0 when shift is undone") unless worked_seconds == 0
+      errors.add(:paid_break_seconds, "must be 0 when shift is undone") unless paid_break_seconds == 0
+      errors.add(:unpaid_break_seconds, "must be 0 when shift is undone") unless unpaid_break_seconds == 0
+      errors.add(:undone_at, "must be present when shift is undone") if undone_at.blank?
+      errors.add(:undone_action_key, "must be present when shift is undone") if undone_action_key.blank?
     end
   end
 

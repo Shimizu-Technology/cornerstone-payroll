@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261209164000_create_timekeeping_staff_time_history")
+require Rails.root.join("db/migrate/20261211050000_create_timekeeping_staff_time_history")
 
 RSpec.describe CreateTimekeepingStaffTimeHistory do
   include EnforcedRlsHelpers

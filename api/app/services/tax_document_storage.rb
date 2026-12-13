@@ -37,6 +37,7 @@ class TaxDocumentStorage
   MAX_URL_TTL = 15.minutes
   DISPOSITIONS = %w[inline attachment].freeze
   REQUIRED_ENV = %w[TAX_DOCUMENTS_BUCKET TAX_STORAGE_REGION TAX_STORAGE_ACCESS_KEY_ID TAX_STORAGE_SECRET_ACCESS_KEY].freeze
+  CONFIG_ENV = (REQUIRED_ENV + %w[TAX_QUARANTINE_BUCKET TAX_STORAGE_ENDPOINT]).freeze
   LOCAL_ROOT = if Rails.env.test? && ENV["TEST_STORAGE_ROOT"].present?
     Pathname(ENV.fetch("TEST_STORAGE_ROOT")).join("local_tax_storage")
   else
@@ -69,18 +70,25 @@ class TaxDocumentStorage
     end
   end
 
-  def self.local?(env = ENV)
+  def self.local?(env = ENV, environment: Rails.env)
     backend = env["TAX_STORAGE_BACKEND"].to_s
-    return Rails.env.local? if backend.empty?
+    return environment.local? if backend.empty?
 
-    backend == "local" && (Rails.env.local? || %w[staging local].include?(env["DEPLOYMENT_ENV"].to_s))
+    backend == "local" && (environment.local? || %w[staging local].include?(env["DEPLOYMENT_ENV"].to_s))
+  end
+
+  def self.configured_any?(env: ENV)
+    CONFIG_ENV.any? { |name| env[name].to_s.strip.present? }
   end
 
   # nil when Tax documents can be stored, otherwise why not (names settings,
   # never values).
-  def self.configuration_failure(env: ENV)
-    return nil if local?(env)
+  def self.configuration_failure(env: ENV, environment: Rails.env)
+    return nil if local?(env, environment: environment)
     return "Staging keeps Tax documents on local disk (TAX_STORAGE_BACKEND=local)" if StagingOutboundPolicy.staging?(env)
+    if RehearsalDeployment.rehearsal?(env) && (failure = RehearsalDeployment.storage_failure(env))
+      return "Rehearsal Tax document storage refused: #{failure}"
+    end
 
     missing = REQUIRED_ENV.reject { |name| env[name].to_s.strip.present? }
     return "Tax document storage isn't configured: #{missing.join(', ')}" if missing.any?
@@ -89,14 +97,31 @@ class TaxDocumentStorage
     tax = [ env["TAX_DOCUMENTS_BUCKET"], env["TAX_QUARANTINE_BUCKET"] ].map { |name| name.to_s.strip }.compact_blank
     return "Tax document storage must not share Payroll's storage or backup bucket" if payroll.intersect?(tax)
 
+    other_tax = [ env["TAX_BACKUP_S3_BUCKET"], env["UPLOAD_SCAN_BUCKET"] ].map { |name| name.to_s.strip }.compact_blank
+    return "Tax document storage must not share the Tax backup or malware scan bucket" if other_tax.intersect?(tax)
+
     nil
   end
 
-  # org/:organization_id/tax_returns/:tax_return_id/:uuid/:file under prefix.
-  def self.key_for(prefix, organization_id:, tax_return_id:, filename:, token: SecureRandom.uuid)
+  # org/:organization_id/tax_returns/:tax_return_id/:uuid/:file under prefix,
+  # or org/:organization_id/tax_intake/:submission_id/:uuid/:file for a staged
+  # public intake upload (#987).
+  def self.key_for(prefix, organization_id:, filename:, tax_return_id: nil, tax_intake_submission_id: nil,
+                   token: SecureRandom.uuid)
     raise ArgumentError, "Unknown Tax storage prefix" unless PREFIXES.include?(prefix)
+    unless tax_return_id.nil? ^ tax_intake_submission_id.nil?
+      raise ArgumentError, "A Tax storage key belongs to a return or an intake submission"
+    end
 
-    "#{prefix}org/#{Integer(organization_id)}/tax_returns/#{Integer(tax_return_id)}/#{token}/#{storage_filename(filename)}"
+    namespace = if tax_return_id
+      "tax_returns/#{Integer(tax_return_id)}"
+    else
+      submission = tax_intake_submission_id.to_s.downcase
+      raise ArgumentError, "Invalid intake submission ID" unless submission.match?(TenantScope::UUID)
+
+      "tax_intake/#{submission}"
+    end
+    "#{prefix}org/#{Integer(organization_id)}/#{namespace}/#{token}/#{storage_filename(filename)}"
   end
 
   def self.storage_filename(filename)
@@ -283,13 +308,22 @@ class TaxDocumentStorage
     path
   end
 
+  # A copy that fails after the exclusive create is removed, so a partial
+  # file never stands in for the object.
   def write_locally(key, io, prefix)
     path = local_path(key, prefix)
     FileUtils.mkdir_p(File.dirname(path))
-    File.open(path, File::WRONLY | File::CREAT | File::EXCL | File::BINARY) { |file| IO.copy_stream(io, file) }
+    created = false
+    File.open(path, File::WRONLY | File::CREAT | File::EXCL | File::BINARY) do |file|
+      created = true
+      IO.copy_stream(io, file)
+    end
     key
   rescue Errno::EEXIST
     raise StorageError, "Tax storage object already exists"
+  rescue StandardError
+    FileUtils.rm_f(path) if created
+    raise
   end
 
   def delete_locally(key, prefix)

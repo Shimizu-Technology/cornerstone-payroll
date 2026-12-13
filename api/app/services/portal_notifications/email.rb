@@ -298,7 +298,7 @@ module PortalNotifications
         days = event.metadata["window"] == "1d" ? "1 day" : "7 days"
         line = site ? "#{tablet} at #{site}: setup ends in #{days}." : "#{tablet}: setup ends in #{days}."
         advice = if event.metadata["renewable"] == false
-          "It has reached its 90-day limit and can't be renewed. Set it up again in Site kiosks with a new code before it ends."
+          "It has reached its 1-year limit and can't be renewed. Set it up again in Site kiosks with a new code before it ends."
         else
           details.last
         end

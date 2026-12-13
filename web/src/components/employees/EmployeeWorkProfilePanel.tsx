@@ -1,5 +1,5 @@
 import { formatDate } from '@/lib/display-date';
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CalendarRange, CheckCircle2, Clock3, History, Scale, Settings2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -79,6 +79,7 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
   const hasConfigurationAccess = useSelectedCompanyCapability('manage_client_configuration', employee.company_id);
   const canManage = hasConfigurationAccess && roleCanManage && canWriteCompany(activeCompany, 'manage_client_configuration');
   const [open, setOpen] = useState(false);
+  const { notify } = useFeedback();
   const [timeRecordsOpen, setTimeRecordsOpen] = useState(false);
   const [form, setForm] = useState<EmployeeWorkProfileInput>(() => initialInput(employee));
   const [saving, setSaving] = useState(false);
@@ -117,6 +118,7 @@ export function EmployeeWorkProfilePanel({ employee, canManage: roleCanManage, o
       const response = await employeesApi.createWorkProfile(employee.id, form);
       onUpdated(response.data);
       setOpen(false);
+      notify({ tone: 'success', message: 'New work profile saved.' });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save the new work profile');
     } finally {

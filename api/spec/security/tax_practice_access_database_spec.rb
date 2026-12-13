@@ -53,9 +53,11 @@ RSpec.describe "Tax Practice access database guards", :rls do
     expect(DatabaseIntegrity.verify!(connection)).to be(true)
   end
 
-  it "refuses a non-tax_only login without a company and allows a standalone tax_only login" do
+  it "refuses a non-tax_only/non-tax_client login without a company and allows standalone tax_only and tax_client logins" do
     tax_only = create(:user, organization: org_a, company: nil, role: :tax_only)
     expect(tax_only.reload.company_id).to be_nil
+    tax_client = create(:user, organization: org_a, company: nil, role: :tax_client)
+    expect(tax_client.reload.company_id).to be_nil
 
     manager = build(:user, organization: org_a, company: nil, role: :manager)
     expect(manager).not_to be_valid
@@ -106,10 +108,10 @@ RSpec.describe "Tax Practice access database guards", :rls do
       expect(lookup(staff_a, org_a)).to be_nil
     end
 
-    it "never answers for an employee, client or employee-app identity, even with a grant row" do
+    it "never answers for an employee, client, employee-app, time supervisor or tax_client identity, even with a grant row" do
       expect(TaxPracticeAccessGuards::INELIGIBLE_ROLE_VALUES)
-        .to eq(User.roles.values_at("employee", "client", "portal_employee"))
-      %w[employee client portal_employee].each do |role|
+        .to eq(User.roles.values_at("employee", "client", "portal_employee", "time_supervisor", "tax_client"))
+      %w[employee client portal_employee time_supervisor tax_client].each do |role|
         TenantScope.as_system(reason: "Change spec role") { staff_a.update_column(:role, User.roles.fetch(role)) }
         expect(lookup(staff_a, org_a)).to be_nil, "expected no grant for #{role}"
       end

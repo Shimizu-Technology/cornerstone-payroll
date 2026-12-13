@@ -52,7 +52,7 @@ describe('Tax Practice navigation', () => {
     actor.workspaceOn = true;
     actor.modules = ['org.tax_practice'];
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
-    expect(screen.getByRole('link', { name: 'Tax Practice' }).getAttribute('href')).toBe('/tax/clients');
+    expect(screen.getByRole('link', { name: 'Tax Practice' }).getAttribute('href')).toBe('/tax');
     expect(screen.queryByRole('link', { name: 'Tax Practice setup' })).toBeNull();
   });
 });

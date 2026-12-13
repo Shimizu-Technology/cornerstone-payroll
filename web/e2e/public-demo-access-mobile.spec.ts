@@ -75,17 +75,11 @@ test('keeps Demo access usable on a 390px phone', async ({ page }) => {
   await expect(page.getByText('Set on the server', { exact: true }).first()).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
-  const toggle = page.getByRole('switch', { name: 'Only allow listed addresses' });
-  await expectTouchTarget(page, 'Only allow listed addresses', 'switch');
+  await expect(page.getByRole('heading', { name: 'Staff invites are approved automatically' })).toBeVisible();
   await expectTouchTarget(page, 'Add email');
   await expectTouchTarget(page, `Remove ${longEmail}`);
   const field = await page.getByLabel('Email address').boundingBox();
   expect(field?.height ?? 0).toBeGreaterThanOrEqual(44);
-
-  await expect(toggle).toHaveAttribute('aria-checked', 'false');
-  await toggle.click();
-  await expect(toggle).toHaveAttribute('aria-checked', 'true');
-  await expect(page.getByText('Invites now accept only emails on the list.')).toBeVisible();
 
   await page.getByLabel('Email address').fill('mailto:new+login@example.org');
   await page.getByRole('button', { name: 'Add email' }).click();

@@ -1,5 +1,5 @@
 import { formatDate } from '@/lib/display-date';
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useState } from 'react';
 import { CalendarDays, Clock3, PencilLine, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -28,6 +28,7 @@ const EMPTY: DailyTimeRecordInput = { work_date: '', scheduled_hours: 0, actual_
 export function EmployeeTimeRecordsDialog({ employee, open, onOpenChange }: Props) {
   const initialRange = dateRange();
   const [startDate, setStartDate] = useState(initialRange.start);
+  const { notify } = useFeedback();
   const [endDate, setEndDate] = useState(initialRange.end);
   const [records, setRecords] = useState<DailyTimeRecord[]>([]);
   const [editing, setEditing] = useState<DailyTimeRecord | null>(null);
@@ -89,6 +90,7 @@ export function EmployeeTimeRecordsDialog({ employee, open, onOpenChange }: Prop
       } else {
         await employeesApi.createTimeRecord(employee.id, draft);
       }
+      notify({ tone: 'success', message: editing ? 'Daily time record updated.' : 'Daily time record added.' });
       setEditing(null);
       setCreating(false);
       setDraft(EMPTY);

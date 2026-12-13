@@ -3,7 +3,7 @@ import { sendPayrollApprovalRequest } from '@/services/payroll-approval-api';
 
 export type IdentityCheckMethod = 'phone_call_on_file' | 'in_person';
 
-export type TwoStepFactor = 'text_codes' | 'authenticator_app' | 'backup_codes' | 'passkeys';
+export type TwoStepFactor = 'text_codes' | 'phone_numbers' | 'authenticator_app' | 'backup_codes' | 'passkeys';
 
 /** unknown: Clerk's answer was missing or malformed. Never read as not set up. */
 export type TwoStepFactorState = 'set_up' | 'not_set_up' | 'unknown';
@@ -52,8 +52,32 @@ export interface TwoStepActionResult {
   outcome: 'completed' | 'incomplete';
   /** Null for Sign them out everywhere on its own. */
   factors: Record<TwoStepFactor, TwoStepFactorResult> | null;
+  phone_numbers_removed?: number;
   passkeys_removed: number;
   sign_out: SignOutResult;
+}
+
+export interface PhoneNumberLookupMatch {
+  in_payroll: boolean;
+  outside_scope: boolean;
+  id?: number;
+  name?: string | null;
+  email?: string | null;
+  role?: string;
+  active?: boolean;
+  can_reset_two_step?: boolean;
+  reserved_for_second_factor?: boolean;
+}
+
+export interface PhoneNumberLookupResult {
+  phone_number: string;
+  matches: PhoneNumberLookupMatch[];
+}
+
+export function lookupPhoneNumber(phoneNumber: string): Promise<{ data: PhoneNumberLookupResult }> {
+  return apiClient.post<{ data: PhoneNumberLookupResult }>('/admin/users/lookup_phone_number', {
+    phone_number: phoneNumber,
+  });
 }
 
 export function fetchTwoStepSetup(userId: number): Promise<{ data: TwoStepSetup }> {

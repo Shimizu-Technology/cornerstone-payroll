@@ -1870,7 +1870,7 @@ export function EmployeeForm() {
       {!clientManaged && loadedEmployee?.intake_readiness?.profile_incomplete && <div role="status" className="mx-4 mt-4 rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm leading-6 text-warning-900 sm:mx-6 lg:mx-8"><p className="font-semibold">Complete this profile as information arrives</p><p>Still missing: {loadedEmployee.intake_readiness.missing_fields.map((field) => intakeFieldLabels[field] || field).join(', ')}. You can save the approved missing fields incrementally.</p></div>}
       {!clientManaged && intake.error && <div className="mx-4 mt-4 sm:mx-6 lg:mx-8"><ActionFeedback tone="error" message="Employee entry settings could not be loaded. Full details are required for new entries." /><Button variant="outline" onClick={() => void intake.reload()}>Retry entry settings</Button></div>}
 
-      <nav aria-label="Employee form sections" className={`border-b border-neutral-200 bg-white px-4 py-2 sm:hidden ${clientManaged ? '[&_a]:inline-flex [&_a]:min-h-11 [&_a]:items-center' : 'overflow-x-auto'}`}>
+      <nav aria-label="Employee form sections" data-scroll-row={clientManaged ? undefined : true} className={`border-b border-neutral-200 bg-white px-4 py-2 sm:hidden ${clientManaged ? '[&_a]:inline-flex [&_a]:min-h-11 [&_a]:items-center' : 'overflow-x-auto'}`}>
         <div className={`flex gap-2 text-xs font-semibold ${clientManaged ? 'flex-wrap' : 'w-max'}`}>
           <a className="rounded-full bg-neutral-100 px-3 py-2 text-neutral-700" href="#employee-personal">Personal</a>
           <a className="rounded-full bg-neutral-100 px-3 py-2 text-neutral-700" href="#employee-employment">Employment</a>

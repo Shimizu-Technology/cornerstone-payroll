@@ -36,8 +36,9 @@ const person: User = { id: 42, email: 'pat@example.test', name: 'Pat Example', r
 };
 const enrolled: TwoStepSetup = {
   factors: {
-    text_codes: { state: 'set_up', count: 1 }, authenticator_app: { state: 'set_up' },
-    backup_codes: { state: 'set_up' }, passkeys: { state: 'set_up', count: 2 },
+    text_codes: { state: 'set_up', count: 1 }, phone_numbers: { state: 'set_up', count: 1 },
+    authenticator_app: { state: 'set_up' }, backup_codes: { state: 'set_up' },
+    passkeys: { state: 'set_up', count: 2 },
   },
   sessions: { state: 'known', items: [
     { id: 'sess_phone', status: 'active', last_active_at: null }, { id: 'sess_task', status: 'pending', last_active_at: null },
@@ -45,13 +46,15 @@ const enrolled: TwoStepSetup = {
   setup_token: 'token-1',
   read_at: '2026-12-05T10:00:00Z',
 };
-const allRemoved = { text_codes: 'removed', authenticator_app: 'removed', backup_codes: 'removed', passkeys: 'removed' };
+const allRemoved = {
+  text_codes: 'removed', phone_numbers: 'removed', authenticator_app: 'removed', backup_codes: 'removed', passkeys: 'removed',
+};
 const ended = [
   { id: 'sess_phone', status: 'active', last_active_at: null, result: 'ended' },
   { id: 'sess_task', status: 'pending', last_active_at: null, result: 'ended' },
 ];
 const completed = {
-  operation_id: 'op', action: 'reset', outcome: 'completed', passkeys_removed: 2, factors: allRemoved,
+  operation_id: 'op', action: 'reset', outcome: 'completed', phone_numbers_removed: 1, passkeys_removed: 2, factors: allRemoved,
   sign_out: { status: 'signed_out', sessions: ended },
 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -139,10 +142,17 @@ describe('ResetTwoStepDialog', () => {
       operation_id: expect.stringMatching(UUID),
     });
     const done = within(screen.getByRole('dialog'));
-    for (const text of ['Text codes removed', 'Authenticator app removed', 'Backup codes removed', '2 passkeys removed', 'Signed out of every sign-in we found']) {
+    for (const text of [
+      'Text codes removed',
+      'Phone number removed (free to use on another login)',
+      'Authenticator app removed',
+      'Backup codes removed',
+      '2 passkeys removed',
+      'Signed out of every sign-in we found',
+    ]) {
       expect(done.getByText(text)).toBeTruthy();
     }
-    expect(done.getByText('Ask them to sign in again. If two-step sign-in is required, Payroll will walk them through setting up text codes.')).toBeTruthy();
+    expect(done.getByText('Ask them to sign in again. If two-step sign-in is required, Payroll will walk them through setting up text codes or an authenticator app.')).toBeTruthy();
     await user.click(done.getByRole('button', { name: 'Done' }));
     expect(onClose).toHaveBeenCalled();
   });
@@ -224,7 +234,10 @@ describe('ResetTwoStepDialog', () => {
   it('after a partial result shows what is removed, still there or unknown, and never retries blindly', async () => {
     vi.mocked(sendTwoStepReset).mockResolvedValueOnce(incomplete({
       ...completed, outcome: 'incomplete', passkeys_removed: 1,
-      factors: { text_codes: 'removed', authenticator_app: 'still_present', backup_codes: 'unknown', passkeys: 'still_present' },
+      factors: {
+        text_codes: 'removed', phone_numbers: 'still_present', authenticator_app: 'still_present',
+        backup_codes: 'unknown', passkeys: 'still_present',
+      },
       sign_out: { status: 'incomplete', sessions: [ended[0], { ...ended[1], result: 'still_live' }] },
     }));
     const { user, submit } = await confirmIdentity();

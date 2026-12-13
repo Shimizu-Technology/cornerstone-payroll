@@ -57,9 +57,10 @@ it('falls back to the existing dashboard when the summary cannot load', async ()
 it('reserves the attention area while it checks, without showing either dashboard early', () => {
   vi.mocked(clientDashboardApi.summary).mockReturnValue(new Promise(() => {}));
   render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
-  const status = screen.getByRole('status');
-  expect(status.textContent).toBe('Checking for payroll approvals…');
-  expect(status.parentElement?.className).toContain('min-h-24');
+  // Skeleton bars shaped like the card, with one status for screen readers.
+  const status = screen.getAllByRole('status').find((node) => node.textContent === 'Checking for payroll approvals…');
+  expect(status?.closest('[aria-busy="true"]')).not.toBeNull();
+  expect(status?.closest('[aria-busy="true"]')?.parentElement?.className).toContain('min-h-24');
   expect(screen.queryByText('Legacy pay period files card')).toBeNull();
 });
 
@@ -210,6 +211,14 @@ it('says nothing needs attention when the count is zero', async () => {
   const card = await screen.findByRole('region', { name: 'Needs your attention' });
   expect(within(card).getByText('Nothing needs your attention right now.')).toBeTruthy();
   expect(within(card).getByText('0').parentElement?.textContent).toBe('0 pending items');
+  // A flex badge drops a leading space in its own text item ("0pending items").
+  expect(within(card).getByText('0').parentElement?.className).not.toContain('flex');
+});
+
+it('uses the singular for one pending item', async () => {
+  renderDashboard(enabled({ kind: 'none' }, { pending_changes: 1, attention_items: [{ kind: 'employee_change_requests', count: 1, can_act: true }] }));
+  const card = await screen.findByRole('region', { name: 'Needs your attention' });
+  expect(within(card).getByText('1', { selector: '.tabular-nums' }).parentElement?.textContent).toBe('1 pending item');
 });
 
 it.each([390, 1280])('keeps the same single next action and 44px targets at %ipx', async width => {

@@ -89,7 +89,7 @@ RSpec.describe "demo_company:enable_features rake tasks", :rls do
         expect do
           Rake::Task["demo_company:enable_features"].invoke(kitchen.id.to_s, admin.id.to_s)
         end.to output(
-          a_string_matching(/OK    demo_company:enable_features company_id=#{kitchen.id} .*enabled=14 already_on=0 left_off=9 w4_ceremonies_created=2/)
+          a_string_matching(/OK    demo_company:enable_features company_id=#{kitchen.id} .*enabled=14 already_on=0 left_off=11 w4_ceremonies_created=2/)
             .and(matching(/W-4 go-live gates \(W4GoLiveGates\.for\):/))
             .and(matching(/\[self_service\]/))
             .and(matching(/FAIL\s+w4_mfa\s+.*\[w4_mfa_not_enforced\]/))
@@ -103,7 +103,7 @@ RSpec.describe "demo_company:enable_features rake tasks", :rls do
       with_env("COMPANY_ID" => kitchen.id.to_s, "ACTOR_ID" => admin.id.to_s, AssistedW4ProxyIp::SECRET_ENV => nil, "REQUIRE_MFA" => "false") do
         expect do
           Rake::Task["demo_company:enable_features"].invoke
-        end.to output(/OK    demo_company:enable_features company_id=#{kitchen.id} .*enabled=0 already_on=14 left_off=9 w4_ceremonies_created=0/).to_stdout
+        end.to output(/OK    demo_company:enable_features company_id=#{kitchen.id} .*enabled=0 already_on=14 left_off=11 w4_ceremonies_created=0/).to_stdout
       end
 
       # Convenience task via ENV variables across all three Harbor Finch companies with proxy secret configured.
@@ -112,9 +112,9 @@ RSpec.describe "demo_company:enable_features rake tasks", :rls do
         expect do
           Rake::Task["demo_company:enable_all_harbor_finch"].invoke
         end.to output(
-          a_string_matching(/OK    demo_company:enable_all_harbor_finch company_id=#{kitchen.id} .*enabled=1 already_on=14 left_off=8/)
-            .and(matching(/OK    demo_company:enable_all_harbor_finch company_id=#{catering.id} .*enabled=15 already_on=0 left_off=8/))
-            .and(matching(/OK    demo_company:enable_all_harbor_finch company_id=#{market.id} .*enabled=13 already_on=0 left_off=10/))
+          a_string_matching(/OK    demo_company:enable_all_harbor_finch company_id=#{kitchen.id} .*enabled=1 already_on=14 left_off=10/)
+            .and(matching(/OK    demo_company:enable_all_harbor_finch company_id=#{catering.id} .*enabled=15 already_on=0 left_off=10/))
+            .and(matching(/OK    demo_company:enable_all_harbor_finch company_id=#{market.id} .*enabled=13 already_on=0 left_off=12/))
             .and(matching(/PASS\s+assisted_proxy\s+/))
             .and(matching(/Legacy demo shape/))
         ).to_stdout

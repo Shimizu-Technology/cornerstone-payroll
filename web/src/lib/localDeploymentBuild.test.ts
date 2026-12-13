@@ -98,7 +98,9 @@ describe('local build wiring', () => {
     expect(readFileSync(path.join(productionDir, '_headers'), 'utf8')).toMatch(/us\.i\.posthog\.com/)
 
     const noApiDir = dist()
-    finalizeStaffDist({ distDir: noApiDir, env: {} })
+    const fallback = finalizeStaffDist({ distDir: noApiDir, env: {} })
+    expect(fallback.apiOrigin).toBe('https://cornerstone-payroll-usw.onrender.com')
+    expect(fallback.apiWsOrigin).toBe('wss://cornerstone-payroll-usw.onrender.com')
     expect(readFileSync(path.join(noApiDir, '_redirects'), 'utf8')).not.toMatch(/onrender\.com|assisted_w4/)
   })
 

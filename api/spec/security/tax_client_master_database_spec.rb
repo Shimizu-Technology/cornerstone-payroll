@@ -17,6 +17,7 @@ RSpec.describe "Tax Client Master database guards", :rls do
   let!(:org_b) { create(:organization) }
   let!(:company_a) { create(:company, organization: org_a) }
   let!(:company_b) { create(:company, organization: org_b) }
+  let!(:archiver) { create(:user, organization: org_a, company: nil, role: :tax_only) }
 
   before do
     allow(RlsContextGuard).to receive(:mode).and_return("raise")
@@ -55,8 +56,12 @@ RSpec.describe "Tax Client Master database guards", :rls do
     expect(RlsDatabase.table_status(connection).pluck("table") & tables).to be_empty
     status = RlsDatabase.isolated_table_status(connection).select { |row| tables.include?(row["table"]) }
     expect(status.size).to eq(tables.size)
-    expect(status).to all(include("installed" => true, "enabled" => true, "forced" => true, "policy" => true,
-      "policies" => %w[tax_isolation:*:restrictive tax_staff:*:permissive tax_system:*:permissive]))
+    expect(status).to all(include("installed" => true, "enabled" => true, "forced" => true, "policy" => true))
+    # p3.03 (#984): the portal reads only its own client row.
+    expect(status.to_h { |row| [ row["table"], row["policies"] ] }).to eq(tables.to_h do |table|
+      portal = table == "tax_clients" ? %w[tax_portal_select:r:permissive] : []
+      [ table, (%w[tax_isolation:*:restrictive tax_staff:*:permissive tax_system:*:permissive] + portal).sort ]
+    end)
     [ TaxClientMasterGuards::EMAIL_MATCH_SIGNATURE, TaxClientMasterGuards::COMPANY_LINKS_SIGNATURE ].each do |signature|
       expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS).to include(signature => "s")
       expect(RlsDatabase.isolated_function_status(connection).fetch(signature)).to include(
@@ -82,6 +87,15 @@ RSpec.describe "Tax Client Master database guards", :rls do
     TenantScope.with_tax_staff(org_a.id) do
       expect(counts.values).to all(eq(1))
       expect(TaxClient.pluck(:first_name)).to eq([ "Alpha" ])
+    end
+    # The portal sees only its own client row (p3.03, #984), read-only.
+    TenantScope.with_tax_portal(org_a.id, seeded[:client].id) do
+      expect(counts).to eq(tables.to_h { |table| [ table, table == "tax_clients" ? 1 : 0 ] })
+      expect(TaxClient.pluck(:first_name)).to eq([ "Alpha" ])
+      expect(connection.exec_update("UPDATE tax_clients SET comments = 'tampered'")).to eq(0)
+    end
+    TenantScope.with_tax_staff(org_a.id) do
+      TaxClient.where(id: seeded[:client].id).update_all(archived_at: Time.current, archived_by_id: archiver.id)
     end
     TenantScope.with_tax_portal(org_a.id, seeded[:client].id) { expect(counts.values).to all(eq(0)) }
     TenantScope.with_company(company_a.id) do

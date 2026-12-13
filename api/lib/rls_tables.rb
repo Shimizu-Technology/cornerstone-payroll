@@ -8,11 +8,13 @@ module RlsTables
     accounting_handoff_measurements admin_overrides agency_notice_documents agency_notice_events agency_notices
     aire_history_operations aire_history_reviews aire_payroll_calendar_periods
     aire_payroll_cutoff_overrides aire_payroll_entry_acknowledgements
-    aire_verified_history_rollout_receipts audit_logs check_events check_print_generations
+    aire_verified_history_rollout_receipts audit_logs certified_payroll_classifications
+    certified_payroll_project_regimes certified_payroll_projects certified_payroll_time_entries
+    certified_payroll_wage_determinations certified_payroll_wd_rates check_events check_print_generations
     check_print_runs check_reconciliation_events check_signoff_sheets
     check_supersession_rollout_approvals client_documents client_operating_profiles
     client_portal_messages client_portal_threads company_checklist_item_overrides company_credential_types company_entitlements company_fulfillment_step_defaults company_help_contacts company_hr_task_options company_job_roles company_module_switches company_pay_schedules company_policies company_policy_versions company_workweeks
-    company_ytd_totals daily_time_records deduction_types delivery_consents delivery_preferences demo_access_settings demo_email_approvals demo_shape_conversions department_ytd_totals departments
+    company_ytd_totals daily_time_records deduction_types delivery_consents delivery_preferences demo_access_settings demo_email_approvals demo_organization_email_approvals demo_shape_conversions department_ytd_totals departments
     direct_deposit_payment_confirmations employee_account_links employee_app_activations employee_app_clerk_revocations
     employee_change_requests employee_compensation_changes employee_configuration_review_resolutions employee_contact_changes_to_confirm employee_credentials employee_deductions
     employee_document_notices employee_document_requirement_events employee_document_requirements employee_documents employee_email_change_notices employee_emergency_contacts employee_hr_task_events employee_hr_tasks employee_i9_records employee_loan_schedule_entries employee_loans employee_notes
@@ -99,8 +101,8 @@ module RlsTables
   ].freeze
 
   RLS_GLOBAL_TABLES = %w[
-    annual_retirement_limits annual_tax_configs delivery_disclosures email_provider_events
-    employee_terms_versions filing_status_configs information_return_thresholds
+    annual_retirement_limits annual_tax_configs certified_payroll_rule_sets delivery_disclosures email_provider_events
+    employee_legal_texts employee_terms_versions filing_status_configs information_return_thresholds
     operational_queue_probes solid_queue_blocked_executions solid_queue_claimed_executions
     solid_queue_failed_executions solid_queue_jobs solid_queue_pauses solid_queue_processes
     solid_queue_ready_executions solid_queue_recurring_executions solid_queue_recurring_tasks
@@ -114,7 +116,7 @@ module RlsTables
 
   RLS_SHARED_READ_TABLES = %w[pay_component_tax_rules].freeze
   RLS_ORG_PROTECTED_TABLES = %w[
-    organization_compliance_clearances organization_config_defaults organization_entitlements organization_fulfillment_step_defaults organization_module_switches
+    demo_organization_email_approvals organization_compliance_clearances organization_config_defaults organization_entitlements organization_fulfillment_step_defaults organization_module_switches
     release_note_reads release_note_screenshot_cleanups release_note_screenshots release_notes tax_staff_access_grants
   ].freeze
 
@@ -128,13 +130,21 @@ module RlsTables
   # and verify_isolated_runtime! verify them separately. p2.02+ and p3.05
   # register their tables here.
   RLS_TAX_PROTECTED_TABLES = %w[
-    practice_client_operation_assignments practice_daily_tasks practice_operation_cycles practice_operation_tasks
+    legacy_tax_id_mappings practice_client_operation_assignments practice_daily_tasks practice_operation_cycles practice_operation_tasks
     practice_operation_template_tasks practice_operation_templates practice_service_tasks practice_service_types
-    tax_audit_logs tax_client_contacts tax_client_service_types tax_clients tax_dependents tax_practice_notifications
-    tax_practice_settings tax_return_consents tax_return_documents tax_return_income_sources tax_return_workflow_events
-    tax_returns tax_transmittals tax_workflow_stages
+    tax_audit_logs tax_client_account_links tax_client_contacts tax_client_service_types tax_clients
+    tax_compliance_templates tax_dependents tax_intake_submissions tax_practice_notifications tax_practice_settings tax_return_consents
+    tax_return_documents tax_return_income_sources tax_return_workflow_events tax_returns tax_transmittals
+    tax_workflow_stages
   ].freeze
-  RLS_WEBSITE_PROTECTED_TABLES = [].freeze
+  RLS_WEBSITE_PROTECTED_TABLES = %w[
+    tenant_domains tenant_site_pages tenant_site_releases tenant_sites website_audit_logs website_form_submissions
+  ].freeze
+
+  # The return a tax_return_documents row belongs to, for its portal policies.
+  PORTAL_DOCUMENT_RETURN = "SELECT FROM tax_returns r WHERE r.id = tax_return_documents.tax_return_id " \
+    "AND r.organization_id = tax_return_documents.organization_id " \
+    "AND r.tax_client_id = tax_return_documents.tax_client_id"
 
   # RlsDatabase.install_tax_policy! options per Tax table (portal: and
   # intake: contexts); a table without an entry gets the staff and
@@ -143,17 +153,111 @@ module RlsTables
   RLS_TAX_POLICY_OPTIONS = {
     # Staff read their own organization's entries; tax_audit_log_append writes.
     "tax_audit_logs" => { staff: :select }.freeze,
-    # A portal session reads only its own client's documents that staff made
-    # client_visible, that scanned clean and that aren't deleted (#973).
+    # A portal session reads only active links belonging to its own client
+    # (never pending invitations with invite_token_digest/invited_email). It
+    # may update only the acting link (app.tax_portal_link_id), and
+    # tax_client_account_links_portal_update_guarded limits that update to
+    # notification_preference (#984).
+    "tax_client_account_links" => {
+      portal: { client_column: "tax_client_id", condition: "status = 'active'", commands: %i[select update],
+                update_condition: "id = app_try_tax_portal_link_id()" }.freeze
+    }.freeze,
+    # A portal session reads only its own, unarchived, non-internal client (#984).
+    "tax_clients" => {
+      portal: { client_column: "id", condition: "archived_at IS NULL AND system_kind IS NULL" }.freeze
+    }.freeze,
+    # A portal session reads only its own client's published returns (#984).
+    "tax_returns" => {
+      portal: { client_column: "tax_client_id", visible_column: "portal_visible" }.freeze
+    }.freeze,
+    # A portal session reads its organization's active stages for the
+    # return progress stepper (#984).
+    "tax_workflow_stages" => {
+      portal: { organization_wide: true, condition: "is_active = true" }.freeze
+    }.freeze,
+    # A portal session reads its own client's §7216 consents, records the
+    # taxpayer's e-signed ones and revokes them; TaxReturnConsentGuards keeps
+    # terms immutable and revocation one-way (#985).
+    "tax_return_consents" => {
+      portal: { client_column: "tax_client_id", commands: %i[select insert update] }.freeze
+    }.freeze,
+    # A portal session reads its organization's published and superseded
+    # consent templates, never drafts (#985).
+    "tax_compliance_templates" => {
+      portal: { organization_wide: true, condition: "status <> 'draft'" }.freeze
+    }.freeze,
+    # An anonymous intake session (#987) reads, inserts and updates only its
+    # own submission, and inserts or updates it only while it is pending
+    # review with an unrevoked, unexpired upload token, so staff review
+    # revokes the token in PostgreSQL too.
+    "tax_intake_submissions" => {
+      intake: {
+        submission_column: "id", commands: %i[select insert update],
+        insert_condition: "status = 'pending_review' AND upload_token_revoked_at IS NULL AND tax_client_id IS NULL " \
+          "AND tax_return_id IS NULL AND reviewed_at IS NULL AND reviewed_by_id IS NULL",
+        update_condition: "status = 'pending_review' AND upload_token_revoked_at IS NULL " \
+          "AND upload_token_expires_at > now() AND tax_client_id IS NULL AND tax_return_id IS NULL"
+      }.freeze
+    }.freeze,
+    # A portal session reads only its own client's undeleted, client_visible
+    # documents on a published (portal_visible) return that scanned clean,
+    # plus its own portal uploads in any scan state (downloads still require
+    # clean, #973). A document on a return unpublished later, or staged with
+    # no return, stays invisible. It inserts only pending, client_visible
+    # portal uploads in quarantine on a published return that takes
+    # documents (#984). An intake session reads its own submission's
+    # unattached public intake uploads only while that submission's token is
+    # open, and stages one only as a live, pending upload (#987), so a revoked
+    # or expired token reads and writes nothing.
     "tax_return_documents" => {
       portal: { client_column: "tax_client_id", visible_column: "client_visible",
-                condition: "scan_status = 'clean' AND deleted_at IS NULL" }.freeze
+                condition: "deleted_at IS NULL AND (scan_status = 'clean' OR upload_source = 'portal') " \
+                  "AND EXISTS (#{PORTAL_DOCUMENT_RETURN} AND r.portal_visible = true)",
+                commands: %i[select insert],
+                insert_condition: "upload_source = 'portal' AND scan_status = 'pending' AND storage_key IS NULL " \
+                  "AND EXISTS (#{PORTAL_DOCUMENT_RETURN} AND r.portal_visible = true AND r.documents_enabled = true)" }.freeze,
+      intake: {
+        submission_column: "tax_intake_submission_id",
+        condition: "tax_return_id IS NULL AND tax_client_id IS NULL AND upload_source = 'public_intake' AND EXISTS (" \
+          "SELECT 1 FROM tax_intake_submissions s WHERE s.id = tax_return_documents.tax_intake_submission_id " \
+          "AND s.organization_id = tax_return_documents.organization_id AND s.status = 'pending_review' " \
+          "AND s.upload_token_revoked_at IS NULL AND s.upload_token_expires_at > now())",
+        insert_condition: "scan_status = 'pending' AND deleted_at IS NULL"
+      }.freeze
     }.freeze
+  }.freeze
+  # RlsDatabase.install_website_policy! options per Website table (#986).
+  # A table without an entry gets dual-scope org/company + website_system
+  # policies; website_form_submissions adds INSERT-only website_public_write,
+  # and website_audit_logs restricts org/company scopes to SELECT only.
+  RLS_WEBSITE_POLICY_OPTIONS = {
+    "website_audit_logs" => { scope_access: :select }.freeze,
+    "website_form_submissions" => { public_write: true }.freeze
   }.freeze
   # Website table => expected "name:cmd:permissive|restrictive" policy
   # signatures, registered with the Website policies in p3.05. A Website table
   # without an entry fails verify_isolated_runtime!.
-  RLS_WEBSITE_POLICY_SIGNATURES = {}.freeze
+  RLS_WEBSITE_POLICY_SIGNATURES = {
+    "tenant_domains" => %w[
+      website_company:*:permissive website_isolation:*:restrictive website_org:*:permissive website_system:*:permissive
+    ].freeze,
+    "tenant_site_pages" => %w[
+      website_company:*:permissive website_isolation:*:restrictive website_org:*:permissive website_system:*:permissive
+    ].freeze,
+    "tenant_site_releases" => %w[
+      website_company:*:permissive website_isolation:*:restrictive website_org:*:permissive website_system:*:permissive
+    ].freeze,
+    "tenant_sites" => %w[
+      website_company:*:permissive website_isolation:*:restrictive website_org:*:permissive website_system:*:permissive
+    ].freeze,
+    "website_audit_logs" => %w[
+      website_company_select:r:permissive website_isolation:*:restrictive website_org_select:r:permissive website_system:*:permissive
+    ].freeze,
+    "website_form_submissions" => %w[
+      website_company:*:permissive website_isolation:*:restrictive website_org:*:permissive website_public_insert:a:permissive
+      website_system:*:permissive
+    ].freeze
+  }.freeze
 
   # The guard's separate union for unscoped-query reporting; never merged into
   # PROTECTED_TABLES.

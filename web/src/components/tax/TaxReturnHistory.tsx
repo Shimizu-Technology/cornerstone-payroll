@@ -3,7 +3,7 @@ import { History } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
-import { formatGuamDateTime } from '@/lib/utils';
+import { guamDateTime } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxWorkflowEvent } from '@/services/tax-practice';
 
 /** Turns an event type like "stage_changed" into "Stage changed" when the server sent no description. */
@@ -45,7 +45,7 @@ export function TaxReturnHistory({ returnId }: { returnId: number }): ReactEleme
     <section aria-labelledby="tax-history-title" className="space-y-3">
       <div>
         <h2 id="tax-history-title" className="text-base font-bold text-neutral-950">History</h2>
-        <p className="text-sm text-neutral-600">Every change to this return, oldest first. The history can’t be edited or deleted. Times are Guam (ChST).</p>
+        <p className="text-sm text-neutral-600">Every change to this return, oldest first. The history can’t be edited or deleted. All dates and times are Guam time.</p>
       </div>
       {events.length === 0 ? (
         <p className="rounded-xl border border-dashed border-neutral-300 px-4 py-6 text-center text-sm text-neutral-600">No changes recorded yet.</p>
@@ -63,7 +63,7 @@ export function TaxReturnHistory({ returnId }: { returnId: number }): ReactEleme
                   <span className="block break-words text-sm text-neutral-700">{event.old_value ?? 'blank'} → {event.new_value ?? 'blank'}</span>
                 )}
                 <span className="block text-xs text-neutral-600">
-                  {formatGuamDateTime(event.occurred_at)}{event.actor_name ? ` · ${event.actor_name}` : event.actor_type === 'system' ? ' · Automatic' : ''}
+                  {guamDateTime(event.occurred_at)}{event.actor_name ? ` · ${event.actor_name}` : event.actor_type === 'system' ? ' · Automatic' : ''}
                 </span>
               </span>
             </li>

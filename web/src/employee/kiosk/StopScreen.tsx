@@ -73,45 +73,51 @@ export function StopScreen({
           <div className="k-date">{serverNow !== null ? formatLongDate(serverNow, timeZone) : ''}</div>
         </div>
         <div className={`k-card ${paused ? 'k-warn' : 'k-err'}`}>
-          {interrupted ? <Panel tone="err" size="big" title={t(`notSaved.${interrupted}`)} /> : null}
-          <h1 ref={headingRef} tabIndex={-1} className="k-title">
-            <span className={`k-big-icon k-tone-${tone}`}>
-              <Icon name={reason === 'offline' ? 'wifiOff' : paused ? 'pause' : 'power'} />
-            </span>
-            {paused ? t('stop.pausedTitle') : t('stop.workerTitle')}
-          </h1>
-          {paused ? <p className="k-worker-do">{t('stop.pausedLine')}</p> : null}
-          <p className="k-worker-do">{clock ? t('stop.workerDo', { time: clock }) : t('stop.workerDoNoTime')}</p>
-          <p className="k-reason">{t('stop.photo')}</p>
-          <p className="k-reason">
-            {paused && !requiresManager && !untilLabel
-              ? t('stop.pausedNoTime.reason')
-              : t(keys.reason, { time: untilLabel })}
-          </p>
-          {showPhone ? <p className="k-reason"><b>{t('stop.phoneOk')}</b></p> : null}
-          {reason === 'offline' && offline ? (
-            <>
-              <button type="button" className="k-btn k-btn-ink" disabled={offline.busy} onClick={offline.onRetry}>
-                {offline.busy
-                  ? <><span className="k-spin" aria-hidden="true" /> {t('offline.checking')}</>
-                  : <><Icon name="refresh" /> {t('offline.retry')}</>}
-              </button>
-              <p className="k-muted" role="status">
-                {!offline.busy && offline.secondsLeft !== null ? t('offline.auto', { secs: secondsWords(offline.secondsLeft) }) : ''}
-              </p>
-            </>
-          ) : null}
-          <details>
-            <summary><Icon name="lock" /> {t('stop.forManagers')}</summary>
-            <div className="k-d-body">
-              <p>{t(keys.mgr, { site: siteName })}</p>
-              {stopOffersSetup(reason) && onSetup ? (
-                <button type="button" className="k-btn k-btn-line k-btn-small" onClick={onSetup}>
-                  <Icon name="tablet" /> {t('stop.setupAgain')}
+          {/* Two blocks that are one column except on a sideways phone, where what to do sits left and
+              why, Try again and For managers right, so opening For managers never moves what's above it. */}
+          <div className="k-stop-words">
+            {interrupted ? <Panel tone="err" size="big" title={t(`notSaved.${interrupted}`)} /> : null}
+            <h1 ref={headingRef} tabIndex={-1} className="k-title">
+              <span className={`k-big-icon k-tone-${tone}`}>
+                <Icon name={reason === 'offline' ? 'wifiOff' : paused ? 'pause' : 'power'} />
+              </span>
+              {paused ? t('stop.pausedTitle') : t('stop.workerTitle')}
+            </h1>
+            {paused ? <p className="k-worker-do">{t('stop.pausedLine')}</p> : null}
+            <p className="k-worker-do">{clock ? t('stop.workerDo', { time: clock }) : t('stop.workerDoNoTime')}</p>
+            <p className="k-reason">{t('stop.photo')}</p>
+          </div>
+          <div className="k-stop-act">
+            <p className="k-reason">
+              {paused && !requiresManager && !untilLabel
+                ? t('stop.pausedNoTime.reason')
+                : t(keys.reason, { time: untilLabel })}
+            </p>
+            {showPhone ? <p className="k-reason"><b>{t('stop.phoneOk')}</b></p> : null}
+            {reason === 'offline' && offline ? (
+              <>
+                <button type="button" className="k-btn k-btn-ink" disabled={offline.busy} onClick={offline.onRetry}>
+                  {offline.busy
+                    ? <><span className="k-spin" aria-hidden="true" /> {t('offline.checking')}</>
+                    : <><Icon name="refresh" /> {t('offline.retry')}</>}
                 </button>
-              ) : null}
-            </div>
-          </details>
+                <p className="k-muted" role="status">
+                  {!offline.busy && offline.secondsLeft !== null ? t('offline.auto', { secs: secondsWords(offline.secondsLeft) }) : ''}
+                </p>
+              </>
+            ) : null}
+            <details>
+              <summary><Icon name="lock" /> {t('stop.forManagers')}</summary>
+              <div className="k-d-body">
+                <p>{t(keys.mgr, { site: siteName })}</p>
+                {stopOffersSetup(reason) && onSetup ? (
+                  <button type="button" className="k-btn k-btn-line k-btn-small" onClick={onSetup}>
+                    <Icon name="tablet" /> {t('stop.setupAgain')}
+                  </button>
+                ) : null}
+              </div>
+            </details>
+          </div>
         </div>
       </div>
     </main>

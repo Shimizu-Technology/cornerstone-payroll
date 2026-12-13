@@ -27,11 +27,14 @@ module Api
           "sent" => [ :notify_on_transmittal_sent, "transmittal_sent", "marked sent" ],
           "acknowledged" => [ :notify_on_transmittal_acknowledged, "transmittal_acknowledged", "acknowledged" ]
         }.freeze
+        # status=open lists what is still in hand (draft and sent).
+        OPEN_STATUSES = %w[draft sent].freeze
         PDF_HEADERS = { "Cache-Control" => "private, no-store", "X-Content-Type-Options" => "nosniff" }.freeze
 
         before_action :set_transmittal, only: %i[show update destroy transition pdf]
 
         # GET /api/v1/tax_practice/transmittals
+        # Filters: q, status (draft, sent, acknowledged or open), tax_client_id, tax_return_id.
         def index
           page = bounded_integer(params[:page], 1, 10_000) || 1
           per_page = bounded_integer(params[:per_page], 1, MAX_PER_PAGE) || PER_PAGE
@@ -282,7 +285,9 @@ module Api
 
         def filtered_scope
           scope = TaxTransmittal.for_organization(tax_organization).search(params[:q])
-          if params[:status].present?
+          if params[:status] == "open"
+            scope = scope.where(status: OPEN_STATUSES)
+          elsif params[:status].present?
             return refuse_filter(:status) unless TaxTransmittal::STATUSES.include?(params[:status])
 
             scope = scope.where(status: params[:status])

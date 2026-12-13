@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { amountLabels, type AmountKey, type HistoryCheck, type HistoryPage, type HistoryPayload, type HistoryPeriod } from "@/services/priorProviderHistory";
-import { DUPLICATE_KEY, MISSING_KEY, blankAmountCounts, bulkConfirmCheck, bulkConfirmStatement, confirmBlankAsZero, currentBusinessDate, defaultTakeover, emptyCheck, initialPayload, keptRegisterTotals, midQuarterTakeover, paycheckProblems, periodMatched, periodState, remainingWork, setPaycheckAmount, takeoverProblem, unmatchedAddProblem } from "./historyModel";
+import { DUPLICATE_KEY, MISSING_KEY, blankAmountCounts, bulkConfirmCheck, bulkConfirmStatement, confirmBlankAsZero, countOf, currentBusinessDate, defaultTakeover, emptyCheck, initialPayload, keptRegisterTotals, midQuarterTakeover, paycheckProblems, periodMatched, periodState, remainingWork, setPaycheckAmount, takeoverProblem, unmatchedAddProblem } from "./historyModel";
 import type { RegisterImportSummary } from "@/services/priorProviderHistory";
 
 function row(overrides: Partial<Record<AmountKey, string>> = {}): HistoryCheck {
@@ -50,6 +50,18 @@ describe("prior-provider history model", () => {
       .toMatchObject({ tax_year: 2027, takeover_on: "2027-11-01" });
   });
 
+  it("counts in singular and plural, including what’s left to fix", () => {
+    expect([countOf(1, "pay date"), countOf(15, "pay date"), countOf(0, "file")]).toEqual(["1 pay date", "15 pay dates", "0 files"]);
+    const period = { key: "run-1", run_id: 1, start_date: "2026-10-08", end_date: "2026-10-28", pay_date: "2026-10-28", source_reference: "", register_totals: {}, paychecks: [row({ net_pay: "1.00" })] };
+    const one = initialPayload({ candidates: [period], draft: null } as unknown as HistoryPage);
+    const texts = remainingWork(one, [], true).map((item) => item.text);
+    expect(texts).toContain("Fix 1 pay date that doesn’t match");
+    const two = { ...one, periods: [period, { ...period, key: "run-2", pay_date: "2026-10-27" }] };
+    expect(remainingWork(two, [], true).map((item) => item.text)).toContain("Fix 2 pay dates that don’t match");
+    const unchecked = initialPayload({ candidates: [{ ...period, paychecks: [row()] }], draft: null } as unknown as HistoryPage);
+    expect(remainingWork(unchecked, [], true).map((item) => item.text)).toContain("Check 1 of 1 pay date against the register");
+  });
+
   it("knows a mid-quarter takeover", () => {
     expect(["2026-01-01", "2026-04-01", "2026-07-01", "2026-10-01"].map(midQuarterTakeover)).toEqual([false, false, false, false]);
     expect(["2026-11-01", "2027-02-01", "2026-07-02"].map(midQuarterTakeover)).toEqual([true, true, true]);
@@ -58,7 +70,7 @@ describe("prior-provider history model", () => {
   it("prefills every run, a takeover after the last pay date and lists remaining work", () => {
     const period = { key: "run-1", run_id: 1, start_date: "2026-10-08", end_date: "2026-10-28", pay_date: "2026-10-28", source_reference: "", register_totals: {}, paychecks: [row()] };
     const payload = initialPayload({ candidates: [period], draft: null } as unknown as HistoryPage);
-    expect(payload).toMatchObject({ takeover_on: "2026-11-01", tax_year: 2026 });
+    expect(payload).toMatchObject({ takeover_on: "2026-10-29", tax_year: 2026 });
     expect(periodState(payload.periods[0])).toBe("to_check");
     expect(remainingWork(payload, [{ id: 1, name: "Ana Cruz", ssn_last_four: "1111" }], false).map((item) => item.step)).toEqual([0, 1, 2, 3, 3]);
   });
@@ -75,11 +87,14 @@ describe("prior-provider history model", () => {
   });
 
   it("keeps the default takeover inside the pay dates' tax year and explains when none is left", () => {
-    expect(defaultTakeover("2026-10-28")).toBe("2026-11-01");
-    expect(defaultTakeover("2026-12-15")).toBe("2026-12-31");
+    expect(defaultTakeover("2026-10-28")).toBe("2026-10-29");
+    expect(defaultTakeover("2026-08-15")).toBe("2026-08-16");
+    expect(defaultTakeover("2026-01-31")).toBe("2026-02-01");
+    expect(defaultTakeover("2028-02-28")).toBe("2028-02-29");
+    expect(defaultTakeover("2026-12-15")).toBe("2026-12-16");
     const december = { key: "run-9", run_id: 9, start_date: "2026-12-01", end_date: "2026-12-14", pay_date: "2026-12-15", source_reference: "", register_totals: {}, paychecks: [row()] };
     const payload = initialPayload({ candidates: [december], draft: null } as unknown as HistoryPage);
-    expect(payload).toMatchObject({ tax_year: 2026, takeover_on: "2026-12-31" });
+    expect(payload).toMatchObject({ tax_year: 2026, takeover_on: "2026-12-16" });
     expect(takeoverProblem(payload)).toBeNull();
     const yearEnd = { ...december, pay_date: "2026-12-31", end_date: "2026-12-31" };
     const full = initialPayload({ candidates: [yearEnd], draft: null } as unknown as HistoryPage);

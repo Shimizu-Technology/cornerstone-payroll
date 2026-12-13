@@ -35,12 +35,15 @@ import {
 } from "@/services/priorProviderHistory";
 import {
   REGISTER_KEYS,
+  countOf,
   decimal,
+  defaultTakeover,
   emptyCheck,
   employeeIds,
   employeeTotals,
   identityConfirmed,
   initialPayload,
+  lastPayDate,
   money,
   normalizeCandidate,
   paycheckProblems,
@@ -82,10 +85,12 @@ const SHORT: Partial<Record<AmountKey, string>> = {
   federal_income_tax: "Income tax",
   social_security_tax: "Social Security",
   medicare_tax: "Medicare",
-  pretax_deductions: "Pre-tax deductions",
-  after_tax_deductions: "Post-tax deductions",
+  // One line each, so every input in the row lines up; the full name is the accessible label.
+  pretax_deductions: "Pre-tax",
+  after_tax_deductions: "Post-tax",
   net_pay: "Net pay",
 };
+const ABBREVIATED: AmountKey[] = ["pretax_deductions", "after_tax_deductions"];
 const WAGE_COLUMNS: AmountKey[] = ["fit_taxable_wages", "social_security_taxable_wages", "social_security_taxable_tips", "medicare_taxable_wages", "additional_medicare_taxable_wages"];
 const EMPLOYER_COLUMNS: AmountKey[] = ["employer_social_security_tax", "employer_medicare_tax", "employer_contributions"];
 const OTHER_COLUMNS: AmountKey[] = ["non_taxable_pay", "reported_tips", "tips_paid_out", "retirement", "roth_retirement", "insurance", "loans"];
@@ -324,8 +329,8 @@ function HistoryWorkspace({ companyId, userId }: { companyId: number | null; use
         const count = summary?.paycheck_count ?? 0;
         setNotice(
           count === 0
-            ? `Imported ${file.name}. None of its ${summary?.row_count ?? 0} paychecks matched this client’s employees yet; add them to employees below.`
-            : `Imported ${count} ${count === 1 ? "paycheck" : "paychecks"} from ${file.name}. Review what the file left for you below before moving on.`
+            ? `Imported ${file.name}. None of its ${countOf(summary?.row_count ?? 0, "paycheck")} matched this client’s employees yet; add them to employees below.`
+            : `Imported ${countOf(count, "paycheck")} from ${file.name}. Review what the file left for you below before moving on.`
         );
       } catch (err) {
         // A year change since the upload started abandoned it; its error belongs to no page now.
@@ -822,6 +827,10 @@ function PayDatesStep({ page, payload, onChange }: { page: HistoryPage; payload:
   const allSelected = page.candidates.length > 0 && page.candidates.every((candidate) => selected.has(candidate.key));
   const unavailable = payload.periods.filter((period) => period.run_id && !candidateKeys.has(period.key));
   const totals = payload.periods.reduce((sum, period) => sum.plus(decimal(periodTotals(period).gross_pay)), decimal("0"));
+  const imported = payload.periods.filter((period) => !period.run_id && period.key.startsWith("register-")).length;
+  const manual = payload.periods.filter((period) => !period.run_id && !period.key.startsWith("register-")).length;
+  const lastPay = lastPayDate(payload.periods);
+  const suggested = lastPay && payload.takeover_on === defaultTakeover(lastPay) && !takeoverProblem(payload);
   const addManual = () =>
     onChange({
       ...payload,
@@ -845,7 +854,9 @@ function PayDatesStep({ page, payload, onChange }: { page: HistoryPage; payload:
         <Input
           label="Cornerstone takes over on"
           type="date"
-          helperText={`History covers ${payload.tax_year} pay dates before this date.`}
+          helperText={suggested
+            ? `Suggested: the day after the last pay date (${shortDate(lastPay)}). Confirm it’s the first day Cornerstone runs payroll, or change it. History covers ${payload.tax_year} pay dates before this date.`
+            : `History covers ${payload.tax_year} pay dates before this date.`}
           error={takeoverProblem(payload) ?? undefined}
           value={payload.takeover_on}
           onChange={(e) => onChange({ ...payload, takeover_on: e.target.value, tax_year: Number(e.target.value.slice(0, 4)) || payload.tax_year })}
@@ -863,7 +874,7 @@ function PayDatesStep({ page, payload, onChange }: { page: HistoryPage; payload:
         <div className="overflow-hidden rounded-xl border border-neutral-200">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 bg-neutral-50 px-3 py-2 text-sm">
             <span className="font-semibold">
-              {payload.periods.length} pay {payload.periods.length === 1 ? "date" : "dates"} · {payload.periods.reduce((sum, period) => sum + period.paychecks.length, 0)} paychecks · {money(totals)} gross
+              {countOf(payload.periods.length, "pay date")} · {countOf(payload.periods.reduce((sum, period) => sum + period.paychecks.length, 0), "paycheck")} · {money(totals)} gross
             </span>
             <Button
               variant="ghost"
@@ -922,8 +933,13 @@ function PayDatesStep({ page, payload, onChange }: { page: HistoryPage; payload:
         </div>
       )}
       {!page.candidates.length && <p className="text-sm text-neutral-600">No payroll runs are waiting here. Add each pay date from the provider’s registers.</p>}
-      {payload.periods.filter((period) => !period.run_id).length > 0 && (
-        <p className="text-sm text-neutral-700">{payload.periods.filter((period) => !period.run_id).length} pay date(s) added by hand — enter their dates and paychecks in Match registers.</p>
+      {imported > 0 && (
+        <p className="text-sm text-neutral-700">
+          {countOf(imported, "pay date")} imported{payload.register_import?.filename ? ` from ${payload.register_import.filename}` : ""}. Check each one in Match registers.
+        </p>
+      )}
+      {manual > 0 && (
+        <p className="text-sm text-neutral-700">{countOf(manual, "pay date")} added by hand. Enter {manual === 1 ? "its date and paychecks" : "their dates and paychecks"} in Match registers.</p>
       )}
       <Button variant="outline" disabled={!page.employees.length} onClick={addManual}>
         <Plus className="mr-2 h-4 w-4" aria-hidden />
@@ -1024,7 +1040,7 @@ function RegistersStep({
         </Button>
       </div>
       <p className="text-sm font-semibold">
-        {matched} of {payload.periods.length} pay dates match
+        {matched} of {countOf(payload.periods.length, "pay date")} {payload.periods.length === 1 ? "matches" : "match"}
       </p>
       {matched < payload.periods.length && (
         <ConfirmAllPanel
@@ -1255,6 +1271,7 @@ function PeriodEditor({
       />
       <div className="space-y-2">
         <p className="text-xs text-neutral-600">Check numbers are optional. Enter the previous provider’s numbers, including any leading zeros. These never use Cornerstone’s check sequence.</p>
+        <div className="overflow-x-auto">
         <table className="w-full text-left text-sm">
           <caption className="sr-only">Previous provider’s checks for this pay date</caption>
           <thead><tr><th scope="col" className="w-1/2 py-2 pr-3">Employee</th><th scope="col" className="py-2">Check # / payment reference</th></tr></thead>
@@ -1263,6 +1280,7 @@ function PeriodEditor({
             <td className="py-2"><Input aria-label={`Check # / payment reference — ${row.source_employee_name}`} autoComplete="off" maxLength={255} value={row.provider_payment_reference ?? ""} onChange={(e) => onChange({ ...period, paychecks: period.paychecks.map((check, index) => index === rowIndex ? { ...check, provider_payment_reference: e.target.value } : check) })} /></td>
           </tr>)}</tbody>
         </table>
+        </div>
       </div>
       <div className="space-y-3">
         {period.paychecks.map((row, rowIndex) => (
@@ -1344,10 +1362,11 @@ function PaycheckEditor({
   const hiddenProblem = [...WAGE_COLUMNS, ...EMPLOYER_COLUMNS, ...OTHER_COLUMNS].some((key) => problems[key]) || (Object.keys(breakdownLabels) as BreakdownKey[]).some((key) => problems[key]);
   const [more, setMore] = useState(hiddenProblem);
   const field = (key: AmountKey, label: string = amountLabels[key]) => (
-    <Input key={key} label={label} inputMode="decimal" value={row[key]} error={problems[key]} onChange={(e) => onChange(setPaycheckAmount(row, key, e.target.value))} />
+    <Input key={key} label={label} aria-label={ABBREVIATED.includes(key) ? amountLabels[key] : undefined} title={ABBREVIATED.includes(key) ? amountLabels[key] : undefined}
+      labelTitle={ABBREVIATED.includes(key) ? amountLabels[key] : undefined} inputMode="decimal" value={row[key]} error={problems[key]} onChange={(e) => onChange(setPaycheckAmount(row, key, e.target.value))} />
   );
   return (
-    <div className="space-y-3 rounded-xl border border-neutral-200 p-3">
+    <div className="@container space-y-3 rounded-xl border border-neutral-200 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         {employees ? (
           <div className="min-w-[12rem]">
@@ -1375,7 +1394,7 @@ function PaycheckEditor({
           </Button>
         )}
       </div>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">{MAIN_COLUMNS.map((key) => field(key, SHORT[key]))}</div>
+      <div className="grid grid-cols-2 gap-3 @lg:grid-cols-4 @4xl:grid-cols-7">{MAIN_COLUMNS.map((key) => field(key, SHORT[key]))}</div>
       <button type="button" aria-expanded={more} className="flex min-h-11 items-center gap-1 text-sm font-semibold text-primary-800 sm:min-h-0" onClick={() => setMore(!more)}>
         {more ? <ChevronDown className="h-4 w-4" aria-hidden /> : <ChevronRight className="h-4 w-4" aria-hidden />}
         Taxable wages, employer taxes and details
@@ -1458,7 +1477,7 @@ function RecordStep({
         type="file"
         multiple
         accept=".pdf,.csv,.xlsx,.xls,.txt,.json,.png,.jpg,.jpeg"
-        helperText={files.length ? `${files.length} file(s) attached: ${files.map((file) => file.name).join(", ")}` : "Files are attached when you record, so reattach them if you reload the page."}
+        helperText={files.length ? `${countOf(files.length, "file")} attached: ${files.map((file) => file.name).join(", ")}` : "Files are attached when you record, so reattach them if you reload the page."}
         onChange={(e) => onFiles(Array.from(e.target.files || []))}
       />
       <label className="flex items-start gap-3 text-sm leading-6">
@@ -1487,7 +1506,7 @@ function RecordStep({
         </div>
       ) : preview?.ready ? (
         <p className="flex items-center gap-2 rounded-xl border border-success-200 bg-success-50 p-3 text-sm font-semibold text-success-800">
-          <CheckCircle2 className="h-5 w-5" aria-hidden /> Everything checks out: {payload.periods.length} pay dates, {money(preview.totals?.gross_pay)} gross.
+          <CheckCircle2 className="h-5 w-5" aria-hidden /> Everything checks out: {countOf(payload.periods.length, "pay date")}, {money(preview.totals?.gross_pay)} gross.
         </p>
       ) : (
         preview && (
@@ -1565,7 +1584,7 @@ function RecordDialog({ open, payload, employees, files, busy, onClose, onConfir
         <DialogHeader>
           <DialogTitle>Record {payload.provider_name || "previous provider"} history?</DialogTitle>
           <DialogDescription>
-            {payload.periods.length} pay dates ({formatDateRange(dates[0], dates.at(-1)) || '—'}) · {checks} paychecks · {money(gross)} gross · {money(net)} net · {files.length} register file(s)
+            {countOf(payload.periods.length, "pay date")} ({formatDateRange(dates[0], dates.at(-1)) || '—'}) · {countOf(checks, "paycheck")} · {money(gross)} gross · {money(net)} net · {countOf(files.length, "register file")}
           </DialogDescription>
         </DialogHeader>
         <EmployeeTotalsTable rows={rows} caption="Year-to-date amounts this history will add" />
@@ -1630,7 +1649,7 @@ function ActivateDialog({ open, record, employees, busy, onClose, onConfirm }: {
         <DialogHeader>
           <DialogTitle>Turn on year-to-date totals?</DialogTitle>
           <DialogDescription>
-            Adds these combined totals to {record.tax_year} year-to-date: {record.periods.length} pay dates · {money(record.totals.gross_pay)} gross · {money(record.totals.net_pay)} net. Each employee’s amounts are listed below.
+            Adds these combined totals to {record.tax_year} year-to-date: {countOf(record.periods.length, "pay date")} · {money(record.totals.gross_pay)} gross · {money(record.totals.net_pay)} net. Each employee’s amounts are listed below.
           </DialogDescription>
         </DialogHeader>
         <EmployeeTotalsTable rows={rows} caption="Year-to-date amounts being turned on" />
@@ -1742,7 +1761,7 @@ function SavedHistory({
         <Badge variant={isActive ? "success" : "warning"}>{isActive ? "Year-to-date on" : "Recorded · year-to-date not on yet"}</Badge>
       </div>
       <p className="text-sm leading-6">
-        {record.periods.length} pay dates · {checks} paychecks · {money(record.totals.gross_pay)} gross · {money(record.totals.net_pay)} net · Cornerstone takes over {shortDate(record.takeover_on)}
+        {countOf(record.periods.length, "pay date")} · {countOf(checks, "paycheck")} · {money(record.totals.gross_pay)} gross · {money(record.totals.net_pay)} net · Cornerstone takes over {shortDate(record.takeover_on)}
       </p>
       {!isActive && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary-200 bg-primary-50 p-4">

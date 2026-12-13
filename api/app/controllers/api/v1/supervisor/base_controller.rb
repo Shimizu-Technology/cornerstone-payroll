@@ -28,6 +28,10 @@ module Api
 
         private
 
+        def timekeeping_audience
+          :supervisor
+        end
+
         def require_time_supervisor!
           return if current_user&.time_supervisor? && current_user.payroll_access_allowed?
 

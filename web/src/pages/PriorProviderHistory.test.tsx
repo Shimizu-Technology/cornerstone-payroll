@@ -229,7 +229,11 @@ describe("Prior-provider history", () => {
   it("prefills every saved run and the takeover date, and lists what’s left", async () => {
     open();
     await screen.findByText(/2 pay dates · 4 paychecks/);
-    expect((screen.getByLabelText("Cornerstone takes over on") as HTMLInputElement).value).toBe("2026-11-01");
+    const takeover = screen.getByLabelText("Cornerstone takes over on") as HTMLInputElement;
+    expect(takeover.value).toBe("2026-10-29");
+    expect(screen.getByText(/Suggested: the day after the last pay date/)).toBeTruthy();
+    fireEvent.change(takeover, { target: { value: "2026-11-01" } });
+    expect(screen.queryByText(/Suggested: the day after the last pay date/)).toBeNull();
     const left = screen.getByRole("complementary", { name: "What’s left" });
     expect(within(left).getByText("Enter the previous provider’s name")).toBeTruthy();
     expect(within(left).getByText("Confirm 2 employees against the register")).toBeTruthy();
@@ -1169,6 +1173,8 @@ describe("Prior-provider history", () => {
       const file = new File(["employee_name,pay_date"], "register.csv", { type: "text/csv" });
       fireEvent.change(await screen.findByLabelText(IMPORT), { target: { files: [file] } });
       await screen.findByText("Imported 1 paycheck from register.csv. Review what the file left for you below before moving on.");
+      expect(screen.getByText("1 pay date imported from register.csv. Check each one in Match registers.")).toBeTruthy();
+      expect(screen.queryByText(/added by hand/)).toBeNull();
       expect(importRegister).toHaveBeenCalledWith(file, 2026, undefined, 0);
       const review = screen.getByRole("list", { name: "Import review" });
       expect(within(review).getByText(/1 employee doesn’t match anyone here/)).toBeTruthy();

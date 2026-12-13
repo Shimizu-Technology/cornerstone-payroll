@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Users } from './Users';
 import { Organizations } from './Organizations';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions): ReturnType<typeof rtlRender> => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 const mocks = vi.hoisted(() => ({
   users: { list: vi.fn(), create: vi.fn(), resendInvitation: vi.fn() },
-  organizations: { list: vi.fn(), create: vi.fn(), createAdminUser: vi.fn() },
+  organizations: { list: vi.fn(), create: vi.fn(), createAdminUserWithToken: vi.fn() },
   companies: { list: vi.fn() },
 }));
 vi.mock('@/services/api', () => ({ usersApi: mocks.users, organizationsApi: mocks.organizations,
@@ -97,8 +99,17 @@ describe('invitation delivery outcomes', () => {
   });
 
   it.each(outcomes)('shows %s for adding an organization admin', async (status, message) => {
-    mocks.organizations.createAdminUser.mockResolvedValue({ data: invitee,
-      invitation_delivery_status: status, invitation_sent: status === 'submitted' });
+    mocks.organizations.createAdminUserWithToken.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: invitee,
+          invitation_delivery_status: status,
+          invitation_sent: status === 'submitted',
+          invitation_error: status === 'failed' ? 'Synthetic failure' : null,
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
     render(<MemoryRouter><Organizations /></MemoryRouter>);
     fireEvent.click((await screen.findAllByRole('button', { name: 'Add Admin' }))[0]);
     fireEvent.change(screen.getByPlaceholderText('Admin email *'), { target: { value: invitee.email } });

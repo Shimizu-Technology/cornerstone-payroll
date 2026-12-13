@@ -8,6 +8,7 @@ import { PayRunSourceCheckpoint } from './PayRunSourceCheckpoint';
 import { FicaHistoryReviewNotice } from '@/components/payroll/FicaHistoryReviewNotice';
 import { PayRunBlockers, PayRunClientFiles } from './PayRunBlockers';
 import { PayRunFeedback } from './PayRunFeedback';
+import { payRunErrorHasDetail } from './payRunFeedbackDetail';
 import { PayRunLoanInputs } from './PayRunLoanInputs';
 import { ExpectedEntriesPanel } from './ExpectedEntriesPanel';
 import { PayRunRoster } from './PayRunRoster';
@@ -35,7 +36,7 @@ export function PayRunSteps({ sections }: { sections: PayRunSections }) {
   const state = payRunSteps(payPeriod);
   const hours = sections.results.payrollItems.reduce((sum, item) => sum + sections.results.payrollItemDisplayedHours(item), 0);
   const committedAt = payPeriod.committed_at || payPeriod.lifecycle?.committed?.timestamp;
-  const hasFeedback = Boolean(sections.feedback.error || sections.feedback.calculationNotice || sections.feedback.calendarRefreshError || sections.feedback.worksheetRefreshWarning || sections.feedback.savedImportReloadRequired || sections.feedback.calculationFailures.length);
+  const hasFeedback = Boolean((sections.feedback.error && payRunErrorHasDetail(sections.feedback)) || sections.feedback.calendarRefreshError || sections.feedback.worksheetRefreshWarning || sections.feedback.savedImportReloadRequired || sections.feedback.calculationFailures.length);
   const committedSummary = state.committed ? `Committed${committedAt ? ` ${formatGuamDateTime(committedAt)}` : ''}${sections.metadata.processedBy ? ` by ${sections.metadata.processedBy}` : ''}` : state.commitReason || 'Ready to commit the approved payroll';
   return <div className="space-y-3" aria-label="Payroll steps">
     {!!payPeriod.ineligible_workers?.length && <div id="payroll-ineligible-workers" tabIndex={-1} role="alert" className="rounded-xl border border-danger-200 bg-danger-50 p-4 text-sm text-danger-900">

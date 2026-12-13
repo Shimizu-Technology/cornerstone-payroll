@@ -6,7 +6,7 @@ import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { TaxDialog } from '@/components/tax/TaxFormParts';
-import { ClientPicker, PersonSelect } from '@/components/tax/TaxPickers';
+import { ClientPicker } from '@/components/tax/TaxPickers';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
 import { useReturnDraft } from '@/components/tax/useReturnDraft';
 import { useSingleFlight } from '@/components/tax/useSingleFlight';
@@ -15,9 +15,41 @@ import {
 } from '@/lib/tax-practice';
 import { taxPracticeApi, type TaxReturnSummary } from '@/services/tax-practice';
 import {
-  taxWorkApi, type DailyTask, type DailyTaskInput, type DailyTaskPriority, type DailyTaskStatus,
+  taxWorkApi, type DailyTask, type DailyTaskInput, type DailyTaskPriority, type DailyTaskStaffMember, type DailyTaskStatus,
 } from '@/services/tax-practice-work';
 import { dailyProblem, returnLabel } from './dailyCopy';
+
+/** Staff picker showing Unassigned, Me, and every active teammate by real name. */
+export function StaffSelect({
+  label,
+  value,
+  staffMembers,
+  userId,
+  fallbackName,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  staffMembers: DailyTaskStaffMember[];
+  userId: number;
+  fallbackName?: string | null;
+  onChange: (value: string) => void;
+}): ReactElement {
+  const colleagues = staffMembers.filter((member) => member.id !== userId);
+  const currentInList = !value || value === String(userId) || colleagues.some((member) => String(member.id) === value);
+  return (
+    <Select label={label} value={value} onChange={(event) => onChange(event.target.value)}>
+      <option value="">Unassigned</option>
+      <option value={String(userId)}>Me</option>
+      {colleagues.map((member) => (
+        <option key={member.id} value={String(member.id)}>{member.name}</option>
+      ))}
+      {!currentInList && (
+        <option value={value}>{fallbackName || 'Former staff member'}</option>
+      )}
+    </Select>
+  );
+}
 
 const PRIORITIES: DailyTaskPriority[] = ['low', 'normal', 'high', 'urgent'];
 const STATUSES = Object.keys(DAILY_STATUS_LABELS) as DailyTaskStatus[];
@@ -74,6 +106,8 @@ interface DailyTaskDialogProps {
   task: DailyTask | 'new' | null;
   /** The board date (Guam) a new task goes on. */
   day: string;
+  /** Active Tax staff members for the organization. */
+  staffMembers?: DailyTaskStaffMember[];
   onClose: () => void;
   onSaved: (task: DailyTask, created: boolean) => void;
 }
@@ -83,7 +117,7 @@ interface DailyTaskDialogProps {
  * board date only (sessionStorage, cleared on sign-out), so it never shows up
  * on another date. Editing keeps any field you've changed if the task reloads.
  */
-export function DailyTaskDialog({ task, day, onClose, onSaved }: DailyTaskDialogProps): ReactElement {
+export function DailyTaskDialog({ task, day, staffMembers = [], onClose, onSaved }: DailyTaskDialogProps): ReactElement {
   const context = useTaxPractice();
   const editing = task && task !== 'new' ? task : null;
   const source = useCallback(fromTask, []);
@@ -180,7 +214,7 @@ export function DailyTaskDialog({ task, day, onClose, onSaved }: DailyTaskDialog
       busy={busy}
       wide
       title={editing ? `Edit ${editing.title}` : 'Add a task'}
-      description={editing ? undefined : `For ${boardDateLabel(day)} (Guam, ChST).`}
+      description={editing ? undefined : `For ${boardDateLabel(day)}.`}
       footer={<>
         <Button type="button" variant="ghost" onClick={close} disabled={busy}>Cancel</Button>
         <Button type="submit" form="daily-task-form" loading={busy}>{editing ? 'Save task' : 'Add task'}</Button>
@@ -200,16 +234,17 @@ export function DailyTaskDialog({ task, day, onClose, onSaved }: DailyTaskDialog
           <Select label="Status" value={draft.status} onChange={(event) => update({ status: event.target.value as DailyTaskStatus })}>
             {STATUSES.map((value) => <option key={value} value={value}>{DAILY_STATUS_LABELS[value]}</option>)}
           </Select>
-          <Input label="Due date (Guam, ChST, optional)" type="date" value={draft.due_on} onChange={(event) => update({ due_on: event.target.value })} />
-          <PersonSelect
-            label="Who’s doing it"
+          <Input label="Due date (optional)" type="date" value={draft.due_on} onChange={(event) => update({ due_on: event.target.value })} />
+          <StaffSelect
+            label="Staff"
             value={draft.assigned_to_id}
-            current={editing?.assigned_to_id ? { id: editing.assigned_to_id, name: 'The current assignee' } : null}
+            staffMembers={staffMembers}
             userId={context.user_id}
+            fallbackName={editing?.assigned_to_name}
             onChange={(value) => update({ assigned_to_id: value })}
           />
           {editing && (
-            <Input label="Board date (Guam, ChST)" type="date" value={draft.task_date} onChange={(event) => update({ task_date: event.target.value })} helperText="Change it to move the task to another day." />
+            <Input label="Board date" type="date" value={draft.task_date} onChange={(event) => update({ task_date: event.target.value })} helperText="Change it to move the task to another day." />
           )}
         </div>
         <ClientPicker

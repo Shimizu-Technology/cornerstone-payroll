@@ -74,6 +74,8 @@ class StaffRolePolicy
     manage_release_notes: %w[super_admin org_admin],
     # Approve client-facing "What's new" release notes before they can be published.
     approve_release_notes: %w[super_admin],
+    # Read the shared Employee app legal text; only manage_platform changes it.
+    view_employee_legal_text: %w[super_admin org_admin],
     manage_platform: %w[super_admin]
   }.freeze
 
@@ -117,10 +119,12 @@ class StaffRolePolicy
     manage_tax_staff_access: "Only organization admins can manage Tax staff access",
     manage_release_notes: "Only organization or platform admins can manage release notes",
     approve_release_notes: "Only super admins can approve client-facing release notes",
+    view_employee_legal_text: "Only an administrator can view the employee app legal text.",
     manage_platform: "Super admin access required"
   }.freeze
 
   CONTROLLER_CAPABILITIES = {
+    "api/v1/admin/employee_legal_texts" => :view_employee_legal_text,
     "api/v1/admin/overrides_report" => :manage_client_administration,
     "api/v1/admin/payroll_entry_resolutions" => :payroll_operations,
     "api/v1/admin/payroll_standing_changes" => :manage_client_configuration,
@@ -138,6 +142,7 @@ class StaffRolePolicy
     "api/v1/admin/organizations" => :manage_platform,
     "api/v1/admin/organizations/entitlements" => :manage_organization,
     "api/v1/admin/organizations/module_switches" => :manage_organization_modules,
+    "api/v1/admin/organizations/portal_host" => :manage_organization_modules,
     "api/v1/admin/organizations/compliance_clearances" => :manage_platform,
     "api/v1/admin/organizations/config_defaults" => :manage_organization_modules,
     "api/v1/admin/companies/entitlements" => :manage_client_administration,
@@ -224,7 +229,15 @@ class StaffRolePolicy
     "api/v1/admin/activity" => :view_system_activity,
     "api/v1/admin/client_operating_profiles" => :payroll_operations,
     "api/v1/admin/employee_contact_hygiene" => :manage_client_configuration,
-    "api/v1/admin/release_notes" => :manage_release_notes
+    "api/v1/admin/release_notes" => :manage_release_notes,
+    # Certified payroll setup (CP-0.3): reading is payroll operations, changing it is client configuration.
+    "api/v1/admin/certified_payroll/projects" => :manage_client_configuration,
+    "api/v1/admin/certified_payroll/regimes" => :manage_client_configuration,
+    "api/v1/admin/certified_payroll/wage_determinations" => :manage_client_configuration,
+    "api/v1/admin/certified_payroll/wd_rates" => :manage_client_configuration,
+    "api/v1/admin/certified_payroll/classifications" => :manage_client_configuration,
+    # Certified hours (CP-1.1) are payroll input, like time tracking imports.
+    "api/v1/admin/certified_payroll/time_entries" => :payroll_operations
   }.freeze
 
   ACTION_CAPABILITIES = {
@@ -242,6 +255,11 @@ class StaffRolePolicy
     "api/v1/admin/company_policies#publish_version" => :manage_client_configuration,
     "api/v1/admin/employee_policies#index" => :payroll_operations,
     "api/v1/admin/employee_policies#create_acknowledgment" => :payroll_operations,
+    "api/v1/admin/certified_payroll/projects#index" => :payroll_operations,
+    "api/v1/admin/certified_payroll/projects#show" => :payroll_operations,
+    "api/v1/admin/certified_payroll/classifications#index" => :payroll_operations,
+    "api/v1/admin/certified_payroll/wage_determinations#index" => :payroll_operations,
+    "api/v1/admin/certified_payroll/wage_determinations#download_document" => :payroll_operations,
     "api/v1/admin/company_credential_types#index" => :payroll_operations,
     "api/v1/admin/company_credential_types#create" => :manage_client_configuration,
     "api/v1/admin/company_credential_types#update" => :manage_client_configuration,
@@ -275,9 +293,14 @@ class StaffRolePolicy
     "api/v1/admin/users#two_step_setup" => :reset_two_step_sign_in,
     "api/v1/admin/users#reset_two_step" => :reset_two_step_sign_in,
     "api/v1/admin/users#sign_out_everywhere" => :reset_two_step_sign_in,
+    "api/v1/admin/users#lookup_phone_number" => :reset_two_step_sign_in,
     "api/v1/admin/pay_periods#corrected_hours" => :payroll_operations,
     "api/v1/admin/pay_periods#connect_corrected_hours" => :payroll_operations,
     "api/v1/admin/annual_retirement_limits#create" => :manage_platform,
+    "api/v1/admin/employee_legal_texts#create" => :manage_platform,
+    "api/v1/admin/employee_legal_texts#update" => :manage_platform,
+    "api/v1/admin/employee_legal_texts#destroy" => :manage_platform,
+    "api/v1/admin/employee_legal_texts#publish" => :manage_platform,
     "api/v1/admin/annual_retirement_limits#update" => :manage_platform,
     "api/v1/admin/employee_retirement_year_inputs#create" => :manage_client_configuration,
     "api/v1/admin/employee_retirement_elections#create" => :manage_client_configuration,
@@ -437,6 +460,7 @@ class StaffRolePolicy
     "api/v1/admin/employee_verification_items#return_to_client" => :manage_client_configuration,
     "api/v1/admin/employee_app_rollouts#change" => :manage_client_configuration,
     "api/v1/admin/employee_app_rollouts#bulk_invite" => :manage_client_configuration,
+    "api/v1/admin/employee_app_rollouts#bulk_resend" => :manage_client_configuration,
     "api/v1/admin/employee_intake_settings#update" => :manage_client_administration,
     "api/v1/admin/reports#update_federal_deposit_schedule_determination" => :manage_filing_review,
     "api/v1/admin/reports#confirm_federal_deposit_schedule_determination" => :manage_client_administration,

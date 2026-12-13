@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261209162000_create_timekeeping_work_lines")
+require Rails.root.join("db/migrate/20261211030000_create_timekeeping_work_lines")
 
 RSpec.describe "Timekeeping work lines rollback" do
   let(:company) { create(:company, name: "Work Lines Rollback Client") }

@@ -129,6 +129,17 @@ RSpec.describe Timekeeping::HoursReport do
     in_company { Timekeeping::HoursReport.new(company: company, period: period, scope: scope).payload }
   end
 
+  it "names the firm in the No client note only for the practice company" do
+    ana = employee!("Ana")
+    note = ->(payload) { payload["flags"].find { |flag| flag["key"] == "client_less" }["note"] }
+
+    expect(note.call(build(group_ids: [ group_id(ana) ]))).to eq("Clock or Log my day time with no client.")
+
+    allow(Timekeeping::PracticeChoices).to receive(:practice_company?).and_call_original
+    allow(Timekeeping::PracticeChoices).to receive(:practice_company?).with(company).and_return(true)
+    expect(note.call(build(group_ids: [ group_id(ana) ]))).to include("Internal – Cornerstone counts as a client")
+  end
+
   it "flags repeated Log my day and more than 24 hours, leaves time for costing unflagged, and keeps to the scope" do
     ana = employee!("Ana")
     ben = employee!("Ben")
@@ -298,8 +309,13 @@ RSpec.describe Timekeeping::HoursReport do
     expect(clock_rows(build(group_ids: ids)).map { |row| row["status"] }.uniq).to eq([ "approved" ])
     expect(count_queries.call).to eq(baseline)
 
-    # A new session the same week is evidence for that person's other sessions, so their approvals no longer cover it.
+    # An ordinary session later the same week changes nothing the approvals were made on.
     shift!(ana, guam.local(2026, 12, 5, 8), guam.local(2026, 12, 5, 9))
+    by_shift = clock_rows(build(group_ids: ids)).to_h { |row| [ row["shift_id"], row["status"] ] }
+    expect(by_shift[mornings.first.id.to_s]).to eq("approved")
+
+    # An evening session the same day pushes it past the 8-hour line, so that day's approvals wait again.
+    shift!(ana, guam.local(2026, 12, 2, 18), guam.local(2026, 12, 2, 19))
     by_shift = clock_rows(build(group_ids: ids)).to_h { |row| [ row["shift_id"], row["status"] ] }
     expect(by_shift[mornings.first.id.to_s]).to eq("pending")
     expect(by_shift[mornings[2].id.to_s]).to eq("approved")

@@ -16,9 +16,20 @@ RSpec.describe CreateLoanDeductionSchedules, :ddl do
   let(:add_key) { AddLoanDeductionSchedulesModuleSwitchKey.new.tap { |migration| migration.verbose = false } }
   let(:validate_key) { ValidateLoanDeductionSchedulesModuleSwitchKey.new.tap { |migration| migration.verbose = false } }
 
-  def rolled_back
+  # The rollback's LOCK TABLE ... NOWAIT fails at once on any lock another session holds, and in
+  # the suite that can be autovacuum on a table earlier examples churned (payroll_items failed
+  # this way in the merge queue). Taking the same locks first with a normal wait cancels a
+  # blocking autovacuum and waits out anything else brief, so the migration's NOWAIT then finds
+  # them already held. The NOWAIT examples leave out the one table they contend (`except:`),
+  # so that table is the only lock the migration can fail on.
+  def rolled_back(except: nil)
     ApplicationRecord.transaction do
-      TenantScope.as_system(reason: "Migration spec") { yield }
+      TenantScope.as_system(reason: "Migration spec") do
+        connection.execute("SET LOCAL lock_timeout = '30s'")
+        tables = described_class::ROLLBACK_LOCK_ORDER.map(&:to_s) - [ except.to_s ]
+        connection.execute("LOCK TABLE #{tables.join(', ')} IN ACCESS EXCLUSIVE MODE")
+        yield
+      end
       raise ActiveRecord::Rollback
     end
   ensure
@@ -87,7 +98,8 @@ RSpec.describe CreateLoanDeductionSchedules, :ddl do
       scheduled_loan!(create(:employee, company: create(:company)))
       expect { create_tables.down }.to raise_error(ActiveRecord::IrreversibleMigration)
 
-      lock = statements.index { |sql| sql.start_with?("LOCK TABLE") }
+      # The migration's own LOCK TABLE, not the one rolled_back takes first.
+      lock = statements.index { |sql| sql.start_with?("LOCK TABLE") && sql.end_with?("NOWAIT") }
       expect(lock).to be < statements.index { |sql| sql.include?("SELECT EXISTS") }
       expect(statements[lock]).to eq("LOCK TABLE #{locked.join(', ')} IN ACCESS EXCLUSIVE MODE NOWAIT")
       held = connection.select_values(<<~SQL)
@@ -141,7 +153,7 @@ RSpec.describe CreateLoanDeductionSchedules, :ddl do
         SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = #{pid.to_i} AND relation = '#{table}'::regclass
           AND mode = 'RowShareLock' AND granted)
       SQL
-      rolled_back do
+      rolled_back(except: table) do
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         expect { create_tables.down }.to raise_error(ActiveRecord::LockWaitTimeout, /could not obtain lock on relation "#{table}"/)
         # lock_timeout is 5s; NOWAIT doesn't wait for it.

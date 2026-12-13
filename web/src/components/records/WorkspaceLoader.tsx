@@ -1,18 +1,17 @@
 import type { ReactElement } from 'react';
-import { LoaderCircle } from 'lucide-react';
+import { ListRowsSkeleton, LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 
 interface WorkspaceLoaderProps {
   label: string;
   minHeightClassName?: string;
 }
 
+/** A section while it loads: a heading bar and list rows in the space the section will take. */
 export function WorkspaceLoader({ label, minHeightClassName = 'min-h-[420px]' }: WorkspaceLoaderProps): ReactElement {
   return (
-    <div className={`flex ${minHeightClassName} items-center justify-center px-6 py-12`} role="status">
-      <span className="inline-flex items-center gap-2 rounded-full border border-neutral-200 bg-white px-4 py-2 text-sm font-semibold text-neutral-600 shadow-sm">
-        <LoaderCircle className="h-4 w-4 animate-spin text-primary-700" aria-hidden="true" />
-        {label}
-      </span>
-    </div>
+    <LoadingRegion label={label} className={`${minHeightClassName} px-4 py-6 sm:px-6`}>
+      <Skeleton className="h-6 w-48 max-w-full" />
+      <ListRowsSkeleton rows={4} className="mt-2" />
+    </LoadingRegion>
   );
 }

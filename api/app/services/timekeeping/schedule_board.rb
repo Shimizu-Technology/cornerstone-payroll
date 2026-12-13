@@ -67,7 +67,8 @@ module Timekeeping
         summary: {
           scheduled_count: shifts.length,
           scheduled_seconds: shifts.sum(&:duration_seconds),
-          worked_count: worked_ids.size
+          worked_count: worked_ids.size,
+          clearable_shift_ids: shifts.reject { |shift| worked_ids.include?(shift.id) }.map(&:id).sort
         }
       }
     end
@@ -232,11 +233,13 @@ module Timekeeping
     end
 
     # Clears every scheduled shift in one board week (optionally one worker)
-    # that has no recorded work. The caller confirms the count it showed the
-    # user; if the week changed since, nothing is cleared.
+    # that has no recorded work. The caller confirms both the count and the
+    # exact sorted clearable shift IDs it showed the user; if the week changed
+    # since (including replacing shift A with shift B), nothing is cleared.
     def clear_week!(company:, params:, authorize:)
       normalized_reason = normalize_clear_reason!(params[:reason])
       expected_count = parse_non_negative_count!(params[:expected_count])
+      expected_ids = parse_expected_clearable_shift_ids!(params[:expected_clearable_shift_ids], expected_count: expected_count)
       employee_id = params[:employee_id].present? ? self.class.parse_positive_id(params[:employee_id], code: "invalid_employee", message: "Invalid worker ID.") : nil
 
       with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
@@ -248,12 +251,17 @@ module Timekeeping
         worked_ids = worked_scheduled_shift_ids(locked_company, candidates)
         clearable = candidates.reject { |shift| worked_ids.include?(shift.id) }
         kept = candidates.select { |shift| worked_ids.include?(shift.id) }
+        actual_clearable_ids = clearable.map(&:id).sort
 
-        if clearable.length != expected_count
+        if clearable.length != expected_count || actual_clearable_ids != expected_ids
           raise ConflictError.new(
             "clear_week_changed",
             "The week changed since you reviewed it. Review the shifts again before clearing.",
-            details: { "clearable_count" => clearable.length, "kept_worked_count" => kept.length }
+            details: {
+              "clearable_count" => clearable.length,
+              "clearable_shift_ids" => actual_clearable_ids,
+              "kept_worked_count" => kept.length
+            }
           )
         end
 
@@ -503,6 +511,26 @@ module Timekeeping
       end
 
       text.to_i
+    end
+
+    def parse_expected_clearable_shift_ids!(raw, expected_count:)
+      unless raw.is_a?(Array)
+        raise ValidationError.new("invalid_expected_clearable_shift_ids", "Confirm the exact shifts to be cleared.")
+      end
+
+      ids = raw.map do |value|
+        self.class.parse_positive_id(
+          value,
+          code: "invalid_expected_clearable_shift_ids",
+          message: "Confirm the exact shifts to be cleared."
+        )
+      end
+      unique_sorted = ids.uniq.sort
+      if unique_sorted.length != ids.length || unique_sorted.length != expected_count
+        raise ValidationError.new("invalid_expected_clearable_shift_ids", "Expected shift list must match the confirmed count.")
+      end
+
+      unique_sorted
     end
 
     def normalize_clear_reason!(raw)

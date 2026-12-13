@@ -1,21 +1,21 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { ClientEmployeeOverview } from './ClientEmployeeOverview';
 
 const apiMocks = vi.hoisted(() => ({
-  get: vi.fn(), update: vi.fn(), appGet: vi.fn(), appPost: vi.fn(), refresh: vi.fn(),
+  timeGet: vi.fn(), get: vi.fn(), update: vi.fn(), appGet: vi.fn(), appPost: vi.fn(), refresh: vi.fn(),
   listDocuments: vi.fn(), listRequirements: vi.fn(),
 }));
-const authState = vi.hoisted(() => ({ isClientViewer: false, user: { id: 41, role: 'client' } }));
+const authState = vi.hoisted(() => ({ isClientViewer: false, user: { id: 41, role: 'client', client_access_level: 'manager' } }));
 const companyState = vi.hoisted(() => ({
   activeCompany: { id: 1, test_workspace: true, practice_portal: true, workspace_can_write: false } as Record<string, unknown>,
 }));
 vi.mock('@/services/api', () => ({
-  default: { get: async () => undefined },
+  default: { get: async (path: string) => path.includes('timekeeping') || path.startsWith('/admin/') ? apiMocks.timeGet(path) : undefined },
   apiClient: { get: apiMocks.appGet, post: apiMocks.appPost },
   clientEmployeesApi: { get: apiMocks.get, update: apiMocks.update },
   clientPayStubsApi: { history: async () => ({ pay_stubs: [] }) },
@@ -92,6 +92,21 @@ describe('ClientEmployeeOverview', () => {
     const overview = await screen.findByRole('link', { name: 'Overview' });
     expect(overview.getAttribute('aria-current')).toBe('page');
     expect(screen.getByRole('link', { name: 'Back' }).getAttribute('href')).toBe('/companies/1/pay-runs');
+  });
+
+  it('keeps the #time-clock hash when a bare or unknown employee path is sent to Overview', async () => {
+    apiMocks.get.mockResolvedValue({ data: dina });
+    function Where() { const location = useLocation(); return <p data-testid="where">{`${location.pathname}${location.hash}`}</p>; }
+    render(
+      <MemoryRouter initialEntries={['/companies/1/employees/2/unknown#time-clock']}>
+        <FeedbackProvider>
+          <Where />
+          <Routes><Route path="/companies/:companyId/employees/:id/:tab?" element={<ClientEmployeeOverview />} /></Routes>
+        </FeedbackProvider>
+      </MemoryRouter>,
+    );
+    await screen.findByRole('link', { name: 'Overview' });
+    expect(screen.getByTestId('where').textContent).toBe('/companies/1/employees/2/overview#time-clock');
   });
 
   it('shows period dates and the correct setup section, and replies without disclosing an SSN in a note', async () => {
@@ -272,7 +287,7 @@ describe('ClientEmployeeOverview', () => {
       fireEvent.click((await screen.findAllByRole('button', { name: 'Reply to Cornerstone' }))[0]);
       fireEvent.change(screen.getByRole('textbox', { name: 'Reply to Cornerstone' }), { target: { value: 'Confirmed.' } });
       fireEvent.click(screen.getByRole('button', { name: 'Send reply' }));
-      const dismiss = await screen.findByRole('button', { name: `Dismiss notification: ${toast}` });
+      const dismiss = await screen.findByRole('button', { name: 'Dismiss notification', description: toast });
       expect(apiMocks.appPost).toHaveBeenCalledWith(`/client/verification_items/${id}/respond`, { note: 'Confirmed.' });
       fireEvent.click(dismiss);
     }
@@ -376,5 +391,44 @@ describe('ClientEmployeeOverview', () => {
     apiMocks.get.mockResolvedValue({ data: dina });
     renderOverview();
     expect((await screen.findByTestId('client-w4-summary-panel')).textContent).toBe('client:2');
+  });
+  describe('time hub', () => {
+    beforeEach(() => {
+      authState.user.client_access_level = 'manager';
+      companyState.activeCompany = { id: 1, manage_client_timekeeping: true, workspace_can_write: true };
+      apiMocks.get.mockResolvedValue({ data: dina });
+      apiMocks.timeGet.mockImplementation(async (path: string) => path.endsWith('kiosks')
+        ? { company_id: 1, module_open: true, workers: [{ employee_id: String(dina.id), employee_app_status: 'active' }], settings: { identification_mode: 'pin_only' } }
+        : { company_id: 1, workers: [], sites: [], review_groups: [], schedules: [], work_categories: [] });
+    });
+
+    it('loads the manager hub and all shortcuts inside the selected company', async () => {
+      renderOverview();
+      const nav = await screen.findByRole('navigation', { name: 'Time clock shortcuts' });
+      expect(nav.closest('#time-clock')).toBeTruthy();
+      expect(within(nav).getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([
+        '/companies/1/timekeeping-review', '/companies/1/timekeeping-kiosks?tab=workers', '/companies/1/timekeeping-assignments',
+      ]);
+      expect(apiMocks.timeGet.mock.calls.map(([path]) => path)).toEqual([
+        '/client/timekeeping_kiosks', '/client/timekeeping_assignments',
+      ]);
+      expect(screen.getByRole('button', { name: 'Ask worker to set PIN' })).toBeTruthy();
+    });
+
+    it.each(['viewer', 'off'])('makes no time requests for %s', async (reason) => {
+      if (reason === 'viewer') authState.user.client_access_level = 'viewer';
+      else companyState.activeCompany.manage_client_timekeeping = false;
+      renderOverview();
+      await screen.findByText('Employee details');
+      expect(document.querySelector('#time-clock')).toBeNull();
+      expect(apiMocks.timeGet).not.toHaveBeenCalled();
+    });
+
+    it('keeps a view-only manager read-only', async () => {
+      companyState.activeCompany.client_view_only = true;
+      renderOverview();
+      await screen.findByRole('navigation', { name: 'Time clock shortcuts' });
+      expect(screen.queryByRole('button', { name: 'Ask worker to set PIN' })).toBeNull();
+    });
   });
 });

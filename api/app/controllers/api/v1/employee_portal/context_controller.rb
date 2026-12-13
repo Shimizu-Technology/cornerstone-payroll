@@ -11,6 +11,9 @@ module Api
 
         FEATURES = %i[stubs tax_forms profile_requests delivery_consent].freeze
 
+        # The app reads the terms status here to ask for acceptance.
+        skip_before_action :require_current_terms_acceptance!
+
         def show
           response.headers["Cache-Control"] = "no-store"
           features = CompanyFeatures.for(employee_access_context.company)
@@ -33,11 +36,23 @@ module Api
             demo: employee_access_context.company.demo?,
             features: open_features,
             **(task ? { w4_task: W4HrTasks.portal_status(task) } : {}),
+            **terms_status,
             **supervisor_workspace
           }
         end
 
         private
+
+        # The Terms and Privacy Notice in effect, and whether this link agreed
+        # to them. The app asks again when a new version takes effect. Not in a
+        # support view, which can't agree for the employee.
+        def terms_status
+          # A former employee isn't asked (EmployeePortal::BaseController).
+          return {} if impersonated_session? || @employee_link.nil? || @employee_link.former?
+
+          status = EmployeeTermsAcceptance.status(@employee_link)
+          status ? { terms: status } : {}
+        end
 
         # A time supervisor who also works here switches back to team review
         # with the same sign-in (#874). Never offered in a support view.

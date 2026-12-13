@@ -376,4 +376,81 @@ RSpec.describe "Api::V1::TaxPractice daily task board", type: :request do
     expect(response.parsed_body.fetch("code")).to eq("invalid_date")
     expect(as_tax_staff(organization) { PracticeDailyTask.count }).to eq(0)
   end
+
+  it "resolves assigned_to_name, reviewed_by_name, and isolated active staff_members for all Tax staff roles" do
+    preparer.update!(name: "Sample Preparer")
+    reviewer.update!(name: "Sample Checker")
+    leaver.update!(name: "Revoked Staff")
+
+    tax_admin = create(:user, organization: organization, company: nil, role: :tax_only,
+      name: "Sample Admin", clerk_id: "user_daily_admin")
+    tax_grant!(tax_admin, organization, tax_role: "admin")
+
+    inactive_staff = create(:user, organization: organization, company: nil, role: :tax_only,
+      name: "Inactive Staff", active: false, clerk_id: "user_daily_inactive")
+    tax_grant!(inactive_staff, organization)
+
+    ungranted_staff = create(:user, organization: organization, company: nil, role: :tax_only,
+      name: "Ungranted Staff", clerk_id: "user_daily_ungranted")
+    expect(ungranted_staff).to be_persisted
+
+    foreign_staff = create(:user, organization: other_org, company: nil, role: :tax_only,
+      name: "Foreign Staff", clerk_id: "user_daily_foreign")
+    tax_workspace_on!(other_org)
+    tax_grant!(foreign_staff, other_org)
+
+    TenantScope.as_system(reason: "Spec grant revocation") do
+      TaxStaffAccessGrant.find_by!(user: leaver).update!(status: "revoked", revoked_at: Time.current, revoked_by: tax_admin)
+    end
+
+    reviewed_return = as_tax_staff(organization) do
+      links[:tax_return].update!(reviewed_by: reviewer)
+      links[:tax_return]
+    end
+    unreviewed_return = as_tax_staff(organization) do
+      TaxReturn.create!(organization: organization, tax_client: links[:other_client], tax_year: 2026)
+    end
+
+    json_post(base, preparer, daily_task: {
+      task_date: "2026-12-08", title: "Finish reviewed return", assigned_to_id: preparer.id, tax_return_id: reviewed_return.id
+    })
+    expect(response).to have_http_status(:created), response.body
+    created_task = response.parsed_body.fetch("daily_task")
+    expect(created_task).to include("assigned_to_name" => "Sample Preparer", "reviewed_by_name" => "Sample Checker")
+
+    patch "#{base}/#{created_task.fetch('id')}", headers: tax_sign_in(preparer), as: :json,
+      params: { daily_task: { status: "in_progress" } }
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("daily_task")).to include(
+      "status" => "in_progress", "assigned_to_name" => "Sample Preparer", "reviewed_by_name" => "Sample Checker"
+    )
+
+    json_post(base, tax_admin, daily_task: {
+      task_date: "2026-12-08", title: "Unassigned task on unreviewed return", tax_return_id: unreviewed_return.id
+    })
+    expect(response).to have_http_status(:created), response.body
+    expect(response.parsed_body.fetch("daily_task")).to include("assigned_to_name" => nil, "reviewed_by_name" => nil)
+
+    # Both non-admin employee (preparer) and admin (tax_admin) receive the same isolated staff directory.
+    [ preparer, tax_admin ].each do |actor|
+      get base, headers: tax_sign_in(actor), params: { date: "2026-12-08", scope: "firm" }
+      expect(response).to have_http_status(:ok), response.body
+      body = response.parsed_body
+
+      expect(body.fetch("staff_members")).to eq([
+        { "id" => tax_admin.id, "name" => "Sample Admin" },
+        { "id" => reviewer.id, "name" => "Sample Checker" },
+        { "id" => preparer.id, "name" => "Sample Preparer" }
+      ])
+      expect(body.fetch("staff_members").flat_map(&:keys).uniq).to contain_exactly("id", "name")
+
+      tasks_by_title = body.fetch("daily_tasks").index_by { |row| row.fetch("title") }
+      expect(tasks_by_title.fetch("Finish reviewed return")).to include(
+        "assigned_to_name" => "Sample Preparer", "reviewed_by_name" => "Sample Checker"
+      )
+      expect(tasks_by_title.fetch("Unassigned task on unreviewed return")).to include(
+        "assigned_to_name" => nil, "reviewed_by_name" => nil
+      )
+    end
+  end
 end

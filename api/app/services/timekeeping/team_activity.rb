@@ -8,6 +8,8 @@ module Timekeeping
   # same review-group resolution the queue uses, so a reviewer never sees a
   # worker outside their groups or another company.
   class TeamActivity
+    include ManagementAudience
+
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     WINDOW_REFUSAL_CODES = %w[clock_in_too_early scheduled_shift_ended].freeze
     REFUSALS_LIMIT = 50
@@ -35,16 +37,14 @@ module Timekeeping
         .to_a
         .select { |row| row.work_date == today || row.ends_at > now }
       todays_scheduled = visible_scheduled(company, todays_scheduled, assigned_group_ids)
-      matched_ids = TimekeepingShiftAttendance.where(company_id: company.id, scheduled_shift_id: todays_scheduled.map(&:id))
-        .distinct.pluck(:scheduled_shift_id).to_set
-      active_by_subject = active_shifts.index_by(&:clock_subject_id)
+      covered_ids = covered_scheduled_shift_ids(company, todays_scheduled)
 
-      # A scheduled shift the worker is clocked in for (or started working
-      # before it ended) is covered. An earlier split shift that ended before
-      # the current clock-in still shows as missed.
+      # A scheduled shift is covered if attendance matched it (including early
+      # phone clock-ins) or if any non-undone active or completed clock shift
+      # for the worker overlaps its window. An earlier split shift that ended
+      # before a later clock-in still shows as missed.
       not_clocked_in = todays_scheduled.reject do |row|
-        active = active_by_subject[row.clock_subject_id]
-        matched_ids.include?(row.id) || (active && active.clocked_in_at < row.ends_at)
+        covered_ids.include?(row.id)
       end.map do |row|
         {
           "employee_id" => row.employee_id,
@@ -80,7 +80,23 @@ module Timekeeping
       first_day = week.first
       last_day = week.last
 
-      shifts = TimekeepingShift.where(company_id: company.id, clock_in_work_date: first_day..last_day)
+      shifts = TimekeepingShift.not_undone
+        .where(company_id: company.id)
+        .joins(
+          "LEFT JOIN LATERAL (" \
+          "  SELECT c.corrected_clock_in_work_date " \
+          "  FROM timekeeping_shift_corrections c " \
+          "  WHERE c.company_id = timekeeping_shifts.company_id " \
+          "    AND c.shift_id = timekeeping_shifts.id " \
+          "  ORDER BY c.revision_number DESC, c.id DESC " \
+          "  LIMIT 1" \
+          ") latest_corr ON TRUE"
+        )
+        .where(
+          "COALESCE(latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date) BETWEEN ? AND ?",
+          first_day,
+          last_day
+        )
         .includes(:breaks, :attendance, :work_choice_record, :corrections, :shift_exceptions, clock_subject: :employee)
         .order(:clocked_in_at, :id)
         .to_a
@@ -141,6 +157,7 @@ module Timekeeping
         "previous_week_start" => (first_day - 7).iso8601,
         "next_week_start" => (first_day + 7).iso8601,
         "workers" => rows.values.sort_by { |row| [ row["full_name"].to_s.downcase, row["employee_id"] ] },
+        "recordable_workers" => recordable_workers(company, actor, assigned_group_ids),
         "refused_clock_ins" => refusals,
         "summary" => {
           "worker_count" => rows.size,
@@ -160,14 +177,15 @@ module Timekeeping
       raise ModuleSwitch::Off, SWITCH_KEY unless company && ModuleSwitch.on?(company, SWITCH_KEY)
 
       unless Timekeeping::ShiftReview.can_review_company?(
+        audience: @audience,
         user: actor, company: company, request_method: "GET", action_name: action_name,
         controller_path: "api/v1/admin/timekeeping_team_views"
       )
         raise ForbiddenError.new("review_unauthorized", "You are not authorized to view team timekeeping activity for this company.")
       end
 
-      group_ids = Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: actor)
-      if group_ids.empty?
+      group_ids = Timekeeping::ShiftReview.assigned_review_group_ids_for(audience: @audience, company: company, actor: actor)
+      if group_ids.empty? && !client_manager_company_scope?
         raise ForbiddenError.new("reviewer_scope_required", "You are not assigned to any timekeeping review group for this company.")
       end
 
@@ -175,6 +193,7 @@ module Timekeeping
     end
 
     def visible_shifts(company, shifts, assigned_group_ids)
+      return shifts if client_manager_company_scope?
       return [] if shifts.empty?
 
       history = TimekeepingWorkerAssignment.where(company_id: company.id, clock_subject_id: shifts.map(&:clock_subject_id).uniq)
@@ -192,10 +211,54 @@ module Timekeeping
     # assignment in effect when it starts (the current one for future
     # shifts), so a transfer never moves past schedule rows between groups.
     def visible_scheduled(company, rows, assigned_group_ids)
+      return rows if client_manager_company_scope?
       return [] if rows.empty?
 
       history = assignment_history(company, rows.map(&:clock_subject_id))
       rows.select { |row| assigned_group_ids.include?(group_at(history, row.clock_subject_id, row.starts_at)) }
+    end
+
+    def covered_scheduled_shift_ids(company, scheduled)
+      return Set.new if scheduled.empty?
+
+      covered = TimekeepingShiftAttendance.where(company_id: company.id, scheduled_shift_id: scheduled.map(&:id))
+        .distinct.pluck(:scheduled_shift_id).to_set
+      remaining = scheduled.reject { |row| covered.include?(row.id) }
+      return covered if remaining.empty?
+
+      clock_shifts = TimekeepingShift.not_undone
+        .where(company_id: company.id, clock_subject_id: remaining.map(&:clock_subject_id).uniq)
+        .where("clocked_in_at < ? AND COALESCE(clocked_out_at, clocked_in_at + interval '24 hours') > ?",
+          remaining.map(&:ends_at).max, remaining.map(&:starts_at).min)
+        .pluck(:clock_subject_id, :clocked_in_at, :clocked_out_at)
+        .group_by(&:first)
+
+      remaining.each do |row|
+        overlaps = (clock_shifts[row.clock_subject_id] || []).any? do |(_, clocked_in_at, clocked_out_at)|
+          clocked_in_at < row.ends_at && (clocked_out_at || clocked_in_at + Timekeeping::ScheduleBoard::OPEN_SHIFT_COVERAGE) > row.starts_at
+        end
+        covered << row.id if overlaps
+      end
+      covered
+    end
+
+    # Active non-terminated workers currently assigned to one of this reviewer's
+    # review groups (excluding the reviewer's own linked employee record), so
+    # staff can record assisted work even for workers with no activity yet.
+    def recordable_workers(company, actor, assigned_group_ids)
+      self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id)
+      scope = Employee.where(company_id: company.id)
+        .where.not(status: "terminated")
+      unless client_manager_company_scope?
+        assigned = TimekeepingWorkerAssignment.active.where(company_id: company.id, review_group_id: assigned_group_ids)
+        scope = scope.where(id: assigned.select(:employee_id))
+      end
+      scope = scope.where.not(id: self_employee_ids) if self_employee_ids.any?
+
+      scope.distinct
+        .to_a
+        .map { |employee| { "employee_id" => employee.id, "full_name" => employee.full_name } }
+        .sort_by { |row| [ row["full_name"].to_s.downcase, row["employee_id"] ] }
     end
 
     def assignment_history(company, subject_ids)
@@ -243,7 +306,8 @@ module Timekeeping
       actions = TimekeepingClockAction.where(company_id: company.id, action_type: "clock_in", outcome_kind: "rejected")
         .where("outcome_payload ->> 'code' IN (?)", WINDOW_REFUSAL_CODES)
         .where(created_at: from...to)
-        .where("#{effective_group} IN (?)", assigned_group_ids)
+      actions = actions.where("#{effective_group} IN (?)", assigned_group_ids) unless client_manager_company_scope?
+      actions = actions
         .includes(clock_subject: :employee)
         .order(created_at: :desc, id: :desc)
         .limit(REFUSALS_LIMIT + 1)

@@ -2,8 +2,8 @@
 
 module TaxStaffAccess
   class GrantService
-    # Client and employee identities never hold Tax staff access (#970).
-    INELIGIBLE_USER_ROLES = %w[client employee time_supervisor portal_employee].freeze
+    # Client, employee, and tax_client identities never hold Tax staff access (#970, #982).
+    INELIGIBLE_USER_ROLES = %w[client employee time_supervisor portal_employee tax_client].freeze
     MAX_TAX_USER_ID = (1 << 63) - 1
     InviteResult = Data.define(:user, :grant, :warnings) do
       def initialize(user:, grant:, warnings: [])
@@ -110,6 +110,14 @@ module TaxStaffAccess
           invited_by: @actor,
           invited_at: now
         )
+        if organization.demo?
+          DemoAccess.authorize_organization_invite!(
+            organization: organization,
+            email: user.email,
+            actor: @actor,
+            source: "tax_staff_invite"
+          )
+        end
 
         grant = TaxStaffAccessGrant.create!(
           organization: organization,

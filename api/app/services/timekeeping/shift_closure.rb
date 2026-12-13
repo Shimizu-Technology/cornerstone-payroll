@@ -30,6 +30,7 @@ module Timekeeping
       active_break = shift.breaks.where(company_id: shift.company_id).active.lock("FOR UPDATE").first
       if active_break
         comp = TimekeepingBreak.evaluate_compensation(
+          minimum_unpaid_meal_seconds: active_break.minimum_unpaid_meal_seconds,
           break_type: active_break.break_type, started_at: active_break.started_at, ended_at: clocked_out_at, fully_relieved: nil
         )
         active_break.update!(

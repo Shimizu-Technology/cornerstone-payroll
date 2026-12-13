@@ -13,7 +13,7 @@ module ProcessRole
       /(?:up|health/dependencies)(?:\(\.:format\))?
       | /api/v1/(?:employee|kiosk|auth)/.+
       | /api/v1/public/tenant_branding
-      | /api/v1/public/employee_terms
+      | /api/v1/public/employee_terms(?:/:kind/:version_number)?
       | /api/v1/public/tenant_branding/logo/:slug/:file
       | /api/v1/public/tenant_branding/icons/:slug/:file
       | /api/v1/public/tenant_branding/manifest(?:/:file)?

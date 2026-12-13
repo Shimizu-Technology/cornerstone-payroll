@@ -19,28 +19,47 @@ module Api
         # GET /api/v1/tax_practice/settings
         def show
           tax_audit("read", resource_type: "TaxPracticeSetting")
-          render json: { settings: TaxTransmittalPayload.settings(TaxPracticeSetting.current_for(tax_organization)) }
+          render json: { settings: TaxTransmittalPayload.settings(TaxPracticeSetting.current_for(tax_organization), organization: tax_organization) }
         end
 
         # PATCH /api/v1/tax_practice/settings
         def update
           setting = nil
+          region_policy_denied = false
           changed = TaxPracticeSetting.transaction do
             setting = TaxPracticeSetting.lock_for!(tax_organization)
-            setting.assign_normalized(setting_params)
+            previous_policy = setting.hosting_region_policy
+            permitted = normalized_setting_params
+            setting.assign_normalized(permitted)
+            if setting.will_save_change_to_hosting_region_policy? && !current_user.super_admin?
+              region_policy_denied = true
+              raise ActiveRecord::Rollback
+            end
             # Leaves no defaults row behind for an edit that changes nothing.
             raise ActiveRecord::Rollback unless setting.changed?
 
             setting.save!
-            record_tax_audit!("mutation", resource: setting,
-              metadata: { changed_fields: (setting.saved_changes.keys - %w[id updated_at created_at]).sort })
+            changed_fields = (setting.saved_changes.keys - %w[id updated_at created_at]).sort
+            metadata = { changed_fields: changed_fields }
+            if changed_fields.include?("hosting_region_policy")
+              metadata[:previous_hosting_region_policy] = previous_policy
+              metadata[:hosting_region_policy] = setting.hosting_region_policy
+            end
+            record_tax_audit!("mutation", resource: setting, metadata: metadata)
             true
+          end
+          if region_policy_denied
+            return render_tax_denied(
+              :forbidden,
+              reason: "Only a platform administrator can change the hosting region policy",
+              code: "hosting_region_policy_super_admin_required"
+            )
           end
           unless changed
             setting = TaxPracticeSetting.current_for(tax_organization)
             tax_audit("read", resource_type: "TaxPracticeSetting", metadata: { unchanged: true })
           end
-          render json: { settings: TaxTransmittalPayload.settings(setting) }
+          render json: { settings: TaxTransmittalPayload.settings(setting, organization: tax_organization) }
         rescue ActiveRecord::RecordInvalid => error
           render_tax_refused(code: "tax_practice_settings_invalid", record: error.record)
         end
@@ -49,6 +68,14 @@ module Api
 
         def setting_params
           params.require(:settings).permit(*TaxPracticeSetting::EDITABLE)
+        end
+
+        def normalized_setting_params
+          attrs = setting_params.to_h
+          if attrs.key?("contractor_notice_acknowledged_at") && attrs["contractor_notice_acknowledged_at"].present?
+            attrs["contractor_notice_acknowledged_at"] = Time.current
+          end
+          attrs
         end
       end
     end

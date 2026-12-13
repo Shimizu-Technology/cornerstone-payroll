@@ -124,6 +124,23 @@ RSpec.describe "Scheduled loans in payroll calculation" do
       expect(owed(loan)).to eq(100 - line.taken)
     end
 
+    # Issue #1119: the every-payday floor-cut record leaves scheduled loans to
+    # their line, which records the cut and carries it.
+    it "keeps a scheduled loan the floor cuts to $0 out of the every-payday floor-cut record" do
+      loan
+      commit_run!(calculate_run!(semimonthly("2026-11-15"), [ employee ]), actor)
+      nov30 = calculate_run!(semimonthly("2026-11-30"), [ employee ], hours: { employee => 1 },
+        loan_deduction: { employee => 50 })
+      item = PayrollItem.find_by!(pay_period_id: nov30.id, employee_id: employee.id)
+      expect(item.net_pay).to eq(0)
+      expect(item.payroll_item_deductions.where(employee_loan_id: loan.id)).to be_empty
+      expect(item.floor_capped_loan_payments).to be_empty
+
+      commit_run!(nov30, actor)
+      expect(schedule_line(nov30, loan).taken).to eq(0)
+      expect(owed(loan)).to eq(100)
+    end
+
     it "never consults the schedule on a historical recalculation" do
       loan
       commit_run!(calculate_run!(semimonthly("2026-11-15"), [ employee ]), actor)

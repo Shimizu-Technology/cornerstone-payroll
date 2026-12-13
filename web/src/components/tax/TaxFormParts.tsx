@@ -27,7 +27,7 @@ export function TaxDialog({ open, onOpenChange, title, description, children, fo
           <DialogTitle className="text-lg font-bold text-neutral-950">{title}</DialogTitle>
           {description && <DialogDescription className="leading-6">{description}</DialogDescription>}
         </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-6">{children}</div>
         <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-neutral-200 bg-white px-4 py-3 sm:flex-row sm:justify-end sm:px-6 [&>button]:w-full sm:[&>button]:w-auto">
           {footer}
         </div>
