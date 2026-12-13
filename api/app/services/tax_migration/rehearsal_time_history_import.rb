@@ -237,12 +237,12 @@ module TaxMigration
       raise SourceError, "The cornerstone-tax snapshot has no #{missing.join(', ')} table" if missing.any?
     end
 
-    # The newest change the export holds, or now for a snapshot without any.
+    # The newest change the export holds, or a fixed epoch for an empty snapshot.
     def snapshot_as_of
       stamps = %w[time_entries time_entry_allocations report_exports].flat_map do |table|
         rows(table).flat_map { |row| [ row["updated_at"], row["created_at"] ] }
       end
-      stamps.compact.map { |stamp| time(stamp) }.max || Time.current
+      stamps.compact.map { |stamp| time(stamp) }.max || Time.utc(2000, 1, 1)
     end
 
     # Without dates, everything Tax has recorded, through the day it was

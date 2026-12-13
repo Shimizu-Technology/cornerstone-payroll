@@ -264,9 +264,11 @@ RSpec.describe RehearsalDeployment do
       expect(allowed?(database_config: { url: "postgresql://payroll@#{production}/payroll" })).to be(false)
     end
 
-    it "refuses a padded rehearsal mode" do
+    it "refuses a padded rehearsal mode at boot and at runtime" do
       [ " isolated_oregon", "isolated_oregon ", "isolated_oregon\n" ].each do |mode|
         expect(allowed?(rehearsal_env.merge("TAX_REHEARSAL_MODE" => mode))).to be(false), mode.inspect
+        expect(described_class.setting_failure(rehearsal_env.merge("TAX_REHEARSAL_MODE" => mode))).to eq("TAX_REHEARSAL_MODE must be isolated_oregon")
+        expect(described_class.storage_failure(rehearsal_env.merge("TAX_REHEARSAL_MODE" => mode))).to eq("TAX_REHEARSAL_MODE must be isolated_oregon")
       end
     end
 
@@ -287,6 +289,12 @@ RSpec.describe RehearsalDeployment do
       ))).to be(false)
       expect(allowed?(database_config: { host: "ep-rehearsal-000003.us-west-2.aws.neon.tech", hostaddr: "10.0.0.4" })).to be(false)
       expect(allowed?(rehearsal_env.merge("PGHOSTADDR" => "10.0.0.4"))).to be(false)
+      expect(allowed?(rehearsal_env.merge(
+        "LEGACY_TAX_DATABASE_URL" => "postgresql://ro@#{production}/tax"
+      ))).to be(false)
+      expect(allowed?(rehearsal_env.merge(
+        "LEGACY_TAX_DATABASE_URL" => "postgresql://ro@ep-rehearsal-000003.us-west-2.aws.neon.tech/tax?hostaddr=10.0.0.4"
+      ))).to be(false)
     end
 
     it "reads every Rails configuration, hidden ones included" do

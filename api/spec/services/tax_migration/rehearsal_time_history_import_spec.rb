@@ -257,6 +257,11 @@ RSpec.describe TaxMigration::RehearsalTimeHistoryImport, :rls do
       expect(export.dig("manifest", "generated_at")).to eq(TaxMigrationFixture.at(-15, 1).iso8601)
       expect(export.dig("manifest", "range")).to eq("start" => "2026-01-10", "end" => "2026-01-11")
       expect(export.dig("manifest", "export_id")).to start_with("tax-sth-#{TaxMigrationFixture.at(-15, 1).strftime('%Y%m%dT%H%M%SZ')}-")
+
+      empty = TaxMigration::MemorySource.new(TaxMigration::Source::TABLES.index_with { [] })
+      empty_export = importer(empty).build
+      expect(empty_export).to eq(importer(empty).build)
+      expect(empty_export.dig("manifest", "generated_at")).to eq("2000-01-01T00:00:00Z")
     end
 
     it "refuses a snapshot without a table it reads, and takes an empty one" do

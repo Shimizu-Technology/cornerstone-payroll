@@ -81,7 +81,7 @@ module RehearsalDeployment
   # Why env isn't an isolated Oregon rehearsal (nil when it is): the mode,
   # portal email off, the Oregon regions and the document buckets.
   def setting_failure(env)
-    return "TAX_REHEARSAL_MODE must be #{MODE}" unless env["TAX_REHEARSAL_MODE"].to_s.strip == MODE
+    return "TAX_REHEARSAL_MODE must be #{MODE}" unless env["TAX_REHEARSAL_MODE"] == MODE
     if TRUTHY.include?(env["PORTAL_EMAIL_NOTIFICATIONS_ENABLED"].to_s.strip.downcase)
       return "Turn PORTAL_EMAIL_NOTIFICATIONS_ENABLED off: a rehearsal never sends email"
     end
@@ -109,7 +109,7 @@ module RehearsalDeployment
   # Why the Tax document storage isn't a rehearsal target in Oregon (nil when
   # it is). TaxDocumentStorage asks this under DEPLOYMENT_ENV=rehearsal.
   def storage_failure(env)
-    return "TAX_REHEARSAL_MODE must be #{MODE}" unless env["TAX_REHEARSAL_MODE"].to_s.strip == MODE
+    return "TAX_REHEARSAL_MODE must be #{MODE}" unless env["TAX_REHEARSAL_MODE"] == MODE
     return "TAX_STORAGE_REGION must be #{STORAGE_REGION}" unless env["TAX_STORAGE_REGION"].to_s.strip == STORAGE_REGION
     return "Remove TAX_STORAGE_ENDPOINT: a rehearsal stores Tax documents in AWS S3" unless env["TAX_STORAGE_ENDPOINT"].to_s.strip.empty?
     return "Remove TAX_STORAGE_BACKEND: a rehearsal stores Tax documents in S3" unless env["TAX_STORAGE_BACKEND"].to_s.strip.empty?
@@ -239,7 +239,7 @@ module RehearsalDeployment
   # nothing, and anything it can't read answers false.
   def rehearsal_time_history_allowed?(env: ENV, database_config: nil)
     return false unless rehearsal?(env) && env["TAX_REHEARSAL_MODE"] == MODE
-    return false if production_hosts(env).empty? || env["DATABASE_URL"].to_s.strip.empty? || routing_failure(env)
+    return false if production_hosts(env).empty? || env["DATABASE_URL"].to_s.strip.empty? || routing_failure(env) || source_failure(env)
 
     configs = rails_database_configs
     configs << (database_config || connected_database_config)
