@@ -146,7 +146,7 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
   // Once approved, missing time tracking hours can't be added without
   // unapproving, so the approved next step leads.
   const coverageNote = payPeriod.status !== 'approved' && needsSourceCoverageAcknowledgement(payPeriod);
-  const nextStep = coverageNote ? { text: 'Time tracking hours have not been added', hash: '#time-tracking-sync' } : payRunNextStep(payPeriod.status);
+  const nextStep = coverageNote ? { text: 'Time tracking hours have not been added', hash: '#time-tracking-sync' } : payRunNextStep(payPeriod.status, sections.processing.sourceHold);
   const preparedChecks = sections.processing.payrollItems.filter(item => !item.voided && item.effective_payment_delivery_method !== 'direct_deposit' && Number(item.net_pay) > 0 && ['prepared', 'printed'].includes(item.check_status || '')).length;
   const attention = [
     ...(payPeriod.intake_stale_at ? [{ text: 'Source changed · review required', href: route('work', '#payroll-blockers') }] : []),
@@ -188,7 +188,8 @@ export function PayPeriodDetail(props: PayPeriodDetailProps) {
       <section hidden={activeTab !== 'work'} aria-label="Payroll workspace" className="space-y-6">
         {sections.processing.isCalculated && sections.processing.payrollItems.length === 0 && <div role="status" className="rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm text-warning-900"><p className="font-semibold">This run has no saved pay</p><p>Open Hours and use Enter pay to re-enter each employee’s hours and adjustments from your source records, then calculate payroll. Recalculating alone cannot restore missing hours.</p></div>}
         <PayRunWageWarnings payPeriod={payPeriod} canReview={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)} />
-        {payPeriod.status !== 'draft' && <PayRunSourceFreshness payPeriod={payPeriod} placement="work" canApprovePlan={canApproveLateCorrection}
+        {payPeriod.status !== 'draft' && <PayRunSourceFreshness key={`${payPeriod.id}:${payPeriod.status}`} payPeriod={payPeriod} placement="work"
+          onFreshness={sections.processing.setSourceFreshness} canApprovePlan={canApproveLateCorrection}
           refreshKey={freshnessKey} onChanged={onFreshnessChanged} />}
         <PayRunSupplementalWithholding key={payPeriod.id}
           payPeriod={payPeriod} canEdit={auth?.hasCapability('payroll_operations') === true && !!activeCompany && activeCompany.id === payPeriod.company_id && canWriteCompany(activeCompany)}
