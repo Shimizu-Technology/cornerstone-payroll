@@ -186,6 +186,50 @@ RSpec.describe RehearsalDeployment do
     end
   end
 
+  # A Rails database configuration with database_tasks: false, which
+  # configs_for leaves out unless asked for hidden ones, on a production host.
+  def hidden_production_config!
+    primary = ActiveRecord::Base.connection_db_config.configuration_hash.stringify_keys
+    configurations = ActiveRecord::DatabaseConfigurations.new(Rails.env => {
+      "primary" => primary,
+      "audit" => { "adapter" => "postgresql", "host" => "ep-production-000004.us-west-2.aws.neon.tech.", "database" => "audit",
+                   "database_tasks" => false }
+    })
+    expect(configurations.configs_for(env_name: Rails.env).map(&:name)).to eq([ "primary" ])
+    allow(ActiveRecord::Base).to receive(:configurations).and_return(configurations)
+  end
+
+  describe "hardened production database checks at boot" do
+    it "refuses a trailing-dot production host, hostaddr, and a hidden Rails configuration on a production host" do
+      expect(described_class.validate!(env: rehearsal_env)).to be(true)
+      production = "ep-production-000004.us-west-2.aws.neon.tech"
+      expect { described_class.validate!(env: rehearsal_env.merge("DATABASE_URL" => "postgresql://payroll@#{production}./payroll")) }
+        .to raise_error(described_class::ConfigurationError, "DATABASE_URL must not be on PRODUCTION_DATABASE_HOSTS")
+      expect do
+        described_class.validate!(env: rehearsal_env.merge("PRODUCTION_DATABASE_HOSTS" => "ep-rehearsal-000003.us-west-2.aws.neon.tech."))
+      end.to raise_error(described_class::ConfigurationError, "DATABASE_URL must not be on PRODUCTION_DATABASE_HOSTS")
+      expect do
+        described_class.validate!(env: rehearsal_env.merge(
+          "MIGRATION_DATABASE_URL" => "postgresql://owner@ep-rehearsal-000003.us-west-2.aws.neon.tech/payroll?hostaddr=10.0.0.4"
+        ))
+      end.to raise_error(described_class::ConfigurationError, "MIGRATION_DATABASE_URL must not set hostaddr")
+      expect do
+        described_class.validate!(env: rehearsal_env.merge(
+          "LEGACY_TAX_DATABASE_URL" => "host=ep-snapshot-000005.us-west-2.aws.neon.tech hostaddr=#{production} dbname=tax"
+        ))
+      end.to raise_error(described_class::ConfigurationError, "LEGACY_TAX_DATABASE_URL must not be on PRODUCTION_DATABASE_HOSTS")
+      expect do
+        described_class.validate!(env: rehearsal_env.merge(
+          "LEGACY_TAX_DATABASE_URL" => "host=ep-snapshot-000005.us-west-2.aws.neon.tech hostaddr=10.0.0.5 dbname=tax"
+        ))
+      end.to raise_error(described_class::ConfigurationError, "LEGACY_TAX_DATABASE_URL must not set hostaddr")
+
+      hidden_production_config!
+      expect { described_class.validate!(env: rehearsal_env) }
+        .to raise_error(described_class::ConfigurationError, "A Rails database configuration must not be on PRODUCTION_DATABASE_HOSTS")
+    end
+  end
+
   describe ".rehearsal_time_history_allowed?" do
     let(:rehearsal_database) { { host: "ep-rehearsal-000003-pooler.us-west-2.aws.neon.tech", database: "payroll_rehearsal" } }
 
@@ -220,13 +264,44 @@ RSpec.describe RehearsalDeployment do
       expect(allowed?(database_config: { url: "postgresql://payroll@#{production}/payroll" })).to be(false)
     end
 
-    it "reads the connected configuration when none is given, and answers false for anything it can't read" do
-      connected = ActiveRecord::Base.connection_db_config.configuration_hash
-      host = connected[:host].presence || URI.parse(connected[:url].to_s).hostname
-      expect(described_class.rehearsal_time_history_allowed?(env: rehearsal_env)).to be(true)
-      if host.present?
-        expect(described_class.rehearsal_time_history_allowed?(env: rehearsal_env.merge("PRODUCTION_DATABASE_HOSTS" => host))).to be(false)
+    it "refuses a padded rehearsal mode" do
+      [ " isolated_oregon", "isolated_oregon ", "isolated_oregon\n" ].each do |mode|
+        expect(allowed?(rehearsal_env.merge("TAX_REHEARSAL_MODE" => mode))).to be(false), mode.inspect
       end
+    end
+
+    it "matches production hosts without their trailing DNS dot, on either side" do
+      expect(allowed?(rehearsal_env.merge("DATABASE_URL" => "postgresql://payroll@ep-production-000004.us-west-2.aws.neon.tech./payroll")))
+        .to be(false)
+      expect(allowed?(rehearsal_env.merge("PRODUCTION_DATABASE_HOSTS" => "ep-rehearsal-000003.us-west-2.aws.neon.tech.."))).to be(false)
+      expect(allowed?(database_config: { host: "ep-production-000004-pooler.us-west-2.aws.neon.tech." })).to be(false)
+    end
+
+    it "checks hostaddr alongside host and refuses either override" do
+      production = "ep-production-000004.us-west-2.aws.neon.tech"
+      expect(allowed?(rehearsal_env.merge(
+        "RLS_DATABASE_URL" => "postgresql://app@ep-rehearsal-000003.us-west-2.aws.neon.tech/payroll?hostaddr=#{production}"
+      ))).to be(false)
+      expect(allowed?(rehearsal_env.merge(
+        "DATABASE_URL" => "host=ep-rehearsal-000003.us-west-2.aws.neon.tech hostaddr=10.0.0.4 dbname=payroll"
+      ))).to be(false)
+      expect(allowed?(database_config: { host: "ep-rehearsal-000003.us-west-2.aws.neon.tech", hostaddr: "10.0.0.4" })).to be(false)
+      expect(allowed?(rehearsal_env.merge("PGHOSTADDR" => "10.0.0.4"))).to be(false)
+    end
+
+    it "reads every Rails configuration, hidden ones included" do
+      hidden_production_config!
+      expect(allowed?).to be(false)
+      expect(described_class.rehearsal_time_history_allowed?(env: rehearsal_env)).to be(false)
+    end
+
+    it "reads the connected configuration when none is given, and answers false for anything it can't read" do
+      connected = "ep-prod-connected.us-west-2.aws.neon.tech"
+      allow(described_class).to receive(:connected_database_config).and_return(host: connected, database: "payroll")
+      expect(described_class.rehearsal_time_history_allowed?(env: rehearsal_env)).to be(true)
+      expect(described_class.rehearsal_time_history_allowed?(env: rehearsal_env.merge(
+        "PRODUCTION_DATABASE_HOSTS" => "ep-production-000004.us-west-2.aws.neon.tech,#{connected}."
+      ))).to be(false)
       expect(allowed?(rehearsal_env.merge("RLS_DATABASE_URL" => "postgresql://[broken"))).to be(false)
     end
   end

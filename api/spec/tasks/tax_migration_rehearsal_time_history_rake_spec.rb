@@ -132,6 +132,21 @@ RSpec.describe "operations:tax_migration:rehearse_time_history" do
     expect(stderr).not_to include("snapshot-pass")
   end
 
+  it "keeps a failed chunk's error message, which can carry row values, off stderr" do
+    practice_company!
+    marker = "pii.marker@example.test 954321877"
+    allow(TaxMigration::PostgresSource).to receive(:open).and_yield(TaxMigrationTimeHistoryFixture.build.source)
+    allow_any_instance_of(Timekeeping::StaffTimeHistory::ChunkWriter).to receive(:entry!)
+      .and_raise(ActiveRecord::StatementInvalid, "PG::CheckViolation: failing row contains (#{marker})")
+
+    stdout, stderr = run_task(env, exits: true)
+
+    expect(stdout).to be_empty
+    expect(stderr).to match(/^Staff time history rehearsal failed \(ActiveRecord::StatementInvalid\)$/)
+    expect(stderr).to match(/\[StaffTimeHistory\] chunk for import \d+ failed: ActiveRecord::StatementInvalid$/)
+    expect(stderr).not_to include("pii.marker", "954321877", "failing row")
+  end
+
   it "prints only the error class, and a reason only when it is plain words" do
     practice_company!
     allow(TaxMigration::PostgresSource).to receive(:open)

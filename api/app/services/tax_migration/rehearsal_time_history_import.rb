@@ -45,6 +45,12 @@ module TaxMigration
     # Tax's TimeClockService::BUSINESS_TIMEZONE.
     BUSINESS_TIMEZONE = "Guam"
     APPROVAL_STATES = %w[approved pending denied none].freeze
+    # The snapshot tables the export reads (or Tax's timekeeping schema
+    # holds): each must exist, though it may be empty.
+    REQUIRED_TABLES = %w[
+      time_entries time_entry_allocations time_entry_breaks time_categories report_exports users audit_logs clients
+      tax_returns operation_tasks
+    ].freeze
     CORRECTION_MARKER = "; correction reason: "
     MAX_SAFE_INTEGER = (2**53) - 1
 
@@ -57,8 +63,19 @@ module TaxMigration
       def to_h
         { "mode" => MODE, "organization_id" => organization_id, "company_id" => company_id, "import_id" => import_id, "ok" => ok?,
           "status" => status, "chunk_count" => chunk_count, "chunks_applied" => chunks_applied,
-          "entries_exported" => expected["entries"], "exported" => expected, "imported" => imported,
+          "entries_exported" => expected["entries"], "exported" => counts_only(expected), "imported" => counts_only(imported),
           "reconciliation" => reconciliation, "timings_ms" => timings.merge("total" => timings.values.sum) }
+      end
+
+      private
+
+      # The snapshot decides the review state names, so only Tax's own states
+      # are reported by name; anything else is counted as "unknown".
+      def counts_only(counts)
+        counts.to_h.merge("by_approval_status" => counts.to_h.fetch("by_approval_status", {}).to_h.each_with_object({}) do |(state, number), states|
+          key = APPROVAL_STATES.include?(state) ? state : "unknown"
+          states[key] = states.fetch(key, 0) + number.to_i
+        end)
       end
     end
 
@@ -143,10 +160,14 @@ module TaxMigration
     end
 
     # { "manifest" => {...}, "chunks" => [...] }, as the exporter answers it.
+    # Without generated_at it is stamped with the snapshot's newest change,
+    # so the same snapshot always gives the same export (and export id), and
+    # a run that stopped part way resumes the import it started.
     def build
-      generated_at = @generated_at || Time.current
+      require_tables!
       entries = rows("time_entries")
-      range = resolve_range(entries)
+      generated_at = @generated_at || snapshot_as_of
+      range = resolve_range(entries, generated_at)
       entries = entries.select { |entry| range.cover?(date(entry["work_date"])) }
       entry_ids = entries.to_set { |entry| entry["id"] }
       lines = rows("time_entry_allocations").select { |line| entry_ids.include?(line["time_entry_id"]) }
@@ -208,10 +229,27 @@ module TaxMigration
       @source.rows(table)
     end
 
-    # Without dates, everything Tax has recorded, through today (Guam time).
-    def resolve_range(entries)
+    # Refuses a snapshot without a table the export reads; an empty one is
+    # fine. A PostgresSource would otherwise answer no rows for a missing
+    # timekeeping table.
+    def require_tables!
+      missing = REQUIRED_TABLES.reject { |table| @source.table?(table) }
+      raise SourceError, "The cornerstone-tax snapshot has no #{missing.join(', ')} table" if missing.any?
+    end
+
+    # The newest change the export holds, or now for a snapshot without any.
+    def snapshot_as_of
+      stamps = %w[time_entries time_entry_allocations report_exports].flat_map do |table|
+        rows(table).flat_map { |row| [ row["updated_at"], row["created_at"] ] }
+      end
+      stamps.compact.map { |stamp| time(stamp) }.max || Time.current
+    end
+
+    # Without dates, everything Tax has recorded, through the day it was
+    # generated (Guam time).
+    def resolve_range(entries, generated_at)
       dates = entries.map { |entry| date(entry["work_date"]) }
-      today = Time.current.in_time_zone(BUSINESS_TIMEZONE).to_date
+      today = generated_at.in_time_zone(BUSINESS_TIMEZONE).to_date
       finish = [ dates.max, today ].compact.max
       [ dates.min, finish ].compact.min..finish
     end
@@ -334,8 +372,13 @@ module TaxMigration
     end
 
     # Entries fill chunks in id order, each with its practice references; a
-    # chunk ends at the entry or reference limit. Saved exports go in the
-    # first chunks (Payroll applies a chunk's exports before its entries).
+    # chunk ends at the entry or reference limit. Payroll applies a chunk's
+    # exports before its entries, and every saved export must arrive before
+    # any entry it protects. Exports that fit in one chunk go in the first,
+    # beside its entries, exactly as Tax's exporter lays them out. More than
+    # that go in export-only chunks ahead of every entry: Tax would spread
+    # them over the first entry chunks, so an export in chunk 2 would land
+    # after chunk 1's entries it protects.
     def chunk_slices(entry_rows, export_rows, reference_rows)
       references_by_entry = reference_rows.group_by { |row| row["entry_id"] }
       slices = []
@@ -351,9 +394,11 @@ module TaxMigration
         current["practice_references"].concat(refs)
       end
       slices << current
-      export_rows.each_slice(limits[:exports]).with_index do |rows, index|
-        slices << new_slice if index >= slices.length
-        slices[index]["exports"] = rows
+      export_slices = export_rows.each_slice(limits[:exports]).to_a
+      if export_slices.length <= 1
+        slices.first["exports"] = export_slices.first || []
+      else
+        slices = export_slices.map { |rows| new_slice.merge("exports" => rows) } + slices.select { |slice| slice["entries"].any? }
       end
       raise RecordFailed, "The staff time history export would need more than #{MAX_CHUNKS} chunks" if slices.length > MAX_CHUNKS
 

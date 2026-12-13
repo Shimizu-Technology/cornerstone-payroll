@@ -34,7 +34,11 @@ Before step 1, in the rehearsal database:
 - The client's approval of the time clock rules and worker wording is recorded in Timekeeping policy.
 - The organization's plan includes Phone clock.
 - Staff with admin access (`super_admin`, `org_admin` or `admin`) turn Phone clock on for the practice company.
-- `OPERATOR_USER_ID` is active firm staff who can administer that company: `super_admin`, `org_admin`, `admin` or `manager`. For `rehearse`, the same person also needs an active Tax admin grant.
+- `OPERATOR_USER_ID` is active firm staff with payroll access who can administer that company. That means a `super_admin`, `org_admin`, `admin` or `manager`, or an `accountant` with an active client-management assignment to the practice company (delegated access). For `rehearse`, the same person also needs an active Tax admin grant.
+
+`rehearse_time_history` also refuses a snapshot that lacks any table the export reads (`time_entries`, `time_entry_allocations`, `time_entry_breaks`, `time_categories`, `report_exports`, `users`, `audit_logs`, `clients`, `tax_returns`, `operation_tasks`). An empty table is fine.
+
+If `rehearse_time_history` stops part way, run it again against the same snapshot. The same snapshot always produces the same export and export ID, so the import resumes from the next chunk. Chunks already applied are acknowledged, not applied again.
 
 Leave `RAILS_LOG_LEVEL` at `info`. At `debug`, stderr would include SQL values. Stdout carries only the counts-only JSON report. Record its `import_id`, `status` and counts in the rehearsal log.
 

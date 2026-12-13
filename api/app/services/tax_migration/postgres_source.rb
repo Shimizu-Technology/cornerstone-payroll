@@ -63,6 +63,12 @@ module TaxMigration
       @rows[table] ||= load(table)
     end
 
+    def table?(table)
+      exists?(known_table!(table))
+    rescue PG::Error => error
+      raise SourceError, "cornerstone-tax snapshot check for #{table} failed (#{error.class.name})", cause: nil
+    end
+
     def inspect
       "#<#{self.class.name} connection=[FILTERED]>"
     end

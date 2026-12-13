@@ -129,6 +129,17 @@ RSpec.describe TaxMigration::PostgresSource do
     expect { snapshot.rows("clients") }.to raise_error(TaxMigration::SourceError, "The cornerstone-tax snapshot has no clients table")
   end
 
+  it "says whether the snapshot has a table, empty or not, and names only Source::TABLES" do
+    admin.exec("CREATE TABLE #{schema}.time_entry_breaks (id bigint PRIMARY KEY)")
+    snapshot = source
+
+    expect(snapshot.table?("settings")).to be(true)
+    expect(snapshot.table?("time_entry_breaks")).to be(true)
+    expect(snapshot.rows("time_entry_breaks")).to eq([])
+    expect(snapshot.table?("time_entries")).to be(false)
+    expect { snapshot.table?("schema_migrations") }.to raise_error(TaxMigration::SourceError, /Unknown cornerstone-tax table/)
+  end
+
   it "wraps a PostgreSQL error without its message, the row value or the cause" do
     admin.exec("CREATE VIEW #{schema}.clients AS SELECT 1::bigint AS id, CAST(s AS integer) AS n FROM (VALUES ('synthetic-secret-4417')) v(s)")
 

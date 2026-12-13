@@ -30,6 +30,12 @@ module TaxMigration
       raise NotImplementedError
     end
 
+    # Whether the snapshot has the table at all (rows answers none for a
+    # missing timekeeping table).
+    def table?(_table)
+      raise NotImplementedError
+    end
+
     # The row with this id, or nil.
     def find(table, id)
       return nil if id.nil?

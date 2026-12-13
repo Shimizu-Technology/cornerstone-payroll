@@ -131,6 +131,7 @@ RSpec.describe TaxMigration::RehearsalTimeHistoryImport, :rls do
       changed = env.merge(changes.transform_keys(&:to_s)).compact
       expect(source).not_to receive(:rows)
       expect(source).not_to receive(:find)
+      expect(source).not_to receive(:table?)
       expect(Timekeeping::StaffTimeHistory::Importer).not_to receive(:new)
       expect do
         described_class.new(organization: organization, operator: operator, source: source, company: company, env: changed).run!
@@ -212,7 +213,7 @@ RSpec.describe TaxMigration::RehearsalTimeHistoryImport, :rls do
 
       expect(manifest).to include("schema_version" => "1.0", "source" => "cornerstone_tax", "generated_at" => "2026-12-07T00:00:00Z",
         "chunk_count" => 1, "chunk_checksums" => [ Timekeeping::StaffTimeHistory.checksum(chunks.first) ])
-      expect(manifest["range"]).to eq("start" => "2026-01-10", "end" => Time.current.in_time_zone("Guam").to_date.iso8601)
+      expect(manifest["range"]).to eq("start" => "2026-01-10", "end" => "2026-12-07")
       expect(manifest["export_id"]).to match(/\Atax-sth-20261207T000000Z-[0-9a-f]{12}\z/)
       expect(manifest["expected"]).to eq("entries" => 2, "allocations" => 2, "exports" => 1, "practice_references" => 2,
         "recorded_minutes" => 225, "by_approval_status" => { "approved" => 1, "pending" => 1, "denied" => 0, "none" => 0 })
@@ -247,6 +248,49 @@ RSpec.describe TaxMigration::RehearsalTimeHistoryImport, :rls do
         { "kind" => "tax_return", "id" => 3, "entry_id" => 1, "label" => "2025 business return · Fixture Business Co",
           "status" => "not_filed" }
       ])
+    end
+
+    it "stamps the export with the snapshot's newest change, so the same snapshot always gives the same export" do
+      source = snapshot_with_time.source
+      export = importer(source).build
+      expect(export).to eq(importer(source).build)
+      expect(export.dig("manifest", "generated_at")).to eq(TaxMigrationFixture.at(-15, 1).iso8601)
+      expect(export.dig("manifest", "range")).to eq("start" => "2026-01-10", "end" => "2026-01-11")
+      expect(export.dig("manifest", "export_id")).to start_with("tax-sth-#{TaxMigrationFixture.at(-15, 1).strftime('%Y%m%dT%H%M%SZ')}-")
+    end
+
+    it "refuses a snapshot without a table it reads, and takes an empty one" do
+      base = snapshot_with_time.source
+      rows = TaxMigration::Source::TABLES.to_h { |table| [ table, base.rows(table) ] }
+      expect { importer(TaxMigration::MemorySource.new(rows.except("time_entry_breaks", "report_exports"))).build }
+        .to raise_error(TaxMigration::SourceError, "The cornerstone-tax snapshot has no time_entry_breaks, report_exports table")
+      export = importer(TaxMigration::MemorySource.new(rows.merge("time_entry_breaks" => [], "report_exports" => []))).build
+      expect(export.dig("manifest", "expected")).to include("entries" => 2, "exports" => 0)
+    end
+
+    it "puts more saved exports than one chunk holds in export-only chunks ahead of every entry they protect" do
+      practice_company!
+      base = snapshot_with_time.source
+      rows = TaxMigration::Source::TABLES.to_h { |table| [ table, base.rows(table) ] }
+      template = rows["report_exports"].first
+      rows["report_exports"] += (3..502).map do |id|
+        template.merge("id" => id, "public_id" => format("rex_p407_%04d", id), "checksum" => format("%064x", id),
+          "entry_ids" => id == 502 ? [ 1 ] : [])
+      end
+      source = TaxMigration::MemorySource.new(rows)
+
+      chunks = importer(source).build.fetch("chunks")
+
+      expect(chunks.map { |chunk| [ chunk["exports"].length, chunk["entries"].map { |entry| entry["id"] } ] })
+        .to eq([ [ 500, [] ], [ 1, [] ], [ 0, [ 1, 2 ] ] ])
+      protecting = chunks.index { |chunk| chunk["exports"].any? { |export| export["entry_ids"] == [ 1 ] } }
+      covered = chunks.index { |chunk| chunk["entries"].any? { |entry| entry["id"] == 1 } }
+      expect(protecting).to be < covered
+      expect(chunks.map { |chunk| chunk["index"] }).to eq([ 0, 1, 2 ])
+
+      report = importer(source).run!
+      expect(report.to_h).to include("ok" => true, "chunk_count" => 3, "chunks_applied" => 3)
+      expect(report.to_h["imported"]).to include("exports" => 501, "entries" => 2)
     end
 
     it "splits chunks at the entry limit and refuses a negative break" do
@@ -320,6 +364,47 @@ RSpec.describe TaxMigration::RehearsalTimeHistoryImport, :rls do
       "Reconcile bank", correction, "Bank reconciliation", "Second line", "rex_p407", "tax-sth-", "tax-snapshot.invalid",
       "snapshot-pass", "neon.tech", "http" ]
     secrets.each { |secret| expect(json).not_to include(secret) }
+  end
+
+  it "reports review states other than Tax's own as unknown, never by the snapshot's text" do
+    practice_company!
+    marker = "pending.reviewer@example.test"
+    base = snapshot_with_time.source
+    rows = TaxMigration::Source::TABLES.to_h { |table| [ table, base.rows(table) ] }
+    rows["time_entries"] = rows["time_entries"].map { |entry| entry["id"] == 2 ? entry.merge("approval_status" => marker) : entry }
+
+    report = importer(TaxMigration::MemorySource.new(rows)).run!
+
+    expect(report).to be_ok
+    result = report.to_h
+    expect(result.dig("exported", "by_approval_status")).to eq("approved" => 1, "pending" => 0, "denied" => 0, "none" => 0, "unknown" => 1)
+    expect(result.dig("imported", "by_approval_status")).to eq("approved" => 1, "unknown" => 1)
+    expect(result.to_json).not_to include(marker)
+    expect(result.to_json).not_to include("example.test")
+  end
+
+  it "resumes an import that stopped part way when run again over the same snapshot" do
+    practice_company!
+    source = snapshot_with_time.source
+    failed = false
+    allow_any_instance_of(Timekeeping::StaffTimeHistory::ChunkWriter).to receive(:entry!).and_wrap_original do |method, row|
+      if row["id"] == 2 && !failed
+        failed = true
+        raise ActiveRecord::StatementInvalid, "PG::Error: row 2 for preparer.alpha@example.test"
+      end
+      method.call(row)
+    end
+
+    expect { importer(source, limits: { entries: 1 }).run! }.to raise_error(ActiveRecord::StatementInvalid)
+    stopped = TenantScope.with_company(company.id) { TimekeepingHistoryImport.sole }
+    expect(stopped).to have_attributes(status: "in_progress", next_chunk: 1, chunk_count: 2, failed_attempts: 1)
+
+    report = importer(source, limits: { entries: 1 }).run!
+
+    expect(report.to_h).to include("ok" => true, "import_id" => stopped.id, "status" => "completed", "chunk_count" => 2,
+      "chunks_applied" => 1)
+    expect(report.to_h["imported"]).to include("entries" => 2, "new_entries" => 2)
+    expect(TenantScope.with_company(company.id) { TimekeepingHistoryImport.count }).to eq(1)
   end
 
   it "reports a refused chunk by its code only" do

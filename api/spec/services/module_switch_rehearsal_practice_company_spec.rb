@@ -18,12 +18,12 @@ RSpec.describe ModuleSwitch do
       "DATABASE_URL" => "postgresql://payroll@ep-rehearsal-000003.us-west-2.aws.neon.tech/payroll_rehearsal" }
   end
   let(:process_env) { ENV.to_h.except(*rehearsal.keys, "RLS_DATABASE_URL", "MIGRATION_DATABASE_URL") }
-  let(:connected_host) do
-    config = ActiveRecord::Base.connection_db_config.configuration_hash
-    config[:host].presence || URI.parse(config[:url].to_s).hostname.presence || "localhost"
-  end
+  # A synthetic connected database, so the specs don't depend on how the
+  # test database is reached (a TCP host or a Unix socket).
+  let(:connected_host) { "ep-prod-connected.us-west-2.aws.neon.tech" }
 
   before do
+    allow(RehearsalDeployment).to receive(:connected_database_config).and_return(host: connected_host, database: "payroll")
     setting = ClientProfitabilitySetting.for(organization)
     setting.practice_company = company
     setting.save!
