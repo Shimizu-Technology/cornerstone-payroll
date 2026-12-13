@@ -802,6 +802,7 @@ describe('NativeHoursWorksheetPreview', () => {
       hoursTableOpen: false,
       isCalculated: false,
       isDraft: true,
+      loadPayPeriod: vi.fn(),
       loansMap: {},
       namedLoanDrafts: {},
       namedLoanOptions: [],

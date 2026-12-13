@@ -241,7 +241,11 @@ module Timekeeping
       period_dates = (projected_days.keys + held_days.keys).select { |d| period_range.cover?(d) }.uniq.sort
       return nil if period_dates.empty?
 
-      period_workweek_starts = period_dates.map { |d| workweek_start_for(company.id, d) }.uniq.sort
+      # A period day the reviewer cannot see still makes its workweek part of the
+      # row, so a workweek holding no visible day cannot be dropped and left out
+      # of the paid hours as if it were complete.
+      hidden_period_dates = Array(inaccessible_dates).select { |d| period_range.cover?(d) }
+      period_workweek_starts = (period_dates + hidden_period_dates).map { |d| workweek_start_for(company.id, d) }.uniq.sort
 
       day_split_by_date = {}
       workweek_summaries = {}

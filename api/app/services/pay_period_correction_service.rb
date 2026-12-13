@@ -31,6 +31,7 @@ class PayPeriodCorrectionService
   class AlreadyVoidedError       < CorrectionError; end
   class AlreadySupersededError   < CorrectionError; end
   class NotVoidedError           < CorrectionError; end
+  class NativeTimeClaimedError   < CorrectionError; end
   class InvalidStateError        < CorrectionError; end
 
   # ----------------------------------------------------------------
@@ -206,6 +207,8 @@ class PayPeriodCorrectionService
       raise NotVoidedError,          "Source pay period must be voided before creating a correction run" unless locked_source.voided?
       raise AlreadySupersededError,  "Source pay period already has a correction run" if locked_source.superseded_by_id.present?
 
+      ensure_native_time_not_paid_elsewhere!(locked_source)
+
       # Build the new correction pay period
       correction_run = PayPeriod.create!(
         company_id:         locked_source.company_id,
@@ -311,6 +314,62 @@ class PayPeriodCorrectionService
     return if AdminOverrideService.authorized_rollback?(authorization)
 
     raise AdminOverrideService::AccessDenied, "Payroll rollback requires an authorized admin override"
+  end
+
+  # Voiding a payroll frees the native days its Payroll time paid, so another
+  # run may have claimed them since. The redo copies those hours without the
+  # native claim, so it would pay the same days a second time. A correction run
+  # copies hours that may trace back through earlier corrections to the run
+  # that held the native claim, so the whole lineage is checked.
+  MAX_CORRECTION_LINEAGE_DEPTH = 50
+
+  private_class_method def self.ensure_native_time_not_paid_elsewhere!(source)
+    copy_source = correction_copy_source(source)
+    lineage_ids = correction_lineage_ids(source, copy_source)
+    copied_employee_ids = copy_source.payroll_items.where(payroll_reversed_at: nil).reportable.select(:employee_id)
+    claimed = PayrollTimeAllocation.native_clock.joins(:payroll_item)
+      .where(payroll_items: { pay_period_id: lineage_ids, payroll_reversed_at: nil })
+      .where(employee_id: copied_employee_ids)
+      .distinct.pluck(:employee_id, :work_date)
+    return if claimed.empty?
+
+    clashes = PayrollTimeAllocation.native_clock.joins(payroll_item: :pay_period)
+      .where(company_id: copy_source.company_id)
+      .where(claimed.map { "(payroll_time_allocations.employee_id = ? AND payroll_time_allocations.work_date = ?)" }.join(" OR "),
+        *claimed.flatten)
+      .where.not(payroll_items: { pay_period_id: lineage_ids })
+      .where(payroll_items: { payroll_reversed_at: nil })
+      .where(pay_periods: { parallel_run: false })
+      .where.not(pay_periods: { status: "retired_history" })
+      .where("pay_periods.correction_status IS DISTINCT FROM 'voided'")
+      .distinct.pluck("pay_periods.id")
+    return if clashes.empty?
+
+    runs = clashes.sort.map { |id| "##{id}" }.join(", ")
+    raise NativeTimeClaimedError, "Payroll time from this voided payroll is already paid on payroll #{runs}. " \
+      "Remove those workers from one of the runs so the time is paid once, then create the correction run."
+  end
+
+  # The payroll, the run its hours are copied from, and every earlier payroll
+  # each one corrects, back to the root. A repeated id ends a walk (a cycle). A
+  # chain longer than the depth cap is refused, never checked in part, because
+  # the original native claim could sit beyond what was walked.
+  private_class_method def self.correction_lineage_ids(source, copy_source)
+    seen = Set.new
+    [ source, copy_source ].each do |start|
+      current = start
+      MAX_CORRECTION_LINEAGE_DEPTH.times do
+        break if current.nil? || !seen.add?(current.id)
+
+        current = current.source_pay_period_id && PayPeriod.find_by(id: current.source_pay_period_id,
+          company_id: source.company_id)
+      end
+      next if current.nil? || seen.include?(current.id)
+
+      raise NativeTimeClaimedError, "This payroll has been corrected too many times to confirm its Payroll time is paid " \
+        "only once. Ask support to review it before creating another correction run."
+    end
+    seen.to_a
   end
 
   # The last voided correction run of this payroll, or the payroll itself.

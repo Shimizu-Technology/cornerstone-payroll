@@ -3,7 +3,7 @@
 import { NamedLoanInputs } from '@/components/payroll/NamedLoanInputs';
 import { NativeHoursWorksheetPreview } from '@/components/payroll/NativeHoursWorksheetPreview';
 
-import { Fragment, useContext, type MouseEvent } from 'react';
+import { Fragment, useContext, useState, type MouseEvent } from 'react';
 
 import { UNSAFE_DataRouterContext, Link } from 'react-router';
 
@@ -47,6 +47,7 @@ export function PayRunHoursWorksheet({
   hoursTableOpen,
   isCalculated,
   isDraft,
+  loadPayPeriod,
   loansMap,
   namedLoanDrafts,
   namedLoanOptions,
@@ -86,6 +87,9 @@ export function PayRunHoursWorksheet({
   worksheetPayrollFields
 }: PayRunSectionProps<'hours'>) {
   const dataRouter = useContext(UNSAFE_DataRouterContext);
+  // Applying Payroll time rewrites hours and reloads the run, so the worksheet
+  // takes no edits until that finishes; none can be lost to the reload.
+  const [payrollTimeApplying, setPayrollTimeApplying] = useState(false);
   const savedHoursSources = new Map(payrollItems.map(item => [item.employee_id, item.hours_source_label]));
   const confirmEmployeeNavigation = (event: MouseEvent<HTMLAnchorElement>): void => {
     if (dataRouter) return;
@@ -106,6 +110,7 @@ export function PayRunHoursWorksheet({
           })}</ul>
         </section>}
 {(isDraft || isCalculated) && (
+          <fieldset disabled={payrollTimeApplying} className="contents" aria-label="Hours worksheet">
           <Card>
             <div
               role="button"
@@ -668,9 +673,18 @@ export function PayRunHoursWorksheet({
             </div>
             )}
           </Card>
+          </fieldset>
         )}
         {(isDraft || isCalculated) && payPeriod.native_hours_preview_available && (
-          <NativeHoursWorksheetPreview payPeriodId={payPeriod.id} />
+          <NativeHoursWorksheetPreview
+            payPeriodId={payPeriod.id}
+            payable={payPeriod.native_time_pay_available === true}
+            hasStagedChanges={hasUnsavedWorksheetChanges}
+            excludedEmployeeIds={payPeriod.excluded_employee_ids ?? []}
+            payrollEmployeeIds={payPeriod.run_purpose === 'final' ? payrollItems.map(item => item.employee_id) : null}
+            onApplyingChange={setPayrollTimeApplying}
+            onApplied={() => loadPayPeriod(payPeriod.id, true)}
+          />
         )}
     </>
   );
