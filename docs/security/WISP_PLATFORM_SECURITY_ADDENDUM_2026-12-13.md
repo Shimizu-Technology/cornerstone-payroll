@@ -1,7 +1,7 @@
 # Shimizu Technology Platform Security Addendum to Cornerstone's WISP
 
 **Status:** **FINAL — ready for adoption and signature by Cornerstone's CPA / Qualified Individual and Shimizu Technology's Owner / Qualified Individual in §13.** Becomes part of Cornerstone's Written Information Security Program (WISP) upon signature.
-**Version / Date:** `2026-12-12` (December 12, 2026; supersedes [`2026-12-11`](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md)). The only changes are hosting locations and the names of the moved services and backup bucket, after the region move to US West (Oregon) on December 12, 2026 ([plan](../runbooks/REGION_MOVE_US_WEST_PLAN.md)). Everything else, including the code baseline below, is as of `2026-12-11`.
+**Version / Date:** `2026-12-13` (December 13, 2026; supersedes [`2026-12-11`](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md)). The only changes are hosting locations and the names of the moved services and backup bucket, after the region move to US West (Oregon) on December 12, 2026 ([plan](../runbooks/REGION_MOVE_US_WEST_PLAN.md)). Everything else, including the code baseline below, is as of `2026-12-11`.
 **Covers:** Cornerstone Payroll (`payroll.shimizu-technology.com`, its API web service, background worker, dedicated employee API, employee website, database, R2 file storage, and S3 document backups) and the Milestone 4 employee app.
 **Code baseline:** Every technical statement below was verified against `Shimizu-Technology/cornerstone-payroll` `origin/main` at `78df1e56d` on December 11, 2026, with cited file paths. Production rollout facts for MFA (December 5, 2026), RLS (December 1, 2026), and live-client drift gating (December 6, 2026) reflect the cited rollout records.
 **Regulatory alignment:** Mapped to the FTC Safeguards Rule (**16 CFR Part 314**, with `§ 314.4` controls implemented or scheduled and `§ 314.6` small-entity scope noted in §2), IRS Publications 4557 and 5708, Guam Breach Notification Law (**9 GCA Chapter 48**), Guam Accountancy Act (**22 GCA § 35117** / AICPA ET §§ 1.150.040, 1.700.040), and Guam recordkeeping rules (**17 GAR § 4104(b)**; **22 GCA § 3212(a)**).
@@ -69,7 +69,7 @@ Verified against `web/src/pages/legal/PrivacyPolicy.tsx`, `api/config/storage.ym
 
 | Provider | Role | Data handled | Hosting / processing region |
 |---|---|---|---|
-| **Render** | Hosts Payroll API web service, Solid Queue background worker, and dedicated employee API (`cornerstone-payroll-usw-employee-api`, `APP_PROCESS_ROLE=employee_web`) | All payroll data in memory during requests/jobs; runtime env secrets | **Singapore** |
+| **Render** | Hosts Payroll API web service, Solid Queue background worker, and dedicated employee API (`cornerstone-payroll-usw-employee-api`, `APP_PROCESS_ROLE=employee_web`) | All payroll data in memory during requests/jobs; runtime env secrets | **United States (Oregon)** |
 | **Neon** | Hosts PostgreSQL database (primary, cache, queue, cable) with enforced RLS | All structured data in §3.1 | **United States (Oregon, `aws-us-west-2`)** |
 | **AWS** | Private S3 document backup bucket (`cornerstone-payroll-backups-usw2`, SSE-S3, versioning, 30-day Object Lock governance retention) and Route 53 / CloudWatch / SNS uptime health checks. *(Separate Tax storage & GuardDuty malware-scanning buckets are wired in code but inert/off until provisioned.)* | Backup copies of R2 uploaded files and generated PDFs/artifacts; non-PII uptime probes | **United States** (backups in Oregon, `us-west-2`; uptime alarms in `us-east-1`) |
 | **Cloudflare** | DNS, network edge, and R2 private object storage (`api/config/storage.yml`) | Uploaded files and generated PDFs/artifacts | United States or other countries |
@@ -293,7 +293,7 @@ Retain incident logs, non-PII scope counts, notices, and post-mortems for at lea
 *Print or export this document for signature. Store the signed copy in private WISP evidence storage — never commit personal names, contact details, credentials, or signed files to Git.*
 
 1. **Cornerstone Firm-Wide WISP Status (Cornerstone's CPA / Qualified Individual — check one):**
-   - [ ] **Option A:** Cornerstone already maintains a firm-wide WISP (dated `______________`). This Platform Security Addendum (`2026-12-12`) is adopted as its Cornerstone Payroll platform schedule and service-provider oversight record (`16 CFR 314.4(f)`).
+   - [ ] **Option A:** Cornerstone already maintains a firm-wide WISP (dated `______________`). This Platform Security Addendum (`2026-12-13`) is adopted as its Cornerstone Payroll platform schedule and service-provider oversight record (`16 CFR 314.4(f)`).
    - [ ] **Option B:** Cornerstone is adopting its companion office/firm WISP (dated `______________`, covering office laptops, network, email, paper files, EFTPS/GuamTax logins, and Cornerstone Tax) simultaneously with this Platform Security Addendum before Gate G2 closes.
 2. **Cornerstone Qualified Individual (`16 CFR 314.4(a)`):**
    - Primary Name & Title: `____________________________________`
