@@ -31,7 +31,7 @@ RSpec.describe "Staff page reads", type: :request do
   end
 
   def flagged_item(period, worker: employee, **attrs)
-    create(:payroll_item, company:, pay_period: period, employee: worker, gross_pay: 123.45, net_pay: 98.76,
+    create(:payroll_item, company:, pay_period: period, employee: worker, gross_pay: BigDecimal("123.45"), net_pay: BigDecimal("98.76"),
       tax_rule_snapshot: { annual_fica_context: { history_review_open: true, note: "Check the opening balance" } }, **attrs)
   end
 
@@ -64,7 +64,9 @@ RSpec.describe "Staff page reads", type: :request do
     workers = [ employee, create(:employee, company:) ]
     4.times do |i|
       period = period_at(i, :committed)
-      workers.each_with_index { |worker, j| flagged_item(period, worker:, gross_pay: 101.23 + j, net_pay: 89.12 + i) }
+      workers.each_with_index do |worker, j|
+        flagged_item(period, worker:, gross_pay: BigDecimal("101.23") + j, net_pay: BigDecimal("89.12") + i)
+      end
     end
     current = period_at(4, :committed)
     items = workers.map { |worker| flagged_item(current, worker:) }
