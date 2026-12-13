@@ -178,7 +178,7 @@ export function WorkerScreen({
   // the first row so the pay text and Exit both stay in view.
   const allowedBreaks = breakTiles(breakTypes);
   const threeBreaks = worker.status === 'working' && allowedBreaks.length === 3;
-  const splitRow = shortLandscape && threeBreaks;
+  const splitRow = compact && threeBreaks;
   const busy = worker.status !== 'clocked_out';
   // Notices sit in the information column on landscape tablets and above band A on phones
   // (where margin-top: auto absorbs the notice height); under band A on portrait tablets (4.5).

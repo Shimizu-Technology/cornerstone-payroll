@@ -536,7 +536,7 @@ for (const vp of VIEWPORTS) {
   }
 }
 
-for (const [width, height] of [[390, 844], [320, 568], [667, 325]] as const) {
+for (const [width, height] of [[390, 844], [320, 568], [667, 375], [667, 325]] as const) {
   test.describe(`configured break buttons ${width}x${height} @kiosk-phone`, () => {
     useKioskContext({ width, height });
     for (const onDuty of [false, true]) {
@@ -554,20 +554,30 @@ for (const [width, height] of [[390, 844], [320, 568], [667, 325]] as const) {
         await expect(page.locator(act('startRestBreak'))).toContainText('20 min · Paid');
         await expect(page.locator(act('startOnDutyMeal'))).toHaveCount(onDuty ? 1 : 0);
         await page.evaluate(() => document.fonts.ready);
-        const overflow = await page.evaluate(() => {
-          const nodes = [document.documentElement, document.querySelector('main')!];
-          return nodes.map((el) => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight]);
-        });
-        expect(overflow).toEqual([[0, 0], [0, 0]]);
-        for (const button of await page.locator('[data-kiosk-break-type]').all()) {
-          await expect(button).toBeInViewport({ ratio: 1 });
-          const bounds = await button.boundingBox();
-          const label = await button.locator('.k-sub').boundingBox();
-          expect(bounds!.height).toBeGreaterThanOrEqual(44);
-          expect(label!.x + label!.width).toBeLessThanOrEqual(bounds!.x + bounds!.width);
-          expect(label!.y + label!.height).toBeLessThanOrEqual(bounds!.y + bounds!.height);
+        // A wider fallback font used to wrap the lunch rule and add a line
+        // to every equal-height action. Exercise both widths on landscape phones.
+        for (const widen of width > height ? [false, true] : [false]) {
+          if (widen) await page.addStyleTag({ content: '.k-btn-brk .k-sub { letter-spacing: 1px; }' });
+          const overflow = await page.evaluate(() => {
+            const nodes = [document.documentElement, document.querySelector('main')!];
+            return nodes.map((el) => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight]);
+          });
+          expect(overflow).toEqual([[0, 0], [0, 0]]);
+          for (const button of await page.locator('[data-kiosk-break-type]').all()) {
+            await expect(button).toBeInViewport({ ratio: 1 });
+            const bounds = await button.boundingBox();
+            const label = await button.locator('.k-sub').boundingBox();
+            expect(bounds!.height).toBeGreaterThanOrEqual(44);
+            expect(label!.x + label!.width).toBeLessThanOrEqual(bounds!.x + bounds!.width);
+            expect(label!.y + label!.height).toBeLessThanOrEqual(bounds!.y + bounds!.height);
+          }
+          await expect(page.locator('[data-kiosk-exit]')).toBeInViewport({ ratio: 1 });
+          if (width > height) {
+            const actions = await page.locator('[data-band="A"]').boundingBox();
+            const exit = await page.locator('[data-kiosk-exit]').boundingBox();
+            expect(exit!.y - (actions!.y + actions!.height), 'space between actions and Exit').toBeGreaterThanOrEqual(24);
+          }
         }
-        await expect(page.locator('[data-kiosk-exit]')).toBeInViewport({ ratio: 1 });
       });
     }
   });
