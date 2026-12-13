@@ -151,13 +151,13 @@ RSpec.describe TaxMigration::Runner, :rls do
     expect(first.bank).to eq("encrypted" => 2, "plaintext" => 2)
     expect(first.adjustments).to eq(
       "audit_log_digit_runs_redacted" => 1, "audit_logs_timekeeping_excluded" => 5, "client_users_without_client" => 1,
-      "daily_task_status_normalized" => 2, "dependent_name_filled" => 1, "discount_reason_filled" => 1,
+      "clients_filing_status_other_needs_review" => 1, "daily_task_status_normalized" => 2, "dependent_name_filled" => 1, "discount_reason_filled" => 1,
       "documents_hidden_staff_drafts" => 1, "intake_bank_values_scrubbed" => 1, "intake_needs_review_unresolved" => 1,
       "operation_task_completed_at_filled" => 1, "operation_task_proof_link_moved_to_note" => 1,
       "operation_task_started_at_filled" => 1, "payer_name_filled" => 1, "payroll_assignments_active" => 1,
       "payroll_templates_deactivated" => 1, "settings_timekeeping_excluded" => 1, "settings_unmapped_excluded" => 1,
       "signature_waived_for_history" => 1, "staff_references_unbound" => 5, "template_task_due_offset_dropped" => 1,
-      "transmittal_timestamps_filled" => 1
+      "template_task_due_offset_hours_converted" => 1, "transmittal_timestamps_filled" => 1
     )
     counts = row_counts
 
@@ -210,6 +210,13 @@ RSpec.describe TaxMigration::Runner, :rls do
       # Under Payroll's keys now: the legacy keys can't read the new ciphertext.
       expect { snapshot.decryptor.read(raw.first) }.to raise_error(TaxMigration::DecryptionFailed)
 
+      # Each legacy form's filing status, padded or mixed-case, as Payroll's;
+      # "other" has none, so it is cleared for staff to set.
+      expect(clients.except(5).transform_values { |id| TaxClient.find(id).filing_status }).to eq(
+        1 => "married_filing_jointly", 2 => "qualifying_surviving_spouse", 3 => "married_filing_separately", 4 => nil,
+        6 => "married_filing_jointly", 7 => "head_of_household")
+      expect(TaxClient.find(clients.fetch(3))).to have_attributes(client_type: "business")
+      expect(TaxClient.find(clients.fetch(7))).to have_attributes(notification_preference: "email")
       expect(TaxClient.find(clients.fetch(4))).to have_attributes(archived_by_id: operator.id, archived_at: be_present)
       expect(TaxClient.find(clients.fetch(5))).to have_attributes(system_kind: "internal", legacy_source_id: "5")
       expect(TaxClient.for_organization(organization).where(system_kind: "internal").count).to eq(1)
@@ -629,6 +636,24 @@ RSpec.describe TaxMigration::Runner, :rls do
     expect(TaxMigration::ObjectSource.instance_methods(false)).to contain_exactly(:byte_size, :each_chunk)
   end
 
+  it "refuses a snapshot with unmapped enum values before writing anything, naming every column by count only" do
+    snapshot = TaxMigrationFixture.build(large_documents: false)
+    broken = changed(snapshot,
+      clients: ->(row) { row["id"] == 2 ? row.merge("filing_status" => "separated") : row },
+      daily_tasks: ->(row) { row["id"] == 1 ? row.merge("priority" => "someday") : row },
+      # Legacy Tax allowed an amount on a return with no refund or tax due; Payroll's check doesn't.
+      tax_returns: ->(row) { row["id"] == 1 ? row.merge("tax_outcome_status" => "unknown", "tax_outcome_amount_cents" => 98_765) : row })
+    enforce_as_runtime_role!
+
+    expect { runner(broken, enqueue_scans: false).run! }.to raise_error(TaxMigration::Refused) do |error|
+      expect(error.message).to eq("Tax migration refused: unmapped legacy values in clients.filing_status (affected rows: 1), " \
+        "daily_tasks.priority (affected rows: 1), tax_returns.tax_outcome_amount_cents (affected rows: 1)")
+      expect(TaxMigration::RehearsalRunner.safe_message(error)).to eq(error.message)
+    end
+    expect(row_counts.values).to all(eq(0))
+    expect(stored_files).to be_empty
+  end
+
   it "reports a malformed source value by table and ID, never echoing it" do
     snapshot = TaxMigrationFixture.build(large_documents: false)
     rows = snapshot.source.rows("tax_returns").map(&:dup)
@@ -645,12 +670,12 @@ RSpec.describe TaxMigration::Runner, :rls do
   it "reports a failing legacy row by table, ID and constraint, never by value" do
     snapshot = TaxMigrationFixture.build(large_documents: false)
     rows = snapshot.source.rows("tax_returns").map(&:dup)
-    rows[0] = rows[0].merge("tax_outcome_status" => "unknown", "tax_outcome_amount_cents" => 98_765)
+    rows[0] = rows[0].merge("drt_confirmation" => "DRT-#{'9' * 120}")
     tables = (TaxMigration::Source::TABLES.to_h { |table| [ table, snapshot.source.rows(table) ] }).merge("tax_returns" => rows)
     broken = TaxMigrationFixture::Snapshot.new(TaxMigration::MemorySource.new(tables), snapshot.objects, snapshot.decryptor)
 
     expect { runner(broken, enqueue_scans: false).run! }.to raise_error(TaxMigration::RecordFailed) do |error|
-      expect(error.message).to eq("tax_returns legacy row 1 failed: constraint tax_returns_tax_outcome_amount_status")
+      expect(error.message).to eq("tax_returns legacy row 1 failed: constraint tax_returns_drt_confirmation_length")
       expect(error.cause).to be_nil
     end
   end

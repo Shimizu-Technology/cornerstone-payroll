@@ -19,6 +19,9 @@ module TaxMigration
   # - A filed return, or one in a stage that requires a signature, whose
   #   legacy signature_status is neither signed nor waived is imported waived.
   # - A discount with no reason gets DISCOUNT_REASON.
+  # - Enum values map through EnumAudit::RULES; a client filing status of
+  #   "other", which Payroll has no value for, is cleared and counted in
+  #   clients_filing_status_other_needs_review for staff to set.
   # - A dependent or income source with no name gets a placeholder name.
   # - Legacy intake statuses map onto Payroll's reviewed statuses
   #   (INTAKE_STATUSES); a legacy intake always created its own client and
@@ -41,7 +44,6 @@ module TaxMigration
       "workflow_events" => "tax_return_workflow_events", "documents" => "tax_return_documents",
       "intake_submissions" => "tax_intake_submissions"
     }.freeze
-    FILING_STATUSES = { "qualifying_widow" => "qualifying_surviving_spouse", "hoh" => "head_of_household" }.freeze
     INTAKE_STATUSES = {
       "received" => "approved_new", "needs_review" => "kept_separate", "reviewed" => "kept_separate",
       "linked" => "merged", "archived" => "kept_separate"
@@ -58,6 +60,25 @@ module TaxMigration
     DOCUMENT_IDENTITY = %w[tax_return_id filename content_type byte_size].freeze
 
     attr_reader :stats, :bank, :adjustments
+
+    # A legacy stage's slug as TaxWorkflowStage stores it.
+    def self.stage_slug(row)
+      row.fetch("slug").to_s.strip.downcase
+    end
+
+    # A legacy filename Payroll can store.
+    def self.document_filename(name)
+      cleaned = name.to_s.gsub(%r{[/\\[:cntrl:]]}, "_").squish
+      cleaned.present? ? cleaned.last(255) : "document"
+    end
+
+    # The legacy content type when Payroll accepts it, else the one its
+    # extension names, else nil.
+    def self.document_content_type(content_type, filename)
+      return content_type if ClientDocumentFileValidator::TYPES.value?(content_type)
+
+      ClientDocumentFileValidator::TYPES[File.extname(filename).delete_prefix(".").downcase]
+    end
 
     def initialize(source:, objects:, organization:, operator:, bank_decryptor:, storage:, enqueue_scans:, staff:)
       @source = source
@@ -115,18 +136,18 @@ module TaxMigration
       account = bank_value(row["bank_account_number_encrypted"])
       archived_at = row["archived_at"]
       {
-        client_type: row["client_type"].presence || "individual",
+        client_type: enum("clients", "client_type", row),
         first_name: text(row["first_name"]), last_name: text(row["last_name"]), business_name: text(row["business_name"]),
         email: text(row["email"])&.downcase, phone: text(row["phone"]), mailing_address: text(row["mailing_address"]),
-        filing_status: filing_status(row["filing_status"]), date_of_birth: iso_date(row["date_of_birth"]),
+        filing_status: filing_status(row), date_of_birth: iso_date(row["date_of_birth"]),
         spouse_name: text(row["spouse_name"]), spouse_dob: iso_date(row["spouse_dob"]),
-        notification_preference: row["notification_preference"].presence || "email",
+        notification_preference: enum("clients", "notification_preference", row),
         has_tax_returns: row["has_tax_returns"] != false, is_new_client: row["is_new_client"] != false,
         has_prior_year_return: row["has_prior_year_return"] == true,
         changes_from_prior_year: text(row["changes_from_prior_year"]), denied_eic_actc: row["denied_eic_actc"] == true,
         denied_eic_actc_year: row["denied_eic_actc_year"], has_crypto_transactions: row["has_crypto_transactions"] == true,
         other_income: text(row["other_income"]), comments: text(row["comments"]),
-        wants_direct_deposit: row["wants_direct_deposit"] == true, bank_account_type: text(row["bank_account_type"])&.downcase,
+        wants_direct_deposit: row["wants_direct_deposit"] == true, bank_account_type: enum("clients", "bank_account_type", row),
         bank_routing_number: routing, bank_account_number: account,
         archived_at: archived_at, archived_by_id: archived_by_id(client, archived_at),
         legacy_source_id: row["id"].to_s, created_at: row["created_at"], updated_at: row["updated_at"]
@@ -240,7 +261,8 @@ module TaxMigration
       end
     end
 
-    # 7. workflow_stages -> tax_workflow_stages, keyed by slug. A legacy
+    # 7. workflow_stages -> tax_workflow_stages, keyed by slug (stripped and
+    # downcased, as TaxWorkflowStage stores it: stage_slug). A legacy
     # default slug takes that platform default's behavior flags explicitly;
     # a custom stage has none. Each Payroll stage is claimed by at most one
     # legacy stage: a legacy default adopts the stage with its
@@ -254,11 +276,11 @@ module TaxMigration
     # before any stage is written.
     def import_workflow_stages
       rows = @source.rows("workflow_stages")
-      reserved = rows.to_set { |row| row.fetch("slug").to_s }
+      reserved = rows.to_set { |row| self.class.stage_slug(row) }
       stages = TaxWorkflowStage.for_organization(@organization).to_a
       claimed = Set.new.compare_by_identity
       planned = rows.to_h do |row|
-        slug = row.fetch("slug").to_s
+        slug = self.class.stage_slug(row)
         stage = exact_stage(stages, claimed, slug, default_stage(slug))
         claimed << stage if stage
         [ row.fetch("id"), stage ]
@@ -266,7 +288,7 @@ module TaxMigration
       rows.each do |row|
         next if planned[row["id"]]
 
-        slug = row.fetch("slug").to_s
+        slug = self.class.stage_slug(row)
         default = default_stage(slug)
         stage = fallback_stage(stages, claimed, slug, default, reserved) || new_stage(stages, row, slug, default, reserved)
         claimed << stage
@@ -274,7 +296,7 @@ module TaxMigration
       end
       each_row("workflow_stages") do |row|
         stage = planned.fetch(row["id"])
-        default = default_stage(row.fetch("slug").to_s)
+        default = default_stage(self.class.stage_slug(row))
         assign("workflow_stages", row, stage,
           name: squished(row["name"], 80).to_s, description: limited(row["description"], 500), color: color(row["color"]),
           position: position(row["position"]), is_active: row["is_active"] != false,
@@ -348,22 +370,23 @@ module TaxMigration
       discount = Integer(row["discount_amount_cents"] || 0)
       {
         tax_client_id: required_mapping("tax_client", row["client_id"]), tax_year: row["tax_year"],
-        return_type: row["return_type"], form_type: text(row["form_type"])&.first(60) || "general",
-        jurisdiction: row["jurisdiction"], source: row["source"], priority: row["priority"], due_on: row["due_on"],
+        return_type: enum("tax_returns", "return_type", row), form_type: text(row["form_type"])&.first(60) || "general",
+        jurisdiction: enum("tax_returns", "jurisdiction", row), source: enum("tax_returns", "source", row),
+        priority: enum("tax_returns", "priority", row), due_on: row["due_on"],
         tax_workflow_stage_id: stage&.id,
         # Bound staff, else whoever Payroll staff set (nil on a new return).
         assigned_to_id: @staff.user_id(row["assigned_to_id"]) || tax_return.assigned_to_id,
         reviewed_by_id: @staff.user_id(row["reviewed_by_id"]) || tax_return.reviewed_by_id,
         legacy_assigned_actor_name: @actors.name(row["assigned_to_id"]),
         legacy_reviewed_actor_name: @actors.name(row["reviewed_by_id"]),
-        filing_status: row["filing_status"], filed_at: row["filed_at"], drt_confirmation: text(row["drt_confirmation"]),
+        filing_status: enum("tax_returns", "filing_status", row), filed_at: row["filed_at"], drt_confirmation: text(row["drt_confirmation"]),
         irs_confirmation: text(row["irs_confirmation"]), signature_status: signature_status(row, stage),
         signature_requested_at: row["signature_requested_at"], signed_at: row["signed_at"],
-        tax_outcome_status: row["tax_outcome_status"], tax_outcome_amount_cents: Integer(row["tax_outcome_amount_cents"] || 0),
+        tax_outcome_status: enum("tax_returns", "tax_outcome_status", row), tax_outcome_amount_cents: Integer(row["tax_outcome_amount_cents"] || 0),
         tax_outcome_notes: text(row["tax_outcome_notes"]), base_fee_cents: Integer(row["base_fee_cents"] || 0),
         fee_line_items: fee_line_items(row["fee_line_items"]), discount_amount_cents: discount,
         discount_reason: discount.positive? ? placeholder(text(row["discount_reason"]), DISCOUNT_REASON, "discount_reason_filled") : text(row["discount_reason"]),
-        amount_paid_cents: Integer(row["amount_paid_cents"] || 0), payment_status: row["payment_status"],
+        amount_paid_cents: Integer(row["amount_paid_cents"] || 0), payment_status: enum("tax_returns", "payment_status", row),
         paid_at: row["paid_at"], payment_notes: text(row["payment_notes"]), portal_visible: row["portal_visible"] == true,
         documents_enabled: row["documents_enabled"] != false, notes: text(row["notes"]), received_at: row["received_at"],
         completed_at: row["completed_at"], legacy_source_id: row["id"].to_s,
@@ -372,10 +395,10 @@ module TaxMigration
     end
 
     def signature_status(row, stage)
-      status = row["signature_status"].presence || "not_needed"
+      status = enum("tax_returns", "signature_status", row)
       return status if TaxReturn::SIGNATURE_COMPLETE_STATUSES.include?(status)
 
-      filed = TaxReturn::FILED_STATUSES.include?(row["filing_status"]) || row["filed_at"].present?
+      filed = TaxReturn::FILED_STATUSES.include?(enum("tax_returns", "filing_status", row)) || row["filed_at"].present?
       return status unless filed || stage&.requires_signature_before_entry
 
       @adjustments["signature_waived_for_history"] += 1
@@ -396,7 +419,7 @@ module TaxMigration
       each_row("income_sources") do |row|
         source = existing[row["id"].to_s] || new_record(TaxReturnIncomeSource)
         assign("income_sources", row, source,
-          tax_return_id: required_mapping("tax_return", row["tax_return_id"]), source_type: text(row["source_type"])&.downcase,
+          tax_return_id: required_mapping("tax_return", row["tax_return_id"]), source_type: enum("income_sources", "source_type", row),
           payer_name: placeholder(squished(row["payer_name"], 200), UNKNOWN_PAYER, "payer_name_filled"),
           notes: limited(row["notes"], 2_000), **legacy_keys(row)
         )
@@ -418,10 +441,11 @@ module TaxMigration
         else
           { actor_type: "system" }
         end
+        event_type = enum("workflow_events", "event_type", row)
         event = new_record(TaxReturnWorkflowEvent)
         event.assign_attributes(
-          tax_return_id: required_mapping("tax_return", row["tax_return_id"]), event_type: row["event_type"],
-          description: (text(row["description"]) || row["event_type"].to_s.humanize).first(500),
+          tax_return_id: required_mapping("tax_return", row["tax_return_id"]), event_type: event_type,
+          description: (text(row["description"]) || event_type.humanize).first(500),
           old_value: text(row["old_value"])&.first(500), new_value: text(row["new_value"])&.first(500),
           metadata: {}, occurred_at: row["created_at"], legacy_source_id: row["id"].to_s, **actor
         )
@@ -438,8 +462,9 @@ module TaxMigration
         category = document_category(row)
         @adjustments["documents_hidden_staff_drafts"] += 1 if STAFF_DRAFT_CATEGORIES.include?(category)
         tax_return = TaxReturn.for_organization(@organization).find(required_mapping("tax_return", row["tax_return_id"]))
-        filename = document_filename(row["filename"])
-        content_type = document_content_type(row, filename)
+        filename = self.class.document_filename(row["filename"])
+        content_type = self.class.document_content_type(row["content_type"], filename) ||
+          fail_row!("documents", row, "unsupported content type")
         if (document = existing[row["id"].to_s])
           verify_document_identity!(row, document, tax_return_id: tax_return.id, filename: filename, content_type: content_type,
             byte_size: @objects.byte_size(row.fetch("s3_key")))
@@ -490,20 +515,6 @@ module TaxMigration
       TaxReturnDocument::CATEGORIES.include?(type) ? type : "other"
     end
 
-    def document_filename(name)
-      cleaned = name.to_s.gsub(%r{[/\\[:cntrl:]]}, "_").squish
-      cleaned.present? ? cleaned.last(255) : "document"
-    end
-
-    def document_content_type(row, filename)
-      allowed = ClientDocumentFileValidator::TYPES.values.uniq
-      return row["content_type"] if allowed.include?(row["content_type"])
-
-      ClientDocumentFileValidator::TYPES.fetch(File.extname(filename).delete_prefix(".").downcase) do
-        raise RecordFailed, "documents legacy row #{Integer(row['id'])} failed: unsupported content type"
-      end
-    end
-
     def uploaded_by_name(row)
       @actors.name(row["uploaded_by_id"]) || (INTAKE_UPLOADER if row["upload_source"] == "intake")
     end
@@ -517,10 +528,8 @@ module TaxMigration
       each_row("intake_submissions") do |row|
         submission = existing[row["id"].to_s] || new_record(TaxIntakeSubmission)
         tax_return = TaxReturn.for_organization(@organization).find(required_mapping("tax_return", row["tax_return_id"]))
-        status = INTAKE_STATUSES.fetch(row["status"]) do
-          raise RecordFailed, "intake_submissions legacy row #{Integer(row['id'])} failed: unknown status"
-        end
-        @adjustments["intake_needs_review_unresolved"] += 1 if row["status"] == "needs_review"
+        status = enum("intake_submissions", "status", row)
+        @adjustments["intake_needs_review_unresolved"] += 1 if EnumAudit.key(row["status"]) == "needs_review"
         reviewed_at = row["reviewed_at"] || row["submitted_at"]
         if submission.new_record?
           submission.assign_attributes(
@@ -547,9 +556,9 @@ module TaxMigration
       payload.except(*TaxIntakeSubmission::BANK_FIELDS).merge("bank_details_scrubbed" => true)
     end
 
-    def filing_status(value)
-      value = text(value)&.downcase
-      FILING_STATUSES.fetch(value, value)
+    def filing_status(row)
+      @adjustments["clients_filing_status_other_needs_review"] += 1 if EnumAudit.key(row["filing_status"]) == "other"
+      enum("clients", "filing_status", row)
     end
   end
 end

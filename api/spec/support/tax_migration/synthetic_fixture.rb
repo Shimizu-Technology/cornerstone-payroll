@@ -16,7 +16,11 @@
 # unmapped settings; legacy intake submissions; Payroll work_hour_*
 # rows whose legacy IDs overlap native IDs; and messy legacy text (dashed bank
 # numbers, doubled spaces, a fee label over 120 characters, a padded document
-# type) that must import the same way twice.
+# type) that must import the same way twice. Enum values are the ones the
+# legacy forms stored: intake filing statuses (married, married_separate,
+# hoh, other, a padded mixed-case one), mixed-case statuses and stage
+# slugs, and template task offsets from cycle_start or cycle_end, in days
+# or hours.
 module TaxMigrationFixture
   LEGACY_PRIMARY_KEY = "synthetic-legacy-primary-key-for-specs-only-0001"
   LEGACY_SALT = "synthetic-legacy-derivation-salt-for-specs-0001"
@@ -149,9 +153,9 @@ module TaxMigrationFixture
     [
       # Encrypted legacy refund bank row.
       client(1, first_name: "Taxpayer", last_name: "One", email: "taxpayer.one@example.test", phone: "671-555-0101",
-        mailing_address: "100 Fixture Lane, Sampletown", filing_status: "married_filing_jointly",
+        mailing_address: "100 Fixture Lane, Sampletown", filing_status: " Married ",
         date_of_birth: Date.new(1980, 4, 2), spouse_name: "Spouse One", spouse_dob: Date.new(1981, 6, 3),
-        wants_direct_deposit: true, bank_account_type: "checking",
+        wants_direct_deposit: true, bank_account_type: "Checking",
         bank_routing_number_encrypted: legacy.legacy_ciphertext(ENCRYPTED_ROUTING),
         bank_account_number_encrypted: legacy.legacy_ciphertext(ENCRYPTED_ACCOUNT)),
       # Plaintext legacy bank row (written while the legacy keys were unset).
@@ -159,13 +163,15 @@ module TaxMigrationFixture
         date_of_birth: Date.new(1975, 9, 9), wants_direct_deposit: true, bank_account_type: "savings",
         bank_routing_number_encrypted: PLAINTEXT_ROUTING.scan(/.{3}/).join("-"),
         bank_account_number_encrypted: " #{PLAINTEXT_ACCOUNT[0, 4]} #{PLAINTEXT_ACCOUNT[4..]} "),
-      client(3, client_type: "business", first_name: "Owner", last_name: "Three", business_name: "Fixture Business Co",
-        email: "books@fixture-business.example.test"),
-      client(4, first_name: "Archived", last_name: "Client", archived_at: at(-20)),
+      client(3, client_type: " Business", first_name: "Owner", last_name: "Three", business_name: "Fixture Business Co",
+        email: "books@fixture-business.example.test", filing_status: "married_separate"),
+      client(4, first_name: "Archived", last_name: "Client", archived_at: at(-20), filing_status: "other"),
       client(5, first_name: "Firm", last_name: "Internal", notification_preference: "none", system_kind: "internal"),
       # Created by a public intake whose email matched client 1 (needs_review).
-      client(6, first_name: "Taxpayer", last_name: "One", email: "taxpayer.one@example.test", is_new_client: true),
-      client(7, first_name: "Intake", last_name: "Filer", email: "intake.filer@example.test", is_new_client: true)
+      client(6, first_name: "Taxpayer", last_name: "One", email: "taxpayer.one@example.test", is_new_client: true,
+        filing_status: "married"),
+      client(7, first_name: "Intake", last_name: "Filer", email: "intake.filer@example.test", is_new_client: true,
+        filing_status: "hoh", notification_preference: nil)
     ]
   end
 
@@ -220,11 +226,11 @@ module TaxMigrationFixture
   def workflow_stages
     defaults = %w[documents_pending in_preparation in_review ready_to_sign filing ready_for_pickup complete]
     stages = defaults.each_with_index.map do |slug, index|
-      { "id" => index + 1, "slug" => slug, "name" => slug.titleize, "description" => nil, "color" => "#64748B",
+      { "id" => index + 1, "slug" => index == 3 ? "Ready_To_Sign" : slug, "name" => slug.titleize, "description" => nil, "color" => "#64748B",
         "position" => index + 1, "is_active" => true, "notify_client" => %w[documents_pending ready_to_sign].include?(slug),
         **stamps(-300) }
     end
-    stages << { "id" => 8, "slug" => "waiting_on_irs", "name" => " Waiting  on   IRS", "description" => "Custom stage",
+    stages << { "id" => 8, "slug" => " Waiting_On_IRS ", "name" => " Waiting  on   IRS", "description" => "Custom stage",
                 "color" => "#F97316", "position" => 8, "is_active" => true, "notify_client" => false, **stamps(-150) }
   end
 
@@ -247,10 +253,10 @@ module TaxMigrationFixture
       tax_return(1, 1, workflow_stage_id: 2, assigned_to_id: 2, reviewed_by_id: 4, base_fee_cents: 25_000,
         fee_line_items: [ { "label" => "Schedule C", "amount_cents" => 7_500 }, { "label" => LONG_FEE_LABEL } ],
         discount_amount_cents: 2_500,
-        discount_reason: "Returning client", amount_paid_cents: 10_000, payment_status: "partially_paid",
+        discount_reason: "Returning client", amount_paid_cents: 10_000, payment_status: "Partially_Paid",
         tax_outcome_status: "refund", tax_outcome_amount_cents: 123_456, portal_visible: true),
       # Filed before signatures were tracked: imported waived.
-      tax_return(2, 2, workflow_stage_id: 7, assigned_to_id: 1, filing_status: "filed_irs", filed_at: at(-10),
+      tax_return(2, 2, workflow_stage_id: 7, assigned_to_id: 1, filing_status: " filed_irs", filed_at: at(-10),
         irs_confirmation: "FIXTURE-IRS-0002", completed_at: at(-9), base_fee_cents: 30_000, amount_paid_cents: 30_000,
         payment_status: "paid", paid_at: at(-12), tax_outcome_status: "tax_due", tax_outcome_amount_cents: 5_050),
       tax_return(3, 3, return_type: "business", form_type: "1120S", workflow_stage_id: 4, signature_status: "requested",
@@ -355,8 +361,8 @@ module TaxMigrationFixture
     ].map do |id, template_id, title, dependencies, assignee|
       { "id" => id, "operation_template_id" => template_id, "title" => title, "description" => nil, "position" => id,
         "is_active" => true, "evidence_required" => id == 4, "default_assignee_id" => assignee,
-        "dependency_template_task_ids" => dependencies, "due_offset_from" => "period_end", "due_offset_unit" => "days",
-        "due_offset_value" => id == 5 ? nil : id, **stamps(-179) }
+        "dependency_template_task_ids" => dependencies, "due_offset_from" => id == 2 ? "cycle_start" : "cycle_end",
+        "due_offset_unit" => id == 2 ? "hours" : "days", "due_offset_value" => { 2 => 60, 5 => nil }.fetch(id, id), **stamps(-179) }
     end
   end
 

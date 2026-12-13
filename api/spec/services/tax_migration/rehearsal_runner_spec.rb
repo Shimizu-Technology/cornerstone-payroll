@@ -23,7 +23,8 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
       "LEGACY_TAX_S3_REGION" => "ap-southeast-2",
       "LEGACY_TAX_DATABASE_URL" => "postgresql://snapshot-reader:snapshot-pass@tax-snapshot.invalid:5432/tax_snapshot" }
   end
-  let(:steps) { %w[pass_1 pass_2 payroll_backfill portal_onboarding_dry_run native_readers] }
+  let(:steps) { %w[enum_audit pass_1 pass_2 payroll_backfill portal_onboarding_dry_run native_readers] }
+  let(:audit_ok) { { "ok" => true, "columns_checked" => 36, "unmapped" => {} } }
 
   before do
     stub_const("TaxDocumentStorage::LOCAL_ROOT", storage_root)
@@ -358,14 +359,42 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
     report = rehearsal(snapshot, verify_native_readers: true).run!
 
     expect(report).not_to be_ok
-    expect(report.to_h["steps"]).to eq("pass_1" => { "ok" => false, "error_class" => "TaxMigration::RecordFailed",
+    expect(report.to_h["steps"]).to eq("enum_audit" => audit_ok, "pass_1" => { "ok" => false, "error_class" => "TaxMigration::RecordFailed",
       "message" => "documents legacy row 1 failed: invalid filename" })
-    expect(report.to_h["timings_ms"].keys).to eq(%w[pass_1 total])
+    expect(report.to_h["timings_ms"].keys).to eq(%w[enum_audit pass_1 total])
 
     # A message that could carry a value is withheld.
     allow_any_instance_of(TaxMigration::Runner).to receive(:run!)
       .and_raise(TaxMigration::RecordFailed, "documents legacy row 1 failed: taxpayer.one@example.test 954321877")
     expect(rehearsal(snapshot).run!.to_h.dig("steps", "pass_1", "message")).to eq("message withheld")
+  end
+
+  it "stops before pass 1 when the snapshot holds unmapped enum values, reporting every column as counts" do
+    base = TaxMigrationFixture.build(large_documents: false)
+    rows = TaxMigration::Source::TABLES.to_h { |table| [ table, base.source.rows(table) ] }
+    unmapped = { "clients" => [ 1, "filing_status", "separated" ], "tax_returns" => [ 2, "payment_status", "comped" ],
+                 "operation_tasks" => [ 1, "status", "waiting" ] }
+    unmapped.each do |table, (id, column, value)|
+      rows[table] = rows[table].map { |row| row["id"] == id ? row.merge(column => value) : row }
+    end
+    snapshot = TaxMigrationFixture::Snapshot.new(TaxMigration::MemorySource.new(rows), base.objects, base.decryptor)
+    ready_firm!
+    expect(TaxMigration::Runner).not_to receive(:new)
+    state = business_state
+
+    report = rehearsal(snapshot, verify_native_readers: true).run!
+
+    expect(report).not_to be_ok
+    expect(report.to_h["steps"]).to eq("enum_audit" => { "ok" => false, "columns_checked" => 36, "unmapped" => {
+      "clients.filing_status" => { "affected_rows" => 1, "distinct_unrecognized_values" => 1 },
+      "operation_tasks.status" => { "affected_rows" => 1, "distinct_unrecognized_values" => 1 },
+      "tax_returns.payment_status" => { "affected_rows" => 1, "distinct_unrecognized_values" => 1 }
+    } })
+    expect(report.to_h["timings_ms"].keys).to eq(%w[enum_audit total])
+    expect(business_state).to eq(state)
+    expect(stored_files).to be_empty
+    json = report.to_h.to_json
+    [ "separated", "comped", "waiting" ].each { |value| expect(json).not_to include(value) }
   end
 
   it "withholds any message with a URL or a long or formatted number" do
@@ -393,10 +422,10 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
     report = rehearsal(snapshot, verify_native_readers: true).run!
 
     expect(report).not_to be_ok
-    expect(report.to_h["steps"].keys).to eq(%w[pass_1])
+    expect(report.to_h["steps"].keys).to eq(%w[enum_audit pass_1])
     expect(report.to_h.dig("steps", "pass_1")).to include("ok" => false)
     expect(report.to_h.dig("steps", "pass_1", "parity", "documents")).to include("mismatched" => 1)
-    expect(report.to_h["timings_ms"].keys).to eq(%w[pass_1 total])
+    expect(report.to_h["timings_ms"].keys).to eq(%w[enum_audit pass_1 total])
   end
 
   it "stops after pass 2 when it isn't idempotent, before the backfill runs" do
@@ -413,7 +442,7 @@ RSpec.describe TaxMigration::RehearsalRunner, :rls do
     report = rehearsal(snapshot).run!
 
     expect(report).not_to be_ok
-    expect(report.to_h["steps"].keys).to eq(%w[pass_1 pass_2])
+    expect(report.to_h["steps"].keys).to eq(%w[enum_audit pass_1 pass_2])
     expect(report.to_h.dig("steps", "pass_1", "ok")).to be(true)
     expect(report.to_h.dig("steps", "pass_2")).to include("ok" => false, "idempotent" => false)
   end

@@ -5,6 +5,9 @@ module TaxMigration
   # real cornerstone-tax snapshot migrated into a throwaway Payroll database
   # and a rehearsal-only document bucket, end to end, with every step timed:
   #
+  # 0. enum_audit: every legacy enum value the migration can't map
+  #    (EnumAudit), counted by table.column; any at all stops the rehearsal
+  #    before pass 1 writes a row;
   # 1. pass_1: the 23-table migration (Runner) with every document copied
   #    and its SHA-256 verified, then parity;
   # 2. pass_2: the same migration again, which must create and update
@@ -46,7 +49,7 @@ module TaxMigration
     MODE = RehearsalDeployment::MODE
     TRUTHY = RehearsalDeployment::TRUTHY
     LOCAL_HOSTS = %w[localhost 127.0.0.1 ::1].freeze
-    STEPS = %w[pass_1 pass_2 payroll_backfill portal_onboarding_dry_run].freeze
+    STEPS = %w[enum_audit pass_1 pass_2 payroll_backfill portal_onboarding_dry_run].freeze
     REASON = "Read native Tax Practice links for the p4.07 rehearsal"
     # Adjustments a run records only when it creates the row, so a second
     # pass never repeats them.
@@ -173,6 +176,7 @@ module TaxMigration
       @steps = {}
       @timings = {}
       @halted = false
+      step("enum_audit") { EnumAudit.new(source: @source).call.to_h }
       first = step("pass_1") { migrate(storage).then { |report| [ migration(report), report ] } }
       step("pass_2") { migrate(storage).then { |report| [ migration(report, first: first), report ] } }
       step("payroll_backfill") { backfill }

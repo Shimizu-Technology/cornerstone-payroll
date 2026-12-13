@@ -188,7 +188,7 @@ module TaxMigration
     end
 
     def workflow_stage_count
-      slugs = @source.rows("workflow_stages").map { |row| row["slug"].to_s }
+      slugs = @source.rows("workflow_stages").map { |row| TablesOneToTwelve.stage_slug(row) }
       stages = TaxWorkflowStage.for_organization(@organization).pluck(:slug, :platform_default_key)
       slugs.count { |slug| stages.any? { |stage| stage.include?(slug) } }
     end
