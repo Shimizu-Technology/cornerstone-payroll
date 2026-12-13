@@ -125,7 +125,7 @@ RSpec.describe CertifiedPayroll::RateResolver do
     rate(revision(layer, from: date - 1), "16", "2")
     v1 = CertifiedPayrollRuleSet.find_by!(regime_key: "federal_dbra", version: 1)
     v1.update!(effective_to: date - 1)
-    expect { resolve }.to raise_error(CertifiedPayroll::Rules::NotFound, /federal_dbra.*2026-05-18/)
+    expect { resolve }.to raise_error(described_class::MissingRule, /federal_dbra.*2026-05-18/)
     v2 = CertifiedPayrollRuleSet.create!(regime_key: v1.regime_key, version: 2, effective_from: date,
       params: v1.params.merge("excess_cash_offsets_fringe_allowed" => false), source_citations: v1.source_citations,
       review_refs: v1.review_refs, approved_at: Time.current)
@@ -185,7 +185,7 @@ RSpec.describe CertifiedPayroll::RateResolver do
 
   it "pays private work at employee base and reports the advisory minimum without requiring a trade" do
     result = resolve(project: nil, classification: nil, employee_base_rate: "9", plan_credit: "5")
-    expect(result.trace.join(" ")).to include("Guam minimum wage 9.25")
+    expect(result.trace.join(" ")).to include("Guam minimum wage 9.25", "below")
     expect(result).to have_attributes(applied_basic_rate: BigDecimal("9"), actual_plan_fringe_credit: BigDecimal("0"),
       applied_cash_fringe_rate: BigDecimal("0"), weighted_ot_floor: nil)
     expect(result).not_to be_copeland_review_required
@@ -200,6 +200,25 @@ RSpec.describe CertifiedPayroll::RateResolver do
     expect { resolve(classification: nil) }.to raise_error(described_class::InvalidInput, /classification/)
   end
 
+  it "retains a pending SF-1444 for review and refuses a denied conformance" do
+    wd = revision(layer, number: "GU20260001")
+    proposed = rate(wd, "14", "1", trade: laborer)
+    proposed.update!(is_conformance: true, conformance_sf1444_status: "pending_dol")
+    expect(resolve(classification: laborer).regime_floors.sole).to have_attributes(
+      is_conformance: true, conformance_sf1444_status: "pending_dol", wd_rate_id: proposed.id)
+    proposed.update!(conformance_sf1444_status: "denied")
+    expect { resolve(classification: laborer) }.to raise_error(described_class::MissingRate, /denied.*LAB.*GU20260001 Mod 1/)
+  end
+
+  it "fails closed if the offset rule is absent or not a boolean" do
+    rate(revision(layer), "16", "2")
+    rules = CertifiedPayroll::Rules.for(:federal_dbra, on: date)
+    [ {}, { "excess_cash_offsets_fringe_allowed" => "false" } ].each do |params|
+      allow(CertifiedPayroll::Rules).to receive(:for).and_return(rules.with(params: params))
+      expect { resolve(employee_base_rate: "18") }.to raise_error(described_class::MissingRule, /offset.*federal_dbra/)
+    end
+  end
+
   it "reports an ambiguous WD even if the database exclusion constraint is absent" do
     regime = layer
     revision(regime, mod: "0", from: date - 2, to: date - 1)
@@ -210,11 +229,22 @@ RSpec.describe CertifiedPayroll::RateResolver do
     expect { resolver.resolve }.to raise_error(described_class::AmbiguousRate, /Multiple.*WD.*federal_dbra/)
   end
 
+  it "does not mistake layers hidden by the wrong tenant scope for private work" do
+    rate(revision(layer), "17.48", "1.25")
+    inputs
+    TenantScope.with_company(create(:company).id) do
+      expect { resolve }.to raise_error(described_class::InvalidInput, /tenant scope/)
+    end
+  end
+
   it "rejects cross-company inputs even before looking up layers" do
     other = create(:company)
     expect { resolve(company: other) }.to raise_error(described_class::InvalidInput, /employee/)
-    expect { resolve(project: project.dup.tap { |p| p.company = other }) }.to raise_error(described_class::InvalidInput, /project/)
-    expect { resolve(classification: carpenter.dup.tap { |c| c.company = other }) }.to raise_error(described_class::InvalidInput, /classification/)
+    other_actor = create(:user, company: other)
+    foreign_project = CertifiedPayrollProject.create!(company: other, code: "P1", name: "Other", contractor_role: "prime", created_by: other_actor)
+    foreign_trade = CertifiedPayrollClassification.create!(company: other, code: "CARP", name: "CARP", created_by: other_actor)
+    expect { resolve(project: foreign_project) }.to raise_error(described_class::InvalidInput, /project/)
+    expect { resolve(classification: foreign_trade) }.to raise_error(described_class::InvalidInput, /classification/)
   end
 
   it "rejects missing, negative, non-finite, Float and over-precision inputs without coercing to zero" do

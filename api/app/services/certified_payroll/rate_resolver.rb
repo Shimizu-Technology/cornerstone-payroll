@@ -7,6 +7,7 @@ module CertifiedPayroll
     class Error < StandardError; end
     class InvalidInput < Error; end
     class MissingRate < Error; end
+    class MissingRule < Error; end
     class AmbiguousRate < Error; end
 
     ZERO = BigDecimal("0")
@@ -14,7 +15,8 @@ module CertifiedPayroll
 
     Floor = Data.define(:project_regime_id, :regime_key, :rule_set_id, :rule_set_version,
       :wage_determination_id, :wd_number, :modification_number, :wd_rate_id,
-      :base, :fringe, :excess_cash_offsets_fringe_allowed, :cash_fringe_required) do
+      :is_conformance, :conformance_sf1444_status, :base, :fringe,
+      :excess_cash_offsets_fringe_allowed, :cash_fringe_required) do
       # The CCPWR layer has no WD. Its worker-specific floor arrives in CP-4.3.
       def with_cash_requirement(basic, credit)
         return self unless wage_determination_id
@@ -83,6 +85,13 @@ module CertifiedPayroll
     end
 
     def resolve
+      # A mismatched RLS scope could hide every layer and make covered work
+      # look private. Check the scope in force at query time.
+      scope = TenantScope.current
+      if scope && (scope.isolated? || (scope.company_id && scope.company_id != @company_id.to_s))
+        raise InvalidInput, "The active tenant scope does not cover this company"
+      end
+
       floors = floors_on_date
       basic = [ @employee_base, *floors.filter_map(&:base) ].max
       credit = floors.empty? ? ZERO : @credit
@@ -129,18 +138,29 @@ module CertifiedPayroll
 
     def floor_for(layer)
       rules = Rules.for(layer.regime_key, on: @date)
+      offset = rules.params["excess_cash_offsets_fringe_allowed"]
+      unless [ true, false ].include?(offset)
+        raise MissingRule, "Missing or invalid fringe offset rule for #{layer.regime_key} v#{rules.version} on #{@date}"
+      end
+
       unless layer.regime_key == "guam_h2b_ccpwr"
         wd = sole(active_on_date(layer.wage_determinations), "WD for #{layer.regime_key} layer #{layer.id}")
         rate = sole(wd.rates.where(company_id: @company_id, classification_id: @classification.id),
           "rate for #{@classification.code} on #{wd.label}")
+        if rate.conformance_sf1444_status == "denied"
+          raise MissingRate, "SF-1444 conformance denied for #{@classification.code} on #{wd.label} on #{@date}"
+        end
       end
 
       Floor.new(project_regime_id: layer.id, regime_key: layer.regime_key.freeze,
         rule_set_id: rules.rule_set_id, rule_set_version: rules.version,
         wage_determination_id: wd&.id, wd_number: wd&.wd_number&.freeze,
         modification_number: wd&.modification_number&.freeze, wd_rate_id: rate&.id,
+        is_conformance: rate&.is_conformance, conformance_sf1444_status: rate&.conformance_sf1444_status&.freeze,
         base: rate&.basic_hourly_rate, fringe: rate&.fringe_hourly_rate,
-        excess_cash_offsets_fringe_allowed: rules[:excess_cash_offsets_fringe_allowed], cash_fringe_required: nil)
+        excess_cash_offsets_fringe_allowed: offset, cash_fringe_required: nil)
+    rescue Rules::NotFound => e
+      raise MissingRule, e.message
     end
 
     def sole(scope, description)
@@ -156,6 +176,7 @@ module CertifiedPayroll
       if floors.empty?
         minimum = PayrollWageWarnings.floor_on(@date)
         lines << "Private work. Guam minimum wage #{minimum ? minimum.to_s('F') : 'unknown'}"
+        lines << "Employee base is below the Guam minimum wage" if minimum && basic < minimum
       end
       floors.each do |floor|
         source = "#{floor.regime_key} v#{floor.rule_set_version}"
