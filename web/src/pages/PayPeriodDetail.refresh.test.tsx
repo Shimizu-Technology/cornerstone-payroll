@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as rtlRender, type RenderOptions, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useEffect, useLayoutEffect, useState, type ComponentProps, type ReactNode, type ReactElement } from 'react';
 import { Link, createMemoryRouter, RouterProvider, MemoryRouter, Route, Routes, useLocation, useNavigate, useParams } from 'react-router';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AirePayrollCalendarState, Employee, PayPeriod, TimeTrackingExclusionCounts } from '@/types';
 import { PayPeriodDetail as PayPeriodDetailPage } from './PayPeriodDetail';
 import { PayRunSteps } from './pay-periods/pay-run/PayRunWorkflowSteps';
 import { usePayRunController } from './pay-periods/pay-run/usePayRunController';
 import { payrollFinalRecordFixture, voidedFinalRecordFixture } from '@/components/payroll/PayrollFinalRecordPanel.fixtures';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 // Exercise moved controls through the same tab seam used by the workspace.
 // Tabs mount on first open, so open each once before starting on Payroll;
@@ -53,6 +55,8 @@ const apiMocks = vi.hoisted(() => ({
   refreshSetup: vi.fn(),
   comparison: vi.fn(),
   payrollFinalRecord: vi.fn(),
+  saveWorksheetDraft: vi.fn(),
+  discardWorksheetDraft: vi.fn(),
 }));
 
 const componentMocks = vi.hoisted(() => ({
@@ -64,6 +68,27 @@ const componentMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/services/payroll-approval-api', () => ({ sendPayrollApprovalRequest: apiMocks.recordClientApproval }));
+
+// Signed-in authority and the active client, left empty unless a test sets them.
+const sessionMocks = vi.hoisted(() => ({
+  auth: null as null | { hasCapability: (capability: string) => boolean },
+  activeCompany: null as null | Record<string, unknown>,
+}));
+vi.mock('@/contexts/AuthContext', async importOriginal => ({
+  ...await importOriginal<typeof import('@/contexts/AuthContext')>(),
+  useOptionalAuth: () => sessionMocks.auth,
+}));
+vi.mock('@/contexts/CompanyContext', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/contexts/CompanyContext')>();
+  return { ...actual, useCompany: () => ({ ...actual.useCompany(), ...(sessionMocks.activeCompany ? { activeCompany: sessionMocks.activeCompany } : {}) }) };
+});
+vi.mock('./pay-periods/pay-run/PayRunSourceFreshness', () => ({
+  PayRunSourceFreshness: ({ placement, canApprovePlan, refreshKey, onChanged }: { placement: string; canApprovePlan: boolean; refreshKey?: number; onChanged?: () => void }) => (
+    <div data-testid={`source-freshness-${placement}`} data-can-approve={String(canApprovePlan)} data-refresh-key={refreshKey}>
+      <button type="button" onClick={onChanged}>Record plan from {placement}</button>
+    </div>
+  ),
+}));
 
 vi.mock('@/services/api', () => ({
   default: { delete: apiMocks.delete },
@@ -79,6 +104,8 @@ vi.mock('@/services/api', () => ({
     restoreEmployee: apiMocks.restoreEmployee,
     refreshSetup: apiMocks.refreshSetup,
     comparison: apiMocks.comparison,
+    saveWorksheetDraft: apiMocks.saveWorksheetDraft,
+    discardWorksheetDraft: apiMocks.discardWorksheetDraft,
   },
   employeesApi: { list: apiMocks.employeesList },
   nonEmployeeChecksApi: { list: (...args: unknown[]) => apiMocks.nonEmployeeChecksList(...args) ?? Promise.resolve({ non_employee_checks: [] }) },
@@ -126,6 +153,13 @@ vi.mock('@/components/payroll/TimeTrackingImportModal', () => ({
   },
 }));
 vi.mock('@/components/payroll/AirePayrollRecordsDialog', () => ({ AirePayrollRecordsDialog: () => null }));
+vi.mock('@/components/payroll/TimecardOcrPanel', () => ({
+  TimecardOcrPanel: ({ onPayrollUpdated }: { onPayrollUpdated?: (item?: unknown) => void }) => (
+    <button type="button" onClick={() => onPayrollUpdated?.({ id: 1, employee_id: 30, employee_name: 'Ana Sample', employment_type: 'hourly', pay_rate: 16, hours_worked: 5, overtime_hours: 0 })}>
+      Apply timecard fixture
+    </button>
+  ),
+}));
 vi.mock('@/components/payroll/AirePaymentEvidenceHolds', () => ({
   AirePaymentEvidenceHolds: ({ refreshToken, onChanged }: { refreshToken: number; onChanged: () => void }) => (
     <button data-testid="source-holds-revision" data-revision={refreshToken} onClick={onChanged}>Change source hold</button>
@@ -227,6 +261,38 @@ function mockCommittedRunReads(): void {
   apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
 }
 
+it('lets only an admin on the writable active client approve a late-correction plan, and refreshes both time checks together', async (): Promise<void> => {
+  vi.clearAllMocks();
+  mockCommittedRunReads();
+  const user = userEvent.setup();
+  sessionMocks.auth = { hasCapability: capability => capability === 'approve_late_time_correction' };
+  sessionMocks.activeCompany = { id: 7, name: 'Native Client', workspace_can_write: true };
+  try {
+    const period = { ...initialPayPeriod, cycle: 'regular' } as PayPeriod;
+    render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
+    const work = await screen.findByTestId('source-freshness-work');
+    expect(work.dataset.canApprove).toBe('true');
+    expect(work.dataset.refreshKey).toBe('0');
+
+    await user.click(screen.getByRole('link', { name: 'Go to checks' }));
+    const release = await screen.findByTestId('source-freshness-release');
+    expect(release.dataset.canApprove).toBe('true');
+    expect(release.dataset.refreshKey).toBe('1');
+
+    await user.click(within(release).getByRole('button', { name: 'Record plan from release' }));
+    await waitFor(() => expect(screen.getByTestId('source-freshness-work').dataset.refreshKey).toBe('2'));
+    expect(screen.getByTestId('source-freshness-release').dataset.refreshKey).toBe('2');
+
+    cleanup();
+    sessionMocks.auth = { hasCapability: capability => capability === 'payroll_operations' };
+    render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
+    expect((await screen.findByTestId('source-freshness-work')).dataset.canApprove).toBe('false');
+  } finally {
+    sessionMocks.auth = null;
+    sessionMocks.activeCompany = null;
+  }
+});
+
 it('mounts Checks, Reports and Activity only when first opened and keeps them after leaving', async (): Promise<void> => {
   vi.clearAllMocks();
   const user = userEvent.setup();
@@ -305,13 +371,15 @@ it.each(['reports', 'checks', 'activity'] as const)('retains %s navigation after
   render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
   await screen.findByRole('region', { name: 'Payroll entry for Ana Cruz' });
   await user.click(payRunButton('Calculate Payroll'));
-  await screen.findByText('Payroll calculated for 1 employee. Review the results before approval.');
-  await waitFor(() => expect(document.activeElement?.id).toBe('payroll-feedback'));
+  const toast = await screen.findByText('Payroll calculated for 1 employee. Review the results before approval.');
+  // A success confirms as a polite toast and leaves focus where the user is.
+  expect(toast.closest('[data-feedback-portal]')).toBeTruthy();
+  expect(document.getElementById('payroll-feedback')).toBeNull();
   await user.click(screen.getByRole('link', { name: `Go to ${tab}` }));
   expect(screen.getByLabelText('Current payroll path').textContent).toBe(`/companies/7/pay-runs/12/${tab}`);
 });
 
-it.each(['commit', 'rollback'] as const)('brings a new %s error from Reports to Payroll and focuses it', async (action): Promise<void> => {
+it.each(['commit', 'rollback'] as const)('reports a new %s error from Reports where the user acted', async (action): Promise<void> => {
   vi.clearAllMocks();
   const user = userEvent.setup();
   const reason = 'Correct fixture approval';
@@ -347,12 +415,31 @@ it.each(['commit', 'rollback'] as const)('brings a new %s error from Reports to 
         continue;
       }
       expect(apiAction).toHaveBeenLastCalledWith(12, reason);
-      await waitFor(() => expect(screen.getByLabelText('Current payroll path').textContent).toBe('/companies/7/pay-runs/12/work'));
-      expect(feedback.closest('details')?.id).toBe('payroll-commit');
-      await waitFor(() => expect(document.activeElement?.id).toBe('payroll-feedback'));
+      // A plain failure is an error toast on the tab in use; nothing to fix lives in the Payroll tab.
+      expect(feedback.closest('[data-feedback-portal] [role="alert"]')).toBeTruthy();
+      expect(screen.getByLabelText('Current payroll path').textContent).toBe('/companies/7/pay-runs/12/reports');
     }
   } finally { prompt.mockRestore(); }
 });
+
+// PayPeriodDetail loads these pay-run tabs with React.lazy. Importing them once up front
+// takes their cold transforms out of the tests' findBy/waitFor windows, so Suspense
+// settles at once instead of racing them on a busy machine (same fix as PR #808). The
+// explicit budget is for that cold load: Vitest's hook timeout is 10s.
+beforeAll(async () => {
+  await Promise.all([
+    import('./pay-periods/pay-run/PayRunMetadata'),
+    import('./pay-periods/pay-run/PayRunLiabilities'),
+    import('./pay-periods/pay-run/PayRunLinkedCorrections'),
+    import('./pay-periods/pay-run/PayRunChecks'),
+    import('./pay-periods/pay-run/PayRunSupportingDetails'),
+    import('./pay-periods/pay-run/PayRunNonEmployeeChecks'),
+    import('./pay-periods/pay-run/PayRunCheckPrintDialog'),
+    import('./pay-periods/pay-run/PayRunReports'),
+    import('./pay-periods/pay-run/PayRunTimecardHistory'),
+    import('./pay-periods/pay-run/PayRunCorrections'),
+  ]);
+}, 30_000);
 
 afterEach(() => {
   localStorage.clear(); cleanup(); componentMocks.finalRecordEnabled = false; });
@@ -954,7 +1041,8 @@ it('shows partial calculation failures by employee and keeps failed worksheet ho
   expect(link.getAttribute('href')).toContain('retirement_year=2026#retirement-year-evidence');
   const card = screen.getByRole('region', { name: 'Payroll entry for Ana Cruz' });
   expect((within(card).getByLabelText('Regular hours') as HTMLInputElement).value).toBe('8');
-  expect(payRunButton('Review affected employees')).toBeTruthy();
+  // The summary is the error toast; the list right below names who to fix.
+  expect(screen.getByText('Calculated 0 employees. 1 employee needs attention before approval.').closest('[data-feedback-portal]')).toBeTruthy();
 });
 
 
@@ -2552,4 +2640,171 @@ it('ignores a completed client override after navigating to another run', async 
 
   expect(apiMocks.get).not.toHaveBeenCalled();
   expect(screen.getByText('Current override run')).toBeTruthy();
+});
+
+describe('B-06 saved worksheet draft in the pay run', () => {
+  const employee = { id: 30, company_id: 7, first_name: 'Ana', last_name: 'Sample', employment_type: 'hourly', pay_rate: 16, pay_frequency: 'biweekly', status: 'active' } as Employee;
+  const item = { id: 1, employee_id: 30, employee_name: 'Ana Sample', employment_type: 'hourly', pay_rate: 16, hours_worked: 4, overtime_hours: 0, gross_pay: 64, net_pay: 60 };
+  const draftRun = (extra: Record<string, unknown> = {}) => ({ ...initialPayPeriod, status: 'draft', cycle: 'regular', run_purpose: 'adjustment',
+    payroll_items: [item], ...extra } as unknown as PayPeriod);
+
+  function renderRun(period: PayPeriod) {
+    apiMocks.employeesList.mockResolvedValue({ data: [employee], meta: { total_pages: 1 } });
+    apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
+    apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
+    apiMocks.runPayroll.mockResolvedValue({ pay_period: { ...period, status: 'calculated', worksheet_revision: 4, worksheet_draft: null }, results: { success: [{ employee_id: 30 }], skipped: [], errors: [] } });
+    render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
+  }
+
+  const bonusInput = async () => within(await screen.findByRole('region', { name: 'Payroll entry for Ana Sample' })).getByLabelText('Bonus this payroll for Ana Sample') as HTMLInputElement;
+
+  it('restores the saved draft, autosaves edits, and calculates with the versions it saw when payroll.firm_ops is on', async () => {
+    vi.clearAllMocks();
+    const user = userEvent.setup();
+    const draft = { payload: { employees: { '30': { bonus: 15 } }, additional_employee_ids: [] }, lock_version: 2, pending: true,
+      updated_by_name: 'Second Operator', updated_at: '2026-12-07T03:00:00Z', base_calculation_fingerprint: 'fingerprint' };
+    apiMocks.saveWorksheetDraft.mockImplementation(async (_id: number, body: { payload: unknown }) => ({
+      worksheet_revision: 3, worksheet_draft_enabled: true, worksheet_draft: { ...draft, payload: body.payload, lock_version: 3, updated_at: new Date().toISOString() },
+    }));
+    renderRun(draftRun({ worksheet_revision: 3, worksheet_draft_enabled: true, worksheet_draft: draft }));
+
+    expect((await bonusInput()).value).toMatch(/^15/);
+    expect(screen.getByTestId('worksheet-draft-bar')).toBeTruthy();
+    fireEvent.change(await bonusInput(), { target: { value: '40' } });
+    await waitFor(() => expect(screen.getByTestId('worksheet-draft-status').textContent).toBe('Unsaved changes'));
+    await waitFor(() => expect(apiMocks.saveWorksheetDraft).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    expect(apiMocks.saveWorksheetDraft).toHaveBeenCalledWith(12, {
+      payload: { employees: { '30': { bonus: 40 } }, additional_employee_ids: [] }, expected_lock_version: 2, expected_worksheet_revision: 3,
+    });
+    await waitFor(() => expect(screen.getByTestId('worksheet-draft-status').textContent).toBe('Saved just now'));
+
+    await user.click(payRunButton('Calculate Payroll'));
+    await waitFor(() => expect(apiMocks.runPayroll).toHaveBeenCalled());
+    expect(apiMocks.runPayroll.mock.calls[0][1]).toMatchObject({ expected_draft_lock_version: 3, expected_worksheet_revision: 3, bonuses: { '30': 40 } });
+  });
+
+  it('keeps a failed row’s saved tips after a partial calculation instead of autosaving them away', async () => {
+    vi.clearAllMocks();
+    const user = userEvent.setup();
+    const retained = { payload: { employees: { '30': { tips: { amount: 12, pool: '' }, loan_deduction: 7 } }, additional_employee_ids: [] },
+      lock_version: 2, pending: true, updated_by_name: 'Worksheet Admin', updated_at: '2026-12-07T03:00:00Z', base_calculation_fingerprint: 'fingerprint' };
+    const period = draftRun({ worksheet_revision: 3, worksheet_draft_enabled: true, worksheet_draft: retained });
+    renderRun(period);
+    apiMocks.runPayroll.mockResolvedValue({
+      pay_period: { ...period, worksheet_revision: 4, worksheet_draft: { ...retained, lock_version: 3 } },
+      results: { success: [], skipped: [], errors: [ { employee_id: 30, name: 'Ana Sample', error: 'Needs review' } ] },
+    });
+
+    const tips = async () => within(await screen.findByRole('region', { name: 'Payroll entry for Ana Sample' })).getByLabelText('Reported tips') as HTMLInputElement;
+    expect((await tips()).value).toMatch(/^12/);
+    await user.click(payRunButton('Calculate Payroll'));
+    await waitFor(() => expect(apiMocks.runPayroll).toHaveBeenCalled());
+    expect(apiMocks.runPayroll.mock.calls[0][1]).toMatchObject({ expected_draft_lock_version: 2, expected_worksheet_revision: 3,
+      tips: { '30': { amount: 12, pool: '' } }, loan_deductions: { '30': 7 } });
+    await screen.findByText(/1 employee needs attention/);
+
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    expect((await tips()).value).toMatch(/^12/);
+    const stripped = apiMocks.saveWorksheetDraft.mock.calls.filter(([, body]) => !body.payload.employees['30']?.tips);
+    expect(stripped).toEqual([]);
+  });
+
+  it('reloads the run after an OCR timecard apply so the next autosave carries the new versions', async () => {
+    vi.clearAllMocks();
+    const draft = { payload: { employees: { '30': { bonus: 15 } }, additional_employee_ids: [] }, lock_version: 2, pending: true,
+      updated_by_name: 'Worksheet Admin', updated_at: '2026-12-07T03:00:00Z', base_calculation_fingerprint: 'fingerprint' };
+    const period = draftRun({ worksheet_revision: 3, worksheet_draft_enabled: true, worksheet_draft: draft });
+    renderRun(period);
+    apiMocks.get.mockResolvedValue({ pay_period: { ...period, worksheet_revision: 5, worksheet_draft: { ...draft, lock_version: 4 } } });
+    apiMocks.saveWorksheetDraft.mockImplementation(async (_id: number, body: { payload: unknown }) => ({
+      worksheet_revision: 5, worksheet_draft_enabled: true, worksheet_draft: { ...draft, payload: body.payload, lock_version: 5 },
+    }));
+
+    await bonusInput();
+    fireEvent.click(payRunButton('Apply timecard fixture'));
+    await waitFor(() => expect(apiMocks.get).toHaveBeenCalledWith(12));
+    await waitFor(() => expect(screen.getByTestId('worksheet-draft-status').textContent).toMatch(/Saved/));
+
+    fireEvent.change(await bonusInput(), { target: { value: '40' } });
+    await waitFor(() => expect(apiMocks.saveWorksheetDraft).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    expect(apiMocks.saveWorksheetDraft.mock.calls[0][1]).toMatchObject({ expected_lock_version: 4, expected_worksheet_revision: 5 });
+  });
+
+  it('adopts a bumped worksheet_revision after a loan schedule change without dropping unsaved edits or raising a false conflict', async () => {
+    vi.clearAllMocks();
+    const draft = { payload: { employees: { '30': { bonus: 15 } }, additional_employee_ids: [] }, lock_version: 2, pending: true,
+      updated_by_name: 'Worksheet Admin', updated_at: '2026-12-07T03:00:00Z', base_calculation_fingerprint: 'fingerprint' };
+    const period = draftRun({ worksheet_revision: 3, worksheet_draft_enabled: true, worksheet_draft: draft });
+    const loanOption = (target: number) => ({
+      employee_id: 30, loan_id: 77, name: 'Truck loan', deduction_schedule: 'second_payday_of_month' as const,
+      scheduled_amount: 100, target, eligible: true, mode: 'default' as const, requested_amount: null, current_amount: 0,
+    });
+    apiMocks.employeesList.mockResolvedValue({ data: [employee], meta: { total_pages: 1 } });
+    apiMocks.liabilities.mockResolvedValue({ payroll_liability_reconciliation: null });
+    apiMocks.payrollFieldInputs
+      .mockResolvedValueOnce({ payroll_field_inputs: { fields: [], assignments: [], named_loan_options: [loanOption(100)] } })
+      .mockResolvedValueOnce({ payroll_field_inputs: { fields: [], assignments: [], named_loan_options: [loanOption(150)] } });
+    apiMocks.get.mockResolvedValue({ pay_period: { ...period, worksheet_revision: 4, worksheet_draft: draft } });
+    apiMocks.saveWorksheetDraft.mockImplementation(async (_id: number, body: { payload: unknown }) => ({
+      worksheet_revision: 4, worksheet_draft_enabled: true, worksheet_draft: { ...draft, payload: body.payload, lock_version: 3 },
+    }));
+
+    let controller!: Extract<ReturnType<typeof usePayRunController>, { status: 'ready' }>['sections'];
+    function LoanScheduleHarness() {
+      const result = usePayRunController({ initialPayPeriod: period });
+      if (result.status !== 'ready') return null;
+      controller = result.sections;
+      return (
+        <>
+          <output aria-label="Bonus">{controller.hours.bonusMap['30'] ?? 0}</output>
+          <output aria-label="Loan default">{controller.loans.namedLoanDrafts['30']?.['77']?.amount ?? 0}</output>
+          <output aria-label="Conflict">{controller.worksheetDraftGuard.conflict ? 'conflict' : 'none'}</output>
+        </>
+      );
+    }
+
+    render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<LoanScheduleHarness />} /></Routes></MemoryRouter>);
+    await waitFor(() => expect(screen.getByLabelText('Bonus').textContent).toBe('15'));
+    expect(screen.getByLabelText('Loan default').textContent).toBe('100');
+
+    // Stage an unsaved local edit before autosave fires, then trigger a run loan-schedule decision reload.
+    act(() => {
+      controller.hours.setBonusMap((prev) => ({ ...prev, '30': 40 }));
+      controller.hours.setBonusEdits((prev) => ({ ...prev, '30': 40 }));
+    });
+    await act(async () => {
+      await controller.blockers.onLoanScheduleChanged();
+    });
+
+    expect(screen.getByLabelText('Conflict').textContent).toBe('none');
+    expect(screen.getByLabelText('Bonus').textContent).toBe('40');
+    expect(screen.getByLabelText('Loan default').textContent).toBe('150');
+    await waitFor(() => expect(apiMocks.saveWorksheetDraft).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    expect(apiMocks.saveWorksheetDraft.mock.calls[0][1]).toMatchObject({
+      expected_lock_version: 2,
+      expected_worksheet_revision: 4,
+      payload: { employees: { '30': { bonus: 40 } }, additional_employee_ids: [] },
+    });
+  });
+
+  it('changes nothing when payroll.firm_ops is off', async () => {
+    vi.clearAllMocks();
+    const user = userEvent.setup();
+    renderRun(draftRun({ worksheet_revision: 0, worksheet_draft_enabled: false, worksheet_draft: null }));
+
+    fireEvent.change(await bonusInput(), { target: { value: '40' } });
+    expect(screen.queryByTestId('worksheet-draft-bar')).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(apiMocks.saveWorksheetDraft).not.toHaveBeenCalled();
+    // An OCR timecard apply keeps its in-place update without a reload.
+    fireEvent.click(payRunButton('Apply timecard fixture'));
+    expect(apiMocks.get).not.toHaveBeenCalled();
+
+    await user.click(payRunButton('Calculate Payroll'));
+    await waitFor(() => expect(apiMocks.runPayroll).toHaveBeenCalled());
+    const body = apiMocks.runPayroll.mock.calls[0][1];
+    expect(body).not.toHaveProperty('expected_draft_lock_version');
+    expect(body).not.toHaveProperty('expected_worksheet_revision');
+    expect(body.bonuses).toEqual({ '30': 40 });
+  });
 });

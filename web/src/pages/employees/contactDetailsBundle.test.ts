@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { build, type Rollup } from 'vite';
+import { TWO_REAL_BUILDS_TIMEOUT_MS } from '../../test-support/timeouts';
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -76,5 +77,5 @@ describe('contact details client bundle boundary', () => {
     // 3. Shared api.ts does not ship staff contact hygiene wrappers.
     const apiSource = readFileSync(path.resolve(__dirname, '../../services/api.ts'), 'utf8');
     expect(apiSource).not.toContain('employee_contact_hygiene');
-  }, 60_000);
+  }, TWO_REAL_BUILDS_TIMEOUT_MS);
 });

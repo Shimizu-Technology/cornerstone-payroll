@@ -796,8 +796,10 @@ module Api
         end
 
         def serialize_employee(employee, include_department: false, include_document_readiness: false, contact_context: nil, readiness: nil)
+          # The Address for SSA filing lines are staff-only year-end filing data.
           data = employee.as_json(
-            except: [ :intake_exception, :ssn_encrypted, :contractor_ein, :bank_account_number_encrypted, :bank_routing_number_encrypted ]
+            except: [ :intake_exception, :ssn_encrypted, :contractor_ein, :bank_account_number_encrypted, :bank_routing_number_encrypted,
+                      :ssa_address_line1, :ssa_address_line2 ]
           )
           data["contact_revision"] = employee.contact_revision
           data["contact_details_status"] = EmployeeContactValidator.contact_details_status(employee, context: contact_context)

@@ -5,14 +5,34 @@ import { t } from './i18n';
 import { Icon } from './icons';
 import { BottomRow, ExitButton, NoticePanel } from './parts';
 import type { WorkerState } from './state';
-import { sinceLine, tilesPerPage, useHeadingFocus } from './view';
+import { breakPayLabel, breakTiles, sinceLine, tilesPerPage, useHeadingFocus, workerHoursTotals } from './view';
 
 const PHONE = '(max-width: 599px)';
 const SHORT_PHONE = '(max-width: 599px) and (max-height: 740px)';
-const LANDSCAPE_TABLET = '(min-width: 900px) and (orientation: landscape)';
+const LANDSCAPE = '(min-width: 600px) and (orientation: landscape)';
+/** A phone turned sideways, or any landscape screen 600 px tall or less (tokens.css): two short columns. */
+const COMPACT_LANDSCAPE = '(min-width: 600px) and (orientation: landscape) and (max-height: 600px)';
+const SHORT_LANDSCAPE = '(min-width: 600px) and (orientation: landscape) and (max-height: 360px)';
 
 
 
+
+export function HoursSummaryBlock({ worker, serverNow }: { worker: KioskWorker; serverNow: number | null }): ReactElement | null {
+  const totals = workerHoursTotals(worker, serverNow);
+  if (!totals) return null;
+  return (
+    <div className="k-metrics" data-kiosk-hours="">
+      <div className="k-metric">
+        <span className="k-metric-lbl">{t('summary.today')}</span>
+        <span className="k-metric-val" data-kiosk-today-hours="">{totals.today}</span>
+      </div>
+      <div className="k-metric">
+        <span className="k-metric-lbl">{t('summary.week')}</span>
+        <span className="k-metric-val" data-kiosk-week-hours="">{totals.week}</span>
+      </div>
+    </div>
+  );
+}
 
 export function StatusBlock({ worker, serverNow, timeZone }: { worker: KioskWorker; serverNow: number | null; timeZone: string }): ReactElement {
   if (worker.status === 'clocked_out') {
@@ -124,6 +144,7 @@ export function WorkerScreen({
   onClockIn,
   onClockOut,
   onStartBreak,
+  onStartBreakType,
   onEndBreak,
   onLeaving,
   onPage,
@@ -139,7 +160,8 @@ export function WorkerScreen({
   focusSeq: number;
   onClockIn: (categoryId: string | null, categoryName: string | null) => void;
   onClockOut: () => void;
-  onStartBreak: () => void;
+  onStartBreak?: () => void;
+  onStartBreakType?: (type: KioskBreakType) => void;
   onEndBreak: (clockOut: boolean) => void;
   onLeaving: () => void;
   onPage: (delta: 1 | -1) => void;
@@ -150,11 +172,19 @@ export function WorkerScreen({
   const headingRef = useHeadingFocus(focusSeq);
   const phone = useMediaQuery(PHONE);
   const shortPhone = useMediaQuery(SHORT_PHONE);
-  const landscape = useMediaQuery(LANDSCAPE_TABLET);
+  const landscape = useMediaQuery(LANDSCAPE);
+  const compact = useMediaQuery(COMPACT_LANDSCAPE);
+  const shortLandscape = useMediaQuery(SHORT_LANDSCAPE);
   const worker = state.session.data.worker;
   const notice = state.notice ? <NoticePanel notice={state.notice} /> : null;
-  // Notices sit in the information column on landscape tablets and above the actions on phones;
-  // under the actions on portrait tablets, so a notice never moves band A (4.5).
+  // With three options on a sideways phone, Clock out and Rest share
+  // the first row so the pay text and Exit both stay in view.
+  const allowedBreaks = breakTiles(breakTypes);
+  const threeBreaks = worker.status === 'working' && allowedBreaks.length === 3;
+  const splitRow = compact && threeBreaks;
+  const busy = worker.status !== 'clocked_out';
+  // Notices sit in the information column on landscape tablets and above band A on phones
+  // (where margin-top: auto absorbs the notice height); under band A on portrait tablets (4.5).
   const noticeAbove = landscape || phone;
 
   let actions: ReactNode;
@@ -170,7 +200,13 @@ export function WorkerScreen({
       </button>
     ) : null;
     if (cats.length >= 2) {
-      const size = tilesPerPage({ phone, shortPhone, leaving, notice: notice !== null || cutoffNotice !== null });
+      const size = tilesPerPage({
+        phone,
+        shortPhone,
+        compact: shortLandscape ? 'short' : compact,
+        leaving,
+        notice: notice !== null || cutoffNotice !== null,
+      });
       actions = <>{leave}<JobTiles categories={cats} page={state.page} size={size} onClockIn={onClockIn} onPage={onPage} /></>;
     } else {
       const only = cats[0] ?? null;
@@ -194,15 +230,37 @@ export function WorkerScreen({
       );
     }
   } else if (worker.status === 'working') {
+    const chooseBreak = (type: KioskBreakType) => {
+      if (onStartBreakType) onStartBreakType(type);
+      else onStartBreak?.();
+    };
     actions = (
       <>
         <button type="button" className="k-btn k-btn-out" data-lock="fwd" data-kiosk-action="clockOut" onClick={onClockOut}>
           <Icon name="left" /> {t('actions.clockOut')}
         </button>
-        {breakTypes.length > 0 ? (
-          <button type="button" className="k-btn k-btn-line k-tall" data-lock="fwd" data-kiosk-action="startBreak" onClick={onStartBreak}>
-            <Icon name="cup" /> {t('actions.startBreak')}
-          </button>
+        {allowedBreaks.length > 0 ? (
+          <div style={shortPhone && threeBreaks ? { gap: 4 } : undefined} className={allowedBreaks.length > 1 ? 'k-break-row' : 'k-break-single'} data-kiosk-break-buttons="">
+            {allowedBreaks.map((type) => (
+              <button
+                key={type}
+                type="button"
+                className="k-btn k-btn-brk"
+                data-lock="fwd"
+                data-kiosk-action={type === 'paid_rest' ? 'startRestBreak' : type === 'on_duty_meal' ? 'startOnDutyMeal' : 'startMealBreak'}
+                style={splitRow && type !== 'paid_rest' ? { gridColumn: '1 / -1' } : undefined}
+                data-kiosk-break-type={type}
+                onClick={() => chooseBreak(type)}
+              >
+                <Icon name={type === 'paid_rest' ? 'cup' : 'meal'} />
+                <span className="k-btn-col">
+                  {type === 'paid_rest' ? t('actions.startRestBreak') : type === 'on_duty_meal' ? t('actions.onDutyMeal') : t('actions.startMealBreak')}
+                  <span className="k-sr">,</span>{' '}
+                  <span className="k-sub">{breakPayLabel(type, worker)}</span>
+                </span>
+              </button>
+            ))}
+          </div>
         ) : null}
       </>
     );
@@ -228,17 +286,17 @@ export function WorkerScreen({
     );
   }
 
-  const busy = worker.status !== 'clocked_out';
   return (
     <main className={`k-body k-wk k-wk-actions${busy ? ' k-wk-busy' : ''}`} data-kiosk-screen="worker" data-view="actions">
       <section className="k-info" data-kiosk-zone="info">
         <h1 ref={headingRef} tabIndex={-1} className="k-hi">{t('worker.hi', { name: worker.display_name })}</h1>
         <StatusBlock worker={worker} serverNow={serverNow} timeZone={timeZone} />
+        {!((!landscape || compact) && !busy && leaving) ? <HoursSummaryBlock worker={worker} serverNow={serverNow} /> : null}
         {notice && noticeAbove ? <div className="k-notice" data-kiosk-notice="">{notice}</div> : null}
         {noticeAbove ? cutoffNotice : null}
       </section>
       <section className="k-act" aria-label={t('region.actions')} data-kiosk-zone="action">
-        <div className="k-band-a" data-band="A">{actions}</div>
+        <div className="k-band-a" data-band="A" style={splitRow ? { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' } : undefined}>{actions}</div>
         {notice && !noticeAbove ? <div className="k-notice k-notice-act" data-kiosk-notice="">{notice}</div> : null}
         {!noticeAbove && cutoffNotice ? <div className="k-notice-act" data-kiosk-cutoff-zone="act">{cutoffNotice}</div> : null}
         <div className="k-a-lift" aria-hidden="true" />

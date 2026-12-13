@@ -38,6 +38,15 @@ function jwt(claims: Record<string, unknown>): string {
 const unverifiedToken = jwt({ sid: 'sess_synthetic', two_factor_enabled: true, fva: [2880, -1] });
 const verifiedToken = jwt({ sid: 'sess_synthetic', two_factor_enabled: true, fva: [2880, 0] });
 const unenrolledToken = jwt({ sid: 'sess_synthetic', two_factor_enabled: false, fva: [0, -1] });
+// The client list starts beside /auth/me (company-list-bootstrap). These
+// tests follow /auth/me, so the list read gets its own empty answer.
+function stubAuthMeFetch(fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) {
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => (
+    new URL(String(input)).pathname.endsWith('/companies')
+      ? Promise.resolve(Response.json({ companies: [], current_company_id: null }))
+      : fetch(input, init)
+  ));
+}
 const cancelled = () => new ClerkRuntimeError('User cancelled attempted verification', { code: 'reverification_cancelled' });
 
 const account = {
@@ -99,7 +108,7 @@ it('opens the verify step by itself for an enrolled sign-in, then opens payroll 
   const fetch = vi.fn<typeof globalThis.fetch>()
     .mockResolvedValueOnce(Response.json(mfaSignIn))
     .mockResolvedValueOnce(Response.json({ ...account, mfa_required: true, mfa_verified: true }));
-  vi.stubGlobal('fetch', fetch);
+  stubAuthMeFetch(fetch);
   await renderLogin();
 
   expect(await screen.findByRole('heading', { name: 'Payroll workspace' }, { timeout: 5000 })).toBeTruthy();
@@ -116,7 +125,7 @@ it('leaves one Verify now button when the prompt is closed, and asks the API not
   const fetch = vi.fn<typeof globalThis.fetch>()
     .mockResolvedValueOnce(Response.json(mfaSignIn))
     .mockResolvedValueOnce(Response.json({ ...account, mfa_required: true, mfa_verified: true }));
-  vi.stubGlobal('fetch', fetch);
+  stubAuthMeFetch(fetch);
   await renderLogin();
 
   expect(await screen.findByRole('heading', { name: verifyTitle }, { timeout: 5000 })).toBeTruthy();
@@ -138,7 +147,7 @@ it('says so in one line, without asking the API, when the prompt ends but the se
   clerk.getToken.mockResolvedValue(unverifiedToken);
   clerk.reverify.mockResolvedValue(undefined);
   const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(mfaSignIn));
-  vi.stubGlobal('fetch', fetch);
+  stubAuthMeFetch(fetch);
   await renderLogin();
 
   await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/didn.t finish signing in/));
@@ -152,7 +161,7 @@ it('says so in one line when the API still refuses after the prompt finished', a
   clerk.getToken.mockImplementation(async (options) => options?.skipCache ? verifiedToken : unverifiedToken);
   clerk.reverify.mockResolvedValue(undefined);
   const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(mfaSignIn));
-  vi.stubGlobal('fetch', fetch);
+  stubAuthMeFetch(fetch);
   await renderLogin();
 
   await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/didn.t finish signing in/), { timeout: 3000 });
@@ -181,14 +190,14 @@ it('shows short setup steps, keeps them while account settings are open, then ve
   const fetch = vi.fn<typeof globalThis.fetch>()
     .mockResolvedValueOnce(Response.json(mfaSetup))
     .mockResolvedValueOnce(Response.json({ ...account, mfa_required: true, mfa_verified: true }));
-  vi.stubGlobal('fetch', fetch);
+  stubAuthMeFetch(fetch);
   const rerender = await renderLogin();
 
   expect(await screen.findByRole('heading', { name: setupTitle })).toBeTruthy();
   expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-    'Tap Set up now, then add your mobile number.',
+    'Tap Set up now and add your mobile number. Enter the first code we text you to confirm it’s yours.',
     'Copy or print your backup codes, and keep them somewhere safe.',
-    'Tap Finish and close the window, and we’ll text you one last code.',
+    'Tap Finish and close the window. Enter the second code we text you to finish signing in.',
   ]);
   expect(screen.getByText(/ask your Cornerstone administrator/i)).toBeTruthy();
   expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Set up now', troubleLink]);
@@ -220,7 +229,7 @@ it('waits for account settings already open when the setup screen appears', asyn
   const modal = document.createElement('div');
   modal.className = 'cl-modalBackdrop';
   document.body.appendChild(modal);
-  vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(mfaSetup)));
+  stubAuthMeFetch(vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(mfaSetup)));
   await renderLogin();
 
   expect(await screen.findByRole('heading', { name: setupTitle })).toBeTruthy();
@@ -229,14 +238,14 @@ it('waits for account settings already open when the setup screen appears', asyn
   await act(async () => { modal.remove(); });
   expect(await screen.findByRole('heading', { name: verifyTitle }, { timeout: 5000 })).toBeTruthy();
   await waitFor(() => expect(clerk.reverify).toHaveBeenCalledTimes(1));
-  expect(screen.getByRole('status').textContent).toBe('Last step. Enter the new code we text you.');
+  expect(screen.getByRole('status').textContent).toBe('Last step: enter the second code we text you.');
 });
 
 it('does not open the verify step while the fresh token still shows no phone set up', async () => {
   clerk.user = { twoFactorEnabled: true };
   clerk.getToken.mockResolvedValue(unenrolledToken);
   const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(mfaSetup));
-  vi.stubGlobal('fetch', fetch);
+  stubAuthMeFetch(fetch);
   await renderLogin();
 
   await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/still being set up/), { timeout: 5000 });
@@ -330,7 +339,8 @@ it.each([
   vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
   const { AuthProvider, useAuth } = await import('./AuthContext');
   const me = vi.spyOn(authApi, 'me').mockResolvedValue(account);
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(
+  // A fresh body per request: the client list read at sign-in gets the same refusal, silently.
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => Response.json(
     { code, error },
     { status: 403 },
   )));

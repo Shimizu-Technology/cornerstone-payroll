@@ -120,7 +120,7 @@ RSpec.describe "Employee phone clock", type: :request do
         TenantScope.with_company(real_company.id) do
           ModuleSwitch.turn_on!(real_company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: nil)
         end
-      end.to raise_error(ModuleSwitch::Invalid, ModuleSwitch::DEMO_ONLY_KEY_BLOCKER)
+      end.to raise_error(ModuleSwitch::Invalid, ModuleSwitch.demo_only_blocker("timekeeping.phone_clock"))
 
       # Simulate a stray persisted activation row directly in the database.
       TenantScope.with_company(real_company.id) do

@@ -1,5 +1,5 @@
 import { formatDate } from '@/lib/display-date';
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useState } from 'react';
 import { CalendarDays, Clock3, PencilLine, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -28,6 +28,7 @@ const EMPTY: DailyTimeRecordInput = { work_date: '', scheduled_hours: 0, actual_
 export function EmployeeTimeRecordsDialog({ employee, open, onOpenChange }: Props) {
   const initialRange = dateRange();
   const [startDate, setStartDate] = useState(initialRange.start);
+  const { notify } = useFeedback();
   const [endDate, setEndDate] = useState(initialRange.end);
   const [records, setRecords] = useState<DailyTimeRecord[]>([]);
   const [editing, setEditing] = useState<DailyTimeRecord | null>(null);
@@ -89,6 +90,7 @@ export function EmployeeTimeRecordsDialog({ employee, open, onOpenChange }: Prop
       } else {
         await employeesApi.createTimeRecord(employee.id, draft);
       }
+      notify({ tone: 'success', message: editing ? 'Daily time record updated.' : 'Daily time record added.' });
       setEditing(null);
       setCreating(false);
       setDraft(EMPTY);
@@ -117,7 +119,7 @@ export function EmployeeTimeRecordsDialog({ employee, open, onOpenChange }: Prop
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="dialog-wide dialog-top max-h-[calc(100vh-2rem)] max-w-5xl overflow-y-auto rounded-3xl p-0">
+      <DialogContent className="dialog-wide dialog-top max-h-[calc(100dvh-2rem)] max-w-5xl overflow-y-auto rounded-3xl p-0">
         <div className="border-b border-neutral-800 bg-neutral-950 px-6 py-5 text-white sm:rounded-t-3xl">
           <DialogHeader>
             <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl bg-white/10 ring-1 ring-white/15"><CalendarDays className="h-5 w-5" /></div>

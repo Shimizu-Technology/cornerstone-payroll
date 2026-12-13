@@ -10,7 +10,7 @@ class AuditRecordSnapshot
       business_name contractor_type contractor_pay_type w9_on_file address_line1 address_line2 city state zip phone status
     ],
     "PayPeriod" => %w[
-      start_date end_date pay_date pay_frequency status approved_at committed_at
+      start_date end_date pay_date scheduled_pay_date pay_date_shift_reason pay_frequency status approved_at committed_at
       run_purpose includes_base_salary includes_recurring_items parallel_run notes
       correction_status voided_at void_reason
     ],

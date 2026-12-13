@@ -11,7 +11,8 @@ export function savePdf(blob: Blob, filename: string): void {
   saveAttachment(blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' }), filename);
 }
 
-function saveAttachment(blob: Blob, filename: string): void {
+/** Hands any file held in memory (a CSV, for example) to the browser as a download. */
+export function saveAttachment(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;

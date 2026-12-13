@@ -93,7 +93,7 @@ export function AccountSecurityProfile({ recovery }: { recovery: string }) {
         </div>
         {securityOpen && (
           <p className="text-sm text-neutral-700">
-            To add text codes, look for Two-step verification. If you sign in by email code or Google, setting a password is optional.
+            To add text codes or an authenticator app, look for Two-step verification. If you sign in by email code or Google, setting a password is optional.
           </p>
         )}
         <UserProfile

@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261208020000_create_timekeeping_cutoff_tables")
-require Rails.root.join("db/migrate/20261208020100_add_timekeeping_cutoff_controls_module_switch_key")
+require Rails.root.join("db/migrate/20261213232847_create_timekeeping_cutoff_tables")
+require Rails.root.join("db/migrate/20261213232849_add_timekeeping_cutoff_controls_module_switch_key")
 
 # p3.06 (#879): the cutoff tables, their tenant policy, and the module switch key.
 RSpec.describe "Timekeeping cutoff migrations" do

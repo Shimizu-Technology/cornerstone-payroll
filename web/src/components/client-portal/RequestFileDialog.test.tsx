@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RequestFileDialog } from './RequestFileDialog';
 import * as services from '@/services/api';
 import { adminPayrollSubmissionsApi } from '@/services/payrollSubmissions';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 

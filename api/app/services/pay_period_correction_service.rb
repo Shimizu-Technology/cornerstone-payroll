@@ -31,6 +31,7 @@ class PayPeriodCorrectionService
   class AlreadyVoidedError       < CorrectionError; end
   class AlreadySupersededError   < CorrectionError; end
   class NotVoidedError           < CorrectionError; end
+  class NativeTimeClaimedError   < CorrectionError; end
   class InvalidStateError        < CorrectionError; end
 
   # ----------------------------------------------------------------
@@ -140,6 +141,12 @@ class PayPeriodCorrectionService
         voided_by_id:      actor&.id,
         void_reason:       reason
       )
+      # Unfinished fulfillment steps never outlive the run, whatever the
+      # payroll.firm_ops switch says now.
+      FulfillmentSteps::Canceller.cancel_open!(pay_period: locked, actor: actor, reason: :void)
+      # Runs whether or not payroll.firm_ops is on, so no stale worksheet draft
+      # can replay against a voided run.
+      PayPeriodWorksheetDrafts.new(pay_period: locked, firm_ops_on: false, actor: actor).authoritative_change!
 
       EmployeeDocument.posted.where(company_id: locked.company_id, payroll_item_id: locked.payroll_items.select(:id))
         .update_all(status: "withdrawn", withdrawal_reason: "rollback", updated_at: void_time)
@@ -200,6 +207,8 @@ class PayPeriodCorrectionService
       raise NotVoidedError,          "Source pay period must be voided before creating a correction run" unless locked_source.voided?
       raise AlreadySupersededError,  "Source pay period already has a correction run" if locked_source.superseded_by_id.present?
 
+      ensure_native_time_not_paid_elsewhere!(locked_source)
+
       # Build the new correction pay period
       correction_run = PayPeriod.create!(
         company_id:         locked_source.company_id,
@@ -252,6 +261,7 @@ class PayPeriodCorrectionService
       Company.lock.find(pay_period.company_id)
       locked = PayPeriod.lock.find(pay_period.id)
       PayrollRevisionPaymentPreflight.new(pay_period: locked, lock: true).ensure_eligible!(reopen: true)
+      FulfillmentSteps::Canceller.cancel_open!(pay_period: locked, actor: actor, reason: :reopen_unpaid)
       void!(authorization: authorization, pay_period: locked, actor: actor, reason: reason)
       correction = create_correction_run!(source_pay_period: locked.reload, actor: actor, reason: reason)
       correction.update!(scope_attributes.slice(:includes_base_salary, :includes_recurring_items))
@@ -306,6 +316,62 @@ class PayPeriodCorrectionService
     raise AdminOverrideService::AccessDenied, "Payroll rollback requires an authorized admin override"
   end
 
+  # Voiding a payroll frees the native days its Payroll time paid, so another
+  # run may have claimed them since. The redo copies those hours without the
+  # native claim, so it would pay the same days a second time. A correction run
+  # copies hours that may trace back through earlier corrections to the run
+  # that held the native claim, so the whole lineage is checked.
+  MAX_CORRECTION_LINEAGE_DEPTH = 50
+
+  private_class_method def self.ensure_native_time_not_paid_elsewhere!(source)
+    copy_source = correction_copy_source(source)
+    lineage_ids = correction_lineage_ids(source, copy_source)
+    copied_employee_ids = copy_source.payroll_items.where(payroll_reversed_at: nil).reportable.select(:employee_id)
+    claimed = PayrollTimeAllocation.native_clock.joins(:payroll_item)
+      .where(payroll_items: { pay_period_id: lineage_ids, payroll_reversed_at: nil })
+      .where(employee_id: copied_employee_ids)
+      .distinct.pluck(:employee_id, :work_date)
+    return if claimed.empty?
+
+    clashes = PayrollTimeAllocation.native_clock.joins(payroll_item: :pay_period)
+      .where(company_id: copy_source.company_id)
+      .where(claimed.map { "(payroll_time_allocations.employee_id = ? AND payroll_time_allocations.work_date = ?)" }.join(" OR "),
+        *claimed.flatten)
+      .where.not(payroll_items: { pay_period_id: lineage_ids })
+      .where(payroll_items: { payroll_reversed_at: nil })
+      .where(pay_periods: { parallel_run: false })
+      .where.not(pay_periods: { status: "retired_history" })
+      .where("pay_periods.correction_status IS DISTINCT FROM 'voided'")
+      .distinct.pluck("pay_periods.id")
+    return if clashes.empty?
+
+    runs = clashes.sort.map { |id| "##{id}" }.join(", ")
+    raise NativeTimeClaimedError, "Payroll time from this voided payroll is already paid on payroll #{runs}. " \
+      "Remove those workers from one of the runs so the time is paid once, then create the correction run."
+  end
+
+  # The payroll, the run its hours are copied from, and every earlier payroll
+  # each one corrects, back to the root. A repeated id ends a walk (a cycle). A
+  # chain longer than the depth cap is refused, never checked in part, because
+  # the original native claim could sit beyond what was walked.
+  private_class_method def self.correction_lineage_ids(source, copy_source)
+    seen = Set.new
+    [ source, copy_source ].each do |start|
+      current = start
+      MAX_CORRECTION_LINEAGE_DEPTH.times do
+        break if current.nil? || !seen.add?(current.id)
+
+        current = current.source_pay_period_id && PayPeriod.find_by(id: current.source_pay_period_id,
+          company_id: source.company_id)
+      end
+      next if current.nil? || seen.include?(current.id)
+
+      raise NativeTimeClaimedError, "This payroll has been corrected too many times to confirm its Payroll time is paid " \
+        "only once. Ask support to review it before creating another correction run."
+    end
+    seen.to_a
+  end
+
   # The last voided correction run of this payroll, or the payroll itself.
   private_class_method def self.correction_copy_source(source)
     previous = PayPeriodCorrectionEvent.where(pay_period: source, action_type: "correction_run_committed")
@@ -323,6 +389,7 @@ class PayPeriodCorrectionService
     # superseded payroll's obsolete inputs. The native audit chain identifies
     # the actual generation even when its void event belongs to the root.
     copy_source = correction_copy_source(source)
+    scheduled_loan_ids = LoanSchedules.scheduled_loan_ids(target.company_id)
     copy_source.payroll_items.where(payroll_reversed_at: nil).reportable.find_each(batch_size: 500) do |source_item|
       copied = target.payroll_items.create!(
         company_id:               target.company_id,
@@ -340,7 +407,7 @@ class PayPeriodCorrectionService
         tips_paid_out:            source_item.tips_paid_out,
         tip_pool:                 source_item.tip_pool,
         loan_deduction:           source_item.loan_deduction,
-        named_loan_payments:       source_item.named_loan_payments,
+        named_loan_payments:       LoanSchedules.reset_copied_named_payments(source_item.named_loan_payments, scheduled_loan_ids),
         salary_override:          source_item.salary_override,
         non_taxable_pay:          source_item.non_taxable_pay,
         service_charge_wages:     source_item.service_charge_wages,
@@ -357,14 +424,17 @@ class PayPeriodCorrectionService
         withholding_tax_override: source_item.withholding_tax_override,
         import_source:            source_item.import_source,
         import_origin:            source_item.import_origin,
-        custom_columns_data:      source_item.custom_columns_data,
+        # The floor-cut record is calculation output; the draft recalculates.
+        custom_columns_data:      source_item.custom_columns_data.to_h.except(PayrollItem::FLOOR_CAPPED_LOANS_KEY),
         timekeeping_source:       "correction_reference",
         timekeeping_context_snapshot: source_item.timekeeping_context_snapshot
         # Calculated fields (gross_pay, taxes, etc.) start at zero —
         # operator must run Calculate Payroll to recompute.
       )
       source_item.payroll_item_field_entries.each do |entry|
-        copied.payroll_item_field_entries.create!(entry.attributes.except("id", "payroll_item_id", "created_at", "updated_at"))
+        copied.payroll_item_field_entries.create!(
+          LoanSchedules.reset_copied_field_entry(entry.attributes.except("id", "payroll_item_id", "created_at", "updated_at"), scheduled_loan_ids)
+        )
       end
     end
     copy_source.pay_period_excluded_employees.each do |excluded|

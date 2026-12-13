@@ -165,7 +165,8 @@ RSpec.describe "Api::V1::Admin::Organizations::ConfigDefaults", type: :request d
     get "/api/v1/admin/platform/catalog"
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.dig("layered_config", "options").pluck("key", "pay_calc")).to eq([
-      [ "tips.default", true ], [ "overtime.mode+workweek.alignment", true ], [ "withholding.supplemental_method", true ],
+      [ "tips.default", true ], [ "overtime.mode+workweek.alignment", true ],
+      [ "payday.non_business_day_rule", false ], [ "payday.calendar", false ], [ "withholding.supplemental_method", true ],
       [ "client_portal.sensitive_documents_visible", false ], [ "employee_portal.former_access_years", false ]
     ])
   end
@@ -191,7 +192,7 @@ RSpec.describe "Api::V1::Admin::Organizations::ConfigDefaults", type: :request d
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.dig("layered_settings", "legacy_pinned")).to be(true)
       # The email-hours legacy profile pays tips out; the firm pays them in the check.
-      expect(layered("tips.default")).to include("provenance" => "Legacy pinned", "value" => "already_paid_out",
+      expect(layered("tips.default")).to include("provenance" => "Pinned to client", "value" => "already_paid_out",
         "firm_default_value" => "paid_in_check", "inherits" => false)
 
       patch profile_path, params: { effective_on: today.iso8601, lock_version: 0, reason: "Use the firm tip default",

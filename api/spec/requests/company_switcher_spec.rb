@@ -36,6 +36,33 @@ RSpec.describe "Company switcher context", type: :request do
     expect(eligibility).to include(home_company.id => true, demo.id => true, inactive.id => false, practice_copy.id => false)
   end
 
+  it "says which clients use time tracking, so the staff Time & shifts menu can hide the rest" do
+    organization = home_company.organization
+    clock_demo = create_demo_company(organization: organization)
+    paused_demo = create_demo_company(organization: organization, name: "Paused Clock Demo", fixture_key: "paused-clock-demo")
+    restaurant_demo = create_demo_company(organization: organization, name: "Starfruit Demo", fixture_key: "starfruit-demo")
+    [ clock_demo, paused_demo, home_company ].each do |company|
+      TenantScope.with_company(company.id) do
+        CompanyModuleSwitch.create!(company: company, key: Timekeeping::PhoneClock::SWITCH_KEY, turned_on_at: 2.days.ago, turned_on_by: platform_user,
+          **(company == paused_demo ? { turned_off_at: 1.day.ago, turned_off_by: platform_user, off_reason: "Paused for the season" } : {}))
+      end
+    end
+    create(:time_tracking_source, company: shimizu_company, source_type: "aire_services")
+    create(:time_tracking_source, company: home_company, source_type: "aire_services", active: false)
+
+    get "/api/v1/companies"
+
+    flags = response.parsed_body.fetch("companies").to_h { |company| [ company.fetch("id"), company.values_at("timekeeping_used", "aire_source_active") ] }
+    # A live client's stray phone clock row doesn't count: the phone clock is demo-only.
+    expect(flags).to include(clock_demo.id => [ true, false ], paused_demo.id => [ true, false ], restaurant_demo.id => [ false, false ],
+      home_company.id => [ false, false ], shimizu_company.id => [ false, true ])
+
+    client_user = create(:user, role: "client", company: home_company, organization: home_company.organization)
+    allow_any_instance_of(Api::V1::CompaniesController).to receive(:current_user).and_return(client_user)
+    get "/api/v1/companies"
+    expect(response.parsed_body.fetch("companies")).to all(satisfy { |company| !company.key?("timekeeping_used") && !company.key?("aire_source_active") })
+  end
+
   it "shows Client Management to staff who can edit assigned clients, but not to client users" do
     { "super_admin" => true, "manager" => true, "accountant" => true }.each do |role, expected|
       platform_user.update!(role: role)

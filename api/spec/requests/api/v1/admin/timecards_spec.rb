@@ -326,8 +326,8 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
     end
 
     it "returns 409 Conflict with organization_changed when the company's organization changes while acquiring locks" do
-      allow_any_instance_of(PayPeriod).to receive(:with_financial_lock).and_raise(
-        PayPeriod::OrganizationChanged,
+      allow(ModuleSwitch).to receive(:with_open_locks).and_raise(
+        ModuleSwitch::OrganizationChanged,
         "Company ##{company.id} organization changed while acquiring locks"
       )
 

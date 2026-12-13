@@ -3,7 +3,12 @@
 module Api
   module V1
     module Admin
+      # Never on a Tax Practice invoice or recipient (#976): a Payroll-only
+      # admin gets 404 for one, a Tax-cleared admin a logged 422, and
+      # refuse_tax_practice_invoice_automation refuses it in PostgreSQL.
       class InvoiceSendSchedulesController < BaseController
+        include TaxPracticeInvoiceGuard
+
         before_action :require_admin!
 
         def index
@@ -12,8 +17,9 @@ module Api
         end
 
         def create
-          invoice = Invoice.find_by(id: params.require(:invoice_id), finance_book_id: current_finance_book.id)
+          invoice = tax_visible(Invoice.find_by(id: params.require(:invoice_id), finance_book_id: current_finance_book.id))
           return render json: { error: "Invoice not found" }, status: :not_found unless invoice
+          return refuse_tax_practice_automation!(invoice) if invoice.tax_practice_restricted?
           raise ArgumentError, "Only unpaid open invoices can be scheduled for email" unless invoice.open? && invoice.balance_due.positive?
           raise ArgumentError, "An issued PDF is required" unless invoice.primary_artifact&.content_type == "application/pdf"
 
@@ -98,7 +104,7 @@ module Api
         private
 
         def scoped
-          InvoiceSendSchedule.where(finance_book_id: current_finance_book.id)
+          InvoiceSendSchedule.where(finance_book_id: current_finance_book.id, invoice_id: Invoice.payroll_visible.select(:id))
         end
 
         # The subject and message reviewed in the send panel. A blank value

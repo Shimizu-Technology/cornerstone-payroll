@@ -3,7 +3,7 @@ import type { CorrectionRunResponse, VoidPayPeriodResponse } from '@/services/ap
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { sendPayrollApprovalRequest } from '@/services/payroll-approval-api';
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 /**
  * CPR-71 / CPR-73: Payroll Correction Panel
  *
@@ -180,6 +180,7 @@ export function CorrectionPanel({
   const [correctionPayDate, setCorrectionPayDate] = useState(payPeriod.pay_date ?? '');
   const [correctionLoading, setCorrectionLoading] = useState(false);
   const [correctionError, setCorrectionError] = useState<string | null>(null);
+  const { notify } = useFeedback();
 
   // ---------- Delete draft correction run modal ----------
   const [showDeleteDraftModal, setShowDeleteDraftModal] = useState(false);
@@ -286,6 +287,7 @@ export function CorrectionPanel({
       onPayPeriodChange(response.source_pay_period);
       setShowCorrectionModal(false);
       setCorrectionReason('');
+      notify({ tone: 'success', message: 'Correction run created. Enter the corrected pay, then calculate.' });
       navigate(processingPath(response.correction_run.id));
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to create correction run.';
@@ -317,6 +319,7 @@ export function CorrectionPanel({
       setDeleteDraftReason('');
       setHistoryEvents(null);
       setHistoryOpen(false);
+      notify({ tone: 'success', message: 'Draft correction run deleted.' });
       navigate(processingPath(response.source_pay_period.id));
     } catch (err) {
       const msg =
@@ -1096,15 +1099,12 @@ function CorrectionModal({
     returnFocusRef.current = activeElement instanceof HTMLElement && fallbackTarget?.contains(activeElement)
       ? activeElement : fallbackTarget;
     const panelElement = panelRef.current;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     // Small delay so the DOM is fully mounted before focusing
     const t = setTimeout(() => {
       if (!panelElement?.contains(document.activeElement)) panelElement?.focus();
     }, 10);
     return () => {
       clearTimeout(t);
-      document.body.style.overflow = previousOverflow;
       const target = returnFocusRef.current;
       if (target && document.body.contains(target)) {
         target.focus();

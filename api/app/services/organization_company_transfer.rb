@@ -194,6 +194,15 @@ class OrganizationCompanyTransfer
     issues << "Recurring invoices must be paused and resolved first" if InvoiceRecurrence.where(source_invoice_id: selected_invoices.select(:id)).exists?
     issues << "Scheduled invoice email must be cancelled or resolved first" if InvoiceSendSchedule.where(invoice_id: selected_invoices.select(:id)).exists?
     issues << "Agent-created invoice drafts need manual review before transfer" if FinanceApiRequest.where(invoice_id: selected_invoices.select(:id)).exists?
+    # §7216 (#976): Tax Practice invoices and recipients, and Tax clients
+    # linked to the company, never cross into another organization. A Tax
+    # client link must be removed in Tax Practice first; p3.05 extends the
+    # check to company-scoped Website sites.
+    issues << "Selected billing profile has Tax Practice invoices" if selected_invoices.where(tax_practice_origin: true).exists?
+    if InvoiceRecipient.where(id: selected_invoices.select(:invoice_recipient_id), tax_practice_origin: true).exists?
+      issues << "Selected invoices bill a Tax Practice recipient"
+    end
+    issues << "Company is linked from Tax Practice clients or a Website site; unlink or tear down first" if company_has_tax_or_website_links?
     open_keys = organization_module_switch_keys
     if open_keys.any?
       modules = open_keys.flat_map { |key| organization_modules_for(key) }.uniq
@@ -203,6 +212,14 @@ class OrganizationCompanyTransfer
                 "#{switches.join(', ')}"
     end
     issues
+  end
+
+  # Tax client rows are invisible to Payroll scopes, so the narrow SECURITY
+  # DEFINER check answers for them (TaxClientMasterGuards). A missing answer
+  # blocks the transfer.
+  def company_has_tax_or_website_links?
+    sql = ActiveRecord::Base.sanitize_sql_array([ "SELECT company_has_tax_or_website_links(?::bigint)", company.id ])
+    ActiveRecord::Base.uncached { ActiveRecord::Base.connection.select_value(sql) } != false
   end
 
   # Invoices move only with a selected billing profile.
@@ -279,7 +296,32 @@ class OrganizationCompanyTransfer
     items.where.not(assignee_id: nil).where.not(assignee_id: destination_users).update_all(assignee_id: nil)
     # completed_by_name keeps a completed item readable.
     items.where.not(completed_by_id: nil).where.not(completed_by_id: destination_users).update_all(completed_by_id: nil)
+    clear_demo_access_users!(destination_users)
+
+    step_defaults = CompanyFulfillmentStepDefault.where(company_id: company.id)
+    step_defaults.where.not(default_assignee_id: nil).where.not(default_assignee_id: destination_users).update_all(default_assignee_id: nil)
+    step_defaults.where.not(updated_by_id: nil).where.not(updated_by_id: destination_users).update_all(updated_by_id: nil)
+
+    # Step events keep their actor as append-only history; the live step
+    # rows keep no user from another organization. lock_version moves so a
+    # form opened before the transfer can't write the old user back.
+    steps = PayPeriodFulfillmentStep.where(company_id: company.id)
+    steps.where.not(assigned_to_id: nil).where.not(assigned_to_id: destination_users)
+      .update_all("assigned_to_id = NULL, lock_version = lock_version + 1")
+    steps.where.not(completed_by_id: nil).where.not(completed_by_id: destination_users)
+      .update_all("completed_by_id = NULL, lock_version = lock_version + 1")
     removed
+  end
+
+  # A demo's approved addresses and its "Only allow listed addresses" switch
+  # are keyed by company and move with it unchanged, so its logins keep
+  # working. Only who added or changed them is cleared when that person
+  # stays behind.
+  def clear_demo_access_users!(destination_users)
+    DemoEmailApproval.where(company_id: company.id).where.not(created_by_id: nil)
+      .where.not(created_by_id: destination_users).update_all(created_by_id: nil, updated_at: Time.current)
+    DemoAccessSetting.where(company_id: company.id).where.not(updated_by_id: nil)
+      .where.not(updated_by_id: destination_users).update_all(updated_by_id: nil, updated_at: Time.current)
   end
 
   def transfer_invoices!(destination, destination_book:, issuer_legal_name:)

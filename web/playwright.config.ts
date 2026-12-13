@@ -14,7 +14,14 @@ const webPort = process.env.E2E_WEB_PORT || (releaseLane ? '4318' : '4173');
 const localBaseUrl = `http://127.0.0.1:${webPort}`;
 // The employee surface (VITE_APP_SURFACE=employee) runs as its own dev server for public-employee-*.spec.ts.
 const employeeWebPort = process.env.E2E_EMPLOYEE_WEB_PORT || '4175';
+const employeeBaseUrl = `http://127.0.0.1:${employeeWebPort}`;
 const localApiUrl = `http://127.0.0.1:${apiPort}`;
+// The kiosk specs mock every API call and use only the employee server; E2E_KIOSK_ONLY=1
+// (CI's kiosk-e2e job) skips booting the admin server they never open.
+const kioskOnly = process.env.E2E_KIOSK_ONLY === '1';
+// The kiosk matrix runs hundreds of short tests; a video of each would cost more than the tests.
+const kioskUse = { baseURL: externalBaseUrl ? undefined : employeeBaseUrl, video: 'off', trace: 'retain-on-failure' } as const;
+const kioskTimeout = 60_000;
 
 export default defineConfig({
   testDir: './e2e',
@@ -57,6 +64,44 @@ export default defineConfig({
       name: 'employee-mobile-webkit',
       use: { ...devices['iPhone 14'] },
       testMatch: /employee-mobile-.*\.spec\.ts/,
+    },
+    // The signed-in app and employee shells on an iPhone: the document scrolls below lg.
+    {
+      name: 'app-shell-mobile-webkit',
+      use: { ...devices['iPhone 14'], viewport: { width: 390, height: 844 } },
+      testMatch: /app-shell-mobile-.*\.spec\.ts/,
+    },
+    // The redesigned time clock (kiosk spec 11.4), every API call mocked. Each
+    // spec sets its own viewport; the tags pick the five sizes per project:
+    // tablets 1180×820, 820×1180 and 1024×672, phones 390×844 and 375×667.
+    // The iPad WebKit project runs the 1180×820 set and needs
+    // `npx playwright install webkit` (CI's Playwright container has it).
+    {
+      name: 'kiosk-tablet',
+      use: { ...devices['Desktop Chrome'], ...kioskUse },
+      testMatch: /kiosk-redesign-.*\.spec\.ts/,
+      timeout: kioskTimeout,
+      // Every gap runs on a paused fake clock: a retry would only hide a flake.
+      retries: 0,
+      grep: /@kiosk-tablet/,
+    },
+    {
+      name: 'kiosk-phone',
+      use: { ...devices['Pixel 7'], ...kioskUse },
+      testMatch: /kiosk-redesign-.*\.spec\.ts/,
+      timeout: kioskTimeout,
+      // Every gap runs on a paused fake clock: a retry would only hide a flake.
+      retries: 0,
+      grep: /@kiosk-phone/,
+    },
+    {
+      name: 'kiosk-ipad-webkit',
+      use: { ...devices['iPad Pro 11 landscape'], ...kioskUse },
+      testMatch: /kiosk-redesign-.*\.spec\.ts/,
+      timeout: kioskTimeout,
+      // Every gap runs on a paused fake clock: a retry would only hide a flake.
+      retries: 0,
+      grep: /@kiosk-ipad/,
     },
     {
       name: 'gate0-release',
@@ -102,21 +147,23 @@ export default defineConfig({
               },
             }]
           : []),
-        {
-          command: `npm run dev -- --host 127.0.0.1 --port ${webPort} --strictPort`,
-          url: localBaseUrl,
-          reuseExistingServer: !process.env.CI,
-          env: {
-            ...process.env,
-            VITE_API_URL: `${localApiUrl}/api/v1`,
-            VITE_AUTH_ENABLED: 'false',
-            VITE_CLERK_PUBLISHABLE_KEY: '',
-          },
-        },
+        ...(!kioskOnly
+          ? [{
+              command: `npm run dev -- --host 127.0.0.1 --port ${webPort} --strictPort`,
+              url: localBaseUrl,
+              reuseExistingServer: !process.env.CI,
+              env: {
+                ...process.env,
+                VITE_API_URL: `${localApiUrl}/api/v1`,
+                VITE_AUTH_ENABLED: 'false',
+                VITE_CLERK_PUBLISHABLE_KEY: '',
+              },
+            }]
+          : []),
         ...(!releaseLane
           ? [{
               command: `npm run dev -- --host 127.0.0.1 --port ${employeeWebPort} --strictPort`,
-              url: `http://127.0.0.1:${employeeWebPort}`,
+              url: employeeBaseUrl,
               reuseExistingServer: !process.env.CI,
               env: {
                 ...process.env,

@@ -73,8 +73,8 @@ module PriorProviderHistory
         "$#{ActiveSupport::NumberHelper.number_to_delimited(summary.fetch('net_pay'))} net match the previous provider’s paid registers."
     end
 
-    def initialize(company:, actor:, payload:, lock_version:, step:, register_name:, acknowledgement:, expected:)
-      @company, @actor = company, actor
+    def initialize(company:, actor:, payload:, lock_version:, step:, register_name:, acknowledgement:, expected:, tax_year: nil)
+      @company, @actor, @draft_tax_year = company, actor, tax_year
       raise ArgumentError, "History payload must be an object" unless payload.is_a?(Hash)
 
       @payload = payload.deep_stringify_keys
@@ -88,15 +88,22 @@ module PriorProviderHistory
       Authorization.ensure_authorized!(actor: actor, company_id: company.id)
       raise ArgumentError, "Tick the confirmation and confirm every pay date at once" unless acknowledgement == ACKNOWLEDGEMENT
       raise ArgumentError, "Register name must be at most 200 characters" if register_name.length > 200
+      # Filling register totals from paychecks would leave out the unmatched employees' pay.
+      unmatched = RegisterImport.unmatched_count(payload)
+      raise ArgumentError, RegisterImport.unmatched_error(unmatched) if unmatched.positive?
 
-      PriorProviderHistoryDraft.transaction do
-        company.lock!
+      ModuleSwitch.with_open_locks(company, [ TaxYearScope::SWITCH_KEY ]) do |locks|
         @actor = Authorization.ensure_authorized!(actor: actor, company_id: company.id, lock: true)
-        draft = PriorProviderHistoryDraft.lock.find_or_initialize_by(company_id: company.id)
+        draft, draft_year = PriorProviderHistoryDraft.for_update(company_id: company.id, payload: payload, tax_year: draft_tax_year)
+        TaxYearScope.ensure_cross_year_allowed!(locks.fetch(:company), draft_year, switch_on: TaxYearScope.switch_open?(locks))
         raise Conflict, "The saved draft was removed. Reload before starting again." if draft.new_record? && lock_version.present?
         if draft.persisted? && lock_version.to_s != draft.lock_version.to_s
           raise Conflict.new("#{draft.updated_by.name} saved newer changes. Reload to continue from their version.", draft)
         end
+
+        # The stored draft is authoritative for unmatched register employees.
+        unmatched = draft.persisted? ? RegisterImport.unmatched_count(draft.payload) : 0
+        raise ArgumentError, RegisterImport.unmatched_error(unmatched) if unmatched.positive?
 
         periods = confirmed_periods!
         summary = summary_for(periods)
@@ -113,8 +120,10 @@ module PriorProviderHistory
         prior = Array(draft.persisted? ? draft.payload[ATTESTATIONS_KEY] : nil)
         raise ArgumentError, "Too many confirmations on this draft; discard it and start again" if prior.size >= MAX_ATTESTATIONS
 
-        draft.update!(payload: payload.merge("periods" => periods, ATTESTATIONS_KEY => prior + [ attestation ]),
-          step: step.to_i.clamp(0, 3), updated_by: actor)
+        saved = payload.except(RegisterImport::METADATA_KEY).merge("periods" => periods, ATTESTATIONS_KEY => prior + [ attestation ])
+        saved[RegisterImport::METADATA_KEY] = draft.payload[RegisterImport::METADATA_KEY] if draft.persisted? && draft.payload.key?(RegisterImport::METADATA_KEY)
+        draft.update!(payload: saved,
+          step: step.to_i.clamp(0, 3), tax_year: draft_year, updated_by: actor)
         AuditLog.record!(user: actor, organization_id: company.organization_id, company_id: company.id,
           action: "prior_provider_histories#confirm_registers", record_type: "prior_provider_history_drafts", record_id: draft.id,
           subject_name: company.name, metadata: attestation.except("actor_name"))
@@ -124,7 +133,7 @@ module PriorProviderHistory
 
     private
 
-    attr_reader :company, :actor, :payload, :lock_version, :step, :register_name, :acknowledgement, :expected
+    attr_reader :company, :actor, :payload, :lock_version, :step, :register_name, :acknowledgement, :expected, :draft_tax_year
 
     def expected_summary
       {

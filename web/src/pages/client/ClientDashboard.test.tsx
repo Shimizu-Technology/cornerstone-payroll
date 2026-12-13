@@ -9,6 +9,8 @@ vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany
 vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
 vi.mock('@/components/payroll-submissions/PayrollFilesEntry', () => ({ PayrollFilesEntry: () => null }));
 vi.mock('@/services/api', () => ({
+  // payroll.firm_ops off: the existing dashboard (ClientDashboard.firm-ops.test.tsx covers on).
+  clientDashboardApi: { summary: vi.fn().mockResolvedValue({ data: { enabled: false } }) },
   clientReportsApi: { dashboard: vi.fn().mockResolvedValue({ stats: {} }) },
   clientDocumentsApi: { list: vi.fn().mockResolvedValue({ meta: { total_count: 0 } }) },
   clientPayPeriodsApi: { list: vi.fn() },

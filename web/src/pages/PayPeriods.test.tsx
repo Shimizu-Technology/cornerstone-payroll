@@ -9,10 +9,12 @@ import { PayPeriods } from './PayPeriods';
 import type { PayrollHistoryRecord } from '@/services/api';
 
 const apiMocks = vi.hoisted(() => ({
+  activeCompanyId: 11,
   activeCompany: {} as Record<string, unknown>,
   payrollHistoryList: vi.fn(),
   companyGet: vi.fn(),
   payScheduleGet: vi.fn(),
+  paydayProposal: vi.fn((): Promise<unknown> => Promise.resolve({ payday_decision: null })),
   payPeriodCreate: vi.fn(),
   payPeriodUpdate: vi.fn(),
   payPeriodDelete: vi.fn(),
@@ -26,7 +28,7 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ hasCapability: () =
 
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({
-    activeCompanyId: 11,
+    activeCompanyId: apiMocks.activeCompanyId,
     activeCompany: apiMocks.activeCompany,
     loading: false,
   }),
@@ -37,7 +39,7 @@ vi.mock('@/services/api', () => ({
   taxYearReadinessApi: { get: () => Promise.resolve({ verified_years: [2026], warnings: [] }) },
   companiesApi: { get: apiMocks.companyGet },
   payrollHistoryApi: { list: apiMocks.payrollHistoryList },
-  payScheduleSettingsApi: { get: apiMocks.payScheduleGet },
+  payScheduleSettingsApi: { get: apiMocks.payScheduleGet, paydayProposal: apiMocks.paydayProposal },
   payPeriodsApi: {
     create: apiMocks.payPeriodCreate,
     update: apiMocks.payPeriodUpdate,
@@ -96,7 +98,7 @@ const historyResponse = (data: PayrollHistoryRecord[]) => ({
   },
 });
 
-afterEach(() => cleanup());
+afterEach(() => { cleanup(); apiMocks.activeCompanyId = 11; });
 
 describe('PayPeriods test workspaces', () => {
   beforeEach(() => {
@@ -184,6 +186,72 @@ describe('PayPeriods test workspaces', () => {
     expect(await screen.findByText('No pay periods found. Create your first pay period to get started.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'New Pay Period' })).toBeTruthy();
     expect(screen.queryByText(/recorded as previous-provider history/)).toBeNull();
+  });
+
+  it('keeps the rows on screen, marked as updating and locked, while a filter change loads', async () => {
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.payrollHistoryList.mockResolvedValueOnce(historyResponse([{ ...editablePeriod, parallel_run: false }]));
+    let finish!: (value: unknown) => void;
+    apiMocks.payrollHistoryList.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    render(<MemoryRouter><PayPeriods /></MemoryRouter>);
+    const table = await screen.findByRole('table');
+    const more = within(table).getByRole('button', { name: /More actions for/ });
+
+    fireEvent.change(screen.getByLabelText('Sort direction'), { target: { value: 'asc' } });
+    await waitFor(() => expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('table')).toBe(table);
+    expect(table.closest('[aria-busy="true"]')).not.toBeNull();
+    expect(table.closest('[inert]')).not.toBeNull();
+    expect(screen.getAllByText('Updating…').length).toBeGreaterThan(0);
+
+    // No row action can start from a row that is about to be replaced.
+    expect(more).toHaveProperty('disabled', true);
+    fireEvent.click(more);
+    expect(screen.queryByRole('dialog', { name: 'Pay period actions' })).toBeNull();
+    const phoneApprove = screen.getAllByRole('button', { name: 'Approve' });
+    expect(phoneApprove.length).toBeGreaterThan(0);
+    for (const button of phoneApprove) { expect(button).toHaveProperty('disabled', true); fireEvent.click(button); }
+    for (const name of ['View', 'Recalculate', 'Commit']) {
+      for (const button of screen.getAllByRole('button', { name })) expect(button).toHaveProperty('disabled', true);
+    }
+    expect(apiMocks.approve).not.toHaveBeenCalled();
+    expect(apiMocks.runPayroll).not.toHaveBeenCalled();
+
+    await act(async () => finish(historyResponse([{ ...editablePeriod, parallel_run: false }])));
+    await waitFor(() => expect(screen.getByRole('table').closest('[inert]')).toBeNull());
+    expect(within(screen.getByRole('table')).getByRole('button', { name: /More actions for/ })).toHaveProperty('disabled', false);
+  });
+
+  it("never shows the old client's rows when the client switches during a refresh", async () => {
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.payrollHistoryList.mockResolvedValueOnce(historyResponse([editablePeriod]));
+    let finishOld!: (value: unknown) => void;
+    apiMocks.payrollHistoryList.mockReturnValueOnce(new Promise((resolve) => { finishOld = resolve; }));
+    let finishNew!: (value: unknown) => void;
+    apiMocks.payrollHistoryList.mockReturnValueOnce(new Promise((resolve) => { finishNew = resolve; }));
+    const { rerender } = render(<MemoryRouter><PayPeriods /></MemoryRouter>);
+    await screen.findByRole('row', { name: /Aug 24 – Sep 6, 2026/ });
+
+    fireEvent.change(screen.getByLabelText('Sort direction'), { target: { value: 'asc' } });
+    await waitFor(() => expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(2));
+    expect(apiMocks.payrollHistoryList.mock.calls[1][1]).toBe(11);
+
+    apiMocks.activeCompanyId = 12;
+    apiMocks.activeCompany = { id: 12 };
+    rerender(<MemoryRouter><PayPeriods /></MemoryRouter>);
+    expect(screen.queryByRole('row', { name: /Aug 24 – Sep 6, 2026/ })).toBeNull();
+    await waitFor(() => expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(3));
+    expect(apiMocks.payrollHistoryList.mock.calls[2][1]).toBe(12);
+
+    // The old client's late answer is dropped.
+    await act(async () => finishOld(historyResponse([editablePeriod])));
+    expect(screen.queryByRole('row', { name: /Aug 24 – Sep 6, 2026/ })).toBeNull();
+    expect(screen.queryByRole('table')).toBeNull();
+
+    const otherClient = { ...editablePeriod, key: 'native:40', id: 40, company_id: 12, start_date: '2026-10-05', end_date: '2026-10-18', pay_date: '2026-10-23' };
+    await act(async () => finishNew(historyResponse([otherClient])));
+    expect(await screen.findByRole('row', { name: /Oct 5 – 18, 2026/ })).toBeTruthy();
+    expect(screen.queryByRole('row', { name: /Aug 24 – Sep 6, 2026/ })).toBeNull();
   });
 
   it('keeps desktop row actions behind a labeled control', async () => {
@@ -305,7 +373,63 @@ describe('fixed semimonthly paydays', () => {
     await waitFor(() => expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe(payday));
     expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe(start);
     expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe(end);
-    expect(screen.getByText(/including weekends and holidays/)).toBeTruthy();
+    expect(screen.getByText(/scheduled paydays are the 15th and month end/)).toBeTruthy();
+  });
+});
+
+describe('payday rule', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("offers Spike's proposed Dec 31 payday, explains it, and sends the year-change confirmation", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-20T12:00:00+10:00'));
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([]));
+    apiMocks.companyGet.mockResolvedValue({ company: { next_check_number: 1001 } });
+    apiMocks.payScheduleGet.mockResolvedValue({ pay_schedule_settings: { pay_schedule: {
+      confirmation_status: 'confirmed', frequency: 'biweekly', period_rule: 'biweekly', period_anchor_date: '2026-12-13',
+      pay_date_rule: 'days_after_period_end', pay_date_offset_days: 6,
+    } } });
+    apiMocks.paydayProposal.mockResolvedValue({
+      payday_decision: {
+        scheduled_on: '2027-01-01', pay_on: '2026-12-31', status: 'needs_decision', rule: 'keep_in_calendar_year',
+        rule_label: 'Previous business day, keeping the pay count in the calendar year', calendar: 'fed_and_guam',
+        closure: "New Year's Day", reason: "Fri Jan 1, 2027 is New Year's Day, a bank holiday. The next business day is past the 7-day limit.",
+        year_change: true, requires_confirmation: true, previous_on: '2026-12-31', next_on: '2027-01-04',
+        limit_on: '2027-01-02', floor_on: '2026-12-27', period_end: '2026-12-26',
+      },
+      pay_count: { year: 2026, count: 27, expected_count: 26, flags: [{
+        code: 'extra_payday', year: 2026, count: 27, expected: 26, message: '2026 has 27 biweekly pay dates instead of 26.',
+        salary_choice: 'Salaried pay is not changed automatically.',
+      }] },
+    });
+    apiMocks.payPeriodCreate.mockResolvedValue({ pay_period: { id: 99 } });
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+    await waitFor(() => expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-12-31'));
+    expect(apiMocks.paydayProposal).toHaveBeenCalledWith('2026-12-13', '2026-12-26');
+    const notice = await screen.findByRole('status', { name: 'Payday rule' });
+    expect(within(notice).getByText(/New Year's Day/)).toBeTruthy();
+    expect(within(notice).getByText(/2026 has 27 biweekly pay dates/)).toBeTruthy();
+
+    const form = screen.getByRole('dialog', { name: /New Pay Period|Create Pay Period/ });
+    fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
+    expect(await screen.findByText(/Confirm the pay date under Pay Date/)).toBeTruthy();
+    expect(apiMocks.payPeriodCreate).not.toHaveBeenCalled();
+
+    fireEvent.click(within(notice).getByRole('checkbox', { name: /These wages count in 2026/ }));
+    // Changing the period clears a confirmation given for the old one.
+    fireEvent.change(within(form).getByLabelText('End Date'), { target: { value: '2026-12-27' } });
+    await waitFor(() => expect(apiMocks.paydayProposal).toHaveBeenCalledWith('2026-12-13', '2026-12-27'));
+    const refreshed = await screen.findByRole('status', { name: 'Payday rule' });
+    expect((within(refreshed).getByRole('checkbox', { name: /These wages count in 2026/ }) as HTMLInputElement).checked).toBe(false);
+    fireEvent.change(within(form).getByLabelText('End Date'), { target: { value: '2026-12-26' } });
+    const restored = await screen.findByRole('status', { name: 'Payday rule' });
+    await waitFor(() => expect(apiMocks.paydayProposal).toHaveBeenLastCalledWith('2026-12-13', '2026-12-26'));
+    fireEvent.click(within(restored).getByRole('checkbox', { name: /These wages count in 2026/ }));
+    fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
+    await waitFor(() => expect(apiMocks.payPeriodCreate).toHaveBeenCalledWith(expect.objectContaining({ pay_date: '2026-12-31' }), true));
   });
 });
 
@@ -340,7 +464,7 @@ describe('PayPeriods delete confirmation', () => {
       ...editablePeriod, employee_count: employeeCount,
       payroll_items: [{ id: 1, hours_worked: hours }],
     } });
-    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    render(<FeedbackProvider><MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter></FeedbackProvider>);
     fireEvent.click((await screen.findAllByRole('button', { name: 'Delete' }))[0]);
     return screen.findByRole('dialog', { name: 'Delete unfinished pay run?' });
   };
@@ -554,5 +678,329 @@ describe('PayPeriods final paycheck query parameters', () => {
     expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('2026-11-01');
     expect((screen.getByRole('checkbox', { name: /Include ordinary base salary/ }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByRole('checkbox', { name: /Include recurring employee setup/ }) as HTMLInputElement).checked).toBe(true);
+  });
+});
+
+describe('twice a month on set weekdays (New Pay Period defaults)', () => {
+  beforeEach(() => vi.clearAllMocks());
+  afterEach(() => vi.useRealTimers());
+
+  const nthWeekdaySchedule = {
+    confirmation_status: 'confirmed',
+    frequency: 'semimonthly',
+    period_rule: 'semimonthly_nth_weekdays',
+    semimonthly_weekday: 3,
+    semimonthly_first_ordinal: 2,
+    semimonthly_second_ordinal: 4,
+    pay_date_rule: 'days_after_period_end',
+    pay_date_offset_days: 0,
+  };
+
+  it('prefills a 21-day period from suggested_period with short plain scheduleContext', async () => {
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([]));
+    apiMocks.companyGet.mockResolvedValue({ company: { next_check_number: 1001 } });
+    apiMocks.payScheduleGet.mockResolvedValue({
+      pay_schedule_settings: {
+        pay_schedule: nthWeekdaySchedule,
+        suggested_period: {
+          start_date: '2026-04-23',
+          end_date: '2026-05-13',
+          pay_date: '2026-05-13',
+        },
+      },
+    });
+    apiMocks.paydayProposal.mockResolvedValue({
+      payday_decision: {
+        scheduled_on: '2026-05-13',
+        pay_on: '2026-05-13',
+        status: 'on_schedule',
+        rule: 'next_business_day',
+        rule_label: 'Next business day (within 7 days of the period end)',
+        calendar: 'fed_and_guam',
+        closure: null,
+        reason: null,
+        year_change: false,
+        requires_confirmation: false,
+        previous_on: null,
+        next_on: null,
+        limit_on: '2026-05-20',
+        floor_on: '2026-05-13',
+        period_end: '2026-05-13',
+      },
+    });
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+
+    await waitFor(() => expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe('2026-05-13'));
+    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('2026-04-23');
+    expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-05-13');
+    expect(apiMocks.paydayProposal).toHaveBeenCalledWith('2026-04-23', '2026-05-13');
+    expect(screen.getByText('Confirmed: dates filled from your schedule (2nd & 4th Wednesday).')).toBeTruthy();
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent ?? '').not.toMatch(/\b(ordinal|cadence|anchor|offset)\b/i);
+  });
+
+  it('jumps across a 5th Wednesday into the next month 21-day period', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-30T12:00:00+10:00'));
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([]));
+    apiMocks.companyGet.mockResolvedValue({ company: { next_check_number: 1001 } });
+    apiMocks.payScheduleGet.mockResolvedValue({
+      pay_schedule_settings: {
+        pay_schedule: nthWeekdaySchedule,
+        suggested_period: {
+          start_date: '2026-12-24',
+          end_date: '2027-01-13',
+          pay_date: '2027-01-13',
+        },
+      },
+    });
+    apiMocks.paydayProposal.mockResolvedValue({ payday_decision: null });
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+
+    await waitFor(() => expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2027-01-13'));
+    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('2026-12-24');
+    expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe('2027-01-13');
+    expect(screen.getByText('Confirmed: dates filled from your schedule (2nd & 4th Wednesday).')).toBeTruthy();
+  });
+
+  it('prefixes Needs confirmation when an nth-weekday schedule is not yet confirmed', async () => {
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([]));
+    apiMocks.companyGet.mockResolvedValue({ company: { next_check_number: 1001 } });
+    apiMocks.payScheduleGet.mockResolvedValue({
+      pay_schedule_settings: {
+        pay_schedule: { ...nthWeekdaySchedule, confirmation_status: 'needs_confirmation' },
+        suggested_period: {
+          start_date: '2026-12-10',
+          end_date: '2026-12-23',
+          pay_date: '2026-12-23',
+        },
+      },
+    });
+    apiMocks.paydayProposal.mockResolvedValue({ payday_decision: null });
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+
+    await waitFor(() => expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-12-23'));
+    expect(screen.getByText('Needs confirmation: dates filled from your schedule (2nd & 4th Wednesday).')).toBeTruthy();
+  });
+
+  it('shows the plain holiday-shift scheduleContext line when payday moves for a bank holiday', async () => {
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([]));
+    apiMocks.companyGet.mockResolvedValue({ company: { next_check_number: 1001 } });
+    apiMocks.payScheduleGet.mockResolvedValue({
+      pay_schedule_settings: {
+        pay_schedule: nthWeekdaySchedule,
+        suggested_period: {
+          start_date: '2026-10-29',
+          end_date: '2026-11-11',
+          pay_date: '2026-11-12',
+        },
+      },
+    });
+    apiMocks.paydayProposal.mockResolvedValue({
+      payday_decision: {
+        scheduled_on: '2026-11-11',
+        pay_on: '2026-11-12',
+        status: 'shifted',
+        rule: 'next_business_day',
+        rule_label: 'Next business day (within 7 days of the period end)',
+        calendar: 'fed_and_guam',
+        closure: 'Veterans Day',
+        reason: 'Wed Nov 11, 2026 is Veterans Day, a bank holiday. Moved to the next business day.',
+        year_change: false,
+        requires_confirmation: false,
+        previous_on: '2026-11-10',
+        next_on: '2026-11-12',
+        limit_on: '2026-11-18',
+        floor_on: '2026-11-11',
+        period_end: '2026-11-11',
+      },
+    });
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+
+    await waitFor(() => expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-11-12'));
+    expect(screen.getByText('Confirmed: dates filled from your schedule. Pay date moved for a bank holiday — check Pay Date below.')).toBeTruthy();
+  });
+
+  it('preserves manual entry without regenerating a rejected period when suggested_period is null', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-30T12:00:00+10:00'));
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([]));
+    apiMocks.companyGet.mockResolvedValue({ company: { next_check_number: 1001 } });
+    apiMocks.payScheduleGet.mockResolvedValue({
+      pay_schedule_settings: {
+        pay_schedule: {
+          ...nthWeekdaySchedule,
+          effective_on: '2026-01-01',
+          ends_on: '2026-12-31',
+        },
+        suggested_period: null,
+      },
+    });
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+
+    expect(await screen.findByText('Confirmed: no scheduled pay period is available for this date. Enter and verify the pay period dates manually.')).toBeTruthy();
+    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('');
+    expect(apiMocks.paydayProposal).not.toHaveBeenCalled();
+  });
+
+  it('says entered dates were kept instead of schedule-filled when the operator edits dates while paydayProposal is pending', async () => {
+    let resolveProposal!: (value: unknown) => void;
+    apiMocks.activeCompany = { id: 11 };
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([]));
+    apiMocks.companyGet.mockResolvedValue({ company: { next_check_number: 1001 } });
+    apiMocks.payScheduleGet.mockResolvedValue({
+      pay_schedule_settings: {
+        pay_schedule: nthWeekdaySchedule,
+        suggested_period: {
+          start_date: '2026-10-29',
+          end_date: '2026-11-11',
+          pay_date: '2026-11-12',
+        },
+      },
+    });
+    apiMocks.paydayProposal.mockImplementationOnce(() => new Promise((resolve) => { resolveProposal = resolve; }));
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'New Pay Period' }));
+    await waitFor(() => expect(apiMocks.paydayProposal).toHaveBeenCalledWith('2026-10-29', '2026-11-11'));
+
+    // Operator enters manual dates before paydayProposal resolves
+    fireEvent.change(screen.getByLabelText('Start Date'), { target: { value: '2026-11-01' } });
+    fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-11-15' } });
+    fireEvent.change(screen.getByLabelText('Pay Date'), { target: { value: '2026-11-18' } });
+
+    await act(async () => {
+      resolveProposal({
+        payday_decision: {
+          scheduled_on: '2026-11-11',
+          pay_on: '2026-11-12',
+          status: 'shifted',
+          rule: 'next_business_day',
+          rule_label: 'Next business day (within 7 days of the period end)',
+          calendar: 'fed_and_guam',
+          closure: 'Veterans Day',
+          reason: 'Wed Nov 11, 2026 is Veterans Day, a bank holiday. Moved to the next business day.',
+          year_change: false,
+          requires_confirmation: false,
+          previous_on: '2026-11-10',
+          next_on: '2026-11-12',
+          limit_on: '2026-11-18',
+          floor_on: '2026-11-11',
+          period_end: '2026-11-11',
+        },
+      });
+    });
+
+    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('2026-11-01');
+    expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe('2026-11-15');
+    expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-11-18');
+    expect(screen.getByText('Confirmed: your entered dates were kept.')).toBeTruthy();
+    expect(screen.queryByText(/dates filled from your schedule/i)).toBeNull();
+  });
+});
+
+describe('PayPeriods live refresh', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMocks.activeCompany = { id: 11 };
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('silently polls every 60s to update payroll run statuses and ignores background failures without flashing loading or errors', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const draftPeriod: PayrollHistoryRecord = { ...editablePeriod, status: 'draft', test_workspace_role: null, parallel_run: false };
+    const approvedPeriod: PayrollHistoryRecord = { ...draftPeriod, status: 'approved' };
+
+    apiMocks.payrollHistoryList
+      .mockResolvedValueOnce(historyResponse([draftPeriod]))
+      .mockResolvedValueOnce(historyResponse([approvedPeriod]))
+      .mockRejectedValueOnce(new Error('Background payroll refresh failed'));
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+
+    expect(await screen.findByRole('row', { name: /Aug 24 – Sep 6, 2026/ })).toBeTruthy();
+    expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(1);
+
+    // 59s elapsed -> no poll yet
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(59_000);
+    });
+    expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(1);
+
+    // 60s elapsed -> silent refresh updates status to Approved without flashing Loading...
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Loading...')).toBeNull();
+    const updatedRow = await screen.findByRole('row', { name: /Aug 24 – Sep 6, 2026/ });
+    expect(within(updatedRow).getByText('Approved')).toBeTruthy();
+
+    // Next 60s poll fails silently -> existing rows stay intact and no error banner appears
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('row', { name: /Aug 24 – Sep 6, 2026/ })).toBeTruthy();
+    expect(screen.queryByText('Background payroll refresh failed')).toBeNull();
+  });
+
+  it('pauses live polling while the New Pay Period modal is open and resumes once closed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const draftPeriod: PayrollHistoryRecord = { ...editablePeriod, status: 'draft', test_workspace_role: null, parallel_run: false };
+    apiMocks.payrollHistoryList.mockResolvedValue(historyResponse([draftPeriod]));
+    apiMocks.companyGet.mockResolvedValue({ company: { next_check_number: 1001 } });
+    apiMocks.payScheduleGet.mockResolvedValue({
+      pay_schedule_settings: {
+        pay_schedule: {
+          frequency: 'biweekly',
+          period_rule: 'manual',
+          pay_date_rule: 'manual',
+          confirmation_status: 'confirmed',
+        },
+      },
+    });
+
+    render(<MemoryRouter initialEntries={['/companies/11/pay-runs']}><PayPeriods /></MemoryRouter>);
+    expect(await screen.findByRole('row', { name: /Aug 24 – Sep 6, 2026/ })).toBeTruthy();
+    expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'New Pay Period' }));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180_000);
+    });
+    expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(apiMocks.payrollHistoryList).toHaveBeenCalledTimes(2);
   });
 });

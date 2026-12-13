@@ -56,6 +56,7 @@ module PayrollSubmissions
       case target.period_rule
       when "weekly", "biweekly" then target.period_anchor_date.present?
       when "semimonthly" then true
+      when "semimonthly_nth_weekdays" then PaySchedule::NthWeekdayCalendar.configured?(target)
       else false
       end
     end
@@ -70,11 +71,36 @@ module PayrollSubmissions
         return if target.ends_on && end_date > target.ends_on
         if start_date >= target.effective_on
           return Entry.new(start_date: start_date, end_date: end_date,
-            pay_date: target.scheduled_pay_date_for(end_date), schedule: target, source: "schedule")
+            pay_date: PaydayRule.proposed_pay_date(target, end_date), schedule: target, source: "schedule")
         end
 
         reference = end_date.next_day
       end
+    end
+
+    # Derived cycles of one schedule that overlap from..through, oldest first.
+    # Reads only the given schedule, so callers can preload schedules for many
+    # companies (the firm run board) without a query per company.
+    def scheduled_cycles(target, from:, through:)
+      return [] unless derivable?(target)
+
+      ranges = []
+      reference = through
+      loop do
+        batch = derived_ranges(target, reference)
+        ranges.concat(batch)
+        oldest_start = batch.map(&:first).min
+        break if oldest_start <= from
+
+        reference = oldest_start - 1
+      end
+      ranges.uniq.filter_map do |start_date, end_date|
+        next if end_date < from || start_date > through
+        next if start_date < target.effective_on || (target.ends_on && end_date > target.ends_on)
+
+        Entry.new(start_date: start_date, end_date: end_date, schedule: target, source: "schedule",
+          pay_date: target.scheduled_pay_date_for(end_date))
+      end.sort_by(&:end_date)
     end
 
     # Newest first: saved periods and offered ones, without duplicates.
@@ -214,11 +240,24 @@ module PayrollSubmissions
         next if pay_period.nil? && target.payday_exception_expired_for?(end_date)
 
         Entry.new(start_date: start_date, end_date: end_date, schedule: target, source: "schedule", pay_period: pay_period,
-          pay_date: pay_period&.pay_date || target.scheduled_pay_date_for(end_date))
+          pay_date: pay_period&.pay_date || PaydayRule.proposed_pay_date(target, end_date))
       end
     end
 
     def derived_ranges(target, reference)
+      if target.period_rule == "semimonthly_nth_weekdays"
+        ranges = []
+        cursor = reference
+        (DERIVED_PAST_PERIODS + 1).times do
+          period = PaySchedule::NthWeekdayCalendar.period_containing(target, cursor)
+          break unless period
+
+          ranges << period
+          cursor = period.first - 1
+        end
+        return ranges
+      end
+
       if target.period_rule == "semimonthly"
         cursor = reference.day <= 15 ? reference.beginning_of_month : reference.change(day: 16)
         ranges = []

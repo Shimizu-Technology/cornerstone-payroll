@@ -19,6 +19,8 @@ export interface CatalogEntry {
   requires: string[];
   deprecated?: boolean;
   locked_until_milestone?: number | null;
+  /** Turned on and off on the Turn employee app on or off page, not here. */
+  managed_by_employee_app_switch?: boolean;
 }
 
 export interface OperatingProfileVersion {
@@ -72,7 +74,7 @@ export interface LayeredSetting {
   owning_module: string;
   pay_calc: boolean;
   value: SettingValue;
-  /** Platform default, Workbook default, Adapter/Legacy settings, Plan default, Firm default, Client override or Legacy pinned. */
+  /** Platform default, Workbook default, Adapter/Legacy settings, Plan default, Firm default, Client override or Pinned to client. */
   provenance: string;
   provenance_key: ProvenanceKey;
   explicit_override: boolean;

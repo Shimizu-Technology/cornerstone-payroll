@@ -19,6 +19,9 @@ class InvoiceSendSchedule < ApplicationRecord
   validate :invoice_belongs_to_organization
   validate :invoice_belongs_to_book
   validate :recipients_are_valid
+  # Tax Practice invoices use PDF or manual delivery (#976);
+  # refuse_tax_practice_invoice_automation refuses the same in PostgreSQL.
+  validate :invoice_not_tax_practice, if: -> { new_record? || status.in?(%w[pending queued sending]) }
 
   scope :due, ->(at = Time.current) { where(status: "pending").where("send_at <= ?", at) }
 
@@ -61,6 +64,10 @@ class InvoiceSendSchedule < ApplicationRecord
   private_class_method :advisory_lock_binds
 
   private
+
+  def invoice_not_tax_practice
+    errors.add(:invoice, "is a Tax Practice invoice and can't be emailed on a schedule") if invoice&.tax_practice_restricted?
+  end
 
   def reviewed_text_changed?(attribute)
     status == "pending" && will_save_change_to_attribute?(attribute)

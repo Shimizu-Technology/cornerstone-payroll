@@ -265,6 +265,8 @@ class IssueCorrectivePaycheckService
 
       commit_supplemental!(supplemental)
       CloseoutChecklists::RunGenerator.generate!(pay_period: supplemental, company: locked.fetch(:company), actor: @actor || Current.user)
+      FulfillmentSteps::Generator.generate!(pay_period: supplemental, company: locked.fetch(:company),
+        activations: locked.fetch(:activations), actor: @actor || Current.user)
       if filing_corrections_enabled
         @created_receipt = PayrollRunReceipts::Generator.create!(
           pay_period: supplemental,
@@ -1008,6 +1010,9 @@ class IssueCorrectivePaycheckService
   # the delta values authoritatively).
   def commit_supplemental!(supplemental)
     supplemental.update!(status: "committed", committed_at: Time.current, committed_by_id: (@actor || Current.user)&.id)
+    # Payment release compares native time with this commit seal (p2.10).
+    # Runs under the issue! Organization -> Company -> period locks.
+    PayrollSourceFreshness.new(supplemental).seal!(stage: "commit", actor: @actor || Current.user, at: supplemental.committed_at)
     PayrollYtdSnapshotRefresh.call(pay_period: supplemental, employee_ids: [ @employee.id ])
 
     # YTD and check number — same primitives the regular commit uses.

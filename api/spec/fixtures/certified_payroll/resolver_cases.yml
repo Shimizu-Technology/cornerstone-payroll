@@ -1,0 +1,76 @@
+# Rates and hours are decimal strings. Each WD tuple is [regime, base, fringe].
+- name: "SPEC §5.1 — two DBRA schedules bind different constraints"
+  layers: [[federal_dbra, "16", "0"], [federal_dbra, "14", "3"]]
+  employee: "12"
+  basic: "16"
+  cash: "1"
+  binding: [federal_dbra]
+- name: "SPEC §5.1, J1 — employee cash cannot pay the SCA-style fringe"
+  layers: [[federal_dbra, "16", "2"], [govguam_5gca_5801, "15", "4.50"]]
+  employee: "18"
+  basic: "18"
+  cash: "4.50"
+  binding: [govguam_5gca_5801]
+- name: "SPEC §5.1 — highest base and largest residual come from different WDs"
+  layers: [[federal_dbra, "14", "5"], [govguam_ch55, "16", "1"], [govguam_5gca_5801, "15", "2"]]
+  employee: "12"
+  credit: "1.25"
+  applied: "1.25"
+  basic: "16"
+  cash: "1.75"
+  binding: [federal_dbra, govguam_ch55]
+- name: "SPEC §5.1 — tied shortfalls both bind"
+  layers: [[federal_dbra, "16", "4"], [govguam_5gca_5801, "15", "2"]]
+  employee: "18"
+  basic: "18"
+  cash: "2"
+  binding: [federal_dbra, govguam_5gca_5801]
+- name: "SPEC §5.1, J6 — actual plan credit can exceed applied credit but never reduces basic"
+  layers: [[federal_dbra, "17.48", "1.25"]]
+  employee: "11"
+  credit: "5.60"
+  applied: "1.25"
+  basic: "17.48"
+  cash: "0"
+  binding: [federal_dbra]
+- name: "SPEC §5.1 — employee cash and credit absorb the Ch. 55 fringe"
+  layers: [[govguam_ch55, "17", "2"]]
+  employee: "18.50"
+  credit: "0.50"
+  applied: "0.50"
+  basic: "18.50"
+  cash: "0"
+  binding: []
+- name: "RESEARCH §1.9, J2 — Carpenter cash fringe on every hour"
+  layers: [[federal_dbra, "17.48", "1.25"]]
+  employee: "11"
+  hours: "16"
+  basic: "17.48"
+  cash: "1.25"
+  cash_amount: "20.00"
+  binding: [federal_dbra]
+- name: "SPEC J2 — Laborer on the same heavy construction schedule"
+  layers: [[federal_dbra, "11.45", "0"]]
+  employee: "11"
+  hours: "20"
+  basic: "11.45"
+  cash: "0"
+  binding: [federal_dbra]
+- name: "SPEC J2 — private shop work carries no WD credit"
+  layers: []
+  employee: "15"
+  credit: "2.50"
+  hours: "10"
+  basic: "15"
+  cash: "0"
+  binding: []
+- name: "SPEC §5.2 step 7 — keep fractional cents through multiplication"
+  layers: [[federal_dbra, "17.1234", "1.2345"]]
+  employee: "17.1235"
+  credit: "0.0002"
+  applied: "0.0002"
+  hours: "0.1234"
+  basic: "17.1235"
+  cash: "1.2342"
+  cash_amount: "0.15230028"
+  binding: [federal_dbra]

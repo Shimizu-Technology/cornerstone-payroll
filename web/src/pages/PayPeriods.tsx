@@ -1,6 +1,8 @@
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { PriorProviderHistoryNotice, PriorProviderHistoryRecordedNotice } from '@/components/payroll/PriorProviderHistoryNotice';
 import { PaydayTimingWarning } from '@/components/payroll/PaydayTimingWarning';
+import { PaydayRuleNotice } from '@/components/payroll/PaydayRuleNotice';
+import { paydayNeedsConfirmation } from '@/lib/payday-rule';
 import { TaxYearWarning } from '@/components/settings/TaxYearWarning';
 import { PayrollCommitDialog } from '@/components/payroll/PayrollCommitDialog';
 import { PayrollCalculationIssues, type PayrollCalculationFailure } from '@/components/payroll/PayrollCalculationIssues';
@@ -9,6 +11,7 @@ import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, typ
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { AlertCircle, Ellipsis, LockKeyhole, Search } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
+import { ListRowsSkeleton, LoadingRegion, UpdatingIndicator } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
@@ -39,13 +42,17 @@ import { formatCurrency, formatGuamDateTimeShort, payPeriodStatusConfig } from '
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
+import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { needsSourceCoverageAcknowledgement } from '@/lib/payroll-source-coverage';
 import { parsePayRunYear } from '@/lib/pay-run-filters';
 import { correctionRunPath, currentAppPath, importedPayRunPath, payRunPath, type PayRunWorkspaceTab } from '@/lib/routes';
-import { ApiError, companiesApi, payrollHistoryApi, payPeriodsApi, payScheduleSettingsApi, type PayrollCommitSnapshot, type PayrollGoLiveGateState, type PayrollHistoryRecord } from '@/services/api';
+import { ApiError, companiesApi, payrollHistoryApi, payPeriodsApi, payScheduleSettingsApi, type PaydayDecision, type PayrollCommitSnapshot, type PayrollGoLiveGateState, type PayrollHistoryRecord } from '@/services/api';
 import type { PayPeriod, PayRunPurpose } from '@/types';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
+import { describeNthWeekdayShort } from '@/lib/nthWeekdaySchedule';
+
+const PAY_PERIODS_POLL_MS = 60_000;
 
 const RUN_PURPOSE_LABELS: Record<PayRunPurpose, string> = {
   regular: 'Regular payroll',
@@ -62,6 +69,8 @@ interface PayPeriodMobileCardProps {
   readOnly: boolean;
   commitBlocked: boolean;
   actionInFlight: string | null;
+  /** The row is from before a refresh still in flight; nothing on it may act. */
+  stale: boolean;
   onView: () => void;
   onEdit: () => void;
   onDelete: () => void;
@@ -76,6 +85,7 @@ function PayPeriodMobileCard({
   readOnly,
   commitBlocked,
   actionInFlight,
+  stale,
   onView,
   onEdit,
   onDelete,
@@ -129,17 +139,17 @@ function PayPeriodMobileCard({
         />
       </div>
       <MobileCardActions>
-        <Button variant="outline" size="sm" onClick={onView}>View</Button>
-        {!readOnly && period.capabilities.edit && <Button variant="ghost" size="sm" onClick={onEdit}>Edit</Button>}
-        {!readOnly && period.capabilities.delete && <Button variant="ghost" size="sm" className="text-danger-700" onClick={onDelete} disabled={actionInFlight !== null}>Delete</Button>}
-        {!readOnly && period.capabilities.enter_hours && <Button size="sm" onClick={onEnterHours}>Enter hours</Button>}
+        <Button variant="outline" size="sm" onClick={onView} disabled={stale}>View</Button>
+        {!readOnly && period.capabilities.edit && <Button variant="ghost" size="sm" onClick={onEdit} disabled={stale}>Edit</Button>}
+        {!readOnly && period.capabilities.delete && <Button variant="ghost" size="sm" className="text-danger-700" onClick={onDelete} disabled={stale || actionInFlight !== null}>Delete</Button>}
+        {!readOnly && period.capabilities.enter_hours && <Button size="sm" onClick={onEnterHours} disabled={stale}>Enter hours</Button>}
         {!readOnly && period.capabilities.run && period.status === 'calculated' && (
           <>
-            <Button variant="outline" size="sm" onClick={onRun} disabled={actionInFlight !== null}>Recalculate</Button>
-            {period.capabilities.approve && <Button size="sm" onClick={onApprove} disabled={actionInFlight !== null}>Approve</Button>}
+            <Button variant="outline" size="sm" onClick={onRun} disabled={stale || actionInFlight !== null}>Recalculate</Button>
+            {period.capabilities.approve && <Button size="sm" onClick={onApprove} disabled={stale || actionInFlight !== null}>Approve</Button>}
           </>
         )}
-        {!readOnly && !commitBlocked && period.capabilities.commit && <Button size="sm" onClick={onCommit} disabled={actionInFlight !== null}>Commit</Button>}
+        {!readOnly && !commitBlocked && period.capabilities.commit && <Button size="sm" onClick={onCommit} disabled={stale || actionInFlight !== null}>Commit</Button>}
         {readOnly && <Badge variant="default"><LockKeyhole className="mr-2 h-3 w-3" />Read only</Badge>}
       </MobileCardActions>
       </MobileRecordCard>
@@ -167,7 +177,7 @@ export function PayPeriods() {
   const [payPeriods, setPayPeriods] = useState<PayrollHistoryRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
-  const { dismiss: dismissFeedback } = useFeedback();
+  const { dismiss: dismissFeedback, notify } = useFeedback();
   const [deleteSuccess, setDeleteSuccess] = useState<string | null>(null);
   const [deletingPeriod, setDeletingPeriod] = useState<PayPeriod | null>(null);
   const [commitReview, setCommitReview] = useState<PayPeriod | null>(null);
@@ -218,23 +228,18 @@ export function PayPeriods() {
   const createDatesEditedRef = useRef(false);
   const checkSettingsRequestIdRef = useRef(0);
   const mutationGenerationRef = useRef(0);
-  const loadPayPeriodsRef = useRef<(silent?: boolean) => Promise<void>>(async (): Promise<void> => undefined);
+  const loadPayPeriodsRef = useRef<(silent?: boolean, options?: { background?: boolean; signal?: AbortSignal }) => Promise<void>>(async (): Promise<void> => undefined);
 
   const [createError, setCreateError, createErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [editError, setEditError, editErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
 
+  // A filter, sort or page change keeps this client's rows on screen, marked as
+  // updating, until the new page arrives. A client switch still clears them.
   useLayoutEffect((): void => {
     payPeriodViewKeyRef.current = payPeriodViewKey;
     loadRequestIdRef.current += 1;
     setLoading(true);
-    setPayPeriods([]);
-    setStatusCounts({});
-    setTotalPages(0);
-    setYears([]);
-    setGoLiveGate(null);
-    setUnconfirmedChanges(null);
-    setHistoryAvailable(false);
-    setPayPeriodCompanyId(null);
+    setActionPeriodKey(null);
   }, [payPeriodViewKey]);
 
   useLayoutEffect((): void => {
@@ -270,7 +275,13 @@ export function PayPeriods() {
   const [checkSettingsError, setCheckSettingsError] = useState<string | null>(null);
   const [scheduleContext, setScheduleContext] = useState<string>('Loading this client’s pay-schedule rules…');
   const [actionInFlight, setActionInFlight] = useState<string | null>(null);
+  // Rows on screen during a refresh are from before it; no money action may start from them.
+  const refreshingRef = useRef(false);
   const [editingPayPeriod, setEditingPayPeriod] = useState<PayrollHistoryRecord | null>(null);
+  const [createPaydayDecision, setCreatePaydayDecision] = useState<PaydayDecision | null>(null);
+  const [createPayDateConfirmed, setCreatePayDateConfirmed] = useState(false);
+  const [editPaydayDecision, setEditPaydayDecision] = useState<PaydayDecision | null>(null);
+  const [editPayDateConfirmed, setEditPayDateConfirmed] = useState(false);
   const [formData, setFormData] = useState({
     start_date: '',
     end_date: '',
@@ -301,7 +312,11 @@ export function PayPeriods() {
   };
 
   // Load pay periods
-  const loadPayPeriods = useCallback(async (silent = false): Promise<void> => {
+  const loadPayPeriods = useCallback(async (
+    silent = false,
+    options?: { background?: boolean; signal?: AbortSignal },
+  ): Promise<void> => {
+    const background = Boolean(options?.background);
     const requestedCompanyId = activeCompanyId;
     const requestedViewKey = payPeriodViewKey;
     if (
@@ -325,8 +340,8 @@ export function PayPeriods() {
     }
 
     try {
-      if (!silent) setLoading(true);
-      setError(null);
+      if (!silent && !background) setLoading(true);
+      if (!background) setError(null);
       if (!requestedCompanyId) throw new Error('Select a company to view payroll.');
       const response = await payrollHistoryApi.list({
         page,
@@ -338,7 +353,7 @@ export function PayPeriods() {
         direction: sortDirection,
         source: sourceFilter,
       }, requestedCompanyId);
-      if (!isCurrentRequest()) return;
+      if (options?.signal?.aborted || !isCurrentRequest()) return;
       setPayPeriods(response.data);
       setStatusCounts(response.meta.statuses);
       setTotalPages(response.meta.total_pages);
@@ -350,7 +365,10 @@ export function PayPeriods() {
       payPeriodCompanyIdRef.current = requestedCompanyId;
       setPayPeriodCompanyId(requestedCompanyId);
     } catch (err) {
-      if (!isCurrentRequest()) return;
+      if (options?.signal?.aborted || !isCurrentRequest()) return;
+      if (background) {
+        throw err;
+      }
       if (!silent) {
         setPayPeriods([]);
         setStatusCounts({});
@@ -362,7 +380,7 @@ export function PayPeriods() {
       }
       setError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'Failed to load pay periods');
     } finally {
-      if (isCurrentRequest() && !silent) {
+      if (isCurrentRequest() && !silent && !background) {
         setLoading(false);
       }
     }
@@ -374,6 +392,23 @@ export function PayPeriods() {
   useEffect(() => {
     loadPayPeriods();
   }, [loadPayPeriods]);
+
+  useLiveRefresh({
+    intervalMs: PAY_PERIODS_POLL_MS,
+    enabled: Boolean(activeCompanyId) && payPeriodCompanyId === activeCompanyId,
+    paused:
+      loading
+      || isCreateOpen
+      || isEditOpen
+      || deletingPeriod !== null
+      || commitReview !== null
+      || actionPeriodKey !== null
+      || isSubmitting
+      || isEditSubmitting
+      || actionInFlight !== null,
+    resetKey: `${activeCompanyId ?? 'none'}:${payPeriodViewKey}`,
+    onRefresh: (signal) => loadPayPeriodsRef.current(true, { background: true, signal }),
+  });
 
   useEffect(() => {
     const state = location.state as { companySwitchNotice?: string } | null;
@@ -410,6 +445,10 @@ export function PayPeriods() {
       setCreateError('Starting check number must be numeric.');
       return;
     }
+    if (formData.run_purpose === 'regular' && paydayNeedsConfirmation(createPaydayDecision, formData.pay_date) && !createPayDateConfirmed) {
+      setCreateError('Confirm the pay date under Pay Date before creating this pay period.');
+      return;
+    }
 
     const isCurrentMutation = currentMutationGuard();
     try {
@@ -419,12 +458,14 @@ export function PayPeriods() {
       const created = await payPeriodsApi.create({
         ...formData,
         starting_check_number: startingCheckNumber,
-      });
+      }, createPayDateConfirmed);
       if (!isCurrentMutation()) return;
       setIsCreateOpen(false);
       if (created?.unconfirmed_contact_changes != null) setUnconfirmedChanges(created.unconfirmed_contact_changes);
       setCurrentNextCheckNumber(null);
       setFormData({ start_date: '', end_date: '', pay_date: '', starting_check_number: '', notes: '', run_purpose: 'regular', includes_base_salary: true, includes_recurring_items: true });
+      setCreatePayDateConfirmed(false);
+      notify({ tone: 'success', message: `Pay period created for ${formatDateRange(formData.start_date, formData.end_date)}.` });
       void loadPayPeriodsRef.current(true);
     } catch (err) {
       if (!isCurrentMutation()) return;
@@ -435,7 +476,7 @@ export function PayPeriods() {
   };
 
   const handleRunPayroll = async (id: number) => {
-    if (readOnlyWorkspace) return;
+    if (readOnlyWorkspace || refreshingRef.current) return;
     const isCurrentMutation = currentMutationGuard();
     try {
       setActionInFlight(`run-${id}`);
@@ -463,7 +504,7 @@ export function PayPeriods() {
   };
 
   const openEditModal = (period: PayrollHistoryRecord) => {
-    if (readOnlyWorkspace) return;
+    if (readOnlyWorkspace || refreshingRef.current) return;
     setEditingPayPeriod(period);
     setEditError(null);
     setError(null);
@@ -476,6 +517,7 @@ export function PayPeriods() {
       includes_base_salary: period.includes_base_salary,
       includes_recurring_items: period.includes_recurring_items,
     });
+    setEditPayDateConfirmed(false);
     setIsEditOpen(true);
   };
 
@@ -490,6 +532,14 @@ export function PayPeriods() {
     }
     if (editFormData.pay_date < editFormData.end_date) {
       setEditError('Pay date must be on or after end date');
+      return;
+    }
+    // A draft that becomes a regular run is re-checked like a date change (PayPeriodGuard).
+    const editDatesChanged = editFormData.start_date !== editingPayPeriod.start_date ||
+      editFormData.end_date !== editingPayPeriod.end_date || editFormData.pay_date !== editingPayPeriod.pay_date ||
+      editFormData.run_purpose !== editingPayPeriod.run_purpose;
+    if (editDatesChanged && paydayNeedsConfirmation(editPaydayDecision, editFormData.pay_date) && !editPayDateConfirmed) {
+      setEditError('Confirm the pay date under Pay Date before saving.');
       return;
     }
 
@@ -517,11 +567,13 @@ export function PayPeriods() {
               end_date: editFormData.end_date,
               pay_date: editFormData.pay_date,
               notes: editFormData.notes,
-            }
+            },
+        editPayDateConfirmed
       );
       if (!isCurrentMutation()) return;
       setIsEditOpen(false);
       setEditingPayPeriod(null);
+      notify({ tone: 'success', message: 'Pay period updated.' });
       void loadPayPeriodsRef.current(true);
     } catch (err) {
       if (!isCurrentMutation()) return;
@@ -532,13 +584,16 @@ export function PayPeriods() {
   };
 
   const handleApprove = async (id: number) => {
-    if (readOnlyWorkspace) return;
+    if (readOnlyWorkspace || refreshingRef.current) return;
     const isCurrentMutation = currentMutationGuard();
     try {
       setActionInFlight(`approve-${id}`);
       setError(null);
-      await payPeriodsApi.approve(id);
+      const approved = await payPeriodsApi.approve(id);
       if (!isCurrentMutation()) return;
+      notify({ tone: 'success', message: approved?.pay_period?.client_payroll_approval_required && approved.pay_period.payroll_review?.published_at
+        ? 'Payroll approved. Sent to the client for approval.'
+        : 'Payroll approved.' });
       void loadPayPeriodsRef.current(true);
     } catch (err) {
       if (!isCurrentMutation()) return;
@@ -551,7 +606,7 @@ export function PayPeriods() {
   // Load the run fresh so the commit review shows current check numbering
   // and warnings, the same dialog the pay run itself uses.
   const handleCommit = async (id: number) => {
-    if (readOnlyWorkspace || actionInFlight !== null) return;
+    if (readOnlyWorkspace || refreshingRef.current || actionInFlight !== null) return;
     const isCurrentMutation = currentMutationGuard();
     try {
       setActionInFlight(`commit-details-${id}`);
@@ -576,6 +631,7 @@ export function PayPeriods() {
       await payPeriodsApi.commit(id, snapshot);
       if (!isCurrentMutation()) return;
       setCommitReview(null);
+      notify({ tone: 'success', message: 'Payroll committed. This pay run is now final.' });
       void loadPayPeriodsRef.current(true);
     } catch (err) {
       if (!isCurrentMutation()) return;
@@ -586,7 +642,7 @@ export function PayPeriods() {
   };
 
   const openDeleteDialog = async (id: number) => {
-    if (readOnlyWorkspace || actionInFlight !== null) return;
+    if (readOnlyWorkspace || refreshingRef.current || actionInFlight !== null) return;
     const isCurrentMutation = currentMutationGuard();
     try {
       setActionInFlight(`delete-details-${id}`);
@@ -631,7 +687,10 @@ export function PayPeriods() {
       await payPeriodsApi.delete(id);
       if (!isCurrentMutation()) return;
       setPayPeriods((prev) => prev.filter((period) => period.key !== `native:${id}`));
-      setDeleteSuccess(`Deleted ${deletedRunName}.`);
+      // Raised through the same hook that clears it when the next delete opens.
+      const deletedMessage = `Deleted ${deletedRunName}.`;
+      setDeleteSuccess(deletedMessage);
+      notify({ tone: 'success', message: deletedMessage });
       setDeletingPeriod(null);
       setDeleteAcknowledged(false);
       void loadPayPeriodsRef.current(true);
@@ -682,6 +741,60 @@ export function PayPeriods() {
         return;
       }
 
+      if (schedule.period_rule === 'semimonthly_nth_weekdays') {
+        const suggested = response.pay_schedule_settings.suggested_period;
+        const startIso = suggested?.start_date ?? '';
+        const endIso = suggested?.end_date ?? '';
+        let selectedPayDate = suggested?.pay_date ?? '';
+
+        if (!startIso || !endIso) {
+          if (!createDatesEditedRef.current) {
+            setFormData((current) => ({ ...current, start_date: '', end_date: '', pay_date: '' }));
+            setScheduleContext(`${confirmation}: no scheduled pay period is available for this date. Enter and verify the pay period dates manually.`);
+          } else {
+            setScheduleContext(`${confirmation}: your entered dates were kept.`);
+          }
+          return;
+        }
+
+        let ruleMoved = false;
+        try {
+          const proposal = await payScheduleSettingsApi.paydayProposal(startIso, endIso);
+          if (!isCurrentRequest()) return;
+          if (proposal.payday_decision) {
+            ruleMoved = proposal.payday_decision.pay_on !== proposal.payday_decision.scheduled_on;
+            selectedPayDate = proposal.payday_decision.pay_on;
+          }
+        } catch {
+          if (!isCurrentRequest()) return;
+        }
+
+        if (!createDatesEditedRef.current) {
+          setFormData((current) => ({
+            ...current,
+            start_date: startIso,
+            end_date: endIso,
+            pay_date: selectedPayDate,
+          }));
+          if (!isComparisonOnlyPayDate(selectedPayDate)) void loadCurrentNextCheckNumber();
+          const shortPair = describeNthWeekdayShort(
+            schedule.semimonthly_first_ordinal,
+            schedule.semimonthly_second_ordinal,
+            schedule.semimonthly_weekday,
+          );
+          setScheduleContext(
+            ruleMoved
+              ? `${confirmation}: dates filled from your schedule. Pay date moved for a bank holiday — check Pay Date below.`
+              : shortPair
+                ? `${confirmation}: dates filled from your schedule (${shortPair}).`
+                : `${confirmation}: dates filled from your schedule.`,
+          );
+        } else {
+          setScheduleContext(`${confirmation}: your entered dates were kept.`);
+        }
+        return;
+      }
+
       const today = new Date(`${guamBusinessDate()}T12:00:00`);
       let startDate: Date;
       let endDate: Date;
@@ -717,7 +830,22 @@ export function PayPeriods() {
         : null;
       if (payDate && schedule.pay_date_rule === 'days_after_period_end') payDate.setDate(endDate.getDate() + (schedule.pay_date_offset_days ?? 0));
 
-      const selectedPayDate = payDate ? toDateInput(payDate) : '';
+      let selectedPayDate = payDate ? toDateInput(payDate) : '';
+      let ruleMoved = false;
+      if (selectedPayDate) {
+        // The company's weekend and holiday rule decides the offered date; the
+        // payday notice under Pay Date says why and asks for any confirmation.
+        try {
+          const proposal = await payScheduleSettingsApi.paydayProposal(toDateInput(startDate), toDateInput(endDate));
+          if (!isCurrentRequest()) return;
+          if (proposal.payday_decision) {
+            ruleMoved = proposal.payday_decision.pay_on !== selectedPayDate;
+            selectedPayDate = proposal.payday_decision.pay_on;
+          }
+        } catch {
+          if (!isCurrentRequest()) return;
+        }
+      }
       if (!createDatesEditedRef.current) {
         setFormData((current) => ({
           ...current,
@@ -727,7 +855,7 @@ export function PayPeriods() {
         }));
         if (!isComparisonOnlyPayDate(selectedPayDate)) void loadCurrentNextCheckNumber();
       }
-      setScheduleContext(`${confirmation}: ${schedule.frequency} boundary rule applied${schedule.pay_date_rule === 'semimonthly_15th_and_month_end' ? '; scheduled paydays are the 15th and month end, including weekends and holidays' : payDate ? ' with the configured pay-date offset' : '; enter the pay date manually'}.`);
+      setScheduleContext(`${confirmation}: ${schedule.frequency} boundary rule applied${schedule.pay_date_rule === 'semimonthly_15th_and_month_end' ? '; scheduled paydays are the 15th and month end' : payDate ? ' with the configured pay-date offset' : '; enter the pay date manually'}${ruleMoved ? '; the payday rule moved the pay date (see Pay Date)' : ''}.`);
     } catch {
       if (!isCurrentRequest()) return;
       if (!createDatesEditedRef.current) {
@@ -835,6 +963,8 @@ export function PayPeriods() {
   );
   const companyStatusCounts = payPeriodCompanyId === activeCompanyId ? statusCounts : {};
   const visiblePayPeriods = companyPayPeriods;
+  const refreshing = loading && visiblePayPeriods.length > 0;
+  refreshingRef.current = refreshing;
   const recordDestination = (period: PayrollHistoryRecord, tab: PayRunWorkspaceTab): string => {
     if (period.record_type === 'imported' && activeCompanyId) {
       return importedPayRunPath(activeCompanyId, period.id, { returnTo });
@@ -845,7 +975,7 @@ export function PayPeriods() {
   return (
     <div>
       <Header
-        title="Pay Periods"
+        title="Pay periods"
         description="Choose a pay period to review its employees, totals and next step. Imported prior-provider history is read-only."
         actions={
           readOnlyWorkspace || trainingReplayWorkspace || recordedHistoryCount !== null ? undefined : (
@@ -867,7 +997,7 @@ export function PayPeriods() {
           </div>
         )}
         {unconfirmedChanges !== null && activeCompanyId && (
-          <div className="rounded-lg border border-neutral-200 bg-white p-3 text-sm text-neutral-700">
+          <div className="mb-4 rounded-lg border border-neutral-200 bg-white p-3 text-sm text-neutral-700">
             {unconfirmedChanges > 0 && <span className="mr-2">{contactChangeWarning(unconfirmedChanges)}</span>}
             <Link className="font-medium text-primary-700 underline" to={confirmationPath}>Changes to confirm</Link>
           </div>
@@ -886,7 +1016,6 @@ export function PayPeriods() {
           </div>
         )}
         {/* Error display */}
-        {deleteSuccess && <ActionFeedback tone="success" message={deleteSuccess} />}
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
         {calculationResult && <ActionFeedback tone={calculationResult.failed ? 'error' : 'success'} message={calculationResult.summary}>
           <p>{calculationResult.summary}</p>
@@ -910,25 +1039,31 @@ export function PayPeriods() {
           </div>
         )}
 
-        {/* Status filter tabs */}
-        <div className="mb-4 flex flex-wrap gap-2 pb-1">
-          <Button
-            variant={statusFilter === undefined ? 'primary' : 'outline'}
-            size="sm"
-            onClick={() => updateViewParam('status')}
-          >
-            All ({Object.values(companyStatusCounts).reduce((a, b) => a + b, 0)})
-          </Button>
-          {(['draft', 'calculated', 'approved', 'committed', 'locked'] as const).map((status) => (
+        {/* Status filter tabs: one row that scrolls sideways when it doesn't fit */}
+        <div className="mb-4">
+          <div role="group" aria-label="Filter pay periods by status" data-scroll-row className="-m-2 flex flex-nowrap gap-2 overflow-x-auto p-2">
             <Button
-              key={status}
-              variant={statusFilter === status ? 'primary' : 'outline'}
+              variant={statusFilter === undefined ? 'primary' : 'outline'}
               size="sm"
-              onClick={() => updateViewParam('status', status)}
+              className="shrink-0"
+              aria-pressed={statusFilter === undefined}
+              onClick={() => updateViewParam('status')}
             >
-              {status === 'locked' ? 'Imported & locked' : payPeriodStatusConfig[status]?.label || status} ({companyStatusCounts[status] || 0})
+              All ({Object.values(companyStatusCounts).reduce((a, b) => a + b, 0)})
             </Button>
-          ))}
+            {(['draft', 'calculated', 'approved', 'committed', 'locked'] as const).map((status) => (
+              <Button
+                key={status}
+                variant={statusFilter === status ? 'primary' : 'outline'}
+                size="sm"
+                className="shrink-0"
+                aria-pressed={statusFilter === status}
+                onClick={() => updateViewParam('status', status)}
+              >
+                {status === 'locked' ? 'Imported & locked' : payPeriodStatusConfig[status]?.label || status} ({companyStatusCounts[status] || 0})
+              </Button>
+            ))}
+          </div>
         </div>
 
         <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -993,9 +1128,12 @@ export function PayPeriods() {
         </div>
 
         {/* Pay Period Table */}
+        <div className="mb-2 flex min-h-6 justify-end"><UpdatingIndicator active={refreshing} /></div>
         <Card>
-          {loading ? (
-            <div className="p-8 text-center text-neutral-600">Loading...</div>
+          {loading && !refreshing ? (
+            <LoadingRegion label="Loading pay periods" className="px-4 py-1 sm:px-6">
+              <ListRowsSkeleton rows={5} />
+            </LoadingRegion>
           ) : visiblePayPeriods.length === 0 ? (
             <div className="p-8 text-center text-neutral-600">
               {searchTerm
@@ -1009,7 +1147,8 @@ export function PayPeriods() {
                     : 'No pay periods found. Create your first pay period to get started.'}
             </div>
           ) : (
-            <>
+            <div aria-busy={refreshing || undefined}>
+              <div inert={refreshing} className={`transition-opacity duration-150 motion-reduce:transition-none ${refreshing ? 'opacity-60' : ''}`}>
               <div className="space-y-3 p-3 sm:hidden">
                 {visiblePayPeriods.map((period) => (
                   <PayPeriodMobileCard
@@ -1018,6 +1157,7 @@ export function PayPeriods() {
                     readOnly={readOnlyWorkspace || period.test_workspace_role === 'baseline'}
                     commitBlocked={trainingReplayWorkspace || Boolean(period.parallel_run)}
                     actionInFlight={actionInFlight}
+                    stale={refreshing}
                     onView={() => navigate(recordDestination(period, 'overview'))}
                     onEnterHours={() => navigate(recordDestination(period, 'work'))}
                     onEdit={() => openEditModal(period)}
@@ -1120,19 +1260,19 @@ export function PayPeriods() {
                       </TableCell>
                       <TableCell className={`sticky right-0 z-10 w-[140px] min-w-[140px] border-l border-neutral-200 text-right shadow-[-12px_0_18px_-14px_rgba(15,23,42,0.45)] ${rowTone}`}>
                         <div className="flex items-center justify-end gap-1">
-                          <Button variant="outline" size="sm" onClick={() => navigate(recordDestination(period, 'overview'))}>View</Button>
+                          <Button variant="outline" size="sm" disabled={refreshing} onClick={() => navigate(recordDestination(period, 'overview'))}>View</Button>
                           {!periodReadOnly && (period.capabilities.edit || period.capabilities.delete
                             || period.capabilities.enter_hours || (period.capabilities.run && period.status === 'calculated')
                             || (!commitBlocked && period.capabilities.commit)) && (
                             <Button variant="ghost" size="sm" aria-label={`More actions for ${formatDateRange(period.start_date, period.end_date)}`}
-                              onClick={() => setActionPeriodKey(period.key)}>
+                              disabled={refreshing} onClick={() => setActionPeriodKey(period.key)}>
                               <Ellipsis className="h-4 w-4" aria-hidden="true" />
                             </Button>
                           )}
                         </div>
                         {period.parallel_run && <Badge variant="info">Cannot commit</Badge>}
                         {periodReadOnly && <Badge variant="default">Read only</Badge>}
-                        {actionPeriodKey === period.key && !periodReadOnly && (
+                        {actionPeriodKey === period.key && !periodReadOnly && !refreshing && (
                           <Dialog open onOpenChange={(open) => { if (!open) setActionPeriodKey(null); }}>
                             <DialogContent>
                               <DialogTitle>Pay period actions</DialogTitle>
@@ -1175,7 +1315,8 @@ export function PayPeriods() {
                   </TableBody>
                 </Table>
               </div>
-            </>
+              </div>
+            </div>
           )}
         </Card>
 
@@ -1383,6 +1524,7 @@ export function PayPeriods() {
                       pay_date: payDate,
                       starting_check_number: comparisonOnly ? '' : formData.starting_check_number,
                     });
+                    setCreatePayDateConfirmed(false);
                     if (!comparisonOnly && currentNextCheckNumber == null && !loadingCheckSettings) {
                       void loadCurrentNextCheckNumber();
                     }
@@ -1391,6 +1533,10 @@ export function PayPeriods() {
                 />
               </div>
               <PaydayTimingWarning endDate={formData.end_date} payDate={formData.pay_date} regular={formData.run_purpose === 'regular'} />
+              <PaydayRuleNotice startDate={formData.start_date} endDate={formData.end_date} payDate={formData.pay_date}
+                regular={formData.run_purpose === 'regular'} confirmed={createPayDateConfirmed}
+                onConfirmedChange={setCreatePayDateConfirmed} onDecision={setCreatePaydayDecision}
+                onUseDate={(date) => { createDatesEditedRef.current = true; setFormData((current) => ({ ...current, pay_date: date })); setCreatePayDateConfirmed(false); }} />
               {!comparisonOnlyForSelectedPayDate && <div className="space-y-2">
                 <Label htmlFor="starting_check_number">Starting Check Number (optional)</Label>
                 <Input
@@ -1509,11 +1655,15 @@ export function PayPeriods() {
                   id="edit_pay_date"
                   type="date"
                   value={editFormData.pay_date}
-                  onChange={(e) => setEditFormData({ ...editFormData, pay_date: e.target.value })}
+                  onChange={(e) => { setEditFormData({ ...editFormData, pay_date: e.target.value }); setEditPayDateConfirmed(false); }}
                   required
                 />
                 <PaydayTimingWarning endDate={editFormData.end_date} payDate={editFormData.pay_date}
                   regular={editFormData.run_purpose === 'regular' && editingPayPeriod?.cycle !== 'supplemental' && editingPayPeriod?.correction_status !== 'correction'} />
+                <PaydayRuleNotice startDate={editFormData.start_date} endDate={editFormData.end_date} payDate={editFormData.pay_date}
+                  regular={editFormData.run_purpose === 'regular' && editingPayPeriod?.cycle !== 'supplemental' && editingPayPeriod?.correction_status !== 'correction'}
+                  confirmed={editPayDateConfirmed} onConfirmedChange={setEditPayDateConfirmed} onDecision={setEditPaydayDecision}
+                  onUseDate={(date) => { setEditFormData((current) => ({ ...current, pay_date: date })); setEditPayDateConfirmed(false); }} />
                 {editingPayPeriod?.status !== 'draft' && (
                   editFormData.start_date !== editingPayPeriod?.start_date ||
                   editFormData.end_date !== editingPayPeriod?.end_date ||

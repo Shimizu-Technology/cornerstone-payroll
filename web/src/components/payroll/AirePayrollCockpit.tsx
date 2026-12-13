@@ -1399,7 +1399,7 @@ function AirePayrollCockpitWorkspace({
         dismissOnEscape={!busy}
       >
         {correction && (
-          <DialogContent className="relative max-h-[90vh] max-w-2xl overflow-y-auto rounded-2xl p-5 sm:p-6">
+          <DialogContent className="relative max-h-[90dvh] max-w-2xl overflow-y-auto rounded-2xl p-5 sm:p-6">
             <DialogHeader className="pr-10 text-left">
               <DialogTitle className="font-display font-bold text-neutral-950">Correct time in time tracking</DialogTitle>
               <DialogDescription className="leading-6 text-neutral-600">

@@ -1,7 +1,20 @@
 # frozen_string_literal: true
 
 module ModuleSwitch
+  # docs/certified-payroll/BUILD_PLAN.md CP-0.1. Parent switch for the
+  # certified payroll add-on; demo-only until the real-client release (CP-5.3).
+  CERTIFIED_PAYROLL_KEY = "payroll.certified_payroll"
   FILING_CORRECTIONS_AND_NOTICES_KEY = "payroll.filing_corrections_and_notices"
+  FIRM_OPS_KEY = "payroll.firm_ops"
+  # docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8. A general client feature, so
+  # it doesn't join NEW_SHAPE_DEMO_ONLY_KEYS.
+  LOAN_DEDUCTION_SCHEDULES_KEY = "payroll.loan_deduction_schedules"
+  # Prior-provider history for more than one tax year (M4.5 Phase 3). Off by
+  # default; history recorded while it is on keeps needing client
+  # administration to activate or reverse after it is turned off.
+  REGISTER_IMPORT_KEY = "payroll.register_import"
+  WEBSITE_PUBLISHING_KEY = "company.website.publishing"
+  WEBSITE_ISOLATION_BLOCKER = "Website data isolation isn't ready, so Website publishing can't be turned on."
 
   KEYS = %w[
     hr.checklists
@@ -23,15 +36,24 @@ module ModuleSwitch
     payroll.remittance_client_view
     payroll.remittance_queue
     payroll.filing_corrections_and_notices
+    payroll.register_import
     timekeeping.phone_clock
+    payroll.firm_ops
+    payroll.loan_deduction_schedules
+    company.website.publishing
+    payroll.certified_payroll
     timekeeping.cutoff_controls
   ].freeze
 
   # Switch keys acquired in canonical sorted order at payroll commit, corrective
   # paycheck, rollback, and demo-seed transaction entry before PayPeriod locks.
+  # payroll.firm_ops is included so fulfillment step generation reads a
+  # switch state that a concurrent turn-off cannot change underneath it.
   PAYROLL_LIFECYCLE_LOCK_KEYS = [
-    FILING_CORRECTIONS_AND_NOTICES_KEY
-  ].freeze
+    FILING_CORRECTIONS_AND_NOTICES_KEY,
+    FIRM_OPS_KEY,
+    LOAN_DEDUCTION_SCHEDULES_KEY
+  ].sort.freeze
 
   PARENTS = {
     "hr.checklists.client_view" => "hr.checklists",
@@ -52,26 +74,41 @@ module ModuleSwitch
     "Staff checklists", "Client checklists", "Paper I-9 dates", "New-hire reporting", "Policies",
     "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue",
-    "Corrected filings, notices & commit receipts", "Phone clock", "Timekeeping cutoff notices & reminders"
+    "Corrected filings, notices & commit receipts", "Register import across tax years", "Phone clock",
+    "Run deadlines & cycle reminders", "Scheduled loan deductions", "Website publishing", "Certified payroll",
+    "Timekeeping cutoff notices & reminders"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
-  DEMO_ONLY_KEYS = %w[timekeeping.phone_clock timekeeping.cutoff_controls].freeze
-  DEMO_ONLY_KEY_BLOCKER = "This timekeeping module is available for demo companies only during Phase 1."
+  LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER =
+    "Confirm an automatic pay schedule for this client before turning on scheduled loan deductions."
+  DEMO_ONLY_KEY_BLOCKERS = {
+    "timekeeping.phone_clock" => "Phone clock is available for demo companies only during Phase 1.",
+    "timekeeping.cutoff_controls" => "Timekeeping cutoff notices are available for demo companies only during Phase 1.",
+    CERTIFIED_PAYROLL_KEY => "Certified payroll is available for demo companies only until release."
+  }.freeze
+  DEMO_ONLY_KEYS = DEMO_ONLY_KEY_BLOCKERS.keys.freeze
+  # Demo-only keys the organization's practice company may use inside the
+  # isolated Oregon rehearsal (RehearsalDeployment.rehearsal_time_history_allowed?),
+  # where p4.07 imports Tax staff time history (#841). Nowhere else.
+  REHEARSAL_PRACTICE_KEYS = [ "timekeeping.phone_clock" ].freeze
   DEMO_SETUP_REASON = "Demo company setup"
   DEMO_ONLY_ACTIVATION_ERROR = "Demo activation is allowed only for demo companies"
-  NEW_SHAPE_DEMO_ONLY_KEYS = [ FILING_CORRECTIONS_AND_NOTICES_KEY ].freeze
+  NEW_SHAPE_DEMO_ONLY_KEYS = [ FILING_CORRECTIONS_AND_NOTICES_KEY, FIRM_OPS_KEY, REGISTER_IMPORT_KEY ].freeze
   NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR = "This module can only be enabled on a new-shape demo company"
 
   # Turning these on needs the admin's own second factor verified within
   # MfaPolicy::STEP_UP_MAX_AGE_MINUTES, with no first-factor fallback while
   # REQUIRE_MFA is off. Not an activation blocker: the admin can verify and
   # retry (CompanyModuleSwitchesController answers with Clerk's prompt).
-  SECOND_FACTOR_KEYS = %w[hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads].freeze
+  SECOND_FACTOR_KEYS = %W[hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads #{CERTIFIED_PAYROLL_KEY}].freeze
 
   # Keys whose behaviour ships in a later update. They can be turned on, and
   # the status shows this note until the behaviour arrives.
-  NOTES = {}.freeze
+  NOTES = {
+    LOAN_DEDUCTION_SCHEDULES_KEY => "Not usable yet: screens and calculations arrive in follow-up releases.",
+    CERTIFIED_PAYROLL_KEY => "Not usable yet: screens arrive in follow-up releases."
+  }.freeze
 
   CHECKS = {
     "hr.checklists.client_view" => { "staff_script" => "Staff checklist walkthrough passed for this client" },
@@ -94,7 +131,17 @@ module ModuleSwitch
     },
     "payroll.remittance_recording" => { "payer" => "Approved payer for each recipient" },
     "payroll.remittance_tax_dates" => { "deposit_schedule" => "Confirmed deposit schedule" },
-    "payroll.remittance_client_view" => { "recording_period" => "Full pay period with remittance recording in use" }
+    "payroll.remittance_client_view" => { "recording_period" => "Full pay period with remittance recording in use" },
+    LOAN_DEDUCTION_SCHEDULES_KEY => {
+      "pay_schedule" => "Confirmed automatic pay schedule reviewed for this client",
+      "demo_script" => "Demo test payroll script passed (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §10)"
+    },
+    CERTIFIED_PAYROLL_KEY => {
+      "pay_schedule" => "Confirmed pay schedule meets each project regime's weekly-pay rule",
+      "workweek" => "Confirmed workweek",
+      "certifying_official" => "Named certifying official with two-step sign-in set up",
+      "demo_script" => "Certified payroll demo rehearsal passed"
+    }
   }.freeze
 
   class Error < StandardError; end
@@ -119,11 +166,26 @@ module ModuleSwitch
       DEMO_ONLY_KEYS.include?(key)
     end
 
+    def demo_only_blocker(key)
+      DEMO_ONLY_KEY_BLOCKERS.fetch(key)
+    end
+
     def key_allowed_for_company?(company, key)
       return false unless company.present? && !company.practice_copy?
-      return company.demo? if demo_only_key?(key)
+      return !demo_only_refused?(company, key) if demo_only_key?(key)
 
       true
+    end
+
+    # A demo-only key on a company that isn't a demo, outside the rehearsal
+    # practice company exception.
+    def demo_only_refused?(company, key)
+      demo_only_key?(key) && !company.demo? && !rehearsal_practice_key?(company, key)
+    end
+
+    def rehearsal_practice_key?(company, key)
+      REHEARSAL_PRACTICE_KEYS.include?(key) && RehearsalDeployment.rehearsal_time_history_allowed? &&
+        Timekeeping::PracticeChoices.practice_company?(company)
     end
 
     def on?(company, key)
@@ -341,7 +403,8 @@ module ModuleSwitch
       reason = reason.strip if reason.is_a?(String)
       raise Invalid, "Enter a reason of up to 500 characters" unless reason.is_a?(String) && reason.present? && reason.length <= 500
 
-      transition(company, key, actor, expected_id, currently_on: true) do |activation, _locked_company|
+      transition(company, key, actor, expected_id, currently_on: true) do |activation, locked_company|
+        validate_turn_off!(locked_company, key)
         children = CompanyModuleSwitch.where(company_id: company.id, key: descendant_keys(key))
           .open.order(:id).lock.to_a
         now = Time.current
@@ -353,6 +416,25 @@ module ModuleSwitch
 
     def family_root_key(key)
       ancestor_keys(key).last || key
+    end
+
+    # The one blocker message for both the switch screen and turning on, so
+    # they can't disagree (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md R2-N4).
+    def loan_schedules_activation_blocker(company)
+      schedule = CompanyPaySchedule.for_date(company.id, PayrollBusinessClock.today)
+      return if schedule&.confirmed? && !schedule.manual_dates?
+
+      LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER
+    end
+
+    def website_publishing_activation_blocker(company)
+      return "Modules stay off in practice copies." if company.practice_copy?
+
+      RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)
+      nil
+    rescue RlsDatabase::IsolatedRuntimeNotReadyError, ActiveRecord::ActiveRecordError => error
+      Rails.logger.warn("[ModuleSwitch] Website isolation not ready: #{error.class}")
+      WEBSITE_ISOLATION_BLOCKER
     end
 
     # Acquires module-switch family advisory locks in strictly deterministic
@@ -461,13 +543,54 @@ module ModuleSwitch
     end
 
     def validate_turn_on_prerequisites!(company, key)
-      raise Invalid, DEMO_ONLY_KEY_BLOCKER if demo_only_key?(key) && !company.demo?
+      raise Invalid, demo_only_blocker(key) if demo_only_refused?(company, key)
+      raise Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER unless kiosk_wording_ready?(company, key)
 
       parent = PARENTS[key]
       if parent && switches_for(company, parent).open.lock("FOR SHARE").first.nil?
         raise Invalid, "Turn on #{LABELS.fetch(parent)} first"
       end
       raise Invalid, "PTO handoff requires an effective payroll PTO setting" if key == "hr.pto_handoff"
+      if key == LOAN_DEDUCTION_SCHEDULES_KEY && (blocker = loan_schedules_activation_blocker(company))
+        raise Invalid, blocker
+      end
+      if key == WEBSITE_PUBLISHING_KEY && (blocker = website_publishing_activation_blocker(company))
+        raise Invalid, blocker
+      end
+    end
+
+    # Runs under #transition's locks, with the activation locked FOR UPDATE:
+    # a loan write holding it FOR SHARE (LoanSchedules.with_open_switch!) has
+    # either committed, and is seen here, or waits and then finds it closed.
+    def validate_turn_off!(company, key)
+      return unless key == LOAN_DEDUCTION_SCHEDULES_KEY
+
+      loans = EmployeeLoan.where(company_id: company.id)
+      scheduled = loans.where.not(deduction_schedule: LoanSchedules::EVERY_PAYDAY).count
+      carried = loans.where(id: EmployeeLoanScheduleEntry.where(company_id: company.id).select(:employee_loan_id))
+        .count { |loan| LoanSchedules::Ledger.owed(loan).positive? }
+      return if scheduled.zero? && carried.zero?
+
+      parts = []
+      parts << "#{loans_text(scheduled)} #{scheduled == 1 ? 'is' : 'are'} still on the second payday of the month" if scheduled.positive?
+      parts << "#{loans_text(carried)} #{carried == 1 ? 'has' : 'have'} a carried amount" if carried.positive?
+      steps = []
+      steps << "collect or waive the carried amounts" if carried.positive?
+      steps << "switch #{scheduled == 1 ? 'that loan' : 'those loans'} to every payday" if scheduled.positive?
+      raise Invalid, "#{parts.join(', and ')}. To turn this off, #{steps.join(' and ')} first."
+    end
+
+    def loans_text(count)
+      "#{count} #{count == 1 ? 'loan' : 'loans'}"
+    end
+
+    # The kiosk and the phone clock share the phone clock switch. A real
+    # company needs the client's recorded approval of the defaults and worker
+    # wording first (p1.08 B5, defaults-policy-research-memo 5.2); demo
+    # companies don't. It stays in force once the Phase 1 demo-only gate lifts.
+    def kiosk_wording_ready?(company, key)
+      key != Timekeeping::PhoneClock::SWITCH_KEY || company.demo? ||
+        Timekeeping::PolicySettings.kiosk_wording_approved_for_switch_on?(company)
     end
 
     # A Clerk impersonation token ("act") carries the impersonator's session,
