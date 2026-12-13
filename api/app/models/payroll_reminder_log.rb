@@ -5,7 +5,9 @@ class PayrollReminderLog < ApplicationRecord
   # payroll.firm_ops is on: one of each per company pay cycle, whether or not
   # the cycle's pay period existed when it was sent.
   CYCLE_REMINDER_TYPES = %w[files_due approval_due].freeze
-  REMINDER_TYPES = (%w[upcoming overdue create_payroll] + CYCLE_REMINDER_TYPES).freeze
+  # pay_period_not_ready: once per period, keyed by expected_pay_date like
+  # create_payroll; its cycle dates are kept for the log display.
+  REMINDER_TYPES = (%w[upcoming overdue create_payroll pay_period_not_ready] + CYCLE_REMINDER_TYPES).freeze
 
   belongs_to :company
   belongs_to :pay_period, optional: true

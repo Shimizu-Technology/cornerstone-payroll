@@ -11,6 +11,7 @@ class PayrollReminderService
   # weekend/Guam-holiday shifts.
   CYCLE_LOOKAHEAD_DAYS = PayrollOperationalDeadlines::MAX_DAYS_BEFORE_PAYDAY + 21
   CYCLE_REMINDER_LABELS = { "files_due" => "Files due", "approval_due" => "Approve by" }.freeze
+  PAY_PERIOD_NOT_READY_TYPE = "pay_period_not_ready"
 
   class << self
     # Main entry point: called daily by SendPayrollRemindersJob.
@@ -77,7 +78,11 @@ class PayrollReminderService
         end
       end
 
-      # 3) "Overdue" — pay_date has passed, still not committed
+      # 3) "Next pay period not ready" — the next regular period is not ready
+      # for the client's time source and its cutoff is close or has passed.
+      check_pay_period_readiness(config, company)
+
+      # 4) "Overdue" — pay_date has passed, still not committed
       return unless config.send_overdue_alerts
 
       overdue_periods = company.pay_periods
@@ -117,6 +122,18 @@ class PayrollReminderService
       return if already_sent_create_reminder?(company.id, expected_pay_date)
 
       send_create_reminder(config, company, expected)
+    end
+
+    # One email per period, keyed by its payday (expected_pay_date) so the
+    # create-reminder unique index dedupes it before and after the pay run
+    # exists. Uses PayPeriodReadiness::Check's fixed lead time, not days_before_due.
+    def check_pay_period_readiness(config, company)
+      PayPeriodReadiness::Check.new(company).alerts.each do |alert|
+        next unless alert[:pay_date]
+        next if already_sent_create_reminder?(company.id, Date.iso8601(alert[:pay_date]), PAY_PERIOD_NOT_READY_TYPE)
+
+        send_pay_period_not_ready_reminder(config, company, alert)
+      end
     end
 
     # A cycle is its (start_date, end_date). It comes from an uncommitted pay
@@ -349,6 +366,41 @@ class PayrollReminderService
       Rails.logger.error("[PayrollReminder] Failed #{reminder_type} for company=#{company.id}: #{e.class}#{" #{e.message}" unless StagingOutboundPolicy.staging?}")
     end
 
+    def send_pay_period_not_ready_reminder(config, company, alert)
+      recipients = allowed_recipients(config)
+      return if recipients.empty?
+
+      pay_date = Date.iso8601(alert[:pay_date])
+      log = PayrollReminderLog.create!(
+        company_id: company.id,
+        pay_period_id: nil,
+        reminder_type: PAY_PERIOD_NOT_READY_TYPE,
+        expected_pay_date: pay_date,
+        cycle_start_date: Date.iso8601(alert[:start_date]),
+        cycle_end_date: Date.iso8601(alert[:end_date]),
+        scheduled_pay_date: pay_date,
+        recipients_snapshot: recipients,
+        sent_at: Time.current
+      )
+
+      cutoff = Time.iso8601(alert[:cutoff_at]).in_time_zone(PayrollBusinessClock::TIME_ZONE)
+      subject = if alert[:state] == "cutoff_missed"
+        "Next pay period missed its time cutoff for #{company.name}"
+      else
+        "Next pay period not ready for #{company.name}: cutoff #{cutoff.strftime('%b %-d')}"
+      end
+
+      record_delivery_outcome(log, deliver_to_recipients(config, subject, pay_period_not_ready_html(company: company, alert: alert, cutoff: cutoff),
+        log: log, recipients: recipients))
+
+      Rails.logger.info("[PayrollReminder] Sent #{PAY_PERIOD_NOT_READY_TYPE} for company=#{company.id} expected_pay_date=#{pay_date}") unless StagingOutboundPolicy.staging?
+    rescue ActiveRecord::RecordNotUnique
+      Rails.logger.info("[PayrollReminder] Duplicate #{PAY_PERIOD_NOT_READY_TYPE} skipped for company=#{company.id}") unless StagingOutboundPolicy.staging?
+    rescue StandardError => e
+      log&.destroy! if StagingOutboundPolicy.staging?
+      Rails.logger.error("[PayrollReminder] Failed #{PAY_PERIOD_NOT_READY_TYPE} for company=#{company.id}: #{e.class}#{" #{e.message}" unless StagingOutboundPolicy.staging?}")
+    end
+
     def allowed_recipients(config)
       DemoOutbound.filter(company: config.company, emails: config.recipients, channel: "payroll_reminder")
     end
@@ -432,11 +484,11 @@ class PayrollReminderService
       )
     end
 
-    def already_sent_create_reminder?(company_id, expected_pay_date)
+    def already_sent_create_reminder?(company_id, expected_pay_date, reminder_type = "create_payroll")
       PayrollReminderLog.exists?(
         company_id: company_id,
         pay_period_id: nil,
-        reminder_type: "create_payroll",
+        reminder_type: reminder_type,
         expected_pay_date: expected_pay_date
       )
     end
@@ -752,6 +804,114 @@ class PayrollReminderService
             </td>
           </tr>
         CONTENT
+      end
+    end
+
+    def pay_period_not_ready_html(company:, alert:, cutoff:)
+      start_date = Date.iso8601(alert[:start_date])
+      end_date = Date.iso8601(alert[:end_date])
+      period = "#{start_date.strftime('%m/%d/%Y')} – #{end_date.strftime('%m/%d/%Y')}"
+      cutoff_label = cutoff.strftime("%B %-d, %Y at %-l:%M %p Guam time")
+      link = if alert[:pay_period_id]
+        "#{frontend_url}/companies/#{company.id}/pay-runs/#{alert[:pay_period_id]}"
+      else
+        "#{frontend_url}/companies/#{company.id}/pay-runs"
+      end
+      missed = alert[:state] == "cutoff_missed"
+      intro = "#{h(company.name)}'s next pay period (#{h(period)})"
+      body = case alert[:state]
+      when "needs_pay_run"
+        "#{intro} has no pay run yet. #{pay_period_not_ready_detail(alert)} Do this before " \
+          "<strong style=\"color: #111827;\">#{h(cutoff_label)}</strong>."
+      when "needs_publication"
+        "#{intro} has a pay run, but its cutoff is not published to #{h(alert[:source_name])} yet. " \
+          "Publish it before <strong style=\"color: #111827;\">#{h(cutoff_label)}</strong>."
+      else
+        "#{intro} was not ready before its time cutoff (#{h(cutoff_label)}). #{pay_period_not_ready_recovery(alert)}"
+      end
+      rows = [
+        [ "Period:", period ],
+        [ missed ? "Cutoff was:" : "Cutoff:", cutoff_label ],
+        [ "Pay date:", Date.iso8601(alert[:pay_date]).strftime("%B %d, %Y") ]
+      ]
+
+      email_wrapper do
+        <<~CONTENT
+          <!-- Badge -->
+          <tr>
+            <td style="padding: 28px 32px 0 32px; text-align: center;">
+              <span style="display: inline-block; padding: 4px 12px; background-color: #{missed ? '#fee2e2' : '#fef3c7'}; color: #{missed ? '#991b1b' : '#92400e'}; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; border-radius: 9999px;">
+                #{missed ? 'Cutoff missed' : "Cutoff #{h(cutoff.strftime('%b %-d'))}"}
+              </span>
+            </td>
+          </tr>
+
+          <!-- Heading -->
+          <tr>
+            <td style="padding: 20px 32px 0 32px; text-align: center;">
+              <h1 style="margin: 0; color: #111827; font-size: 22px; line-height: 1.4; font-weight: 700;">
+                #{missed ? 'Next pay period missed its cutoff' : 'Next pay period not ready'}
+              </h1>
+            </td>
+          </tr>
+
+          <!-- Body -->
+          <tr>
+            <td style="padding: 16px 32px 0 32px; text-align: center;">
+              <p style="margin: 0; font-size: 14px; line-height: 1.7; color: #6b7280;">
+                #{body}
+              </p>
+            </td>
+          </tr>
+
+          <!-- Period box -->
+          <tr>
+            <td style="padding: 20px 32px 0 32px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px;">
+                <tr>
+                  <td style="padding: 16px;">
+                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                      #{rows.map { |label, value| %(<tr><td style="padding: 4px 0; font-size: 13px; color: #6b7280; width: 50%;">#{h(label)}</td><td style="padding: 4px 0; font-size: 13px; color: #111827; font-weight: 600;">#{h(value)}</td></tr>) }.join("\n")}
+                    </table>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- CTA -->
+          <tr>
+            <td style="padding: 24px 32px 0 32px;" align="center">
+              <table role="presentation" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td style="border-radius: 6px; background-color: #{missed ? '#dc2626' : '#2563eb'};">
+                    <a href="#{h(link)}" target="_blank" style="display: inline-block; padding: 13px 36px; color: #ffffff; text-decoration: none; font-size: 14px; font-weight: 700; letter-spacing: 0.01em;">
+                      #{alert[:pay_period_id] ? 'Open Pay Run' : 'Go to Pay Runs'}
+                    </a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        CONTENT
+      end
+    end
+
+    # Source-specific next step for a period with no pay run yet.
+    def pay_period_not_ready_detail(alert)
+      if alert[:source_kind] == "calendar_source"
+        "Create it and publish its cutoff to #{h(alert[:source_name])}."
+      else
+        "Create it so Timekeeping can apply the cutoff and remind workers."
+      end
+    end
+
+    def pay_period_not_ready_recovery(alert)
+      if alert[:source_kind] == "calendar_source"
+        "Payroll can no longer publish it. In #{h(alert[:source_name])}, use " \
+          "<strong style=\"color: #111827;\">Lock without a published period</strong>, then import the finalized batch into the pay run."
+      else
+        "Create the pay run now and check that time for the period is reviewed before you run payroll."
       end
     end
 
