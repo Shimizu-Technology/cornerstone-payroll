@@ -26,12 +26,14 @@ export function useStaffPinCheck(
   employeeId: string | null,
   pin: string,
   digits: number,
-  checkWorkerPin: typeof timekeepingKiosksApi.checkWorkerPin = timekeepingKiosksApi.checkWorkerPin,
+  /** Defaults to the page audience's check (`useKiosksApi()`), so client managers hit the client endpoint. */
+  checkWorkerPin?: ReturnType<typeof useKiosksApi>['checkWorkerPin'],
 ): {
   check: StaffPinCheck;
   refuse: (refusedEmployeeId: string, refusedPin: string, message: string) => void;
 } {
-  const timekeepingKiosksApi = useKiosksApi();
+  const kiosksApi = useKiosksApi();
+  const runCheck = checkWorkerPin ?? kiosksApi.checkWorkerPin;
   const key = pinKey(employeeId, pin, digits);
   const [result, setResult] = useState<{ key: string; check: StaffPinCheck } | null>(null);
   // Any change of input drops the old answer, so retyping the same PIN (after a
@@ -47,7 +49,7 @@ export function useStaffPinCheck(
   useEffect(() => {
     if (!key || !employeeId) return undefined;
     let live = true;
-    checkWorkerPin(employeeId, pin).then((response) => {
+    runCheck(employeeId, pin).then((response) => {
       if (!live) return;
       setResult({
         key,
@@ -60,7 +62,7 @@ export function useStaffPinCheck(
     return () => { live = false; };
     // The key already holds the employee and PIN.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, timekeepingKiosksApi]);
+  }, [key, runCheck]);
 
   // A refusal only counts for the PIN still in the box; one for an earlier PIN is dropped.
   const refuse = useCallback((refusedEmployeeId: string, refusedPin: string, message: string) => {

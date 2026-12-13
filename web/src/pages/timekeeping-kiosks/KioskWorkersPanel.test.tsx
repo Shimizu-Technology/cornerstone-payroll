@@ -2,7 +2,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AdminKioskCredential, AdminKioskWorkerRow, KioskBulkPinsPreview, TimekeepingKiosksWorkspace } from '@/services/timekeeping-kiosks';
+import { ManagementAudience } from '@/components/timekeeping/ManagementAudience';
+import { clientTimekeepingKiosksApi, timekeepingKiosksApi, type AdminKioskCredential, type AdminKioskWorkerRow, type KioskBulkPinsPreview, type TimekeepingKiosksWorkspace } from '@/services/timekeeping-kiosks';
 import { ApiError } from '@/services/api';
 import { KioskWorkersPanel, type KioskWorkersApi } from './KioskWorkersPanel';
 
@@ -37,7 +38,7 @@ function renderPanel(ws: TimekeepingKiosksWorkspace, props: Partial<React.Compon
   );
 }
 
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('KioskWorkersPanel linked roster', () => {
   it('links every worker to their Employee page time hub', () => {
@@ -108,12 +109,27 @@ describe('KioskWorkersPanel "needs a PIN" count', () => {
 });
 
 describe('KioskWorkersPanel audience and adapter', () => {
-  it('shows the roster read-only for the client audience without an adapter', () => {
-    renderPanel(workspace([worker('21', 'Ana Cruz', credential({ locked_until: '2999-01-01T00:00:00Z' }))], 'worker_code_and_pin'), { audience: 'client' });
-    expect(screen.getByRole('link', { name: 'Ana Cruz' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /PIN/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Unlock' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Disable' })).toBeNull();
+  it('follows the page audience: the client page changes PINs through the client endpoints', async () => {
+    const clientAssign = vi.spyOn(clientTimekeepingKiosksApi, 'assignWorkerPin').mockResolvedValue({ pin: '482913', mode: 'generate', credential: credential() });
+    const staffAssign = vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin');
+    render(
+      <MemoryRouter>
+        <ManagementAudience.Provider value="client">
+          <KioskWorkersPanel
+            workspace={workspace([worker('21', 'Ana Cruz', null)])}
+            notify={vi.fn()}
+            reload={vi.fn().mockResolvedValue(undefined)}
+            showSlips={vi.fn()}
+            switchToWorkerCode={vi.fn().mockResolvedValue(true)}
+          />
+        </ManagementAudience.Provider>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'Generate one' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate PIN' }));
+    await waitFor(() => expect(clientAssign).toHaveBeenCalledWith('21', { mode: 'generate' }));
+    expect(staffAssign).not.toHaveBeenCalled();
   });
 
   it('sends every change through a supplied adapter', async () => {
@@ -123,7 +139,7 @@ describe('KioskWorkersPanel audience and adapter', () => {
       assignAllWorkerPins: vi.fn(), checkWorkerPin: vi.fn(),
     } as unknown as KioskWorkersApi;
     const showSlips = vi.fn();
-    renderPanel(workspace([worker('21', 'Ana Cruz', null)]), { audience: 'client', api, showSlips });
+    renderPanel(workspace([worker('21', 'Ana Cruz', null)]), { api, showSlips });
     fireEvent.click(screen.getByRole('button', { name: 'Assign PIN' }));
     fireEvent.click(await screen.findByRole('radio', { name: 'Generate one' }));
     fireEvent.click(screen.getByRole('button', { name: 'Generate PIN' }));

@@ -1,10 +1,10 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
+import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
 import { KeyRound, LockOpen, RefreshCw, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
-  timekeepingKiosksApi,
   type AdminKioskWorkerRow,
   type KioskPinMode,
   type KioskPinSlip,
@@ -35,14 +35,12 @@ import { useStaffPinCheck } from './useStaffPinCheck';
 
 /** The calls the roster makes itself; the page supplies the ones that also show slips and reload. */
 export type KioskWorkersApi = Pick<
-  typeof timekeepingKiosksApi,
+  ReturnType<typeof useKiosksApi>,
   'assignWorkerPin' | 'unlockWorkerCredential' | 'disableWorkerCredential' | 'configureWorkerCredential' | 'assignAllWorkerPins' | 'checkWorkerPin'
 >;
 
 interface KioskWorkersPanelProps {
-  /** `client` has no endpoints of its own until an `api` adapter is passed, so its roster is read-only without one. */
-  audience?: 'staff' | 'client';
-  /** Defaults to the staff `/admin/timekeeping_kiosks` endpoints. */
+  /** Overrides the calls the roster makes. By default they follow the page's audience (`useKiosksApi()`): staff or client endpoints. */
   api?: KioskWorkersApi;
   workspace: TimekeepingKiosksWorkspace;
   notify: KioskNotify;
@@ -76,14 +74,10 @@ const APP_STATUS_TEXT: Record<KioskWorkerAppStatus, string> = {
   inactive: 'App: Off',
 };
 
-export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, reload, showSlips, switchToWorkerCode, onBusyChange }: KioskWorkersPanelProps) {
-  const kioskApi = api ?? (audience === 'staff' ? timekeepingKiosksApi : null);
-  // Without an adapter the roster still reads; every change waits for one.
-  const moduleOpen = workspace.module_open && kioskApi !== null;
-  function changeApi(): KioskWorkersApi {
-    if (!kioskApi) throw new Error('This roster has no endpoints to change PINs with.');
-    return kioskApi;
-  }
+export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, switchToWorkerCode, onBusyChange }: KioskWorkersPanelProps) {
+  const audienceApi = useKiosksApi();
+  const kioskApi: KioskWorkersApi = api ?? audienceApi;
+  const moduleOpen = workspace.module_open;
   const pinOnly = workspace.settings?.identification_mode === 'pin_only';
   const now = new Date();
 
@@ -133,7 +127,7 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
   }, []);
 
   const digits = pinLength(workspace);
-  const pinCheck = useStaffPinCheck(resetTarget && pinMode === 'custom' ? resetTarget.employee_id : null, customPin, digits, kioskApi?.checkWorkerPin);
+  const pinCheck = useStaffPinCheck(resetTarget && pinMode === 'custom' ? resetTarget.employee_id : null, customPin, digits, kioskApi.checkWorkerPin);
   const customPinBlocked = pinMode === 'custom'
     && (customPin.length !== digits || pinCheck.check.state === 'checking' || pinCheck.check.state === 'problem');
   const active = activeCredentialCount(workspace);
@@ -171,7 +165,7 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
     setBusy({ employeeId: worker.employee_id, action: 'pin' });
     setRowProblem(worker.employee_id, null);
     try {
-      const res = await changeApi().assignWorkerPin(worker.employee_id, { mode, ...(pin ? { pin } : {}) });
+      const res = await kioskApi.assignWorkerPin(worker.employee_id, { mode, ...(pin ? { pin } : {}) });
       if (res.pin) showSlips([{
         employee_id: worker.employee_id,
         full_name: worker.full_name,
@@ -228,7 +222,7 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
     setBusy({ employeeId: worker.employee_id, action: 'unlock' });
     setRowProblem(worker.employee_id, null);
     try {
-      await changeApi().unlockWorkerCredential(worker.employee_id);
+      await kioskApi.unlockWorkerCredential(worker.employee_id);
       notify('success', `Unlocked ${worker.full_name}'s worker number.`);
       await reload();
     } catch (err) {
@@ -244,7 +238,7 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
     setBusy({ employeeId: worker.employee_id, action: 'disable' });
     setRowProblem(worker.employee_id, null);
     try {
-      await changeApi().disableWorkerCredential(worker.employee_id);
+      await kioskApi.disableWorkerCredential(worker.employee_id);
       notify('success', 'Disabled worker kiosk credential.');
       await reload();
     } catch (err) {
@@ -261,7 +255,7 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
     givingPinsRef.current = true;
     setGivingPins(true);
     try {
-      const res = await changeApi().assignAllWorkerPins();
+      const res = await kioskApi.assignAllWorkerPins();
       const skipped = res.skipped_for_limit_count ?? 0;
       if (res.pins.length > 0) {
         showSlips(res.pins);
@@ -297,7 +291,7 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
     setRotating(true);
     setRotateStatus('');
     try {
-      const res = await changeApi().assignAllWorkerPins({ rotate_valid: true, confirm: rotateInput });
+      const res = await kioskApi.assignAllWorkerPins({ rotate_valid: true, confirm: rotateInput });
       setRotateOpen(false);
       if (res.pins.length > 0) {
         showSlips(res.pins);
@@ -341,7 +335,7 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
     setSavingWorker(true);
     setEditorError('');
     try {
-      await changeApi().configureWorkerCredential(editingWorkerId, {
+      await kioskApi.configureWorkerCredential(editingWorkerId, {
         worker_code: workerCode.trim().toUpperCase(),
         pin: workerPin,
       });
@@ -491,7 +485,7 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
                               {credential ? 'Update PIN' : 'Set PIN'}
                             </Button>
                           )}
-                          {kioskApi && locked && (
+                          {locked && (
                             <Button
                               type="button"
                               size="sm"
@@ -504,7 +498,7 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
                               <LockOpen aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />Unlock
                             </Button>
                           )}
-                          {kioskApi && activeCredential && (
+                          {activeCredential && (
                             <Button
                               type="button"
                               size="sm"
