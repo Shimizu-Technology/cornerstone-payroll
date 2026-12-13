@@ -140,6 +140,37 @@ RSpec.describe "Client portal Time workspace", type: :request do
     expect(call_time(:get, "team/activity").fetch("recordable_workers")).to include(include("employee_id" => worker.id))
   end
 
+  it "keeps the audit group out of both portals without hiding an actual archived group with the same name" do
+    id = recorded_shift
+    call_time(:post, "reviews/shifts/#{id}/decisions", revision(id).merge(action_key: "approve", review_status: "approved"), status: 201)
+    expect(response.parsed_body.fetch("decision")).to include("review_group_id" => nil)
+    expect(response.parsed_body.dig("shift", "current_decision")).to include("review_group_id" => nil)
+    audit_group = TenantScope.with_company(company.id) do
+      TimekeepingReviewGroup.unassigned_audit.where(company: company).sole
+    end
+    expect(call_time(:get, "reviews").fetch("assigned_review_groups")).to be_empty
+    call_time(:get, "reviews", { review_group_id: audit_group.id }, status: 403)
+    call_time(:get, "workforce_exports", range.merge(review_group_id: audit_group.id), status: 403)
+    call_time(:post, "assignments/review_groups", { name: "Reserved", code: audit_group.code }, status: 422)
+
+    real = call_time(:post, "assignments/review_groups", { name: "Unassigned shifts" }, status: 201).fetch("review_group")
+    call_time(:post, "assignments/review_groups/#{real.fetch('id')}/archive")
+    expect(call_time(:get, "reviews").fetch("assigned_review_groups").pluck("id")).to eq([ real["id"] ])
+    { "admin" => admin, "client" => manager }.each do |prefix, user|
+      get "/api/v1/#{prefix}/timekeeping_assignments", headers: headers_for(user)
+      expect(response.parsed_body.fetch("review_groups").pluck("id")).to eq([ real["id"] ])
+      get "/api/v1/#{prefix}/timekeeping_workforce_exports", params: range, headers: headers_for(user)
+      expect(response.parsed_body.fetch("review_group_options").pluck("id")).to eq([ real["id"] ])
+      expect(response.parsed_body.dig("totals", "shift_count")).to eq(1)
+      get "/api/v1/#{prefix}/timekeeping_activity_history", params: range, headers: headers_for(user)
+      expect(response.parsed_body.dig("filters", "review_groups").pluck("id")).to eq([ real["id"] ])
+      events = response.parsed_body.fetch("events")
+      expect(events.pluck("action")).to include("review_approved")
+      group_events = events.select { |event| %w[review_group_created review_group_archived].include?(event["action"]) }
+      expect(group_events.map { |event| event.dig("review_group", "id") }).to eq([ real["id"], real["id"] ])
+    end
+  end
+
   it "reviews unassigned shifts, requires a reason for locked edits and audits the override" do
     id = recorded_shift
     expect(call_time(:get, "reviews").fetch("shifts").sole).to include("id" => id, "review_group" => nil)
@@ -155,6 +186,9 @@ RSpec.describe "Client portal Time workspace", type: :request do
     call_time(:post, "reviews/shifts/#{id}/corrections", fix.merge(locked_period_override: true, reason: ""), status: 422)
     call_time(:post, "reviews/shifts/#{id}/corrections", fix.merge(locked_period_override: true), status: 201)
     expect(response.parsed_body.dig("correction", "metadata", "locked_period_override", "id")).to eq(period)
+    expect(response.parsed_body.fetch("correction")).to include("review_group_id" => nil)
+    expect(response.parsed_body.dig("shift", "corrections").sole).to include("review_group_id" => nil)
+    expect(response.parsed_body.dig("shift", "decisions").sole).to include("review_group_id" => nil)
     TenantScope.with_company(company.id) do
       expect(AuditLog.exists?(company: company, user: manager, action: "timekeeping_period_lock#authorized_override")).to be(true)
     end

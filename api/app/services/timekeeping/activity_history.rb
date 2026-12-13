@@ -323,6 +323,8 @@ module Timekeeping
       ]
     end
 
+    # Both group events use the same catalog IDs as the filter options.
+    # The internal group for unassigned shifts never generated a user action.
     def company_sources
       [
         <<~SQL,

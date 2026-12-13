@@ -202,7 +202,7 @@ module Timekeeping
         if audience == :client
           return [] unless ClientAccess.manager?(actor, company)
 
-          return TimekeepingReviewGroup.where(company_id: company.id).ids
+          return TimekeepingReviewGroup.catalog.where(company_id: company.id).ids
         end
 
         scope = TimekeepingReviewGroupReviewer.active
@@ -415,7 +415,7 @@ module Timekeeping
       )
 
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
-      review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
+      review_groups_by_id = TimekeepingReviewGroup.catalog.where(company_id: company.id).index_by(&:id)
       period_locks = locks_for_shifts(company.id, page_candidates)
 
       location_attempts_by_shift = load_location_block_attempts_by_shift(page_candidates)
@@ -549,7 +549,7 @@ module Timekeeping
         now: now
       )[shift.clock_subject_id] || []
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
-      review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
+      review_groups_by_id = TimekeepingReviewGroup.catalog.where(company_id: company.id).index_by(&:id)
 
       row = serialize_shift_review(
         company: company,
@@ -1133,7 +1133,7 @@ module Timekeeping
         # reviewer's confirmation, checked here under the company lock so a
         # concurrent export can't slip in between.
         covered_exports = HoursReport::ExportGuard.require_acknowledged!(
-          company: locked_company, actor: fresh_actor, group_id: review_group&.id, person_key: "employee:#{subject.employee_id}",
+          company: locked_company, actor: fresh_actor, audience: @audience, group_id: review_group&.id, person_key: "employee:#{subject.employee_id}",
           work_dates: [ latest_correction ? latest_correction.corrected_clock_in_work_date : shift.clock_in_work_date, in_cal[:work_date] ],
           acknowledged: export_acknowledged
         )
@@ -1859,10 +1859,17 @@ module Timekeeping
       connection = ApplicationRecord.connection
       key = connection.quote("timekeeping_unassigned_reviews:#{company.id}")
       connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(#{key}, 0))")
-      TimekeepingReviewGroup.archived.find_or_create_by!(company: company, name: "Unassigned shifts", code: "unassigned-shift-review") do |group|
-        group.created_by_user = group.archived_by_user = actor
-        group.archived_at = Time.current
+      group = TimekeepingReviewGroup.unassigned_audit.find_or_create_by!(company: company) do |row|
+        row.name = "Unassigned shifts"
+        row.created_by_user = row.archived_by_user = actor
+        row.archived_at = Time.current
       end
+      if group.previously_new_record?
+        AuditLog.record!(actor: AuditActor.system_job("Timekeeping"), user: nil, company_id: company.id,
+          action: "timekeeping_review_group#create_unassigned_audit_group", record_type: "TimekeepingReviewGroup",
+          record_id: group.id, metadata: { triggered_by_user_id: actor.id })
+      end
+      group
     end
 
     def with_locked_review_context(company:, actor:, shift_id:, request_method:, action_name:)
@@ -2076,7 +2083,7 @@ module Timekeeping
       )[shift.clock_subject_id] || []
       historical_assignments_by_subject = preload_historical_assignments(company.id, [ shift.clock_subject_id ])
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
-      review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
+      review_groups_by_id = TimekeepingReviewGroup.catalog.where(company_id: company.id).index_by(&:id)
 
       serialized_shift = serialize_shift_review(
         company: company,
@@ -2095,7 +2102,7 @@ module Timekeeping
 
       {
         "action" => "decide_shift",
-        "decision" => serialize_decision(decision, restricted_view: client_manager_company_scope? || actor.time_supervisor?),
+        "decision" => serialize_decision(decision, review_groups_by_id: review_groups_by_id, restricted_view: client_manager_company_scope? || actor.time_supervisor?),
         "shift" => serialized_shift
       }
     end
@@ -2113,7 +2120,7 @@ module Timekeeping
       )[shift.clock_subject_id] || []
       historical_assignments_by_subject = preload_historical_assignments(company.id, [ shift.clock_subject_id ])
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
-      review_groups_by_id = TimekeepingReviewGroup.where(company_id: company.id).index_by(&:id)
+      review_groups_by_id = TimekeepingReviewGroup.catalog.where(company_id: company.id).index_by(&:id)
 
       serialized_shift = serialize_shift_review(
         company: company,
@@ -2131,7 +2138,7 @@ module Timekeeping
 
       {
         "action" => "correct_shift",
-        "correction" => serialize_correction(correction),
+        "correction" => serialize_correction(correction, review_groups_by_id),
         "shift" => serialized_shift
       }
     end
@@ -2465,14 +2472,14 @@ module Timekeeping
             "actor_user_id" => ev.actor_user_id
           }
         end,
-        "corrections" => corrections.map { |c| serialize_correction(c) },
+        "corrections" => corrections.map { |c| serialize_correction(c, review_groups_by_id) },
         "long_break_corrections" => long_break_correction_sources(breaks: breaks, exceptions: exceptions),
-        "decisions" => decisions.map { |d| serialize_decision(d, restricted_view: restricted_view) },
+        "decisions" => decisions.map { |d| serialize_decision(d, review_groups_by_id: review_groups_by_id, restricted_view: restricted_view) },
         "auto_closure" => serialize_auto_closure(shift),
         "stuck" => shift.active? && shift.clocked_in_at <= now - Timekeeping::StuckShifts::THRESHOLD,
         "period_lock" => period_lock_for(shift, latest_correction, period_locks),
         "history" => (build_history(shift, punches, recovery_events, corrections, decisions) if include_history),
-        "current_decision" => decision_current ? serialize_decision(latest_decision, restricted_view: restricted_view) : nil,
+        "current_decision" => decision_current ? serialize_decision(latest_decision, review_groups_by_id: review_groups_by_id, restricted_view: restricted_view) : nil,
         "reapproval_reason" => reapproval_reason,
         "source_revision" => {
           "shift_id" => shift.id.to_s,
@@ -2947,13 +2954,13 @@ module Timekeeping
       evidence
     end
 
-    def serialize_correction(correction)
+    def serialize_correction(correction, review_groups_by_id)
       {
         "id" => correction.id.to_s,
         "shift_id" => correction.shift_id.to_s,
         "revision_number" => correction.revision_number,
         "supersedes_correction_id" => correction.supersedes_correction_id&.to_s,
-        "review_group_id" => correction.review_group_id,
+        "review_group_id" => review_groups_by_id[correction.review_group_id]&.id,
         "actor_user_id" => correction.actor_user_id,
         "actor_name" => correction.actor_user&.name,
         "corrected_clocked_in_at" => self.class.format_precise_iso8601(correction.corrected_clocked_in_at, correction.timezone),
@@ -2984,7 +2991,7 @@ module Timekeeping
       }
     end
 
-    def serialize_decision(decision, restricted_view: false)
+    def serialize_decision(decision, review_groups_by_id:, restricted_view: false)
       metadata = Timekeeping::ReviewVisibility.project_decision_metadata(metadata: decision.metadata)
       SUPERVISOR_HIDDEN_DECISION_METADATA_KEYS.each { |key| metadata.delete(key) } if restricted_view
       # Server-side diff state for reapproval_reason: it holds every same-week shift's id and
@@ -2998,7 +3005,7 @@ module Timekeeping
         "supersedes_decision_id" => decision.supersedes_decision_id&.to_s,
         "shift_correction_id" => decision.shift_correction_id&.to_s,
         "target_source_revision" => decision.target_source_revision,
-        "review_group_id" => decision.review_group_id,
+        "review_group_id" => review_groups_by_id[decision.review_group_id]&.id,
         "actor_user_id" => decision.actor_user_id,
         "actor_name" => decision.actor_user&.name,
         "review_status" => decision.review_status,

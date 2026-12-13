@@ -203,7 +203,7 @@ module Timekeeping
       require_module_on!(company)
 
       sites = TimekeepingSite.where(company_id: company.id).ordered.to_a
-      review_groups = TimekeepingReviewGroup.where(company_id: company.id).ordered.to_a
+      review_groups = TimekeepingReviewGroup.catalog.where(company_id: company.id).ordered.to_a
       active_reviewers_by_group = if client_manager_company_scope?
         {}
       else
@@ -377,7 +377,7 @@ module Timekeeping
 
     def archive_review_group!(company:, id:, authorize:)
       with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
-        group = find_catalog_record!(TimekeepingReviewGroup, locked_company, id, "review_group")
+        group = find_catalog_record!(TimekeepingReviewGroup.catalog, locked_company, id, "review_group")
         archive_catalog_record!(group, locked_company, locked_actor, action: "timekeeping_review_group#archive")
         serialize_review_group(group)
       end
@@ -402,7 +402,7 @@ module Timekeeping
           )
         end
 
-        group = find_catalog_record!(TimekeepingReviewGroup, locked_company, review_group_id, "review_group")
+        group = find_catalog_record!(TimekeepingReviewGroup.catalog, locked_company, review_group_id, "review_group")
         if group.archived?
           raise ValidationError.new("review_group_archived", "Archived review groups cannot accept new reviewer assignments.")
         end
@@ -458,7 +458,7 @@ module Timekeeping
           )
         end
 
-        group = find_catalog_record!(TimekeepingReviewGroup, locked_company, review_group_id, "review_group")
+        group = find_catalog_record!(TimekeepingReviewGroup.catalog, locked_company, review_group_id, "review_group")
         row = TimekeepingReviewGroupReviewer.active
           .where(company_id: locked_company.id, review_group_id: group.id, user_id: parsed_user_id)
           .lock("FOR UPDATE")

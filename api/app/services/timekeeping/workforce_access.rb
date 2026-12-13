@@ -60,9 +60,9 @@ module Timekeeping
             "You are not assigned to any timekeeping review group for this company."
           )
         end
-        groups = TimekeepingReviewGroup.where(company_id: company.id, id: assigned_ids).ordered.to_a
+        groups = TimekeepingReviewGroup.catalog.where(company_id: company.id, id: assigned_ids).ordered.to_a
       else
-        groups = TimekeepingReviewGroup.where(company_id: company.id).ordered.to_a
+        groups = TimekeepingReviewGroup.catalog.where(company_id: company.id).ordered.to_a
       end
 
       requested = parse_optional_id(review_group_id, code: "invalid_review_group", message: "Invalid review group ID.")

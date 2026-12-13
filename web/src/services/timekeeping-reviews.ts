@@ -93,7 +93,7 @@ export interface TimekeepingShiftCorrectionItem {
   shift_id: string;
   revision_number: number;
   supersedes_correction_id: string | null;
-  review_group_id: number;
+  review_group_id: number | null;
   actor_user_id: number;
   actor_name: string | null;
   corrected_clocked_in_at: string;
@@ -148,7 +148,7 @@ export interface TimekeepingShiftReviewDecisionItem {
   supersedes_decision_id: string | null;
   shift_correction_id: string | null;
   target_source_revision: number;
-  review_group_id: number;
+  review_group_id: number | null;
   actor_user_id: number;
   actor_name: string | null;
   review_status: ShiftDecisionStatus;
