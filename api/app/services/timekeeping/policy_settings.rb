@@ -327,6 +327,15 @@ module Timekeeping
     def save_row!(row)
       return save_or_conflict!(row) if row.valid?
 
+      if row.errors[:minimum_unpaid_meal_minutes].any?
+        range = TimekeepingPolicySetting::BOUNDS.fetch("minimum_unpaid_meal_minutes")
+        threshold = row.long_meal_threshold_minutes
+        threshold_range = TimekeepingPolicySetting::BOUNDS.fetch("long_meal_threshold_minutes")
+        ceiling = threshold_range.cover?(threshold) ? [ range.max, threshold ].min : range.max
+        row.errors.delete(:minimum_unpaid_meal_minutes)
+        row.errors.add(:minimum_unpaid_meal_minutes, "must be between #{range.min} and #{ceiling} minutes.")
+      end
+
       raise Error.new(
         row.errors.added?(:long_break_pay_policy, TimekeepingPolicySetting::UNPAID_UNTIL_REVIEWED_UNAVAILABLE) ? "long_break_pay_policy_unavailable" : "invalid_policy_settings",
         row.errors.full_messages.join(" "),

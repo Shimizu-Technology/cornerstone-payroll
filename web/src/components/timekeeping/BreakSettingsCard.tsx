@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
@@ -26,10 +26,11 @@ interface Props {
   disabled?: boolean;
   save: (changes: Partial<BreakSettings>, version: number) => Promise<void>;
   reload: () => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 // The host owns company selection, authorization and the shared policy version.
-export function BreakSettingsCard({ audience, value, disabled, save, reload }: Props) {
+export function BreakSettingsCard({ audience, value, disabled, save, reload, onBusyChange }: Props) {
   const id = useId();
   const [rest, setRest] = useState(String(value.rest_break_minutes));
   const [meal, setMeal] = useState(String(value.minimum_unpaid_meal_minutes));
@@ -45,7 +46,12 @@ export function BreakSettingsCard({ audience, value, disabled, save, reload }: P
   if (+rest !== value.rest_break_minutes) changes.rest_break_minutes = +rest;
   if (+meal !== value.minimum_unpaid_meal_minutes) changes.minimum_unpaid_meal_minutes = +meal;
   if (options.some(([key]) => types.includes(key) !== value.break_types.includes(key))) changes.break_types = types;
-  const canSave = !disabled && !saving && validRest && validMeal && Object.keys(changes).length > 0;
+  const dirty = Object.keys(changes).length > 0;
+  const canSave = !disabled && !saving && validRest && validMeal && dirty;
+  useEffect(() => {
+    onBusyChange?.(dirty || saving);
+    return () => onBusyChange?.(false);
+  }, [dirty, saving, onBusyChange]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -105,7 +111,7 @@ export function BreakSettingsCard({ audience, value, disabled, save, reload }: P
         <p>Rest breaks{validRest ? ` (${+rest} min)` : ''} and on-duty meals are always paid.</p>
         <p>Lunch is unpaid only if the worker confirms they were completely off duty and did no work for the entire break,
           lasting at least {validMeal ? +meal : value.minimum_unpaid_meal_minutes} minutes. Shorter lunches, any work, or no answer mean the whole break is paid.</p>
-        <p>Breaks over the long-break limit stay paid until a manager reviews them.</p>
+        <p>A rest break over {value.long_rest_threshold_minutes} minutes or a meal over {value.long_meal_threshold_minutes} minutes counts as a long break. It stays paid until a manager reviews it.</p>
       </div>
       <Button type="submit" disabled={!canSave} loading={saving}>Save break settings</Button>
       <div aria-live="polite" className="min-h-5 text-sm">

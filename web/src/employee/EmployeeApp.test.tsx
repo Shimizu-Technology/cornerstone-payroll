@@ -843,7 +843,7 @@ describe('employee app shell', () => {
     expect(within(unadjusted).queryByText(/from before the recorded adjustment/)).toBeNull();
   });
 
-  it('sets honest Step 1 copy, hides internal terms version, and keeps Step 2 entries on mismatch', async () => {
+  it('accepts a hyphenated printed code on /activate and preserves entries after a mismatch', async () => {
     window.history.pushState({}, '', '/activate');
     let activationCalls = 0;
     let lastBody: Record<string, unknown> | null = null;
@@ -861,9 +861,17 @@ describe('employee app shell', () => {
     }));
     render(<EmployeeApp />);
 
-    // Honest Step 1 copy (E1).
+    // The printed sheet includes a hyphen.
     expect(await screen.findByText("First, tell us who you are. We'll check everything when you create your account.")).toBeTruthy();
-    await userEvent.type(screen.getByLabelText('Sign-up code'), 'ABCDEFGHJK');
+    const code = screen.getByLabelText('Sign-up code') as HTMLInputElement;
+    await userEvent.type(code, 'ABCDE-FGHJK');
+    expect(code.value).toBe('ABCDE-FGHJK');
+    code.setSelectionRange(5, 6);
+    await userEvent.keyboard(' ');
+    expect(code.value).toBe('ABCDE FGHJK');
+    expect(code.selectionStart).toBe(6);
+    await userEvent.keyboard('{Backspace}-');
+    expect(code.value).toBe('ABCDE-FGHJK');
     await userEvent.selectOptions(screen.getByLabelText('Month'), '4');
     await userEvent.type(screen.getByLabelText('Day'), '7');
     await userEvent.type(screen.getByLabelText('Year'), '1990');
@@ -885,7 +893,7 @@ describe('employee app shell', () => {
     // Sent back to Step 1 with the mismatch message, and the version was still sent in the request.
     expect(await screen.findByText("We couldn't match those details")).toBeTruthy();
     expect(activationCalls).toBe(1);
-    expect(lastBody).toMatchObject({ terms_version: '2026-11-25-draft-1' });
+    expect(lastBody).toMatchObject({ code: 'ABCDEFGHJK', terms_version: '2026-11-25-draft-1' });
 
     // Continuing back to Step 2 preserves the email, notice preference, and agreement (E1).
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }));

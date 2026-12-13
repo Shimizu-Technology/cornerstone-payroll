@@ -1,3 +1,4 @@
+import { useMediaQuery } from '@/employee/useMediaQuery';
 import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
@@ -355,8 +356,237 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
   const rotateConfirmText = `ROTATE ${rotateCount}`;
   const editorCodeHasLetters = workerCode.trim() !== '' && !/^\d+$/.test(workerCode.trim());
 
+  // Mount one set of form controls so labels and focus always target the visible editor.
+  const mobile = useMediaQuery('(width < 48rem)');
+  const rows = workspace.workers.map((worker) => {
+    const credential = worker.credential;
+    const activeCredential = credential?.status === 'active';
+    const locked = !pinOnly && activeCredential && isFuture(credential?.locked_until, now);
+    const rowBusy = busy?.employeeId === worker.employee_id ? busy.action : null;
+    const rowProblem = problems[worker.employee_id] ?? null;
+    const hasPin = activeCredential && credential?.pin_assigned !== false;
+    const identity = (
+      <>
+        <Link
+          className="text-primary-700 underline-offset-2 hover:underline"
+          to={`${employeePath(workspace.company_id, Number(worker.employee_id))}#time-clock`}
+        >{worker.full_name}</Link>
+        {worker.status !== 'active' && <span className="block text-xs text-neutral-600 capitalize">{worker.status}</span>}
+      </>
+    );
+    const pay = worker.employment_type ? (
+      <>
+        <p>{payTypeLabel(worker)}</p>
+        <p className="mt-0.5 text-neutral-900 md:text-xs md:text-neutral-600">{payRateText(worker)}</p>
+      </>
+    ) : '—';
+    const sites = (
+      <>
+        <p>{worker.assigned_sites.length > 0 ? worker.assigned_sites.map((s) => s.name).join(', ') : 'None assigned'}</p>
+        {worker.review_group_name && <p className="mt-0.5 text-neutral-900 md:text-xs md:text-neutral-600">Review: {worker.review_group_name}</p>}
+      </>
+    );
+    const number = (
+      <>
+        <span className="font-mono">{credential?.worker_code ?? '—'}</span>
+        {credential && !isCodeTypable(credential) && (
+          <p className="mt-1 flex items-start gap-1.5 text-xs text-amber-800">
+            <TriangleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            {LETTER_CODE_WARNING}
+          </p>
+        )}
+      </>
+    );
+    const status = (
+      <>
+        <p>{pinOnly ? pinStatus(worker) : credential ? (credential.status === 'active' ? 'Active' : 'Disabled') : 'Not configured'}</p>
+        {worker.employee_app_status && (
+          <p className="mt-0.5 text-neutral-900 md:text-xs md:text-neutral-600" data-testid={`worker-app-${worker.employee_id}`}>{APP_STATUS_TEXT[worker.employee_app_status]}</p>
+        )}
+        {locked && credential?.locked_until && (
+          <p className="mt-1 text-xs font-medium text-red-700">Locked until {formatTime(credential.locked_until)}</p>
+        )}
+      </>
+    );
+    const actions = (
+      <>
+        <div className="flex flex-wrap items-start gap-2 md:flex-nowrap">
+          {moduleOpen && pinOnly && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy !== null}
+              loading={rowBusy === 'pin'}
+              loadingLabel="Working…"
+              onClick={() => { setPinMode('generate'); setCustomPin(''); setResetTarget(worker); }}
+            >
+              {hasPin ? 'Reset PIN' : 'Assign PIN'}
+            </Button>
+          )}
+          {moduleOpen && !pinOnly && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              // Switching editors mid-save would let the save clear the other worker's input.
+              disabled={savingWorker}
+              onClick={() => openEditor(worker)}
+            >
+              {credential ? 'Update PIN' : 'Set PIN'}
+            </Button>
+          )}
+          {locked && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy !== null}
+              loading={rowBusy === 'unlock'}
+              loadingLabel="Unlocking…"
+              onClick={() => { void unlockWorker(worker); }}
+            >
+              <LockOpen aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />Unlock
+            </Button>
+          )}
+          {activeCredential && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="border-amber-300 text-amber-800"
+              disabled={busy !== null}
+              loading={rowBusy === 'disable'}
+              loadingLabel="Disabling…"
+              onClick={() => { void disableWorker(worker); }}
+            >
+              Disable
+            </Button>
+          )}
+        </div>
+        {/* Reserved under the buttons so an error never moves them (UI-07). */}
+        <p role="status" aria-live="polite" data-testid={`worker-status-${worker.employee_id}`} className="mt-1 min-h-5 text-xs text-red-700">
+          {rowProblem?.kind === 'error' ? rowProblem.text : ''}
+        </p>
+      </>
+    );
+
+    const limitAlert = rowProblem?.kind === 'size_limit' && (
+      <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+        <p>{rowProblem.text}</p>
+        <Button type="button" size="sm" className="mt-2" onClick={() => { void handleSwitch(); }} loading={switching} loadingLabel="Switching…">
+          Switch to worker number + PIN
+        </Button>
+      </div>
+    );
+    const editor = moduleOpen && !pinOnly && editingWorkerId === worker.employee_id && (
+      <form
+        onSubmit={(e) => { void handleSaveWorkerCredential(e); }}
+        className="grid grid-cols-1 gap-3 rounded-lg bg-neutral-50 p-3 sm:grid-cols-3"
+      >
+        <div>
+          <label htmlFor={`worker-code-${worker.employee_id}`} className="block text-xs font-medium text-neutral-700">
+            Worker code
+          </label>
+          <input
+            id={`worker-code-${worker.employee_id}`}
+            type="text"
+            value={workerCode}
+            onChange={(e) => setWorkerCode(e.target.value)}
+            readOnly={savingWorker}
+            autoComplete="off"
+            className="mt-1 w-full rounded-md border border-neutral-300 px-2.5 py-1.5 font-mono text-sm uppercase"
+          />
+          <p className={`mt-1 min-h-8 text-xs ${editorCodeHasLetters ? 'text-amber-800' : 'text-neutral-600'}`}>
+            {editorCodeHasLetters ? LETTER_CODE_WARNING : `Numbers only. Suggested: ${suggestWorkerCode(workspace.workers)}`}
+          </p>
+        </div>
+        <div>
+          <label htmlFor={`worker-pin-${worker.employee_id}`} className="block text-xs font-medium text-neutral-700">
+            PIN (4–8 digits)
+          </label>
+          <input
+            id={`worker-pin-${worker.employee_id}`}
+            type="password"
+            inputMode="numeric"
+            maxLength={8}
+            value={workerPin}
+            onChange={(e) => setWorkerPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+            placeholder="1234"
+            readOnly={savingWorker}
+            autoComplete="new-password"
+            className="mt-1 w-full rounded-md border border-neutral-300 px-2.5 py-1.5 font-mono text-sm"
+          />
+        </div>
+        <div>
+          <div className="flex flex-wrap items-end gap-2 sm:mt-5">
+            <Button
+              type="submit"
+              size="sm"
+              disabled={!workerCode.trim() || workerPin.length < 4}
+              loading={savingWorker}
+              loadingLabel="Saving…"
+            >
+              Save
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={savingWorker}
+              onClick={() => { setEditingWorkerId(null); setWorkerPin(''); }}
+            >
+              Cancel
+            </Button>
+          </div>
+          <p role="status" aria-live="polite" className="mt-1 min-h-5 text-xs text-red-700">{editorError}</p>
+        </div>
+      </form>
+    );
+
+    if (mobile) {
+      return (
+        <li key={worker.employee_id} className="rounded-lg border border-neutral-200 p-4 text-sm text-neutral-900 [overflow-wrap:anywhere] [&_button]:min-h-11">
+          <h3 className="font-semibold">{identity}</h3>
+          <dl className="my-4 space-y-3 [&_dt]:text-xs [&_dt]:font-medium [&_dt]:text-neutral-600">
+            <div><dt>Pay type &amp; rate</dt><dd>{pay}</dd></div>
+            <div><dt>Sites</dt><dd>{sites}</dd></div>
+            {!pinOnly && <div><dt>Worker number</dt><dd>{number}</dd></div>}
+            <div><dt>PIN &amp; app</dt><dd>{status}</dd></div>
+          </dl>
+          {actions}
+          {limitAlert}
+          {editor}
+        </li>
+      );
+    }
+
+    return (
+      <Fragment key={worker.employee_id}>
+        <tr data-testid={`worker-row-${worker.employee_id}`} className="align-top">
+          <th scope="row" className="sticky left-0 z-10 min-w-0 max-w-[14rem] break-words border-b border-neutral-100 bg-white px-3 py-3 text-left font-medium text-neutral-900">
+            {identity}
+          </th>
+          <td className="min-w-0 max-w-[12rem] break-words border-b border-neutral-100 px-3 py-3" data-testid={`worker-pay-${worker.employee_id}`}>{pay}</td>
+          <td className="min-w-0 max-w-[14rem] break-words border-b border-neutral-100 px-3 py-3">{sites}</td>
+          {!pinOnly && <td className="max-w-xs border-b border-neutral-100 px-3 py-3">{number}</td>}
+          <td className="border-b border-neutral-100 px-3 py-3">{status}</td>
+          <td className="border-b border-neutral-100 px-3 py-3">{actions}</td>
+        </tr>
+        {(limitAlert || editor) && (
+          <tr>
+            <td colSpan={pinOnly ? 5 : 6} className="border-b border-neutral-100 px-3 pb-3">
+              {limitAlert}
+              {editor}
+            </td>
+          </tr>
+        )}
+      </Fragment>
+    );
+  });
+
   return (
-    <section aria-labelledby="kiosk-workers-heading" className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
+    <section aria-labelledby="kiosk-workers-heading" className="rounded-xl border border-neutral-200 bg-white p-4 shadow-sm sm:p-5">
       <h2 id="kiosk-workers-heading" className="text-lg font-semibold text-neutral-900">Workers</h2>
       <p className="mt-1 text-sm text-neutral-600">
         {pinOnly
@@ -364,10 +594,14 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
           : 'Workers sign in with their worker number, then their PIN. Use numbers only, so the number can be typed on the keypad. Workers must also be assigned to the time clock’s site.'}
       </p>
 
+      {workspace.workers.some((worker) => worker.status === 'terminated') && (
+        <p className="mt-2 text-sm text-neutral-600">Former workers stay here so you can disable old PINs. They appear on the weekly schedule only if they have a shift that week.</p>
+      )}
+
       {pinOnly && (
         <div className="mt-4 rounded-lg bg-neutral-50 p-4">
           <p className="text-sm text-neutral-800" data-testid="workers-pin-count">
-            {active} of {limit} workers allowed in PIN only.{needingPin > 0 ? ` ${needingPin} ${needingPin === 1 ? 'worker needs' : 'workers need'} a PIN.` : ''}
+            PIN only setup: {active} of {limit} worker slots used.{needingPin > 0 ? ` ${needingPin} ${needingPin === 1 ? 'worker needs' : 'workers need'} a PIN.` : ''}
           </p>
           {nearLimit && (
             <p className="mt-1 flex items-start gap-2 text-sm text-amber-800">
@@ -396,9 +630,11 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
 
       {workspace.workers.length === 0 ? (
         <p className="mt-3 text-sm text-neutral-600">No workers found in this company.</p>
+      ) : mobile ? (
+        <ul aria-label="Workers and their time clock sign-in" className="mt-4 space-y-3 md:hidden">{rows}</ul>
       ) : (
-        <div className="mt-4 max-h-[70dvh] overflow-auto rounded-lg border border-neutral-200" data-testid="workers-table-scroll">
-          <table className="w-full min-w-[960px] border-separate border-spacing-0 text-sm">
+        <div className="mt-4 hidden max-h-[70dvh] overflow-auto rounded-lg border border-neutral-200 md:block" data-testid="workers-table-scroll">
+          <table className="hidden w-full min-w-[960px] border-separate border-spacing-0 text-sm text-neutral-900 md:table">
             <caption className="sr-only">Workers and their time clock sign-in</caption>
             <thead>
               <tr>
@@ -411,198 +647,7 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
                 <th scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Actions</th>
               </tr>
             </thead>
-            <tbody>
-              {workspace.workers.map((worker) => {
-                const credential = worker.credential;
-                const activeCredential = credential?.status === 'active';
-                const locked = !pinOnly && activeCredential && isFuture(credential?.locked_until, now);
-                const rowBusy = busy?.employeeId === worker.employee_id ? busy.action : null;
-                const rowProblem = problems[worker.employee_id] ?? null;
-                const hasPin = activeCredential && credential?.pin_assigned !== false;
-                return (
-                  <Fragment key={worker.employee_id}>
-                    <tr data-testid={`worker-row-${worker.employee_id}`} className="align-top">
-                      <th scope="row" className="sticky left-0 z-10 min-w-0 max-w-[14rem] break-words border-b border-neutral-100 bg-white px-3 py-3 text-left font-medium text-neutral-900">
-                        <Link
-                          className="text-primary-700 underline-offset-2 hover:underline"
-                          to={`${employeePath(workspace.company_id, Number(worker.employee_id))}#time-clock`}
-                        >{worker.full_name}</Link>
-                      </th>
-                      <td className="min-w-0 max-w-[12rem] break-words border-b border-neutral-100 px-3 py-3 text-neutral-700" data-testid={`worker-pay-${worker.employee_id}`}>
-                        {worker.employment_type ? (
-                          <>
-                            <p>{payTypeLabel(worker)}</p>
-                            <p className="mt-0.5 text-xs text-neutral-600">{payRateText(worker)}</p>
-                          </>
-                        ) : '—'}
-                      </td>
-                      <td className="min-w-0 max-w-[14rem] break-words border-b border-neutral-100 px-3 py-3 text-neutral-700">
-                        <p>{worker.assigned_sites.length > 0 ? worker.assigned_sites.map((s) => s.name).join(', ') : 'None assigned'}</p>
-                        {worker.review_group_name && <p className="mt-0.5 text-xs text-neutral-600">Review: {worker.review_group_name}</p>}
-                      </td>
-                      {!pinOnly && <td className="max-w-xs border-b border-neutral-100 px-3 py-3 text-neutral-700">
-                        <span className="font-mono">{credential?.worker_code ?? '—'}</span>
-                        {credential && !isCodeTypable(credential) && (
-                          <p className="mt-1 flex items-start gap-1.5 text-xs text-amber-800">
-                            <TriangleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                            {LETTER_CODE_WARNING}
-                          </p>
-                        )}
-                      </td>}
-                      <td className="border-b border-neutral-100 px-3 py-3 text-neutral-700">
-                        <p>{pinOnly ? pinStatus(worker) : credential ? (credential.status === 'active' ? 'Active' : 'Disabled') : 'Not configured'}</p>
-                        {worker.employee_app_status && (
-                          <p className="mt-0.5 text-xs text-neutral-600" data-testid={`worker-app-${worker.employee_id}`}>{APP_STATUS_TEXT[worker.employee_app_status]}</p>
-                        )}
-                        {locked && credential?.locked_until && (
-                          <p className="mt-1 text-xs font-medium text-red-700">Locked until {formatTime(credential.locked_until)}</p>
-                        )}
-                      </td>
-                      <td className="border-b border-neutral-100 px-3 py-3">
-                        <div className="flex items-start gap-2">
-                          {moduleOpen && pinOnly && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={busy !== null}
-                              loading={rowBusy === 'pin'}
-                              loadingLabel="Working…"
-                              onClick={() => { setPinMode('generate'); setCustomPin(''); setResetTarget(worker); }}
-                            >
-                              {hasPin ? 'Reset PIN' : 'Assign PIN'}
-                            </Button>
-                          )}
-                          {moduleOpen && !pinOnly && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              // Switching editors mid-save would let the save clear the other worker's input.
-                              disabled={savingWorker}
-                              onClick={() => openEditor(worker)}
-                            >
-                              {credential ? 'Update PIN' : 'Set PIN'}
-                            </Button>
-                          )}
-                          {locked && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={busy !== null}
-                              loading={rowBusy === 'unlock'}
-                              loadingLabel="Unlocking…"
-                              onClick={() => { void unlockWorker(worker); }}
-                            >
-                              <LockOpen aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />Unlock
-                            </Button>
-                          )}
-                          {activeCredential && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="border-amber-300 text-amber-800"
-                              disabled={busy !== null}
-                              loading={rowBusy === 'disable'}
-                              loadingLabel="Disabling…"
-                              onClick={() => { void disableWorker(worker); }}
-                            >
-                              Disable
-                            </Button>
-                          )}
-                        </div>
-                        {/* Reserved under the buttons so an error never moves them (UI-07). */}
-                        <p role="status" aria-live="polite" data-testid={`worker-status-${worker.employee_id}`} className="mt-1 min-h-5 text-xs text-red-700">
-                          {rowProblem?.kind === 'error' ? rowProblem.text : ''}
-                        </p>
-                      </td>
-                    </tr>
-                    {rowProblem?.kind === 'size_limit' && (
-                      <tr>
-                      <td colSpan={pinOnly ? 5 : 6} className="border-b border-neutral-100 px-3 pb-3">
-                          <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
-                            <p>{rowProblem.text}</p>
-                            <Button type="button" size="sm" className="mt-2" onClick={() => { void handleSwitch(); }} loading={switching} loadingLabel="Switching…">
-                              Switch to worker number + PIN
-                            </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    )}
-                    {moduleOpen && !pinOnly && editingWorkerId === worker.employee_id && (
-                      <tr>
-                        <td colSpan={pinOnly ? 5 : 6} className="border-b border-neutral-100 px-3 pb-3">
-                          <form
-                            onSubmit={(e) => { void handleSaveWorkerCredential(e); }}
-                            className="grid gap-3 rounded-lg bg-neutral-50 p-3 sm:grid-cols-3"
-                          >
-                            <div>
-                              <label htmlFor={`worker-code-${worker.employee_id}`} className="block text-xs font-medium text-neutral-700">
-                                Worker code
-                              </label>
-                              <input
-                                id={`worker-code-${worker.employee_id}`}
-                                type="text"
-                                value={workerCode}
-                                onChange={(e) => setWorkerCode(e.target.value)}
-                                readOnly={savingWorker}
-                                autoComplete="off"
-                                className="mt-1 w-full rounded-md border border-neutral-300 px-2.5 py-1.5 font-mono text-sm uppercase"
-                              />
-                              <p className={`mt-1 min-h-8 text-xs ${editorCodeHasLetters ? 'text-amber-800' : 'text-neutral-600'}`}>
-                                {editorCodeHasLetters ? LETTER_CODE_WARNING : `Numbers only. Suggested: ${suggestWorkerCode(workspace.workers)}`}
-                              </p>
-                            </div>
-                            <div>
-                              <label htmlFor={`worker-pin-${worker.employee_id}`} className="block text-xs font-medium text-neutral-700">
-                                PIN (4–8 digits)
-                              </label>
-                              <input
-                                id={`worker-pin-${worker.employee_id}`}
-                                type="password"
-                                inputMode="numeric"
-                                maxLength={8}
-                                value={workerPin}
-                                onChange={(e) => setWorkerPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
-                                placeholder="1234"
-                                readOnly={savingWorker}
-                                autoComplete="new-password"
-                                className="mt-1 w-full rounded-md border border-neutral-300 px-2.5 py-1.5 font-mono text-sm"
-                              />
-                            </div>
-                            <div>
-                              <div className="flex items-end gap-2 sm:mt-5">
-                                <Button
-                                  type="submit"
-                                  size="sm"
-                                  disabled={!workerCode.trim() || workerPin.length < 4}
-                                  loading={savingWorker}
-                                  loadingLabel="Saving…"
-                                >
-                                  Save
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={savingWorker}
-                                  onClick={() => { setEditingWorkerId(null); setWorkerPin(''); }}
-                                >
-                                  Cancel
-                                </Button>
-                              </div>
-                              <p role="status" aria-live="polite" className="mt-1 min-h-5 text-xs text-red-700">{editorError}</p>
-                            </div>
-                          </form>
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                );
-              })}
-            </tbody>
+            <tbody>{rows}</tbody>
           </table>
         </div>
       )}

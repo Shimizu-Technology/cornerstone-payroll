@@ -209,6 +209,27 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
     expect(get.mock.calls.every(([path]) => path.startsWith('/client/'))).toBe(true);
   });
 
+  it('lets a staff manager edit breaks without permission to approve wording', async () => {
+    vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace());
+    const policy = {
+      version: 4, kiosk_wording: { can_manage: false }, break_types: ['paid_rest', 'unpaid_meal'],
+      settings: { rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30,
+        long_rest_threshold_minutes: 20, long_meal_threshold_minutes: 60 },
+    };
+    vi.spyOn(api, 'get').mockResolvedValue(policy);
+    const put = vi.spyOn(api, 'put').mockResolvedValue({
+      ...policy, version: 5, settings: { ...policy.settings, minimum_unpaid_meal_minutes: 45 },
+    });
+    renderPage('/timekeeping-kiosks?tab=settings');
+    fireEvent.change(await screen.findByLabelText('Minimum unpaid lunch (minutes)'), { target: { value: '45' } });
+    expect(screen.queryByText('Timekeeping policy')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Save break settings' }));
+    await screen.findByText('Break settings saved.');
+    expect(put).toHaveBeenCalledWith('/admin/timekeeping_policy_settings', {
+      settings: { minimum_unpaid_meal_minutes: 45 }, expected_version: 4,
+    }, { companyId: 1 });
+  });
+
   describe('settings card', () => {
     it('shows the PIN setup callout as soon as PIN-only is selected', async () => {
       const save = vi.spyOn(timekeepingKiosksApi, 'updateSettings');
@@ -224,7 +245,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(save).not.toHaveBeenCalled();
     });
 
-    it('switches to PIN only with the chosen break types and refreshes', async () => {
+    it('switches to PIN only without overwriting break settings and refreshes', async () => {
       const getSpy = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
         settings: { identification_mode: 'worker_code_and_pin', break_types: ['paid_rest', 'unpaid_meal', 'on_duty_meal'] },
       }));
@@ -238,17 +259,11 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(save.disabled).toBe(true);
 
       fireEvent.click(screen.getByRole('radio', { name: /PIN only/ }));
-      fireEvent.click(screen.getByRole('checkbox', { name: /Lunch break/ }));
-      expect((screen.getByRole('checkbox', { name: /On-duty/i }) as HTMLInputElement).checked).toBe(true);
-      expect(screen.getByText(/These options also apply to the phone clock/)).toBeTruthy();
-      expect(screen.getByRole('link', { name: 'Timekeeping policy' }).getAttribute('href')).toBe('/companies/1/operating-profile');
-      expect(screen.queryByRole('checkbox', { name: /Meal break/ })).toBeNull();
       fireEvent.click(save);
 
       await waitFor(() => {
         expect(saveSpy).toHaveBeenCalledWith({
           identification_mode: 'pin_only',
-          break_types: ['paid_rest', 'on_duty_meal'],
           pairing_duration_days: 90,
         });
       });
@@ -310,13 +325,11 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
 
       renderPage('/timekeeping-kiosks?tab=settings');
       await screen.findByText('Sign-in settings');
-      fireEvent.click(screen.getByRole('checkbox', { name: /Lunch break/ }));
       fireEvent.click(screen.getByRole('radio', { name: /PIN only/ }));
       fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
       await screen.findByText('Some workers need a new PIN before the switch');
       fireEvent.click(await screen.findByRole('button', { name: /Give PINs to workers who need one/ }));
       await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
-      expect((screen.getByRole('checkbox', { name: /Lunch break/ }) as HTMLInputElement).checked).toBe(false);
       expect((screen.getByRole('radio', { name: /PIN only/ }) as HTMLInputElement).checked).toBe(true);
     });
 
@@ -428,7 +441,6 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       await waitFor(() => {
         expect(saveSpy).toHaveBeenCalledWith({
           identification_mode: 'pin_only',
-          break_types: ['paid_rest', 'unpaid_meal'],
           pairing_duration_days: 180,
         });
       });

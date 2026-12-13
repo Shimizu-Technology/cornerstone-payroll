@@ -135,8 +135,20 @@ describe('EmployeeTimeClockCard', () => {
     expect(input.readOnly).toBe(false);
   });
 
+  it('keeps Generate selected when reloading a worker without app access', async () => {
+    pinOnlyWorkspace('inactive');
+    const card = (enabled: boolean) => (
+      <FeedbackProvider><MemoryRouter><EmployeeTimeClockCard employee={employee} enabled={enabled} canEdit /></MemoryRouter></FeedbackProvider>
+    );
+    const view = render(card(true));
+    await userEvent.click(await screen.findByLabelText('Generate one'));
+    view.rerender(card(false));
+    view.rerender(card(true));
+    expect((await screen.findByLabelText('Generate one') as HTMLInputElement).checked).toBe(true);
+  });
+
   it('confirms when the worker can set their own PIN', async () => {
-    pinOnlyWorkspace();
+    pinOnlyWorkspace('active');
     vi.mocked(timekeepingKiosksApi.assignWorkerPin).mockResolvedValue({
       pin: null, mode: 'worker_self_set', credential: { ...credential, pin_assigned: false, pin_self_set_pending: true },
     });
@@ -158,7 +170,7 @@ describe('EmployeeTimeClockCard', () => {
     });
     vi.mocked(timekeepingKiosksApi.configureWorkerCredential).mockResolvedValue({ credential });
     renderCard();
-    expect(await screen.findByText(/Worker number/)).toBeTruthy();
+    expect(await screen.findByLabelText('Worker number')).toBeTruthy();
     expect(screen.queryByLabelText('Generate one')).toBeNull();
     await userEvent.click(screen.getByLabelText("I'll type one"));
     await userEvent.type(screen.getByLabelText('PIN (4–8 digits)'), '48291');
@@ -206,6 +218,8 @@ describe('EmployeeTimeClockCard', () => {
       hubWorkspace('inactive');
       renderCard();
       const line = (await screen.findByTestId('time-clock-app-readiness')).textContent ?? '';
+      expect((screen.getByLabelText('Let them set it in the app') as HTMLInputElement).disabled).toBe(true);
+      expect((screen.getByLabelText("I'll type one") as HTMLInputElement).checked).toBe(true);
       expect(line).toContain('Not available for a self-set PIN');
       expect(line).not.toContain('My info → Time clock PIN');
     });
@@ -359,7 +373,7 @@ describe('EmployeeTimeClockCard', () => {
     });
 
     it('runs every call through a supplied adapter and uses its links', async () => {
-      pinOnlyWorkspace();
+      pinOnlyWorkspace('active');
       const kiosks = await timekeepingKiosksApi.getWorkspace();
       const assignments = await timekeepingAssignmentsApi.getWorkspace();
       vi.clearAllMocks();

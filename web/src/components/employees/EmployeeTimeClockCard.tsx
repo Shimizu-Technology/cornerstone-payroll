@@ -164,9 +164,11 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
       setEditingAssignment((open) => open || ((current?.sites.length ?? 0) === 0 && nextCatalog.sites.length > 0));
       setAppStatus(worker?.employee_app_status ?? null);
       setWorkerCode(nextCredential?.worker_code ?? suggestWorkerCode(kiosks.workers));
-      if (nextMode !== 'pin_only') {
-        setPinChoice((currentChoice) => (currentChoice === 'generate' ? 'worker_self_set' : currentChoice));
-      }
+      setPinChoice((choice) => {
+        if (choice === 'generate' && nextMode === 'pin_only') return choice;
+        if (choice === 'custom') return choice;
+        return worker?.employee_app_status === 'active' ? 'worker_self_set' : 'custom';
+      });
     } catch (failure: unknown) {
       if (!isLive()) return;
       if (isHiddenFailure(failure)) setHidden(true);
@@ -188,8 +190,15 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
   useEffect(() => {
     if (!visible || scrolledRef.current || window.location.hash !== HASH) return;
     scrolledRef.current = true;
-    cardRef.current?.scrollIntoView?.({ block: 'start' });
-    cardRef.current?.focus({ preventScroll: true });
+    const card = cardRef.current;
+    if (!card) return;
+    // The sticky desktop header can grow when a name or department wraps.
+    const header = card.closest('main')?.querySelector<HTMLElement>('[data-page-header]');
+    if (header && getComputedStyle(header).position === 'sticky') {
+      card.style.scrollMarginTop = `max(8rem, ${header.offsetHeight + 12}px)`;
+    }
+    card.scrollIntoView?.({ block: 'start' });
+    card.focus({ preventScroll: true });
   }, [visible]);
 
   if (!adapter || !enabled || employee.status !== 'active' || hidden || moduleOn === false) return null;
@@ -389,10 +398,10 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
   ];
 
   return (
-    <Card id="time-clock" ref={cardRef} tabIndex={-1} className="scroll-mt-4 focus:outline-none">
+    <Card id="time-clock" ref={cardRef} tabIndex={-1} className="scroll-mt-24 lg:scroll-mt-32 focus:outline-none">
       <CardHeader>
         <CardTitle>Time clock</CardTitle>
-        <CardDescription>How {employee.first_name || 'this person'} clocks in, where they work and who reviews their time.</CardDescription>
+        <CardDescription>How {workerName || 'this person'} clocks in, where they work and who reviews their time.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
         {loading ? (
@@ -550,10 +559,11 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
                 <fieldset className="space-y-2" disabled={saving}>
                   <legend className="sr-only">PIN choice</legend>
                   {pinChoices.map(([value, label]) => (
-                    <label key={value} className="flex min-h-11 items-center gap-2 rounded-lg border p-4 text-sm">
+                    <label key={value} className="flex min-h-11 items-center gap-2 rounded-lg border p-4 text-sm has-disabled:bg-neutral-50 has-disabled:text-neutral-600">
                       <input
                         type="radio"
                         name={`pin-mode-${employee.id}`}
+                        disabled={value === 'worker_self_set' && appStatus !== 'active'}
                         checked={pinChoice === value}
                         onChange={() => { setPinChoice(value); setSaveError(null); }}
                       />

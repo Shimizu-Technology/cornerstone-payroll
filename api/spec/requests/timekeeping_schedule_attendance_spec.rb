@@ -1176,6 +1176,10 @@ RSpec.describe "Timekeeping schedule, attendance and team views", type: :request
         # recordable_workers includes active in-scope workers (even with no activity yet),
         # and excludes out-of-scope (ben) and terminated workers.
         recordable_ids = response.parsed_body["recordable_workers"].map { |row| row["employee_id"] }
+        expect(response.parsed_body["workers"].pluck("employee_id")).not_to include(quiet_worker.id)
+        expect(response.parsed_body["recordable_workers"]).to include(
+          { "employee_id" => quiet_worker.id, "full_name" => quiet_worker.full_name }
+        )
         expect(recordable_ids).to include(ana.id, cora.id, dev.id, quiet_worker.id)
         expect(recordable_ids).not_to include(ben.id, terminated_worker.id)
       end

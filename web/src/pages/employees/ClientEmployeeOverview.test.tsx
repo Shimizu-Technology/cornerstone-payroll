@@ -398,7 +398,7 @@ describe('ClientEmployeeOverview', () => {
       companyState.activeCompany = { id: 1, manage_client_timekeeping: true, workspace_can_write: true };
       apiMocks.get.mockResolvedValue({ data: dina });
       apiMocks.timeGet.mockImplementation(async (path: string) => path.endsWith('kiosks')
-        ? { company_id: 1, module_open: true, workers: [], settings: { identification_mode: 'pin_only' } }
+        ? { company_id: 1, module_open: true, workers: [{ employee_id: String(dina.id), employee_app_status: 'active' }], settings: { identification_mode: 'pin_only' } }
         : { company_id: 1, workers: [], sites: [], review_groups: [], schedules: [], work_categories: [] });
     });
 

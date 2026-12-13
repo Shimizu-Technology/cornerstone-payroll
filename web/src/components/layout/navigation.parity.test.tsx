@@ -440,10 +440,10 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
       ? [
           item('Review shifts', '/companies/7/timekeeping-review', 'lucide-clock'),
           item('Weekly schedule', '/companies/7/timekeeping-schedule', 'lucide-calendar-plus'),
-          item("Who's working & team activity", '/companies/7/timekeeping-team', 'lucide-users-round'),
+          item("Who's working", '/companies/7/timekeeping-team', 'lucide-users-round'),
           item('Work details', '/companies/7/timekeeping-work-details', 'lucide-clipboard-pen'),
           item('Staff hours', '/companies/7/timekeeping-hours-report', 'lucide-clock3'),
-          item('Work schedules', '/companies/7/timekeeping-assignments', 'lucide-calendar-range'),
+          item('Assignments', '/companies/7/timekeeping-assignments', 'lucide-calendar-range'),
           item('Client & task choices', '/companies/7/timekeeping-practice-choices', 'lucide-list-tree'),
           item('Tax time history', '/companies/7/timekeeping-staff-time-history', 'lucide-folder-clock'),
           item('Time-clock kiosks', '/companies/7/timekeeping-kiosks', 'lucide-tablet'),

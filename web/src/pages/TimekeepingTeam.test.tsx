@@ -257,6 +257,22 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     expect(await screen.findByText(/Recorded 1.5 h for Ana Cruz/)).toBeTruthy();
   });
 
+  it('offers both actions for a scoped worker with no weekly shifts', async () => {
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    render(<TimekeepingTeam />);
+    const row = within((await screen.findByText('Elena Gomez')).closest('li')!);
+    expect(row.getByRole('button', { name: 'Record work' })).toBeTruthy();
+    await userEvent.click(row.getByRole('button', { name: 'Clock in' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Clock in Elena Gomez' }));
+    vi.spyOn(timekeepingScheduleApi, 'staffClockIn').mockRejectedValue(
+      new ApiError('Clock them out first.', 409, undefined, { code: 'already_clocked_in' }),
+    );
+    await userEvent.type(dialog.getByLabelText('Reason'), 'Forgot to punch');
+    await userEvent.click(dialog.getByRole('button', { name: 'Clock in' }));
+    expect(await dialog.findByText(/ask a manager who can see it/)).toBeTruthy();
+  });
+
   it('lets staff record assisted work for an eligible worker with no activity yet and pre-selects row workers', async () => {
     const user = userEvent.setup();
     vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
@@ -275,7 +291,7 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
 
     render(<TimekeepingTeam />);
     expect(await screen.findByText('No scheduled or worked time this week.')).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: 'Record work' }));
+    await user.click(screen.getAllByRole('button', { name: 'Record work' })[0]);
 
     const dialog = await screen.findByRole('dialog');
     const workerSelect = within(dialog).getByLabelText('Worker') as HTMLSelectElement;

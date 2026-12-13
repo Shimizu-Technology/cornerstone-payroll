@@ -1,3 +1,4 @@
+import { formatDateRange } from '@/lib/display-date';
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Download } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -251,7 +252,7 @@ function WorkforceExportsPage({
               <Select label="Pay period" value={payPeriodId} onChange={(event) => setPayPeriodId(event.target.value)}>
                 <option value="">Custom dates</option>
                 {preview?.pay_periods.map((period) => (
-                  <option key={period.id} value={period.id}>{period.start_date} to {period.end_date}</option>
+                  <option key={period.id} value={period.id}>{formatDateRange(period.start_date, period.end_date)}</option>
                 ))}
               </Select>
             )}
@@ -306,7 +307,7 @@ function WorkforceExportsPage({
               note={`${totals.shift_count} ${totals.shift_count === 1 ? 'shift' : 'shifts'} counted`}
             />
             <SummaryFigure label="Regular" value={totals.regular_hours} />
-            <SummaryFigure label="Overtime" value={totals.overtime_hours} />
+            <SummaryFigure label="Overtime" value={totals.overtime_hours} note="Denied shifts don’t count toward overtime here, even if they appear in the weekly total in Review shifts." />
             <SummaryFigure
               label="Approved"
               value={totals.approved_hours}
