@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
+import { employeePath } from '@/lib/routes';
 import { KeyRound, LockOpen, RefreshCw, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -425,7 +426,7 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
                       <th scope="row" className="sticky left-0 z-10 min-w-0 max-w-[14rem] break-words border-b border-neutral-100 bg-white px-3 py-3 text-left font-medium text-neutral-900">
                         <Link
                           className="text-primary-700 underline-offset-2 hover:underline"
-                          to={`/companies/${workspace.company_id}/employees/${worker.employee_id}#time-clock`}
+                          to={`${employeePath(workspace.company_id, Number(worker.employee_id))}#time-clock`}
                         >{worker.full_name}</Link>
                       </th>
                       <td className="min-w-0 max-w-[12rem] break-words border-b border-neutral-100 px-3 py-3 text-neutral-700" data-testid={`worker-pay-${worker.employee_id}`}>

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import type { EmployeeTimeClockApi } from '@/components/employees/employee-time-clock-api';
@@ -99,6 +99,21 @@ describe('ClientEmployeeOverview', () => {
     const overview = await screen.findByRole('link', { name: 'Overview' });
     expect(overview.getAttribute('aria-current')).toBe('page');
     expect(screen.getByRole('link', { name: 'Back' }).getAttribute('href')).toBe('/companies/1/pay-runs');
+  });
+
+  it('keeps the #time-clock hash when a bare or unknown employee path is sent to Overview', async () => {
+    apiMocks.get.mockResolvedValue({ data: dina });
+    function Where() { const location = useLocation(); return <p data-testid="where">{`${location.pathname}${location.hash}`}</p>; }
+    render(
+      <MemoryRouter initialEntries={['/companies/1/employees/2/unknown#time-clock']}>
+        <FeedbackProvider>
+          <Where />
+          <Routes><Route path="/companies/:companyId/employees/:id/:tab?" element={<ClientEmployeeOverview />} /></Routes>
+        </FeedbackProvider>
+      </MemoryRouter>,
+    );
+    await screen.findByRole('link', { name: 'Overview' });
+    expect(screen.getByTestId('where').textContent).toBe('/companies/1/employees/2/overview#time-clock');
   });
 
   it('shows period dates and the correct setup section, and replies without disclosing an SSN in a note', async () => {

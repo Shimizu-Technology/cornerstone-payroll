@@ -83,7 +83,7 @@ export function ClientEmployeeOverview({ timeClockApi = clientEmployeeTimeClockA
   if (!companyId || !employeeId) return <p role="alert" className="p-6">This employee link is invalid.</p>;
   const returnTo = safeInternalReturnPath(searchParams.get('return_to'), employeesPath(companyId));
   if (tab !== 'overview' && !documentsSelected) {
-    return <Navigate to={employeePath(companyId, employeeId, 'overview', { returnTo })} replace />;
+    return <Navigate to={`${employeePath(companyId, employeeId, 'overview', { returnTo })}${location.hash}`} replace />;
   }
   if (activeCompanyId !== companyId || loading) return <WorkspaceLoader label="Loading employee" />;
   if (error || !employee) return <p role="alert" className="p-6 text-danger-700">{error || 'Employee not found.'}</p>;

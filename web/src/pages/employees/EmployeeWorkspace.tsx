@@ -261,7 +261,7 @@ export function EmployeeWorkspace(): ReactElement {
   }, [load, setReviewError]);
 
   if (hasValidRouteIds && tabParam && !tabIds.has(tabParam as EmployeeWorkspaceTab)) {
-    return <Navigate to={employeePath(companyId, employeeId, 'overview', { returnTo })} replace />;
+    return <Navigate to={`${employeePath(companyId, employeeId, 'overview', { returnTo })}${location.hash}`} replace />;
   }
 
   const currentPath = currentAppPath(location.pathname, location.search);

@@ -41,10 +41,10 @@ function renderPanel(ws: TimekeepingKiosksWorkspace, props: Partial<React.Compon
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('KioskWorkersPanel linked roster', () => {
-  it('links every worker to their Employee page time hub', () => {
+  it('links every worker straight to the overview time hub, so the hash survives for staff and client', () => {
     renderPanel(workspace([worker('21', 'Ana Cruz', credential()), worker('22', 'Ben Santos', null)]));
-    expect(screen.getByRole('link', { name: 'Ana Cruz' }).getAttribute('href')).toBe('/companies/7/employees/21#time-clock');
-    expect(screen.getByRole('link', { name: 'Ben Santos' }).getAttribute('href')).toBe('/companies/7/employees/22#time-clock');
+    expect(screen.getByRole('link', { name: 'Ana Cruz' }).getAttribute('href')).toBe('/companies/7/employees/21/overview#time-clock');
+    expect(screen.getByRole('link', { name: 'Ben Santos' }).getAttribute('href')).toBe('/companies/7/employees/22/overview#time-clock');
   });
 
   it('shows pay type and rate, sites with review group, and PIN plus app status in compact cells', () => {
@@ -109,6 +109,17 @@ describe('KioskWorkersPanel "needs a PIN" count', () => {
 });
 
 describe('KioskWorkersPanel audience and adapter', () => {
+  it('links client roster rows to the same overview time hub', () => {
+    render(
+      <MemoryRouter>
+        <ManagementAudience.Provider value="client">
+          <KioskWorkersPanel workspace={workspace([worker('21', 'Ana Cruz', null)])} notify={vi.fn()} reload={vi.fn()} showSlips={vi.fn()} switchToWorkerCode={vi.fn()} />
+        </ManagementAudience.Provider>
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('link', { name: 'Ana Cruz' }).getAttribute('href')).toBe('/companies/7/employees/21/overview#time-clock');
+  });
+
   it('follows the page audience: the client page changes PINs through the client endpoints', async () => {
     const clientAssign = vi.spyOn(clientTimekeepingKiosksApi, 'assignWorkerPin').mockResolvedValue({ pin: '482913', mode: 'generate', credential: credential() });
     const staffAssign = vi.spyOn(timekeepingKiosksApi, 'assignWorkerPin');
