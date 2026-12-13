@@ -37,9 +37,25 @@ function renderPanel(ws: TimekeepingKiosksWorkspace, props: Partial<React.Compon
   );
 }
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('KioskWorkersPanel linked roster', () => {
+  it('uses a list with labeled details and a single PIN editor on phones', (): void => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(width < 48rem)', addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+    renderPanel(workspace([worker('21', 'Ana Cruz', credential(), {
+      employee_app_status: 'active', review_group_name: 'Clinic leads',
+    })], 'worker_code_and_pin'));
+    expect(screen.queryByRole('table')).toBeNull();
+    const card = within(screen.getByRole('listitem'));
+    expect(card.getByRole('link', { name: 'Ana Cruz' }).getAttribute('href')).toContain('/overview#time-clock');
+    expect(card.getByText('PIN & app').tagName).toBe('DT');
+    expect(card.getByText('Review: Clinic leads')).toBeTruthy();
+    fireEvent.click(card.getByRole('button', { name: 'Update PIN' }));
+    expect(card.getByLabelText('Worker code')).toBeTruthy();
+  });
+
   it('links every worker straight to the overview time hub, so the hash survives for staff and client', () => {
     renderPanel(workspace([worker('21', 'Ana Cruz', credential()), worker('22', 'Ben Santos', null)]));
     expect(screen.getByRole('link', { name: 'Ana Cruz' }).getAttribute('href')).toBe('/companies/7/employees/21/overview#time-clock');

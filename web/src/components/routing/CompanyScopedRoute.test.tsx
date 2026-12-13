@@ -22,7 +22,7 @@ vi.mock('@/contexts/CompanyContext', () => ({
 describe('CompanyScopedRoute deep link client selection', () => {
   afterEach(cleanup);
 
-  it('explains view-only access on direct Time links without mounting the page', () => {
+  it('explains view-only access on direct Time links without mounting the page', (): void => {
     render(<MemoryRouter initialEntries={['/companies/11/timekeeping-team']}>
       <Routes>
         <Route path="companies/:companyId" element={<CompanyScopedRoute isClientViewer />}>

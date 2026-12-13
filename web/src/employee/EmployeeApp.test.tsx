@@ -863,8 +863,15 @@ describe('employee app shell', () => {
 
     // The printed sheet includes a hyphen.
     expect(await screen.findByText("First, tell us who you are. We'll check everything when you create your account.")).toBeTruthy();
-    await userEvent.type(screen.getByLabelText('Sign-up code'), 'ABCDE-FGHJK');
-    expect((screen.getByLabelText('Sign-up code') as HTMLInputElement).value).toBe('ABCDEFGHJK');
+    const code = screen.getByLabelText('Sign-up code') as HTMLInputElement;
+    await userEvent.type(code, 'ABCDE-FGHJK');
+    expect(code.value).toBe('ABCDE-FGHJK');
+    code.setSelectionRange(5, 6);
+    await userEvent.keyboard(' ');
+    expect(code.value).toBe('ABCDE FGHJK');
+    expect(code.selectionStart).toBe(6);
+    await userEvent.keyboard('{Backspace}-');
+    expect(code.value).toBe('ABCDE-FGHJK');
     await userEvent.selectOptions(screen.getByLabelText('Month'), '4');
     await userEvent.type(screen.getByLabelText('Day'), '7');
     await userEvent.type(screen.getByLabelText('Year'), '1990');

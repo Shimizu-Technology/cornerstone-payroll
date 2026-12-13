@@ -135,6 +135,18 @@ describe('EmployeeTimeClockCard', () => {
     expect(input.readOnly).toBe(false);
   });
 
+  it('keeps Generate selected when reloading a worker without app access', async () => {
+    pinOnlyWorkspace('inactive');
+    const card = (enabled: boolean) => (
+      <FeedbackProvider><MemoryRouter><EmployeeTimeClockCard employee={employee} enabled={enabled} canEdit /></MemoryRouter></FeedbackProvider>
+    );
+    const view = render(card(true));
+    await userEvent.click(await screen.findByLabelText('Generate one'));
+    view.rerender(card(false));
+    view.rerender(card(true));
+    expect((await screen.findByLabelText('Generate one') as HTMLInputElement).checked).toBe(true);
+  });
+
   it('confirms when the worker can set their own PIN', async () => {
     pinOnlyWorkspace('active');
     vi.mocked(timekeepingKiosksApi.assignWorkerPin).mockResolvedValue({

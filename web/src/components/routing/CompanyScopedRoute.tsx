@@ -79,7 +79,7 @@ export function CompanyScopedRoute({ isClientViewer = false }: { isClientViewer?
     return (
       <section className="m-4 rounded-xl border bg-white p-6">
         <h1 className="text-xl font-semibold">Time tracking</h1>
-        <p className="my-3">Your access is view-only. Ask a company manager to manage time tracking.</p>
+        <p className="my-4">Your access is view-only. Ask a company manager to manage time tracking.</p>
         <Link className="text-primary-700 underline" to="/app">Go to dashboard</Link>
       </section>
     );

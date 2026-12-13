@@ -759,7 +759,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-team` : '/timekeeping-team',
     visible: (ctx) => managesClientTime(ctx) || (usesTimekeeping(ctx) && ctx.canManageClientConfiguration),
     icon: UsersRound,
-    keywords: ['timekeeping', 'team', 'whos working', 'attendance', 'activity'],
+    keywords: ['timekeeping', 'team', 'whos working', "Who's working & team activity", 'attendance', 'activity'],
   },
   {
     id: 'timekeeping-work-details',

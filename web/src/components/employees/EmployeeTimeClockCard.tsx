@@ -164,11 +164,11 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
       setEditingAssignment((open) => open || ((current?.sites.length ?? 0) === 0 && nextCatalog.sites.length > 0));
       setAppStatus(worker?.employee_app_status ?? null);
       setWorkerCode(nextCredential?.worker_code ?? suggestWorkerCode(kiosks.workers));
-      if (worker?.employee_app_status !== 'active') {
-        setPinChoice('custom');
-      } else if (nextMode !== 'pin_only') {
-        setPinChoice((currentChoice) => (currentChoice === 'generate' ? 'worker_self_set' : currentChoice));
-      }
+      setPinChoice((choice) => {
+        if (choice === 'generate' && nextMode === 'pin_only') return choice;
+        if (choice === 'custom') return choice;
+        return worker?.employee_app_status === 'active' ? 'worker_self_set' : 'custom';
+      });
     } catch (failure: unknown) {
       if (!isLive()) return;
       if (isHiddenFailure(failure)) setHidden(true);

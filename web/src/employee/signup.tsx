@@ -65,7 +65,7 @@ function IdentityFields({ draft, setDraft, problems, token }: { draft: IdentityD
           autoCapitalize="characters"
           spellCheck={false}
           value={draft.code}
-          onChange={(event) => setDraft({ ...draft, code: normalizeCode(event.target.value) })}
+          onChange={set('code')}
           error={problems.code}
           maxLength={16}
         />

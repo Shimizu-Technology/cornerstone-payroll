@@ -329,7 +329,9 @@ module Timekeeping
 
       if row.errors[:minimum_unpaid_meal_minutes].any?
         range = TimekeepingPolicySetting::BOUNDS.fetch("minimum_unpaid_meal_minutes")
-        ceiling = [ range.max, row.long_meal_threshold_minutes ].compact.min
+        threshold = row.long_meal_threshold_minutes
+        threshold_range = TimekeepingPolicySetting::BOUNDS.fetch("long_meal_threshold_minutes")
+        ceiling = threshold_range.cover?(threshold) ? [ range.max, threshold ].min : range.max
         row.errors.delete(:minimum_unpaid_meal_minutes)
         row.errors.add(:minimum_unpaid_meal_minutes, "must be between #{range.min} and #{ceiling} minutes.")
       end

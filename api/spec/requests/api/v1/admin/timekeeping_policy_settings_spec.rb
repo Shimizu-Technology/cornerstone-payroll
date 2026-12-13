@@ -63,6 +63,14 @@ RSpec.describe "Timekeeping policy settings", type: :request do
     expect(body.fetch("error")).to include("between 30 and 75 minutes")
   end
 
+  it "uses the full lunch range when the submitted long meal threshold is invalid" do
+    sign_in(manager)
+    put_settings({ minimum_unpaid_meal_minutes: 20, long_meal_threshold_minutes: 10 })
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(body.fetch("error")).to include("between 30 and 180 minutes")
+    expect(body.fetch("errors")).to have_key("long_meal_threshold_minutes")
+  end
+
   it "tells a manager they can read the wording approval but not record it" do
     sign_in(manager)
     get path, headers: headers

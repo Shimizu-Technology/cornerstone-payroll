@@ -81,6 +81,9 @@ function punchErrorMessage(err: unknown): string {
   const code = errorCode(err);
   if (code === 'action_key_conflict') return 'This punch was already submitted with different details. Check the time and reason, then try again.';
   if (code === 'period_locked') return 'That time is in a locked period. Ask an organization admin to unlock it or correct it in shift review.';
+  if (code === 'already_clocked_in') {
+    return 'This worker is already clocked in. Refresh Who’s working. If the shift still isn’t listed, ask a manager who can see it to check the clock-in.';
+  }
   if (code === 'shift_not_active') return err instanceof Error ? err.message : 'This shift was already clocked out.';
   return err instanceof Error ? err.message : 'Could not save the punch.';
 }
@@ -445,7 +448,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                       <td className="py-2 pr-3">{row.currently === 'off' ? 'Off' : row.currently === 'on_break' ? 'On break' : 'Working'}</td>
                       <td className="py-2 pr-3 text-right">
                         <span className="inline-flex gap-2">
-                          {!liveIds.has(row.employee_id) && (
+                          {row.currently === 'off' && !liveIds.has(row.employee_id) && (
                             <Button variant="outline" size="sm" className={SMALL_BUTTON} onClick={() => openPunch({ kind: 'in', employeeId: row.employee_id, name: row.full_name })}>
                               Clock in
                             </Button>
