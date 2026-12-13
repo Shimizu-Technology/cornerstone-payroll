@@ -40,7 +40,7 @@ The guard also fails when:
 - the pattern matches no users (so a typo can't pass);
 - a login holds an unexpired grant to a non-demo company, even one it can't use yet;
 - an employee-app login has a link that isn't revoked to an employee of a non-demo company;
-- a login has a Tax Client Portal link that isn't revoked to a non-demo organization, even if that organization's portal is off today.
+- a login has a Tax Client Portal link that isn't revoked to a non-demo organization, even if that organization's portal is off today, including an invitation not yet redeemed that was sent to the login's address.
 
 Run it after creating or changing a QA Agent login, and before any agent test run in production.
 

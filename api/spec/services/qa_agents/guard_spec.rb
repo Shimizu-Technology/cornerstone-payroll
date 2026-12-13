@@ -155,6 +155,30 @@ RSpec.describe QaAgents::Guard, :rls do
       expect(guard.reasons).to eq([ "user=#{manager.id} has Tax portal links to non-demo organizations #{organization.id}" ])
     end
 
+    def portal_invite(org, invited_email)
+      TenantScope.with_tax_staff(org.id) do
+        client = TaxClient.create!(organization: org, first_name: "Qa", last_name: "Invitee", email: "qa.invitee@example.test")
+        _, digest = TaxClientAccountLink.generate_invite_token
+        TaxClientAccountLink.create!(organization: org, tax_client: client, relationship: "self", status: "invited",
+          invited_email: invited_email, invite_token_digest: digest, invite_expires_at: 14.days.from_now)
+      end
+    end
+
+    it "fails an invitation to a real client's organization addressed to a QA login, which has no user until redeemed" do
+      manager = demo_manager
+      invite = portal_invite(organization, manager.email.upcase)
+
+      expect(invite.user_id).to be_nil
+      expect(guard.reasons).to eq([ "user=#{manager.id} has Tax portal links to non-demo organizations #{organization.id}" ])
+    end
+
+    it "ignores an invitation to a real client's organization addressed to someone else" do
+      demo_manager
+      portal_invite(organization, "someone.else@example.test")
+
+      expect(guard.reasons).to eq([])
+    end
+
     it "passes a link to a demo organization and a revoked link to a real one" do
       manager = demo_manager
       portal_link(manager, create(:organization, demo: true))

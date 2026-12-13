@@ -35,7 +35,7 @@ module QaAgents
         next Result.new(lines: [], reasons: [ "pattern matches no users" ]) if users.empty?
 
         # Tax tables sit outside the Payroll scope, so this read runs after it.
-        tax_link_organizations = tax_link_organization_ids(users.map(&:id), non_demo_organization_ids)
+        tax_link_organizations = tax_link_organization_ids(users, non_demo_organization_ids)
         TenantScope.as_system(reason: "QA Agent guard read-only check") { check_users(users, tax_link_organizations) }
       end
     end
@@ -68,15 +68,23 @@ module QaAgents
 
     # Any Tax Client Portal link that isn't revoked (invited or active) to a
     # non-demo organization, whether or not that organization's portal is on
-    # today. Each organization's links are read in its own Tax staff scope,
-    # which records nothing (unlike TenantScope.as_tax_system).
-    def tax_link_organization_ids(user_ids, organization_ids)
+    # today. An invitation not yet redeemed has no user, so it matches on the
+    # invited address (stored stripped and lowercased) instead. Each
+    # organization's links are read in its own Tax staff scope, which records
+    # nothing (unlike TenantScope.as_tax_system).
+    def tax_link_organization_ids(users, organization_ids)
+      user_ids_by_email = users.group_by { |user| user.email.to_s.strip.downcase }.transform_values { |group| group.map(&:id) }
       organization_ids.each_with_object({}) do |organization_id, found|
-        linked_user_ids = TenantScope.with_tax_staff(organization_id) do
-          TaxClientAccountLink.where(organization_id: organization_id, user_id: user_ids)
-            .where.not(status: "revoked").distinct.pluck(:user_id)
+        rows = TenantScope.with_tax_staff(organization_id) do
+          links = TaxClientAccountLink.where(organization_id: organization_id).where.not(status: "revoked")
+          links.where(user_id: users.map(&:id))
+            .or(links.where(user_id: nil).where("LOWER(BTRIM(tax_client_account_links.invited_email)) IN (?)", user_ids_by_email.keys))
+            .distinct.pluck(:user_id, :invited_email)
         end
-        found[organization_id] = linked_user_ids if linked_user_ids.any?
+        linked_user_ids = rows.flat_map do |user_id, invited_email|
+          user_id ? [ user_id ] : user_ids_by_email.fetch(invited_email.to_s.strip.downcase, [])
+        end
+        found[organization_id] = linked_user_ids.uniq if linked_user_ids.any?
       end
     end
 
