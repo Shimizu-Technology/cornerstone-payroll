@@ -136,8 +136,8 @@ for (const vp of VIEWPORTS) {
 
       // Take a break: direct Rest and Meal buttons right on the worker screen with Guam pay rules.
       await nextWorker(page, state, 'working');
-      await expect(page.locator(act('startRestBreak'))).toContainText('Paid break');
-      await expect(page.locator(act('startMealBreak'))).toContainText('Paid if under 30 minutes or you do any work');
+      await expect(page.locator(act('startRestBreak'))).toContainText('15 min · Paid');
+      await expect(page.locator(act('startMealBreak'))).toContainText('Unpaid if 30+ min off duty · Shorter counts as paid');
       await step(page, act('startMealBreak'), 'success');
       expect(punches(state).at(-1)?.body?.break_type).toBe('unpaid_meal');
       await done(page);
@@ -417,7 +417,7 @@ for (const vp of VIEWPORTS) {
           // On the smallest phone at +40% text, the 3-line undone notice pushes band A and Exit
           // down into the safety scroll container without changing width, height, or horizontal alignment.
           expect(afterNotice.map(([x, , w, h]) => [x, w, h])).toEqual(before.map(([x, , w, h]) => [x, w, h]));
-          for (const [idx, name] of [[0, 'Clock out'], [1, 'Start rest break'], [2, 'Start meal break'], [3, 'Exit']] as const) {
+          for (const [idx, name] of [[0, 'Clock out'], [1, 'Rest break'], [2, 'Lunch break'], [3, 'Exit']] as const) {
             const shift = afterNotice[idx][1] - before[idx][1];
             expect(shift, `${name} never moves up`).toBeGreaterThanOrEqual(0);
           }
@@ -534,4 +534,51 @@ for (const vp of VIEWPORTS) {
       });
     });
   }
+}
+
+for (const [width, height] of [[390, 844], [320, 568], [667, 375], [667, 325]] as const) {
+  test.describe(`configured break buttons ${width}x${height} @kiosk-phone`, () => {
+    useKioskContext({ width, height });
+    for (const onDuty of [false, true]) {
+      test(`fit with on-duty meal ${onDuty ? 'enabled' : 'disabled'}`, async ({ page }) => {
+        const state = await openKiosk(page, { worker: 'working' });
+        state.worker = {
+          ...state.worker,
+          rest_break_minutes: 20,
+          minimum_unpaid_meal_minutes: 45,
+          break_types: onDuty ? ['paid_rest', 'unpaid_meal', 'on_duty_meal'] : ['paid_rest', 'unpaid_meal'],
+        };
+        await signIn(page);
+        await screenIs(page, 'worker');
+        await expect(page.locator(act('startMealBreak'))).toContainText('Unpaid if 45+ min off duty · Shorter counts as paid');
+        await expect(page.locator(act('startRestBreak'))).toContainText('20 min · Paid');
+        await expect(page.locator(act('startOnDutyMeal'))).toHaveCount(onDuty ? 1 : 0);
+        await page.evaluate(() => document.fonts.ready);
+        // A wider fallback font used to wrap the lunch rule and add a line
+        // to every equal-height action. Exercise both widths on landscape phones.
+        for (const widen of width > height ? [false, true] : [false]) {
+          if (widen) await page.addStyleTag({ content: '.k-btn-brk .k-sub { letter-spacing: 1px; }' });
+          const overflow = await page.evaluate(() => {
+            const nodes = [document.documentElement, document.querySelector('main')!];
+            return nodes.map((el) => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight]);
+          });
+          expect(overflow).toEqual([[0, 0], [0, 0]]);
+          for (const button of await page.locator('[data-kiosk-break-type]').all()) {
+            await expect(button).toBeInViewport({ ratio: 1 });
+            const bounds = await button.boundingBox();
+            const label = await button.locator('.k-sub').boundingBox();
+            expect(bounds!.height).toBeGreaterThanOrEqual(44);
+            expect(label!.x + label!.width).toBeLessThanOrEqual(bounds!.x + bounds!.width);
+            expect(label!.y + label!.height).toBeLessThanOrEqual(bounds!.y + bounds!.height);
+          }
+          await expect(page.locator('[data-kiosk-exit]')).toBeInViewport({ ratio: 1 });
+          if (width > height) {
+            const actions = await page.locator('[data-band="A"]').boundingBox();
+            const exit = await page.locator('[data-kiosk-exit]').boundingBox();
+            expect(exit!.y - (actions!.y + actions!.height), 'space between actions and Exit').toBeGreaterThanOrEqual(24);
+          }
+        }
+      });
+    }
+  });
 }

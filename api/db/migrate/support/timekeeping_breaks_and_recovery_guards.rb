@@ -5,9 +5,13 @@ module TimekeepingBreaksAndRecoveryGuards
   # arrive in 20261207120000 (p1.08 B3, spec 8.1 M4); the integrity snapshot
   # includes them. With kiosk columns a break's kiosk ids are frozen, and its
   # end channel is written once, on the active -> completed update.
-  def self.schema_sql(include_kiosk: false, include_worker_undo: false)
+  def self.schema_sql(include_kiosk: false, include_worker_undo: false, include_meal_minimum: false)
     kiosk_identity_new = include_kiosk ? ",\n              NEW.kiosk_device_id, NEW.kiosk_session_id" : ""
     kiosk_identity_old = include_kiosk ? ",\n              OLD.kiosk_device_id, OLD.kiosk_session_id" : ""
+    if include_meal_minimum
+      kiosk_identity_new += ", NEW.minimum_unpaid_meal_seconds"
+      kiosk_identity_old += ", OLD.minimum_unpaid_meal_seconds"
+    end
     end_channel_guard = if include_kiosk
       undo_clear_clause = if include_worker_undo
         "             OR (OLD.status = 'completed' AND NEW.status = 'active' AND OLD.undo_reopened_at IS NULL AND NEW.undo_reopened_at IS NOT NULL AND NEW.end_capture_channel IS NULL)\n"

@@ -8369,6 +8369,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_035046) do
     t.string "undone_action_key", limit: 128
     t.datetime "undo_reopened_at"
     t.string "undo_reopened_action_key", limit: 128
+    t.integer "minimum_unpaid_meal_seconds", default: 1800, null: false
     t.index ["actor_user_id"], name: "index_timekeeping_breaks_on_actor_user_id"
     t.index ["company_id", "clock_subject_id", "end_action_key"], name: "idx_timekeeping_breaks_scoped_end_key", unique: true, where: "(end_action_key IS NOT NULL)"
     t.index ["company_id", "clock_subject_id", "start_action_key"], name: "idx_timekeeping_breaks_scoped_start_key", unique: true
@@ -8391,9 +8392,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_035046) do
     t.check_constraint "end_action_key IS NULL OR char_length(btrim(end_action_key::text)) >= 1 AND char_length(btrim(end_action_key::text)) <= 128", name: "timekeeping_breaks_end_key_check"
     t.check_constraint "end_capture_channel IS NULL OR (end_capture_channel::text = ANY (ARRAY['phone'::character varying::text, 'manual_recovery'::character varying::text, 'kiosk'::character varying::text]))", name: "timekeeping_breaks_end_channel_check"
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "timekeeping_breaks_metadata_check"
+    t.check_constraint "minimum_unpaid_meal_seconds >= 1800", name: "tk_break_meal_floor_check"
     t.check_constraint "notes IS NULL OR char_length(notes) <= 500", name: "timekeeping_breaks_notes_check"
     t.check_constraint "status::text = 'active'::text AND ended_at IS NULL AND end_work_date IS NULL AND duration_seconds IS NULL AND end_action_key IS NULL AND end_capture_channel IS NULL AND qualifying_unpaid_meal = false AND fully_relieved IS DISTINCT FROM true AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'completed'::text AND ended_at IS NOT NULL AND end_work_date IS NOT NULL AND ended_at >= started_at AND end_work_date >= start_work_date AND duration_seconds IS NOT NULL AND duration_seconds >= 0 AND duration_seconds::numeric = floor(EXTRACT(epoch FROM ended_at - started_at)) AND end_action_key IS NOT NULL AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'undone'::text AND ended_at IS NOT NULL AND ended_at = started_at AND end_work_date IS NOT NULL AND end_work_date = start_work_date AND duration_seconds IS NOT NULL AND duration_seconds = 0 AND end_action_key IS NULL AND end_capture_channel IS NULL AND paid = false AND qualifying_unpaid_meal = false AND fully_relieved IS NULL AND undone_at IS NOT NULL AND undone_at >= started_at AND undone_action_key IS NOT NULL AND char_length(btrim(undone_action_key::text)) >= 1 AND char_length(btrim(undone_action_key::text)) <= 128", name: "timekeeping_breaks_lifecycle_check"
-    t.check_constraint "status::text = 'undone'::text OR ((break_type::text <> ALL (ARRAY['paid_rest'::character varying::text, 'on_duty_meal'::character varying::text])) OR paid = true AND qualifying_unpaid_meal = false) AND (break_type::text <> 'on_duty_meal'::text OR fully_relieved IS DISTINCT FROM true) AND (qualifying_unpaid_meal = false OR break_type::text = 'unpaid_meal'::text AND status::text = 'completed'::text AND fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval AND duration_seconds >= 1800 AND paid = false) AND (break_type::text <> 'unpaid_meal'::text OR status::text <> 'completed'::text OR qualifying_unpaid_meal = (fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval) AND paid = (NOT (fully_relieved IS TRUE AND (ended_at - started_at) >= 'PT30M'::interval)))", name: "timekeeping_breaks_compensation_check"
+    t.check_constraint "status::text = 'undone'::text OR ((break_type::text <> ALL (ARRAY['paid_rest'::character varying, 'on_duty_meal'::character varying]::text[])) OR paid = true AND qualifying_unpaid_meal = false) AND (status::text <> 'active'::text OR paid = true) AND (break_type::text <> 'on_duty_meal'::text OR fully_relieved IS DISTINCT FROM true) AND (qualifying_unpaid_meal = false OR break_type::text = 'unpaid_meal'::text AND status::text = 'completed'::text AND fully_relieved IS TRUE AND duration_seconds >= minimum_unpaid_meal_seconds AND duration_seconds >= 1800 AND paid = false) AND (break_type::text <> 'unpaid_meal'::text OR status::text <> 'completed'::text OR qualifying_unpaid_meal = (fully_relieved IS TRUE AND duration_seconds >= minimum_unpaid_meal_seconds) AND paid = (NOT (fully_relieved IS TRUE AND duration_seconds >= minimum_unpaid_meal_seconds)))", name: "timekeeping_breaks_compensation_check"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying::text, 'completed'::character varying::text, 'undone'::character varying::text])", name: "timekeeping_breaks_status_check"
     t.check_constraint "undo_reopened_at IS NULL AND undo_reopened_action_key IS NULL OR undo_reopened_at IS NOT NULL AND undo_reopened_at >= started_at AND undo_reopened_action_key IS NOT NULL AND char_length(btrim(undo_reopened_action_key::text)) >= 1 AND char_length(btrim(undo_reopened_action_key::text)) <= 128", name: "timekeeping_breaks_undo_reopened_check"
     t.check_constraint "workweek_started_on <= start_work_date", name: "timekeeping_breaks_workweek_check"
@@ -8833,7 +8835,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_035046) do
     t.integer "pairing_duration_days", default: 90, null: false
     t.index ["company_id"], name: "idx_tk_kiosk_settings_company", unique: true
     t.index ["updated_by_user_id"], name: "idx_tk_kiosk_settings_updated_by", where: "(updated_by_user_id IS NOT NULL)"
-    t.check_constraint "break_types <@ ARRAY['paid_rest'::character varying, 'unpaid_meal'::character varying]", name: "tk_kiosk_settings_break_types_check"
+    t.check_constraint "break_types <@ ARRAY['paid_rest'::character varying, 'unpaid_meal'::character varying, 'on_duty_meal'::character varying]", name: "tk_kiosk_settings_break_types_check"
     t.check_constraint "identification_mode::text = ANY (ARRAY['pin_only'::character varying::text, 'worker_code_and_pin'::character varying::text])", name: "tk_kiosk_settings_mode_check"
     t.check_constraint "pairing_duration_days = ANY (ARRAY[30, 90, 180, 365])", name: "tk_kiosk_settings_pairing_duration_days_check"
     t.check_constraint "pin_length = 6", name: "tk_kiosk_settings_pin_length_check"
@@ -8937,6 +8939,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_035046) do
     t.integer "version", default: 1, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.integer "rest_break_minutes", default: 15, null: false
+    t.integer "minimum_unpaid_meal_minutes", default: 30, null: false
     t.index ["company_id"], name: "idx_tk_policy_settings_company", unique: true
     t.index ["kiosk_wording_approved_by_user_id"], name: "idx_tk_policy_settings_wording_approver", where: "(kiosk_wording_approved_by_user_id IS NOT NULL)"
     t.index ["updated_by_user_id"], name: "idx_tk_policy_settings_updated_by", where: "(updated_by_user_id IS NOT NULL)"
@@ -8947,6 +8951,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_035046) do
     t.check_constraint "long_meal_threshold_minutes >= 60 AND long_meal_threshold_minutes <= 180", name: "tk_policy_settings_long_meal_check"
     t.check_constraint "long_rest_threshold_minutes >= 20 AND long_rest_threshold_minutes <= 60", name: "tk_policy_settings_long_rest_check"
     t.check_constraint "meal_pay_reporting_mode::text = ANY (ARRAY['separate'::character varying::text, 'combined'::character varying::text])", name: "tk_policy_settings_meal_reporting_check"
+    t.check_constraint "minimum_unpaid_meal_minutes >= 30 AND minimum_unpaid_meal_minutes <= 180 AND minimum_unpaid_meal_minutes <= long_meal_threshold_minutes", name: "tk_policy_meal_minimum_check"
+    t.check_constraint "rest_break_minutes >= 1 AND rest_break_minutes <= 60 AND rest_break_minutes <= long_rest_threshold_minutes", name: "tk_policy_rest_length_check"
     t.check_constraint "stale_shift_hours >= 13 AND stale_shift_hours <= 24", name: "tk_policy_settings_stale_shift_check"
     t.check_constraint "stale_shift_post_schedule_hours >= 1 AND stale_shift_post_schedule_hours <= 8", name: "tk_policy_settings_post_schedule_check"
     t.check_constraint "unscheduled_long_shift_hours >= 8 AND unscheduled_long_shift_hours <= 23 AND unscheduled_long_shift_hours < stale_shift_hours", name: "tk_policy_settings_unscheduled_long_shift_check"

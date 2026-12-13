@@ -32,7 +32,7 @@ import {
   IDLE_WARN_MS,
   initialModel,
   kioskReducer,
-  MEAL_QUESTION_MS,
+  mealQuestionMs,
   PARTIAL_CLEAR_MS,
   sessionOf,
   SHORT_SHIFT_MS,
@@ -276,9 +276,9 @@ function endBreakBody(s: WorkerOnly, worker: KioskWorker): ActionBody {
   };
 }
 
-/** The break types this worker may start here; on_duty_meal isn't offered at the kiosk in v1 (4.8). */
+/** Use the latest session, including an explicit empty list. */
 export function breakTypesFor(worker: KioskWorker, companyTypes: KioskBreakType[]): KioskBreakType[] {
-  return (worker.break_types ?? companyTypes).filter((type) => type !== 'on_duty_meal');
+  return worker.break_types ?? companyTypes;
 }
 
 export interface KioskController {
@@ -888,11 +888,11 @@ export function useKioskController({
     const kind: ActionKind = withClockOut ? 'break_end_clock_out' : 'break_end';
     const brk = w.worker.active_break;
     const startedMs = isoMs(brk?.started_at);
-    // The meal question: an unpaid meal of 29:00 or more, never after a long-break check answer (4.9, 4.19).
+    // The meal question: one minute before the recorded minimum, never after a long-break check answer (4.9, 4.19).
     const asks = !w.s.breakCheck
       && brk?.break_type === 'unpaid_meal'
       && brk.open_check?.state !== 'long'
-      && startedMs !== null && w.serverMs !== null && w.serverMs - startedMs >= MEAL_QUESTION_MS;
+      && startedMs !== null && w.serverMs !== null && w.serverMs - startedMs >= mealQuestionMs(w.worker);
     if (asks) {
       send({ type: 'SHOW_VIEW', view: 'mealQuestion', mealKind: kind });
       return;

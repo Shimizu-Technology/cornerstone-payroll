@@ -42,6 +42,7 @@ export interface TimekeepingLocationBlockAttempt {
 }
 
 export interface TimekeepingShiftBreak {
+  minimum_unpaid_meal_seconds?: number;
   id: string;
   break_type: string;
   status: string;

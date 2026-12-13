@@ -9,8 +9,7 @@ export interface KioskSiteSummary {
 }
 
 export type KioskIdentificationMode = 'pin_only' | 'worker_code_and_pin';
-// on_duty_meal is not offered at the kiosk in v1 (kiosk spec 4.8).
-export type KioskBreakType = 'paid_rest' | 'unpaid_meal';
+export type KioskBreakType = 'paid_rest' | 'unpaid_meal' | 'on_duty_meal';
 // Configurable pairing and renewal lengths (p1.17); strictly no infinite option.
 export type KioskPairingDurationDays = 30 | 90 | 180 | 365;
 export type KioskPauseTrigger = 'hourly_device' | 'daily_device' | 'hourly_company' | 'daily_company' | 'repeat_pause';
