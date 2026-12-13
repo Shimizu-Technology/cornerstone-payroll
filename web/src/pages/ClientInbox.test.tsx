@@ -587,7 +587,8 @@ it('switches to the client before opening a pay period that is not ready', async
   mocks.payPeriodReadiness.mockResolvedValue({ data: [{
     key: '2:2026-11-16:2026-11-30', company_id: 2, company_name: 'Second client', source_kind: 'calendar_source', source_name: 'AIRE time tracking',
     state: 'needs_pay_run', start_date: '2026-11-16', end_date: '2026-11-30', pay_date: '2026-12-15', cutoff_at: '2026-12-07T17:00:00+10:00',
-    warn_from: '2026-12-02T17:00:00+10:00', lead_days: 5, pay_period_id: null, publish_blocker: null, connected_payroll_enabled: true, can_publish: false,
+    warn_from: '2026-12-02T17:00:00+10:00', lead_days: 5, pay_period_id: null, dates_provisional: true, schedule_blocker: null, publish_blocker: null, publication_error: null,
+    connected_payroll_enabled: true, can_publish: false,
   }], meta: { lead_days: 5 } });
   render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
 

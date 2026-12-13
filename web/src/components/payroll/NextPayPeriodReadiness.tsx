@@ -4,7 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { formatDate, formatDateRange } from '@/lib/display-date';
-import { createPayRunPath, cutoffBadge, readinessDetail } from '@/lib/pay-period-readiness';
+import { createPayRunPath, cutoffBadge, notifyPayPeriodReadinessChanged, PAY_PERIOD_READINESS_CHANGED, readinessDetail } from '@/lib/pay-period-readiness';
 import { payRunPath } from '@/lib/routes';
 import { payPeriodsApi } from '@/services/api';
 import { clientInboxApi, type PayPeriodReadinessAlert } from '@/services/clientInbox';
@@ -47,17 +47,30 @@ export function NextPayPeriodReadiness({ companyId, onNavigate, showCompany = fa
   useEffect(() => {
     if (companyId === null) return;
     void load();
+    const reload = (): void => { void load(); };
+    window.addEventListener(PAY_PERIOD_READINESS_CHANGED, reload);
     const requests = request;
-    return () => { requests.current += 1; };
+    return () => {
+      requests.current += 1;
+      window.removeEventListener(PAY_PERIOD_READINESS_CHANGED, reload);
+    };
   }, [companyId, load]);
 
   const publish = async (alert: PayPeriodReadinessAlert): Promise<void> => {
     if (!alert.pay_period_id) return;
     setPublishing(alert.key);
     try {
-      await payPeriodsApi.publishAireCalendar(alert.pay_period_id, alert.company_id);
-      notify({ tone: 'success', message: `Cutoff published to ${alert.source_name} for ${formatDateRange(alert.start_date, alert.end_date)}.` });
-      await load();
+      const response = await payPeriodsApi.publishAireCalendar(alert.pay_period_id, alert.company_id);
+      const period = formatDateRange(alert.start_date, alert.end_date);
+      const delivery = response.aire_payroll_calendar?.publication?.delivery_status;
+      if (delivery === 'delivered') {
+        notify({ tone: 'success', message: `${alert.source_name} confirmed the cutoff for ${period}.` });
+      } else if (delivery === 'failed') {
+        notify({ tone: 'error', message: `${alert.source_name} didn't accept the cutoff for ${period}. Open the pay run to see why and send it again.` });
+      } else {
+        notify({ tone: 'info', message: `Cutoff sent to ${alert.source_name} for ${period}. Waiting for ${alert.source_name} to confirm it.` });
+      }
+      notifyPayPeriodReadinessChanged();
     } catch (err) {
       notify({ tone: 'error', message: err instanceof Error ? err.message : 'Could not publish the cutoff. Open the pay run to try again.' });
     } finally {
@@ -76,7 +89,7 @@ export function NextPayPeriodReadiness({ companyId, onNavigate, showCompany = fa
   }
   if (!alerts.length) return null;
 
-  const missed = alerts.some(alert => alert.state === 'cutoff_missed');
+  const missed = alerts.some(alert => alert.state === 'cutoff_missed' || alert.state === 'publication_failed');
   const title = alerts.length === 1 ? 'Next pay period not ready' : `${alerts.length} pay periods not ready`;
 
   return (
@@ -91,7 +104,7 @@ export function NextPayPeriodReadiness({ companyId, onNavigate, showCompany = fa
         <div className="min-w-0 flex-1">
           <h2 className={`font-semibold ${missed ? 'text-danger-950' : 'text-warning-950'}`}>{title}</h2>
           <p className={`mt-1 text-sm ${missed ? 'text-danger-900' : 'text-warning-900'}`}>
-            Time tracking locks each pay period at its cutoff. Get the pay run ready before then.
+            Each pay run needs to be ready before its time cutoff.
           </p>
           <ul className="mt-3 space-y-3">
             {alerts.map(alert => {
@@ -103,12 +116,15 @@ export function NextPayPeriodReadiness({ companyId, onNavigate, showCompany = fa
                     <div className="min-w-0">
                       <p className="flex flex-wrap items-center gap-2 font-semibold text-neutral-950">
                         <span className="break-words">{showCompany ? `${alert.company_name} · ${period}` : period}</span>
-                        <Badge variant={alert.state === 'cutoff_missed' ? 'danger' : 'warning'}>{cutoffBadge(alert)}</Badge>
+                        <Badge variant={alert.state === 'cutoff_missed' || alert.state === 'publication_failed' ? 'danger' : 'warning'}>{cutoffBadge(alert)}</Badge>
                       </p>
                       <p className="mt-1 text-xs text-neutral-600">
-                        {alert.source_name}{alert.pay_date ? ` · Pay date ${formatDate(alert.pay_date)}` : ''}
+                        {alert.source_name}{alert.pay_date ? ` · Pay date ${formatDate(alert.pay_date)}${alert.dates_provisional && !alert.pay_period_id ? ' (from the pay schedule)' : ''}` : ''}
                       </p>
                       <p className="mt-2 text-sm leading-6 text-neutral-800">{readinessDetail(alert)}</p>
+                      {alert.schedule_blocker && (
+                        <p className="mt-1 text-sm leading-6 text-danger-800">Check the pay schedule: {alert.schedule_blocker}</p>
+                      )}
                       {alert.state === 'needs_publication' && alert.publish_blocker && (
                         <p className="mt-1 text-sm leading-6 text-danger-800">Fix this first: {alert.publish_blocker}</p>
                       )}

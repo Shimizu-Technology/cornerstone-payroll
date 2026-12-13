@@ -4,192 +4,217 @@ module PayPeriodReadiness
   # Warns when a client's next regular pay period is not ready before its time
   # cutoff. Each time source decides what "ready" means through an adapter:
   #
-  # - CalendarSource (AIRE today): the pay run exists and its cutoff is
-  #   published to the source. Publisher refuses a first publication after the
+  # - CalendarSource (AIRE today): the pay run exists and AIRE confirmed the
+  #   published cutoff. Publisher refuses a first publication after the
   #   cutoff, and nothing creates or publishes the next period on its own.
-  # - NativeTimekeeping: the pay period exists, so native timekeeping has a
-  #   cutoff to enforce and notices to send.
+  # - NativeTimekeeping: the pay period exists. Native cutoffs and notices
+  #   resolve from existing pay periods.
   #
   # Clients with neither get no warning. Periods come from the confirmed pay
   # schedule, so a period shows before its pay run exists. Warn only: this
   # never creates a pay run or publishes a calendar.
+  #
+  # One pass loads every client's sources, schedules, runs and calendar
+  # delivery state for a bounded range of period ends, then screens every
+  # cycle in it without assuming cutoffs follow period order. Only cycles that
+  # can warn are priced exactly, through AirePayrollCalendar::Contract, so the
+  # query count grows with warnings shown, not with clients.
   class Check
     LEAD_TIME = 5.days
-    STATES = %w[needs_pay_run needs_publication cutoff_missed].freeze
-    # How far back to look for a missed cutoff whose payday has not passed.
-    # Covers the longest supported payday exception after period end.
-    LOOKBACK_DAYS = CompanyPaySchedule::MAX_EXCEPTION_OFFSET_DAYS + 31
-    MAX_PERIODS = 8
+    STATES = %w[needs_pay_run needs_publication publication_pending publication_failed cutoff_missed].freeze
+    STATE_ORDER = { "cutoff_missed" => 0, "publication_failed" => 1 }.freeze
+    # A weekend or bank holiday moves a scheduled payday by a few days.
+    PAYDAY_SHIFT_DAYS = 7
+    MAX_PAYDAY_OFFSET_DAYS = CompanyPaySchedule::MAX_EXCEPTION_OFFSET_DAYS
+    MAX_CUTOFF_DAYS = CompanyPaySchedule::MAX_TIME_TRACKING_CUTOFF_DAYS
+    MAX_PERIOD_DAYS = 31
+    # A cutoff falls at most the previous payday offset plus the cutoff days
+    # after the period starts (after_previous_regular_payday), and at earliest
+    # the cutoff days before payday (before_pay_date). A missed cutoff stays
+    # open until payday. So only period ends in this range can warn.
+    LOOKBACK_DAYS = MAX_PAYDAY_OFFSET_DAYS + PAYDAY_SHIFT_DAYS + MAX_CUTOFF_DAYS + 1
+    LOOKAHEAD_DAYS = LEAD_TIME.in_days.to_i + PAYDAY_SHIFT_DAYS + MAX_CUTOFF_DAYS + 1
+    PREDECESSOR_CODES = %w[previous_regular_payday_required previous_regular_payday_invalid].freeze
 
-    # An external calendar source wins; native timekeeping applies only when
-    # the client has no external time source at all.
-    def self.adapter_for(company)
-      sources = company.time_tracking_sources.active.to_a
-      calendar_source = sources.find { |candidate| candidate.supports?(:payroll_calendar_v2) }
-      return CalendarSource.new(company, calendar_source) if calendar_source
-      return NativeTimekeeping.new(company) if sources.empty? && NativeTimekeeping.applies?(company)
-
-      nil
-    end
-
-    # Two queries narrow a firm's clients to those with a time source or
-    # native timekeeping before any per-client work.
-    def self.candidates(companies)
-      companies = companies.to_a
-      with_source = TimeTrackingSource.active.where(company_id: companies.map(&:id)).distinct.pluck(:company_id)
-      native = ModuleSwitch.enabled_company_ids(companies, Timekeeping::PhoneClock::SWITCH_KEY)
-      ids = (with_source + native).to_set
-      companies.select { |company| ids.include?(company.id) }
-    end
+    Cycle = Struct.new(:company, :adapter, :schedule, :start_date, :end_date, :run, keyword_init: true)
 
     def self.for_companies(companies, now: Time.current)
-      candidates(companies).flat_map { |company| new(company, now: now).alerts }
-        .sort_by { |alert| [ alert[:state] == "cutoff_missed" ? 0 : 1, alert[:cutoff_at], alert[:company_name].to_s.downcase ] }
+      new(companies, now: now).alerts
     end
 
-    def initialize(company, now: Time.current, adapter: :detect)
-      @company = company
+    def initialize(companies, now: Time.current)
+      @companies = Array(companies)
       @now = now
       @today = PayrollBusinessClock.date_for(now)
-      @adapter = adapter == :detect ? self.class.adapter_for(company) : adapter
+      @ends = (@today - LOOKBACK_DAYS)..(@today + LOOKAHEAD_DAYS)
     end
 
     def alerts
-      return [] unless @adapter&.enabled?
+      adapters = load_adapters
+      return [] if adapters.empty?
 
-      scheduled_periods.filter_map { |entry| alert_for(entry) }
+      load_schedules_and_runs(adapters.keys)
+      CalendarSource.preload(adapters.values.grep(CalendarSource), @runs_by_dates.values.flatten)
+      cycles(adapters).filter_map { |cycle| alert_for(cycle) if candidate?(cycle) }
+        .sort_by { |alert| [ STATE_ORDER.fetch(alert[:state], 2), alert[:cutoff_at], alert[:company_name].to_s.downcase ] }
     end
 
     private
 
-    def catalog
-      @catalog ||= PayrollSubmissions::Catalog.new(company: @company, today: @today)
-    end
+    # An external calendar source wins; native timekeeping applies only when
+    # the client has no external time source at all.
+    def load_adapters
+      ids = @companies.map(&:id)
+      sources = TimeTrackingSource.active.where(company_id: ids).includes(:lock_rollout_selection).to_a.group_by(&:company_id)
+      calendar = @companies.to_h { |company| [ company.id, sources.fetch(company.id, []).find { |source| source.supports?(:payroll_calendar_v2) } ] }.compact
+      complete = TimeTrackingSource.historical_reconciliation_complete_ids(calendar.values).to_set
+      sourceless = @companies.reject { |company| sources.key?(company.id) }
+      native = ModuleSwitch.enabled_company_ids(sourceless, Timekeeping::PhoneClock::SWITCH_KEY).to_set
 
-    # Confirmed schedule periods from the lookback through the first period
-    # whose cutoff is still outside the lead window.
-    def scheduled_periods
-      cursor = [ @today - LOOKBACK_DAYS, @adapter.first_period_start ].compact.max
-      entries = []
-      MAX_PERIODS.times do
-        entry = catalog.next_scheduled_entry(on_or_after: cursor)
-        unless entry
-          # No derivable schedule covers the cursor; skip to the next one.
-          following = @company.company_pay_schedules.where("effective_on > ? AND effective_on <= ?", cursor, @today + LEAD_TIME + 31.days)
-            .order(:effective_on, :id).first
-          break unless following
-
-          cursor = following.effective_on
-          next
+      @companies.each_with_object({}) do |company, adapters|
+        source = calendar[company.id]
+        adapter = if source
+          CalendarSource.new(company, source, history_complete: complete.include?(source.id))
+        elsif native.include?(company.id)
+          NativeTimekeeping.new(company)
         end
-
-        cursor = entry.end_date + 1
-        next unless entry.schedule.confirmed?
-        next if @adapter.first_period_start && entry.start_date < @adapter.first_period_start
-
-        entries << entry
-        cutoff = cutoff_at(entry, regular_run_for(entry))
-        break if cutoff && cutoff - LEAD_TIME > @now
+        adapters[company.id] = adapter if adapter&.enabled?
       end
-      entries
     end
 
-    def alert_for(entry)
-      pay_period = regular_run_for(entry)
-      return if @adapter.ready?(pay_period)
+    def load_schedules_and_runs(company_ids)
+      @schedules = CompanyPaySchedule.where(company_id: company_ids)
+        .where("effective_on <= ?", @ends.end).where("ends_on IS NULL OR ends_on >= ?", @ends.begin - MAX_PERIOD_DAYS)
+        .order(effective_on: :desc, id: :desc).to_a.group_by(&:company_id)
+      runs = PayPeriod.portal_submission_runs.where(company_id: company_ids, end_date: (@ends.begin - MAX_PERIOD_DAYS - 1)..@ends.end)
+        .order(:id).to_a
+      @runs_by_dates = runs.group_by { |run| [ run.company_id, run.start_date, run.end_date ] }
+      @runs_by_end = runs.group_by { |run| [ run.company_id, run.end_date ] }
+    end
 
-      cutoff_at = cutoff_at(entry, pay_period)
+    def cycles(adapters)
+      @companies.flat_map do |company|
+        adapter = adapters[company.id]
+        next [] unless adapter
+
+        catalog = PayrollSubmissions::Catalog.new(company: company, today: @today)
+        @schedules.fetch(company.id, []).select(&:confirmed?).flat_map do |schedule|
+          catalog.scheduled_cycles(schedule, from: @ends.begin, through: @ends.end).filter_map do |entry|
+            next unless @ends.cover?(entry.end_date)
+            next if adapter.first_period_start && entry.start_date < adapter.first_period_start
+
+            Cycle.new(company: company, adapter: adapter, schedule: schedule, start_date: entry.start_date, end_date: entry.end_date,
+              run: @runs_by_dates[[ company.id, entry.start_date, entry.end_date ]]&.first)
+          end
+        end.uniq { |cycle| [ cycle.start_date, cycle.end_date ] }
+      end
+    end
+
+    # Screens a cycle from the loaded rows alone: ready and settled cycles
+    # drop out, and so does any cycle whose earliest possible cutoff is past
+    # the lead window or whose latest possible payday has passed.
+    def candidate?(cycle)
+      run = cycle.run
+      return false if run&.committed? || cycle.adapter.ready?(run)
+
+      latest_payday = run&.pay_date || nominal_pay_date(cycle.schedule, cycle.end_date)&.+(PAYDAY_SHIFT_DAYS)
+      return false if latest_payday.nil? || latest_payday < @today
+      # A sent cutoff can carry an admin lock time anywhere in its window.
+      return true if cycle.adapter.sent?(run)
+
+      earliest = earliest_cutoff_date(cycle)
+      earliest.nil? || earliest <= PayrollBusinessClock.date_for(@now + LEAD_TIME)
+    end
+
+    def earliest_cutoff_date(cycle)
+      schedule = cycle.schedule
+      if schedule.time_tracking_cutoff_rule == "after_previous_regular_payday"
+        previous_end = cycle.start_date - 1
+        paydays = Array(@runs_by_end[[ cycle.company.id, previous_end ]]).map(&:pay_date)
+        paydays << nominal_pay_date(schedule_for(cycle.company, previous_end), previous_end)&.-(PAYDAY_SHIFT_DAYS)
+        earliest = paydays.compact.min
+        earliest && earliest + schedule.time_tracking_cutoff_days
+      else
+        pay_date = cycle.run&.pay_date || nominal_pay_date(schedule, cycle.end_date)&.-(PAYDAY_SHIFT_DAYS)
+        pay_date && pay_date - schedule.time_tracking_cutoff_days
+      end
+    end
+
+    def alert_for(cycle)
+      run = cycle.run
+      period = run || provisional_period(cycle)
+      return unless period.pay_date
+
+      cutoff_at, estimated, schedule_blocker = cutoff_for(cycle, period)
       return unless cutoff_at
 
-      pay_date = pay_period&.pay_date || entry.pay_date
+      adapter = cycle.adapter
       if cutoff_at <= @now
-        return unless missed_still_open?(pay_period, pay_date)
+        return if period.pay_date < @today || (run && adapter.recovered?(run))
 
         state = "cutoff_missed"
       else
         return if cutoff_at - LEAD_TIME > @now
 
-        state = pay_period ? "needs_publication" : "needs_pay_run"
+        state = run ? adapter.unready_state(run) : "needs_pay_run"
       end
 
       {
-        key: "#{@company.id}:#{entry.start_date.iso8601}:#{entry.end_date.iso8601}",
-        company_id: @company.id,
-        company_name: @company.name,
-        source_kind: @adapter.kind,
-        source_name: @adapter.source_name,
+        key: "#{cycle.company.id}:#{cycle.start_date.iso8601}:#{cycle.end_date.iso8601}",
+        company_id: cycle.company.id,
+        company_name: cycle.company.name,
+        source_kind: adapter.kind,
+        source_name: adapter.source_name,
         state: state,
-        start_date: entry.start_date.iso8601,
-        end_date: entry.end_date.iso8601,
-        pay_date: pay_date&.iso8601,
+        start_date: cycle.start_date.iso8601,
+        end_date: cycle.end_date.iso8601,
+        pay_date: period.pay_date.iso8601,
         cutoff_at: cutoff_at.iso8601,
         warn_from: (cutoff_at - LEAD_TIME).iso8601,
         lead_days: LEAD_TIME.in_days.to_i,
-        pay_period_id: pay_period&.id,
-        publish_blocker: state == "needs_publication" ? @adapter.publish_blocker(pay_period) : nil,
+        pay_period_id: run&.id,
+        dates_provisional: run.nil? || estimated,
+        schedule_blocker: schedule_blocker,
+        publish_blocker: state == "needs_publication" ? adapter.publish_blocker(run) : nil,
+        publication_error: run && %w[publication_failed cutoff_missed].include?(state) ? adapter.publication_error(run) : nil,
         connected_payroll_enabled: ConnectedPayrollMode.enabled?
       }
     end
 
-    # The same run the calendar contracts treat as this period's regular payroll.
-    def regular_run_for(entry)
-      @regular_runs ||= {}
-      key = [ entry.start_date, entry.end_date ]
-      return @regular_runs[key] if @regular_runs.key?(key)
-
-      @regular_runs[key] = regular_runs.where(start_date: entry.start_date, end_date: entry.end_date).order(:id).first
-    end
-
-    def regular_runs
-      PayPeriod.where(company_id: @company.id).portal_submission_runs
-    end
-
-    # A missed cutoff stays listed until payday, unless the pay run is already
-    # committed or the source says the recovery is done.
-    def missed_still_open?(pay_period, pay_date)
-      return false if pay_date.nil? || pay_date < @today
-      return true unless pay_period
-
-      !pay_period.committed? && !@adapter.recovered?(pay_period)
-    end
-
-    # The adapter's cutoff for an existing run (so an admin lock time counts),
-    # else the schedule's policy cutoff.
-    def cutoff_at(entry, pay_period)
-      @cutoffs ||= {}
-      key = [ entry.start_date, entry.end_date ]
-      return @cutoffs[key] if @cutoffs.key?(key)
-
-      @cutoffs[key] = (pay_period && @adapter.cutoff_at(pay_period)) || policy_cutoff_at(entry, pay_period)
-    end
-
-    # Mirrors AirePayrollCalendar::Contract#policy_cutoff_at and native
-    # timekeeping's policy cutoff, which share the schedule's rule.
-    def policy_cutoff_at(entry, pay_period)
-      schedule = entry.schedule
-      cutoff_date = if schedule.time_tracking_cutoff_rule == "after_previous_regular_payday"
-        previous_pay_date = previous_regular_pay_date(entry)
-        return unless previous_pay_date
-
-        previous_pay_date + schedule.time_tracking_cutoff_days
-      else
-        pay_date = pay_period&.pay_date || entry.pay_date
-        return unless pay_date
-
-        pay_date - schedule.time_tracking_cutoff_days
+    # The run's own contract cutoff when it has one (an admin lock time
+    # counts), else the schedule's policy cutoff from Contract. When Contract
+    # can't use the adjacent run (missing, or off its schedule), the cutoff is
+    # an estimate from the scheduled previous payday, and an off-schedule
+    # payday is reported as a blocker.
+    def cutoff_for(cycle, period)
+      if cycle.run && (contract_cutoff = cycle.adapter.contract_cutoff_at(cycle.run))
+        return [ contract_cutoff, false, nil ]
       end
-      hour, minute = schedule.payroll_cutoff_at_minutes.divmod(60)
-      Time.find_zone!(schedule.timezone).local(cutoff_date.year, cutoff_date.month, cutoff_date.day, hour, minute)
+
+      [ AirePayrollCalendar::Contract.new(period, source: cycle.adapter.source).policy_cutoff_at, false, nil ]
+    rescue AirePayrollCalendar::Contract::Error => e
+      raise unless PREDECESSOR_CODES.include?(e.code)
+
+      previous_end = cycle.start_date - 1
+      scheduled = PaydayRule.proposed_pay_date(schedule_for(cycle.company, previous_end), previous_end)
+      return [ nil, true, nil ] unless scheduled
+
+      estimate = AirePayrollCalendar::Contract.new(period, source: cycle.adapter.source, previous_pay_date: scheduled).policy_cutoff_at
+      [ estimate, true, e.code == "previous_regular_payday_invalid" ? e.message : nil ]
     end
 
-    # The adjacent regular run's payday, else the schedule's payday for it.
-    def previous_regular_pay_date(entry)
-      previous_end = entry.start_date - 1
-      run = regular_runs.where(end_date: previous_end).order(:id).first
-      return run.pay_date if run&.pay_date
+    def provisional_period(cycle)
+      PayPeriod.new(company: cycle.company, company_pay_schedule: cycle.schedule, start_date: cycle.start_date,
+        end_date: cycle.end_date, pay_date: PaydayRule.proposed_pay_date(cycle.schedule, cycle.end_date),
+        cycle: "regular", run_purpose: "regular", correction_status: nil, parallel_run: false)
+    end
 
-      previous = catalog.next_scheduled_entry(on_or_after: previous_end)
-      previous&.end_date == previous_end ? previous.pay_date : nil
+    def schedule_for(company, date)
+      @schedules.fetch(company.id, []).find { |schedule| schedule.effective_on <= date && (schedule.ends_on.nil? || schedule.ends_on >= date) }
+    end
+
+    def nominal_pay_date(schedule, period_end)
+      schedule&.scheduled_pay_date_for(period_end)
     end
   end
 end

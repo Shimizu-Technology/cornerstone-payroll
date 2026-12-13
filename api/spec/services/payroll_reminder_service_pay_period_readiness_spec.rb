@@ -32,6 +32,10 @@ RSpec.describe PayrollReminderService do
     sent.select { |email| email[:subject].start_with?("Next pay period") }
   end
 
+  def logs
+    PayrollReminderLog.where(company: company, reminder_type: "pay_period_not_ready").order(:id)
+  end
+
   it "sends one reminder per period once the cutoff is inside the lead window" do
     run_at(guam.local(2026, 12, 1, 8))
     expect(cutoff_emails).to be_empty
@@ -41,10 +45,12 @@ RSpec.describe PayrollReminderService do
     expect(email[:subject]).to eq("Next pay period not ready for Coral Reef Cleaning: cutoff Dec 7")
     expect(email[:html]).to include("has no pay run yet", "publish its cutoff to AIRE time tracking", "December 7, 2026 at 5:00 PM Guam time",
       "https://app.test.com/companies/#{company.id}/pay-runs")
-    expect(PayrollReminderLog.where(reminder_type: "pay_period_not_ready").sole).to have_attributes(
-      company_id: company.id, pay_period_id: nil, expected_pay_date: Date.new(2026, 12, 15),
+    expect(logs.sole).to have_attributes(
+      company_id: company.id, pay_period_id: nil, expected_pay_date: nil, scheduled_pay_date: Date.new(2026, 12, 15),
       cycle_start_date: Date.new(2026, 11, 16), cycle_end_date: Date.new(2026, 11, 30)
     )
+    expect(email.dig(:options, :idempotency_key)).to eq(described_class.idempotency_key(company_id: company.id, config_id: config.id,
+      reminder_type: "pay_period_not_ready", reminder_date: "2026-11-16_2026-11-30", recipient: "payroll-team@example.com"))
 
     second_half_run
     run_at(guam.local(2026, 12, 4, 8))
@@ -52,26 +58,66 @@ RSpec.describe PayrollReminderService do
     expect(cutoff_emails.size).to eq(1)
   end
 
-  it "says the cutoff was missed and names the recovery when that is the first notice" do
+  # Review item 4: the claim used to follow the payday, not the period.
+  it "sends once per period when its payday moves" do
+    run_at(guam.local(2026, 12, 3, 8))
+    second_half_run.update_columns(pay_date: Date.new(2026, 12, 16))
+    run_at(guam.local(2026, 12, 4, 8))
+
+    expect(cutoff_emails.size).to eq(1)
+    expect(logs.sole.scheduled_pay_date).to eq(Date.new(2026, 12, 15))
+  end
+
+  it "sends one reminder to each period that shares a payday" do
+    shared = { state: "needs_pay_run", source_kind: "calendar_source", source_name: "AIRE time tracking", pay_date: "2026-12-15",
+      cutoff_at: cutoff.iso8601, pay_period_id: nil, company_id: company.id }
+    allow_any_instance_of(PayPeriodReadiness::Check).to receive(:alerts).and_return([
+      shared.merge(start_date: "2026-11-23", end_date: "2026-11-29"), shared.merge(start_date: "2026-11-30", end_date: "2026-12-06")
+    ])
+    run_at(guam.local(2026, 12, 3, 8))
+    run_at(guam.local(2026, 12, 4, 8))
+
+    expect(cutoff_emails.size).to eq(2)
+    expect(logs.map { |log| [ log.cycle_start_date.iso8601, log.scheduled_pay_date.iso8601 ] })
+      .to eq([ [ "2026-11-23", "2026-12-15" ], [ "2026-11-30", "2026-12-15" ] ])
+  end
+
+  it "says the cutoff was missed and names the recovery steps when that is the first notice" do
     run = second_half_run
     run_at(guam.local(2026, 12, 8, 8))
 
     email = cutoff_emails.sole
     expect(email[:subject]).to eq("Next pay period missed its time cutoff for Coral Reef Cleaning")
-    expect(email[:html]).to include("Lock without a published period", "import the finalized batch",
+    expect(email[:html]).to include("Lock without a published period", "Retrieve Finalized Batch",
       "https://app.test.com/companies/#{company.id}/pay-runs/#{run.id}")
   end
 
-  it "reminds a native timekeeping client to create the pay period" do
-    allow(PayPeriodReadiness::NativeTimekeeping).to receive(:applies?).and_return(true)
-    source.update_columns(active: false)
+  it "tells staff when AIRE refused the published cutoff" do
+    publish!(second_half_run, delivery: "rejected")
     run_at(guam.local(2026, 12, 3, 8))
 
-    expect(cutoff_emails.sole[:html]).to include("has no pay run yet", "Timekeeping can apply the cutoff and remind workers")
+    expect(cutoff_emails.sole[:html]).to include("didn't accept", "The pay date does not match AIRE&#39;s payroll calendar")
   end
 
-  it "sends nothing for a published period or a client without time tracking" do
-    publish!(second_half_run)
+  it "asks a native timekeeping client to create the pay period without promising enforcement" do
+    native = demo_company_for(org, "native-reminder")
+    enable_phone_clock!(native)
+    schedule = confirmed_schedule(native, pay_date_rule: "semimonthly_15th_and_month_end",
+      time_tracking_cutoff_rule: "after_previous_regular_payday", time_tracking_cutoff_days: 7)
+    create(:pay_period, company: native, company_pay_schedule: schedule, start_date: Date.new(2026, 11, 1), end_date: Date.new(2026, 11, 15),
+      pay_date: Date.new(2026, 11, 30), status: "committed", committed_at: Time.current)
+    create(:payroll_reminder_config, company: native, enabled: true, recipients: [ "payroll-team@example.com" ], days_before_due: 1)
+    allow(DemoOutbound).to receive(:filter) { |emails:, **| emails }
+    allow(DemoOutbound).to receive(:scoped) { |_company, &block| block.call }
+    run_at(guam.local(2026, 12, 3, 8))
+
+    html = cutoff_emails.find { |email| email[:subject].include?(native.name) }.fetch(:html)
+    expect(html).to include("has no pay run yet", "Create it in Payroll.")
+    expect(html).not_to match(/remind workers|apply the cutoff/)
+  end
+
+  it "sends nothing for a confirmed period or a client without time tracking" do
+    publish!(second_half_run, delivery: "delivered")
     run_at(guam.local(2026, 12, 3, 8))
     expect(cutoff_emails).to be_empty
 

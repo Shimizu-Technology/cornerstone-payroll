@@ -196,7 +196,7 @@ export type RunBoardResponse = {
   meta: { as_of: string; enabled_company_count: number; live_company_count: number; demo_run_count: number };
 };
 
-export type PayPeriodReadinessState = 'needs_pay_run' | 'needs_publication' | 'cutoff_missed';
+export type PayPeriodReadinessState = 'needs_pay_run' | 'needs_publication' | 'publication_pending' | 'publication_failed' | 'cutoff_missed';
 export type PayPeriodReadinessSourceKind = 'calendar_source' | 'native_timekeeping';
 
 // A client's next regular pay period that is not ready before its time cutoff.
@@ -214,7 +214,13 @@ export type PayPeriodReadinessAlert = {
   warn_from: string;
   lead_days: number;
   pay_period_id: number | null;
+  /** The pay date or cutoff is estimated from the pay schedule. */
+  dates_provisional: boolean;
+  /** The pay schedule doesn't match the adjacent pay run, so the cutoff is an estimate. */
+  schedule_blocker: string | null;
   publish_blocker: string | null;
+  /** Why the time source refused the published cutoff. */
+  publication_error: string | null;
   connected_payroll_enabled: boolean;
   can_publish: boolean;
 };

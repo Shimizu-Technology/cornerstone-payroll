@@ -369,7 +369,7 @@ export default function PayrollReminders() {
                     <li><strong>Overdue</strong> — sent if payroll is still not committed after the pay date.</li>
                     <li>Each reminder type is sent once per pay period — no duplicate emails.</li>
                     <li>With firm run deadlines turned on for this company, <strong>Files due</strong> and <strong>Approve by</strong> replace Create Payroll and Upcoming. Each is sent once per pay period, the set number of days before that deadline.</li>
-                    <li><strong>Next pay period not ready</strong> — for a client whose hours come from time tracking, sent once per pay period when its time cutoff is 5 days away (or has passed) and the pay run is missing or, for AIRE, not published to it yet. It doesn't use the number of days above.</li>
+                    <li><strong>Next pay period not ready</strong> — for a client whose hours come from time tracking, sent once per pay period when its time cutoff is 5 days away (or has passed) and the pay run is missing or, for AIRE, its cutoff isn't published to AIRE or AIRE hasn't confirmed it. It doesn't use the number of days above.</li>
                   </ul>
                 </div>
               </div>

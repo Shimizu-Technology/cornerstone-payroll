@@ -8,43 +8,65 @@ RSpec.shared_context "pay period readiness fixture" do
 
   let(:guam) { Time.find_zone!("Pacific/Guam") }
   let(:org) { create(:organization) }
-  let(:company) { create(:company, organization: org, pay_frequency: "semimonthly", name: "Coral Reef Cleaning") }
-  let(:owner) { create(:user, company: company, organization: org, role: "org_admin") }
-  let!(:source) do
-    create(:time_tracking_source, company: company, source_type: "aire_services", name: "AIRE time tracking",
+  let(:owner) { create(:user, company: create(:company, organization: org), organization: org, role: "org_admin") }
+  let(:company) { connected_client("Coral Reef Cleaning") }
+  let(:source) { company.time_tracking_sources.sole }
+  let(:schedule) { company.company_pay_schedules.sole }
+  let(:workweek) { CompanyWorkweek.find_by!(company: company) }
+  let(:first_half) { company.pay_periods.find_by!(start_date: Date.new(2026, 11, 1)) }
+  let(:cutoff) { guam.local(2026, 12, 7, 17) }
+
+  # A connected AIRE client with the Oct 16-31 and Nov 1-15 runs committed.
+  # The source is created first, as in production, so no history approval is
+  # required.
+  def connected_client(name, organization: org)
+    client = create(:company, organization: organization, pay_frequency: "semimonthly", name: name)
+    create(:time_tracking_source, company: client, source_type: "aire_services", name: "AIRE time tracking",
       cutoff_enforcement_starts_on: Date.new(2026, 10, 16))
-  end
-  let!(:schedule) do
-    persist_legacy_configuration(CompanyPaySchedule,
-      company: company, frequency: "semimonthly", period_rule: "semimonthly",
-      pay_date_rule: "semimonthly_15th_and_month_end", time_tracking_cutoff_rule: "after_previous_regular_payday",
-      time_tracking_cutoff_days: 7, payroll_cutoff_at_minutes: 1020, timezone: "Pacific/Guam",
-      source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by: owner,
-      confirmed_at: Time.current, effective_on: Date.new(2026, 1, 1), notes: "Confirmed semimonthly calendar"
-    )
-  end
-  let!(:workweek) do
-    CompanyWorkweek.create!(
-      company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
+    client_schedule = confirmed_schedule(client, pay_date_rule: "semimonthly_15th_and_month_end",
+      time_tracking_cutoff_rule: "after_previous_regular_payday", time_tracking_cutoff_days: 7)
+    client_workweek = CompanyWorkweek.create!(
+      company: client, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
       source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by: owner,
       confirmed_at: Time.current, effective_on: Date.new(2026, 1, 1), notes: "Confirmed Sunday workweek"
     )
+    run_for(client, client_schedule, client_workweek, Date.new(2026, 10, 16), Date.new(2026, 10, 31), Date.new(2026, 11, 15), status: "committed")
+    run_for(client, client_schedule, client_workweek, Date.new(2026, 11, 1), Date.new(2026, 11, 15), Date.new(2026, 11, 30), status: "committed")
+    client
   end
-  let!(:first_half) { regular_run(Date.new(2026, 11, 1), Date.new(2026, 11, 15), Date.new(2026, 11, 30), status: "committed") }
-  let(:cutoff) { guam.local(2026, 12, 7, 17) }
 
-  def regular_run(start_date, end_date, pay_date, status: "draft")
-    create(:pay_period, company: company, company_pay_schedule: schedule, company_workweek: workweek,
+  def confirmed_schedule(client, **attributes)
+    persist_legacy_configuration(CompanyPaySchedule, **{
+      company: client, frequency: "semimonthly", period_rule: "semimonthly", payroll_cutoff_at_minutes: 1020,
+      timezone: "Pacific/Guam", source: "operator_confirmed", confirmation_status: "confirmed", confirmed_by: owner,
+      confirmed_at: Time.current, effective_on: Date.new(2026, 1, 1), notes: "Confirmed pay schedule"
+    }.merge(attributes))
+  end
+
+  def run_for(client, client_schedule, client_workweek, start_date, end_date, pay_date, status: "draft")
+    create(:pay_period, company: client, company_pay_schedule: client_schedule, company_workweek: client_workweek,
       start_date: start_date, end_date: end_date, pay_date: pay_date, status: status,
       committed_at: (Time.current if status == "committed"))
   end
 
-  def second_half_run(status: "draft")
-    regular_run(Date.new(2026, 11, 16), Date.new(2026, 11, 30), Date.new(2026, 12, 15), status: status)
+  def second_half_run(client = company, status: "draft", pay_date: Date.new(2026, 12, 15))
+    run_for(client, client.company_pay_schedules.sole, CompanyWorkweek.find_by!(company: client),
+      Date.new(2026, 11, 16), Date.new(2026, 11, 30), pay_date, status: status)
   end
 
-  def publish!(pay_period)
-    calendar = create(:aire_payroll_calendar_period, company: company, time_tracking_source: source, pay_period: pay_period)
-    create(:aire_payroll_calendar_publication, aire_payroll_calendar_period: calendar)
+  # delivery: pending, delivered, rejected (AIRE answered 422) or retrying
+  # (a lost response with a retry scheduled).
+  def publish!(pay_period, delivery: "delivered")
+    calendar = create(:aire_payroll_calendar_period, company: pay_period.company,
+      time_tracking_source: pay_period.company.time_tracking_sources.sole, pay_period: pay_period)
+    attributes = case delivery
+    when "delivered" then { delivery_status: "delivered", delivered_at: Time.current, last_response_status: 200, next_delivery_attempt_at: nil }
+    when "rejected"
+      { delivery_status: "failed", last_response_status: 422, next_delivery_attempt_at: nil,
+        last_error: "TimeTracking::Client::Error: AIRE time tracking: The pay date does not match AIRE's payroll calendar" }
+    when "retrying" then { delivery_status: "failed", last_response_status: 503, next_delivery_attempt_at: 10.minutes.from_now, last_error: "Timeout" }
+    else { delivery_status: "pending" }
+    end
+    create(:aire_payroll_calendar_publication, aire_payroll_calendar_period: calendar, **attributes)
   end
 end

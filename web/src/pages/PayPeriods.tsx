@@ -12,6 +12,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { AlertCircle, Ellipsis, LockKeyhole, Search } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { NextPayPeriodReadiness } from '@/components/payroll/NextPayPeriodReadiness';
+import { notifyPayPeriodReadinessChanged } from '@/lib/pay-period-readiness';
 import { ListRowsSkeleton, LoadingRegion, UpdatingIndicator } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -467,6 +468,7 @@ export function PayPeriods() {
       setFormData({ start_date: '', end_date: '', pay_date: '', starting_check_number: '', notes: '', run_purpose: 'regular', includes_base_salary: true, includes_recurring_items: true });
       setCreatePayDateConfirmed(false);
       notify({ tone: 'success', message: `Pay period created for ${formatDateRange(formData.start_date, formData.end_date)}.` });
+      notifyPayPeriodReadinessChanged();
       void loadPayPeriodsRef.current(true);
     } catch (err) {
       if (!isCurrentMutation()) return;

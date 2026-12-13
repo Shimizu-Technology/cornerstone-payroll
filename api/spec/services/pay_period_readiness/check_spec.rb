@@ -5,11 +5,12 @@ require "rails_helper"
 RSpec.describe PayPeriodReadiness::Check do
   include_context "pay period readiness fixture"
 
+  before { company }
   after { travel_back }
 
-  def alerts_at(time)
+  def alerts_at(time, companies = [ company ])
     travel_to(time)
-    described_class.new(company.reload).alerts
+    described_class.for_companies(companies.map(&:reload))
   end
 
   it "warns that the next period needs a pay run once its cutoff is inside the lead window" do
@@ -18,7 +19,7 @@ RSpec.describe PayPeriodReadiness::Check do
     expect(alert).to include(
       company_id: company.id, company_name: "Coral Reef Cleaning", source_kind: "calendar_source", source_name: "AIRE time tracking",
       state: "needs_pay_run", start_date: "2026-11-16", end_date: "2026-11-30", pay_date: "2026-12-15",
-      pay_period_id: nil, lead_days: 5, publish_blocker: nil
+      pay_period_id: nil, lead_days: 5, publish_blocker: nil, schedule_blocker: nil, dates_provisional: true
     )
     expect(Time.iso8601(alert[:cutoff_at])).to eq(cutoff)
     expect(Time.iso8601(alert[:warn_from])).to eq(cutoff - 5.days)
@@ -28,7 +29,7 @@ RSpec.describe PayPeriodReadiness::Check do
     second_half_run
 
     expect(alerts_at(guam.local(2026, 12, 2, 16, 59))).to be_empty
-    expect(alerts_at(guam.local(2026, 12, 2, 17))).to contain_exactly(include(state: "needs_publication"))
+    expect(alerts_at(guam.local(2026, 12, 2, 17))).to contain_exactly(include(state: "needs_publication", dates_provisional: false))
   end
 
   it "warns that an existing run is not published yet" do
@@ -49,11 +50,35 @@ RSpec.describe PayPeriodReadiness::Check do
     )
   end
 
-  it "has no warning once the run is published" do
-    publish!(second_half_run)
+  it "has no warning once AIRE confirms the published cutoff" do
+    publish!(second_half_run, delivery: "delivered")
 
     expect(alerts_at(guam.local(2026, 12, 3, 9))).to be_empty
     expect(alerts_at(guam.local(2026, 12, 8, 9))).to be_empty
+  end
+
+  # Review item 1: any local publication row used to count as ready.
+  describe "a publication AIRE has not confirmed" do
+    it "keeps a rejected first publication visible before and after the cutoff" do
+      publish!(second_half_run, delivery: "rejected")
+
+      expect(alerts_at(guam.local(2026, 12, 3, 9)).sole).to include(
+        state: "publication_failed", publication_error: "The pay date does not match AIRE's payroll calendar"
+      )
+      expect(alerts_at(guam.local(2026, 12, 8, 9)).sole).to include(
+        state: "cutoff_missed", publication_error: "The pay date does not match AIRE's payroll calendar"
+      )
+    end
+
+    it "shows a cutoff still being delivered or retried as waiting for AIRE" do
+      publish!(second_half_run, delivery: "pending")
+      expect(alerts_at(guam.local(2026, 12, 3, 9)).sole).to include(state: "publication_pending")
+
+      AirePayrollCalendarPublication.delete_all
+      AirePayrollCalendarPeriod.delete_all
+      publish!(company.pay_periods.find_by!(start_date: Date.new(2026, 11, 16)), delivery: "retrying")
+      expect(alerts_at(guam.local(2026, 12, 3, 9)).sole).to include(state: "publication_pending")
+    end
   end
 
   it "reports a missed cutoff, with or without a run, until payday" do
@@ -88,43 +113,108 @@ RSpec.describe PayPeriodReadiness::Check do
     expect(Time.iso8601(alerts_at(guam.local(2026, 12, 5, 13)).sole[:cutoff_at])).to eq(guam.local(2026, 12, 10, 12))
   end
 
-  context "when the AIRE lock rollout starts after the period" do
-    let!(:source) do
-      create(:time_tracking_source, company: company, source_type: "aire_services", cutoff_enforcement_starts_on: Date.new(2026, 12, 1))
+  # Review item 2: an 8-period cap and an early exit on period order.
+  describe "every cycle in the bounded range" do
+    it "reaches a weekly period past the eighth cycle of the lookback" do
+      client = demo_company_for(org, "weekly-readiness")
+      enable_phone_clock!(client)
+      confirmed_schedule(client, frequency: "weekly", period_rule: "weekly", period_start_weekday: 0,
+        period_anchor_date: Date.new(2026, 1, 4), pay_date_rule: "days_after_period_end", pay_date_offset_days: 7,
+        time_tracking_cutoff_rule: "before_pay_date", time_tracking_cutoff_days: 2)
+
+      alert = alerts_at(guam.local(2026, 12, 13, 9), [ client ]).sole
+      # Saturday Dec 19 moves to Friday Dec 18; two days before is Dec 16.
+      expect(alert).to include(source_kind: "native_timekeeping", state: "needs_pay_run", start_date: "2026-12-06", end_date: "2026-12-12",
+        pay_date: "2026-12-18")
+      expect(Time.iso8601(alert[:cutoff_at])).to eq(guam.local(2026, 12, 16, 17))
     end
 
+    it "finds an earlier cutoff that follows a period with a long payday exception" do
+      client = create(:company, organization: org, pay_frequency: "semimonthly", name: "Atoll Bakery")
+      create(:time_tracking_source, company: client, source_type: "aire_services", cutoff_enforcement_starts_on: Date.new(2026, 10, 16))
+      long = confirmed_schedule(client, pay_date_rule: "days_after_period_end", pay_date_offset_days: 31,
+        payday_exception_reason: "Client pays a month in arrears until December", ends_on: Date.new(2026, 11, 30),
+        time_tracking_cutoff_rule: "before_pay_date", time_tracking_cutoff_days: 7)
+      confirmed_schedule(client, pay_date_rule: "days_after_period_end", pay_date_offset_days: 7, effective_on: Date.new(2026, 12, 1),
+        time_tracking_cutoff_rule: "before_pay_date", time_tracking_cutoff_days: 5)
+      [ [ Date.new(2026, 10, 16), Date.new(2026, 10, 31), Date.new(2026, 12, 1) ], [ Date.new(2026, 11, 1), Date.new(2026, 11, 15), Date.new(2026, 12, 16) ] ].each do |start_date, end_date, pay_date|
+        create(:pay_period, company: client, company_pay_schedule: long, start_date: start_date, end_date: end_date, pay_date: pay_date,
+          status: "committed", committed_at: Time.current)
+      end
+
+      alerts = alerts_at(guam.local(2026, 12, 13, 9), [ client ])
+      expect(alerts.map { |alert| [ alert[:state], alert[:start_date] ] }).to eq([ [ "needs_pay_run", "2026-12-01" ] ])
+      expect(Time.iso8601(alerts.sole[:cutoff_at])).to eq(guam.local(2026, 12, 17, 17))
+    end
+  end
+
+  # Review item 3: readiness used an off-schedule adjacent payday AIRE rejects.
+  it "estimates from the scheduled previous payday and reports an off-schedule adjacent payday" do
+    client = connected_client("Lagoon Laundry")
+    client.pay_periods.find_by!(start_date: Date.new(2026, 11, 1)).update_columns(pay_date: Date.new(2026, 12, 4))
+
+    alert = alerts_at(guam.local(2026, 12, 3, 9), [ client ]).sole
+    expect(alert).to include(state: "needs_pay_run", dates_provisional: true,
+      schedule_blocker: "The previous regular payday must use the fixed scheduled date.")
+    expect(Time.iso8601(alert[:cutoff_at])).to eq(cutoff)
+  end
+
+  it "estimates the cutoff from the schedule when the previous run isn't in Payroll yet" do
+    first_half.update_columns(correction_status: "voided")
+
+    alert = alerts_at(guam.local(2026, 12, 3, 9)).sole
+    expect(alert).to include(state: "needs_pay_run", dates_provisional: true, schedule_blocker: nil)
+    expect(Time.iso8601(alert[:cutoff_at])).to eq(cutoff)
+  end
+
+  context "when the AIRE lock rollout starts after the period" do
     it "skips periods that lock manually" do
-      expect(alerts_at(guam.local(2026, 12, 8, 9))).to be_empty
+      client = create(:company, organization: org, pay_frequency: "semimonthly")
+      create(:time_tracking_source, company: client, source_type: "aire_services", cutoff_enforcement_starts_on: Date.new(2026, 12, 1))
+      confirmed_schedule(client, pay_date_rule: "semimonthly_15th_and_month_end",
+        time_tracking_cutoff_rule: "after_previous_regular_payday", time_tracking_cutoff_days: 7)
+
+      expect(alerts_at(guam.local(2026, 12, 8, 9), [ client ])).to be_empty
     end
   end
 
   context "with native timekeeping and no external source" do
-    before do
-      source.update_columns(active: false)
-      allow(ModuleSwitch).to receive(:on?).and_call_original
-      allow(ModuleSwitch).to receive(:on?).with(have_attributes(id: company.id), Timekeeping::PhoneClock::SWITCH_KEY).and_return(true)
+    let(:native) do
+      demo_company_for(org, "native-readiness").tap do |client|
+        enable_phone_clock!(client)
+        client_schedule = confirmed_schedule(client, pay_date_rule: "semimonthly_15th_and_month_end",
+          time_tracking_cutoff_rule: "after_previous_regular_payday", time_tracking_cutoff_days: 7)
+        create(:pay_period, company: client, company_pay_schedule: client_schedule, start_date: Date.new(2026, 11, 1),
+          end_date: Date.new(2026, 11, 15), pay_date: Date.new(2026, 11, 30), status: "committed", committed_at: Time.current)
+      end
+    end
+
+    def native_run
+      create(:pay_period, company: native, company_pay_schedule: native.company_pay_schedules.sole, start_date: Date.new(2026, 11, 16),
+        end_date: Date.new(2026, 11, 30), pay_date: Date.new(2026, 12, 15))
     end
 
     it "warns until the pay period exists, using the schedule's cutoff" do
-      alert = alerts_at(guam.local(2026, 12, 3, 9)).sole
+      alert = alerts_at(guam.local(2026, 12, 3, 9), [ native ]).sole
       expect(alert).to include(source_kind: "native_timekeeping", source_name: "Timekeeping", state: "needs_pay_run", pay_period_id: nil)
       expect(Time.iso8601(alert[:cutoff_at])).to eq(cutoff)
 
-      second_half_run
-      expect(alerts_at(guam.local(2026, 12, 3, 9))).to be_empty
+      native_run
+      expect(alerts_at(guam.local(2026, 12, 3, 9), [ native ])).to be_empty
     end
 
     it "reports a missed cutoff only while the pay period is still missing" do
-      expect(alerts_at(guam.local(2026, 12, 8, 9)).sole).to include(source_kind: "native_timekeeping", state: "cutoff_missed")
+      expect(alerts_at(guam.local(2026, 12, 8, 9), [ native ]).sole).to include(source_kind: "native_timekeeping", state: "cutoff_missed")
 
-      second_half_run
-      expect(alerts_at(guam.local(2026, 12, 8, 9))).to be_empty
+      native_run
+      expect(alerts_at(guam.local(2026, 12, 8, 9), [ native ])).to be_empty
     end
+  end
 
-    it "prefers an external time source when one is active" do
-      source.update_columns(active: true)
-      expect(alerts_at(guam.local(2026, 12, 3, 9)).sole).to include(source_kind: "calendar_source")
-    end
+  it "prefers an external time source over native timekeeping" do
+    allow(ModuleSwitch).to receive(:enabled_company_ids).and_return([ company.id ])
+
+    expect(alerts_at(guam.local(2026, 12, 3, 9)).sole).to include(source_kind: "calendar_source")
   end
 
   it "ignores companies with neither a calendar source nor native timekeeping" do
@@ -134,8 +224,7 @@ RSpec.describe PayPeriodReadiness::Check do
     source.update_columns(active: true, source_type: "custom", remote_source_identifier: nil)
     expect(alerts_at(guam.local(2026, 12, 3, 9))).to be_empty
 
-    unconnected = create(:company, organization: org)
-    expect(described_class.new(unconnected).alerts).to be_empty
+    expect(alerts_at(guam.local(2026, 12, 3, 9), [ create(:company, organization: org) ])).to be_empty
   end
 
   it "waits for a confirmed schedule and approved history" do
@@ -143,23 +232,58 @@ RSpec.describe PayPeriodReadiness::Check do
     expect(alerts_at(guam.local(2026, 12, 3, 9))).to be_empty
 
     schedule.update_columns(confirmation_status: "confirmed")
-    allow_any_instance_of(TimeTrackingSource).to receive(:historical_reconciliation_complete?).and_return(false)
+    source.update_columns(historical_reconciliation_required: true)
     expect(alerts_at(guam.local(2026, 12, 3, 9))).to be_empty
   end
 
   it "orders missed cutoffs first across companies" do
-    travel_to(guam.local(2026, 12, 8, 9))
-    other = create(:company, organization: org, name: "Atoll Bakery")
-    allow(described_class).to receive(:candidates) { |companies| companies }
-    allow_any_instance_of(described_class).to receive(:alerts).and_wrap_original do |original|
-      watch = original.receiver
-      if watch.instance_variable_get(:@company) == other
-        [ { state: "needs_pay_run", cutoff_at: guam.local(2026, 12, 9, 17).iso8601, company_name: "Atoll Bakery" } ]
-      else
-        original.call
+    late = connected_client("Atoll Bakery")
+    second_half_run(late)
+    run = second_half_run
+    publish!(run, delivery: "rejected")
+
+    alerts = alerts_at(guam.local(2026, 12, 8, 9), [ late, company ])
+    expect(alerts.map { |alert| [ alert[:company_name], alert[:state] ] }).to eq([ [ "Atoll Bakery", "cutoff_missed" ], [ "Coral Reef Cleaning", "cutoff_missed" ] ])
+  end
+
+  # Review item 5: per-client queries made the Inbox grow with every client.
+  describe "query count" do
+    def queries_for(companies)
+      count = 0
+      counter = lambda do |_name, _start, _finish, _id, payload|
+        next if payload[:cached] || %w[SCHEMA TRANSACTION].include?(payload[:name])
+        next if payload[:sql].match?(/\A\s*(SET|RESET|SAVEPOINT|RELEASE|BEGIN|COMMIT|ROLLBACK|SHOW|SELECT set_config)/i)
+
+        count += 1
       end
+      ActiveRecord::Base.uncached do
+        ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { described_class.for_companies(companies) }
+      end
+      count
     end
 
-    expect(described_class.for_companies([ other, company ]).map { |alert| alert[:state] }).to eq(%w[cutoff_missed needs_pay_run])
+    # Ready: Nov 16-30 is published and confirmed; Dec 1-15 locks Dec 22.
+    def ready_client(name)
+      connected_client(name).tap { |client| publish!(second_half_run(client), delivery: "delivered") }
+    end
+
+    it "stays flat as ready clients are added" do
+      one = [ ready_client("Ready 1") ]
+      five = one + (2..5).map { |n| ready_client("Ready #{n}") }
+      travel_to(guam.local(2026, 12, 3, 9))
+      described_class.for_companies(one.map(&:reload))
+
+      expect(queries_for(five.map(&:reload))).to eq(queries_for(one.map(&:reload)))
+    end
+
+    it "adds only a bounded number of queries for each warning shown" do
+      one = [ connected_client("Warn 1") ]
+      three = one + [ connected_client("Warn 2"), connected_client("Warn 3") ]
+      travel_to(guam.local(2026, 12, 3, 9))
+      base = queries_for(one.map(&:reload))
+      expect(described_class.for_companies(three.map(&:reload)).size).to eq(3)
+
+      expect(queries_for(three.map(&:reload)) - base).to be <= 2 * 15
+    end
   end
 end
