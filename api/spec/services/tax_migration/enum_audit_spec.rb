@@ -82,9 +82,12 @@ RSpec.describe TaxMigration::EnumAudit do
   end
 
   it "refuses a complete due offset Payroll can't hold, and leaves an incomplete one to be dropped" do
+    expect(offset(0, "days", "cycle_start")).to eq([ 0, "days", "period_start" ])
+    expect(offset(0, "hours", "cycle_end")).to eq([ 0, "days", "period_end" ])
     expect(offset(366, "days", "cycle_start")).to eq([ 366, "days", "period_start" ])
     expect(offset(8_797, "hours", "cycle_end")).to eq([ 366, "days", "period_end" ])
-    [ [ 367, "days", "cycle_start" ], [ 8_808, "hours", "cycle_end" ], [ -367, "days", "cycle_end" ], [ 3, "weeks", "cycle_end" ],
+    [ [ 367, "days", "cycle_start" ], [ 8_808, "hours", "cycle_end" ], [ -1, "days", "cycle_start" ],
+      [ -1, "hours", "cycle_end" ], [ -367, "days", "cycle_end" ], [ 3, "weeks", "cycle_end" ],
       [ 3, "days", "pay_date" ] ].each do |value, unit, from|
       expect(offset(value, unit, from)).to equal(described_class::UNMAPPED), [ value, unit, from ].inspect
     end

@@ -197,7 +197,9 @@ module TaxMigration
       return nil if value.nil? || unit.nil? || from.nil?
 
       days = Integer(value.to_s, 10, exception: false)
-      days, unit = legacy_hours_in_days(days), "days" if days && unit == "hours"
+      return UNMAPPED if days.nil? || days.negative?
+
+      days, unit = legacy_hours_in_days(days), "days" if unit == "hours"
       from = DUE_OFFSET_FROM.fetch(from, from)
       return UNMAPPED unless DUE_OFFSET_DAYS.cover?(days) && PracticeOperationTemplateTask::OFFSET_UNITS.include?(unit) &&
         PracticeOperationTemplateTask::OFFSET_FROM.include?(from)
