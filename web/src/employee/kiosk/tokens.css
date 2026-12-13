@@ -850,6 +850,15 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-btn.k-btn-brk { min-height: 44px; }
   .k-btn-brk .k-btn-col { flex-direction: row; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
   .k-sub { line-height: 1.2; }
+  /* A third line in Lunch makes every equal-height action grow. Reserve a
+     separate column for the rule so it can wrap beside the break name. */
+  .k-btn-brk[data-kiosk-break-type="unpaid_meal"] { padding-inline: 8px; gap: 6px; }
+  .k-btn-brk[data-kiosk-break-type="unpaid_meal"] .k-btn-col {
+    display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center;
+  }
+  .k-btn-brk[data-kiosk-break-type="unpaid_meal"] .k-sub { grid-area: 1 / 2; }
+  .k-btn-brk .k-sub { line-height: 1.125; }
+  .k-wk-busy .k-row-b .k-btn-exit { padding-inline: 6px; gap: 6px; }
   .k-row-b { gap: 8px; padding-top: 8px; }
   .k-section-h { margin: 0; }
   .k-tile { padding: 6px 12px; gap: 10px; }

@@ -37,7 +37,12 @@ export type KioskLock =
     requires_manager: boolean;
   };
 
-export interface KioskDeviceFields {
+export interface KioskBreakLengths {
+  rest_break_minutes?: number;
+  minimum_unpaid_meal_minutes?: number;
+}
+
+export interface KioskDeviceFields extends KioskBreakLengths {
   identification?: KioskIdentification;
   break_types?: KioskBreakType[];
   lock?: KioskLock;
@@ -98,6 +103,7 @@ export type KioskBreakOpenCheck =
 export interface KioskActiveBreak {
   id: string;
   break_type: KioskBreakType;
+  minimum_unpaid_meal_seconds?: number;
   started_at: string;
   open_check?: KioskBreakOpenCheck;
 }
@@ -121,7 +127,7 @@ export interface KioskWorkerHoursSummary {
   week_completed_seconds: number;
 }
 
-export interface KioskWorker {
+export interface KioskWorker extends KioskBreakLengths {
   /** Opaque worker id, when the server sends one. Two workers can share a display name; never match on it. */
   id?: string;
   display_name: string;
@@ -140,7 +146,7 @@ export interface KioskUndoActionResponse {
   undone_action: KioskActionKind;
   original_action_key: string;
   server_now: string;
-  worker: {
+  worker: KioskBreakLengths & {
     status: KioskWorkerStatus;
     active_shift: KioskShiftSummary | null;
     active_break?: KioskActiveBreak | null;
@@ -212,6 +218,7 @@ export interface KioskClockActionResponse {
 export interface KioskBreakSummary {
   id: string;
   break_type: KioskBreakType;
+  minimum_unpaid_meal_seconds?: number;
   started_at: string;
   ended_at?: string | null;
   duration_seconds?: number | null;

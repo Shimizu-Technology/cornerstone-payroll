@@ -195,10 +195,10 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
 
     it('switches to PIN only with the chosen break types and refreshes', async () => {
       const getSpy = vi.spyOn(timekeepingKiosksApi, 'getWorkspace').mockResolvedValue(workspace({
-        settings: { identification_mode: 'worker_code_and_pin', break_types: ['paid_rest', 'unpaid_meal'] },
+        settings: { identification_mode: 'worker_code_and_pin', break_types: ['paid_rest', 'unpaid_meal', 'on_duty_meal'] },
       }));
       const saveSpy = vi.spyOn(timekeepingKiosksApi, 'updateSettings').mockResolvedValue({
-        settings: { identification_mode: 'pin_only', break_types: ['paid_rest'] },
+        settings: { identification_mode: 'pin_only', break_types: ['paid_rest', 'on_duty_meal'] },
       });
 
       renderPage('/timekeeping-kiosks?tab=settings');
@@ -208,14 +208,14 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
 
       fireEvent.click(screen.getByRole('radio', { name: /PIN only/ }));
       fireEvent.click(screen.getByRole('checkbox', { name: /Meal break/ }));
-      expect(screen.queryByRole('checkbox', { name: /On-duty/i })).toBeNull();
-      expect(screen.getByText(/On-duty meals aren’t offered at the time clock/)).toBeTruthy();
+      expect((screen.getByRole('checkbox', { name: /On-duty/i }) as HTMLInputElement).checked).toBe(true);
+      expect(screen.getByText(/These options also apply to the phone clock/)).toBeTruthy();
       fireEvent.click(save);
 
       await waitFor(() => {
         expect(saveSpy).toHaveBeenCalledWith({
           identification_mode: 'pin_only',
-          break_types: ['paid_rest'],
+          break_types: ['paid_rest', 'on_duty_meal'],
           pairing_duration_days: 90,
         });
       });

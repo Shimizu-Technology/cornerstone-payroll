@@ -23,6 +23,8 @@ RSpec.describe TimekeepingPolicySetting do
     described_class::BOUNDS.each do |field, range|
       other = field == "unscheduled_long_shift_hours" ? { "stale_shift_hours" => 24 } : {}
       other = { "unscheduled_long_shift_hours" => 8 } if field == "stale_shift_hours"
+      other = { "long_rest_threshold_minutes" => 60 } if field == "rest_break_minutes"
+      other = { "long_meal_threshold_minutes" => 180 } if field == "minimum_unpaid_meal_minutes"
       [ range.min, range.max ].each do |value|
         expect(build_setting(**other, field => value)).to be_valid, "#{field}=#{value}"
       end

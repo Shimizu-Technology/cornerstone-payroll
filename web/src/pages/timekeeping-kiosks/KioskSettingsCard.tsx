@@ -1,8 +1,8 @@
+import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
 import { useEffect, useRef, useState } from 'react';
 import { KeyRound, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
-  timekeepingKiosksApi,
   type KioskBreakType,
   type KioskIdentificationMode,
   type KioskPairingDurationDays,
@@ -53,7 +53,8 @@ const modes = (
 
 const BREAKS: Array<{ value: KioskBreakType; label: string; help: string }> = [
   { value: 'paid_rest', label: 'Rest break', help: 'A short break · paid' },
-  { value: 'unpaid_meal', label: 'Meal break', help: 'Paid if under 30 minutes or the worker does any work' },
+  { value: 'unpaid_meal', label: 'Meal break', help: 'Paid if shorter than the company minimum or the worker does any work' },
+  { value: 'on_duty_meal', label: 'On-duty meal', help: 'Always paid' },
 ];
 
 function sameBreaks(a: KioskBreakType[], b: KioskBreakType[]): boolean {
@@ -61,6 +62,7 @@ function sameBreaks(a: KioskBreakType[], b: KioskBreakType[]): boolean {
 }
 
 export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange }: KioskSettingsCardProps) {
+  const timekeepingKiosksApi = useKiosksApi();
   const settings = workspace.settings;
   const moduleOpen = workspace.module_open;
   const [mode, setMode] = useState<KioskIdentificationMode>(settings?.identification_mode ?? 'pin_only');
@@ -277,7 +279,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
           ))}
         </div>
         <p className="mt-2 text-xs text-neutral-600">
-          On-duty meals aren’t offered at the time clock. A worker who did some work during a meal says so when ending it, and the meal stays paid.
+          These options also apply to the phone clock. Set break lengths in Timekeeping policy. A lunch is unpaid only when the worker confirms they did no work for the entire break and met the company minimum.
         </p>
         {breakTypes.length === 0 && (
           <p className="mt-1 text-xs text-neutral-700">Workers can’t start breaks at the time clock.</p>

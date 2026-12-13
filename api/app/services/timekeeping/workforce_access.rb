@@ -6,16 +6,16 @@ module Timekeeping
   # ShiftReview.can_review_company? (read fresh on every call).
   #
   # Staff (firm admin, manager, or a delegated accountant with company
-  # access) read the whole company: every review group plus shifts that have
+  # access) and authorized client managers read every review group plus shifts that have
   # no review group, so payroll hours are never silently undercounted. They
   # need no reviewer assignment to do so. A company-scoped time supervisor
   # stays strictly inside the review groups it is assigned to and never sees
   # shifts without a group. A requested review group narrows either one, and
   # a supervisor can only request one of its own.
   module WorkforceAccess
-    Scope = Data.define(:company, :actor, :supervisor, :available_groups, :group_ids, :include_unassigned) do
+    Scope = Data.define(:company, :actor, :audience, :available_groups, :group_ids, :include_unassigned) do
       def supervisor?
-        supervisor
+        audience == :supervisor
       end
 
       # Every group the actor may pick from (the filter's options).
@@ -36,10 +36,13 @@ module Timekeeping
 
     module_function
 
-    def resolve!(company:, actor:, controller_path:, review_group_id: nil, action_name: "index")
+    def resolve!(company:, actor:, controller_path:, audience: nil, review_group_id: nil, action_name: "index")
       raise ModuleSwitch::Off, PhoneClock::SWITCH_KEY unless company && ModuleSwitch.on?(company, PhoneClock::SWITCH_KEY)
 
+      audience = :supervisor if actor&.time_supervisor? && audience != :client
+      audience ||= :staff
       unless ShiftReview.can_review_company?(
+        audience: audience,
         user: actor, company: company, request_method: "GET", action_name: action_name, controller_path: controller_path
       )
         raise ShiftReview::ForbiddenError.new(
@@ -48,7 +51,7 @@ module Timekeeping
         )
       end
 
-      supervisor = actor.time_supervisor?
+      supervisor = audience == :supervisor
       if supervisor
         assigned_ids = ShiftReview.assigned_review_group_ids_for(company: company, actor: actor)
         if assigned_ids.empty?
@@ -57,9 +60,9 @@ module Timekeeping
             "You are not assigned to any timekeeping review group for this company."
           )
         end
-        groups = TimekeepingReviewGroup.where(company_id: company.id, id: assigned_ids).ordered.to_a
+        groups = TimekeepingReviewGroup.catalog.where(company_id: company.id, id: assigned_ids).ordered.to_a
       else
-        groups = TimekeepingReviewGroup.where(company_id: company.id).ordered.to_a
+        groups = TimekeepingReviewGroup.catalog.where(company_id: company.id).ordered.to_a
       end
 
       requested = parse_optional_id(review_group_id, code: "invalid_review_group", message: "Invalid review group ID.")
@@ -71,7 +74,7 @@ module Timekeeping
       Scope.new(
         company: company,
         actor: actor,
-        supervisor: supervisor,
+        audience: audience,
         available_groups: groups,
         group_ids: requested ? [ requested ] : groups.map(&:id),
         include_unassigned: !supervisor && requested.nil?

@@ -13,7 +13,8 @@ module Timekeeping
   class KioskPinHelp < Kiosk
     STAFF_SCOPE = :staff
     SUPERVISOR_SCOPE = :supervisor
-    SCOPES = [ STAFF_SCOPE, SUPERVISOR_SCOPE ].freeze
+    CLIENT_SCOPE = :client
+    SCOPES = [ STAFF_SCOPE, SUPERVISOR_SCOPE, CLIENT_SCOPE ].freeze
 
     # A worker's own changes per rolling 24 hours, counted from the audit trail.
     # Rejected attempts in PIN-only mode count toward this same cap so a worker

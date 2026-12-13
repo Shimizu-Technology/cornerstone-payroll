@@ -359,6 +359,8 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
         expect(response.parsed_body.fetch("code")).to eq("invalid_break_types"), types.inspect
       end
 
+      choices = %w[paid_rest on_duty_meal]
+      expect(update_settings!(break_types: choices)).to include("settings" => include("break_types" => choices))
       expect(update_settings!(break_types: [])).to include("settings" => include("break_types" => [], "identification_mode" => "pin_only"))
 
       put "/api/v1/admin/timekeeping_kiosks/settings", params: { identification_mode: "worker_code_and_pin" }.to_json,

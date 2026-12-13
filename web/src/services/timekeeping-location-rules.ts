@@ -54,18 +54,21 @@ export interface SitePinInput {
   label: string | null;
 }
 
-export const timekeepingLocationRulesApi = {
-  get: () => api.get<LocationRules>('/admin/timekeeping_location_rules'),
+const createTimekeepingLocationRulesApi = (base: '/admin' | '/client') => ({
+  get: () => api.get<LocationRules>(`${base}/timekeeping_location_rules`),
   getForSupervisor: () => api.get<LocationRules>('/supervisor/location_rules'),
   updatePolicy: (policy: { enforcement: LocationEnforcement; unavailable_action: LocationUnavailableAction }) =>
-    api.put<{ policy: LocationPolicy }>('/admin/timekeeping_location_rules/policy', policy),
+    api.put<{ policy: LocationPolicy }>(`${base}/timekeeping_location_rules/policy`, policy),
   updatePin: (siteId: number, pin: SitePinInput) =>
-    api.put<{ site: LocationRulesSite }>(`/admin/timekeeping_location_rules/sites/${siteId}/pin`, pin),
+    api.put<{ site: LocationRulesSite }>(`${base}/timekeeping_location_rules/sites/${siteId}/pin`, pin),
   clearPin: (siteId: number) =>
-    api.delete<{ site: LocationRulesSite }>(`/admin/timekeeping_location_rules/sites/${siteId}/pin`),
+    api.delete<{ site: LocationRulesSite }>(`${base}/timekeeping_location_rules/sites/${siteId}/pin`),
   searchPlaces: (query: string) =>
-    api.get<{ results: PlaceResult[] }>(`/admin/timekeeping_location_rules/place_search?q=${encodeURIComponent(query)}`),
-};
+    api.get<{ results: PlaceResult[] }>(`${base}/timekeeping_location_rules/place_search?q=${encodeURIComponent(query)}`),
+});
+
+export const timekeepingLocationRulesApi = createTimekeepingLocationRulesApi('/admin');
+export const clientTimekeepingLocationRulesApi = createTimekeepingLocationRulesApi('/client');
 
 export const FEET_PER_METER = 3.28084;
 

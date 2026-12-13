@@ -19,6 +19,8 @@ vi.mock('@/services/timekeeping-policy-settings', () => ({
 const UNAVAILABLE = 'Unpaid until reviewed isn’t available yet. Long breaks stay paid until a manager reviews them.';
 
 const defaults = {
+  rest_break_minutes: 15,
+  minimum_unpaid_meal_minutes: 30,
   long_break_pay_policy: 'paid_until_reviewed' as const,
   long_meal_threshold_minutes: 90,
   long_rest_threshold_minutes: 30,
@@ -31,6 +33,7 @@ const defaults = {
 
 function response(overrides: Partial<TimekeepingPolicySettingsResponse> = {}): TimekeepingPolicySettingsResponse {
   return {
+    break_types: ['paid_rest', 'unpaid_meal'],
     settings: { ...defaults },
     defaults: { ...defaults },
     bounds: {
@@ -100,7 +103,7 @@ describe('TimekeepingPolicySettingsCard', () => {
     expect(paid.checked).toBe(true);
     expect(unpaid.disabled).toBe(true);
     expect(screen.getByText(`Not available yet. ${UNAVAILABLE}`)).toBeTruthy();
-    expect(screen.getByText(/Fixed by Guam law \(22 GCA § 3107\(c\)\)/)).toBeTruthy();
+    expect(screen.getByText(/How breaks are paid under FLSA and Guam rules/)).toBeTruthy();
     expect((screen.getByRole('radio', { name: /Separate lines \(default\)/ }) as HTMLInputElement).checked).toBe(true);
   });
 

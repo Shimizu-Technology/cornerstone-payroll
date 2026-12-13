@@ -1,6 +1,6 @@
+import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '@/services/api';
-import { timekeepingKiosksApi } from '@/services/timekeeping-kiosks';
 import { staffPinProblemText } from './kiosk-admin';
 
 export type StaffPinCheck =
@@ -31,6 +31,7 @@ export function useStaffPinCheck(
   check: StaffPinCheck;
   refuse: (refusedEmployeeId: string, refusedPin: string, message: string) => void;
 } {
+  const timekeepingKiosksApi = useKiosksApi();
   const key = pinKey(employeeId, pin, digits);
   const [result, setResult] = useState<{ key: string; check: StaffPinCheck } | null>(null);
   // Any change of input drops the old answer, so retyping the same PIN (after a
@@ -59,7 +60,7 @@ export function useStaffPinCheck(
     return () => { live = false; };
     // The key already holds the employee and PIN.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, timekeepingKiosksApi]);
 
   // A refusal only counts for the PIN still in the box; one for an earlier PIN is dropped.
   const refuse = useCallback((refusedEmployeeId: string, refusedPin: string, message: string) => {

@@ -85,8 +85,42 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
     bearer("user_breaks_ana").merge("X-Employee-Link-Id" => link.id.to_s).merge(extra)
   end
 
+  it "shares the configured options and records a 35-minute lunch as paid under a 45-minute minimum" do
+    TimekeepingPolicySetting.create!(company: company, rest_break_minutes: 10, minimum_unpaid_meal_minutes: 45)
+    get "/api/v1/employee/clock", headers: auth_headers
+    expect(response.parsed_body).to include("break_types" => %w[paid_rest unpaid_meal], "rest_break_minutes" => 10,
+      "minimum_unpaid_meal_minutes" => 45)
+    headers = auth_headers("CONTENT_TYPE" => "application/json")
+    post "/api/v1/employee/clock/in", params: { action_key: "configured-in" }.to_json, headers: headers
+    expect(response).to have_http_status(:created)
+    post "/api/v1/employee/clock/breaks/start", params: { action_key: "disabled", break_type: "on_duty_meal" }.to_json, headers: headers
+    expect(response.parsed_body["code"]).to eq("break_type_not_allowed")
+    post "/api/v1/employee/clock/breaks/start", params: { action_key: "lunch", break_type: "unpaid_meal" }.to_json, headers: headers
+    expect(response.parsed_body.dig("break", "minimum_unpaid_meal_seconds")).to eq(2700)
+    travel 35.minutes
+    post "/api/v1/employee/clock/breaks/end", params: { action_key: "back", fully_relieved: true }.to_json,
+      headers: auth_headers("CONTENT_TYPE" => "application/json")
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("break")).to include("paid" => true, "minimum_unpaid_meal_seconds" => 2700)
+  end
+
+  it "applies the same threshold to recovered lunch records and simulated totals" do
+    TimekeepingPolicySetting.create!(company: company, minimum_unpaid_meal_minutes: 45)
+    travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-06 10:00:00")) do
+      post "/api/v1/employee/clock/recoveries", params: {
+        action_key: "recovered-lunch", recovery_kind: "outage_shift", recovery_source: "outage", reason: "Network outage prevented clock-in",
+        clocked_in_at: "2026-12-05T08:00:00+10:00", clocked_out_at: "2026-12-05T16:00:00+10:00",
+        breaks: [ { break_type: "unpaid_meal", started_at: "2026-12-05T12:00:00+10:00", ended_at: "2026-12-05T12:35:00+10:00", fully_relieved: true } ]
+      }.to_json, headers: auth_headers("CONTENT_TYPE" => "application/json")
+      expect(response).to have_http_status(:created)
+      expect(response.parsed_body["shift"]).to include("worked_seconds" => 28_800, "paid_break_seconds" => 2100)
+      expect(response.parsed_body.dig("shift", "breaks", 0, "minimum_unpaid_meal_seconds")).to eq(2700)
+    end
+  end
+
   describe "breaks in an overnight shift (paid rest, qualifying unpaid meal, short non-qualifying meal, and on-duty meal)" do
     it "records paid rest, qualifying 30m unpaid meal, and on-duty meal across Guam midnight with accurate worked and break totals" do
+      TimekeepingKioskSetting.create!(company: company, break_types: TimekeepingBreak::BREAK_TYPES)
       # Overnight shift in Pacific/Guam: Dec 5 21:00 ChST -> Dec 6 06:00 ChST (9h elapsed = 32,400s)
       # Paid rest: 15m (900s) -> paid, included in worked_seconds
       # Qualifying unpaid meal: 30m (1,800s) -> unpaid, deducted from worked_seconds

@@ -21,6 +21,7 @@ import { formatGuamDateTimeShort } from '@/lib/utils';
 import { useGuamToday } from '@/lib/useGuamToday';
 import {
   timekeepingActivityHistoryApi,
+  clientTimekeepingActivityHistoryApi,
   type ActivityCategory,
   type ActivityEvent,
   type ActivityHistoryFilters,
@@ -40,7 +41,7 @@ type LoadState =
   | { status: 'error'; message: string };
 
 interface TimekeepingActivityHistoryProps {
-  audience?: 'staff' | 'supervisor';
+  audience?: 'staff' | 'supervisor' | 'client';
   historyApi?: TimekeepingActivityHistoryApi;
 }
 
@@ -58,7 +59,7 @@ export default function TimekeepingActivityHistory(props: TimekeepingActivityHis
 
 function ActivityHistoryPage({
   audience = 'staff',
-  historyApi = timekeepingActivityHistoryApi,
+  historyApi = audience === 'client' ? clientTimekeepingActivityHistoryApi : timekeepingActivityHistoryApi,
 }: TimekeepingActivityHistoryProps): ReactElement {
   const today = useGuamToday();
   const [range, setRange] = useState<DateRange>(() => ({ from: shiftDate(today, -13), to: today }));
@@ -201,12 +202,12 @@ function ActivityHistoryPage({
     <div>
       <h1 className="text-2xl font-semibold">Activity history</h1>
       <p className="text-sm text-neutral-600">
-        Every clock, break, correction, review and exception{audience === 'staff' ? ', kiosk lock and access change' : ''} for {audience === 'staff' ? 'the whole company' : 'your review groups'}, and who made it. Times are Pacific/Guam.
+        Every clock, break, correction, review and exception{audience !== 'supervisor' ? ', kiosk lock and access change' : ''} for {audience !== 'supervisor' ? 'the whole company' : 'your review groups'}, and who made it. Times are Pacific/Guam.
       </p>
     </div>
   );
 
-  const pageClass = (space: 'space-y-4' | 'space-y-6') => (audience === 'staff' ? `${space} p-4 sm:p-6 lg:p-8` : space);
+  const pageClass = (space: 'space-y-4' | 'space-y-6') => (audience !== 'supervisor' ? `${space} p-4 sm:p-6 lg:p-8` : space);
 
   if (state.status === 'switched_off') {
     return (

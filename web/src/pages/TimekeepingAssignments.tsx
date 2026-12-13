@@ -12,6 +12,7 @@ import { ApiError } from '@/services/api';
 import {
   parseTimeToMinutes,
   timekeepingAssignmentsApi,
+  clientTimekeepingAssignmentsApi,
   type TimekeepingAssignmentsWorkspace,
   type TimekeepingSite,
   type TimekeepingWorkerDetail,
@@ -61,7 +62,8 @@ function formatMinutes(minutes: number): string {
   return `${h12}:${String(mins).padStart(2, '0')} ${suffix}`;
 }
 
-export default function TimekeepingAssignments() {
+export default function TimekeepingAssignments({ audience = 'staff' }: { audience?: 'staff' | 'client' }) {
+  const workspaceApi = audience === 'client' ? clientTimekeepingAssignmentsApi : timekeepingAssignmentsApi;
   const [workspace, setWorkspace] = useState<TimekeepingAssignmentsWorkspace | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -105,7 +107,7 @@ export default function TimekeepingAssignments() {
     setError('');
     setSwitchedOff(false);
     try {
-      const data = await timekeepingAssignmentsApi.getWorkspace();
+      const data = await workspaceApi.getWorkspace();
       setWorkspace(data);
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
@@ -118,7 +120,7 @@ export default function TimekeepingAssignments() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [workspaceApi]);
 
   const loadWorkerDetail = useCallback(async (
     employeeId: number,
@@ -129,7 +131,7 @@ export default function TimekeepingAssignments() {
     evidencePageRef.current = page;
     setDetailLoading(true);
     try {
-      const detail = await timekeepingAssignmentsApi.getWorkerDetail(employeeId, { evidencePage: page });
+      const detail = await workspaceApi.getWorkerDetail(employeeId, { evidencePage: page });
       if (
         detailRequestSeqRef.current !== requestSeq
         || selectedEmployeeIdRef.current !== employeeId
@@ -156,7 +158,7 @@ export default function TimekeepingAssignments() {
         setDetailLoading(false);
       }
     }
-  }, []);
+  }, [workspaceApi]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -224,7 +226,7 @@ export default function TimekeepingAssignments() {
     setSavingSiteEdit(true);
     setEditSiteError('');
     try {
-      await timekeepingAssignmentsApi.updateSite(editingSite.id, {
+      await workspaceApi.updateSite(editingSite.id, {
         name: trimmedName,
         code: editSiteCode.trim() || null,
       });
@@ -298,7 +300,7 @@ export default function TimekeepingAssignments() {
     return (
       <div className="p-6">
         <Alert tone="warning">
-          Time tracking isn&apos;t turned on for this company yet. Ask an administrator to turn on the Phone clock to manage schedules and work choices.
+          {audience === 'client' ? 'Time tracking is paused for this company.' : "Time tracking isn't turned on for this company yet. Ask an administrator to turn on the Phone clock to manage schedules and work choices."}
         </Alert>
       </div>
     );
@@ -379,7 +381,7 @@ export default function TimekeepingAssignments() {
                 e.preventDefault();
                 if (!siteName.trim()) return;
                 void runCatalogAction(async () => {
-                  await timekeepingAssignmentsApi.createSite({
+                  await workspaceApi.createSite({
                     name: siteName.trim(),
                     code: siteCode.trim() || undefined,
                   });
@@ -423,7 +425,7 @@ export default function TimekeepingAssignments() {
                         disabled={saving || savingSiteEdit}
                         onClick={() => {
                           void runCatalogAction(async () => {
-                            await timekeepingAssignmentsApi.archiveSite(site.id);
+                            await workspaceApi.archiveSite(site.id);
                           }, `Archived site ${site.name}.`);
                         }}
                       >
@@ -457,7 +459,7 @@ export default function TimekeepingAssignments() {
                         disabled={saving || savingSiteEdit}
                         onClick={() => {
                           void runCatalogAction(async () => {
-                            await timekeepingAssignmentsApi.unarchiveSite(site.id);
+                            await workspaceApi.unarchiveSite(site.id);
                           }, `Restored site ${site.name}.`);
                         }}
                       >
@@ -480,7 +482,7 @@ export default function TimekeepingAssignments() {
                 e.preventDefault();
                 if (!groupName.trim()) return;
                 void runCatalogAction(async () => {
-                  await timekeepingAssignmentsApi.createReviewGroup({ name: groupName.trim() });
+                  await workspaceApi.createReviewGroup({ name: groupName.trim() });
                   setGroupName('');
                 }, 'Review group added.');
               }}
@@ -510,7 +512,7 @@ export default function TimekeepingAssignments() {
                             disabled={saving}
                             onClick={() => {
                               void runCatalogAction(async () => {
-                                await timekeepingAssignmentsApi.archiveReviewGroup(group.id);
+                                await workspaceApi.archiveReviewGroup(group.id);
                               }, `Archived review group ${group.name}.`);
                             }}
                           >
@@ -519,72 +521,74 @@ export default function TimekeepingAssignments() {
                         )}
                       </div>
                     </div>
-                    <div className="space-y-1 pl-2">
-                      <p className="text-xs text-muted-foreground">Assigned reviewers</p>
-                      {assignedReviewers.length === 0 ? (
-                        <p className="text-xs text-muted-foreground">No reviewers assigned yet.</p>
-                      ) : (
-                        <div className="flex flex-wrap gap-1.5">
-                          {assignedReviewers.map((rev) => (
-                            <span
-                              key={rev.id}
-                              className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs"
-                            >
-                              <span>{rev.user_name || rev.user_email || `User #${rev.user_id}`}</span>
-                              {workspace.can_manage_reviewers !== false && (
-                                <button
-                                  type="button"
-                                  className="text-muted-foreground hover:text-destructive"
-                                  disabled={saving}
-                                  aria-label={`Revoke ${rev.user_name || rev.user_id} from ${group.name}`}
-                                  onClick={() => {
-                                    void runCatalogAction(async () => {
-                                      await timekeepingAssignmentsApi.revokeReviewer(group.id, rev.user_id);
-                                    }, `Revoked reviewer access for ${rev.user_name || 'reviewer'} on ${group.name}.`);
-                                  }}
-                                >
-                                  ×
-                                </button>
-                              )}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {workspace.can_manage_reviewers !== false && group.status === 'active' && availableReviewers.length > 0 && (
-                        <div className="flex items-center gap-2 pt-1">
-                          <select
-                            aria-label={`Select reviewer for ${group.name}`}
-                            className="h-8 rounded-md border bg-background px-2 text-xs"
-                            value={selectedReviewerId}
-                            onChange={(e) =>
-                              setReviewerSelections((prev) => ({ ...prev, [group.id]: e.target.value }))
-                            }
-                          >
-                            <option value="">Select staff reviewer…</option>
-                            {availableReviewers.map((candidate) => (
-                              <option key={candidate.id} value={String(candidate.id)}>
-                                {candidate.name} ({candidate.role})
-                              </option>
+                    {audience === 'staff' && (
+                      <div className="space-y-1 pl-2">
+                        <p className="text-xs text-muted-foreground">Assigned reviewers</p>
+                        {assignedReviewers.length === 0 ? (
+                          <p className="text-xs text-muted-foreground">No reviewers assigned yet.</p>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {assignedReviewers.map((rev) => (
+                              <span
+                                key={rev.id}
+                                className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs"
+                              >
+                                <span>{rev.user_name || rev.user_email || `User #${rev.user_id}`}</span>
+                                {workspace.can_manage_reviewers !== false && (
+                                  <button
+                                    type="button"
+                                    className="text-muted-foreground hover:text-destructive"
+                                    disabled={saving}
+                                    aria-label={`Revoke ${rev.user_name || rev.user_id} from ${group.name}`}
+                                    onClick={() => {
+                                      void runCatalogAction(async () => {
+                                        await timekeepingAssignmentsApi.revokeReviewer(group.id, rev.user_id);
+                                      }, `Revoked reviewer access for ${rev.user_name || 'reviewer'} on ${group.name}.`);
+                                    }}
+                                  >
+                                    ×
+                                  </button>
+                                )}
+                              </span>
                             ))}
-                          </select>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={saving || !selectedReviewerId}
-                            onClick={() => {
-                              const userId = Number(selectedReviewerId);
-                              if (!userId) return;
-                              void runCatalogAction(async () => {
-                                await timekeepingAssignmentsApi.assignReviewer(group.id, userId);
-                                setReviewerSelections((prev) => ({ ...prev, [group.id]: '' }));
-                              }, `Assigned reviewer to ${group.name}.`);
-                            }}
-                          >
-                            Assign reviewer
-                          </Button>
-                        </div>
-                      )}
-                    </div>
+                          </div>
+                        )}
+                        {workspace.can_manage_reviewers !== false && group.status === 'active' && availableReviewers.length > 0 && (
+                          <div className="flex items-center gap-2 pt-1">
+                            <select
+                              aria-label={`Select reviewer for ${group.name}`}
+                              className="h-8 rounded-md border bg-background px-2 text-xs"
+                              value={selectedReviewerId}
+                              onChange={(e) =>
+                                setReviewerSelections((prev) => ({ ...prev, [group.id]: e.target.value }))
+                              }
+                            >
+                              <option value="">Select staff reviewer…</option>
+                              {availableReviewers.map((candidate) => (
+                                <option key={candidate.id} value={String(candidate.id)}>
+                                  {candidate.name} ({candidate.role})
+                                </option>
+                              ))}
+                            </select>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={saving || !selectedReviewerId}
+                              onClick={() => {
+                                const userId = Number(selectedReviewerId);
+                                if (!userId) return;
+                                void runCatalogAction(async () => {
+                                  await timekeepingAssignmentsApi.assignReviewer(group.id, userId);
+                                  setReviewerSelections((prev) => ({ ...prev, [group.id]: '' }));
+                                }, `Assigned reviewer to ${group.name}.`);
+                              }}
+                            >
+                              Assign reviewer
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </li>
                 );
               })}
@@ -601,7 +605,7 @@ export default function TimekeepingAssignments() {
                 e.preventDefault();
                 if (!categoryName.trim()) return;
                 void runCatalogAction(async () => {
-                  await timekeepingAssignmentsApi.createWorkCategory({ name: categoryName.trim() });
+                  await workspaceApi.createWorkCategory({ name: categoryName.trim() });
                   setCategoryName('');
                 }, 'Work category added.');
               }}
@@ -622,7 +626,7 @@ export default function TimekeepingAssignments() {
                         disabled={saving}
                         onClick={() => {
                           void runCatalogAction(async () => {
-                            await timekeepingAssignmentsApi.archiveWorkCategory(cat.id);
+                            await workspaceApi.archiveWorkCategory(cat.id);
                           }, `Archived work category ${cat.name}.`);
                         }}
                       >
@@ -649,7 +653,7 @@ export default function TimekeepingAssignments() {
                   return;
                 }
                 void runCatalogAction(async () => {
-                  await timekeepingAssignmentsApi.createSchedule({
+                  await workspaceApi.createSchedule({
                     name: scheduleName.trim(),
                     workdays: scheduleDays,
                     start_time_minutes: parsedStartMinutes,
@@ -709,7 +713,7 @@ export default function TimekeepingAssignments() {
                         disabled={saving}
                         onClick={() => {
                           void runCatalogAction(async () => {
-                            await timekeepingAssignmentsApi.archiveSchedule(sched.id);
+                            await workspaceApi.archiveSchedule(sched.id);
                           }, `Archived schedule ${sched.name}.`);
                         }}
                       >
@@ -800,7 +804,7 @@ export default function TimekeepingAssignments() {
                         ? draft.primarySiteId
                         : (validSiteIds[0] ?? null);
                       void runAssignmentSave(targetEmployeeId, async () => {
-                        await timekeepingAssignmentsApi.assignWorker(targetEmployeeId, {
+                        await workspaceApi.assignWorker(targetEmployeeId, {
                           schedule_id: draft.scheduleId ? Number(draft.scheduleId) : null,
                           review_group_id: draft.groupId ? Number(draft.groupId) : null,
                           site_ids: validSiteIds,
