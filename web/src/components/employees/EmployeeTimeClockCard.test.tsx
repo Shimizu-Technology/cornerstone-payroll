@@ -5,21 +5,22 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { ApiError } from '@/services/api';
-import { timekeepingKiosksApi } from '@/services/timekeeping-kiosks';
-import { timekeepingAssignmentsApi } from '@/services/timekeeping-assignments';
+import { clientTimekeepingKiosksApi, timekeepingKiosksApi } from '@/services/timekeeping-kiosks';
+import { clientTimekeepingAssignmentsApi, timekeepingAssignmentsApi } from '@/services/timekeeping-assignments';
 import type { Employee } from '@/types';
 import { EmployeeTimeClockCard } from './EmployeeTimeClockCard';
 
 vi.mock('@/services/timekeeping-kiosks', () => ({
+  clientTimekeepingKiosksApi: { getWorkspace: vi.fn() },
   timekeepingKiosksApi: {
     getWorkspace: vi.fn(), assignWorkerPin: vi.fn(), checkWorkerPin: vi.fn(), configureWorkerCredential: vi.fn(), disableWorkerCredential: vi.fn(), unlockWorkerCredential: vi.fn(),
   },
 }));
-vi.mock('@/services/timekeeping-assignments', () => ({ timekeepingAssignmentsApi: { getWorkspace: vi.fn(), assignWorker: vi.fn() } }));
+vi.mock('@/services/timekeeping-assignments', () => ({ clientTimekeepingAssignmentsApi: { getWorkspace: vi.fn() }, timekeepingAssignmentsApi: { getWorkspace: vi.fn(), assignWorker: vi.fn() } }));
 vi.mock('@/services/module-switches', () => ({ moduleSwitchesApi: { get: vi.fn() } }));
 
 import { moduleSwitchesApi } from '@/services/module-switches';
-import type { EmployeeTimeClockApi } from './employee-time-clock-api';
+import { clientEmployeeTimeClockApi, type EmployeeTimeClockApi } from './employee-time-clock-api';
 
 const employee = { id: 21, company_id: 1, first_name: 'Ana', last_name: 'Cruz', status: 'active' } as Employee;
 const credential = { id: 'c1', employee_id: '21', worker_code: '1101', status: 'active' as const, configured_at: '2026-12-01T00:00:00Z', disabled_at: null, locked_until: null, pin_assigned: true };
@@ -327,6 +328,27 @@ describe('EmployeeTimeClockCard', () => {
       await waitFor(() => expect(timekeepingKiosksApi.getWorkspace).toHaveBeenCalled());
       await waitFor(() => expect(container.querySelector('#time-clock')).toBeNull());
       expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('skips assignments when only paused kiosk access remains', async () => {
+      vi.mocked(clientTimekeepingKiosksApi.getWorkspace).mockResolvedValue({ module_open: false } as never);
+      const api = clientEmployeeTimeClockApi({ id: 1, manage_client_timekeeping: true });
+      render(<MemoryRouter><EmployeeTimeClockCard employee={employee} enabled canEdit audience="client" api={api} /></MemoryRouter>);
+      await waitFor(() => expect(clientTimekeepingKiosksApi.getWorkspace).toHaveBeenCalled());
+      expect(clientTimekeepingAssignmentsApi.getWorkspace).not.toHaveBeenCalled();
+      expect(document.querySelector('#time-clock')).toBeNull();
+    });
+
+    it.each([403, 404])('quietly hides a client hub after a %i', async (status) => {
+      vi.mocked(clientTimekeepingKiosksApi.getWorkspace).mockRejectedValue(new ApiError('Unavailable', status));
+      const api = clientEmployeeTimeClockApi({ id: 1, manage_client_timekeeping: true });
+      render(<MemoryRouter><EmployeeTimeClockCard employee={employee} enabled canEdit audience="client" api={api} /></MemoryRouter>);
+      await waitFor(() => expect(clientTimekeepingKiosksApi.getWorkspace).toHaveBeenCalled());
+      expect(document.querySelector('#time-clock')).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(moduleSwitchesApi.get).not.toHaveBeenCalled();
+      expect(timekeepingKiosksApi.getWorkspace).not.toHaveBeenCalled();
+      expect(timekeepingAssignmentsApi.getWorkspace).not.toHaveBeenCalled();
     });
 
     it('renders nothing for the client audience until an adapter is supplied', () => {

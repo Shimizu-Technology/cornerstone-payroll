@@ -1,3 +1,5 @@
+import { BreakSettingsCard, type BreakPolicy } from '@/components/timekeeping/BreakSettingsCard';
+import { clientBreakSettingsApi } from '@/services/timekeeping-policy-settings';
 import { ManagementAudience, type ManagementProps } from '@/components/timekeeping/ManagementAudience';
 import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
@@ -42,7 +44,7 @@ export default function TimekeepingKiosks({ audience = 'staff' }: ManagementProp
 }
 
 function KiosksPage({ audience = 'staff' }: ManagementProps) {
-  const timekeepingKiosksApi = useKiosksApi();
+  const kiosksApi = useKiosksApi();
   const [workspace, setWorkspace] = useState<TimekeepingKiosksWorkspace | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -111,7 +113,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
     const seq = ++loadSeqRef.current;
     if (!silent) setLoading(true);
     try {
-      const data = await timekeepingKiosksApi.getWorkspace();
+      const data = await kiosksApi.getWorkspace();
       if (opts?.signal?.aborted || seq !== loadSeqRef.current) return;
       loadedRef.current = true;
       setWorkspace(data);
@@ -133,7 +135,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
     } finally {
       if (!silent && seq === loadSeqRef.current) setLoading(false);
     }
-  }, [notify, timekeepingKiosksApi]);
+  }, [notify, kiosksApi]);
 
   const reloadWorkspace = useCallback(async () => {
     setPinHelpRefresh((count) => count + 1);
@@ -181,7 +183,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
     let stopped = false;
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible' || (waitingUntil && Date.parse(waitingUntil) < Date.now())) return;
-      timekeepingKiosksApi.getWorkspace().then((latest) => {
+      kiosksApi.getWorkspace().then((latest) => {
         if (stopped) return;
         if (latest.devices.find((device) => device.id === waitingDeviceId)?.status !== 'pending_pairing') void loadWorkspace();
       }).catch(() => { /* The next check or a manual refresh catches up. */ });
@@ -190,7 +192,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
       stopped = true;
       window.clearInterval(timer);
     };
-  }, [waitingDeviceId, waitingUntil, loadWorkspace, timekeepingKiosksApi]);
+  }, [waitingDeviceId, waitingUntil, loadWorkspace, kiosksApi]);
 
   async function handleCreateDevice(event: FormEvent) {
     event.preventDefault();
@@ -199,7 +201,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
     creatingRef.current = true;
     setCreating(true);
     try {
-      const res = await timekeepingKiosksApi.createDevice({
+      const res = await kiosksApi.createDevice({
         site_id: selectedSiteId,
         name: deviceName.trim(),
       });
@@ -221,10 +223,10 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
     let revoked = false;
     try {
       if (revokeId) {
-        await timekeepingKiosksApi.revokeDevice(revokeId, 'Pairing code replaced', { pendingOnly: true });
+        await kiosksApi.revokeDevice(revokeId, 'Pairing code replaced', { pendingOnly: true });
         revoked = true;
       }
-      const result = await timekeepingKiosksApi.createDevice({ site_id: siteId, name });
+      const result = await kiosksApi.createDevice({ site_id: siteId, name });
       setIssuedPairing(result);
       notify('success', `New pairing code ready for "${name}".`);
       await reloadWorkspace();
@@ -257,7 +259,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
   async function handleRevokeDevice(device: AdminKioskDevice) {
     setRevokingId(device.id);
     try {
-      await timekeepingKiosksApi.revokeDevice(
+      await kiosksApi.revokeDevice(
         device.id,
         device.re_pair_required ? 'Old pairing removed; re-pair required' : 'Revoked by site operator',
       );
@@ -275,7 +277,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
   // Give PINs to workers who need one: only missing or duplicate PINs change.
   const givePins = useCallback(async (): Promise<boolean> => {
     try {
-      const res = await timekeepingKiosksApi.assignAllWorkerPins();
+      const res = await kiosksApi.assignAllWorkerPins();
       if (res.pins.length > 0) {
         showSlips(res.pins);
         notify('success', `Gave new PINs to ${res.pins.length} ${res.pins.length === 1 ? 'worker' : 'workers'}. Hand out the slips.`);
@@ -291,11 +293,11 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
       }
       return false;
     }
-  }, [reloadWorkspace, notify, showSlips, timekeepingKiosksApi]);
+  }, [reloadWorkspace, notify, showSlips, kiosksApi]);
 
   const switchToWorkerCode = useCallback(async (): Promise<boolean> => {
     try {
-      await timekeepingKiosksApi.updateSettings({ identification_mode: 'worker_code_and_pin' });
+      await kiosksApi.updateSettings({ identification_mode: 'worker_code_and_pin' });
       notify('success', 'Switched to worker number + PIN. Existing PINs keep working; workers also type their number.');
       await reloadWorkspace();
       return true;
@@ -303,7 +305,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
       notify('error', errorText(err, 'Unable to switch the sign-in setting.'));
       return false;
     }
-  }, [reloadWorkspace, notify, timekeepingKiosksApi]);
+  }, [reloadWorkspace, notify, kiosksApi]);
 
   const handleSettingsSaved = useCallback(async (response: UpdateKioskSettingsResponse) => {
     // The accepted response is the truth even if the refresh below fails.
@@ -577,7 +579,6 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
             notify={notify}
             reload={reloadWorkspace}
             showSlips={showSlips}
-            givePins={givePins}
             switchToWorkerCode={switchToWorkerCode}
             onBusyChange={setWorkersBusy}
           />
@@ -587,11 +588,15 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
       {visited.includes('settings') && (
         <div role="tabpanel" id="kiosk-panel-settings" aria-labelledby="kiosk-tab-settings" hidden={tab !== 'settings'} className="space-y-6">
           <KioskSettingsCard
+            editBreaks={audience === 'staff'}
             workspace={workspace}
             onSaved={handleSettingsSaved}
             onGivePins={givePins}
             onBusyChange={setSettingsBusy}
           />
+          {audience === 'client' && workspace.module_open && (
+            <ClientBreakSettings key={workspace.company_id} companyId={workspace.company_id} />
+          )}
         </div>
       )}
 
@@ -615,5 +620,37 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
 
       <PinSlipsDialog slips={slips} onClose={() => setSlips(null)} />
     </div>
+  );
+}
+
+function ClientBreakSettings({ companyId }: { companyId: number }) {
+  const [policy, setPolicy] = useState<BreakPolicy>();
+  const [failed, setFailed] = useState(false);
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    let current = true;
+    clientBreakSettingsApi.get(companyId).then(
+      (value) => { if (current) setPolicy(value); },
+      () => { if (current) setFailed(true); },
+    );
+    return () => { current = false; };
+  }, [companyId, revision]);
+
+  function reload() {
+    setFailed(false);
+    setPolicy(undefined);
+    setRevision((value) => value + 1);
+  }
+
+  if (failed) return <div role="alert">Could not load break settings. <Button onClick={reload}>Try again</Button></div>;
+  if (!policy) return <p role="status">Loading break settings…</p>;
+  return (
+    <BreakSettingsCard
+      audience="client"
+      value={policy}
+      save={async (changes, version) => setPolicy(await clientBreakSettingsApi.update(companyId, changes, version))}
+      reload={reload}
+    />
   );
 }

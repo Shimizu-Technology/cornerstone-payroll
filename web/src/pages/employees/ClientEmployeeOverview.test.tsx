@@ -4,19 +4,18 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
-import type { EmployeeTimeClockApi } from '@/components/employees/employee-time-clock-api';
 import { ClientEmployeeOverview } from './ClientEmployeeOverview';
 
 const apiMocks = vi.hoisted(() => ({
-  get: vi.fn(), update: vi.fn(), appGet: vi.fn(), appPost: vi.fn(), refresh: vi.fn(),
+  timeGet: vi.fn(), get: vi.fn(), update: vi.fn(), appGet: vi.fn(), appPost: vi.fn(), refresh: vi.fn(),
   listDocuments: vi.fn(), listRequirements: vi.fn(),
 }));
-const authState = vi.hoisted(() => ({ isClientViewer: false, user: { id: 41, role: 'client' } }));
+const authState = vi.hoisted(() => ({ isClientViewer: false, user: { id: 41, role: 'client', client_access_level: 'manager' } }));
 const companyState = vi.hoisted(() => ({
   activeCompany: { id: 1, test_workspace: true, practice_portal: true, workspace_can_write: false } as Record<string, unknown>,
 }));
 vi.mock('@/services/api', () => ({
-  default: { get: async () => undefined },
+  default: { get: async (path: string) => path.includes('timekeeping') || path.startsWith('/admin/') ? apiMocks.timeGet(path) : undefined },
   apiClient: { get: apiMocks.appGet, post: apiMocks.appPost },
   clientEmployeesApi: { get: apiMocks.get, update: apiMocks.update },
   clientPayStubsApi: { history: async () => ({ pay_stubs: [] }) },
@@ -29,12 +28,6 @@ vi.mock('@/components/documents/DocumentPreviewModal', () => ({ DocumentPreviewM
 vi.mock('@/components/employees/EmployeeW4SummaryPanel', () => ({
   EmployeeW4SummaryPanel: ({ audience, employeeId }: { audience: string; employeeId: number }) => (
     <div data-testid="client-w4-summary-panel">{`${audience}:${employeeId}`}</div>
-  ),
-}));
-
-vi.mock('@/components/employees/EmployeeTimeClockCard', () => ({
-  EmployeeTimeClockCard: ({ audience, enabled, canEdit, api }: { audience: string; enabled: boolean; canEdit: boolean; api: { audience: string } }) => (
-    <div data-testid="client-time-hub">{`${audience}:${api.audience}:enabled=${enabled}:edit=${canEdit}`}</div>
   ),
 }));
 
@@ -56,10 +49,10 @@ const lifecycle = {
 };
 const returned = { id: 30, employee_id: 2, event_kind: 'w4_change', return_note: 'Please confirm the signed W-4 date.' };
 
-function renderOverview(id = 2, suffix = '/overview', timeClockApi?: EmployeeTimeClockApi | null) {
+function renderOverview(id = 2, suffix = '/overview') {
   return render(
     <MemoryRouter initialEntries={[`/companies/1/employees/${id}${suffix}`]}>
-      <FeedbackProvider><Routes><Route path="/companies/:companyId/employees/:id/:tab?" element={timeClockApi === undefined ? <ClientEmployeeOverview /> : <ClientEmployeeOverview timeClockApi={timeClockApi} />} /></Routes></FeedbackProvider>
+      <FeedbackProvider><Routes><Route path="/companies/:companyId/employees/:id/:tab?" element={<ClientEmployeeOverview />} /></Routes></FeedbackProvider>
     </MemoryRouter>,
   );
 }
@@ -400,36 +393,42 @@ describe('ClientEmployeeOverview', () => {
     expect((await screen.findByTestId('client-w4-summary-panel')).textContent).toBe('client:2');
   });
   describe('time hub', () => {
-    const clientTimeApi = { audience: 'client' } as EmployeeTimeClockApi;
-    const asManager = (capabilities: string[], viewOnly = false) => {
-      companyState.activeCompany = { id: 1, client_capabilities: capabilities, client_view_only: viewOnly, workspace_can_write: true, practice_portal: false };
+    beforeEach(() => {
+      authState.user.client_access_level = 'manager';
+      companyState.activeCompany = { id: 1, manage_client_timekeeping: true, workspace_can_write: true };
       apiMocks.get.mockResolvedValue({ data: dina });
-    };
+      apiMocks.timeGet.mockImplementation(async (path: string) => path.endsWith('kiosks')
+        ? { company_id: 1, module_open: true, workers: [], settings: { identification_mode: 'pin_only' } }
+        : { company_id: 1, workers: [], sites: [], review_groups: [], schedules: [], work_categories: [] });
+    });
 
-    it('leaves the hub out until the client time endpoints are wired in', async () => {
-      asManager(['manage_client_administration']);
+    it('loads the manager hub and all shortcuts inside the selected company', async () => {
+      renderOverview();
+      const nav = await screen.findByRole('navigation', { name: 'Time clock shortcuts' });
+      expect(nav.closest('#time-clock')).toBeTruthy();
+      expect(within(nav).getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([
+        '/companies/1/timekeeping-review', '/companies/1/timekeeping-kiosks?tab=workers', '/companies/1/timekeeping-assignments',
+      ]);
+      expect(apiMocks.timeGet.mock.calls.map(([path]) => path)).toEqual([
+        '/client/timekeeping_kiosks', '/client/timekeeping_assignments',
+      ]);
+      expect(screen.getByRole('button', { name: 'Ask worker to set PIN' })).toBeTruthy();
+    });
+
+    it.each(['viewer', 'off'])('makes no time requests for %s', async (reason) => {
+      if (reason === 'viewer') authState.user.client_access_level = 'viewer';
+      else companyState.activeCompany.manage_client_timekeeping = false;
       renderOverview();
       await screen.findByText('Employee details');
-      expect(screen.queryByTestId('client-time-hub')).toBeNull();
+      expect(document.querySelector('#time-clock')).toBeNull();
+      expect(apiMocks.timeGet).not.toHaveBeenCalled();
     });
 
-    it('shows the hub, editable, to a client manager with timekeeping access', async () => {
-      asManager(['manage_client_administration']);
-      renderOverview(2, '/overview', clientTimeApi);
-      expect((await screen.findByTestId('client-time-hub')).textContent).toBe('client:client:enabled=true:edit=true');
-    });
-
-    it('keeps the hub off for a client without timekeeping access', async () => {
-      asManager(['manage_client_configuration']);
-      renderOverview(2, '/overview', clientTimeApi);
-      await screen.findByText('Employee details');
-      expect(screen.getByTestId('client-time-hub').textContent).toContain('enabled=false');
-    });
-
-    it('makes the hub read-only for a view-only client manager', async () => {
-      asManager(['manage_client_administration'], true);
-      renderOverview(2, '/overview', clientTimeApi);
-      expect((await screen.findByTestId('client-time-hub')).textContent).toContain('edit=false');
+    it('keeps a view-only manager read-only', async () => {
+      companyState.activeCompany.client_view_only = true;
+      renderOverview();
+      await screen.findByRole('navigation', { name: 'Time clock shortcuts' });
+      expect(screen.queryByRole('button', { name: 'Ask worker to set PIN' })).toBeNull();
     });
   });
 });

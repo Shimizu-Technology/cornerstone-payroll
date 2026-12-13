@@ -1,6 +1,7 @@
 import { moduleSwitchesApi } from '@/services/module-switches';
-import { timekeepingAssignmentsApi, type TimekeepingAssignmentsWorkspace, type TimekeepingWorkerAssignment } from '@/services/timekeeping-assignments';
+import { clientTimekeepingAssignmentsApi, timekeepingAssignmentsApi, type TimekeepingAssignmentsWorkspace, type TimekeepingWorkerAssignment } from '@/services/timekeeping-assignments';
 import {
+  clientTimekeepingKiosksApi,
   timekeepingKiosksApi,
   type AdminKioskCredential,
   type AssignWorkerPinResponse,
@@ -66,10 +67,24 @@ export const staffEmployeeTimeClockApi: EmployeeTimeClockApi = {
   checkWorkerPin: (employeeId, pin) => timekeepingKiosksApi.checkWorkerPin(employeeId, pin),
 };
 
-/**
- * The client portal's adapter for `/client/timekeeping_*`. It stays null until the client
- * timekeeping endpoints ship (p2.17a); then it becomes an `EmployeeTimeClockApi` with
- * `audience: 'client'` and the client portal's own links. While null the client Employee
- * page shows no time hub, and nothing calls an endpoint a client manager cannot reach.
- */
-export const clientEmployeeTimeClockApi: EmployeeTimeClockApi | null = null;
+// Company summaries already carry the manager gate. Never probe staff switches.
+export function clientEmployeeTimeClockApi(company: { id: number; manage_client_timekeeping?: boolean }): EmployeeTimeClockApi {
+  const base = `/companies/${company.id}`;
+  return {
+    audience: 'client',
+    links: {
+      assignments: `${base}/timekeeping-assignments`,
+      review: `${base}/timekeeping-review`,
+      workers: `${base}/timekeeping-kiosks?tab=workers`,
+    },
+    isModuleOn: async (companyId) => companyId === company.id && company.manage_client_timekeeping === true,
+    getKioskWorkspace: () => clientTimekeepingKiosksApi.getWorkspace(),
+    getAssignmentsWorkspace: () => clientTimekeepingAssignmentsApi.getWorkspace(),
+    assignWorker: (employeeId, payload) => clientTimekeepingAssignmentsApi.assignWorker(employeeId, payload),
+    assignWorkerPin: (employeeId, payload) => clientTimekeepingKiosksApi.assignWorkerPin(employeeId, payload),
+    configureWorkerCredential: (employeeId, payload) => clientTimekeepingKiosksApi.configureWorkerCredential(employeeId, payload),
+    disableWorkerCredential: (employeeId) => clientTimekeepingKiosksApi.disableWorkerCredential(employeeId),
+    unlockWorkerCredential: (employeeId) => clientTimekeepingKiosksApi.unlockWorkerCredential(employeeId),
+    checkWorkerPin: (employeeId, pin) => clientTimekeepingKiosksApi.checkWorkerPin(employeeId, pin),
+  };
+}

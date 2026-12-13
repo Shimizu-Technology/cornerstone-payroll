@@ -1,4 +1,4 @@
-import type { BreakSettings, BreakType } from '@/components/timekeeping/BreakSettingsCard';
+import type { BreakPolicy, BreakSettings, BreakType } from '@/components/timekeeping/BreakSettingsCard';
 import api from './api';
 
 const PATH = '/admin/timekeeping_policy_settings';
@@ -92,4 +92,12 @@ export const timekeepingPolicySettingsApi = {
       note: payload.note,
       expected_version: payload.expectedVersion,
     }, { companyId }),
+};
+
+const CLIENT_BREAKS = '/client/timekeeping_break_settings';
+
+export const clientBreakSettingsApi = {
+  get: (companyId: number) => api.get<BreakPolicy>(CLIENT_BREAKS, undefined, { companyId }),
+  update: (companyId: number, settings: Partial<BreakSettings>, expectedVersion: number) =>
+    api.patch<BreakPolicy>(CLIENT_BREAKS, { settings, expected_version: expectedVersion }, { companyId }),
 };

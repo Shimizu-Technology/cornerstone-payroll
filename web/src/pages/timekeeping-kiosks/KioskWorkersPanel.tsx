@@ -48,7 +48,6 @@ interface KioskWorkersPanelProps {
   reload: () => Promise<void>;
   showSlips: (slips: KioskPinSlip[]) => void;
   /** No longer used by the roster, which gives PINs itself so it can report who was skipped. */
-  givePins?: () => Promise<boolean>;
   switchToWorkerCode: () => Promise<boolean>;
   onBusyChange?: (busy: boolean) => void;
 }
