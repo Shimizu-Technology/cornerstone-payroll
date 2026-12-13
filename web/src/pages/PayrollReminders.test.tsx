@@ -79,6 +79,19 @@ describe('payroll reminder log', () => {
     expect(screen.getByRole('table').textContent).not.toMatch(/files_due|approval_due/);
   });
 
+  it('labels a next pay period not ready reminder with its period and payday', async () => {
+    mocks.getLogs.mockResolvedValue({ logs: [{
+      id: 4, reminder_type: 'pay_period_not_ready', sent_at: '2026-12-02T22:00:00Z', recipients_snapshot: ['payroll@example.test'],
+      expected_pay_date: '2026-12-15', scheduled_pay_date: '2026-12-15', cycle_start_date: '2026-11-16', cycle_end_date: '2026-11-30',
+    }] });
+    await openLog();
+    const [, row] = within(screen.getByRole('table')).getAllByRole('row');
+
+    expect(within(row).getByText('Next pay period not ready')).toBeTruthy();
+    expect(within(row).getByText('Dec 15, 2026')).toBeTruthy();
+    expect(row.textContent).not.toMatch(/pay_period_not_ready/);
+  });
+
   it('explains that the window counts back from each firm deadline', async () => {
     render(<PayrollReminders />);
     expect(await screen.findByText('day(s) before Files due and Approve by')).toBeTruthy();

@@ -11,6 +11,7 @@ import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, typ
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { AlertCircle, Ellipsis, LockKeyhole, Search } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
+import { NextPayPeriodReadiness } from '@/components/payroll/NextPayPeriodReadiness';
 import { ListRowsSkeleton, LoadingRegion, UpdatingIndicator } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -924,6 +925,19 @@ export function PayPeriods() {
       setSearchParams(next, { replace: true });
       return;
     }
+    // From a "Next pay period not ready" warning: the schedule's regular period.
+    const regular = searchParams.get('new_regular')?.match(/^(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})(?:_(\d{4}-\d{2}-\d{2}))?$/);
+    if (regular) {
+      ++defaultDatesRequestIdRef.current;
+      createDatesEditedRef.current = true;
+      setFormData({ start_date: regular[1], end_date: regular[2], pay_date: regular[3] ?? '', starting_check_number: '', notes: '', run_purpose: 'regular', includes_base_salary: true, includes_recurring_items: true });
+      setScheduleContext('Dates from this client’s confirmed pay schedule. Check them, then create the pay run.');
+      setIsCreateOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete('new_regular');
+      setSearchParams(next, { replace: true });
+      return;
+    }
     const after = searchParams.get('new_after');
     if (!after || !/^\d{4}-\d{2}-\d{2}$/.test(after)) return;
     const date = new Date(`${after}T12:00:00Z`);
@@ -988,6 +1002,9 @@ export function PayPeriods() {
 
       <div className="p-4 sm:p-6 lg:p-8">
         <TaxYearWarning companyId={activeCompanyId} showSettingsLink={isAdmin} />
+        {!readOnlyWorkspace && !trainingReplayWorkspace && activeCompanyId && (
+          <NextPayPeriodReadiness className="mb-4" companyId={activeCompanyId} onNavigate={(_alert, path) => navigate(path)} />
+        )}
         {historyAvailable && recordedHistoryCount === null && activeCompanyId && !readOnlyWorkspace && <PriorProviderHistoryNotice companyId={activeCompanyId} />}
         {recordedHistoryCount !== null && activeCompanyId && !readOnlyWorkspace && <PriorProviderHistoryRecordedNotice companyId={activeCompanyId} periodCount={recordedHistoryCount} />}
         {trainingReplayWorkspace && (

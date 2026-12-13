@@ -26,6 +26,8 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ hasCapability: () => true, user: { company_capabilities: {} }, isLoading: false }) }));
 
+vi.mock('@/services/clientInbox', () => ({ clientInboxApi: { payPeriodReadiness: () => Promise.resolve({ data: [], meta: { lead_days: 5 } }) } }));
+
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({
     activeCompanyId: apiMocks.activeCompanyId,
@@ -678,6 +680,22 @@ describe('PayPeriods final paycheck query parameters', () => {
     expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('2026-11-01');
     expect((screen.getByRole('checkbox', { name: /Include ordinary base salary/ }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByRole('checkbox', { name: /Include recurring employee setup/ }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('opens a regular pay run with the scheduled dates from a not-ready warning', async () => {
+    render(
+      <MemoryRouter initialEntries={['/companies/11/pay-runs?new_regular=2026-11-16_2026-11-30_2026-12-15&year=2026']}>
+        <LocationQuery />
+        <PayPeriods />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(screen.getByLabelText('PayPeriods query').textContent).toBe('?year=2026'));
+    expect((screen.getByLabelText('Run purpose') as HTMLSelectElement).value).toBe('regular');
+    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('2026-11-16');
+    expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe('2026-11-30');
+    expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-12-15');
+    expect(screen.getByText('Dates from this client’s confirmed pay schedule. Check them, then create the pay run.')).toBeTruthy();
   });
 });
 

@@ -196,7 +196,34 @@ export type RunBoardResponse = {
   meta: { as_of: string; enabled_company_count: number; live_company_count: number; demo_run_count: number };
 };
 
+export type PayPeriodReadinessState = 'needs_pay_run' | 'needs_publication' | 'cutoff_missed';
+export type PayPeriodReadinessSourceKind = 'calendar_source' | 'native_timekeeping';
+
+// A client's next regular pay period that is not ready before its time cutoff.
+export type PayPeriodReadinessAlert = {
+  key: string;
+  company_id: number;
+  company_name: string;
+  source_kind: PayPeriodReadinessSourceKind;
+  source_name: string;
+  state: PayPeriodReadinessState;
+  start_date: string;
+  end_date: string;
+  pay_date: string | null;
+  cutoff_at: string;
+  warn_from: string;
+  lead_days: number;
+  pay_period_id: number | null;
+  publish_blocker: string | null;
+  connected_payroll_enabled: boolean;
+  can_publish: boolean;
+};
+
+export type PayPeriodReadinessResponse = { data: PayPeriodReadinessAlert[]; meta: { lead_days: number } };
+
 export const clientInboxApi = {
+  payPeriodReadiness: (params: { company_id?: number } = {}) =>
+    api.get<PayPeriodReadinessResponse>('/admin/client_inbox/pay_period_readiness', params, { companyId: null }),
   list: (params: InboxFilters & { cursor?: string; per_page?: number } = {}) =>
     api.get<{ data: InboxRow[]; meta: { next_cursor: string | null; per_page: number } }>('/admin/client_inbox', params, { companyId: null }),
   counts: (params: InboxFilters = {}) =>

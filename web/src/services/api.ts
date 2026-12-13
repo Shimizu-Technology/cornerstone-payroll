@@ -2068,9 +2068,11 @@ export const payPeriodsApi = {
       { reason },
       { companyId }
     ),
-  publishAireCalendar: (id: number) =>
+  publishAireCalendar: (id: number, companyId?: number) =>
     api.post<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState; created: boolean }>(
-      `/admin/pay_periods/${id}/aire_payroll_calendar/publish`
+      `/admin/pay_periods/${id}/aire_payroll_calendar/publish`,
+      undefined,
+      companyId === undefined ? {} : { companyId }
     ),
   refreshAireCalendar: (id: number): Promise<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState }> =>
     api.post<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState }>(
