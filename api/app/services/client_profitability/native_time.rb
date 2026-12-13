@@ -17,10 +17,16 @@ module ClientProfitability
   # Each row's tax_user_id is the person key the report groups by: the Tax
   # user an employee is linked to (so their Tax and Payroll hours pool), else
   # "employee:ID", or "time_only:USER_ID".
+  #
+  # A work line keeps the legacy Tax client it was recorded with as
+  # tax_client_id, and its native IDs (p4.04, p4.05) beside it. One recorded
+  # against the native Tax Practice choices (TaxPracticeNativeMaster) has no
+  # legacy client: its client is only its native ID.
   class NativeTime
     Row = Struct.new(:tax_user_id, :source, :work_date, :hours, :approval_state, :unassigned, :tax_client_id, :client_name,
                      :system_kind, :category, :task, :period_type, :period_start, :period_label, :email, :employee_id, :user_id,
-                     :work_log_id, :revision_number, :review_status, :shift_id, :hold_reason, keyword_init: true) do
+                     :work_log_id, :revision_number, :review_status, :shift_id, :hold_reason, :native_tax_client_id,
+                     :native_category_id, :native_task_id, keyword_init: true) do
       def pending?
         approval_state == "pending"
       end
@@ -91,6 +97,7 @@ module ClientProfitability
       @employee_names = Employee.where(id: lines.map { |line| line[:employee_id] }.uniq).to_h { |employee| [ employee.id, employee.full_name ] }
       lines.map do |line|
         tax_user_ids = @tax_users_by_employee.fetch(line[:employee_id], [])
+        native_choice = line[:client_source_instance] == TaxPracticeNativeMaster::CHOICE_SOURCE
         Row.new(
           tax_user_id: tax_user_ids.min || "employee:#{line[:employee_id]}",
           source: "work_line",
@@ -99,7 +106,10 @@ module ClientProfitability
           approval_state: line[:hold] ? nil : COUNTED_REVIEW_STATES[line[:review_status]],
           review_status: line[:review_status],
           unassigned: line[:client_source_id].nil?,
-          tax_client_id: line[:client_source_id],
+          tax_client_id: native_choice ? nil : line[:client_source_id],
+          native_tax_client_id: native_choice ? line[:client_source_id] : line[:native_tax_client_id],
+          native_category_id: line[:native_category_id],
+          native_task_id: line[:native_task_id],
           client_name: line[:client_name] || "No client chosen",
           system_kind: line[:internal_client] ? "internal" : nil,
           category: line[:category_name],

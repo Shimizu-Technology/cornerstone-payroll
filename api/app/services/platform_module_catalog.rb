@@ -90,6 +90,7 @@ module PlatformModuleCatalog
     "org.tax_practice.workspace" => { registry: :organization_module_switch, owning_module: "org.tax_practice" },
     "org.tax_practice.client_portal" => { registry: :organization_module_switch, owning_module: "org.tax_practice" },
     "org.tax_practice.public_intake" => { registry: :organization_module_switch, owning_module: "org.tax_practice" },
+    "org.tax_practice.native_clock_master" => { registry: :organization_module_switch, owning_module: "org.tax_practice" },
     "org.website.publishing" => { registry: :organization_module_switch, owning_module: "org.website" }
   }.transform_values { |definition| { also_entitled_by: [], forthcoming: false }.merge(definition).freeze }.freeze
 

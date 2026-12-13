@@ -199,8 +199,10 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
 
     # Thread 1 acquires the TimekeepingClockSubject FOR UPDATE fence (just as PhoneClock / ShiftReview writes do),
     # signals Thread 2 to enter decide_shift! (which blocks on the exact same subject row lock),
-    # inserts a same-workweek neighbor shift, and commits. Thread 2 then unblocks inside its locked
-    # transaction, sees the newly committed neighbor, and MUST fail with stale_review_revision.
+    # inserts a second same-day session that pushes the shared workday well past the 5-hour meal line
+    # (a neighbor that changes the shift's pay-relevant result), and commits. Thread 2 then unblocks
+    # inside its locked transaction, sees the newly committed neighbor, and MUST fail with
+    # stale_review_revision. (An ordinary session on another day no longer changes the token.)
     lock_acquired = Queue.new
     decision_started = Queue.new
     release_source = Queue.new
@@ -214,8 +216,8 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
             lock_acquired << true
             release_source.pop(timeout: 10)
 
-            in_at = Time.zone.parse("2026-12-03 08:00:00 +10:00").utc
-            out_at = Time.zone.parse("2026-12-03 16:00:00 +10:00").utc
+            in_at = Time.zone.parse("2026-12-05 17:00:00 +10:00").utc
+            out_at = Time.zone.parse("2026-12-05 19:00:00 +10:00").utc
             neighbor = TimekeepingShift.create!(
               company: company,
               clock_subject: locked_subject,
@@ -224,11 +226,11 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
               entry_source: "phone",
               clocked_in_at: in_at,
               clocked_out_at: out_at,
-              clock_in_work_date: Date.new(2026, 12, 3),
-              clock_out_work_date: Date.new(2026, 12, 3),
+              clock_in_work_date: Date.new(2026, 12, 5),
+              clock_out_work_date: Date.new(2026, 12, 5),
               workweek_started_on: Date.new(2026, 11, 29),
               timezone: "Pacific/Guam",
-              worked_seconds: 28_800,
+              worked_seconds: 7_200,
               paid_break_seconds: 0,
               unpaid_break_seconds: 0
             )

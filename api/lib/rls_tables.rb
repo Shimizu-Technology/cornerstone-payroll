@@ -8,7 +8,9 @@ module RlsTables
     accounting_handoff_measurements admin_overrides agency_notice_documents agency_notice_events agency_notices
     aire_history_operations aire_history_reviews aire_payroll_calendar_periods
     aire_payroll_cutoff_overrides aire_payroll_entry_acknowledgements
-    aire_verified_history_rollout_receipts audit_logs check_events check_print_generations
+    aire_verified_history_rollout_receipts audit_logs certified_payroll_classifications
+    certified_payroll_project_regimes certified_payroll_projects certified_payroll_wage_determinations
+    certified_payroll_wd_rates check_events check_print_generations
     check_print_runs check_reconciliation_events check_signoff_sheets
     check_supersession_rollout_approvals client_documents client_operating_profiles
     client_portal_messages client_portal_threads company_checklist_item_overrides company_credential_types company_entitlements company_fulfillment_step_defaults company_help_contacts company_hr_task_options company_job_roles company_module_switches company_pay_schedules company_policies company_policy_versions company_workweeks
@@ -127,7 +129,7 @@ module RlsTables
   # and verify_isolated_runtime! verify them separately. p2.02+ and p3.05
   # register their tables here.
   RLS_TAX_PROTECTED_TABLES = %w[
-    practice_client_operation_assignments practice_daily_tasks practice_operation_cycles practice_operation_tasks
+    legacy_tax_id_mappings practice_client_operation_assignments practice_daily_tasks practice_operation_cycles practice_operation_tasks
     practice_operation_template_tasks practice_operation_templates practice_service_tasks practice_service_types
     tax_audit_logs tax_client_account_links tax_client_contacts tax_client_service_types tax_clients
     tax_compliance_templates tax_dependents tax_intake_submissions tax_practice_notifications tax_practice_settings tax_return_consents

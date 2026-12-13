@@ -12,6 +12,7 @@ These five items carry statutory penalty, criminal/civil, or contractual liabili
 
 ### 1. IRC § 7216, Guam Mirror Code (`48 U.S.C. § 1421i`), and Off-Island / Offshore Hosting — **HIGH RISK**
 
+- **Fallback scope:** Include the copies retained after cutover in the review. The Singapore services are suspended and the database is read-only pending decommissioning, planned for Dec 26, 2026 with Leon’s approval ([plan §5](../runbooks/REGION_MOVE_US_WEST_PLAN.md#5-rollback)).
 - **Who to ask:** CPA / Tax Counsel (federal IRC § 7216 + Guam Territorial Income Tax mirror code, `48 U.S.C. § 1421i`).
 - **Exact question:** Because Cornerstone Accounting prepares both employer payroll/W-2GUs and Chapter 1 income tax returns (business Forms 1120/1120-S/1065 and potentially individual Form 1040s for client owners or employees):
   1. Does storing payroll and W-2GU records on **Singapore-hosted servers** (Render, Neon, AWS S3 backup) trigger the federal offshore auxiliary-service-provider disclosure prohibition under `26 U.S.C. § 7216`, `Treas. Reg. § 301.7216-2(d)`, `§ 301.7216-3`, and **`§ 301.7216-3(b)(4)`** (offshore SSN rules, plus `Rev. Proc. 2013-14` for Form 1040) — either for payroll data alone or whenever Cornerstone uses payroll/W-2GU figures in connection with a Chapter 1 return?

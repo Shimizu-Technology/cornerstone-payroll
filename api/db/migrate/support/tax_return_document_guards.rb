@@ -45,9 +45,12 @@ module TaxReturnDocumentGuards
   # Columns staff change when attaching a staged intake document.
   ATTACH_COLUMNS = %w[tax_client_id tax_return_id].freeze
 
-  def self.schema_sql(schema, include_intake: false)
+  # include_legacy_source_id (p4.02, #994): only the Tax system scope (the
+  # Phase 4 import) sets legacy_source_id, and it never changes after that.
+  def self.schema_sql(schema, include_intake: false, include_legacy_source_id: false)
     target = PG::Connection.quote_ident(schema)
     owned = include_intake ? SCAN_OWNED_COLUMNS - ATTACH_COLUMNS + %w[tax_intake_submission_id] : SCAN_OWNED_COLUMNS
+    owned += %w[legacy_source_id] if include_legacy_source_id
     changed = owned.map { |column| "NEW.#{column} IS DISTINCT FROM OLD.#{column}" }.join("\n          OR ")
     changed += "\n          OR (#{attach_columns_changed} AND NOT #{attach_allowed(target)})" if include_intake
     <<~SQL
@@ -60,7 +63,7 @@ module TaxReturnDocumentGuards
       LANGUAGE plpgsql
       SET search_path = pg_catalog, pg_temp
       AS $$
-      BEGIN
+      BEGIN#{legacy_key_pinned_sql if include_legacy_source_id}
         IF COALESCE(current_setting('app.rls_mode', true), '') = 'tax_system'
           AND #{target}.app_try_tax_scope() IS NOT DISTINCT FROM 'system' THEN
           IF TG_OP = 'DELETE' THEN
@@ -77,7 +80,7 @@ module TaxReturnDocumentGuards
         IF TG_OP = 'INSERT' THEN
           IF NEW.scan_status IS DISTINCT FROM 'pending' OR NEW.storage_key IS NOT NULL OR NEW.quarantine_key IS NULL
             OR NEW.scanned_at IS NOT NULL OR NEW.deleted_at IS NOT NULL OR NEW.deleted_by_id IS NOT NULL
-            OR NEW.legacy_uploaded_by_name IS NOT NULL THEN
+            OR NEW.legacy_uploaded_by_name IS NOT NULL#{' OR NEW.legacy_source_id IS NOT NULL' if include_legacy_source_id} THEN
             RAISE EXCEPTION '#{GUARD_ERROR}: a new Tax document starts pending in quarantine'
               USING ERRCODE = 'insufficient_privilege';
           END IF;
@@ -108,6 +111,17 @@ module TaxReturnDocumentGuards
         FOR EACH ROW EXECUTE FUNCTION #{GUARD_FUNCTION_NAME}();
     SQL
   end
+
+  # Even the Tax system scope can't change or clear a migrated row's
+  # legacy key; it may only set one that is still NULL.
+  def self.legacy_key_pinned_sql
+    "\n  IF TG_OP = 'UPDATE' AND OLD.legacy_source_id IS NOT NULL" \
+      "\n    AND NEW.legacy_source_id IS DISTINCT FROM OLD.legacy_source_id THEN" \
+      "\n    RAISE EXCEPTION '#{GUARD_ERROR}: a migrated document''s legacy key never changes'" \
+      "\n      USING ERRCODE = 'insufficient_privilege';" \
+      "\n  END IF;"
+  end
+  private_class_method :legacy_key_pinned_sql
 
   def self.attach_columns_changed
     "(#{ATTACH_COLUMNS.map { |column| "NEW.#{column} IS DISTINCT FROM OLD.#{column}" }.join(' OR ')})"

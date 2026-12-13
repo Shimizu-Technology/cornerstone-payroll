@@ -368,7 +368,7 @@ export default function TimekeepingStaffTimeHistory() {
       if (err instanceof ApiError && err.status === 404) {
         setUnavailable((err.data as { code?: string } | undefined)?.code === 'practice_company_only'
           ? "Tax time history is only available to the organization's practice company."
-          : 'Phone clock is switched off for this company. Turn on the demo Phone clock module switch to import Tax time history.');
+          : "Time tracking isn't turned on for this company yet. Ask an administrator to turn on the Phone clock to import Tax time history.");
       } else {
         setError(errorMessage(err, 'Could not load Tax time history.'));
       }

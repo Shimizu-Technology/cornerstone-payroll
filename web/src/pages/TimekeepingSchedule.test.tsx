@@ -277,6 +277,6 @@ describe('TimekeepingSchedule weekly board', () => {
   it('explains a switched-off Phone clock', async () => {
     vi.spyOn(timekeepingScheduleApi, 'getBoard').mockRejectedValue(new ApiError('Not found', 404));
     render(<TimekeepingSchedule />);
-    expect(await screen.findByText(/Phone clock is switched off for this company/)).toBeTruthy();
+    expect(await screen.findByText(/Time tracking isn't turned on for this company yet/)).toBeTruthy();
   });
 });

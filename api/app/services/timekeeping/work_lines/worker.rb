@@ -224,7 +224,8 @@ module Timekeeping
       end
 
       # The worker's clients and comments from the last 90 days, most recent
-      # first. Only clients still active are offered.
+      # first. Only clients still active in the list the company reads now
+      # are offered.
       def suggestions_payload(today)
         since = today - SUGGESTION_DAYS
         line_scope = TimekeepingWorkLine.joins(:work_log, :revision)
@@ -236,7 +237,8 @@ module Timekeeping
           .group(:client_choice_id).pluck(:client_choice_id, Arel.sql("MAX(recorded_at)"))
         ordered_ids = recent.group_by(&:first).transform_values { |rows| rows.map(&:last).max }
           .sort_by { |id, at| [ -at.to_f, id ] }.map(&:first)
-        active = TimekeepingPracticeChoice.active.where(company_id: company.id, kind: "client", id: ordered_ids).index_by(&:id)
+        active = TimekeepingPracticeChoice.active.where(company_id: company.id, kind: "client", id: ordered_ids,
+          source_instance: Timekeeping::PracticeChoices.source_for(company)).index_by(&:id)
         descriptions = line_scope.where.not(description: nil).group(:description)
           .order(Arel.sql("MAX(timekeeping_work_lines.created_at) DESC")).limit(RECENT_DESCRIPTION_LIMIT).pluck(:description)
         {

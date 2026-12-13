@@ -9,6 +9,7 @@ module OrganizationModuleSwitchService
     OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY => "Tax Practice workspace",
     OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY => "Tax Client Portal",
     OrganizationModuleSwitch::TAX_PRACTICE_PUBLIC_INTAKE_KEY => "Tax public intake",
+    OrganizationModuleSwitch::TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY => "Tax Practice timekeeping master",
     OrganizationModuleSwitch::WEBSITE_PUBLISHING_KEY => "Website publishing"
   }.freeze
 
@@ -127,6 +128,15 @@ module OrganizationModuleSwitchService
       end
 
       checks.concat(tax_practice_readiness(organization, label, memo)) if OrganizationModuleSwitch::TAX_PRACTICE_KEYS.include?(key)
+      if key == OrganizationModuleSwitch::TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY
+        checks << readiness_check(
+          "tax_practice_workspace_on",
+          "Tax Practice workspace is on",
+          OrganizationModuleSwitch.for_organization(organization).for_key(OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY).open.exists?,
+          passed: "The Tax Practice workspace is on.",
+          failed: "Turn on the Tax Practice workspace before turning on #{label}."
+        )
+      end
       if key == OrganizationModuleSwitch::WEBSITE_PUBLISHING_KEY
         checks.concat(website_publishing_readiness(label, memo))
       end
@@ -146,12 +156,20 @@ module OrganizationModuleSwitchService
     # them: a demo, one entitled to org.tax_practice, or one where a Tax switch
     # is already on (#970). Every other organization sees only the switches it
     # had before, and its status read never asks Clerk anything.
+    #
+    # The Tax Practice timekeeping master stays hidden until it is on: the
+    # p4.08 cutover turns it on through turn_on!, not a settings screen.
     def visible_keys(organization, entitlement_view)
-      return KEYS if organization.demo? || entitlement_view.entitled?("org.tax_practice") ||
-        OrganizationModuleSwitch.for_organization(organization).open
-          .where(key: OrganizationModuleSwitch::TAX_PRACTICE_KEYS).exists?
+      open_keys = OrganizationModuleSwitch.for_organization(organization).open.distinct.pluck(:key)
+      keys = if organization.demo? || entitlement_view.entitled?("org.tax_practice") ||
+          open_keys.intersect?(OrganizationModuleSwitch::TAX_PRACTICE_KEYS)
+        KEYS
+      else
+        KEYS - OrganizationModuleSwitch::TAX_PRACTICE_KEYS
+      end
+      return keys if open_keys.include?(OrganizationModuleSwitch::TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY)
 
-      KEYS - OrganizationModuleSwitch::TAX_PRACTICE_KEYS
+      keys - [ OrganizationModuleSwitch::TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY ]
     end
 
     def status_for(organization)

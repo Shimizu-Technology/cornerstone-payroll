@@ -57,6 +57,9 @@ GRANT EXECUTE ON FUNCTION tax_portal_invite_by_digest(text) TO payroll_app;
 GRANT EXECUTE ON FUNCTION website_audit_log_append(bigint, text, text, text, text, bigint, bigint, text, text, text, text, text, jsonb) TO payroll_app;
 -- Read-only Website hostname resolver for verified custom domains and published platform site hosts (#986).
 GRANT EXECUTE ON FUNCTION tenant_domain_resolve(text) TO payroll_app;
+-- The public legacy Tax URL redirector reads only an organization's routing fields and
+-- one legacy-to-native ID, through the site's verified or published host (p4.06).
+GRANT EXECUTE ON FUNCTION legacy_tax_redirect_lookup(text, text, bigint) TO payroll_app;
 -- companies_organization_move_guard refuses payroll_app's direct companies.organization_id
 -- changes, so this function is its only way to move a company (#950). No DELETE either, so a
 -- company can't be deleted and re-inserted under another organization; no runtime path deletes one.

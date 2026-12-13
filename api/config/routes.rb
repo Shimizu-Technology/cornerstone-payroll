@@ -40,6 +40,8 @@ Rails.application.routes.draw do
         post :website_forms, to: "website_forms#create", format: false if payroll_routes
         # Firm name for a branded Tax Client Portal host, before sign-in (#990).
         get :tax_portal_branding, to: "tax_portal_branding#show", format: false if payroll_routes
+        # Legacy cornerstone-tax URLs from a migrated firm's static site (p4.06).
+        get :legacy_tax_redirect, to: "legacy_tax_redirects#show", format: false if payroll_routes
         scope "w9_invites", controller: :w9_invites, format: false do
           get "/", action: :show
           post :send_otp
@@ -1034,6 +1036,23 @@ Rails.application.routes.draw do
           post :versions, action: :publish_version, on: :member
         end
         resources :credential_types, only: [ :index, :create, :update ], controller: :company_credential_types
+        # Certified payroll setup (CP-0.3); every endpoint answers 403 module_off while the switch is off.
+        namespace :certified_payroll do
+          resources :projects, only: [ :index, :show, :create, :update ] do
+            resources :regimes, only: [ :create, :update, :destroy ]
+            # Wage determination revisions with their trade rates and PDF (CP-0.4).
+            resources :wage_determinations, only: [ :index, :create, :update ] do
+              member do
+                post :document, action: :upload_document
+                get :document, action: :download_document
+              end
+              resources :rates, only: [ :create, :update, :destroy ], controller: :wd_rates do
+                post :import, on: :collection
+              end
+            end
+          end
+          resources :classifications, only: [ :index, :create, :update ]
+        end
         get    "employee_bulk_imports/template", to: "employee_bulk_imports#template"
         post   "employee_bulk_imports/preview",  to: "employee_bulk_imports#preview"
         delete "employee_bulk_imports/preview/:preview_id", to: "employee_bulk_imports#cancel_preview"

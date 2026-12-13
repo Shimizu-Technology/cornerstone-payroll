@@ -17,6 +17,9 @@ class TaxReturnWorkflowEvent < ApplicationRecord
     payment_updated portal_updated notice_updated note_updated details_updated
     income_source_added income_source_updated income_source_removed
   ].freeze
+  # cornerstone-tax history events Payroll doesn't record itself; only an
+  # imported event (legacy_source_id, Phase 4 #994) keeps one by name.
+  LEGACY_EVENT_TYPES = %w[note_added document_uploaded document_deleted client_notified].freeze
   ACTOR_TYPES = %w[staff tax_client system legacy].freeze
   # tax_returns column groups => the event a change to any of them records.
   FIELD_GROUPS = {
@@ -40,7 +43,8 @@ class TaxReturnWorkflowEvent < ApplicationRecord
   belongs_to :tax_return
   belongs_to :actor_user, class_name: "User", optional: true
 
-  validates :event_type, inclusion: { in: EVENT_TYPES }
+  validates :event_type, inclusion: { in: EVENT_TYPES }, unless: :legacy_source_id?
+  validates :event_type, inclusion: { in: EVENT_TYPES + LEGACY_EVENT_TYPES }, if: :legacy_source_id?
   validates :actor_type, inclusion: { in: ACTOR_TYPES }
   validates :description, presence: true, length: { maximum: 500 }
   validates :old_value, :new_value, length: { maximum: 500 }

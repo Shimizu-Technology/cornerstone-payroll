@@ -159,6 +159,12 @@ export interface TimekeepingShiftReviewDecisionItem {
   metadata: Record<string, unknown>;
 }
 
+export interface TimekeepingReapprovalReason {
+  summary: string;
+  changes: string[];
+  caused_by: string[];
+}
+
 export interface TimekeepingSourceRevision {
   shift_id: string;
   clock_subject_id: string;
@@ -294,6 +300,11 @@ export interface TimekeepingShiftReviewItem {
   long_break_corrections?: TimekeepingLongBreakCorrectionSource[];
   decisions: TimekeepingShiftReviewDecisionItem[];
   current_decision: TimekeepingShiftReviewDecisionItem | null;
+  /**
+   * Set when an earlier approval no longer covers this shift: what changed,
+   * and which other shift caused it. Plain English, ready to show.
+   */
+  reapproval_reason?: TimekeepingReapprovalReason | null;
   source_revision: TimekeepingSourceRevision;
   auto_closure?: TimekeepingShiftAutoClosure | null;
   /** Still open past the 12-hour mark. */

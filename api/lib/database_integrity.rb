@@ -40,6 +40,8 @@ require_relative "../db/migrate/support/website_module_guards"
 require_relative "../db/migrate/support/tax_client_portal_core_guards"
 require_relative "../db/migrate/support/certified_payroll_guards"
 require_relative "../db/migrate/support/tax_intake_guards"
+require_relative "../db/migrate/support/legacy_tax_id_mapping_guards"
+require_relative "../db/migrate/support/legacy_tax_redirect_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -76,7 +78,12 @@ module DatabaseIntegrity
     WebsiteModuleGuards::DOMAIN_RESOLVE_NAME => WebsiteModuleGuards::SECURITY_DEFINER_ATTRIBUTES,
     TaxClientPortalCoreGuards::GUARD_FUNCTION_NAME => TaxClientPortalCoreGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     CertifiedPayrollGuards::TRIGGER_FUNCTION_NAME => CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES,
-    TaxIntakeGuards::GUARD_FUNCTION_NAME => TaxIntakeGuards::TRIGGER_FUNCTION_ATTRIBUTES
+    **CertifiedPayrollGuards::PROJECT_TRIGGER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    **CertifiedPayrollGuards::WD_TRIGGER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    TaxIntakeGuards::GUARD_FUNCTION_NAME => TaxIntakeGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    LegacyTaxIdMappingGuards::GUARD_FUNCTION_NAME => LegacyTaxIdMappingGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    TimekeepingWorkLineGuards::NATIVE_ID_FUNCTION_NAME => TimekeepingWorkLineGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    LegacyTaxRedirectGuards::LOOKUP_NAME => LegacyTaxRedirectGuards::LOOKUP_ATTRIBUTES
   }.freeze
 
   def self.install!(connection = ActiveRecord::Base.connection)
@@ -157,7 +164,7 @@ module DatabaseIntegrity
       TimekeepingShiftReviewGuards.schema_sql +
       TimekeepingTimeOnlyGuards.schema_sql +
       TimekeepingPracticeChoiceGuards.schema_sql +
-      TimekeepingWorkLineGuards.schema_sql +
+      TimekeepingWorkLineGuards.schema_sql(include_native_ids: true) +
       TimekeepingHoursReportExportGuards.schema_sql +
       TimekeepingStaffTimeHistoryGuards.schema_sql +
       TimekeepingTimeAuthorityGuards.schema_sql +
@@ -170,8 +177,8 @@ module DatabaseIntegrity
       TaxAuditLogGuards.schema_sql(schema) +
       TaxPracticeAccessGuards.schema_sql(schema) +
       TaxClientMasterGuards.schema_sql(schema, include_website: true) +
-      TaxReturnWorkflowGuards.schema_sql(schema) +
-      TaxReturnDocumentGuards.schema_sql(schema, include_intake: true) +
+      TaxReturnWorkflowGuards.schema_sql(schema, include_legacy_source_id: true) +
+      TaxReturnDocumentGuards.schema_sql(schema, include_intake: true, include_legacy_source_id: true) +
       TaxReturnConsentGuards.schema_sql(schema, include_rendered_text: true) +
       InvoiceTaxPracticeOriginGuards.schema_sql(schema) +
       PracticeOperationsGuards.schema_sql(schema) +
@@ -181,7 +188,11 @@ module DatabaseIntegrity
       WebsiteModuleGuards.schema_sql(schema) +
       TaxClientPortalCoreGuards.schema_sql(schema) +
       CertifiedPayrollGuards.schema_sql(schema) +
-      TaxIntakeGuards.schema_sql(schema)
+      CertifiedPayrollGuards.project_schema_sql +
+      CertifiedPayrollGuards.wd_schema_sql(schema) +
+      TaxIntakeGuards.schema_sql(schema, include_legacy_source_id: true) +
+      LegacyTaxIdMappingGuards.schema_sql(schema) +
+      LegacyTaxRedirectGuards.schema_sql(schema)
   end
 
   def self.normalize_trigger(definition, namespace)

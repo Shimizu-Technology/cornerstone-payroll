@@ -2335,6 +2335,43 @@ describe('TimekeepingShiftReview', () => {
     expect(within(dialog).queryByText(/Work profile:/)).toBeNull();
   });
 
+  it('says "Needs re-approval" with what changed and which shift caused it when an earlier approval stops covering a shift', async () => {
+    const reason = {
+      summary:
+        "Approved earlier, but it needs a new look. The day's total hours crossed a meal-break line (5 hours, the 6-hour waiver limit, or the 8-hour daily alert). Caused by: the shift on Mon Dec 14, 1:00 PM to 3:00 PM. Review and approve again.",
+      changes: ['meal'],
+      caused_by: ['the shift on Mon Dec 14, 1:00 PM to 3:00 PM'],
+    };
+    const stale = buildCleanWaitingShift({
+      reapproval_reason: reason,
+      has_exceptions: false,
+    });
+    stale.source_revision = { ...stale.source_revision, decision_covers_current_material: false };
+    const plainWaiting = buildCleanWaitingShift({
+      id: '102',
+      employee: { id: 11, full_name: 'Ben Santos', status: 'active' },
+    });
+
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValueOnce(buildWorkspace([stale, plainWaiting]));
+    vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValueOnce({ shift: stale });
+
+    render(<TimekeepingShiftReview />);
+
+    // Row: a clear cue and the plain reason, not a bare "Waiting".
+    expect(await screen.findByText('Needs re-approval')).toBeTruthy();
+    expect(screen.getByTestId('shift-row-reapproval-reason').textContent).toContain('Caused by: the shift on Mon Dec 14, 1:00 PM to 3:00 PM');
+    // A shift that was never approved is still just Waiting.
+    expect(screen.getAllByText('Waiting').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Needs re-approval')).toHaveLength(1);
+
+    // Drawer: the same reason as a callout.
+    const dialog = await openDrawerFor('Ana Cruz');
+    const callout = within(dialog).getByTestId('shift-reapproval-callout');
+    expect(callout.textContent).toContain('Needs re-approval');
+    expect(callout.textContent).toContain("The day's total hours crossed a meal-break line");
+    expect(callout.textContent).toContain('Review and approve again.');
+  });
+
   it('tells a supervisor plainly when team review is switched off and shows unauthorized scope message on 403', async () => {
     const supervisorApi = {
       getWorkspace: vi

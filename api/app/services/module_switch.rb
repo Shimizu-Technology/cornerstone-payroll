@@ -84,6 +84,10 @@ module ModuleSwitch
     CERTIFIED_PAYROLL_KEY => "Certified payroll is available for demo companies only until release."
   }.freeze
   DEMO_ONLY_KEYS = DEMO_ONLY_KEY_BLOCKERS.keys.freeze
+  # Demo-only keys the organization's practice company may use inside the
+  # isolated Oregon rehearsal (RehearsalDeployment.rehearsal_time_history_allowed?),
+  # where p4.07 imports Tax staff time history (#841). Nowhere else.
+  REHEARSAL_PRACTICE_KEYS = [ "timekeeping.phone_clock" ].freeze
   DEMO_SETUP_REASON = "Demo company setup"
   DEMO_ONLY_ACTIVATION_ERROR = "Demo activation is allowed only for demo companies"
   NEW_SHAPE_DEMO_ONLY_KEYS = [ FILING_CORRECTIONS_AND_NOTICES_KEY, FIRM_OPS_KEY, REGISTER_IMPORT_KEY ].freeze
@@ -164,9 +168,20 @@ module ModuleSwitch
 
     def key_allowed_for_company?(company, key)
       return false unless company.present? && !company.practice_copy?
-      return company.demo? if demo_only_key?(key)
+      return !demo_only_refused?(company, key) if demo_only_key?(key)
 
       true
+    end
+
+    # A demo-only key on a company that isn't a demo, outside the rehearsal
+    # practice company exception.
+    def demo_only_refused?(company, key)
+      demo_only_key?(key) && !company.demo? && !rehearsal_practice_key?(company, key)
+    end
+
+    def rehearsal_practice_key?(company, key)
+      REHEARSAL_PRACTICE_KEYS.include?(key) && RehearsalDeployment.rehearsal_time_history_allowed? &&
+        Timekeeping::PracticeChoices.practice_company?(company)
     end
 
     def on?(company, key)
@@ -524,7 +539,7 @@ module ModuleSwitch
     end
 
     def validate_turn_on_prerequisites!(company, key)
-      raise Invalid, demo_only_blocker(key) if demo_only_key?(key) && !company.demo?
+      raise Invalid, demo_only_blocker(key) if demo_only_refused?(company, key)
       raise Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER unless kiosk_wording_ready?(company, key)
 
       parent = PARENTS[key]

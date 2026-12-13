@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_12_195350) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -460,6 +460,99 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.check_constraint "session_ref_sha256 IS NULL OR session_ref_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "cable_connection_tickets_session_ref_check"
   end
 
+  create_table "certified_payroll_classifications", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "code", limit: 40, null: false
+    t.string "name", limit: 160, null: false
+    t.bigint "timekeeping_work_category_id"
+    t.string "guam_ccpwr_occupation_key", limit: 80
+    t.string "status", limit: 20, default: "active", null: false
+    t.datetime "archived_at"
+    t.bigint "archived_by_user_id"
+    t.bigint "created_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "company_id, lower(btrim((code)::text))", name: "idx_certified_payroll_classifications_code", unique: true
+    t.index "company_id, lower(btrim((name)::text))", name: "idx_certified_payroll_classifications_active_name", unique: true, where: "((status)::text = 'active'::text)"
+    t.index ["archived_by_user_id"], name: "idx_certified_payroll_classifications_archived_by", where: "(archived_by_user_id IS NOT NULL)"
+    t.index ["company_id", "status"], name: "idx_certified_payroll_classifications_company_status"
+    t.index ["company_id", "timekeeping_work_category_id"], name: "idx_certified_payroll_classifications_active_category", unique: true, where: "((timekeeping_work_category_id IS NOT NULL) AND ((status)::text = 'active'::text))"
+    t.index ["created_by_user_id"], name: "idx_certified_payroll_classifications_created_by"
+    t.index ["id", "company_id"], name: "idx_certified_payroll_classifications_tenant_key", unique: true
+    t.index ["timekeeping_work_category_id"], name: "idx_certified_payroll_classifications_category", where: "(timekeeping_work_category_id IS NOT NULL)"
+    t.check_constraint "code::text = btrim(code::text) AND char_length(code::text) >= 1 AND code::text !~ '[[:cntrl:]]'::text", name: "certified_payroll_classifications_code_shape"
+    t.check_constraint "guam_ccpwr_occupation_key IS NULL OR guam_ccpwr_occupation_key::text = btrim(guam_ccpwr_occupation_key::text) AND char_length(guam_ccpwr_occupation_key::text) >= 1", name: "certified_payroll_classifications_occupation_key_shape"
+    t.check_constraint "name::text = btrim(name::text) AND char_length(name::text) >= 1 AND name::text !~ '[[:cntrl:]]'::text", name: "certified_payroll_classifications_name_shape"
+    t.check_constraint "status::text = 'archived'::text AND archived_at IS NOT NULL AND archived_by_user_id IS NOT NULL OR status::text = 'active'::text AND archived_at IS NULL AND archived_by_user_id IS NULL", name: "certified_payroll_classifications_archival_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'archived'::character varying]::text[])", name: "certified_payroll_classifications_status_check"
+  end
+
+  create_table "certified_payroll_project_regimes", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "project_id", null: false
+    t.string "regime_key", limit: 40, null: false
+    t.integer "paid_holidays_per_year_required", default: 0, null: false
+    t.date "effective_on", null: false
+    t.date "ends_on"
+    t.bigint "created_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "project_id"], name: "idx_certified_payroll_project_regimes_project"
+    t.index ["created_by_user_id"], name: "idx_certified_payroll_project_regimes_created_by"
+    t.index ["id", "company_id", "project_id"], name: "idx_certified_payroll_project_regimes_project_key", unique: true
+    t.index ["id", "company_id"], name: "idx_certified_payroll_project_regimes_tenant_key", unique: true
+    t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "certified_payroll_project_regimes_range_check"
+    t.check_constraint "paid_holidays_per_year_required >= 0 AND paid_holidays_per_year_required <= 366", name: "certified_payroll_project_regimes_holidays_check"
+    t.check_constraint "regime_key::text = ANY (ARRAY['federal_dbra'::character varying, 'govguam_5gca_5801'::character varying, 'govguam_ch55'::character varying, 'guam_h2b_ccpwr'::character varying]::text[])", name: "certified_payroll_project_regimes_regime_key_check"
+    t.exclusion_constraint "project_id WITH =, regime_key WITH =, daterange(effective_on, ends_on, '[]'::text) WITH &&", using: :gist, name: "certified_payroll_project_regimes_no_overlap"
+  end
+
+  create_table "certified_payroll_projects", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "code", limit: 40, null: false
+    t.string "name", limit: 160, null: false
+    t.string "status", limit: 20, default: "active", null: false
+    t.bigint "timekeeping_site_id"
+    t.string "contractor_role", limit: 20, null: false
+    t.string "contract_number", limit: 80
+    t.string "subcontract_number", limit: 80
+    t.string "prime_contractor_name", limit: 160
+    t.string "contracting_agency_name", limit: 160
+    t.string "project_location", limit: 240
+    t.boolean "cwhssa_applicable", default: true, null: false
+    t.string "weighted_ot_floor_mode", limit: 40, default: "per_classification_wd_floor", null: false
+    t.string "excess_cash_fringe_ot_treatment", limit: 40, default: "include_full_cash_rate", null: false
+    t.boolean "ccpwr_offsets_fringe", default: false, null: false
+    t.string "submission_channel", limit: 40, default: "wh347_pdf", null: false
+    t.boolean "requires_no_work_reports", default: false, null: false
+    t.date "starts_on"
+    t.date "subcontract_completed_on"
+    t.date "prime_contract_completed_on"
+    t.integer "next_payroll_sequence_number", default: 1, null: false
+    t.datetime "archived_at"
+    t.bigint "archived_by_user_id"
+    t.bigint "created_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "company_id, lower(btrim((code)::text))", name: "idx_certified_payroll_projects_code", unique: true
+    t.index ["archived_by_user_id"], name: "idx_certified_payroll_projects_archived_by", where: "(archived_by_user_id IS NOT NULL)"
+    t.index ["company_id", "status"], name: "idx_certified_payroll_projects_company_status"
+    t.index ["company_id", "timekeeping_site_id"], name: "idx_certified_payroll_projects_active_site", unique: true, where: "((timekeeping_site_id IS NOT NULL) AND ((status)::text = 'active'::text))"
+    t.index ["created_by_user_id"], name: "idx_certified_payroll_projects_created_by"
+    t.index ["id", "company_id"], name: "idx_certified_payroll_projects_tenant_key", unique: true
+    t.index ["timekeeping_site_id"], name: "idx_certified_payroll_projects_site", where: "(timekeeping_site_id IS NOT NULL)"
+    t.check_constraint "(starts_on IS NULL OR subcontract_completed_on IS NULL OR subcontract_completed_on >= starts_on) AND (starts_on IS NULL OR prime_contract_completed_on IS NULL OR prime_contract_completed_on >= starts_on)", name: "certified_payroll_projects_completion_dates"
+    t.check_constraint "code::text = btrim(code::text) AND char_length(code::text) >= 1 AND code::text !~ '[[:cntrl:]]'::text", name: "certified_payroll_projects_code_shape"
+    t.check_constraint "contractor_role::text = ANY (ARRAY['prime'::character varying, 'subcontractor'::character varying]::text[])", name: "certified_payroll_projects_contractor_role_check"
+    t.check_constraint "excess_cash_fringe_ot_treatment::text = ANY (ARRAY['include_full_cash_rate'::character varying, 'exclude_up_to_wd_fringe'::character varying]::text[])", name: "certified_payroll_projects_excess_cash_check"
+    t.check_constraint "name::text = btrim(name::text) AND char_length(name::text) >= 1 AND name::text !~ '[[:cntrl:]]'::text", name: "certified_payroll_projects_name_shape"
+    t.check_constraint "next_payroll_sequence_number >= 1", name: "certified_payroll_projects_sequence_positive"
+    t.check_constraint "status::text = 'archived'::text AND archived_at IS NOT NULL AND archived_by_user_id IS NOT NULL OR status::text <> 'archived'::text AND archived_at IS NULL AND archived_by_user_id IS NULL", name: "certified_payroll_projects_archival_check"
+    t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'completed'::character varying, 'archived'::character varying]::text[])", name: "certified_payroll_projects_status_check"
+    t.check_constraint "submission_channel::text = ANY (ARRAY['wh347_pdf'::character varying, 'lcptracker_csv'::character varying, 'emars_csv'::character varying, 'custom_csv'::character varying, 'both_pdf_and_portal'::character varying, 'govguam_invoice_certification'::character varying]::text[])", name: "certified_payroll_projects_submission_channel_check"
+    t.check_constraint "weighted_ot_floor_mode::text = ANY (ARRAY['per_classification_wd_floor'::character varying, 'weekly_weighted_only'::character varying]::text[])", name: "certified_payroll_projects_ot_floor_mode_check"
+  end
+
   create_table "certified_payroll_rule_sets", force: :cascade do |t|
     t.string "regime_key", limit: 40, null: false
     t.integer "version", null: false
@@ -481,6 +574,68 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.check_constraint "regime_key::text = ANY (ARRAY['federal_dbra'::character varying::text, 'govguam_5gca_5801'::character varying::text, 'govguam_ch55'::character varying::text, 'guam_h2b_ccpwr'::character varying::text])", name: "certified_payroll_rule_sets_regime_key_check"
     t.check_constraint "version > 0", name: "certified_payroll_rule_sets_version_positive"
     t.exclusion_constraint "regime_key WITH =, daterange(effective_from, effective_to, '[]'::text) WITH &&", using: :gist, name: "certified_payroll_rule_sets_no_overlap"
+  end
+
+  create_table "certified_payroll_wage_determinations", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "project_id", null: false
+    t.bigint "project_regime_id", null: false
+    t.string "wd_number", limit: 80, null: false
+    t.string "modification_number", limit: 40, null: false
+    t.string "wd_source_type", limit: 30, null: false
+    t.string "construction_type", limit: 30
+    t.date "effective_on", null: false
+    t.date "ends_on"
+    t.string "change_reason", limit: 30, default: "initial_award", null: false
+    t.string "source_url", limit: 500
+    t.string "source_document_storage_key", limit: 255
+    t.string "source_document_filename", limit: 255
+    t.string "source_document_content_type", limit: 100
+    t.bigint "source_document_byte_size"
+    t.string "source_document_sha256", limit: 64
+    t.datetime "source_document_uploaded_at"
+    t.bigint "source_document_uploaded_by_user_id"
+    t.bigint "created_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "project_regime_id, lower(btrim((wd_number)::text)), lower(btrim((modification_number)::text))", name: "idx_certified_payroll_wds_revision", unique: true
+    t.index ["company_id", "project_id"], name: "idx_certified_payroll_wds_project"
+    t.index ["created_by_user_id"], name: "idx_certified_payroll_wds_created_by"
+    t.index ["id", "company_id"], name: "idx_certified_payroll_wds_tenant_key", unique: true
+    t.index ["source_document_storage_key"], name: "idx_certified_payroll_wds_document_key", unique: true, where: "(source_document_storage_key IS NOT NULL)"
+    t.index ["source_document_uploaded_by_user_id"], name: "idx_certified_payroll_wds_document_uploaded_by", where: "(source_document_uploaded_by_user_id IS NOT NULL)"
+    t.check_constraint "change_reason::text = ANY (ARRAY['initial_award'::character varying, 'option_exercise'::character varying, 'annual_anniversary'::character varying, 'renewal'::character varying, 'scope_modification'::character varying, 'conformance'::character varying]::text[])", name: "certified_payroll_wds_change_reason_check"
+    t.check_constraint "construction_type IS NULL OR (construction_type::text = ANY (ARRAY['building'::character varying, 'heavy'::character varying, 'highway'::character varying, 'residential'::character varying, 'multi'::character varying, 'service_procurement'::character varying]::text[]))", name: "certified_payroll_wds_construction_type_check"
+    t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "certified_payroll_wds_range_check"
+    t.check_constraint "modification_number::text = btrim(modification_number::text) AND char_length(modification_number::text) >= 1 AND modification_number::text !~ '[[:cntrl:]]'::text", name: "certified_payroll_wds_modification_shape"
+    t.check_constraint "source_document_storage_key IS NULL AND source_document_filename IS NULL AND source_document_content_type IS NULL AND source_document_byte_size IS NULL AND source_document_sha256 IS NULL AND source_document_uploaded_at IS NULL AND source_document_uploaded_by_user_id IS NULL OR source_document_storage_key IS NOT NULL AND char_length(source_document_storage_key::text) >= 1 AND source_document_filename IS NOT NULL AND char_length(source_document_filename::text) >= 1 AND source_document_content_type IS NOT NULL AND source_document_content_type::text = 'application/pdf'::text AND source_document_byte_size IS NOT NULL AND source_document_byte_size >= 1 AND source_document_byte_size <= 10485760 AND source_document_sha256 IS NOT NULL AND source_document_sha256::text ~ '^[0-9a-f]{64}$'::text AND source_document_uploaded_at IS NOT NULL AND source_document_uploaded_by_user_id IS NOT NULL", name: "certified_payroll_wds_document_check"
+    t.check_constraint "source_url IS NULL OR source_url::text ~ '^https?://[^[:space:][:cntrl:]]+$'::text", name: "certified_payroll_wds_source_url_check"
+    t.check_constraint "wd_number::text = btrim(wd_number::text) AND char_length(wd_number::text) >= 1 AND wd_number::text !~ '[[:cntrl:]]'::text", name: "certified_payroll_wds_number_shape"
+    t.check_constraint "wd_source_type::text = ANY (ARRAY['sam_dba'::character varying, 'sam_sca_govguam'::character varying, 'gdol_ch55'::character varying]::text[])", name: "certified_payroll_wds_source_type_check"
+    t.exclusion_constraint "project_regime_id WITH =, daterange(effective_on, ends_on, '[]'::text) WITH &&", using: :gist, name: "certified_payroll_wds_no_overlap"
+  end
+
+  create_table "certified_payroll_wd_rates", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "wage_determination_id", null: false
+    t.bigint "classification_id", null: false
+    t.decimal "basic_hourly_rate", precision: 12, scale: 4, null: false
+    t.decimal "fringe_hourly_rate", precision: 12, scale: 4, default: "0.0", null: false
+    t.boolean "is_conformance", default: false, null: false
+    t.string "conformance_sf1444_status", limit: 20, default: "none", null: false
+    t.date "conformance_retroactive_from"
+    t.bigint "created_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["classification_id", "company_id"], name: "idx_certified_payroll_wd_rates_classification"
+    t.index ["company_id"], name: "idx_certified_payroll_wd_rates_company"
+    t.index ["created_by_user_id"], name: "idx_certified_payroll_wd_rates_created_by"
+    t.index ["id", "company_id"], name: "idx_certified_payroll_wd_rates_tenant_key", unique: true
+    t.index ["wage_determination_id", "classification_id"], name: "idx_certified_payroll_wd_rates_trade", unique: true
+    t.check_constraint "basic_hourly_rate > 0::numeric AND basic_hourly_rate <= 10000::numeric", name: "certified_payroll_wd_rates_basic_check"
+    t.check_constraint "conformance_sf1444_status::text = ANY (ARRAY['none'::character varying, 'pending_dol'::character varying, 'approved'::character varying, 'denied'::character varying]::text[])", name: "certified_payroll_wd_rates_conformance_status_check"
+    t.check_constraint "fringe_hourly_rate >= 0::numeric AND fringe_hourly_rate <= 10000::numeric", name: "certified_payroll_wd_rates_fringe_check"
+    t.check_constraint "is_conformance OR conformance_sf1444_status::text = 'none'::text AND conformance_retroactive_from IS NULL", name: "certified_payroll_wd_rates_conformance_check"
   end
 
   create_table "check_events", force: :cascade do |t|
@@ -4196,6 +4351,21 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.check_constraint "status::text = ANY (ARRAY['draft'::character varying::text, 'open'::character varying::text, 'voided'::character varying::text, 'uncollectible'::character varying::text])", name: "check_invoices_status"
   end
 
+  create_table "legacy_tax_id_mappings", force: :cascade do |t|
+    t.bigint "organization_id", null: false
+    t.string "entity_type", null: false
+    t.bigint "legacy_id", null: false
+    t.bigint "native_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["organization_id", "entity_type", "legacy_id"], name: "idx_legacy_tax_id_mappings_legacy", unique: true
+    t.index ["organization_id", "entity_type", "native_id"], name: "idx_legacy_tax_id_mappings_native"
+    t.index ["organization_id", "entity_type", "native_id"], name: "idx_legacy_tax_id_mappings_native_unique", unique: true, where: "((entity_type)::text <> 'tax_user'::text)"
+    t.check_constraint "entity_type::text = ANY (ARRAY['tax_client'::character varying, 'practice_service_type'::character varying, 'practice_service_task'::character varying, 'practice_operation_template_task'::character varying, 'tax_return'::character varying, 'tax_user'::character varying]::text[])", name: "legacy_tax_id_mappings_entity_type_check"
+    t.check_constraint "legacy_id > 0", name: "legacy_tax_id_mappings_legacy_id_check"
+    t.check_constraint "native_id > 0", name: "legacy_tax_id_mappings_native_id_check"
+  end
+
   create_table "loan_transactions", force: :cascade do |t|
     t.decimal "amount", precision: 10, scale: 2, null: false
     t.decimal "balance_after", precision: 10, scale: 2
@@ -4468,7 +4638,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.index ["turned_off_by_id"], name: "index_organization_module_switches_on_turned_off_by_id"
     t.index ["turned_on_by_id"], name: "index_organization_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'object'::text", name: "organization_module_switches_checks_object"
-    t.check_constraint "key::text = ANY (ARRAY['org.firm_ops.enabled'::character varying::text, 'org.tax_staff_shared_login'::character varying::text, 'org.tax_practice.workspace'::character varying::text, 'org.tax_practice.client_portal'::character varying::text, 'org.tax_practice.public_intake'::character varying::text, 'org.website.publishing'::character varying::text])", name: "organization_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['org.firm_ops.enabled'::character varying::text, 'org.tax_staff_shared_login'::character varying::text, 'org.tax_practice.workspace'::character varying::text, 'org.tax_practice.client_portal'::character varying::text, 'org.tax_practice.public_intake'::character varying::text, 'org.website.publishing'::character varying::text, 'org.tax_practice.native_clock_master'::character varying::text])", name: "organization_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND off_reason IS NOT NULL AND char_length(btrim(off_reason)) >= 1 AND char_length(btrim(off_reason)) <= 500", name: "organization_module_switches_close_fields"
   end
 
@@ -6928,10 +7098,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.boolean "is_primary", default: false, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "legacy_source_id"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_client_contacts_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.index ["organization_id", "tax_client_id"], name: "idx_tax_client_contacts_org_client"
     t.index ["tax_client_id"], name: "idx_tax_client_contacts_one_primary", unique: true, where: "is_primary"
     t.check_constraint "char_length(btrim(first_name::text)) >= 1 AND char_length(btrim(first_name::text)) <= 100", name: "tax_client_contacts_first_name_check"
     t.check_constraint "char_length(btrim(last_name::text)) >= 1 AND char_length(btrim(last_name::text)) <= 100", name: "tax_client_contacts_last_name_check"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_client_contacts_legacy_source_id_check"
     t.check_constraint "role IS NULL OR char_length(role::text) <= 100", name: "tax_client_contacts_role_check"
   end
 
@@ -7067,8 +7240,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.boolean "can_be_claimed_by_other", default: false, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "legacy_source_id"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_dependents_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.index ["organization_id", "tax_client_id"], name: "idx_tax_dependents_org_client"
     t.check_constraint "char_length(btrim(name::text)) >= 1 AND char_length(btrim(name::text)) <= 200", name: "tax_dependents_name_check"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_dependents_legacy_source_id_check"
     t.check_constraint "months_lived_with_client IS NULL OR months_lived_with_client >= 0 AND months_lived_with_client <= 12", name: "tax_dependents_months_check"
     t.check_constraint "relationship IS NULL OR char_length(relationship::text) <= 100", name: "tax_dependents_relationship_check"
   end
@@ -7091,13 +7267,16 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.timestamptz "reviewed_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "legacy_source_id"
     t.index ["id", "organization_id"], name: "idx_tax_intake_submissions_tenant_key", unique: true
     t.index ["matched_tax_client_id", "organization_id"], name: "idx_tax_intake_submissions_matched_client", where: "(matched_tax_client_id IS NOT NULL)"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_intake_submissions_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.index ["organization_id", "status", "submitted_at"], name: "idx_tax_intake_submissions_org_status_submitted"
     t.index ["reviewed_by_id"], name: "idx_tax_intake_submissions_reviewed_by", where: "(reviewed_by_id IS NOT NULL)"
     t.index ["tax_client_id", "organization_id"], name: "idx_tax_intake_submissions_client", where: "(tax_client_id IS NOT NULL)"
     t.index ["tax_return_id", "tax_client_id", "organization_id"], name: "idx_tax_intake_submissions_return_client", where: "(tax_return_id IS NOT NULL)"
     t.index ["upload_token_digest"], name: "idx_tax_intake_submissions_upload_token_digest", unique: true
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_intake_submissions_legacy_source_id_check"
     t.check_constraint "source::text = ANY (ARRAY['public_intake'::character varying::text, 'kiosk'::character varying::text])", name: "tax_intake_submissions_source_check"
     t.check_constraint "status::text = 'pending_review'::text AND tax_client_id IS NULL AND tax_return_id IS NULL AND reviewed_at IS NULL AND reviewed_by_id IS NULL OR (status::text = ANY (ARRAY['approved_new'::character varying::text, 'merged'::character varying::text, 'kept_separate'::character varying::text])) AND tax_client_id IS NOT NULL AND reviewed_at IS NOT NULL AND upload_token_revoked_at IS NOT NULL OR status::text = 'rejected'::text AND tax_client_id IS NULL AND tax_return_id IS NULL AND reviewed_at IS NOT NULL AND upload_token_revoked_at IS NOT NULL", name: "tax_intake_submissions_review_lifecycle_check"
     t.check_constraint "status::text = ANY (ARRAY['pending_review'::character varying::text, 'approved_new'::character varying::text, 'merged'::character varying::text, 'kept_separate'::character varying::text, 'rejected'::character varying::text])", name: "tax_intake_submissions_status_check"
@@ -7293,11 +7472,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.uuid "tax_intake_submission_id"
+    t.string "legacy_source_id"
     t.index ["deleted_by_id", "organization_id"], name: "idx_tax_return_documents_deleted_by", where: "(deleted_by_id IS NOT NULL)"
     t.index ["id", "organization_id"], name: "idx_tax_return_documents_tenant_key", unique: true
     t.index ["id", "tax_client_id", "organization_id"], name: "idx_tax_return_documents_client_tenant_key", unique: true
     t.index ["id"], name: "idx_tax_return_documents_clean_cursor", where: "(((scan_status)::text = 'clean'::text) AND (deleted_at IS NULL))"
     t.index ["organization_id", "id"], name: "idx_tax_return_documents_pending_scan", where: "(((scan_status)::text = 'pending'::text) AND (deleted_at IS NULL))"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_return_documents_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.index ["organization_id", "tax_return_id", "id"], name: "idx_tax_return_documents_org_return"
     t.index ["quarantine_key"], name: "idx_tax_return_documents_quarantine_key", unique: true, where: "(quarantine_key IS NOT NULL)"
     t.index ["storage_key"], name: "idx_tax_return_documents_storage_key", unique: true, where: "(storage_key IS NOT NULL)"
@@ -7315,6 +7496,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.check_constraint "deleted_at IS NOT NULL OR scan_status::text <> 'pending'::text OR quarantine_key IS NOT NULL", name: "tax_return_documents_pending_in_quarantine"
     t.check_constraint "deleted_at IS NULL OR client_visible = false", name: "tax_return_documents_deleted_hidden"
     t.check_constraint "description IS NULL OR char_length(description::text) <= 500", name: "tax_return_documents_description_check"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_return_documents_legacy_source_id_check"
     t.check_constraint "legacy_uploaded_by_name IS NULL OR char_length(legacy_uploaded_by_name::text) <= 200", name: "tax_return_documents_legacy_uploaded_by_name_check"
     t.check_constraint "quarantine_key IS NULL OR char_length(quarantine_key::text) <= 1024 AND quarantine_key::text !~ '(^|/)\\.\\.(/|$)'::text AND (COALESCE(starts_with(quarantine_key::text, ((('tax_quarantine/org/'::text || organization_id) || '/tax_returns/'::text) || tax_return_id) || '/'::text), false) OR COALESCE(starts_with(quarantine_key::text, ((('tax_quarantine/org/'::text || organization_id) || '/tax_intake/'::text) || tax_intake_submission_id) || '/'::text), false))", name: "tax_return_documents_quarantine_key_namespace"
     t.check_constraint "scan_status::text = ANY (ARRAY['not_scanned'::character varying::text, 'pending'::character varying::text, 'clean'::character varying::text, 'infected'::character varying::text, 'error'::character varying::text])", name: "tax_return_documents_scan_status_check"
@@ -7334,9 +7516,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.text "notes"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "legacy_source_id"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_return_income_sources_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.index ["organization_id", "tax_return_id"], name: "idx_tax_return_income_sources_org_return"
     t.index ["tax_return_id", "organization_id"], name: "idx_tax_return_income_sources_return"
     t.check_constraint "char_length(btrim(payer_name::text)) >= 1 AND char_length(btrim(payer_name::text)) <= 200", name: "tax_return_income_sources_payer_name_check"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_return_income_sources_legacy_source_id_check"
     t.check_constraint "notes IS NULL OR char_length(notes) <= 2000", name: "tax_return_income_sources_notes_check"
     t.check_constraint "source_type IS NULL OR (source_type::text = ANY (ARRAY['w2'::character varying::text, '1099'::character varying::text, '1099_misc'::character varying::text, '1099_int'::character varying::text, '1099_div'::character varying::text, '1099_nec'::character varying::text, '1099_r'::character varying::text, '1099_ssa'::character varying::text, 'business'::character varying::text, 'rental'::character varying::text, 'investment'::character varying::text, 'retirement'::character varying::text, 'social_security'::character varying::text, 'other'::character varying::text]))", name: "tax_return_income_sources_source_type_check"
   end
@@ -7357,7 +7542,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.string "legacy_actor_email"
     t.timestamptz "occurred_at", default: -> { "CURRENT_TIMESTAMP" }, null: false
     t.timestamptz "created_at", default: -> { "CURRENT_TIMESTAMP" }, null: false
+    t.string "legacy_source_id"
     t.index ["actor_user_id"], name: "idx_tax_return_workflow_events_actor", where: "(actor_user_id IS NOT NULL)"
+    t.index ["organization_id", "legacy_source_id"], name: "idx_tax_return_workflow_events_legacy_source", unique: true, where: "(legacy_source_id IS NOT NULL)"
     t.index ["organization_id", "tax_return_id", "occurred_at"], name: "idx_tax_return_workflow_events_org_return_occurred"
     t.index ["tax_return_id", "organization_id"], name: "idx_tax_return_workflow_events_return"
     t.check_constraint "(actor_type::text = ANY (ARRAY['staff'::character varying::text, 'tax_client'::character varying::text])) AND actor_user_id IS NOT NULL OR actor_type::text = 'legacy'::text AND COALESCE(char_length(btrim(legacy_actor_name::text)), 0) >= 1 OR actor_type::text = 'system'::text", name: "tax_return_workflow_events_actor_attribution"
@@ -7369,6 +7556,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.check_constraint "jsonb_typeof(metadata) = 'object'::text", name: "tax_return_workflow_events_metadata_object"
     t.check_constraint "legacy_actor_email IS NULL OR char_length(legacy_actor_email::text) <= 320", name: "tax_return_workflow_events_legacy_actor_email_length"
     t.check_constraint "legacy_actor_name IS NULL OR char_length(legacy_actor_name::text) <= 200", name: "tax_return_workflow_events_legacy_actor_name_length"
+    t.check_constraint "legacy_source_id IS NULL OR char_length(btrim(legacy_source_id::text)) >= 1 AND char_length(btrim(legacy_source_id::text)) <= 200", name: "tax_return_workflow_events_legacy_source_id_check"
     t.check_constraint "new_value IS NULL OR char_length(new_value::text) <= 500", name: "tax_return_workflow_events_new_value_check"
     t.check_constraint "old_value IS NULL OR char_length(old_value::text) <= 500", name: "tax_return_workflow_events_old_value_check"
   end
@@ -9473,7 +9661,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.date "period_start"
     t.text "description"
     t.datetime "created_at", null: false
+    t.bigint "native_tax_client_id"
+    t.bigint "native_category_id"
+    t.bigint "native_task_id"
     t.index ["company_id", "client_choice_id"], name: "idx_tk_work_lines_client"
+    t.index ["company_id", "native_tax_client_id"], name: "idx_tk_work_lines_native_client", where: "(native_tax_client_id IS NOT NULL)"
     t.index ["company_id", "work_date"], name: "idx_tk_work_lines_company_date"
     t.index ["revision_id", "position"], name: "idx_tk_work_lines_revision_position", unique: true
     t.index ["work_log_id", "company_id"], name: "idx_tk_work_lines_log"
@@ -9481,6 +9673,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.check_constraint "(category_choice_id IS NULL) = (category_name_snapshot IS NULL) AND (category_choice_id IS NULL) = (category_source_id IS NULL)", name: "tk_work_lines_category_check"
     t.check_constraint "(client_choice_id IS NULL) = (catalog_revision IS NULL)", name: "tk_work_lines_catalog_check"
     t.check_constraint "(client_choice_id IS NULL) = (client_name_snapshot IS NULL) AND (client_choice_id IS NULL) = (client_source_id IS NULL) AND (client_choice_id IS NOT NULL OR internal_client = false)", name: "tk_work_lines_client_check"
+    t.check_constraint "(native_tax_client_id IS NULL OR native_tax_client_id > 0 AND client_source_id IS NOT NULL) AND (native_category_id IS NULL OR native_category_id > 0 AND category_source_id IS NOT NULL) AND (native_task_id IS NULL OR native_task_id > 0 AND task_source_id IS NOT NULL)", name: "tk_work_lines_native_ids_check"
     t.check_constraint "(task_choice_id IS NULL) = (task_name_snapshot IS NULL) AND (task_choice_id IS NULL) = (task_source_id IS NULL)", name: "tk_work_lines_task_check"
     t.check_constraint "\"position\" >= 1 AND \"position\" <= 30", name: "tk_work_lines_position_check"
     t.check_constraint "description IS NULL OR char_length(btrim(description)) >= 1 AND char_length(btrim(description)) <= 500", name: "tk_work_lines_description_check"
@@ -9977,11 +10170,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.bigint "tax_client_id", null: false
     t.string "tax_client_name"
     t.datetime "updated_at", null: false
+    t.bigint "native_tax_client_id"
     t.index ["company_id"], name: "index_work_hour_client_links_on_company_id"
     t.index ["invoice_recipient_id"], name: "index_work_hour_client_links_on_invoice_recipient_id"
     t.index ["linked_by_id"], name: "index_work_hour_client_links_on_linked_by_id"
+    t.index ["organization_id", "native_tax_client_id"], name: "idx_work_hour_client_links_native_client", where: "(native_tax_client_id IS NOT NULL)"
     t.index ["organization_id", "tax_client_id"], name: "idx_on_organization_id_tax_client_id_1180d70fd4", unique: true
     t.check_constraint "disposition::text = 'company'::text AND company_id IS NOT NULL AND invoice_recipient_id IS NULL OR disposition::text = 'recipient'::text AND invoice_recipient_id IS NOT NULL AND company_id IS NULL OR disposition::text = 'internal'::text AND company_id IS NULL AND invoice_recipient_id IS NULL", name: "work_hour_client_link_disposition_valid"
+    t.check_constraint "native_tax_client_id IS NULL OR native_tax_client_id > 0 AND tax_client_id IS NOT NULL", name: "work_hour_client_links_native_ids_check"
   end
 
   create_table "work_hour_imports", force: :cascade do |t|
@@ -10039,11 +10235,20 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.datetime "updated_at", null: false
     t.date "work_date", null: false
     t.bigint "work_hour_import_id", null: false
+    t.bigint "native_tax_client_id"
+    t.bigint "native_category_id"
+    t.bigint "native_task_id"
+    t.bigint "native_user_id"
+    t.jsonb "native_entry_ids", default: [], null: false
+    t.index ["organization_id", "native_tax_client_id"], name: "idx_work_hour_rows_native_client", where: "(native_tax_client_id IS NOT NULL)"
+    t.index ["organization_id", "native_user_id"], name: "idx_work_hour_rows_native_user", where: "(native_user_id IS NOT NULL)"
     t.index ["organization_id", "tax_client_id"], name: "index_work_hour_rows_on_organization_id_and_tax_client_id"
     t.index ["organization_id", "tax_user_id"], name: "index_work_hour_rows_on_organization_id_and_tax_user_id"
     t.index ["organization_id", "work_date"], name: "index_work_hour_rows_on_organization_id_and_work_date"
     t.index ["work_hour_import_id"], name: "index_work_hour_rows_on_work_hour_import_id"
+    t.check_constraint "(native_tax_client_id IS NULL OR native_tax_client_id > 0 AND tax_client_id IS NOT NULL) AND (native_category_id IS NULL OR native_category_id > 0 AND category_id IS NOT NULL) AND (native_task_id IS NULL OR native_task_id > 0 AND task_id IS NOT NULL) AND (native_user_id IS NULL OR native_user_id > 0 AND tax_user_id IS NOT NULL)", name: "work_hour_rows_native_ids_check"
     t.check_constraint "approval_state::text = ANY (ARRAY['approved'::character varying::text, 'clock'::character varying::text, 'pending'::character varying::text])", name: "work_hour_row_approval_state_valid"
+    t.check_constraint "jsonb_typeof(native_entry_ids) = 'array'::text", name: "work_hour_rows_native_entry_ids_check"
   end
 
   create_table "work_hour_staff_links", force: :cascade do |t|
@@ -10056,10 +10261,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
     t.bigint "organization_id", null: false
     t.bigint "tax_user_id", null: false
     t.datetime "updated_at", null: false
+    t.bigint "native_user_id"
     t.index ["employee_id"], name: "index_work_hour_staff_links_on_employee_id"
     t.index ["linked_by_id"], name: "index_work_hour_staff_links_on_linked_by_id"
+    t.index ["organization_id", "native_user_id"], name: "idx_work_hour_staff_links_native_user", where: "(native_user_id IS NOT NULL)"
     t.index ["organization_id", "tax_user_id"], name: "index_work_hour_staff_links_on_organization_id_and_tax_user_id", unique: true
     t.check_constraint "disposition::text = 'employee'::text AND employee_id IS NOT NULL OR disposition::text = 'no_payroll'::text AND employee_id IS NULL", name: "work_hour_staff_link_disposition_valid"
+    t.check_constraint "native_user_id IS NULL OR native_user_id > 0 AND tax_user_id IS NOT NULL", name: "work_hour_staff_links_native_ids_check"
   end
 
   create_table "year_end_acknowledgements", force: :cascade do |t|
@@ -10173,7 +10381,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
   add_foreign_key "audit_logs", "users"
   add_foreign_key "cable_connection_tickets", "companies"
   add_foreign_key "cable_connection_tickets", "users"
+  add_foreign_key "certified_payroll_classifications", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_classifications", "timekeeping_work_categories", column: ["timekeeping_work_category_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_classifications_category", on_delete: :restrict
+  add_foreign_key "certified_payroll_classifications", "users", column: "archived_by_user_id", name: "fk_certified_payroll_classifications_archived_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_classifications", "users", column: "created_by_user_id", name: "fk_certified_payroll_classifications_created_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_project_regimes", "certified_payroll_projects", column: ["project_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_project_regimes_project", on_delete: :restrict
+  add_foreign_key "certified_payroll_project_regimes", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_project_regimes", "users", column: "created_by_user_id", name: "fk_certified_payroll_project_regimes_created_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_projects", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_projects", "timekeeping_sites", column: ["timekeeping_site_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_projects_site", on_delete: :restrict
+  add_foreign_key "certified_payroll_projects", "users", column: "archived_by_user_id", name: "fk_certified_payroll_projects_archived_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_projects", "users", column: "created_by_user_id", name: "fk_certified_payroll_projects_created_by", on_delete: :restrict
   add_foreign_key "certified_payroll_rule_sets", "users", column: "approved_by_id", on_delete: :restrict
+  add_foreign_key "certified_payroll_wage_determinations", "certified_payroll_project_regimes", column: ["project_regime_id", "company_id", "project_id"], primary_key: ["id", "company_id", "project_id"], name: "fk_certified_payroll_wds_regime", on_delete: :restrict
+  add_foreign_key "certified_payroll_wage_determinations", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_wage_determinations", "users", column: "created_by_user_id", name: "fk_certified_payroll_wds_created_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_wage_determinations", "users", column: "source_document_uploaded_by_user_id", name: "fk_certified_payroll_wds_document_uploaded_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_wd_rates", "certified_payroll_classifications", column: ["classification_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_wd_rates_classification", on_delete: :restrict
+  add_foreign_key "certified_payroll_wd_rates", "certified_payroll_wage_determinations", column: ["wage_determination_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_wd_rates_wd", on_delete: :restrict
+  add_foreign_key "certified_payroll_wd_rates", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_wd_rates", "users", column: "created_by_user_id", name: "fk_certified_payroll_wd_rates_created_by", on_delete: :restrict
   add_foreign_key "check_events", "payroll_items"
   add_foreign_key "check_events", "payroll_items", column: ["payroll_item_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_check_events_company_parent"
   add_foreign_key "check_events", "users", on_delete: :restrict
@@ -10675,6 +10902,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_100100) do
   add_foreign_key "invoices", "organizations"
   add_foreign_key "invoices", "users", column: "created_by_id"
   add_foreign_key "invoices", "users", column: "updated_by_id"
+  add_foreign_key "legacy_tax_id_mappings", "organizations", on_delete: :restrict
   add_foreign_key "loan_transactions", "employee_loans"
   add_foreign_key "loan_transactions", "employee_loans", column: ["employee_loan_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_loan_transactions_company_parent"
   add_foreign_key "loan_transactions", "loan_transactions", column: "reverses_transaction_id"

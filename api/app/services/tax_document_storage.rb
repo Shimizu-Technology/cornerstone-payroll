@@ -86,6 +86,9 @@ class TaxDocumentStorage
   def self.configuration_failure(env: ENV, environment: Rails.env)
     return nil if local?(env, environment: environment)
     return "Staging keeps Tax documents on local disk (TAX_STORAGE_BACKEND=local)" if StagingOutboundPolicy.staging?(env)
+    if RehearsalDeployment.rehearsal?(env) && (failure = RehearsalDeployment.storage_failure(env))
+      return "Rehearsal Tax document storage refused: #{failure}"
+    end
 
     missing = REQUIRED_ENV.reject { |name| env[name].to_s.strip.present? }
     return "Tax document storage isn't configured: #{missing.join(', ')}" if missing.any?
@@ -305,13 +308,22 @@ class TaxDocumentStorage
     path
   end
 
+  # A copy that fails after the exclusive create is removed, so a partial
+  # file never stands in for the object.
   def write_locally(key, io, prefix)
     path = local_path(key, prefix)
     FileUtils.mkdir_p(File.dirname(path))
-    File.open(path, File::WRONLY | File::CREAT | File::EXCL | File::BINARY) { |file| IO.copy_stream(io, file) }
+    created = false
+    File.open(path, File::WRONLY | File::CREAT | File::EXCL | File::BINARY) do |file|
+      created = true
+      IO.copy_stream(io, file)
+    end
     key
   rescue Errno::EEXIST
     raise StorageError, "Tax storage object already exists"
+  rescue StandardError
+    FileUtils.rm_f(path) if created
+    raise
   end
 
   def delete_locally(key, prefix)

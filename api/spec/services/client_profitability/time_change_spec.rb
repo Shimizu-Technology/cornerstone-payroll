@@ -608,4 +608,63 @@ RSpec.describe ClientProfitability::Report, "across the time change" do
       expect(not_counted.last).to eq("2026-12-09 to 2026-12-09")
     end
   end
+
+  context "with the Tax Practice timekeeping master on (p4.05)" do
+    let(:beta) { create(:company, organization: organization, name: "Beta Builders") }
+
+    # A Log my day line recorded against a native Tax Practice choice: its
+    # client's legacy ID column holds the native ID, stamped as native too.
+    def native_day_log(employee, work_date:, native_client_id:, minutes:)
+      TenantScope.with_company(practice.id) do
+        choice = TimekeepingPracticeChoice.find_or_create_by!(company: practice, source_instance: TaxPracticeNativeMaster::CHOICE_SOURCE,
+                                                              kind: "client", source_id: native_client_id) do |row|
+          row.name = "Native client #{native_client_id}"
+          row.first_seen_revision = row.last_seen_revision = "native-1"
+          row.last_synced_at = Time.current
+        end
+        subject = TimekeepingClockSubject.find_or_create_by!(company: practice, employee: employee)
+        log = TimekeepingWorkLog.create!(company: practice, clock_subject: subject, employee: employee, kind: "day_log", work_date: work_date,
+                                         created_by_user: admin, total_minutes: minutes, review_status: "approved", reviewed_by_user: admin,
+                                         reviewed_at: Time.current)
+        revision = TimekeepingWorkLogRevision.create!(company: practice, work_log: log, revision_number: 1, author_user: admin,
+                                                      author_kind: "worker", total_minutes: minutes, action_key: "native-#{SecureRandom.hex(6)}",
+                                                      request_fingerprint: SecureRandom.hex(32))
+        TimekeepingWorkLine.create!(company: practice, work_log: log, revision: revision, position: 1, minutes: minutes, work_date: work_date,
+                                    client_choice: choice, client_name_snapshot: choice.name, client_source_id: native_client_id,
+                                    native_tax_client_id: native_client_id, catalog_revision: "native-1")
+      end
+    end
+
+    before do
+      # Legacy client 2 (Acme) became native 9002; legacy 9100 is another
+      # client entirely, linked to Beta.
+      WorkHourClientLink.where(tax_client_id: 2).update_all(native_tax_client_id: 9002)
+      WorkHourClientLink.create!(organization: organization, tax_client_id: 9100, disposition: "company", company: beta)
+      switch_date!(Date.new(2026, 12, 1))
+      day_log(mark, work_date: Date.new(2026, 12, 3), approved: true, lines: [ { minutes: 60, client: 2 } ])
+      native_day_log(mark, work_date: Date.new(2026, 12, 4), native_client_id: 9002, minutes: 120)
+      native_day_log(benjo, work_date: Date.new(2026, 12, 4), native_client_id: 9100, minutes: 30)
+    end
+
+    it "counts native-choice work under the link for its native client, never a legacy link with the same number" do
+      native_clock_master_on!(organization)
+      result = report
+
+      expect(line(result, "Acme Bakery")[:hours]).to eq("3.00")
+      expect(line(result, "Beta Builders")).to be_nil
+      unlinked = result[:unassigned].find { |entry| entry[:key] == "native_tax_client:9100" }
+      expect(unlinked).to include(kind: "unlinked_client", tax_client_id: nil, native_tax_client_id: 9100, hours: "0.50")
+    end
+
+    it "still never reads a native-choice line as a legacy client after the switch is turned back off" do
+      native_clock_master_on!(organization)
+      native_clock_master_off!(organization, actor: admin)
+      result = report
+
+      expect(line(result, "Beta Builders")).to be_nil
+      expect(result[:unassigned].find { |entry| entry[:key] == "native_tax_client:9100" }).to include(hours: "0.50")
+      expect(result[:unassigned].find { |entry| entry[:key] == "native_tax_client:9002" }).to include(hours: "2.00")
+      expect(line(result, "Acme Bakery")[:hours]).to eq("1.00")
+    end
+  end
 end

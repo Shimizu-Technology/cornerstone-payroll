@@ -61,6 +61,7 @@ module Api
             client.save!
             record_mutation!(client, client.saved_changes.keys)
           end
+          TimekeepingNativePracticeChoicesSyncJob.enqueue(tax_organization)
           render json: { client: detail(client) }, status: :created
         rescue ActiveRecord::RecordInvalid
           render_tax_invalid(client)
@@ -82,6 +83,7 @@ module Api
             @client.update!(attributes)
             record_mutation!(@client, @client.saved_changes.keys)
           end
+          TimekeepingNativePracticeChoicesSyncJob.enqueue(tax_organization)
           render json: { client: detail(@client) }
         rescue ActiveRecord::RecordInvalid
           render_tax_invalid(@client)
@@ -99,6 +101,7 @@ module Api
             @client.archive!(current_user)
             record_mutation!(@client, %w[archived_at])
           end
+          TimekeepingNativePracticeChoicesSyncJob.enqueue(tax_organization)
           render json: { client: TaxClientPayload.summary(@client) }
         end
 
@@ -109,6 +112,7 @@ module Api
             @client.unarchive!
             record_mutation!(@client, %w[archived_at])
           end
+          TimekeepingNativePracticeChoicesSyncJob.enqueue(tax_organization)
           render json: { client: TaxClientPayload.summary(@client) }
         end
 
@@ -135,6 +139,7 @@ module Api
           end
           @tax_audit_tax_client_id = client.id
           tax_audit("read", resource: client) unless created
+          TimekeepingNativePracticeChoicesSyncJob.enqueue(tax_organization) if created
           render json: { client: TaxClientPayload.summary(client) }, status: created ? :created : :ok
         end
 
