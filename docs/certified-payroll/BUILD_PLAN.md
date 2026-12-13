@@ -166,7 +166,7 @@ Legend: `Q#`/`B#` = [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md); `SR-#` = [SPEC
 - **Depends on:** CP-1.3a. **Blocked by:** nothing. **Defaults from:** SR-02. (Q8 tells us whether JMC needs `rate_in_effect` soon.)
 
 #### CP-1.4 Certified approval guard and warnings — Money
-- **Scope:** `CertifiedPayroll::ApprovalGuard`, called from `PayPeriodLifecycleService#approve!` next to `validate_loan_schedule_lines!` and re-checked in `commit!`. Not part of `PayrollReadinessPolicy`, and no override can bypass it. Hard blockers (SPEC §5.3): missing WD rate; pay period not meeting a covered regime's weekly-pay rule; paid below any regime's floors; salaried employee with covered hours (decision 5); interim OT rule from CP-1.3a. Reviewable warnings through `PayrollWageWarnings`: missing worker contact details, approaching submission deadline, pending conformance. Add `payroll.certified_payroll` to `PAYROLL_LIFECYCLE_LOCK_KEYS`.
+- **Scope:** `CertifiedPayroll::ApprovalGuard`, called from `PayPeriodLifecycleService#approve!` next to `validate_loan_schedule_lines!` and re-checked in `commit!`. Not part of `PayrollReadinessPolicy`, and no override can bypass it. Hard blockers (SPEC §5.3): missing WD rate; pay period not meeting a covered regime's weekly-pay rule; paid below any regime's floors; salaried employee with covered hours (decision 5); interim OT rule from CP-1.3a. Reviewable warnings through `PayrollWageWarnings`: missing worker contact details, approaching submission deadline, pending conformance. Add `payroll.certified_payroll` to `PAYROLL_LIFECYCLE_LOCK_KEYS` (moved into CP-1.3a, which also creates the first `ApprovalGuard`; see [CALCULATION_DESIGN.md](CALCULATION_DESIGN.md) D5, D11).
 - **Files:** `api/app/services/certified_payroll/approval_guard.rb`, `pay_period_lifecycle_service.rb`, `payroll_wage_warnings.rb`, `module_switch.rb`.
 - **Acceptance:** each blocker stops approval with a plain message naming the worker and the fix; an org-admin readiness override does not lift it; switch turn-off racing a commit follows `module_switch_lock_order_concurrency_spec.rb` (no deadlock, no half-written lines).
 - **Depends on:** CP-1.3a (CP-1.3b removes the interim rule). **Blocked by:** nothing. **Defaults from:** SR-16.
@@ -413,6 +413,7 @@ Report formats are the one place where "configurable" means a versioned, reviewe
 | Q16 open contracts, sequence numbers | CP-5.1 | | `next_payroll_sequence_number` |
 | Q17 salaried foremen | | CP-1.4 rule | |
 | Q18 holiday/PTO on covered weeks | | | holiday handling (SR-17) |
+| Q19 per-job field rates | | | which wage rate certified entries name (CP-1.3a) |
 | B1 operating model | CP-5.3; client-portal screens | | roles |
 | B2 signing responsibility | CP-5.3 | | |
 | B3 WH-347 template | | | courtesy check (SR-15 self-verified in CP-1.6) |
