@@ -31,6 +31,7 @@ class PayPeriodCorrectionService
   class AlreadyVoidedError       < CorrectionError; end
   class AlreadySupersededError   < CorrectionError; end
   class NotVoidedError           < CorrectionError; end
+  class NativeTimeClaimedError   < CorrectionError; end
   class InvalidStateError        < CorrectionError; end
 
   # ----------------------------------------------------------------
@@ -206,6 +207,8 @@ class PayPeriodCorrectionService
       raise NotVoidedError,          "Source pay period must be voided before creating a correction run" unless locked_source.voided?
       raise AlreadySupersededError,  "Source pay period already has a correction run" if locked_source.superseded_by_id.present?
 
+      ensure_native_time_not_paid_elsewhere!(locked_source)
+
       # Build the new correction pay period
       correction_run = PayPeriod.create!(
         company_id:         locked_source.company_id,
@@ -311,6 +314,33 @@ class PayPeriodCorrectionService
     return if AdminOverrideService.authorized_rollback?(authorization)
 
     raise AdminOverrideService::AccessDenied, "Payroll rollback requires an authorized admin override"
+  end
+
+  # Voiding a payroll frees the native days its Payroll time paid, so another
+  # run may have claimed them since. The redo copies those hours without the
+  # native claim, so it would pay the same days a second time.
+  private_class_method def self.ensure_native_time_not_paid_elsewhere!(source)
+    copy_source = correction_copy_source(source)
+    claimed = PayrollTimeAllocation.native_clock
+      .where(payroll_item_id: copy_source.payroll_items.where(payroll_reversed_at: nil).select(:id))
+      .pluck(:employee_id, :work_date)
+    return if claimed.empty?
+
+    clashes = PayrollTimeAllocation.native_clock.joins(payroll_item: :pay_period)
+      .where(company_id: copy_source.company_id)
+      .where(claimed.map { "(payroll_time_allocations.employee_id = ? AND payroll_time_allocations.work_date = ?)" }.join(" OR "),
+        *claimed.flatten)
+      .where.not(payroll_items: { pay_period_id: copy_source.id })
+      .where(payroll_items: { payroll_reversed_at: nil })
+      .where(pay_periods: { parallel_run: false })
+      .where.not(pay_periods: { status: "retired_history" })
+      .where("pay_periods.correction_status IS DISTINCT FROM 'voided'")
+      .distinct.pluck("pay_periods.id")
+    return if clashes.empty?
+
+    runs = clashes.sort.map { |id| "##{id}" }.join(", ")
+    raise NativeTimeClaimedError, "Payroll time from this voided payroll is already paid on payroll #{runs}. " \
+      "Remove those workers from one of the runs so the time is paid once, then create the correction run."
   end
 
   # The last voided correction run of this payroll, or the payroll itself.

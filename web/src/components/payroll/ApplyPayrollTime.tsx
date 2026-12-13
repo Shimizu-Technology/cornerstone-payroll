@@ -18,7 +18,9 @@ interface ApplyPayrollTimeProps {
   hasStagedChanges?: boolean;
   // The preview above is loading or refreshing; its digest is not final yet.
   previewBusy?: boolean;
-  onApplied?: () => void;
+  // Told when an apply starts and when it, and the reload after it, finish.
+  onApplyingChange?: (applying: boolean) => void;
+  onApplied?: () => void | Promise<unknown>;
 }
 
 type Feedback =
@@ -79,6 +81,7 @@ export function ApplyPayrollTime({
   heldDayCount,
   hasStagedChanges = false,
   previewBusy = false,
+  onApplyingChange,
   onApplied,
 }: ApplyPayrollTimeProps) {
   const [availability, setAvailability] = useState<NativeTimePayAvailability | null>(null);
@@ -118,6 +121,7 @@ export function ApplyPayrollTime({
     const isCurrent = () => activePayPeriod.current === appliedPeriod;
     inFlight.current = true;
     setApplying(true);
+    onApplyingChange?.(true);
     setFeedback(null);
     try {
       const response = await nativeTimePayApi.apply(appliedPeriod, manifestDigest, newNativeTimePayKey());
@@ -135,7 +139,7 @@ export function ApplyPayrollTime({
       }
       setFeedback({ tone: 'success', text });
       notifyPayrollSourceFreshness();
-      onApplied?.();
+      await onApplied?.();
     } catch (err) {
       if (!isCurrent()) return;
       const error = err instanceof ApiError ? err : null;
@@ -147,6 +151,7 @@ export function ApplyPayrollTime({
     } finally {
       inFlight.current = false;
       setApplying(false);
+      onApplyingChange?.(false);
     }
   };
 

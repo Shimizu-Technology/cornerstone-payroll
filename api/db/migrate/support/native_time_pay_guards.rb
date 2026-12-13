@@ -31,7 +31,12 @@ module NativeTimePayGuards
       CREATE OR REPLACE FUNCTION guard_native_time_pay_authorization_insert() RETURNS trigger
       LANGUAGE plpgsql AS $$
       BEGIN
-        IF NOT EXISTS (SELECT 1 FROM companies WHERE id = NEW.company_id AND demo = true) THEN
+        -- Same predicate as Company::DEMO_SQL, so a legacy demo company qualifies.
+        IF NOT EXISTS (
+          SELECT 1 FROM companies
+          WHERE id = NEW.company_id
+            AND (demo = TRUE OR (payroll_environment = 'migration_rehearsal' AND test_workspace_purpose = 'demo'))
+        ) THEN
           RAISE EXCEPTION 'Payroll time can be authorized only for a demo company during Phase 2'
             USING ERRCODE = 'check_violation';
         END IF;
@@ -42,7 +47,12 @@ module NativeTimePayGuards
       CREATE OR REPLACE FUNCTION guard_native_clock_payroll_time_allocation() RETURNS trigger
       LANGUAGE plpgsql AS $$
       BEGIN
-        IF NEW.ledger_key = 'native_clock' OR NEW.source = 'native_clock' THEN
+        -- The referenced day counts too, so a raw write cannot attach a native
+        -- clock day to an allocation labeled as another ledger.
+        IF NEW.ledger_key = 'native_clock' OR NEW.source = 'native_clock' OR EXISTS (
+          SELECT 1 FROM daily_time_records referenced_day
+          WHERE referenced_day.id = NEW.daily_time_record_id AND referenced_day.ledger_key = 'native_clock'
+        ) THEN
           IF NOT EXISTS (
             SELECT 1 FROM payroll_items item
             JOIN daily_time_records native_day ON native_day.id = NEW.daily_time_record_id
