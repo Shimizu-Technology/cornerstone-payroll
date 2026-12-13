@@ -707,8 +707,54 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
       expect(give_pins!).to include("pins" => [], "assigned_count" => 0, "created_count" => 0)
     end
 
+    it "never gives a new PIN or slip to a worker who is no longer eligible, even with an active credential" do
+      assign_pin!(employee_a)
+      assign_pin!(employee_b)
+      TenantScope.with_company(company.id) do
+        # Ben's credential has no digest, so he would be repaired if he were eligible.
+        credential_for(employee_b).update_columns(pin_lookup_digest: nil, pin_lookup_key_version: nil)
+      end
+      employee_a.update_columns(status: "inactive")
+      employee_b.update_columns(status: "terminated")
+      eligible_digest_before = [ credential_for(employee_a).pin_lookup_digest, credential_for(employee_b).pin_lookup_digest ]
+
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      expect(response.parsed_body.fetch("bulk_pins")).to include(
+        "repair_count" => 0, "create_count" => 1, "skipped_for_limit_count" => 0, "rotate_count" => 0, "rotate_slip_count" => 1
+      )
+
+      # Nobody eligible has a PIN to change, and a stale count is refused with the real one.
+      post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: { rotate_valid: true, confirm: "ROTATE 2" }.to_json,
+        headers: admin_headers
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "rotation_confirmation_mismatch", "valid_pin_count" => 0)
+
+      body = give_pins!
+      expect(body.fetch("pins").map { |slip| slip.fetch("employee_id") }).to eq([ employee_other_site.id.to_s ])
+      expect([ credential_for(employee_a).pin_lookup_digest, credential_for(employee_b).pin_lookup_digest ]).to eq(eligible_digest_before)
+
+      # Rotating changes only the eligible worker's PIN.
+      body = give_pins!(rotate_valid: true, confirm: "ROTATE 1")
+      expect(body.fetch("pins").map { |slip| slip.fetch("employee_id") }).to eq([ employee_other_site.id.to_s ])
+      expect([ credential_for(employee_a).pin_lookup_digest, credential_for(employee_b).pin_lookup_digest ]).to eq(eligible_digest_before)
+    end
+
+    it "treats a worker whose termination date has passed as ineligible" do
+      employee_b.update_columns(termination_date: Date.current)
+      body = give_pins!
+      expect(body.fetch("pins").map { |slip| slip.fetch("employee_id") })
+        .to contain_exactly(employee_a.id.to_s, employee_other_site.id.to_s)
+    end
+
     it "stops at the PIN-only limit and reports who was skipped" do
       seed_active_credentials!(Timekeeping::KioskSettings::PIN_ONLY_LIMIT - 1)
+
+      # The Workers list is told the same thing before anyone clicks.
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      expect(response.parsed_body.fetch("bulk_pins")).to include(
+        "repair_count" => 0, "create_count" => 1, "skipped_for_limit_count" => 2,
+        "rotate_count" => 99, "rotate_slip_count" => 100
+      )
 
       body = give_pins!
       expect(body).to include("created_count" => 1, "skipped_for_limit_count" => 2, "assigned_count" => 1)
@@ -747,6 +793,14 @@ RSpec.describe "Kiosk PIN only and settings", type: :request do
         "employment_type" => "salary", "pay_type" => "annual", "pay_rate" => "52000.0", "review_group_name" => nil, "employee_app_status" => "active"
       )
       expect(workers.fetch(employee_other_site.id.to_s)).to include("employee_app_status" => "invited")
+
+      # "Active" means they could set their own PIN today; a locked sign-in can't.
+      TenantScope.with_company(company.id) do
+        EmployeeAccountLink.find_by!(employee_id: employee_b.id).update_columns(activation_locked_until: 1.day.from_now)
+      end
+      get "/api/v1/admin/timekeeping_kiosks", headers: admin_headers
+      locked = response.parsed_body.fetch("workers").find { |worker| worker.fetch("employee_id") == employee_b.id.to_s }
+      expect(locked).to include("employee_app_status" => "inactive")
     end
   end
 

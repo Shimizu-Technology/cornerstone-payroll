@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AdminKioskCredential, AdminKioskWorkerRow, TimekeepingKiosksWorkspace } from '@/services/timekeeping-kiosks';
+import type { AdminKioskCredential, AdminKioskWorkerRow, KioskBulkPinsPreview, TimekeepingKiosksWorkspace } from '@/services/timekeeping-kiosks';
 import { KioskWorkersPanel, type KioskWorkersApi } from './KioskWorkersPanel';
 
 const credential = (overrides: Partial<AdminKioskCredential> = {}): AdminKioskCredential => ({
@@ -128,5 +128,70 @@ describe('KioskWorkersPanel audience and adapter', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Generate PIN' }));
     await waitFor(() => expect(assignWorkerPin).toHaveBeenCalledWith('21', { mode: 'generate' }));
     expect(showSlips).toHaveBeenCalledWith([expect.objectContaining({ employee_id: '21', pin: '482913' })]);
+  });
+});
+
+describe('KioskWorkersPanel bulk PINs match the server', () => {
+  const preview = (overrides: Partial<KioskBulkPinsPreview> = {}): KioskBulkPinsPreview => ({
+    repair_count: 0, create_count: 0, skipped_for_limit_count: 0, rotate_count: 0, rotate_slip_count: 0, ...overrides,
+  });
+  const withPreview = (workers: AdminKioskWorkerRow[], bulk: KioskBulkPinsPreview): TimekeepingKiosksWorkspace => ({ ...workspace(workers), bulk_pins: bulk });
+  const assignAll = (result: { pins: Array<Record<string, string>>; assigned_count: number; skipped_for_limit_count?: number }) =>
+    ({ assignAllWorkerPins: vi.fn().mockResolvedValue(result) } as unknown as KioskWorkersApi);
+
+  it('counts the server\'s plan, not every active worker the list can see', () => {
+    // Ben is active in the list but no longer eligible on the server, so the server counts only Ana.
+    renderPanel(withPreview([worker('21', 'Ana Cruz', null), worker('22', 'Ben Santos', credential({ employee_id: '22', pin_assigned: false }))],
+      preview({ create_count: 1 })));
+    expect(screen.getByTestId('workers-pin-count').textContent).toContain('1 worker needs a PIN');
+  });
+
+  it('explains workers who cannot get a PIN because PIN only is full', () => {
+    renderPanel(withPreview([worker('21', 'Ana Cruz', null)], preview({ create_count: 1, skipped_for_limit_count: 2 })));
+    expect(screen.getByTestId('workers-pin-count').textContent).toContain('1 worker needs a PIN');
+    expect(screen.getByTestId('workers-pin-skipped').textContent).toContain('2 more workers need a PIN, but PIN only is full at 100 workers');
+  });
+
+  it('lets the Give PINs button wrap its label on narrow screens', () => {
+    renderPanel(workspace([worker('21', 'Ana Cruz', null)]));
+    const button = screen.getByRole('button', { name: /Give PINs to workers who need one/ });
+    expect(button.className).toContain('whitespace-normal');
+    expect(button.className).not.toContain('whitespace-nowrap');
+  });
+
+  it('at the PIN-only limit reports one PIN given and the two workers left out', async () => {
+    const api = assignAll({ pins: [{ employee_id: '21', full_name: 'Ana Cruz', worker_code: '1001', credential_id: '1', pin: '482913' }], assigned_count: 1, skipped_for_limit_count: 2 });
+    const notify = vi.fn();
+    const showSlips = vi.fn();
+    renderPanel(withPreview([worker('21', 'Ana Cruz', null), worker('22', 'Ben Santos', null), worker('23', 'Cai Reyes', null)], preview({ create_count: 1, skipped_for_limit_count: 2 })),
+      { api, notify, showSlips });
+    fireEvent.click(screen.getByRole('button', { name: /Give PINs to workers who need one/ }));
+    await waitFor(() => expect(notify).toHaveBeenCalled());
+    expect(showSlips).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith('success', expect.stringMatching(/^Gave new PINs to 1 worker\. Hand out the slips\. 2 workers still need a PIN, but PIN only is full at 100 workers\./));
+  });
+
+  it('says so when nobody got a PIN because PIN only is full', async () => {
+    const api = assignAll({ pins: [], assigned_count: 0, skipped_for_limit_count: 3 });
+    const notify = vi.fn();
+    const showSlips = vi.fn();
+    renderPanel(withPreview([worker('21', 'Ana Cruz', null)], preview({ skipped_for_limit_count: 3 })), { api, notify, showSlips });
+    fireEvent.click(screen.getByRole('button', { name: /Give PINs to workers who need one/ }));
+    await waitFor(() => expect(notify).toHaveBeenCalled());
+    expect(showSlips).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith('info', expect.stringMatching(/^No PINs were given\. 3 workers still need a PIN, but PIN only is full at 100 workers\./));
+  });
+
+  it('promises the slips the server will print, not the number of active credentials', () => {
+    // One valid PIN, one worker setting their own PIN (no slip), one new worker who will get a credential.
+    renderPanel(withPreview([
+      worker('21', 'Ana Cruz', credential()),
+      worker('22', 'Ben Santos', credential({ employee_id: '22', pin_assigned: false, pin_self_set_pending: true })),
+      worker('23', 'Cai Reyes', null),
+    ], preview({ create_count: 1, rotate_count: 1, rotate_slip_count: 2 })));
+    fireEvent.click(screen.getByRole('button', { name: /Rotate all PINs/ }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('1 current PIN stops working right away');
+    expect(dialog.textContent).toContain('hand out 2 new slips');
   });
 });

@@ -99,6 +99,20 @@ export interface AdminKioskWorkerRow {
   review_group_name?: string | null;
 }
 
+/** What "Give PINs" would do right now, worked out by the server so the Workers list counts the same way. */
+export interface KioskBulkPinsPreview {
+  /** Eligible workers whose credential has no PIN of its own, or a duplicate one. */
+  repair_count: number;
+  /** Eligible workers with no credential yet who would get one now. */
+  create_count: number;
+  /** Eligible workers with no credential who can't get one because PIN only is full. */
+  skipped_for_limit_count: number;
+  /** Eligible workers whose valid PIN a rotation would change. */
+  rotate_count: number;
+  /** Slips a rotation would print. */
+  rotate_slip_count: number;
+}
+
 export interface TimekeepingKiosksWorkspace {
   company_id: number;
   module_open: boolean;
@@ -113,6 +127,7 @@ export interface TimekeepingKiosksWorkspace {
   pin_only_limit?: number;
   pin_only_warning_at?: number;
   active_credential_count?: number;
+  bulk_pins?: KioskBulkPinsPreview;
   company_lock?: KioskCompanyLock | null;
   unsaved_open_count?: number;
 }

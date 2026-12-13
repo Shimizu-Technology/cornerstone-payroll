@@ -48,13 +48,18 @@ interface KioskWorkersPanelProps {
   notify: KioskNotify;
   reload: () => Promise<void>;
   showSlips: (slips: KioskPinSlip[]) => void;
-  // Gives new PINs to workers with a missing or duplicate one and shows the slips.
-  givePins: () => Promise<boolean>;
+  /** No longer used by the roster, which gives PINs itself so it can report who was skipped. */
+  givePins?: () => Promise<boolean>;
   switchToWorkerCode: () => Promise<boolean>;
   onBusyChange?: (busy: boolean) => void;
 }
 
 type RowProblem = { employeeId: string; kind: 'size_limit' | 'error'; text: string };
+
+/** Why some workers got no PIN: PIN only is full. */
+function limitSkippedText(skipped: number, limit: number): string {
+  return `${skipped} ${skipped === 1 ? 'worker still needs' : 'workers still need'} a PIN, but PIN only is full at ${limit} workers. Switch to worker number + PIN to give ${skipped === 1 ? 'that worker' : 'those workers'} one.`;
+}
 
 function pinStatus(worker: AdminKioskWorkerRow): string {
   const credential = worker.credential;
@@ -71,7 +76,7 @@ const APP_STATUS_TEXT: Record<KioskWorkerAppStatus, string> = {
   inactive: 'App: Off',
 };
 
-export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, reload, showSlips, givePins, switchToWorkerCode, onBusyChange }: KioskWorkersPanelProps) {
+export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, reload, showSlips, switchToWorkerCode, onBusyChange }: KioskWorkersPanelProps) {
   const kioskApi = api ?? (audience === 'staff' ? timekeepingKiosksApi : null);
   // Without an adapter the roster still reads; every change waits for one.
   const moduleOpen = workspace.module_open && kioskApi !== null;
@@ -98,6 +103,7 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
   const [rotating, setRotating] = useState(false);
   // State can lag a second Enter, so these refs are the real in-flight guards.
   const rotatingRef = useRef(false);
+  const givingPinsRef = useRef(false);
   const savingWorkerRef = useRef(false);
   const assigningPinRef = useRef(false);
 
@@ -132,15 +138,23 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
   const active = activeCredentialCount(workspace);
   const limit = pinOnlyLimit(workspace);
   const nearLimit = active >= pinOnlyWarningAt(workspace);
-  // The same workers "Give PINs" covers: active workers with no credential yet, or an active one without a PIN.
-  // A disabled credential stays off, and a worker who is setting their own PIN is left to finish.
-  const needingPin = workspace.workers.filter((worker) => worker.status === 'active'
-    && (!worker.credential
-      || (worker.credential.status === 'active' && worker.credential.pin_assigned === false && !worker.credential.pin_self_set_pending))).length;
+  // The server says what "Give PINs" will do (eligible workers only, PIN-only seats left, duplicate PINs), so these
+  // counts match the button. Older servers send nothing, and the list works the count out from what it can see.
+  const preview = workspace.bulk_pins;
+  const skippedForLimit = preview?.skipped_for_limit_count ?? 0;
+  const needingPin = preview
+    ? preview.repair_count + preview.create_count
+    : workspace.workers.filter((worker) => worker.status === 'active'
+      && (!worker.credential
+        || (worker.credential.status === 'active' && worker.credential.pin_assigned === false && !worker.credential.pin_self_set_pending))).length;
   // Pending self-set credentials are excluded from rotation on the server; it corrects this number if it differs.
-  const validPinEstimate = workspace.workers.filter((worker) => worker.credential?.status === 'active'
-    && worker.credential.pin_assigned !== false
-    && !worker.credential.pin_self_set_pending).length;
+  const validPinEstimate = preview
+    ? preview.rotate_count
+    : workspace.workers.filter((worker) => worker.credential?.status === 'active'
+      && worker.credential.pin_assigned !== false
+      && !worker.credential.pin_self_set_pending).length;
+  // A rotation prints a slip for every eligible worker it changes or gives a first PIN.
+  const rotateSlipCount = preview ? preview.rotate_slip_count : validPinEstimate + needingPin;
 
   function setRowProblem(employeeId: string, next: RowProblem | null) {
     setProblems((current) => {
@@ -242,10 +256,28 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
   }
 
   async function handleGivePins() {
+    if (givingPinsRef.current) return;
+    givingPinsRef.current = true;
     setGivingPins(true);
     try {
-      await givePins();
+      const res = await changeApi().assignAllWorkerPins();
+      const skipped = res.skipped_for_limit_count ?? 0;
+      if (res.pins.length > 0) {
+        showSlips(res.pins);
+        notify('success', `Gave new PINs to ${res.pins.length} ${res.pins.length === 1 ? 'worker' : 'workers'}. Hand out the slips.${skipped > 0 ? ` ${limitSkippedText(skipped, limit)}` : ''}`);
+      } else if (skipped > 0) {
+        notify('info', `No PINs were given. ${limitSkippedText(skipped, limit)}`);
+      } else notify('info', 'Every worker with a time clock sign-in already has a PIN.');
+      await reload();
+    } catch (err) {
+      if (pinsMayHaveChanged(err)) {
+        notify('error', 'Couldn’t confirm the result. Some PINs may already have changed. Check the Workers list before trying again.');
+        void reload();
+      } else {
+        notify('error', errorText(err, 'Unable to give PINs.'));
+      }
     } finally {
+      givingPinsRef.current = false;
       setGivingPins(false);
     }
   }
@@ -267,7 +299,7 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
       setRotateOpen(false);
       if (res.pins.length > 0) {
         showSlips(res.pins);
-        notify('success', `Changed ${res.pins.length} ${res.pins.length === 1 ? 'PIN' : 'PINs'}. Hand out the new slips.`);
+        notify('success', `Changed ${res.pins.length} ${res.pins.length === 1 ? 'PIN' : 'PINs'}. Hand out the new slips.${(res.skipped_for_limit_count ?? 0) > 0 ? ` ${limitSkippedText(res.skipped_for_limit_count ?? 0, limit)}` : ''}`);
       } else notify('info', 'No worker had a PIN to change.');
       await reload();
     } catch (err) {
@@ -345,9 +377,15 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
               {pinOnlyWarning(limit)}
             </p>
           )}
+          {skippedForLimit > 0 && (
+            <p className="mt-1 flex items-start gap-2 text-sm text-amber-800" data-testid="workers-pin-skipped">
+              <TriangleAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+              {skippedForLimit} {skippedForLimit === 1 ? 'more worker needs' : 'more workers need'} a PIN, but PIN only is full at {limit} workers. Switch to worker number + PIN to add them.
+            </p>
+          )}
           {moduleOpen && (
             <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-              <Button type="button" onClick={() => { void handleGivePins(); }} loading={givingPins} loadingLabel="Giving PINs…">
+              <Button type="button" wrap className="h-auto min-h-11 justify-center py-2 text-left" onClick={() => { void handleGivePins(); }} loading={givingPins} loadingLabel="Giving PINs…">
                 <KeyRound aria-hidden="true" className="mr-2 h-4 w-4" />Give PINs to workers who need one
               </Button>
               <Button type="button" variant="outline" onClick={openRotate} disabled={validPinEstimate === 0}>
@@ -639,7 +677,7 @@ export function KioskWorkersPanel({ audience = 'staff', api, workspace, notify, 
           <DialogHeader>
             <DialogTitle>Rotate all PINs?</DialogTitle>
             <DialogDescription>
-              Every active worker gets a new PIN, including any who don’t have one yet. {rotateCount} current {rotateCount === 1 ? 'PIN stops' : 'PINs stop'} working right away, and you’ll need to hand out {active} new {active === 1 ? 'slip' : 'slips'}.
+              Every active worker gets a new PIN, including any who don’t have one yet. {rotateCount} current {rotateCount === 1 ? 'PIN stops' : 'PINs stop'} working right away, and you’ll need to hand out {rotateSlipCount} new {rotateSlipCount === 1 ? 'slip' : 'slips'}.{skippedForLimit > 0 ? ` ${skippedForLimit} more ${skippedForLimit === 1 ? 'worker has' : 'workers have'} no PIN and PIN only is full.` : ''}
             </DialogDescription>
           </DialogHeader>
           <form
