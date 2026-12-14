@@ -31,7 +31,6 @@ module Timekeeping
     ACTION_TYPE = "manual_recovery"
     MAX_LOOKBACK = 45.days
     REFUSAL_MATCH_WINDOW = 24.hours
-    WINDOW_REFUSAL_CODES = Timekeeping::TeamActivity::WINDOW_REFUSAL_CODES
 
     Error = Timekeeping::ShiftReview::Error
     ForbiddenError = Timekeeping::ShiftReview::ForbiddenError
@@ -215,7 +214,7 @@ module Timekeeping
         now = Time.current.floor(6)
         raise ValidationError.new("future_clock_time", "A clock-out can't be in the future.") if parsed_out > now
         if parsed_out < Timekeeping::ShiftClosure.earliest_close_at(shift)
-          raise ValidationError.new("invalid_clock_out_time", "The clock-out must be after the clock-in and every recorded break.")
+          raise ValidationError.new("invalid_clock_out_time", "The clock-out must be after the clock-in, every recorded break and every work category switch.")
         end
         if parsed_out - shift.clocked_in_at > Timekeeping::PhoneClock::MAX_RECOVERY_SHIFT_SECONDS
           raise ValidationError.new("invalid_clock_out_time", "A shift can't be longer than 24 hours. Enter when the worker actually stopped.")
@@ -541,7 +540,7 @@ module Timekeeping
 
       action = TimekeepingClockAction.find_by(id: refused_id, company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id)
       unless action && action.outcome_kind == "rejected" && action.action_type == "clock_in" &&
-          WINDOW_REFUSAL_CODES.include?(action.outcome_payload&.dig("code"))
+          Timekeeping::TeamActivity.refusal_codes(ctx[:company]).include?(action.outcome_payload&.dig("code"))
         raise ValidationError.new("invalid_refused_clock_action", "That refused clock-in does not belong to this worker.")
       end
 

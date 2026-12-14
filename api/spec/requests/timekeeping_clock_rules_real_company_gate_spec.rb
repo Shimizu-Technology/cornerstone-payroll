@@ -120,6 +120,8 @@ RSpec.describe "Clock rules stay demo-only for a real Phone clock company", type
     expect(company.demo?).to be(false)
     expect(ModuleSwitch.on?(company, Timekeeping::PhoneClock::SWITCH_KEY)).to be(true)
     expect(Timekeeping::ClockRules.available?(company)).to be(false)
+    # A seeded required-schedule refusal never reaches Team activity or staff-assisted entry.
+    expect(Timekeeping::TeamActivity.refusal_codes(company)).to eq(%w[clock_in_too_early scheduled_shift_ended])
     TenantScope.with_company(company.id) do
       expect(TimekeepingClockRule.where(company_id: company.id).count).to eq(1)
       expect(Timekeeping::ClockRules.for(company)).to eq(Timekeeping::ClockRules::DEFAULT)

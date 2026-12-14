@@ -269,6 +269,25 @@ RSpec.describe "Scheduled clocking rules, category switches and hours alerts", t
       expect(TimekeepingClockRule.unscoped.where(company_id: company.id).count).to eq(1)
     end
 
+    it "re-checks write access on the locked company and saves nothing once it was revoked mid-request" do
+      get "/api/v1/admin/timekeeping_clock_rules", headers: headers_for(reviewer)
+      expect(response).to have_http_status(:ok), response.body
+
+      allow(Timekeeping::TimeOnly).to receive(:lock_company!).and_wrap_original do |original, *args|
+        original.call(*args).tap { CompanyAssignment.where(user: reviewer, company: company).delete_all }
+      end
+      put "/api/v1/admin/timekeeping_clock_rules",
+        params: { early_clock_in_minutes: 10, schedule_required: true, daily_alert_minutes: nil, weekly_alert_minutes: nil,
+                  expected_lock_version: 0 }.to_json,
+        headers: headers_for(reviewer)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("company_context_unavailable")
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingClockRule.where(company_id: company.id)).to be_empty
+        expect(AuditLog.where(company_id: company.id, action: "timekeeping_clock_rules#update")).to be_empty
+      end
+    end
+
     it "is unavailable to supervisors, other roles and every company without Phone clock" do
       get "/api/v1/admin/timekeeping_clock_rules", headers: headers_for(org_admin, target_company: home_company)
       expect(response).to have_http_status(:not_found)
@@ -563,6 +582,107 @@ RSpec.describe "Scheduled clocking rules, category switches and hours alerts", t
     end
   end
 
+  describe "closing a shift that has a recorded category switch" do
+    def segments_of(detail)
+      detail.dig("work_category", "segments").map { |row| [ row["work_category_name"], row["worked_seconds"] ] }
+    end
+
+    it "refuses a staff-assisted or worker-recovered clock-out before the switch and accepts one after it" do
+      ids = setup_team!
+      shift_id = nil
+      at(7, 8, 0) do
+        clock_in(worker_a, link_a, "p302-close-in", ids)
+        shift_id = response.parsed_body.dig("shift", "id")
+      end
+      at(7, 10, 0) do
+        switch_category(worker_a, link_a, "p302-close-switch", ids[:prep])
+        expect(response).to have_http_status(:created), response.body
+      end
+
+      at(7, 12, 0) do
+        out = { employee_id: employee_a.id, shift_id: shift_id, reason: "Left early per the gate log" }
+        post "/api/v1/admin/timekeeping_team/staff_assisted_clock_outs",
+          params: out.merge(action_key: "p302-close-early", clocked_out_at: "2026-12-07T09:45:00+10:00").to_json, headers: headers_for(reviewer)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["code"]).to eq("invalid_clock_out_time")
+
+        post "/api/v1/employee/clock/recoveries",
+          params: { action_key: "p302-recover-early", recovery_kind: "missed_clock_out", recovery_source: "missed_punch", shift_id: shift_id,
+                    clocked_out_at: "2026-12-07T09:45:00+10:00", reason: "Forgot to clock out" }.to_json,
+          headers: worker_headers(worker_a, link_a)
+        expect(response.status).to be >= 400
+        expect(response.parsed_body["code"]).to eq("invalid_clock_out_time")
+        expect(TenantScope.with_company(company.id) { TimekeepingShift.find(shift_id).status }).to eq("working")
+
+        post "/api/v1/admin/timekeeping_team/staff_assisted_clock_outs",
+          params: out.merge(action_key: "p302-close-late", clocked_out_at: "2026-12-07T11:00:00+10:00").to_json, headers: headers_for(reviewer)
+        expect(response).to have_http_status(:ok), response.body
+      end
+
+      detail = review_detail(shift_id)
+      expect(segments_of(detail)).to eq([ [ "Kitchen", 2 * 3600 ], [ "Prep", 3600 ] ])
+    end
+
+    it "closes a 12-hour shift no earlier than a switch recorded after the 12-hour mark" do
+      ids = setup_team!
+      shift_id = nil
+      at(7, 6, 0) do
+        clock_in(worker_a, link_a, "p302-stuck-switch-in", ids)
+        shift_id = response.parsed_body.dig("shift", "id")
+      end
+      at(7, 18, 10) do
+        switch_category(worker_a, link_a, "p302-stuck-switch", ids[:prep])
+        expect(response).to have_http_status(:created), response.body
+      end
+      at(7, 18, 30) { expect(Timekeeping::StuckShifts.new.sweep!).to eq(1) }
+
+      TenantScope.with_company(company.id) do
+        shift = TimekeepingShift.find(shift_id)
+        switch = TimekeepingWorkCategorySwitch.find_by!(company_id: company.id, shift_id: shift.id)
+        expect(shift.clocked_out_at).to eq(guam.local(2026, 12, 7, 18, 10))
+        expect(switch.switched_at).to be <= shift.clocked_out_at
+      end
+      at(7, 19, 0) do
+        detail = review_detail(shift_id, user: supervisor, base: "supervisor")
+        expect(detail.dig("auto_closure", "closed_at")).to eq("2026-12-07T18:10:00+10:00")
+        expect(segments_of(detail).sum(&:last)).to eq(detail.dig("compensable_time", "known_compensable_worked_seconds"))
+      end
+    end
+
+    it "keeps segments whole when a reviewer's correction moves the clock-out before a switch or the clock-in after it" do
+      ids = setup_team!
+      shift_id = nil
+      at(7, 8, 0) do
+        clock_in(worker_a, link_a, "p302-corr-in", ids)
+        shift_id = response.parsed_body.dig("shift", "id")
+      end
+      at(7, 10, 0) { switch_category(worker_a, link_a, "p302-corr-switch", ids[:prep]) }
+      at(7, 12, 0) { clock_out(worker_a, link_a, "p302-corr-out") }
+
+      at(7, 13, 0) do
+        detail = review_detail(shift_id)
+        correct = lambda do |key, from, to, current|
+          post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/corrections",
+            params: { action_key: key, corrected_clocked_in_at: from, corrected_clocked_out_at: to, reason: "Per the gate log",
+                      expected_correction_revision: current.dig("source_revision", "correction_revision"),
+                      expected_decision_number: current.dig("source_revision", "decision_number"),
+                      expected_revision_token: current.dig("source_revision", "revision_token") }.to_json,
+            headers: headers_for(reviewer)
+          expect(response).to have_http_status(:created), response.body
+          response.parsed_body["shift"]
+        end
+
+        # The reviewer's corrected interval is the record: a switch after it drops out.
+        early = correct.call("p302-corr-early", "2026-12-07T08:00:00+10:00", "2026-12-07T09:30:00+10:00", detail)
+        expect(segments_of(early)).to eq([ [ "Kitchen", 90 * 60 ] ])
+
+        # A switch at or before the corrected clock-in sets the starting category.
+        late = correct.call("p302-corr-late", "2026-12-07T10:30:00+10:00", "2026-12-07T12:00:00+10:00", early)
+        expect(segments_of(late)).to eq([ [ "Prep", 90 * 60 ] ])
+      end
+    end
+  end
+
   describe "daily and weekly hours alerts" do
     it "alerts the worker and reviewers in their own groups on the Guam work date and workweek, with hours only" do
       ids = setup_team!
@@ -767,6 +887,67 @@ RSpec.describe "Scheduled clocking rules, category switches and hours alerts", t
         expect(response.parsed_body.dig("hours_alerts", "weekly")).to include("worked_seconds" => 7 * 3600, "exceeded" => true)
         expect(review_detail(monday_id).dig("hours_alert", "weekly")).to include("worked_seconds" => 7 * 3600, "exceeded" => true)
       end
+    end
+  end
+
+  describe "hours alert totals by effective date and workweek" do
+    def worker_totals(now)
+      TenantScope.with_company(company.id) do
+        subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee_a.id)
+        Timekeeping::HoursAlerts.worker_payload(company: company, clock_subject: subject, now: now)
+      end
+    end
+
+    it "counts a shift a reviewer corrected from an earlier week into this one" do
+      ids = setup_team!
+      at(6, 7, 30) { save_rules!(daily_alert_minutes: 60, weekly_alert_minutes: 120) }
+      shift_id = nil
+      at(7, 8, 0) do
+        clock_in(worker_a, link_a, "p302-move-in", ids)
+        shift_id = response.parsed_body.dig("shift", "id")
+      end
+      at(7, 16, 0) { clock_out(worker_a, link_a, "p302-move-out") }
+
+      at(15, 9, 0) do
+        detail = review_detail(shift_id)
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/corrections",
+          params: { action_key: "p302-move-correct", corrected_clocked_in_at: "2026-12-14T08:00:00+10:00",
+                    corrected_clocked_out_at: "2026-12-14T16:00:00+10:00", reason: "Entered on the wrong week",
+                    expected_correction_revision: 0, expected_decision_number: 0,
+                    expected_revision_token: detail.dig("source_revision", "revision_token") }.to_json,
+          headers: headers_for(reviewer)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("shift", "hours_alert")).to include("work_date" => "2026-12-14", "workweek_started_on" => "2026-12-13")
+        expect(response.parsed_body.dig("shift", "hours_alert", "weekly")).to include("worked_seconds" => 8 * 3600, "exceeded" => true)
+      end
+
+      totals = worker_totals(guam.local(2026, 12, 15, 9, 0))
+      expect(totals).to include("workweek_started_on" => "2026-12-13")
+      expect(totals.dig("weekly", "worked_seconds")).to eq(8 * 3600)
+      # The week it moved out of no longer counts it.
+      expect(worker_totals(guam.local(2026, 12, 7, 17, 0)).dig("weekly", "worked_seconds")).to eq(0)
+    end
+
+    it "buckets a shift by the workweek rule in effect for its date after the workweek start changes" do
+      ids = setup_team!
+      at(6, 7, 30) { save_rules!(weekly_alert_minutes: 120) }
+      at(7, 8, 0) { clock_in(worker_a, link_a, "p302-week-in", ids) }
+      at(7, 12, 0) { clock_out(worker_a, link_a, "p302-week-out") }
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingShift.where(company_id: company.id).sole.workweek_started_on).to eq(Date.new(2026, 12, 6))
+        # The workweek moves to Monday, starting Monday Dec 7, after the shift was recorded.
+        CompanyWorkweek.find_by!(company_id: company.id, ends_on: nil).update!(ends_on: Date.new(2026, 12, 6))
+        CompanyWorkweek.create!(
+          company: company, starts_on_weekday: 1, starts_at_minutes: 0, timezone: "Pacific/Guam",
+          effective_on: Date.new(2026, 12, 7), source: "operator_confirmed", confirmation_status: "confirmed",
+          confirmed_by: org_admin, confirmed_at: Time.current, notes: "Confirmed Monday Guam workweek"
+        )
+      end
+
+      totals = worker_totals(guam.local(2026, 12, 8, 9, 0))
+      expect(totals).to include("workweek_started_on" => "2026-12-07")
+      expect(totals.dig("weekly", "worked_seconds")).to eq(4 * 3600)
+      expect(totals.dig("weekly", "exceeded")).to be(true)
     end
   end
 

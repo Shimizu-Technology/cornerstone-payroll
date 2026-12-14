@@ -24,7 +24,10 @@ module Api
 
         def update
           skip_default_audit_log!
-          render json: Timekeeping::ClockRules.update!(company: current_company, actor: current_user, params: request.request_parameters)
+          render json: Timekeeping::ClockRules.update!(
+            company: current_company, actor: current_user, params: request.request_parameters,
+            authorize: ->(locked_company) { revalidate_current_company_write_access!(company: locked_company, capability: :manage_client_configuration) }
+          )
         end
 
         private

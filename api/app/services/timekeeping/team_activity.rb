@@ -11,12 +11,20 @@ module Timekeeping
     include ManagementAudience
 
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
-    WINDOW_REFUSAL_CODES = %w[clock_in_too_early scheduled_shift_ended schedule_required].freeze
+    WINDOW_REFUSAL_CODES = %w[clock_in_too_early scheduled_shift_ended].freeze
+    # p3.02's required-schedule refusal, listed only where clock rules are available.
+    CLOCK_RULE_REFUSAL_CODES = %w[schedule_required].freeze
+
     REFUSALS_LIMIT = 50
 
     Error = Timekeeping::ShiftReview::Error
     ForbiddenError = Timekeeping::ShiftReview::ForbiddenError
     ValidationError = Timekeeping::ShiftReview::ValidationError
+
+    # The refused clock-ins a reviewer sees and may record work against.
+    def self.refusal_codes(company)
+      Timekeeping::ClockRules.available?(company) ? WINDOW_REFUSAL_CODES + CLOCK_RULE_REFUSAL_CODES : WINDOW_REFUSAL_CODES
+    end
 
     def whos_working_payload(company:, actor:)
       assigned_group_ids = authorize_reader!(company: company, actor: actor, action_name: "whos_working")
@@ -309,7 +317,7 @@ module Timekeeping
           LIMIT 1)
       SQL
       actions = TimekeepingClockAction.where(company_id: company.id, action_type: "clock_in", outcome_kind: "rejected")
-        .where("outcome_payload ->> 'code' IN (?)", WINDOW_REFUSAL_CODES)
+        .where("outcome_payload ->> 'code' IN (?)", self.class.refusal_codes(company))
         .where(created_at: from...to)
       actions = actions.where("#{effective_group} IN (?)", assigned_group_ids) unless client_manager_company_scope?
       actions = actions

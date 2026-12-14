@@ -202,6 +202,45 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
     expect(await within(clockCard).findByText(/pay period is locked/)).toBeTruthy();
   });
 
+  it('shows the confirmed category at once and warns plainly when the follow-up refresh fails', async () => {
+    signedIn();
+    let switched = false;
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => (switched
+        ? Response.json({ error: 'Unavailable' }, { status: 500 })
+        : Response.json({
+          status: 'working', can_clock: true, timezone: 'Pacific/Guam', server_now: '2026-12-07T10:00:00+10:00', local_date: '2026-12-07',
+          active_shift: workingShift, recent_shifts: [workingShift], work_choices: workChoices,
+          clock_rules: { early_clock_in_minutes: null, schedule_required: false }, hours_alerts: null,
+          work_category: workCategory('1', 'Kitchen'),
+        })),
+      'POST /employee/clock/category_switches': () => {
+        switched = true;
+        return Response.json({
+          action: 'switch_work_category',
+          switch: {
+            id: '1', sequence_number: 1, from_work_category_id: '1', from_work_category_name: 'Kitchen', to_work_category_id: '2',
+            to_work_category_name: 'Prep', switched_at: '2026-12-07T10:00:00+10:00', capture_channel: 'phone', actor_name: null, reason: null,
+          },
+          work_category: workCategory('2', 'Prep'),
+        }, { status: 201 });
+      },
+    }));
+
+    render(<EmployeeApp />);
+    const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+    expect(await within(clockCard).findByText('Harbor Yard · Kitchen')).toBeTruthy();
+    await userEvent.selectOptions(within(clockCard).getByRole('combobox', { name: 'Switch to work category' }), '2');
+    await userEvent.click(within(clockCard).getByRole('button', { name: 'Switch work' }));
+
+    expect(await within(clockCard).findByText('Harbor Yard · Prep')).toBeTruthy();
+    expect(within(clockCard).queryByText('Harbor Yard · Kitchen')).toBeNull();
+    const switcher = within(clockCard).getByTestId('work-category-switch');
+    expect(within(switcher).getByText('Switched to Prep.')).toBeTruthy();
+    expect(within(switcher).getByRole('alert').textContent).toMatch(/couldn.t be refreshed just now/);
+  });
+
   it('offers no category switch where the server keeps clock rules closed (a real Phone clock company)', async () => {
     signedIn();
     const fetchMock = respond({

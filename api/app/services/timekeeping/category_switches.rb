@@ -172,7 +172,7 @@ module Timekeeping
       end
       pieces << [ current, cursor, finish ]
 
-      unpaid = correction ? [] : shift.breaks.select { |brk| brk.ended_at && brk.paid == false }
+      unpaid = correction ? [] : shift.breaks.select { |brk| brk.completed? && brk.paid == false }
       weights = pieces.map do |_category, from, to|
         overlap = unpaid.sum { |brk| [ [ to, brk.ended_at ].min - [ from, brk.started_at ].max, 0 ].max }
         # Milliseconds, so the shares below divide in whole numbers.

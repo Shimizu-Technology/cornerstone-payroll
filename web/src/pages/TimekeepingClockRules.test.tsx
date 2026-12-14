@@ -68,10 +68,28 @@ describe('TimekeepingClockRules', () => {
     expect((screen.getByLabelText('Require a scheduled shift to clock in') as HTMLInputElement).checked).toBe(true);
   });
 
-  it('says Phone clock is off instead of showing rules for a company without it', async () => {
-    vi.spyOn(timekeepingClockRulesApi, 'get').mockRejectedValue(new ApiError('Phone clock is switched off', 404, undefined, { code: 'module_switched_off' }));
+  it('says clock rules are not available, without blaming Phone clock, for a company that gets a 404', async () => {
+    vi.spyOn(timekeepingClockRulesApi, 'get').mockRejectedValue(new ApiError('Clock rules are switched off', 404, undefined, { code: 'module_switched_off' }));
     render(<TimekeepingClockRules />);
-    expect(await screen.findByText(/Phone clock is switched off for this company/)).toBeTruthy();
+    expect(await screen.findByText(/Scheduled clocking rules aren.t available for this company/)).toBeTruthy();
+    expect(screen.queryByText(/Phone clock is switched off/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Save clock rules' })).toBeNull();
+  });
+
+  it('shows a reload error, not the "their changes are shown" notice, when the reload after a conflict fails', async () => {
+    const user = userEvent.setup();
+    const get = vi.spyOn(timekeepingClockRulesApi, 'get')
+      .mockResolvedValueOnce(unsaved)
+      .mockRejectedValueOnce(new ApiError('Server error', 500, undefined, { error: 'Server error' }));
+    vi.spyOn(timekeepingClockRulesApi, 'update').mockRejectedValue(
+      new ApiError('Someone else changed these rules.', 409, undefined, { code: 'clock_rules_changed', error: 'Someone else changed these rules.' }),
+    );
+
+    render(<TimekeepingClockRules />);
+    await user.click(await screen.findByRole('button', { name: 'Save clock rules' }));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/their changes couldn.t be loaded/)).toBeTruthy();
+    expect(screen.queryByText(/Their changes are shown below/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save clock rules' })).toBeTruthy();
   });
 });

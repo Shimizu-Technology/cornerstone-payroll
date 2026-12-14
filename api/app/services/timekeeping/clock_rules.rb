@@ -108,8 +108,9 @@ module Timekeeping
 
     # Saves all four rules at once. `expected_lock_version` is the version the
     # editor loaded (0 before the first save), so two people editing at the
-    # same time can't silently overwrite each other.
-    def update!(company:, actor:, params:)
+    # same time can't silently overwrite each other. `authorize` re-checks the
+    # caller's write access on the locked company and returns the fresh actor.
+    def update!(company:, actor:, params:, authorize: ->(_locked_company) { actor })
       early = parse_minutes(params, "early_clock_in_minutes", min: 0, max: TimekeepingClockRule::MAX_EARLY_MINUTES,
         message: "Enter an early clock-in window from 0 to #{TimekeepingClockRule::MAX_EARLY_MINUTES} minutes, or leave it blank.")
       required = parse_boolean(params, "schedule_required")
@@ -123,6 +124,7 @@ module Timekeeping
         CompanyFeatures.without_cache do
           locked_company = Timekeeping::TimeOnly.lock_company!(company)
           require_phone_clock!(locked_company)
+          fresh_actor = authorize.call(locked_company)
           # Saving the defaults on a company that never saved anything changes
           # nothing, so it leaves no row behind.
           if expected.zero? && !TimekeepingClockRule.exists?(company_id: locked_company.id) &&
@@ -139,13 +141,13 @@ module Timekeeping
 
           before = snapshot(row)
           row.assign_attributes(early_clock_in_minutes: early, schedule_required: required, daily_alert_minutes: daily,
-            weekly_alert_minutes: weekly, updated_by_user: actor)
+            weekly_alert_minutes: weekly, updated_by_user: fresh_actor)
           after = snapshot(row)
           if before != after
             # lock_version is Rails' optimistic lock column, so save! bumps it.
             row.save!
             AuditLog.record!(
-              user: actor,
+              user: fresh_actor,
               organization_id: locked_company.organization_id,
               company_id: locked_company.id,
               action: "timekeeping_clock_rules#update",

@@ -44,7 +44,7 @@ import { PhoneCutoffNoticeBlock } from './cutoffNotice';
 import { focusHeadingOnNextScreen } from './focus';
 import { shortDate } from './format';
 import { ScheduleWindowNote } from './schedule-shifts';
-import { hoursLabel, type ClockHoursAlerts, type HoursAlertThreshold } from './clock-rules-contracts';
+import { hoursLabel, type ClockHoursAlerts, type ClockWorkCategory, type HoursAlertThreshold } from './clock-rules-contracts';
 import { Card, Chip, EmpButton, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { WORK_LINES_PATH } from './work-lines';
 import { WORK_SUMMARY_PATH } from './work-summary';
@@ -655,6 +655,26 @@ function usePhoneClock(refreshOnEntry = false) {
     }
   }, [api, linkId, reportError, update]);
 
+  // A category switch (p3.02): the confirmed category shows at once, then the
+  // clock is read again to reconcile the rest. Resolves false when that read
+  // failed, so the switcher can say what's shown may be out of date.
+  const reconcileSwitch = useCallback(async (workCategory: ClockWorkCategory | null): Promise<boolean> => {
+    if (workCategory && state.status === 'ready') update({ ...state.data, workCategory });
+    const refreshSeq = ++refreshSeqRef.current;
+    try {
+      const fresh = await api.clockStatus(linkId);
+      if (activeLinkRef.current === linkId && refreshSeqRef.current === refreshSeq) update(fresh);
+      return true;
+    } catch (refreshError: unknown) {
+      if (activeLinkRef.current !== linkId || refreshSeqRef.current !== refreshSeq) return true;
+      if (isSessionError(refreshError)) {
+        reportError(refreshError);
+        return true;
+      }
+      return false;
+    }
+  }, [api, linkId, reportError, state, update]);
+
   const applyOrRefresh = useCallback(async (
     result: PhoneClockActionResult,
     isStillCurrent: () => boolean,
@@ -936,6 +956,7 @@ function usePhoneClock(refreshOnEntry = false) {
     state,
     reload,
     reloadChoices,
+    reconcileSwitch,
     choicesNotice,
     reloadingChoices,
     pending,
@@ -1413,6 +1434,7 @@ function WorkCategorySwitcher({
   const [attempt, setAttempt] = useState<{ categoryId: string; actionKey: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
+  const [refreshWarning, setRefreshWarning] = useState(false);
 
   const data = clock.state.status === 'ready' ? clock.state.data : null;
   const currentId = data?.workCategory?.current?.id ?? null;
@@ -1430,12 +1452,13 @@ function WorkCategorySwitcher({
     setAttempt(next);
     setSaving(true);
     setNotice(null);
+    setRefreshWarning(false);
     try {
       const result = await api.switchWorkCategory(clock.linkId, next.actionKey, next.categoryId);
       setAttempt(null);
       setTargetId('');
       setNotice({ tone: 'good', text: `Switched to ${result.entry.toWorkCategoryName}.` });
-      await clock.reloadChoices();
+      if (!(await clock.reconcileSwitch(result.workCategory))) setRefreshWarning(true);
     } catch (error: unknown) {
       if (isSessionError(error)) {
         reportError(error);
@@ -1447,7 +1470,7 @@ function WorkCategorySwitcher({
       }
       setAttempt(null);
       setNotice({ tone: 'bad', text: error instanceof EmployeeApiError ? conflictMessage(error) : 'We could not switch your work. Try again.' });
-      await clock.reloadChoices();
+      if (!(await clock.reconcileSwitch(null))) setRefreshWarning(true);
     } finally {
       setSaving(false);
     }
@@ -1475,6 +1498,11 @@ function WorkCategorySwitcher({
         {saving ? 'Switching…' : 'Switch work'}
       </EmpButton>
       {notice && <FormMessage tone={notice.tone}>{notice.text}</FormMessage>}
+      {refreshWarning && (
+        <FormMessage tone="bad">
+          Your time clock couldn&apos;t be refreshed just now, so other details here may be out of date. Reopen Time to see the latest.
+        </FormMessage>
+      )}
     </div>
   );
 }

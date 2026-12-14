@@ -2089,6 +2089,23 @@ module Timekeeping
         )
       end
 
+      # A recorded work category switch (p3.02) must stay inside the shift.
+      if (switched_at = Timekeeping::ShiftClosure.latest_switch_at(shift)) && clocked_out_at < switched_at
+        return record_rejected_outcome!(
+          action_type: "manual_recovery",
+          capture_channel: "manual_recovery",
+          code: "invalid_clock_out_time",
+          message: "Recovered clock-out time cannot be earlier than your last work category switch.",
+          company: locked_company,
+          subject: subject,
+          employee: fresh_employee,
+          user: fresh_user,
+          link: fresh_link,
+          action_key: action_key,
+          fingerprint: fingerprint
+        )
+      end
+
       active_break = shift.breaks.where(company_id: locked_company.id).active.lock("FOR UPDATE").first
       completed_breaks = shift.breaks.where(company_id: locked_company.id).completed.chronological.to_a
       active_break_comp = nil
