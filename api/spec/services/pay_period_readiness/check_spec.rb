@@ -205,14 +205,15 @@ RSpec.describe PayPeriodReadiness::Check do
     end
   end
 
-  # CodeRabbit: weekly schedules saved without an anchor date.
-  it "derives weekly periods from the start weekday when the schedule has no anchor date" do
+  it "warns for the Catalog's unanchored weekly cycle before its pay run exists" do
     client = demo_company_for(org, "weekly-no-anchor")
     enable_phone_clock!(client)
     confirmed_schedule(client, frequency: "weekly", period_rule: "weekly", period_start_weekday: 0, period_anchor_date: nil,
       pay_date_rule: "days_after_period_end", pay_date_offset_days: 7, time_tracking_cutoff_rule: "before_pay_date", time_tracking_cutoff_days: 2)
 
-    expect(alerts_at(guam.local(2026, 12, 13, 9), [ client ]).sole).to include(state: "needs_pay_run", start_date: "2026-12-06", end_date: "2026-12-12")
+    expect(alerts_at(guam.local(2026, 12, 13, 9), [ client ]).sole).to include(
+      state: "needs_pay_run", start_date: "2026-12-06", end_date: "2026-12-12", pay_period_id: nil, dates_provisional: true
+    )
   end
 
   # CodeRabbit: a custom calendar source follows the schedule's timezone.
