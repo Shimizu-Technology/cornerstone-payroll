@@ -314,7 +314,7 @@ jobs:
   # for a documented pull_request fast-path reason valid for frontend.
   frontend:
     if: ${{ always() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.frontend == 'false' && needs.changes.outputs.reason == 'main-push-merge-queue') }}
-    needs: [changes, frontend-gate, frontend-e2e, kiosk-e2e]
+    needs: [changes, prepare-playwright-image, frontend-gate, frontend-e2e, kiosk-e2e]
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
@@ -325,6 +325,7 @@ jobs:
           LANE_NEEDED: ${{ needs.changes.outputs.frontend }}
           KIOSK_NEEDED: ${{ needs.changes.outputs.kiosk }}
           SKIP_REASON: ${{ needs.changes.outputs.reason }}
+          PREPARE_RESULT: ${{ needs.prepare-playwright-image.result }}
           GATE_RESULT: ${{ needs.frontend-gate.result }}
           E2E_RESULT: ${{ needs.frontend-e2e.result }}
           KIOSK_RESULT: ${{ needs.kiosk-e2e.result }}
@@ -357,7 +358,7 @@ jobs:
               exit 0
             fi
           fi
-          echo "::error::Frontend lane failed: changes=$CHANGES_RESULT event=$EVENT_NAME lane_needed=${LANE_NEEDED:-<empty>} kiosk_needed=${KIOSK_NEEDED:-<empty>} reason=${SKIP_REASON:-<empty>} gate=$GATE_RESULT e2e=$E2E_RESULT kiosk=$KIOSK_RESULT."
+          echo "::error::Frontend lane failed: changes=$CHANGES_RESULT event=$EVENT_NAME lane_needed=${LANE_NEEDED:-<empty>} kiosk_needed=${KIOSK_NEEDED:-<empty>} reason=${SKIP_REASON:-<empty>} prepare=$PREPARE_RESULT gate=$GATE_RESULT e2e=$E2E_RESULT kiosk=$KIOSK_RESULT."
           exit 1
 
   frontend-gate:
@@ -387,46 +388,126 @@ jobs:
           VITE_DEPLOYMENT_ENV: production
           VITEST_MAX_WORKERS: "4"
 
+  # Pulls the pinned Playwright image from mcr.microsoft.com ONCE per run and saves it to
+  # the Actions cache, so the frontend and kiosk E2E shards (up to 8 jobs) restore it
+  # instead of all pulling from MCR at the same moment, which stalled every attempt
+  # (#1314). The key carries the Playwright version, so a version bump misses once and
+  # re-warms. A hit does no pull and no save (lookup-only downloads nothing; the save is an
+  # explicit step because a lookup-only restore never saves). Not run on
+  # the self-hosted runner, which keeps the image locally. If this job fails the E2E jobs
+  # are skipped and the `frontend` check fails, rather than 8 shards stalling on MCR too.
+  prepare-playwright-image:
+    name: Prepare Playwright image
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' && vars.PAYROLL_CI_RUNNER != 'asus' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.61.1-noble
+    steps:
+      - name: Look up the cached Playwright image
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/playwright-image-cache
+          key: playwright-docker-image-linux-x64-v1.61.1-noble-v1
+          lookup-only: true
+      - uses: actions/checkout@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Pull Playwright image (bounded, retried)
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 7
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: bash .github/scripts/pull-playwright-image.sh "$PLAYWRIGHT_IMAGE"
+      - name: Save Playwright image for the cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 2
+        run: bash .github/scripts/save-playwright-image.sh "$PLAYWRIGHT_IMAGE" /tmp/playwright-image-cache
+      # Explicit save: a lookup-only restore never saves in its post step.
+      - name: Save Playwright image to the Actions cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/playwright-image-cache
+          key: playwright-docker-image-linux-x64-v1.61.1-noble-v1
+
   # Runs both public/employee Chromium E2E and employee iPhone WebKit E2E inside
-  # the official Playwright container so browsers and system packages are preinstalled
-  # with no apt fetch or Playwright cache churn.
+  # the official Playwright image so browsers and system packages are preinstalled
+  # with no apt fetch or Playwright cache churn. The image is pulled in a bounded,
+  # retried step and the tests run through `docker run` (not the job-level `container:`
+  # option, whose pull has no timeout and no retry: a stalled layer burned 20 minutes
+  # of a merge-queue slot, #1314). Node comes from .node-version on the host and is
+  # mounted into the container; the container runs as the runner's uid so artifacts
+  # and workspace cleanup never meet root-owned files. Each test step has its own
+  # timeout and a Playwright globalTimeout set below its step timeout, so a hung run
+  # fails with Playwright's own report instead of the job kill.
   frontend-e2e:
     name: Frontend E2E (Chromium + WebKit)
-    needs: [changes]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' }}
+    needs: [changes, prepare-playwright-image]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' && (needs.prepare-playwright-image.result == 'success' || needs.prepare-playwright-image.result == 'skipped') }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    # The public lane alone takes about 11 minutes; the iPhone WebKit lane (incl. the
-    # phone-width no-sideways-scroll checks) runs after it.
-    timeout-minutes: 25
-    container:
-      image: mcr.microsoft.com/playwright:v1.61.1-noble
-      options: --ipc=host
+    # The public lane alone takes 8-11 minutes and the iPhone WebKit lane (incl. the
+    # phone-width no-sideways-scroll checks) 2-3 more; the step timeouts below are the
+    # real bounds, this is the backstop (image 8 + public 18 + WebKit 10 + setup).
+    # The run steps `exec` the wrapper so the runner's cancel signal reaches its trap.
+    timeout-minutes: 40
+    env:
+      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.61.1-noble
     defaults:
       run:
         working-directory: web
-        # Container steps default to sh (dash); use bash explicitly.
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Verify Playwright container matches package-lock.json
-        env:
-          PLAYWRIGHT_IMAGE_VERSION: "1.61.1"
-        run: sh ../.github/scripts/check-playwright-container-version.sh "$PLAYWRIGHT_IMAGE_VERSION" package-lock.json
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Verify Playwright image matches package-lock.json
+        env:
+          PLAYWRIGHT_IMAGE_VERSION: "1.61.1"
+        run: sh ../.github/scripts/check-playwright-container-version.sh "$PLAYWRIGHT_IMAGE_VERSION" package-lock.json
       - run: npm ci
+      - name: Restore Playwright image from the Actions cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/playwright-image-cache
+          key: playwright-docker-image-linux-x64-v1.61.1-noble-v1
+      - name: Load or pull Playwright image (bounded, retried)
+        timeout-minutes: 8
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          PLAYWRIGHT_IMAGE_CACHE_DIR: /tmp/playwright-image-cache
+        run: bash ../.github/scripts/pull-playwright-image.sh "$PLAYWRIGHT_IMAGE"
       - name: Public and employee mobile Chromium E2E
-        run: npm run test:e2e:public
+        timeout-minutes: 18
+        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env VITE_AUTH_ENABLED --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:public
         env:
           VITE_AUTH_ENABLED: "false"
           VITE_CLERK_PUBLISHABLE_KEY: ""
+          E2E_GLOBAL_TIMEOUT_MS: "960000"
       - name: Employee mobile WebKit E2E
-        run: npm run test:e2e:employee-webkit
+        timeout-minutes: 10
+        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:employee-webkit
         env:
           VITE_CLERK_PUBLISHABLE_KEY: ""
+          E2E_GLOBAL_TIMEOUT_MS: "480000"
+      - name: Upload frontend E2E failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-e2e-failure-evidence
+          path: |
+            web/test-results
+            web/playwright-report
+          if-no-files-found: warn
+          retention-days: 14
 
   # The redesigned time clock (kiosk spec 11.4): the landing map for every
   # transition, the double/triple-tap matrix, the journeys and the layout and axe
@@ -440,10 +521,12 @@ jobs:
   # and every other event always run it.
   kiosk-e2e:
     name: Kiosk E2E (${{ matrix.project }} ${{ matrix.shard }})
-    needs: [changes]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' && needs.changes.outputs.kiosk != 'false' }}
+    needs: [changes, prepare-playwright-image]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' && needs.changes.outputs.kiosk != 'false' && (needs.prepare-playwright-image.result == 'success' || needs.prepare-playwright-image.result == 'skipped') }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 20
+    # The slowest shards take 10-16 minutes; the step timeouts below are the real
+    # bounds, this is the backstop (pull 8 + test 20 + setup).
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -455,31 +538,45 @@ jobs:
           - { project: kiosk-phone, shard: 3/3 }
           - { project: kiosk-ipad-webkit, shard: 1/2 }
           - { project: kiosk-ipad-webkit, shard: 2/2 }
-    container:
-      image: mcr.microsoft.com/playwright:v1.61.1-noble
-      options: --ipc=host
+    # Pulled and run the same way as frontend-e2e; see the comment there.
+    env:
+      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.61.1-noble
     defaults:
       run:
         working-directory: web
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Verify Playwright container matches package-lock.json
-        env:
-          PLAYWRIGHT_IMAGE_VERSION: "1.61.1"
-        run: sh ../.github/scripts/check-playwright-container-version.sh "$PLAYWRIGHT_IMAGE_VERSION" package-lock.json
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Verify Playwright image matches package-lock.json
+        env:
+          PLAYWRIGHT_IMAGE_VERSION: "1.61.1"
+        run: sh ../.github/scripts/check-playwright-container-version.sh "$PLAYWRIGHT_IMAGE_VERSION" package-lock.json
       - run: npm ci
+      - name: Restore Playwright image from the Actions cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/playwright-image-cache
+          key: playwright-docker-image-linux-x64-v1.61.1-noble-v1
+      - name: Load or pull Playwright image (bounded, retried)
+        timeout-minutes: 8
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          PLAYWRIGHT_IMAGE_CACHE_DIR: /tmp/playwright-image-cache
+        run: bash ../.github/scripts/pull-playwright-image.sh "$PLAYWRIGHT_IMAGE"
       - name: Kiosk E2E
-        run: npx playwright test --project="${{ matrix.project }}" --shard="${{ matrix.shard }}"
+        timeout-minutes: 20
+        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env E2E_KIOSK_ONLY --env VITE_AUTH_ENABLED --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npx playwright test --project="${{ matrix.project }}" --shard="${{ matrix.shard }}"
         env:
           E2E_KIOSK_ONLY: "1"
           VITE_AUTH_ENABLED: "false"
           VITE_CLERK_PUBLISHABLE_KEY: ""
+          E2E_GLOBAL_TIMEOUT_MS: "1080000"
       - name: Upload kiosk failure evidence
         if: failure()
         uses: actions/upload-artifact@v4
