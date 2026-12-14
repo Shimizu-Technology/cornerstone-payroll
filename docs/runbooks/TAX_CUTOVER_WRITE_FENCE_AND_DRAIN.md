@@ -1,5 +1,7 @@
 # Tax cutover: write fence, upload drain, and legacy URL switch
 
+> **Going live?** Follow the [p4.08 live cutover runbook](TAX_LIVE_CUTOVER_P4_08.md) for production order and rollback. Keep portal email off until Step 12. Use this page for the p4.07 rehearsal and fence details.
+
 This runbook moves one accounting/tax firm from cornerstone-tax to Payroll Tax Practice (Phase 4, p4.06). It covers the two-step write fence on cornerstone-tax, the final data delta, the static site and legacy redirects, and the client portal invitations.
 
 Run it with one operator at the keyboard and one reviewer reading along. Write each step's start time, result and evidence in the cutover log. Never paste a client's name, email, return data or invite link into the log, a ticket or chat. Counts and record IDs only.
@@ -14,7 +16,7 @@ Have all of these ready before Step A. Any missing item means the window doesn't
 - **Organization.** The firm's Payroll organization is active and not a demo. `org.tax_practice.workspace` is on. An active `tax_practice_counsel` compliance clearance exists. The firm has a `portal_host_label`.
 - **People.** At least one firm admin holds an active Tax admin grant (`tax_role: "admin"`). This is the `actor` for the campaign below.
 - **Website.** Website publishing is on for the organization. `WEBSITE_PUBLISHER`, `TENANT_SITES_BASE_DOMAIN`, `WEBSITE_PUBLIC_API_ORIGIN` and `FRONTEND_URL` are set on the Payroll web service. Each origin is a plain `https://` origin.
-- **Email.** Portal email delivery is on (`PORTAL_EMAIL_NOTIFICATIONS_ENABLED=true`) and the sender is configured.
+- **Email.** Verify the sender configuration in advance. Keep `PORTAL_EMAIL_NOTIFICATIONS_ENABLED=false` through Step 11. Enable delivery only in Step 12 after the staff and portal smoke checks pass.
 - **Notice.** The firm's staff know when the window starts and that the old app becomes read-only.
 
 ## Isolated rehearsal
@@ -80,14 +82,16 @@ If parity isn't green or the backfill fails, stop and roll back (below). Don't k
 
 Until the point of no return, cornerstone-tax is still the system of record.
 
-1. Set `TAX_WRITE_FENCE_STAGE=off` on cornerstone-tax and deploy. Staff and clients can work in it again. (Background upload and status emails skipped during the fence were dropped, not queued, so they are not replayed.)
-2. Leave the Payroll rows as they are. A later run finds them by legacy ID and updates them.
-3. Don't publish the static site and don't send portal invitations.
-4. Record why you rolled back and pick a new window.
+1. Follow the [p4.08 rollback checklist](TAX_LIVE_CUTOVER_P4_08.md#rollback-decision). Hold Payroll traffic and confirm no publication, invitation or live business write has occurred or is pending.
+2. Turn off the cutover switches in Payroll, including `org.tax_practice.native_clock_master`, `org.tax_practice.public_intake`, `org.tax_practice.client_portal` and `org.tax_practice.workspace`. Verify Payroll can no longer accept new work before reopening the legacy app.
+3. Set `TAX_WRITE_FENCE_STAGE=off` on cornerstone-tax and deploy. Verify reads and writes before returning staff and clients. Background notifications skipped during the fence will not replay.
+4. Keep the imported rows for reconciliation on retry. Record the failed gate and pick a new window.
 
 ## Point of no return
 
-You pass the point of no return when you publish the static site with the legacy redirects, or send the first portal invitation, whichever comes first. After that, clients and staff are in Payroll. Rolling back would mean rerunning the migration in reverse, which this runbook doesn't cover. Get the reviewer's go-ahead before crossing it.
+Run the read-only J2 and J3 smoke checks and get reviewer approval before publication. Rollback ends at the earliest of publication of the static site with legacy redirects, the first portal invitation sent or the first live Payroll Tax business write.
+
+From then on, **forward-fix only**. Keep cornerstone-tax read-only at `TAX_WRITE_FENCE_STAGE=locked`. Never replay a snapshot over live work or migrate in reverse.
 
 ## Publish the static site and legacy redirects
 
@@ -114,7 +118,7 @@ After the job finishes, check on the live site:
 1. Each of the five pages loads, along with `/sitemap.xml` and `/robots.txt`.
 2. `/admin/clients/<a known legacy client ID>` lands on that client in Payroll after sign-in.
 3. `/admin/clients/999999999` lands on the client list, the same answer an unknown ID always gets.
-4. `/staff/sign-in?return_to=/admin/returns/<a known legacy return ID>` lands on that return after sign-in. If the query string doesn't reach the redirector, the static host isn't forwarding query parameters. The visitor still lands on Tax home, so record it and carry on.
+4. `/staff/sign-in?return_to=/admin/returns/<a known legacy return ID>` lands on that return after sign-in. If the static host drops the query but the visitor reaches Tax home (`/tax`), continue the cutover and log a follow-up to fix query forwarding on the static host.
 5. `/portal/returns/<a known legacy return ID>` lands on the firm's portal.
 
 All of these answers are `302`, so a later fix takes effect for visitors right away.
@@ -131,7 +135,7 @@ report = TaxMigration::PortalOnboardingCampaign.new(organization: organization, 
 report.counts   # e.g. { "ready" => N, "no_email" => N, "staged" => N }
 ```
 
-Then send it:
+Only in Step 12, after smoke checks pass, set `PORTAL_EMAIL_NOTIFICATIONS_ENABLED=true`, repeat the dry run and verify the counts before sending.
 
 ```ruby
 report = TaxMigration::PortalOnboardingCampaign.new(
