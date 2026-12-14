@@ -378,6 +378,10 @@ module Api
           @pay_period.with_lock(requires_new: true) do
             @pay_period.ensure_deletable!
             PayrollImportRecord.where(pay_period_id: @pay_period.id).delete_all
+            # A "next pay period not ready" reminder is keyed by its cycle
+            # dates, so it keeps its delivery history without the draft.
+            PayrollReminderLog.where(pay_period_id: @pay_period.id, reminder_type: PayrollReminderService::PAY_PERIOD_NOT_READY_TYPE)
+              .update_all(pay_period_id: nil, updated_at: Time.current)
             @pay_period.destroy!
           end
           head :no_content

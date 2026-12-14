@@ -2073,9 +2073,11 @@ export const payPeriodsApi = {
       { reason },
       { companyId }
     ),
-  publishAireCalendar: (id: number) =>
+  publishAireCalendar: (id: number, companyId?: number) =>
     api.post<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState; created: boolean }>(
-      `/admin/pay_periods/${id}/aire_payroll_calendar/publish`
+      `/admin/pay_periods/${id}/aire_payroll_calendar/publish`,
+      undefined,
+      companyId === undefined ? {} : { companyId }
     ),
   refreshAireCalendar: (id: number): Promise<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState }> =>
     api.post<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState }>(
@@ -7148,6 +7150,12 @@ export interface PayrollReminderLog {
   reminder_type: string;
   sent_at: string;
   recipients_snapshot: string[];
+  /** A "next pay period not ready" email is attempted once per recipient and never resent. */
+  not_delivered_recipients?: string[];
+  /** The send's answer was lost, so the email may or may not have arrived. */
+  delivery_unknown_recipients?: string[];
+  /** Not sent: the period became ready, or the address was removed, before its turn. */
+  skipped_recipients?: { not_needed: string[]; removed: string[] };
   expected_pay_date: string | null;
   /** Payday a files_due / approval_due reminder was sent for; kept if the pay period's payday changes later. */
   scheduled_pay_date?: string | null;

@@ -16,6 +16,7 @@ const apiMocks = vi.hoisted(() => ({
   payScheduleGet: vi.fn(),
   paydayProposal: vi.fn((): Promise<unknown> => Promise.resolve({ payday_decision: null })),
   payPeriodCreate: vi.fn(),
+  readiness: vi.fn((): Promise<unknown> => Promise.resolve({ data: [], meta: { lead_days: 5 } })),
   payPeriodUpdate: vi.fn(),
   payPeriodDelete: vi.fn(),
   runPayroll: vi.fn(),
@@ -25,6 +26,8 @@ const apiMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ hasCapability: () => true, user: { company_capabilities: {} }, isLoading: false }) }));
+
+vi.mock('@/services/clientInbox', () => ({ clientInboxApi: { payPeriodReadiness: apiMocks.readiness } }));
 
 vi.mock('@/contexts/CompanyContext', () => ({
   useCompany: () => ({
@@ -678,6 +681,88 @@ describe('PayPeriods final paycheck query parameters', () => {
     expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('2026-11-01');
     expect((screen.getByRole('checkbox', { name: /Include ordinary base salary/ }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByRole('checkbox', { name: /Include recurring employee setup/ }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it.each([
+    ['flips an AIRE warning to Publish cutoff', 'needs_publication', 'Publish cutoff'],
+    ['clears a native timekeeping warning', null, null],
+  ] as const)('after Create pay run succeeds, %s', async (_label, nextState, nextButton) => {
+    const alert = {
+      key: '11:2026-11-16:2026-11-30', company_id: 11, company_name: 'Coral Reef Cleaning', source_kind: nextState ? 'calendar_source' : 'native_timekeeping',
+      source_name: nextState ? 'AIRE time tracking' : 'Timekeeping', state: 'needs_pay_run', publication_status: 'none', recovery: null, start_date: '2026-11-16', end_date: '2026-11-30',
+      pay_date: '2026-12-15', cutoff_at: '2026-12-07T17:00:00+10:00', warn_from: '2026-12-02T17:00:00+10:00', lead_days: 5, pay_period_id: null,
+      dates_provisional: true, create_blocked: false, schedule_blocker: null, publish_blocker: null, publication_error: null, connected_payroll_enabled: true, can_publish: false,
+    };
+    apiMocks.readiness.mockReset();
+    apiMocks.payPeriodCreate.mockReset();
+    apiMocks.paydayProposal.mockResolvedValue({ payday_decision: null });
+    apiMocks.readiness
+      .mockResolvedValueOnce({ data: [alert], meta: { lead_days: 5 } })
+      .mockResolvedValueOnce({ data: nextState ? [{ ...alert, state: nextState, pay_period_id: 99, dates_provisional: false, can_publish: true }] : [], meta: { lead_days: 5 } });
+    apiMocks.payPeriodCreate.mockResolvedValue({ pay_period: { id: 99 } });
+    render(
+      <MemoryRouter initialEntries={['/companies/11/pay-runs?new_regular=2026-11-16_2026-11-30_2026-12-15']}>
+        <PayPeriods />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('button', { name: 'Create pay run' })).toBeTruthy();
+    const form = await screen.findByRole('dialog', { name: /New Pay Period|Create Pay Period/ });
+    fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
+
+    await waitFor(() => expect(apiMocks.payPeriodCreate).toHaveBeenCalledWith(expect.objectContaining({ start_date: '2026-11-16', end_date: '2026-11-30' }), false));
+    await waitFor(() => expect(apiMocks.readiness).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Create pay run' })).toBeNull());
+    if (nextButton) expect(screen.getByRole('button', { name: nextButton })).toBeTruthy();
+    else expect(screen.queryByText(/not ready/)).toBeNull();
+  });
+
+  // Round 4 item 1: only a regular run marks its cycle created.
+  it('keeps Create pay run for the cycle after a bonus run for the same dates', async () => {
+    apiMocks.readiness.mockReset();
+    apiMocks.payPeriodCreate.mockReset();
+    apiMocks.paydayProposal.mockResolvedValue({ payday_decision: null });
+    const alert = {
+      key: '11:2026-11-16:2026-11-30', company_id: 11, company_name: 'Coral Reef Cleaning', source_kind: 'calendar_source', source_name: 'AIRE time tracking',
+      state: 'needs_pay_run', publication_status: 'none', recovery: null, start_date: '2026-11-16', end_date: '2026-11-30', pay_date: '2026-12-15',
+      cutoff_at: '2026-12-07T17:00:00+10:00', warn_from: '2026-12-02T17:00:00+10:00', lead_days: 5, pay_period_id: null, dates_provisional: true,
+      create_blocked: false, create_prerequisite: null, schedule_blocker: null, publish_blocker: null, publication_error: null, connected_payroll_enabled: true, can_publish: false,
+    };
+    let resolveRefresh!: (value: unknown) => void;
+    apiMocks.readiness
+      .mockResolvedValueOnce({ data: [alert], meta: { lead_days: 5 } })
+      .mockImplementationOnce(() => new Promise(resolve => { resolveRefresh = resolve; }));
+    apiMocks.payPeriodCreate.mockResolvedValue({ pay_period: { id: 99 } });
+    render(
+      <MemoryRouter initialEntries={['/companies/11/pay-runs?new_regular=2026-11-16_2026-11-30_2026-12-15']}>
+        <PayPeriods />
+      </MemoryRouter>,
+    );
+    const form = await screen.findByRole('dialog', { name: /New Pay Period|Create Pay Period/ });
+    fireEvent.change(within(form).getByLabelText('Run purpose'), { target: { value: 'bonus' } });
+    fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
+
+    await waitFor(() => expect(apiMocks.payPeriodCreate).toHaveBeenCalledWith(expect.objectContaining({ run_purpose: 'bonus' }), false));
+    await waitFor(() => expect(apiMocks.readiness).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('button', { name: 'Create pay run' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Pay run created' })).toBeNull();
+    await act(async () => { resolveRefresh({ data: [alert], meta: { lead_days: 5 } }); });
+  });
+
+  it('opens a regular pay run with the scheduled dates from a not-ready warning', async () => {
+    render(
+      <MemoryRouter initialEntries={['/companies/11/pay-runs?new_regular=2026-11-16_2026-11-30_2026-12-15&year=2026']}>
+        <LocationQuery />
+        <PayPeriods />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(screen.getByLabelText('PayPeriods query').textContent).toBe('?year=2026'));
+    expect((screen.getByLabelText('Run purpose') as HTMLSelectElement).value).toBe('regular');
+    expect((screen.getByLabelText('Start Date') as HTMLInputElement).value).toBe('2026-11-16');
+    expect((screen.getByLabelText('End Date') as HTMLInputElement).value).toBe('2026-11-30');
+    expect((screen.getByLabelText('Pay Date') as HTMLInputElement).value).toBe('2026-12-15');
+    expect(screen.getByText('Dates from this client’s confirmed pay schedule. Check them, then create the pay run.')).toBeTruthy();
   });
 });
 
