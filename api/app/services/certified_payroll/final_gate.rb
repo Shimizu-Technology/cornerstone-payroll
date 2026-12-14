@@ -234,8 +234,11 @@ module CertifiedPayroll
       return if lines_for(item).any?
 
       # A supplemental correction holds deltas, so the corrected paycheck is the
-      # original plus its active supplementals (BUILD_PLAN §1.4).
-      ordinary = corrected_worked_hours(item).positive? || item.employment_type == "salary"
+      # original plus its active or pending supplementals, including the one
+      # being issued (BUILD_PLAN §1.4; review round 1, Gemini 2). The latest
+      # one carries the corrected employment type.
+      chain = [ item ] + active_supplementals(item).sort_by(&:id)
+      ordinary = corrected_worked_hours(item).positive? || chain.last.employment_type == "salary"
       return if switch_on? && !ordinary
 
       "#{name(employee_id)}'s pay on this correction replaces certified pay. Turn certified payroll back on and recalculate #{name(employee_id)}."
@@ -294,8 +297,11 @@ module CertifiedPayroll
       end
       return false unless expected.sort == actual.sort
 
-      PayrollEarningsRounding.validate!(item)
-      true
+      # Gross and net tie to the saved rows for every certified paycheck,
+      # whatever its calculation record says (review round 1, GPT 2).
+      non_taxable = earnings.select { |row| row.category.in?(PayrollEarningsRounding::NON_TAXABLE_CATEGORIES) }.sum(ZERO) { |row| row.amount.to_d }
+      taxable = earnings.reject { |row| row.category.in?(PayrollEarningsRounding::NON_TAXABLE_CATEGORIES) }.sum(ZERO) { |row| row.amount.to_d }
+      taxable == item.gross_pay.to_d && item.gross_pay.to_d + non_taxable - item.total_deductions.to_d == item.net_pay.to_d
     rescue RateResolver::Error, CalculationError, ArgumentError
       false
     end
@@ -311,7 +317,7 @@ module CertifiedPayroll
         end
         next if line.applied_basic_rate.to_d >= floor
 
-        return "#{name(employee_id)}'s pay rate #{format('%.2f', line.applied_basic_rate)} on #{CertifiedPayroll::LongDate.call(line.work_date)} " \
+        return "#{name(employee_id)}'s pay rate #{EarningRows.rate_text(line.applied_basic_rate)} on #{CertifiedPayroll::LongDate.call(line.work_date)} " \
           "is below the #{format('%.2f', floor)} minimum wage. Choose a different pay rate for these hours."
       end
       nil

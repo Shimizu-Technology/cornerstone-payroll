@@ -71,6 +71,11 @@ module CertifiedPayroll
 
         existing = CertifiedPayrollTimeEntry.where(company_id: locked.id, pay_period_id: period.id, employee_id: employee_ids)
         before = existing.in_day_order.map { |entry| summary(entry) }
+        incoming = batch.attributes_for_insert(company: locked, actor: actor, source_type: source_type).map { |attrs| summary(CertifiedPayrollTimeEntry.new(attrs)) }
+        # An unchanged save writes nothing, so saved certified lines (which
+        # cascade from their entries) stay with a calculated run (review round 1).
+        next [ existing.in_day_order.to_a, batch ] if incoming.sort_by(&:to_a) == before.sort_by(&:to_a)
+
         entries = begin
           CertifiedPayrollTimeEntry.transaction(requires_new: true) do
             existing.delete_all

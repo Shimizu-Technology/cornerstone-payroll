@@ -25,7 +25,9 @@ module CertifiedPayroll
   class OvertimeWeek
     ZERO = BigDecimal("0")
     STATUTORY = BigDecimal("40")
-    Member = Data.define(:run, :hours, :certified_hours, :covered)
+    # negative: a regular or overtime component below zero after netting.
+    # days: certified hours by work date, for a daily threshold.
+    Member = Data.define(:run, :hours, :certified_hours, :covered, :negative, :days)
 
     def self.weeks_overlapping(run)
       (run.start_date..run.end_date).map { |date| week_start(run, date) }.uniq.sort
@@ -46,7 +48,7 @@ module CertifiedPayroll
     def problem
       return unless evidence?
 
-      negative_message || g5_message || g6_message
+      negative_message || g5_message || daily_message || g6_message
     end
 
     private
@@ -65,7 +67,8 @@ module CertifiedPayroll
     end
 
     def entries
-      @entries ||= CertifiedPayrollTimeEntry.where(company_id: @company.id, employee_id: @employee_id, workweek_started_on: @week,
+      # By work date in the current workweek, the same definition WeeklyCalculation uses.
+      @entries ||= CertifiedPayrollTimeEntry.where(company_id: @company.id, employee_id: @employee_id, work_date: @week..@week_end,
         pay_period_id: included_runs.select(:id)).includes(:project, :pay_period).to_a
     end
 
@@ -80,7 +83,7 @@ module CertifiedPayroll
 
     def frozen_lines
       @frozen_lines ||= PayrollItemCertifiedLine.joins(:payroll_item)
-        .where(company_id: @company.id, employee_id: @employee_id, workweek_started_on: @week)
+        .where(company_id: @company.id, employee_id: @employee_id, work_date: @week..@week_end)
         .where(payroll_items: { payroll_reversed_at: nil, pay_period_id: included_runs.select(:id) }).to_a
     end
 
@@ -113,21 +116,40 @@ module CertifiedPayroll
         (run.committed_at.nil? && !run.committed? && live_entries(run.id).any?)
     end
 
-    def certified_hours_of(item)
+    # What a delegating paycheck pays in this week, as [work_date, hours] pairs:
+    # current entries on an uncommitted run while they count; otherwise (a
+    # committed run, or the switch turned off before commit) its saved lines,
+    # so a certified paycheck never reads as 0 hours (review round 1, Gemini 1).
+    def certified_days_of(item)
       run = run_of(item)
-      if run.committed_at.nil? && !run.committed?
-        live_entries(run.id).sum(ZERO, &:hours_worked)
+      live = run.committed_at.nil? && !run.committed? ? live_entries(run.id) : []
+      return live.map { |entry| [ entry.work_date, entry.hours_worked.to_d ] } if live.any?
+
+      frozen_lines.select { |line| line.payroll_item_id == item.id }.map { |line| [ line.work_date, line.hours_worked.to_d ] }
+    end
+
+    # [regular, overtime] for one paycheck: bucket sums on an original with
+    # buckets, else the scalar fields (a supplemental holds signed deltas).
+    def worked_parts(item)
+      if item.correction_for_payroll_item_id.nil? && item.wage_rate_hours.present?
+        [ item.wage_rate_hours.sum(ZERO) { |entry| BigDecimal(entry["regular_hours"].to_s) },
+          item.wage_rate_hours.sum(ZERO) { |entry| BigDecimal(entry["overtime_hours"].to_s) } ]
       else
-        frozen_lines.select { |line| line.payroll_item_id == item.id }.sum(ZERO) { |line| line.hours_worked.to_d }
+        [ BigDecimal(item.hours_worked.to_s), BigDecimal(item.overtime_hours.to_s) ]
       end
     end
 
-    def worked(item)
-      if item.correction_for_payroll_item_id.nil? && item.wage_rate_hours.present?
-        item.wage_rate_hours.sum(ZERO) { |entry| BigDecimal(entry["regular_hours"].to_s) + BigDecimal(entry["overtime_hours"].to_s) }
-      else
-        BigDecimal(item.hours_worked.to_s) + BigDecimal(item.overtime_hours.to_s)
-      end
+    # Regular and overtime are netted separately across a chain and floored
+    # separately, so negative regular hours never offset overtime or another
+    # paycheck's hours (§5.2, review round 1, GPT 3).
+    def ordinary_member(run, items)
+      regular, overtime = items.map { |item| worked_parts(item) }.transpose.map { |parts| parts.sum(ZERO) }
+      Member.new(run: run, hours: [ regular, ZERO ].max + [ overtime, ZERO ].max, certified_hours: ZERO, covered: false,
+        negative: regular.negative? || overtime.negative?, days: {})
+    end
+
+    def days_hash(pairs)
+      pairs.each_with_object(Hash.new(ZERO)) { |(date, hours), sums| sums[date] += hours }
     end
 
     def covered_entries?(list)
@@ -142,13 +164,14 @@ module CertifiedPayroll
         chains = originals.map do |original|
           run = run_of(original)
           if delegates?(original)
-            hours = certified_hours_of(original)
+            days = certified_days_of(original)
+            hours = days.sum(ZERO) { |_, value| value }
+            # A certified paycheck stays a covered G6 member whatever its live hours read.
             covered = covered_entries?(live_entries(run.id)) ||
               frozen_lines.any? { |line| line.payroll_item_id == original.id && line.project_regime_ids.any? }
-            Member.new(run: run, hours: hours, certified_hours: hours, covered: covered)
+            Member.new(run: run, hours: hours, certified_hours: hours, covered: covered, negative: false, days: days_hash(days))
           else
-            effective = worked(original) + supplementals_of(original).sum(ZERO) { |item| worked(item) }
-            Member.new(run: run, hours: effective, certified_hours: ZERO, covered: false)
+            ordinary_member(run, [ original ] + supplementals_of(original))
           end
         end
         chains + orphan_members + no_paycheck_members
@@ -167,8 +190,7 @@ module CertifiedPayroll
         period = PayPeriod.find(original.pay_period_id)
         next unless period.start_date <= @week_end && period.end_date >= @week
 
-        net = [ group.sum(ZERO) { |item| worked(item) }, ZERO ].max
-        Member.new(run: period, hours: net, certified_hours: ZERO, covered: false)
+        ordinary_member(period, group)
       end
     end
 
@@ -180,30 +202,55 @@ module CertifiedPayroll
         next if live.empty?
 
         hours = live.sum(ZERO, &:hours_worked)
-        Member.new(run: live.first.pay_period, hours: hours, certified_hours: hours, covered: covered_entries?(live))
+        Member.new(run: live.first.pay_period, hours: hours, certified_hours: hours, covered: covered_entries?(live), negative: false,
+          days: days_hash(live.map { |entry| [ entry.work_date, entry.hours_worked.to_d ] }))
       end
     end
 
     def negative_message
-      member = members.find { |candidate| candidate.hours.negative? }
+      member = members.find(&:negative)
       return unless member
 
       "#{name} has negative hours on the #{label(member.run)} payroll. Negative hours can't offset hours worked on another payroll."
     end
 
-    def threshold
-      keys_by_date = entries.select { |entry| entry.project && live_entries(entry.pay_period_id).include?(entry) }.flat_map do |entry|
+    # Each (regime, work date) on the week's covered certified hours.
+    def regime_dates
+      @regime_dates ||= begin
+        keys_by_date = entries.select { |entry| entry.project && live_entries(entry.pay_period_id).include?(entry) }.flat_map do |entry|
         CertifiedPayrollProjectRegime.where(company_id: @company.id, project_id: entry.project_id, effective_on: ..entry.work_date)
           .where("ends_on IS NULL OR ends_on >= ?", entry.work_date).pluck(:regime_key).map { |key| [ key, entry.work_date ] }
       end
-      keys_by_date += frozen_lines.flat_map { |line| Array(line.regime_floors).map { |floor| [ floor["regime_key"], line.work_date ] } }
-      values = keys_by_date.uniq.filter_map do |regime_key, date|
-        value = Rules.for(regime_key, on: date).params["weekly_ot_threshold_hours"]
+        keys_by_date += frozen_lines.flat_map { |line| Array(line.regime_floors).map { |floor| [ floor["regime_key"], line.work_date ] } }
+        keys_by_date.uniq
+      end
+    end
+
+    def rule_values(param)
+      regime_dates.filter_map do |regime_key, date|
+        value = Rules.for(regime_key, on: date).params[param]
         BigDecimal(value.to_s) unless value.nil?
       rescue Rules::NotFound
         nil
       end
-      [ *values, STATUTORY ].min
+    end
+
+    def threshold
+      [ *rule_values("weekly_ot_threshold_hours"), STATUTORY ].min
+    end
+
+    # §5.2 G5: when a rule set in force sets a daily threshold, no day's
+    # certified hours may exceed it (review round 1, GPT 4).
+    def daily_message
+      daily = rule_values("daily_ot_threshold_hours").min
+      return unless daily
+
+      totals = members.each_with_object(Hash.new(ZERO)) { |member, sums| member.days.each { |date, hours| sums[date] += hours } }
+      date, hours = totals.sort.find { |_, value| value > daily }
+      return unless date
+
+      "#{name} worked #{format('%.2f', hours)} hours on #{CertifiedPayroll::LongDate.call(date)}, over the #{format('%.2f', daily)}-hour " \
+        "daily overtime threshold. Overtime on certified payroll isn't available yet, so this payroll can't be approved."
     end
 
     def g5_message

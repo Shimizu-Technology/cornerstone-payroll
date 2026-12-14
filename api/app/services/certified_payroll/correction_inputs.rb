@@ -39,33 +39,48 @@ module CertifiedPayroll
       raise error_class, LEAVE_IN_BUCKETS if leave_changed_in_buckets?(item, inputs)
     end
 
+    OMITTED = Object.new.freeze
+
+    # The submitted buckets, OMITTED when the correction doesn't send them.
+    # An explicit nil or empty list is a submission of no buckets, so it's
+    # compared like any other (review round 1, GPT 5).
     def submitted_buckets(inputs)
-      return inputs[:wage_rate_hours] if inputs.key?(:wage_rate_hours)
+      return Array(inputs[:wage_rate_hours]) if inputs.key?(:wage_rate_hours)
 
       columns = inputs[:custom_columns_data]
-      return unless columns.is_a?(Hash)
+      return OMITTED unless columns.is_a?(Hash)
 
       columns = columns.stringify_keys
-      columns["wage_rate_hours"] if columns.key?("wage_rate_hours")
+      columns.key?("wage_rate_hours") ? Array(columns["wage_rate_hours"]) : OMITTED
     end
 
-    def buckets_changed?(item, buckets)
-      return false if buckets.nil?
+    # Each bucket by identity with its rate and hours, leaving out empty ones.
+    def normalized_buckets(list)
+      Array(list).filter_map do |entry|
+        entry = entry.to_h.stringify_keys
+        hours = %w[regular_hours overtime_hours holiday_hours pto_hours].map { |key| decimal(entry[key]) }
+        next if hours.all?(&:zero?)
 
-      worked = ->(list) { PayrollItem.certified_worked_hours(0, 0, { "wage_rate_hours" => Array(list).map { |entry| entry.to_h.stringify_keys } }).last }
-      worked.call(buckets) != worked.call(item.wage_rate_hours)
+        [ (entry["employee_wage_rate_id"].presence || entry["source_bucket_key"].presence || entry["label"]).to_s, decimal(entry["rate"]), *hours ]
+      end.sort
+    end
+
+    # Worked hours or rates in the buckets changed. Identities and rates are
+    # compared too, so a bucket can't be repriced or dropped through a correction.
+    def buckets_changed?(item, buckets)
+      return false if buckets.equal?(OMITTED)
+
+      submitted = normalized_buckets(buckets)
+      original = normalized_buckets(item.wage_rate_hours)
+      worked = ->(rows) { rows.map { |identity, rate, regular, overtime, _holiday, _pto| [ identity, rate, regular, overtime ] } }
+      worked.call(submitted) != worked.call(original) || submitted.map(&:first) != original.map(&:first)
     end
 
     def leave_in_buckets_changed?(item, buckets)
-      return false if buckets.nil?
+      return false if buckets.equal?(OMITTED)
 
-      leave = lambda do |list|
-        Array(list).map(&:to_h).map(&:stringify_keys).map do |entry|
-          [ (entry["employee_wage_rate_id"].presence || entry["source_bucket_key"].presence || entry["label"]).to_s,
-            decimal(entry["holiday_hours"]), decimal(entry["pto_hours"]) ]
-        end.reject { |_, holiday, pto| holiday.zero? && pto.zero? }.sort
-      end
-      leave.call(buckets) != leave.call(item.wage_rate_hours)
+      leave = ->(rows) { rows.map { |identity, rate, _regular, _overtime, holiday, pto| [ identity, rate, holiday, pto ] } }
+      leave.call(normalized_buckets(buckets)) != leave.call(normalized_buckets(item.wage_rate_hours))
     end
 
     def decimal(value)

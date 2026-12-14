@@ -23,8 +23,6 @@ RSpec.describe "Certified payroll FinalGate (CP-1.3a §10 C-G)" do
 
   def private_week(days, hours) = week(days, hours, project: nil, classification: nil)
 
-  def approve_error(target) = -> { certified_approve!(target, admin) }
-
   def void!(target)
     PayPeriodCorrectionService.void!(authorization: rollback, pay_period: target.reload, actor: admin, reason: "Synthetic void",
       acknowledge_later_runs: true)
@@ -53,55 +51,55 @@ RSpec.describe "Certified payroll FinalGate (CP-1.3a §10 C-G)" do
       certified_calculate!(run, worker)
       rate = CertifiedPayrollWdRate.find_by!(classification: j2.fetch(:carpenter))
       rate.update!(fringe_hourly_rate: "1.50")
-      expect(approve_error(run)).to raise_error(gate_error, stale)
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error, stale)
       certified_calculate!(run, worker)
-      expect(approve_error(run)).not_to raise_error
+      expect { certified_approve!(run, admin) }.not_to raise_error
 
       PayPeriodLifecycleService.new(pay_period: run.reload, actor: admin).unapprove!(reason: "Change the hours after approval")
       CertifiedPayrollTimeEntry.where(pay_period: run).first.update!(hours_worked: 7)
-      expect(approve_error(run)).to raise_error(gate_error, stale)
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error, stale)
       certified_calculate!(run, worker)
 
       certified_layer!(j2.fetch(:project), admin, regime_key: "govguam_ch55", effective_on: Date.new(2026, 6, 1))
-      expect(approve_error(run)).to raise_error(gate_error, stale)
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error, stale)
     end
 
     it "C1 blocks a pay-basis change with the pay-type message" do
       certified_calculate!(run, worker)
       EmployeeCompensationChangeService.new(employee: worker, actor: admin, source: "staff", reason: "Moved to salary",
         effective_on: "2026-06-01", basis: { employment_type: "salary" }, pay_rate: 52_000).call!
-      expect(approve_error(run)).to raise_error(gate_error, /Joaquin Cruz, who is paid salary/)
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error, /Joaquin Cruz, who is paid salary/)
     end
 
     it "C2 blocks a stray ordinary row and a deleted cash fringe row with gross and net reduced to match" do
       item = certified_calculate!(run, worker)
       item.payroll_item_earnings.create!(category: "regular", label: "Regular Pay", hours: 0, rate: 15, amount: 0)
-      expect(approve_error(run)).to raise_error(gate_error, stale)
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error, stale)
 
       item = certified_calculate!(run, worker)
       fringe = item.payroll_item_earnings.find_by!(category: "prevailing_wage_cash_fringe")
       fringe.destroy!
       item.update_columns(gross_pay: item.gross_pay - 50, net_pay: item.net_pay - 50)
       expect { PayrollEarningsRounding.validate!(item.reload) }.not_to raise_error
-      expect(approve_error(run)).to raise_error(gate_error, stale)
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error, stale)
     end
 
     it "C3 blocks a marked paycheck once the switch is off, with the way out" do
       certified_calculate!(run, worker)
       close_certified_switch!(company, admin)
-      expect(approve_error(run)).to raise_error(gate_error, "Turn certified payroll back on, or reset certified pay for Joaquin Cruz.")
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error, "Turn certified payroll back on, or reset certified pay for Joaquin Cruz.")
     end
 
     it "C4 blocks entries with no paycheck, and the default roster includes certified employees" do
       other = create(:employee, company: company, first_name: "Ana", last_name: "Reyes")
       certified_entries!(run, other, admin, week([ 8 ], 8))
       certified_calculate!(run, worker)
-      expect(approve_error(run)).to raise_error(gate_error,
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error,
         "Ana Reyes has certified hours on this payroll but no paycheck. Add Ana Reyes to the payroll and calculate it.")
       expect(PayPeriodDefaultRoster.new(run.reload).employee_ids).to include(worker.id, other.id)
       run.pay_period_excluded_employees.create!(employee: other, excluded_by: admin)
       expect(PayPeriodDefaultRoster.new(run.reload).employee_ids).not_to include(other.id)
-      expect(approve_error(run)).to raise_error(gate_error, /Ana Reyes has certified hours on this payroll but no paycheck/)
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error, /Ana Reyes has certified hours on this payroll but no paycheck/)
     end
   end
 
@@ -110,9 +108,9 @@ RSpec.describe "Certified payroll FinalGate (CP-1.3a §10 C-G)" do
       certified_entries!(run, worker, admin, week(8..12, 8))
       certified_calculate!(run, worker)
       run.update_columns(start_date: Date.new(2026, 6, 9), end_date: Date.new(2026, 6, 15))
-      expect(approve_error(run)).to raise_error(gate_error, /Certified hours on June 8, 2026 fall outside/)
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error, /Certified hours on June 8, 2026 fall outside/)
       run.update_columns(start_date: Date.new(2026, 6, 7), end_date: Date.new(2026, 6, 20))
-      expect(approve_error(run)).to raise_error(gate_error, /requires weekly pay, but this pay period runs 14 days/)
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error, /requires weekly pay, but this pay period runs 14 days/)
     end
 
     context "with a biweekly 5801 project" do
@@ -130,7 +128,7 @@ RSpec.describe "Certified payroll FinalGate (CP-1.3a §10 C-G)" do
       it "D3 blocks once a Ch. 55 layer is added after calculation" do
         certified_calculate!(biweekly, worker)
         CertifiedPayroll::Setup.add_regime!(project: project, actor: admin, attrs: { regime_key: "govguam_ch55", effective_on: "2026-06-01" })
-        expect(approve_error(biweekly)).to raise_error(gate_error, /Ch\. 55|requires weekly pay/)
+        expect { certified_approve!(biweekly, admin) }.to raise_error(gate_error, /Ch\. 55|requires weekly pay/)
       end
 
       it "D4 doesn't block weekly pay for an H-2B layer, at entry or at the gate" do
@@ -163,13 +161,13 @@ RSpec.describe "Certified payroll FinalGate (CP-1.3a §10 C-G)" do
     it "E1 passes 40 h and blocks 40.25 h" do
       certified_entries!(run, worker, admin, week(8..12, 8))
       certified_calculate!(run, worker)
-      expect(approve_error(run)).not_to raise_error
+      expect { certified_approve!(run, admin) }.not_to raise_error
 
       other = create(:employee, company: company, first_name: "Ana", last_name: "Reyes")
       second = weekly_run!(company, "2026-06-14", "2026-06-20", "2026-06-26")
       certified_entries!(second, other, admin, week(15..19, 8) + [ [ "2026-06-20", "0.25", nil, nil ] ])
       certified_calculate!(second, other)
-      expect(approve_error(second)).to raise_error(gate_error, /Ana Reyes worked 40.25 hours in the week of June 14, 2026/)
+      expect { certified_approve!(second, admin) }.to raise_error(gate_error, /Ana Reyes worked 40.25 hours in the week of June 14, 2026/)
     end
 
     it "E2 blocks a certified run and an ordinary run in one week in both approval orders, and a run created after commit" do
@@ -177,14 +175,14 @@ RSpec.describe "Certified payroll FinalGate (CP-1.3a §10 C-G)" do
       certified_calculate!(run, worker)
       ordinary = off_cycle_run!("2026-06-12")
       certified_calculate!(ordinary, worker, hours_worked: 10)
-      expect(approve_error(ordinary)).to raise_error(gate_error, /worked 45.00 hours in the week of June 7, 2026/)
-      expect(approve_error(run)).to raise_error(gate_error, /worked 45.00 hours/)
+      expect { certified_approve!(ordinary, admin) }.to raise_error(gate_error, /worked 45.00 hours in the week of June 7, 2026/)
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error, /worked 45.00 hours/)
 
       PayrollItem.find_by!(pay_period: ordinary, employee: worker).destroy!
       certified_commit!(run, admin)
       later = off_cycle_run!("2026-06-12")
       certified_calculate!(later, worker, hours_worked: 2)
-      expect(approve_error(later)).to raise_error(gate_error, /week of June 7, 2026 is on two payrolls: June 7–13 \(regular\) and June 12–13 \(off-cycle\)/)
+      expect { certified_approve!(later, admin) }.to raise_error(gate_error, /week of June 7, 2026 is on two payrolls: June 7–13 \(regular\) and June 12–13 \(off-cycle\)/)
     end
 
     it "E3 counts a switch-off paycheck by its ordinary hours, before and after the switch comes back" do
@@ -195,7 +193,7 @@ RSpec.describe "Certified payroll FinalGate (CP-1.3a §10 C-G)" do
       certified_entries!(ordinary, worker, admin, private_week([ 13 ], 2))
       close_certified_switch!(company, admin)
       certified_calculate!(ordinary, worker, hours_worked: 10)
-      expect(approve_error(ordinary)).to raise_error(gate_error, /worked 45.00 hours/)
+      expect { certified_approve!(ordinary, admin) }.to raise_error(gate_error, /worked 45.00 hours/)
       expect { certified_commit!(ordinary, admin) }.to raise_error(gate_error, /worked 45.00 hours/)
 
       week_problem = lambda do |switch_on|
@@ -211,7 +209,7 @@ RSpec.describe "Certified payroll FinalGate (CP-1.3a §10 C-G)" do
       certified_calculate!(run, worker)
       sibling = off_cycle_run!("2026-06-09")
       certified_entries!(sibling, worker, admin, week([ 9 ], 8))
-      expect(approve_error(run)).to raise_error(gate_error, /is on two payrolls/)
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error, /is on two payrolls/)
     end
 
     it "E6 doesn't count a paycheck with no hours, and E8 ignores voided, reversed, retired and parallel runs" do
@@ -219,7 +217,7 @@ RSpec.describe "Certified payroll FinalGate (CP-1.3a §10 C-G)" do
       certified_calculate!(run, worker)
       bonus = off_cycle_run!("2026-06-12")
       certified_calculate!(bonus, worker, bonus: 100)
-      expect(approve_error(run)).not_to raise_error
+      expect { certified_approve!(run, admin) }.not_to raise_error
 
       # A retired_history run needs a historical import batch (pay_periods_history_retirement), so the scope is checked directly.
       expect(CertifiedPayroll::FinalGate.included_runs(company.id).to_sql).to include("\"pay_periods\".\"status\" != 'retired_history'")
@@ -244,18 +242,18 @@ RSpec.describe "Certified payroll FinalGate (CP-1.3a §10 C-G)" do
       certified_entries!(sibling, worker, admin, week([ 9 ], 8))
       sibling_item = certified_calculate!(sibling, worker)
       expect(sibling_item.gross_pay.to_d).to eq(BigDecimal("149.84"))
-      expect(approve_error(run)).to raise_error(gate_error, /is on two payrolls/)
-      expect(approve_error(sibling)).to raise_error(gate_error, /is on two payrolls/)
+      expect { certified_approve!(run, admin) }.to raise_error(gate_error, /is on two payrolls/)
+      expect { certified_approve!(sibling, admin) }.to raise_error(gate_error, /is on two payrolls/)
 
       CertifiedPayrollTimeEntry.where(pay_period: sibling).delete_all
       certified_entries!(run.tap { |target| target.update!(status: "draft") }, worker, admin, week([ 9 ], 8))
       expect(certified_calculate!(run, worker).gross_pay.to_d).to eq(BigDecimal("299.68"))
-      expect(approve_error(run)).not_to raise_error
+      expect { certified_approve!(run, admin) }.not_to raise_error
       # B's paycheck is still marked, so F1(c) blocks B until Reset.
-      expect(approve_error(sibling)).to raise_error(gate_error, /certified hours were removed after this paycheck was calculated/)
+      expect { certified_approve!(sibling, admin) }.to raise_error(gate_error, /certified hours were removed after this paycheck was calculated/)
       CertifiedPayroll::ResetPay.call!(payroll_item: sibling_item, actor: admin, reason: "Tuesday moved to the regular run")
       certified_calculate!(sibling, worker, bonus: 50)
-      expect(approve_error(sibling)).not_to raise_error
+      expect { certified_approve!(sibling, admin) }.not_to raise_error
     end
 
     it "E10 warns about offset weekly and semimonthly schedules, not aligned weekly ones" do
@@ -266,6 +264,19 @@ RSpec.describe "Certified payroll FinalGate (CP-1.3a §10 C-G)" do
       expect(CertifiedPayroll::ScheduleAlignment.warning(company, from: Date.new(2026, 6, 8))).to start_with(CertifiedPayroll::ScheduleAlignment::WARNING)
       schedule.update_columns(frequency: "semimonthly", period_rule: "semimonthly", period_start_weekday: nil)
       expect(CertifiedPayroll::ScheduleAlignment.warning(company, from: Date.new(2026, 6, 1))).to include("Jun 1–Jun 15")
+    end
+
+    it "E10 projects twice-a-month-on-set-weekdays schedules from their own calendar (review round 1)" do
+      schedule = create(:company_pay_schedule, company: company, confirmed_by: admin, effective_on: Date.new(2026, 1, 1), frequency: "weekly",
+        period_rule: "weekly", period_start_weekday: 0, period_anchor_date: Date.new(2026, 6, 7), pay_date_offset_days: 6)
+      # 2nd and 4th Wednesday paydays, four days after the period ends: every period ends on a Saturday.
+      schedule.update_columns(frequency: "semimonthly", period_rule: "semimonthly_nth_weekdays", period_start_weekday: nil, period_anchor_date: nil,
+        pay_date_rule: "days_after_period_end", pay_date_offset_days: 4, semimonthly_weekday: 3, semimonthly_first_ordinal: 2, semimonthly_second_ordinal: 4)
+      expect(CertifiedPayroll::ScheduleAlignment.project(schedule.reload, Date.new(2026, 6, 1)).first).to eq([ Date.new(2026, 5, 24), Date.new(2026, 6, 6) ])
+      expect(CertifiedPayroll::ScheduleAlignment.warning(company, from: Date.new(2026, 6, 1))).to be_nil
+
+      schedule.update_columns(pay_date_offset_days: 0)
+      expect(CertifiedPayroll::ScheduleAlignment.warning(company, from: Date.new(2026, 6, 1))).to start_with(CertifiedPayroll::ScheduleAlignment::WARNING)
     end
   end
 
@@ -282,7 +293,7 @@ RSpec.describe "Certified payroll FinalGate (CP-1.3a §10 C-G)" do
       replacement = correction!(run)
       item = certified_calculate!(replacement, worker)
       expect([ item.gross_pay.to_d, item.hours_worked.to_d, item.certified_lines.count ]).to eq([ BigDecimal("749.20"), 40, 5 ])
-      expect(approve_error(replacement)).not_to raise_error
+      expect { certified_approve!(replacement, admin) }.not_to raise_error
     end
 
     it "F2 refuses void, correction-run creation, reopen and the override path with the switch off or unentitled" do
@@ -311,11 +322,11 @@ RSpec.describe "Certified payroll FinalGate (CP-1.3a §10 C-G)" do
       PayrollItem.find_by!(pay_period: replacement, employee: other).destroy!
       CertifiedPayrollTimeEntry.where(pay_period: replacement, employee: other).delete_all
       certified_calculate!(replacement, worker)
-      expect(approve_error(replacement)).not_to raise_error # F4: Ana was removed, so she doesn't block the crew.
+      expect { certified_approve!(replacement, admin) }.not_to raise_error # F4: Ana was removed, so she doesn't block the crew.
       PayPeriodLifecycleService.new(pay_period: replacement.reload, actor: admin).unapprove!(reason: "Pay Ana ordinary hours")
 
       certified_calculate!(replacement, other, hours_worked: 16)
-      expect(approve_error(replacement)).to raise_error(gate_error,
+      expect { certified_approve!(replacement, admin) }.to raise_error(gate_error,
         "Ana Reyes's pay on this correction replaces certified pay. Turn certified payroll back on and recalculate Ana Reyes.")
 
       close_certified_switch!(company, admin)
@@ -379,13 +390,13 @@ RSpec.describe "Certified payroll FinalGate (CP-1.3a §10 C-G)" do
       close_certified_switch!(company, admin)
       item = certified_calculate!(run, worker, hours_worked: 40)
       expect([ item.gross_pay.to_d, item.certified_calculated_at ]).to eq([ BigDecimal("600"), nil ])
-      expect(approve_error(run)).not_to raise_error
+      expect { certified_approve!(run, admin) }.not_to raise_error
 
       fresh = off_cycle_run!("2026-06-12")
       other = create(:employee, company: company, first_name: "Ana", last_name: "Reyes")
       certified_entries!(fresh.tap { nil }, other, admin, []) # Nothing certified for Ana.
       certified_calculate!(fresh, other, hours_worked: 8)
-      expect(approve_error(fresh)).not_to raise_error
+      expect { certified_approve!(fresh, admin) }.not_to raise_error
     end
 
     it "G2 discards entries with the switch off, audited, so the run can be deleted" do

@@ -47,13 +47,25 @@ module CertifiedPayroll
         anchor += (schedule.period_start_weekday - anchor.wday) % 7 if schedule.period_rule == "weekly" && schedule.period_start_weekday
         start = anchor + ((from - anchor).to_i.div(length) * length)
         Array.new(PROJECTED_PERIODS) { |index| [ start + (index * length), start + (index * length) + length - 1 ] }
-      when "semimonthly", "semimonthly_nth_weekdays"
+      when "semimonthly_nth_weekdays"
+        nth_weekday_periods(schedule, from)
+      when "semimonthly"
         month = from.beginning_of_month
         Array.new(PROJECTED_PERIODS) do |index|
           first = (month >> (index / 2))
           index.even? ? [ first, first + 14 ] : [ first + 15, first.end_of_month ]
         end
       end
+    end
+
+    # Twice a month on set weekdays: each period runs from the day after the
+    # previous one ends, so walk forward from the period holding `from`.
+    def nth_weekday_periods(schedule, from)
+      periods = [ PaySchedule::NthWeekdayCalendar.period_containing(schedule, from) ]
+      while periods.last && periods.size < PROJECTED_PERIODS
+        periods << PaySchedule::NthWeekdayCalendar.period_containing(schedule, periods.last.last + 1)
+      end
+      periods.compact.presence
     end
   end
 end

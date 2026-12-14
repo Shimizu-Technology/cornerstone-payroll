@@ -883,6 +883,7 @@ class PayrollItem < ApplicationRecord
   # Calculate and store all values
   def calculate!(annual_fica_context: nil, preserve_entered_pay_rates: false)
     ApplicationRecord.transaction do
+      refuse_caller_certified_hours!
       PayrollCorrectionPayBasisGuard.validate!(self)
       # Validate a clean copy of the persisted period. Calculating an item built
       # through `pay_period.payroll_items` leaves that unsaved item in the
@@ -1160,6 +1161,21 @@ class PayrollItem < ApplicationRecord
         errors.add(:payroll_adjustments, "must include a label, positive amount, and valid tax treatment")
       end
     end
+  end
+
+  # §1.4 step 2 and M2: the calculator's permission covers only its own
+  # writes, so worked hours a caller changed on a marked paycheck before
+  # calculating (a worksheet or source apply) are refused here, never saved
+  # under that permission (review round 1, GPT 6).
+  def refuse_caller_certified_hours!
+    return unless persisted? && attribute_in_database("certified_calculated_at").present?
+
+    saved = self.class.certified_worked_hours(attribute_in_database("hours_worked"), attribute_in_database("overtime_hours"),
+      attribute_in_database("custom_columns_data"))
+    return if saved == self.class.certified_worked_hours(hours_worked, overtime_hours, custom_columns_data)
+
+    raise CertifiedPayroll::CalculationError, "Regular hours for #{employee&.full_name || 'this employee'} come from certified hours. " \
+      "Change them on the certified hours grid, or reset certified pay."
   end
 
   # §1.4 step 2: on a marked paycheck, regular and overtime hours (scalar and

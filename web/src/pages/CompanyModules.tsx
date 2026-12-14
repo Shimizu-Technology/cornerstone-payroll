@@ -291,6 +291,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                       </p>}
                       <Input name="reason" label="Reason for turning off" required maxLength={500} />
                     </> : <>
+                      {(item.activation_warnings ?? []).map(warning => <Alert key={warning} tone="warning">{warning}</Alert>)}
                       {readiness ? <>
                         <p className="text-sm text-neutral-700">
                           Confirmed {readiness.schedule_frequency} schedule · {readiness.pay_date_rule === 'days_after_period_end'

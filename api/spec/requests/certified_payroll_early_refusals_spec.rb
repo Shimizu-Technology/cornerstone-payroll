@@ -53,10 +53,15 @@ RSpec.describe "Certified payroll early refusals (CP-1.3a §5.6)", type: :reques
   describe "B3: each save path refuses changed marked hours" do
     let!(:item) { certified_calculate!(run, worker) }
 
-    it "run_payroll writes certified hours over a different worksheet value while entries exist, and refuses ordinary pay once they're gone" do
+    it "run_payroll refuses a different worksheet value on a marked paycheck, and refuses ordinary pay once entries are gone" do
+      # Review round 1 (GPT 6): refused before calculating, never overwritten under the calculator's permission.
       post "/api/v1/admin/pay_periods/#{run.id}/run_payroll", params: { employee_ids: [ worker.id ], hours: { worker.id.to_s => { regular: 30 } } },
         headers: headers, as: :json
+      expect(response.parsed_body.dig("results", "errors").to_s).to include("Regular hours for Joaquin Cruz come from certified hours")
       expect(item.reload.hours_worked.to_d).to eq(40)
+      post "/api/v1/admin/pay_periods/#{run.id}/run_payroll", params: { employee_ids: [ worker.id ], hours: { worker.id.to_s => { regular: 40 } } },
+        headers: headers, as: :json
+      expect(response.parsed_body.dig("results", "errors")).to be_blank
 
       CertifiedPayrollTimeEntry.where(pay_period: run).delete_all
       post "/api/v1/admin/pay_periods/#{run.id}/run_payroll", params: { employee_ids: [ worker.id ], hours: { worker.id.to_s => { regular: 40 } } },

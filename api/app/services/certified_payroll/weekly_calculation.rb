@@ -40,7 +40,10 @@ module CertifiedPayroll
       resolved = entries.map { |entry| [ entry, resolve(entry, base) ] }
 
       lines = []
-      resolved.group_by { |entry, _| entry.workweek_started_on }.sort_by(&:first).each do |_week, rows|
+      # The workweek in effect on each work date now, never the week stored at
+      # entry: a workweek change after entry regroups the lines, and F1 then
+      # finds the saved ones stale (review round 1, GPT 1).
+      resolved.group_by { |entry, _| workweek_of(entry) }.sort_by(&:first).each do |_week, rows|
         basic = CentAllocation.allocate(rows.map { |entry, (result, _)| [ ordering_key(entry), result.unrounded_basic_amount ] })
         cash = CentAllocation.allocate(rows.map { |entry, (result, _)| [ ordering_key(entry), result.unrounded_cash_fringe_amount ] })
         rows.each_with_index do |(entry, (result, choice)), index|
@@ -65,6 +68,11 @@ module CertifiedPayroll
       raise error.class, "#{where}: #{error.message}"
     end
 
+    def workweek_of(entry)
+      @workweeks ||= {}
+      @workweeks[entry.work_date] ||= OvertimeWeek.week_start(@payroll_item.pay_period, entry.work_date)
+    end
+
     # SPEC §4.2 order: (work_date, started_at NULLS LAST, sequence_in_day, pay_period_id, id).
     def ordering_key(entry)
       [ entry.work_date, entry.started_at ? 0 : 1, entry.started_at || Time.at(0), entry.sequence_in_day, entry.pay_period_id, entry.id ]
@@ -76,7 +84,7 @@ module CertifiedPayroll
         company_module_switch_id: @activation.id, time_entry_id: entry.id,
         project_id: entry.project_id, classification_id: entry.classification_id, employee_wage_rate_id: choice.employee_wage_rate_id,
         project_code: entry.project&.code, classification_code: entry.classification&.code, classification_name: entry.classification&.name,
-        work_date: entry.work_date, workweek_started_on: entry.workweek_started_on, started_at: entry.started_at,
+        work_date: entry.work_date, workweek_started_on: workweek_of(entry), started_at: entry.started_at,
         sequence_in_day: entry.sequence_in_day, line_index: nil,
         hours_worked: entry.hours_worked, regular_hours: entry.hours_worked, overtime_hours: ZERO,
         rule_set_versions: result.rule_set_versions.transform_keys(&:to_s),
@@ -97,7 +105,7 @@ module CertifiedPayroll
           "exact" => { "st_basic" => result.unrounded_basic_amount.to_s("F"), "cash_fringe" => result.unrounded_cash_fringe_amount.to_s("F") },
           "cents_added" => { "st_basic" => cents_added(result.unrounded_basic_amount, basic),
             "cash_fringe" => cents_added(result.unrounded_cash_fringe_amount, cash) },
-          "regular_rate_additions" => @regular_rate_additions.fetch(entry.workweek_started_on, {}).as_json
+          "regular_rate_additions" => @regular_rate_additions.fetch(workweek_of(entry), {}).as_json
         }
       )
     end

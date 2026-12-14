@@ -3,6 +3,8 @@
 require "rails_helper"
 require Dir[Rails.root.join("db/migrate/*_create_payroll_item_certified_lines.rb")].fetch(0)
 require Dir[Rails.root.join("db/migrate/*_seed_prevailing_wage_cash_fringe_tax_rule.rb")].fetch(0)
+require Dir[Rails.root.join("db/migrate/*_index_certified_payroll_columns.rb")].fetch(0)
+require Dir[Rails.root.join("db/migrate/*_validate_certified_payroll_constraints.rb")].fetch(0)
 
 # Runs inside one transaction that is rolled back: PostgreSQL DDL is
 # transactional, so the schema is untouched afterwards. The spec isn't
@@ -50,6 +52,52 @@ RSpec.describe CreatePayrollItemCertifiedLines, :ddl do
         "certified_payroll_wage_determinations_frozen", "certified_payroll_project_regimes_frozen")
       expect(RlsTables::RLS_PROTECTED_TABLES).to include(table)
       expect(DatabaseIntegrity.verify!(connection)).to be(true)
+    end
+  end
+
+  describe "lock-safe split on the existing tables (review round 1)" do
+    let(:constraints) { %w[fk_payroll_items_certified_switch fk_certified_payroll_time_entries_wage_rate payroll_items_certified_marker_pair] }
+    let(:indexes) { IndexCertifiedPayrollColumns::INDEXES.map { |_table, _columns, name, _predicate| name } }
+
+    def validated = connection.select_rows("SELECT conname, convalidated FROM pg_constraint WHERE conname IN (#{constraints.map { |name| connection.quote(name) }.join(', ')})").to_h
+
+    def valid_indexes
+      connection.select_values(<<~SQL)
+        SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+        WHERE c.relname IN (#{indexes.map { |name| connection.quote(name) }.join(', ')}) AND i.indisvalid
+      SQL
+    end
+
+    it "adds the constraints NOT VALID and no indexes on payroll_items or entries, then validates them separately" do
+      rolled_back do
+        migration.down
+        migration.up
+        expect(validated).to eq(constraints.index_with(false))
+        expect(valid_indexes).to be_empty
+
+        ValidateCertifiedPayrollConstraints.new.tap { |m| m.verbose = false }.up
+        expect(validated).to eq(constraints.index_with(true))
+      end
+    end
+
+    it "builds the indexes concurrently outside a transaction, under a 5s lock timeout it then restores" do
+      expect(IndexCertifiedPayrollColumns.disable_ddl_transaction).to be(true)
+      index_migration = IndexCertifiedPayrollColumns.new.tap { |m| m.verbose = false }
+      statements = []
+      subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") { |*, payload| statements << payload[:sql] }
+      before = connection.select_value("SHOW lock_timeout")
+      begin
+        index_migration.down
+        expect(valid_indexes).to be_empty
+        index_migration.up
+      ensure
+        ActiveSupport::Notifications.unsubscribe(subscriber)
+        index_migration.up
+      end
+      expect(valid_indexes).to match_array(indexes)
+      expect(statements.grep(/CREATE INDEX/)).to all(include("CONCURRENTLY"))
+      expect(statements).to include("SET lock_timeout = '5s'")
+      expect(connection.select_value("SHOW lock_timeout")).to eq(before)
     end
   end
 

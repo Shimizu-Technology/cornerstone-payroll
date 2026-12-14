@@ -85,6 +85,17 @@ RSpec.describe "Certified payroll marker and Reset (CP-1.3a §10 B)" do
       run.reload.update!(status: "calculated", calculated_at: Time.current)
       expect { certified_approve!(run, admin) }.to raise_error(gate_error, "Turn certified payroll back on, or reset certified pay for Joaquin Cruz.")
     end
+
+    it "refuses bucket regular hours a caller hands the calculator, even when they match the certified total (review round 1, GPT 6)" do
+      certified_entries!(run, worker, admin, (8..11).map { |day| [ format("2026-06-%02d", day), 8, j2.fetch(:project), j2.fetch(:carpenter) ] })
+      bucket = { "label" => "Field", "rate" => 15, "regular_hours" => 0, "overtime_hours" => 0, "holiday_hours" => 8, "pto_hours" => 0 }
+      item = certified_calculate!(run, worker, wage_rate_hours: [ bucket ])
+      # run_payroll's worksheet apply assigns the buckets, then calculates under the calculator's permission.
+      expect { certified_calculate!(run, worker, wage_rate_hours: [ bucket.merge("regular_hours" => 32) ]) }
+        .to raise_error(CertifiedPayroll::CalculationError, refused_hours)
+      expect(item.reload.wage_rate_hours.sum { |entry| entry["regular_hours"].to_d }).to eq(0)
+      expect(certified_calculate!(run, worker, wage_rate_hours: [ bucket.merge("holiday_hours" => 4) ]).holiday_hours.to_d).to eq(4)
+    end
   end
 
   describe "B3: every save path refuses changed marked hours" do
@@ -110,11 +121,15 @@ RSpec.describe "Certified payroll marker and Reset (CP-1.3a §10 B)" do
       expect(item.holiday_hours.to_d).to eq(8)
     end
 
-    it "refuses a recalculation that would pay changed hours ordinarily, and a delegated one with changed worksheet hours writes certified hours" do
+    it "refuses a recalculation that would pay hours ordinarily or with changed worksheet hours, and a delegated one writes certified hours" do
       CertifiedPayrollTimeEntry.where(pay_period: run).delete_all
-      expect { certified_calculate!(run, worker, hours_worked: 32) }.to raise_error(CertifiedPayroll::CalculationError, /Reset certified pay/)
+      expect { certified_calculate!(run, worker) }.to raise_error(CertifiedPayroll::CalculationError, /Reset certified pay/)
+      expect { certified_calculate!(run, worker, hours_worked: 32) }.to raise_error(CertifiedPayroll::CalculationError, refused_hours)
       certified_entries!(run, worker, admin, carpenter_week.first(4))
-      expect(certified_calculate!(run, worker, hours_worked: 99).hours_worked.to_d).to eq(32) # Marked: replaced without comparison.
+      # Review round 1 (GPT 6): changed worksheet hours are refused before calculating, not overwritten under the calculator's permission.
+      expect { certified_calculate!(run, worker, hours_worked: 99) }.to raise_error(CertifiedPayroll::CalculationError, refused_hours)
+      expect(item.reload.hours_worked.to_d).to eq(40)
+      expect(certified_calculate!(run, worker).hours_worked.to_d).to eq(32)
     end
   end
 
@@ -140,6 +155,15 @@ RSpec.describe "Certified payroll marker and Reset (CP-1.3a §10 B)" do
       refused { ApplicationRecord.connection.execute("UPDATE payroll_items SET hours_worked = 1 WHERE id = #{item.id}") }
       item.update_columns(holiday_hours: 8, hours_worked: 40)
       expect(item.reload.holiday_hours.to_d).to eq(8)
+    end
+
+    it "B4 refuses moving a marked paycheck to another payroll run, employee or company (review round 1, GPT 7)" do
+      other_run = weekly_run!(company, "2026-06-14", "2026-06-20", "2026-06-26")
+      other_worker = create(:employee, company: company, first_name: "Ana", last_name: "Reyes")
+      refused { item.update_columns(pay_period_id: other_run.id) }
+      refused { PayrollItem.where(id: item.id).update_all(employee_id: other_worker.id) }
+      refused { ApplicationRecord.connection.execute("UPDATE payroll_items SET company_id = company_id + 1 WHERE id = #{item.id}") }
+      expect(item.reload.pay_period_id).to eq(run.id)
     end
 
     it "B4 refuses adding, removing or changing a bucket's worked hours, and allows leave-only bucket changes" do

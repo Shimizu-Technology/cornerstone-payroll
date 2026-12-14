@@ -275,6 +275,13 @@ module CertifiedPayrollLineGuards
         v_age_delta bigint;
         v_audited boolean := false;
       BEGIN
+        -- A certified paycheck keeps its run and owner, so it can't be moved off
+        -- a committed run onto an editable one (review round 1, Gemini 3).
+        IF (NEW.id, NEW.company_id, NEW.pay_period_id, NEW.employee_id)
+          IS DISTINCT FROM (OLD.id, OLD.company_id, OLD.pay_period_id, OLD.employee_id) THEN
+          RAISE EXCEPTION 'certified_pay_marker: a certified paycheck keeps its payroll run and employee'
+            USING ERRCODE = 'check_violation';
+        END IF;
         SELECT status, committed_at INTO v_status, v_committed_at
           FROM #{target}.pay_periods WHERE id = OLD.pay_period_id FOR SHARE;
         v_uncommitted := coalesce(v_status IN ('draft', 'calculated'), false) AND v_committed_at IS NULL;

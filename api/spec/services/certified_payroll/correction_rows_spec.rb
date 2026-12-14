@@ -137,7 +137,11 @@ RSpec.describe "Certified payroll correction rows (CP-1.3a §10 A13, E7, F2, F5,
         { hours_worked: 30 } => CertifiedPayroll::CorrectionInputs::MESSAGE,
         { custom_columns_data: { "wage_rate_hours" => [ bucket.merge("regular_hours" => 8) ] } } => CertifiedPayroll::CorrectionInputs::MESSAGE,
         { holiday_hours: 4 } => CertifiedPayroll::CorrectionInputs::LEAVE_IN_BUCKETS,
-        { custom_columns_data: { "wage_rate_hours" => [ bucket.merge("holiday_hours" => 4) ] } } => CertifiedPayroll::CorrectionInputs::LEAVE_IN_BUCKETS
+        { custom_columns_data: { "wage_rate_hours" => [ bucket.merge("holiday_hours" => 4) ] } } => CertifiedPayroll::CorrectionInputs::LEAVE_IN_BUCKETS,
+        # Review round 1 (GPT 5): a repriced bucket, and an explicit empty or nil bucket list, are changes too.
+        { custom_columns_data: { "wage_rate_hours" => [ bucket.merge("rate" => 30) ] } } => CertifiedPayroll::CorrectionInputs::MESSAGE,
+        { custom_columns_data: { "wage_rate_hours" => [] } } => CertifiedPayroll::CorrectionInputs::MESSAGE,
+        { custom_columns_data: { "wage_rate_hours" => nil } } => CertifiedPayroll::CorrectionInputs::MESSAGE
       }.each do |inputs, message|
         expect { preview.call(inputs) }.to raise_error(IssueCorrectivePaycheckService::UnsupportedEmployeeError, message)
         expect do
@@ -145,6 +149,11 @@ RSpec.describe "Certified payroll correction rows (CP-1.3a §10 A13, E7, F2, F5,
             reason: "Correct the paycheck", actor: admin)
         end.to raise_error(IssueCorrectivePaycheckService::UnsupportedEmployeeError, message)
       end
+      # ReplaceCheckService takes buckets as wage_rate_hours: an explicit nil is a submission of none, an omitted key isn't.
+      original = PayrollItem.find_by!(pay_period: run, employee: worker)
+      expect(CertifiedPayroll::CorrectionInputs.changed?(original, { wage_rate_hours: nil })).to be(true)
+      expect(CertifiedPayroll::CorrectionInputs.changed?(original, { wage_rate_hours: [ bucket ] })).to be(false)
+      expect(CertifiedPayroll::CorrectionInputs.changed?(original, { bonus: 5 })).to be(false)
     end
   end
 end

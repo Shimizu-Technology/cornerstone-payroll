@@ -24,6 +24,11 @@ require_relative "support/certified_payroll_line_guards"
 #
 # Nothing calculates certified pay unless the demo-only
 # payroll.certified_payroll switch is open, so other companies see no change.
+#
+# payroll_items and certified_payroll_time_entries already hold rows, so their
+# new columns are nullable with no default, their foreign keys and check are
+# added NOT VALID (20261214120060 validates them without blocking writes), and
+# their indexes are built concurrently (20261214120030).
 class CreatePayrollItemCertifiedLines < ActiveRecord::Migration[8.1]
   TABLE = :payroll_item_certified_lines
   ROLLBACK_LOCK_ORDER = %i[
@@ -36,19 +41,15 @@ class CreatePayrollItemCertifiedLines < ActiveRecord::Migration[8.1]
     execute "SET LOCAL lock_timeout = '5s'"
 
     add_column :certified_payroll_time_entries, :employee_wage_rate_id, :bigint
-    add_index :certified_payroll_time_entries, %i[employee_wage_rate_id employee_id], where: "employee_wage_rate_id IS NOT NULL",
-      name: "idx_certified_payroll_time_entries_wage_rate"
     add_foreign_key :certified_payroll_time_entries, :employee_wage_rates, column: %i[employee_wage_rate_id employee_id],
-      primary_key: %i[id employee_id], name: "fk_certified_payroll_time_entries_wage_rate", on_delete: :restrict
+      primary_key: %i[id employee_id], name: "fk_certified_payroll_time_entries_wage_rate", on_delete: :restrict, validate: false
 
     add_column :payroll_items, :certified_calculated_at, :datetime
     add_column :payroll_items, :certified_calculated_switch_id, :bigint
-    add_index :payroll_items, :certified_calculated_switch_id, where: "certified_calculated_switch_id IS NOT NULL",
-      name: "idx_payroll_items_certified_switch"
     add_foreign_key :payroll_items, :company_module_switches, column: %i[certified_calculated_switch_id company_id],
-      primary_key: %i[id company_id], name: "fk_payroll_items_certified_switch", on_delete: :restrict
+      primary_key: %i[id company_id], name: "fk_payroll_items_certified_switch", on_delete: :restrict, validate: false
     add_check_constraint :payroll_items, "(certified_calculated_at IS NULL) = (certified_calculated_switch_id IS NULL)",
-      name: "payroll_items_certified_marker_pair"
+      name: "payroll_items_certified_marker_pair", validate: false
 
     create_lines
     execute CertifiedPayrollLineGuards.schema_sql(connection.select_value("SELECT current_schema()"))
@@ -70,11 +71,11 @@ class CreatePayrollItemCertifiedLines < ActiveRecord::Migration[8.1]
     execute CertifiedPayrollLineGuards.drop_sql
     remove_check_constraint :payroll_items, name: "payroll_items_certified_marker_pair"
     remove_foreign_key :payroll_items, name: "fk_payroll_items_certified_switch"
-    remove_index :payroll_items, name: "idx_payroll_items_certified_switch"
+    remove_index :payroll_items, name: "idx_payroll_items_certified_switch", if_exists: true
     remove_column :payroll_items, :certified_calculated_switch_id
     remove_column :payroll_items, :certified_calculated_at
     remove_foreign_key :certified_payroll_time_entries, name: "fk_certified_payroll_time_entries_wage_rate"
-    remove_index :certified_payroll_time_entries, name: "idx_certified_payroll_time_entries_wage_rate"
+    remove_index :certified_payroll_time_entries, name: "idx_certified_payroll_time_entries_wage_rate", if_exists: true
     remove_column :certified_payroll_time_entries, :employee_wage_rate_id
   end
 
