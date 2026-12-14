@@ -1290,6 +1290,7 @@ module Timekeeping
 
         recorded_work_date = TimekeepingPunch.where(company_id: company.id, client_action_key: action_key).pick(:work_date)
         passed = first.status_code == 201 && !first.replayed &&
+          ActivationEvidencePacket::SUCCESSFUL_REPLAY_STATUSES.include?(replay.status_code) &&
           replay.replayed == true && conflict_status == 409 &&
           recorded_work_date.present? && recorded_work_date >= native_effective_on
 
@@ -1364,6 +1365,7 @@ module Timekeeping
 
         recorded_work_date = TimekeepingPunch.where(company_id: company.id, client_action_key: action_key).pick(:work_date)
         passed = first.status_code == 201 && !first.replayed &&
+          ActivationEvidencePacket::SUCCESSFUL_REPLAY_STATUSES.include?(replay.status_code) &&
           replay.replayed == true && conflict_status == 409 &&
           recorded_work_date.present? && recorded_work_date >= native_effective_on
 

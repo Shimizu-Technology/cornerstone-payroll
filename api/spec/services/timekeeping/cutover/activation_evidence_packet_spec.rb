@@ -346,6 +346,29 @@ RSpec.describe Timekeeping::Cutover::ActivationEvidencePacket do
       expect { described_class.verify!(bad_kiosk) }
         .to raise_error(described_class::InvalidPacketError, /live_activation_ready cannot be true/)
 
+      # Non-200/201 duplicate_replay_status (e.g., 500) on phone or kiosk must be refused for live_activation_ready: true
+      bad_phone_replay_proof = rehearsal_proof.deep_dup
+      bad_phone_replay_proof["scenarios"]["phone_and_kiosk_boundary_acceptance"]["phone"]["duplicate_replay_status"] = 500
+      expect { build_packet(rehearsal_proof: bad_phone_replay_proof, live_activation_ready: true) }
+        .to raise_error(described_class::InvalidPacketError, /live_activation_ready cannot be true/)
+
+      bad_phone_replay = packet.deep_dup
+      bad_phone_replay["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]["phone"]["duplicate_replay_status"] = 500
+      bad_phone_replay["packet_sha256"] = described_class.compute_sha256(bad_phone_replay.except("packet_sha256"))
+      expect { described_class.verify!(bad_phone_replay) }
+        .to raise_error(described_class::InvalidPacketError, /live_activation_ready cannot be true/)
+
+      bad_kiosk_replay_proof = rehearsal_proof.deep_dup
+      bad_kiosk_replay_proof["scenarios"]["phone_and_kiosk_boundary_acceptance"]["kiosk"]["duplicate_replay_status"] = 500
+      expect { build_packet(rehearsal_proof: bad_kiosk_replay_proof, live_activation_ready: true) }
+        .to raise_error(described_class::InvalidPacketError, /live_activation_ready cannot be true/)
+
+      bad_kiosk_replay = packet.deep_dup
+      bad_kiosk_replay["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]["kiosk"]["duplicate_replay_status"] = 500
+      bad_kiosk_replay["packet_sha256"] = described_class.compute_sha256(bad_kiosk_replay.except("packet_sha256"))
+      expect { described_class.verify!(bad_kiosk_replay) }
+        .to raise_error(described_class::InvalidPacketError, /live_activation_ready cannot be true/)
+
       # Nested native delayed event blocked/unverified while outer delayed_external_event_recovery says passed: true
       bad_native_event = packet.deep_dup
       bad_native_event["rehearsal_proof"]["scenarios"]["delayed_external_event_recovery"]["native_period_delayed_event"]["passed"] = false

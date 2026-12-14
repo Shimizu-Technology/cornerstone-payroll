@@ -38,6 +38,7 @@ module Timekeeping
         pay_period payroll_item_check non_employee_check late_correction_disposition late_hours_run
       ].freeze
       CAPTURE_CHANNELS = %w[phone kiosk].freeze
+      SUCCESSFUL_REPLAY_STATUSES = [ 200, 201 ].freeze
       KIOSK_IDENTIFICATION_MODES = TimekeepingKioskSetting::IDENTIFICATION_MODES
 
       PINNING_CODES = %w[ok company_not_active_or_operating].freeze
@@ -905,9 +906,11 @@ module Timekeeping
           kiosk = phone_kiosk["kiosk"]
           phone_kiosk_ok = phone_kiosk["passed"] == true && phone_kiosk["status"] == "passed" &&
             phone.is_a?(Hash) && phone["passed"] == true && phone["status_code"] == 201 &&
+            SUCCESSFUL_REPLAY_STATUSES.include?(phone["duplicate_replay_status"]) &&
             phone["duplicate_replayed"] == true && phone["conflicting_payload_status"] == 409 &&
             Date.iso8601(phone["work_date"]) >= effective_date &&
             kiosk.is_a?(Hash) && kiosk["passed"] == true && kiosk["status_code"] == 201 &&
+            SUCCESSFUL_REPLAY_STATUSES.include?(kiosk["duplicate_replay_status"]) &&
             kiosk["duplicate_replayed"] == true && kiosk["conflicting_payload_status"] == 409 &&
             Date.iso8601(kiosk["work_date"]) >= effective_date
 
