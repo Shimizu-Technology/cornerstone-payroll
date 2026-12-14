@@ -4,6 +4,8 @@ module Timekeeping
   class AireShadowComparator
     class Refused < StandardError; end
 
+    SALARY_EARNING_CATEGORIES = %w[salary bonus tips service_charge other non_taxable].freeze
+
     def initialize(company:, pay_period:, batch_id:, payload: nil, exceptions: [], shifts: nil)
       @company_id = company.is_a?(Company) ? company.id : company
       @period_id = pay_period.is_a?(PayPeriod) ? pay_period.id : pay_period
@@ -57,7 +59,8 @@ module Timekeeping
       @batch.workers.each { |id, source| compare_worker(id, source) }
       @items.each do |item|
         worker = "P#{item.employee_id}"
-        @report.record(worker, "payroll_only_worker", false, item_id: item.id)
+        @report.record(worker, salaried_non_clocked?(item) ? "salaried_non_clocked_worker" : "payroll_only_worker", false,
+          item_id: item.id)
         @delivery.add(worker, item, nil)
       end
       @allocations.values.flatten.each { |row| @report.record(nil, "extra_allocation", false, allocation_id: row.id) }
@@ -100,6 +103,36 @@ module Timekeeping
         facts: @facts).call(source, allocations)
       allocations.each_value { |row| @report.record(worker, "extra_allocation", false, allocation_id: row.id) }
       @delivery.add(worker, item, net)
+    end
+
+    # An unmatched payroll worker is only "salaried, paid without clocked time" when every source agrees. The
+    # committed item, the employee, the compensation in force at period end and any calculation snapshot must all
+    # say salary, no AIRE mapping or allocation may exist, and nothing on the item may bill worked time.
+    # Nominal hours_worked (a salaried schedule item carries e.g. 88.0) is deliberately not tested: the salary
+    # calculator never bills it. Hourly pay would instead show as OT/holiday/PTO hours, wage-rate buckets, an
+    # hourly earning or an external timekeeping source, and each of those disqualifies the item.
+    # Field entries carry money only (no hours); the calculator turns them into earnings, which are checked below.
+    def salaried_non_clocked?(item)
+      salaried_everywhere?(item) && no_billed_worked_time?(item) &&
+        !TimeTrackingEmployeeMapping.exists?(company_id: @company_id, time_tracking_source_id: @batch.source.id,
+          employee_id: item.employee_id) &&
+        !TimeTrackingEntryAllocation.exists?(pay_period_id: @period.id, employee_id: item.employee_id) &&
+        @allocations.values.flatten.none? { |row| row.employee_id == item.employee_id }
+    end
+
+    def salaried_everywhere?(item)
+      recorded = PayrollCalculationContext.employee_value(item.calculation_context_snapshot, :employment_type)
+      item.employment_type == "salary" && item.employee.employment_type == "salary" &&
+        item.employee.payroll_compensation_on(@period.end_date).employment_type == "salary" &&
+        (recorded == "salary" || item.calculation_context_snapshot.blank?)
+    end
+
+    def no_billed_worked_time?(item)
+      earnings = item.payroll_item_earnings.to_a
+      (item.timekeeping_source.blank? || item.timekeeping_source == "schedule") &&
+        %i[overtime_hours holiday_hours pto_hours].all? { |field| !item[field].nil? && item[field].to_d.zero? } &&
+        item.salary_overtime_pay.to_d.zero? && item.wage_rate_hours.blank? &&
+        earnings.any? && earnings.all? { |row| SALARY_EARNING_CATEGORIES.include?(row.category) && row.hours.nil? }
     end
 
     def unmatched_lines(source)
