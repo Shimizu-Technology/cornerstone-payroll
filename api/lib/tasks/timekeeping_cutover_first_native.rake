@@ -9,21 +9,29 @@ namespace :timekeeping_cutover do
        "Optional: STAGE=close|pre_commit, AS_OF=YYYY-MM-DD, DELIVERY_DEADLINE=YYYY-MM-DD, " \
        "SPANNING_WORKWEEK_EVIDENCE_PATH, LEGACY_ADJUSTMENTS_PATH, DELIVERY_EVIDENCE_PATH"
   task verify_first_native_close: :environment do |task|
-    required = %w[COMPANY_ID PAY_PERIOD_ID NATIVE_EFFECTIVE_ON]
-    missing = required.select { |key| ENV[key].to_s.strip.empty? }
-    abort "Missing required ENV values: #{missing.join(', ')}" if missing.any?
-
-    # Print exact DB target from config before reading (no credentials, zero PII).
+    # Print exact DB target unconditionally to stderr BEFORE any ENV read or DB access
+    # (never use `warn`, which `ruby -W0` suppresses; zero credentials, zero PII).
     db_config = ActiveRecord::Base.connection_db_config.configuration_hash
     db_target = [
       db_config[:database],
       db_config[:host].presence || ENV["PGHOST"].presence || "local socket",
       db_config[:port] || ENV["PGPORT"]
     ].compact.join(" ")
-    warn "[#{task.name}] db_target=#{db_target} rails_env=#{Rails.env} read_only=true"
+    $stderr.puts "[#{task.name}] db_target=#{db_target} rails_env=#{Rails.env} read_only=true"
+    $stderr.flush
 
-    company_id = Integer(ENV.fetch("COMPANY_ID"), 10)
-    pay_period_id = Integer(ENV.fetch("PAY_PERIOD_ID"), 10)
+    required = %w[COMPANY_ID PAY_PERIOD_ID NATIVE_EFFECTIVE_ON]
+    missing = required.select { |key| ENV[key].to_s.strip.empty? }
+    abort "FAIL #{task.name} error_code=missing_required_env missing=#{missing.join(',')}" if missing.any?
+
+    company_id_raw = ENV.fetch("COMPANY_ID").to_s.strip
+    pay_period_id_raw = ENV.fetch("PAY_PERIOD_ID").to_s.strip
+    unless [ company_id_raw, pay_period_id_raw ].all? { |val| val.match?(/\A[1-9]\d*\z/) }
+      abort "FAIL #{task.name} error_code=invalid_id_format"
+    end
+
+    company_id = Integer(company_id_raw, 10)
+    pay_period_id = Integer(pay_period_id_raw, 10)
     native_effective_on = ENV.fetch("NATIVE_EFFECTIVE_ON").to_s.strip
     stage = ENV["STAGE"].to_s.strip.presence || "close"
     as_of = ENV["AS_OF"].to_s.strip.presence
@@ -34,11 +42,11 @@ namespace :timekeeping_cutover do
       next nil if raw_path.empty?
 
       expanded = File.expand_path(raw_path)
-      abort "File not found for #{env_key}" unless File.file?(expanded)
+      abort "FAIL #{task.name} error_code=evidence_file_not_found env=#{env_key}" unless File.file?(expanded)
 
       JSON.parse(File.read(expanded))
     rescue JSON::ParserError
-      abort "Invalid JSON in file for #{env_key}"
+      abort "FAIL #{task.name} error_code=invalid_evidence_json env=#{env_key}"
     end
 
     spanning_evidence = load_optional_json.call("SPANNING_WORKWEEK_EVIDENCE_PATH")
@@ -54,13 +62,19 @@ namespace :timekeeping_cutover do
     begin
       company = nil
       TenantScope.as_system(reason: task.name) do
-        company = Company.find_by(id: company_id)
+        ActiveRecord::Base.while_preventing_writes do
+          company = Company.find_by(id: company_id)
+        end
       end
-      abort "Company not found for COMPANY_ID=#{company_id}" unless company
+      abort "FAIL #{task.name} error_code=company_not_found company_id=#{company_id}" unless company
 
       TenantScope.with_company(company.id) do
-        pay_period = PayPeriod.where(company_id: company.id).find_by(id: pay_period_id)
-        abort "PayPeriod not found for COMPANY_ID=#{company.id} PAY_PERIOD_ID=#{pay_period_id}" unless pay_period
+        pay_period = ActiveRecord::Base.while_preventing_writes do
+          PayPeriod.where(company_id: company.id).find_by(id: pay_period_id)
+        end
+        unless pay_period
+          abort "FAIL #{task.name} error_code=pay_period_not_found company_id=#{company.id} pay_period_id=#{pay_period_id}"
+        end
 
         report = Timekeeping::Cutover::FirstNativeCloseVerifier.call(
           company: company,
@@ -81,12 +95,15 @@ namespace :timekeeping_cutover do
     puts JSON.pretty_generate(report)
 
     unless report.fetch("passed")
-      abort "First-native payroll close verification FAILED " \
-            "(blockers=#{report.dig('summary', 'blocker_count')}, " \
-            "codes=#{Array(report.dig('summary', 'blocker_codes')).join(',')}, " \
-            "report_sha256=#{report.fetch('report_sha256')})"
+      abort "FAIL #{task.name} error_code=verification_failed " \
+            "blockers=#{report.dig('summary', 'blocker_count')} " \
+            "codes=#{Array(report.dig('summary', 'blocker_codes')).join(',')} " \
+            "report_sha256=#{report.fetch('report_sha256')}"
     end
-  rescue ArgumentError => e
-    abort "Invalid arguments for #{task.name}: #{e.message}"
+  rescue ArgumentError, KeyError, ActiveRecord::RangeError => e
+    # Never echo raw exception messages that could contain input or PII.
+    abort "FAIL #{task.name} error_code=invalid_arguments error_class=#{e.class.name}"
+  rescue StandardError => e
+    abort "FAIL #{task.name} error_code=verification_error error_class=#{e.class.name}"
   end
 end

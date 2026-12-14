@@ -11,27 +11,36 @@ module Timekeeping
     # Dark-gated, strictly read-only verifier for the first native payroll close
     # (Phase 4 slice p4.05, Issue #896).
     #
+    # All database reads execute inside a single REPEATABLE READ + READ ONLY
+    # transaction wrapped in ActiveRecord::Base.while_preventing_writes so the
+    # verifier can never mutate state or observe torn snapshots.
+    #
     # Verifies five fail-closed gates with zero DB writes, zero outbound side
     # effects, and strictly zero PII in any output:
     #   a) Boundary & native-source ownership (`pay_period.start_date >= native_effective_on`,
-    #      valid `NativeTimePayApplication` / verified native hours linkage, zero regular
-    #      external batch imports claiming `>= native_effective_on`, allowing only explicitly
-    #      bounded legacy carryover/correction allocations with a unique paying path).
+    #      genuine `NativeTimePayApplication` + active covering `NativeTimePayAuthorization`,
+    #      verified native `PayrollTimeAllocation` linkage, zero external imports/allocations
+    #      or manual allocations across any live company period claiming `>= native_effective_on`,
+    #      allowing only explicitly bounded pre-boundary legacy carryover/correction allocations
+    #      with a unique paying path).
     #   b) Spanning-workweek regular/OT reconciliation across `native_effective_on` using
     #      authoritative prior-week legacy hours + native hours in BigDecimal to exact
     #      hundredths (fails closed with `missing_spanning_workweek_evidence` whenever
     #      `native_effective_on` falls mid-workweek and authoritative prior-week evidence
-    #      is absent).
-    #   c) Gross pay, taxes, deductions, net pay, and carried legacy-adjustment money
-    #      reconciliation down to $0.00 unexplained diff using BigDecimal.
-    #   d) Fresh approval on the final payable revision and stale-commit/release hold
-    #      via `PayrollSourceSeal` / `PayrollSourceFreshness`, failing closed with
-    #      `stale_approval_after_correction` unless covered by a verified, approved,
-    #      timely, single-payer `PayrollLateCorrectionDisposition` recovery route.
-    #   e) Dated, method-appropriate on-time delivery or settlement evidence for every
-    #      payable `PayrollItem` (paper check delivery accounting for void/replacement
-    #      chains, or ACH `DirectDepositPaymentConfirmation` settlement date) on or
-    #      before `delivery_deadline` (default `pay_period.pay_date`).
+    #      is absent or omits any nonexempt hourly worker with spanning native hours).
+    #   c) Independent BigDecimal gross pay, taxes, deductions, net pay, and unique 1:1
+    #      carried legacy-adjustment money reconciliation down to $0.00 unexplained diff.
+    #   d) Fresh approval on the final payable revision (no fallback to stale seals) and
+    #      stale-commit/release hold via `PayrollSourceSeal` / `PayrollSourceFreshness`,
+    #      failing closed with `stale_approval_after_correction` unless covered by a
+    #      verified, approved, timely, single-payer `PayrollLateCorrectionDisposition`
+    #      whose target pay date meets its deadline even after commitment.
+    #   e) Authoritative DB dated, method-appropriate on-time delivery or settlement
+    #      evidence for every payable `PayrollItem` (paper check `CheckEvent` delivery
+    #      with validated void/replacement/reprint chains and reconciliation status, or
+    #      ACH `DirectDepositPaymentConfirmation` settlement date) on or before
+    #      `delivery_deadline` (default `pay_period.pay_date`), with `as_of` capped at
+    #      business today.
     #
     # Emits a deterministic, canonical zero-PII JSON-compatible Hash with a SHA-256
     # `report_sha256`, `passed`, `on_time_delivery_verified`, and `blockers`.
@@ -42,9 +51,23 @@ module Timekeeping
       ZERO = BigDecimal("0")
       OVERTIME_MULTIPLIER = BigDecimal("1.5")
       ALLOWED_LEGACY_SOURCE_KINDS = %w[carryover correction].freeze
+      ALLOWED_ADJUSTMENT_KINDS = %w[
+        any carryover_hours taxable_addition non_taxable_addition pre_tax_deduction post_tax_deduction
+      ].freeze
+      ALLOWED_DELIVERY_METHODS = Employee::PAYMENT_DELIVERY_METHODS
+      ALLOWED_EVIDENCE_TYPES = (CheckEvent::DELIVERY_EVIDENCE_TYPES + %w[ach_settlement check_delivery]).uniq.freeze
+      ALLOWED_REMEDIATION_CODES = %w[
+        bank_holiday_delay
+        courier_delay
+        replacement_check_issued
+        ach_return_reissued
+        employee_pickup_delay
+        statutory_penalty_paid
+        approved_operator_remediation
+      ].freeze
+      ALLOWED_FENCE_STATES = %w[legacy_only activating_native native_active rolling_back_to_legacy].freeze
       DEFAULT_WEEKLY_OT_HOURS = BigDecimal("40")
       DEFAULT_WORKWEEK_START_WEEKDAY = 0 # Sunday
-      REMEDIATION_CODE_PATTERN = /\A[a-z0-9][a-z0-9_.-]{1,63}\z/i
 
       def self.call(**kwargs)
         new(**kwargs).call
@@ -68,7 +91,9 @@ module Timekeeping
         @legacy_adjustments_input = legacy_adjustments
         @delivery_evidence_input = delivery_evidence
         @stage = validate_stage!(stage)
-        @as_of = as_of.nil? ? PayrollBusinessClock.today : parse_date!(as_of, "as_of")
+        @business_today = PayrollBusinessClock.today
+        @requested_as_of = as_of.nil? ? @business_today : parse_date!(as_of, "as_of")
+        @as_of = [ @requested_as_of, @business_today ].min
         @delivery_deadline = if delivery_deadline.nil?
           @pay_period.pay_date
         else
@@ -78,11 +103,37 @@ module Timekeeping
       end
 
       def call
+        ApplicationRecord.uncached do
+          read_snapshot do
+            ActiveRecord::Base.while_preventing_writes { run_verification }
+          end
+        end
+      end
+
+      alias verify call
+
+      private
+
+      # A caller already inside a transaction owns its isolation level.
+      # Outside a transaction, enforce REPEATABLE READ + READ ONLY at the DB layer.
+      def read_snapshot
+        return yield if ApplicationRecord.connection.transaction_open?
+
+        ApplicationRecord.transaction(isolation: :repeatable_read) do
+          ApplicationRecord.connection.execute("SET TRANSACTION READ ONLY")
+          yield
+        end
+      end
+
+      def run_verification
         @blockers = []
+        @pay_period = PayPeriod.find_by!(id: @pay_period.id, company_id: @company.id)
+        @delivery_deadline ||= @pay_period.pay_date
         @active_items = load_active_items
         @payable_items = @active_items.select { |item| item.net_pay.to_d.positive? }
         @zero_net_items = @active_items.reject { |item| item.net_pay.to_d.positive? }
 
+        check_as_of_not_in_future
         check_pay_period_payable_eligibility
         fence_report = check_period_ownership_fence
         boundary_report = check_boundary_and_native_ownership
@@ -114,6 +165,7 @@ module Timekeeping
           "native_effective_on" => @native_effective_on.iso8601,
           "as_of" => @as_of.iso8601,
           "delivery_deadline" => @delivery_deadline&.iso8601,
+          "fence_checked" => fence_report.fetch("fence_checked"),
           "checks" => {
             "approval_freshness" => approval_report,
             "boundary_ownership" => boundary_report.except("_allowed_carryover_by_item"),
@@ -132,6 +184,7 @@ module Timekeeping
             "total_overtime_hours" => fmt_dec(@active_items.sum(ZERO) { |i| i.overtime_hours.to_d }),
             "total_gross_pay" => money_report.dig("totals", "gross_pay"),
             "total_taxes" => money_report.dig("totals", "taxes"),
+            "total_non_tax_deductions" => money_report.dig("totals", "non_tax_deductions"),
             "total_deductions" => money_report.dig("totals", "deductions"),
             "total_net_pay" => money_report.dig("totals", "net_pay"),
             "total_legacy_adjustments" => money_report.dig("totals", "legacy_adjustments_applied")
@@ -142,10 +195,6 @@ module Timekeeping
         report_sha256 = Digest::SHA256.hexdigest(JSON.generate(body))
         body.merge("report_sha256" => report_sha256)
       end
-
-      alias verify call
-
-      private
 
       def validate_company!(company)
         raise ArgumentError, "company must be a persisted Company" unless company.is_a?(Company) && company.persisted?
@@ -179,24 +228,40 @@ module Timekeeping
         raise ArgumentError, "#{field_name} must be a valid ISO-8601 date (YYYY-MM-DD)"
       end
 
-      def parse_decimal(value)
-        return nil if value.nil? || (value.is_a?(String) && value.strip.empty?)
+      # Strict decimal parser: rejects binary Float inputs so money and hours
+      # stay exact in BigDecimal.
+      def parse_strict_decimal(value)
+        return nil if value.nil? || value.is_a?(Float)
+        return value if value.is_a?(BigDecimal) && value.finite?
+        return BigDecimal(value) if value.is_a?(Integer)
+        return nil unless value.is_a?(String)
+
+        str = value.strip
+        return nil unless str.match?(/\A-?\d+(?:\.\d+)?\z/)
+
+        decimal = BigDecimal(str, exception: false)
+        decimal&.finite? ? decimal : nil
+      end
+
+      # Internal helper for DB JSONB values (where Rails JSON deserialization may yield
+      # Integer, String, BigDecimal, or Float for already-stored numeric fields).
+      def parse_stored_decimal(value)
+        return ZERO if value.nil?
+        return value if value.is_a?(BigDecimal) && value.finite?
 
         decimal = BigDecimal(value.to_s, exception: false)
-        decimal&.finite? ? decimal : nil
+        decimal&.finite? ? decimal : ZERO
       end
 
       def parse_int!(value)
         return value if value.is_a?(Integer)
+        raise ArgumentError, "expected positive integer" unless value.is_a?(String) && value.strip.match?(/\A\d+\z/)
 
-        Integer(value.to_s.strip, 10)
+        Integer(value.strip, 10)
       end
 
       def line_amount(value)
-        return PayrollEarningsRounding.line_amount(value) if defined?(PayrollEarningsRounding)
-
-        decimal = parse_decimal(value) || ZERO
-        decimal.round(2, :half_up)
+        parse_stored_decimal(value).round(2, :half_up)
       end
 
       def fmt_dec(value)
@@ -256,12 +321,26 @@ module Timekeeping
             :payroll_item_field_entries,
             :direct_deposit_payment_confirmation,
             :check_events,
+            :check_reconciliation_events,
             payroll_time_allocations: :daily_time_record,
             time_tracking_entry_allocations: :time_tracking_import,
             time_tracking_manual_allocations: :time_tracking_source
           )
           .order(:employee_id, :id)
           .reject { |item| legacy_empty_ids.include?(item.id) }
+      end
+
+      def check_as_of_not_in_future
+        return if @requested_as_of <= @business_today
+
+        add_blocker(
+          check: "delivery_evidence",
+          code: "future_as_of_date",
+          details: {
+            "requested_as_of" => @requested_as_of.iso8601,
+            "business_today" => @business_today.iso8601
+          }
+        )
       end
 
       def check_pay_period_payable_eligibility
@@ -279,14 +358,21 @@ module Timekeeping
         )
       end
 
-      # Guard optional not-yet-merged Phase 3 constant cleanly via defined? seam.
+      # Exact p3.16 (#889 / PR #1116) TimekeepingPeriodOwnershipFence contract:
+      # one row per company with `company_id`, `state`, `native_effective_on`,
+      # `activation_generation`, `time_tracking_source_id`.
+      # Only `state == "native_active"` AND `native_effective_on == @native_effective_on` passes.
       def check_period_ownership_fence
         unless defined?(::TimekeepingPeriodOwnershipFence)
           return {
             "available" => false,
-            "checked" => false,
+            "fence_checked" => false,
             "status" => "not_present",
-            "fence_ids" => []
+            "fence_id" => nil,
+            "state" => nil,
+            "native_effective_on" => nil,
+            "activation_generation" => nil,
+            "time_tracking_source_id" => nil
           }
         end
 
@@ -294,48 +380,71 @@ module Timekeeping
         unless fence_class.respond_to?(:table_exists?) && fence_class.table_exists?
           return {
             "available" => true,
-            "checked" => false,
+            "fence_checked" => false,
             "status" => "table_absent",
-            "fence_ids" => []
+            "fence_id" => nil,
+            "state" => nil,
+            "native_effective_on" => nil,
+            "activation_generation" => nil,
+            "time_tracking_source_id" => nil
           }
         end
 
-        scope = fence_class.where(company_id: @company.id)
-        scope = scope.where(status: "active") if fence_class.column_names.include?("status")
-        rows = scope.order(:id).to_a
-
-        conflicts = []
-        rows.each do |row|
-          if row.respond_to?(:pay_period_id) && row.pay_period_id.present? && row.pay_period_id == @pay_period.id
-            owner = row.respond_to?(:source_owner) ? row.source_owner : (row.respond_to?(:owner) ? row.owner : nil)
-            if owner.present? && !owner.to_s.in?(%w[native native_time payroll_time])
-              conflicts << { "fence_id" => row.id, "owner" => owner.to_s }
-            end
-          end
-          fence_date = if row.respond_to?(:native_effective_on)
-            row.native_effective_on
-          elsif row.respond_to?(:effective_on)
-            row.effective_on
-          end
-          if fence_date.present? && fence_date.to_date > @pay_period.start_date
-            conflicts << { "fence_id" => row.id, "fence_effective_on" => fence_date.to_date.iso8601 }
-          end
-        end
-
-        if conflicts.any?
+        fence = fence_class.find_by(company_id: @company.id)
+        if fence.nil?
           add_blocker(
             check: "period_ownership_fence",
             code: "period_ownership_fence_conflict",
-            details: { "conflicts" => conflicts }
+            details: { "reason" => "fence_missing" }
+          )
+          return {
+            "available" => true,
+            "fence_checked" => true,
+            "status" => "conflict",
+            "fence_id" => nil,
+            "state" => nil,
+            "native_effective_on" => nil,
+            "activation_generation" => nil,
+            "time_tracking_source_id" => nil
+          }
+        end
+
+        raw_state = fence.state.to_s
+        safe_state = ALLOWED_FENCE_STATES.include?(raw_state) ? raw_state : "unknown"
+        fence_effective_on = fence.native_effective_on&.to_date
+        state_ok = safe_state == "native_active"
+        date_ok = fence_effective_on == @native_effective_on
+
+        unless state_ok && date_ok
+          reason = if !state_ok
+            "fence_not_native_active"
+          else
+            "fence_native_effective_on_mismatch"
+          end
+          add_blocker(
+            check: "period_ownership_fence",
+            code: "period_ownership_fence_conflict",
+            details: {
+              "fence_id" => fence.id,
+              "state" => safe_state,
+              "fence_native_effective_on" => fence_effective_on&.iso8601,
+              "expected_native_effective_on" => @native_effective_on.iso8601,
+              "activation_generation" => fence.activation_generation,
+              "time_tracking_source_id" => fence.time_tracking_source_id,
+              "reason" => reason
+            }
           )
         end
 
         {
           "available" => true,
-          "checked" => true,
-          "status" => conflicts.empty? ? "passed" : "conflict",
-          "fence_ids" => rows.map(&:id).sort,
-          "conflict_count" => conflicts.size
+          "fence_checked" => true,
+          "status" => (state_ok && date_ok) ? "passed" : "conflict",
+          "fence_id" => fence.id,
+          "state" => safe_state,
+          "native_effective_on" => fence_effective_on&.iso8601,
+          "activation_generation" => fence.activation_generation,
+          "time_tracking_source_id" => fence.time_tracking_source_id
         }
       end
 
@@ -359,8 +468,6 @@ module Timekeeping
         authorization_valid = if latest_application
           authorization.present? && authorization.company_id == @company.id &&
             authorization.covers?(@pay_period.start_date, @pay_period.end_date)
-        else
-          nil
         end
 
         if latest_application && !authorization_valid
@@ -374,44 +481,56 @@ module Timekeeping
           )
         end
 
-        # Inspect external TimeTrackingImport records on this pay period.
-        period_imports = TimeTrackingImport.where(company_id: @company.id, pay_period_id: @pay_period.id)
-          .where(status: "applied")
+        applied_employee_ids = if latest_application
+          latest_application.lines
+            .select { |line| line["outcome"].in?(%w[applied unchanged]) }
+            .filter_map { |line| line["employee_id"] }
+            .to_set
+        else
+          Set.new
+        end
+
+        # Check ALL live company periods for any applied regular external TimeTrackingImport
+        # claiming dates >= native_effective_on.
+        company_imports = TimeTrackingImport.joins(:pay_period)
+          .where(company_id: @company.id, status: "applied")
+          .where(pay_periods: { parallel_run: false })
+          .where("pay_periods.correction_status IS NULL OR pay_periods.correction_status <> 'voided'")
+          .where.not(pay_periods: { status: "retired_history" })
+          .where("time_tracking_imports.end_date >= :boundary OR time_tracking_imports.fetch_end_date >= :boundary",
+            boundary: @native_effective_on)
           .order(:id).to_a
 
         disallowed_import_ids = []
-        period_imports.each do |imp|
+        company_imports.each do |imp|
           next if imp.supplemental_batch?
 
-          if imp.end_date >= @native_effective_on || imp.fetch_end_date >= @native_effective_on
-            disallowed_import_ids << imp.id
-            add_blocker(
-              check: "boundary_ownership",
-              code: "external_batch_claims_native_time",
-              details: {
-                "time_tracking_import_id" => imp.id,
-                "import_start_date" => imp.start_date.iso8601,
-                "import_end_date" => imp.end_date.iso8601
-              }
-            )
-          end
+          disallowed_import_ids << imp.id
+          add_blocker(
+            check: "boundary_ownership",
+            code: "external_batch_claims_native_time",
+            details: {
+              "pay_period_id" => imp.pay_period_id,
+              "time_tracking_import_id" => imp.id,
+              "import_start_date" => imp.start_date.iso8601,
+              "import_end_date" => imp.end_date.iso8601,
+              "fetch_end_date" => imp.fetch_end_date.iso8601
+            }
+          )
         end
 
-        # Check company-wide external entry allocations claiming dates in this native period (>= native_effective_on).
-        native_window_start = [ @pay_period.start_date, @native_effective_on ].max
-        cross_period_external_claims = if native_window_start <= @pay_period.end_date
-          TimeTrackingEntryAllocation.joins(:pay_period, :payroll_item)
-            .where(company_id: @company.id, original_work_date: native_window_start..@pay_period.end_date)
-            .where(payroll_items: { payroll_reversed_at: nil })
-            .where(pay_periods: { parallel_run: false })
-            .where("pay_periods.correction_status IS NULL OR pay_periods.correction_status <> 'voided'")
-            .where.not(pay_periods: { status: "retired_history" })
-            .where.not(pay_period_id: @pay_period.id)
-            .order(:id)
-            .pluck(:id, :pay_period_id, :employee_id, :original_work_date)
-        else
-          []
-        end
+        # Check ALL live company periods (excluding this period, handled per-item below)
+        # for external entry allocations claiming original_work_date >= native_effective_on.
+        cross_period_external_claims = TimeTrackingEntryAllocation.joins(:pay_period, :payroll_item)
+          .where(company_id: @company.id)
+          .where("time_tracking_entry_allocations.original_work_date >= ?", @native_effective_on)
+          .where(payroll_items: { payroll_reversed_at: nil })
+          .where(pay_periods: { parallel_run: false })
+          .where("pay_periods.correction_status IS NULL OR pay_periods.correction_status <> 'voided'")
+          .where.not(pay_periods: { status: "retired_history" })
+          .where.not(pay_period_id: @pay_period.id)
+          .order(:id)
+          .pluck(:id, :pay_period_id, :employee_id, :original_work_date)
 
         cross_period_external_claims.each do |alloc_id, other_period_id, emp_id, work_date|
           add_blocker(
@@ -426,10 +545,37 @@ module Timekeeping
           )
         end
 
+        # Check ALL live company periods (excluding this period, handled per-item below)
+        # for non-voided manual allocations claiming original_work_date >= native_effective_on.
+        cross_period_manual_claims = TimeTrackingManualAllocation.not_voided.joins(:pay_period, :payroll_item)
+          .where(company_id: @company.id)
+          .where("time_tracking_manual_allocations.original_work_date >= ?", @native_effective_on)
+          .where(payroll_items: { payroll_reversed_at: nil })
+          .where(pay_periods: { parallel_run: false })
+          .where("pay_periods.correction_status IS NULL OR pay_periods.correction_status <> 'voided'")
+          .where.not(pay_periods: { status: "retired_history" })
+          .where.not(pay_period_id: @pay_period.id)
+          .order(:id)
+          .pluck(:id, :pay_period_id, :employee_id, :original_work_date)
+
+        cross_period_manual_claims.each do |alloc_id, other_period_id, emp_id, work_date|
+          add_blocker(
+            check: "boundary_ownership",
+            code: "external_allocation_on_or_after_native_boundary",
+            employee_id: emp_id,
+            details: {
+              "other_pay_period_id" => other_period_id,
+              "time_tracking_manual_allocation_id" => alloc_id,
+              "original_work_date" => work_date.iso8601
+            }
+          )
+        end
+
         # Inspect allocations on each active item in this pay period.
         allowed_carryover_by_item = {}
         native_linked_item_count = 0
         hourly_with_hours_count = 0
+        hourly_with_native_hours_count = 0
         allowed_legacy_allocation_count = 0
 
         @active_items.each do |item|
@@ -468,7 +614,7 @@ module Timekeeping
                 details: {
                   "time_tracking_entry_allocation_id" => alloc.id,
                   "original_work_date" => alloc.original_work_date.iso8601,
-                  "source_kind" => alloc.source_kind
+                  "source_kind" => safe_enum(alloc.source_kind, TimeTrackingEntryAllocation::SOURCE_KINDS)
                 }
               )
               next
@@ -482,7 +628,7 @@ module Timekeeping
                 payroll_item_id: item.id,
                 details: {
                   "time_tracking_entry_allocation_id" => alloc.id,
-                  "source_kind" => alloc.source_kind,
+                  "source_kind" => safe_enum(alloc.source_kind, TimeTrackingEntryAllocation::SOURCE_KINDS),
                   "original_work_date" => alloc.original_work_date.iso8601
                 }
               )
@@ -498,7 +644,7 @@ module Timekeeping
                 details: {
                   "time_tracking_entry_allocation_id" => alloc.id,
                   "original_work_date" => alloc.original_work_date.iso8601,
-                  "source_kind" => alloc.source_kind
+                  "source_kind" => safe_enum(alloc.source_kind, TimeTrackingEntryAllocation::SOURCE_KINDS)
                 }
               )
               next
@@ -552,10 +698,12 @@ module Timekeeping
             manual_allocation_ids: allowed_manual_ids.sort
           }
 
-          has_native_linkage = native_allocs.any? ||
-            (item.hours_source_key == Timekeeping::NativePayApply::SOURCE_KEY &&
-              item.timekeeping_source == Timekeeping::NativePayApply::TIMEKEEPING_SOURCE)
-          native_linked_item_count += 1 if has_native_linkage
+          has_native_allocs = native_allocs.any?
+          has_native_markers = item.hours_source_key == Timekeeping::NativePayApply::SOURCE_KEY &&
+            item.timekeeping_source == Timekeeping::NativePayApply::TIMEKEEPING_SOURCE
+          in_application = applied_employee_ids.include?(item.employee_id)
+          has_verified_native_linkage = latest_application.present? && in_application && has_native_allocs && has_native_markers
+          native_linked_item_count += 1 if has_verified_native_linkage
 
           next unless item.hourly?
 
@@ -565,15 +713,26 @@ module Timekeeping
           hourly_with_hours_count += 1
           carryover_total = allowed_reg + allowed_ot
           purely_legacy_carryover = carryover_total.positive? && total_worked_and_ot == carryover_total
+          next if purely_legacy_carryover
 
-          if !has_native_linkage && !purely_legacy_carryover
+          hourly_with_native_hours_count += 1
+
+          unless has_verified_native_linkage
             if item.hours_source_key.present? && item.hours_source_key != Timekeeping::NativePayApply::SOURCE_KEY
               add_blocker(
                 check: "boundary_ownership",
                 code: "unverified_non_native_hours_source",
                 employee_id: item.employee_id,
                 payroll_item_id: item.id,
-                details: { "hours_source_key" => item.hours_source_key }
+                details: { "has_native_source_key" => false }
+              )
+            elsif latest_application.nil?
+              add_blocker(
+                check: "boundary_ownership",
+                code: "missing_native_time_application",
+                employee_id: item.employee_id,
+                payroll_item_id: item.id,
+                details: { "has_native_allocations" => has_native_allocs }
               )
             else
               add_blocker(
@@ -581,17 +740,21 @@ module Timekeeping
                 code: "missing_native_time_linkage",
                 employee_id: item.employee_id,
                 payroll_item_id: item.id,
-                details: { "hours_source_key" => item.hours_source_key }
+                details: {
+                  "in_native_time_pay_application" => in_application,
+                  "has_native_allocations" => has_native_allocs,
+                  "has_native_markers" => has_native_markers
+                }
               )
             end
           end
         end
 
-        if hourly_with_hours_count.positive? && latest_application.nil? && native_linked_item_count.zero?
+        if hourly_with_native_hours_count.positive? && latest_application.nil?
           add_blocker(
             check: "boundary_ownership",
-            code: "missing_native_time_linkage",
-            details: { "hourly_items_with_hours_count" => hourly_with_hours_count }
+            code: "missing_native_time_application",
+            details: { "hourly_items_with_native_hours_count" => hourly_with_native_hours_count }
           )
         end
 
@@ -605,6 +768,7 @@ module Timekeeping
           "hourly_items_with_hours_count" => hourly_with_hours_count,
           "disallowed_external_import_ids" => disallowed_import_ids.sort,
           "cross_period_external_claim_count" => cross_period_external_claims.size,
+          "cross_period_manual_claim_count" => cross_period_manual_claims.size,
           "allowed_legacy_carryover_allocation_count" => allowed_legacy_allocation_count,
           "_allowed_carryover_by_item" => allowed_carryover_by_item
         }
@@ -760,10 +924,28 @@ module Timekeeping
         )
       end
 
+      # Strict affirmative authorization: requires a Hash with exact boolean
+      # `authoritative == true`. Missing, string `"false"`, or non-boolean values
+      # fail closed.
       def parse_explicit_spanning_workweek_evidence(input, spanning_ww_start:, prior_week_end:, daily_threshold:)
-        raw = input.is_a?(Hash) ? input.deep_stringify_keys : input
-        if raw.is_a?(Hash) && raw.key?("authoritative") && raw["authoritative"] == false
-          return { source: "explicit_unverified", authoritative: false, reason: "marked_non_authoritative", employees: {}, batch_ids: [] }
+        unless input.is_a?(Hash)
+          add_blocker(
+            check: "spanning_workweek",
+            code: "invalid_spanning_workweek_evidence",
+            details: { "reason" => "evidence_must_be_object_with_authoritative_flag" }
+          )
+          return { source: "explicit", authoritative: false, reason: "invalid_shape", employees: {}, batch_ids: [] }
+        end
+
+        raw = input.deep_stringify_keys
+        unless raw["authoritative"] == true
+          return {
+            source: "explicit_unverified",
+            authoritative: false,
+            reason: "authoritative_true_required",
+            employees: {},
+            batch_ids: []
+          }
         end
 
         entries = extract_spanning_employee_entries(raw)
@@ -804,40 +986,66 @@ module Timekeeping
       end
 
       def extract_spanning_employee_entries(raw)
-        case raw
-        when Array
-          raw.map do |entry|
-            h = entry.is_a?(Hash) ? entry.deep_stringify_keys : nil
-            return nil unless h && h["employee_id"].present?
+        return nil unless raw.is_a?(Hash)
 
-            [ h["employee_id"], h ]
-          end
-        when Hash
-          if raw.key?("employees")
-            sub = raw["employees"]
-            return extract_spanning_employee_entries(sub) if sub.is_a?(Array)
-            return sub.to_a if sub.is_a?(Hash)
+        if raw.key?("employees")
+          sub = raw["employees"]
+          if sub.is_a?(Array)
+            return sub.map do |entry|
+              return nil unless entry.is_a?(Hash)
 
-            nil
-          else
-            meta_keys = %w[authoritative source_batch_id evidence_sha256 workweek_started_on]
-            emp_pairs = raw.reject { |k, _| meta_keys.include?(k) }
-            emp_pairs.to_a
+              h = entry.deep_stringify_keys
+              return nil if h["employee_id"].nil?
+
+              [ h["employee_id"], h ]
+            end
           end
+          return sub.to_a if sub.is_a?(Hash)
+
+          nil
+        else
+          meta_keys = %w[authoritative source_batch_id evidence_sha256 workweek_started_on]
+          raw.reject { |k, _| meta_keys.include?(k) }.to_a
         end
       end
 
       def parse_spanning_employee_entry(employee_id:, payload:, spanning_ww_start:, prior_week_end:, daily_threshold:)
-        data = if payload.is_a?(Hash)
-          payload.deep_stringify_keys
-        else
-          { "prior_worked_hours" => payload }
+        unless payload.is_a?(Hash)
+          add_blocker(
+            check: "spanning_workweek",
+            code: "invalid_spanning_workweek_evidence",
+            employee_id: employee_id,
+            details: { "reason" => "employee_entry_must_be_object" }
+          )
+          return nil
         end
 
+        data = payload.deep_stringify_keys
+
         if data.key?("days")
+          unless data["days"].is_a?(Array)
+            add_blocker(
+              check: "spanning_workweek",
+              code: "invalid_spanning_workweek_evidence",
+              employee_id: employee_id,
+              details: { "reason" => "days_must_be_array" }
+            )
+            return nil
+          end
+
           day_hours = Hash.new(ZERO)
-          Array(data["days"]).each do |day_entry|
-            day_h = day_entry.is_a?(Hash) ? day_entry.deep_stringify_keys : {}
+          data["days"].each do |day_entry|
+            unless day_entry.is_a?(Hash)
+              add_blocker(
+                check: "spanning_workweek",
+                code: "invalid_spanning_workweek_evidence",
+                employee_id: employee_id,
+                details: { "reason" => "day_entry_must_be_object" }
+              )
+              return nil
+            end
+
+            day_h = day_entry.deep_stringify_keys
             work_date = parse_date!(day_h["work_date"] || day_h["date"], "spanning_workweek.work_date")
             unless work_date.between?(spanning_ww_start, prior_week_end)
               add_blocker(
@@ -855,11 +1063,12 @@ module Timekeeping
             end
 
             hours = if day_h.key?("hours") || day_h.key?("worked_hours")
-              parse_decimal(day_h["hours"] || day_h["worked_hours"])
+              raw_val = day_h.key?("hours") ? day_h["hours"] : day_h["worked_hours"]
+              parse_strict_decimal(raw_val)
             elsif day_h.key?("regular_hours") || day_h.key?("overtime_hours")
-              reg = parse_decimal(day_h["regular_hours"]) || ZERO
-              ot = parse_decimal(day_h["overtime_hours"]) || ZERO
-              reg + ot
+              reg = day_h.key?("regular_hours") ? parse_strict_decimal(day_h["regular_hours"]) : ZERO
+              ot = day_h.key?("overtime_hours") ? parse_strict_decimal(day_h["overtime_hours"]) : ZERO
+              (reg && ot) ? (reg + ot) : nil
             end
 
             if hours.nil? || hours.negative? || hours > BigDecimal("24")
@@ -896,7 +1105,7 @@ module Timekeeping
           data["legacy_hours"]
         end
 
-        hours = parse_decimal(raw_hours)
+        hours = parse_strict_decimal(raw_hours)
         if hours.nil? || hours.negative? || hours > BigDecimal("168")
           add_blocker(
             check: "spanning_workweek",
@@ -918,18 +1127,31 @@ module Timekeeping
         nil
       end
 
+      # Authoritative DB discovery: requires a committed REGULAR non-supplemental
+      # finalized legacy batch covering spanning_ww_start..prior_week_end. Never
+      # silently assumes absent employees worked 0 hours.
       def load_db_spanning_workweek_evidence(spanning_ww_start:, prior_week_end:)
         finalized_imports = TimeTrackingImport.joins(:pay_period)
           .where(company_id: @company.id, status: "applied")
           .where.not(external_batch_id: nil)
-          .where(pay_periods: { status: "committed", parallel_run: false })
+          .where.not(external_batch_checksum: nil)
+          .where.not(contract_version: nil)
+          .where.not(source_cutoff_at: nil)
+          .where("COALESCE(time_tracking_imports.raw_payload->>'purpose', '') <> 'supplemental'")
+          .where(pay_periods: { status: "committed", cycle: "regular", run_purpose: "regular", parallel_run: false })
           .where("pay_periods.correction_status IS NULL OR pay_periods.correction_status <> 'voided'")
           .where("time_tracking_imports.fetch_start_date <= ? AND time_tracking_imports.fetch_end_date >= ?",
             spanning_ww_start, prior_week_end)
           .order(:id).to_a
 
         if finalized_imports.empty?
-          return { source: "none", authoritative: false, reason: "no_finalized_legacy_batch_covering_span", employees: {}, batch_ids: [] }
+          return {
+            source: "none",
+            authoritative: false,
+            reason: "no_finalized_regular_legacy_batch_covering_span",
+            employees: {},
+            batch_ids: []
+          }
         end
 
         allocations = TimeTrackingEntryAllocation.joins(:pay_period, :payroll_item)
@@ -939,7 +1161,7 @@ module Timekeeping
             original_work_date: spanning_ww_start..prior_week_end
           )
           .where(payroll_items: { payroll_reversed_at: nil })
-          .where(pay_periods: { status: "committed", parallel_run: false })
+          .where(pay_periods: { status: "committed", cycle: "regular", run_purpose: "regular", parallel_run: false })
           .where("pay_periods.correction_status IS NULL OR pay_periods.correction_status <> 'voided'")
           .order(:employee_id, :original_work_date, :id)
           .to_a
@@ -957,8 +1179,7 @@ module Timekeeping
           source: "db_finalized_legacy_batch",
           authoritative: true,
           employees: employees_map,
-          batch_ids: finalized_imports.map(&:id).sort,
-          covers_zero_hour_employees: true
+          batch_ids: finalized_imports.map(&:id).sort
         }
       end
 
@@ -998,8 +1219,6 @@ module Timekeeping
           native_days[alloc.work_date] += alloc_total
         end
 
-        # Include any native days earlier in the first workweek (when workweek starts >= native_effective_on
-        # and before pay_period.start_date) from current native DailyTimeRecord rows.
         first_ww_start = workweek_start_for(@pay_period.start_date, starts_on_weekday)
         if first_ww_start < @pay_period.start_date && first_ww_start >= @native_effective_on
           DailyTimeRecord.current.native_clock
@@ -1014,7 +1233,6 @@ module Timekeeping
             end
         end
 
-        # Determine if employee is exempt (hourly should be nonexempt, but honor confirmed profile if present).
         work_profile = EmployeeWorkProfile.for_date(item.employee_id, @pay_period.start_date)
         exempt = work_profile&.confirmed? == true && work_profile.exempt? == true
 
@@ -1024,30 +1242,28 @@ module Timekeeping
 
         prior_entry = nil
         prior_hours_total = ZERO
-        if spans_workweek && !exempt
-          if prior_evidence[:authoritative]
-            if prior_evidence[:employees].key?(item.employee_id)
-              prior_entry = prior_evidence[:employees].fetch(item.employee_id)
-              prior_hours_total = prior_entry[:total_hours].to_d
-            elsif prior_evidence[:covers_zero_hour_employees]
-              prior_entry = { mode: :days, days: {}, total_hours: ZERO }
-            elsif has_native_days_in_span
-              add_blocker(
-                check: "spanning_workweek",
-                code: "missing_spanning_workweek_evidence",
-                employee_id: item.employee_id,
-                payroll_item_id: item.id,
-                details: {
-                  "spanning_workweek_start" => spanning_ww_start.iso8601,
-                  "spanning_workweek_end" => spanning_ww_end.iso8601,
-                  "reason" => "employee_missing_from_spanning_workweek_evidence"
-                }
-              )
-            end
+        employee_missing_span_evidence = false
+
+        if spans_workweek && !exempt && prior_evidence[:authoritative]
+          if prior_evidence[:employees].key?(item.employee_id)
+            prior_entry = prior_evidence[:employees].fetch(item.employee_id)
+            prior_hours_total = prior_entry[:total_hours].to_d
+          elsif has_native_days_in_span
+            employee_missing_span_evidence = true
+            add_blocker(
+              check: "spanning_workweek",
+              code: "missing_spanning_workweek_evidence",
+              employee_id: item.employee_id,
+              payroll_item_id: item.id,
+              details: {
+                "spanning_workweek_start" => spanning_ww_start.iso8601,
+                "spanning_workweek_end" => spanning_ww_end.iso8601,
+                "reason" => "employee_missing_from_spanning_workweek_evidence"
+              }
+            )
           end
         end
 
-        # Group all native days by workweek start and run BigDecimal weekly OT allocation.
         workweek_starts = native_days.keys.map { |d| workweek_start_for(d, starts_on_weekday) }.uniq.sort
         expected_native_reg = ZERO
         expected_native_ot = ZERO
@@ -1109,27 +1325,24 @@ module Timekeeping
         reg_variance = (actual_reg - expected_total_reg).round(2)
         ot_variance = (actual_ot - expected_total_ot).round(2)
 
-        if reg_variance != ZERO || ot_variance != ZERO
-          # Only emit hours mismatch if spanning evidence was authoritative (or not needed),
-          # or if the mismatch exists even on non-spanning workweeks.
-          if !spans_workweek || prior_evidence[:authoritative]
-            code = has_native_days_in_span ? "spanning_workweek_overtime_mismatch" : "hours_reconciliation_mismatch"
-            add_blocker(
-              check: "spanning_workweek",
-              code: code,
-              employee_id: item.employee_id,
-              payroll_item_id: item.id,
-              details: {
-                "expected_regular_hours" => fmt_dec(expected_total_reg),
-                "actual_regular_hours" => fmt_dec(actual_reg),
-                "regular_hours_variance" => fmt_dec(reg_variance),
-                "expected_overtime_hours" => fmt_dec(expected_total_ot),
-                "actual_overtime_hours" => fmt_dec(actual_ot),
-                "overtime_hours_variance" => fmt_dec(ot_variance),
-                "prior_week_legacy_hours" => fmt_dec(prior_hours_total)
-              }
-            )
-          end
+        if (reg_variance != ZERO || ot_variance != ZERO) && !employee_missing_span_evidence &&
+            (!spans_workweek || prior_evidence[:authoritative])
+          code = has_native_days_in_span ? "spanning_workweek_overtime_mismatch" : "hours_reconciliation_mismatch"
+          add_blocker(
+            check: "spanning_workweek",
+            code: code,
+            employee_id: item.employee_id,
+            payroll_item_id: item.id,
+            details: {
+              "expected_regular_hours" => fmt_dec(expected_total_reg),
+              "actual_regular_hours" => fmt_dec(actual_reg),
+              "regular_hours_variance" => fmt_dec(reg_variance),
+              "expected_overtime_hours" => fmt_dec(expected_total_ot),
+              "actual_overtime_hours" => fmt_dec(actual_ot),
+              "overtime_hours_variance" => fmt_dec(ot_variance),
+              "prior_week_legacy_hours" => fmt_dec(prior_hours_total)
+            }
+          )
         end
 
         {
@@ -1169,11 +1382,13 @@ module Timekeeping
         [ day_reg, daily_ot + weekly_ot ]
       end
 
-      # Gate (c): Gross, taxes, deductions, net pay, and legacy adjustments money reconciliation ($0.00 diff).
+      # Gate (c): Independent pure-BigDecimal gross, taxes, non-tax deductions,
+      # net pay, and unique 1:1 legacy-adjustment money reconciliation ($0.00 diff).
       def check_money_reconciliation(boundary_report)
         allowed_carryover_by_item = boundary_report.fetch("_allowed_carryover_by_item")
         total_gross = ZERO
         total_taxes = ZERO
+        total_non_tax_deductions = ZERO
         total_deductions = ZERO
         total_non_taxable = ZERO
         total_net = ZERO
@@ -1194,13 +1409,16 @@ module Timekeeping
             item.medicare_tax.to_d
           ).round(2)
 
+          non_tax_deductions = compute_non_tax_deductions(item)
+          expected_deductions = (taxes_total + non_tax_deductions).round(2)
+
           non_taxable_additions = (
             item.non_taxable_pay.to_d +
-            item.non_taxable_payroll_adjustments_total.to_d +
-            item.non_taxable_payroll_field_entries_total.to_d
+            decimal_payroll_adjustments_total(item, "non_taxable_addition") +
+            decimal_payroll_field_entries_total(item, "non_taxable_addition")
           ).round(2)
 
-          gross_diff = compute_gross_diff(item)
+          expected_gross, gross_diff = compute_expected_gross_and_diff(item)
           if gross_diff != ZERO
             add_blocker(
               check: "money_reconciliation",
@@ -1209,12 +1427,30 @@ module Timekeeping
               payroll_item_id: item.id,
               details: {
                 "actual_gross_pay" => fmt_dec(actual_gross),
+                "expected_gross_pay" => fmt_dec(expected_gross),
                 "gross_pay_diff" => fmt_dec(gross_diff)
               }
             )
           end
 
-          expected_deductions = compute_expected_deductions(item, taxes_total)
+          # Cross-check non-taxable earnings lines if present.
+          if item.payroll_item_earnings.any?
+            non_taxable_lines_sum = decimal_earnings_rows_total(item, non_taxable: true)
+            if non_taxable_lines_sum != non_taxable_additions
+              add_blocker(
+                check: "money_reconciliation",
+                code: "net_pay_reconciliation_mismatch",
+                employee_id: item.employee_id,
+                payroll_item_id: item.id,
+                details: {
+                  "reason" => "non_taxable_earnings_lines_mismatch",
+                  "expected_non_taxable_additions" => fmt_dec(non_taxable_additions),
+                  "earnings_lines_non_taxable_total" => fmt_dec(non_taxable_lines_sum)
+                }
+              )
+            end
+          end
+
           deductions_diff = (actual_deductions - expected_deductions).round(2)
           if deductions_diff != ZERO
             add_blocker(
@@ -1225,14 +1461,26 @@ module Timekeeping
               details: {
                 "actual_total_deductions" => fmt_dec(actual_deductions),
                 "expected_total_deductions" => fmt_dec(expected_deductions),
+                "taxes" => fmt_dec(taxes_total),
+                "non_tax_deductions" => fmt_dec(non_tax_deductions),
                 "deductions_diff" => fmt_dec(deductions_diff)
               }
             )
           end
 
-          raw_expected_net = (actual_gross - actual_deductions + non_taxable_additions).round(2)
-          expected_net = !item.correction_entry? && raw_expected_net.negative? ? ZERO : raw_expected_net
-          net_diff = (actual_net - expected_net).round(2)
+          # Independent net pay identity: expected_gross - taxes - non_tax_deductions + non_taxable_additions.
+          raw_independent_net = (expected_gross - taxes_total - non_tax_deductions + non_taxable_additions).round(2)
+          independent_expected_net = !item.correction_entry? && raw_independent_net.negative? ? ZERO : raw_independent_net
+
+          raw_stored_net = (actual_gross - actual_deductions + non_taxable_additions).round(2)
+          stored_expected_net = !item.correction_entry? && raw_stored_net.negative? ? ZERO : raw_stored_net
+
+          net_diff = if actual_net != stored_expected_net
+            (actual_net - stored_expected_net).round(2)
+          else
+            (actual_net - independent_expected_net).round(2)
+          end
+
           if net_diff != ZERO
             add_blocker(
               check: "money_reconciliation",
@@ -1241,7 +1489,7 @@ module Timekeeping
               payroll_item_id: item.id,
               details: {
                 "actual_net_pay" => fmt_dec(actual_net),
-                "expected_net_pay" => fmt_dec(expected_net),
+                "expected_net_pay" => fmt_dec(independent_expected_net),
                 "net_pay_diff" => fmt_dec(net_diff)
               }
             )
@@ -1249,6 +1497,7 @@ module Timekeeping
 
           total_gross += actual_gross
           total_taxes += taxes_total
+          total_non_tax_deductions += non_tax_deductions
           total_deductions += actual_deductions
           total_non_taxable += non_taxable_additions
           total_net += actual_net
@@ -1261,6 +1510,7 @@ module Timekeeping
             "payroll_item_id" => item.id,
             "gross_pay" => fmt_dec(actual_gross),
             "taxes" => fmt_dec(taxes_total),
+            "non_tax_deductions" => fmt_dec(non_tax_deductions),
             "deductions" => fmt_dec(actual_deductions),
             "non_taxable_additions" => fmt_dec(non_taxable_additions),
             "net_pay" => fmt_dec(actual_net),
@@ -1277,11 +1527,13 @@ module Timekeeping
           "totals" => {
             "gross_pay" => fmt_dec(total_gross),
             "taxes" => fmt_dec(total_taxes),
+            "non_tax_deductions" => fmt_dec(total_non_tax_deductions),
             "deductions" => fmt_dec(total_deductions),
             "non_taxable_additions" => fmt_dec(total_non_taxable),
             "net_pay" => fmt_dec(total_net),
             "legacy_adjustments_expected" => legacy_recon.fetch("expected_total"),
             "legacy_adjustments_applied" => legacy_recon.fetch("applied_total"),
+            "legacy_carryover_hours_dollars" => legacy_recon.fetch("carryover_hours_dollars"),
             "unexplained_gross_diff" => fmt_dec(total_abs_gross_diff),
             "unexplained_deductions_diff" => fmt_dec(total_abs_deductions_diff),
             "unexplained_net_diff" => fmt_dec(total_abs_net_diff),
@@ -1292,18 +1544,50 @@ module Timekeeping
         }
       end
 
-      def compute_gross_diff(item)
+      def decimal_custom_earnings_total(item)
+        Array(item.custom_earnings).sum(ZERO) { |ce| line_amount(ce["amount"]) }.round(2)
+      end
+
+      def decimal_custom_deductions_total(item)
+        Array(item.custom_deductions).sum(ZERO) { |cd| line_amount(cd["amount"]) }.round(2)
+      end
+
+      def decimal_payroll_adjustments_total(item, treatment)
+        item.active_payroll_adjustments
+          .select { |row| row["treatment"] == treatment }
+          .sum(ZERO) { |row| line_amount(row["amount"]) }
+          .round(2)
+      end
+
+      def decimal_payroll_field_entries_total(item, treatment)
+        item.payroll_field_entries_for_calculation
+          .select { |entry| entry.active? && entry.tax_treatment == treatment }
+          .sum(ZERO) { |entry| entry.amount.to_d }
+          .round(2)
+      end
+
+      def decimal_earnings_rows_total(item, non_taxable:)
+        non_taxable_cats = defined?(PayrollEarningsRounding) ? PayrollEarningsRounding::NON_TAXABLE_CATEGORIES : %w[non_taxable reimbursement]
+        rows = item.payroll_item_earnings.select do |row|
+          is_non_taxable = row.category.in?(non_taxable_cats)
+          non_taxable ? is_non_taxable : !is_non_taxable
+        end
+        rows.sum(ZERO) { |row| row.amount.to_d }.round(2)
+      end
+
+      def compute_expected_gross_and_diff(item)
         actual_gross = item.gross_pay.to_d.round(2)
+        expected_gross = actual_gross
         diffs = []
 
         if item.hourly?
           wage_pay = if item.wage_rate_hours.present?
             item.wage_rate_hours.sum(ZERO) do |entry|
-              rate = BigDecimal(entry["rate"].to_s)
-              line_amount(BigDecimal(entry["regular_hours"].to_s) * rate) +
-                line_amount(BigDecimal(entry["overtime_hours"].to_s) * rate * OVERTIME_MULTIPLIER) +
-                line_amount(BigDecimal(entry["holiday_hours"].to_s) * rate) +
-                line_amount(BigDecimal(entry["pto_hours"].to_s) * rate)
+              rate = parse_stored_decimal(entry["rate"])
+              line_amount(parse_stored_decimal(entry["regular_hours"]) * rate) +
+                line_amount(parse_stored_decimal(entry["overtime_hours"]) * rate * OVERTIME_MULTIPLIER) +
+                line_amount(parse_stored_decimal(entry["holiday_hours"]) * rate) +
+                line_amount(parse_stored_decimal(entry["pto_hours"]) * rate)
             end
           else
             rate = item.pay_rate.to_d
@@ -1313,32 +1597,29 @@ module Timekeeping
               line_amount(item.pto_hours.to_d * rate)
           end
 
-          custom_earnings_sum = Array(item.custom_earnings).sum(ZERO) { |ce| line_amount(ce["amount"]) }
           expected_gross = (
             wage_pay +
             item.reported_tips.to_d +
             item.bonus.to_d +
             item.service_charge_wages.to_d +
-            custom_earnings_sum +
-            item.taxable_payroll_adjustments_total.to_d +
-            item.taxable_payroll_field_entries_total.to_d
+            decimal_custom_earnings_total(item) +
+            decimal_payroll_adjustments_total(item, "taxable_addition") +
+            decimal_payroll_field_entries_total(item, "taxable_addition")
           ).round(2)
           diffs << (actual_gross - expected_gross).round(2)
         end
 
         if item.payroll_item_earnings.any?
-          non_taxable_cats = defined?(PayrollEarningsRounding) ? PayrollEarningsRounding::NON_TAXABLE_CATEGORIES : %w[non_taxable reimbursement]
-          taxable_earnings_sum = item.payroll_item_earnings
-            .reject { |e| e.category.in?(non_taxable_cats) }
-            .sum(ZERO) { |e| e.amount.to_d }
-            .round(2)
+          taxable_earnings_sum = decimal_earnings_rows_total(item, non_taxable: false)
+          expected_gross = taxable_earnings_sum unless item.hourly?
           diffs << (actual_gross - taxable_earnings_sum).round(2)
         end
 
-        diffs.find { |d| d != ZERO } || ZERO
+        diff = diffs.find { |d| d != ZERO } || ZERO
+        [ expected_gross, diff ]
       end
 
-      def compute_expected_deductions(item, taxes_total)
+      def compute_non_tax_deductions(item)
         itemized = item.payroll_item_deductions.to_a
         itemized_pre_tax = itemized.select(&:pre_tax?).sum(ZERO) { |d| d.amount.to_d }
         itemized_post_tax = itemized.select(&:post_tax?).sum(ZERO) { |d| d.amount.to_d }
@@ -1351,55 +1632,99 @@ module Timekeeping
         end
 
         (
-          taxes_total +
           item.retirement_payment.to_d +
           item.roth_retirement_payment.to_d +
           itemized_pre_tax +
-          item.pre_tax_payroll_adjustments_total.to_d +
+          decimal_payroll_adjustments_total(item, "pre_tax_deduction") +
           post_tax_deductions +
-          item.custom_deductions_total.to_d +
-          item.post_tax_payroll_adjustments_total.to_d +
+          decimal_custom_deductions_total(item) +
+          decimal_payroll_adjustments_total(item, "post_tax_deduction") +
           item.tips_paid_out.to_d
         ).round(2)
       end
 
       def reconcile_legacy_adjustments(allowed_carryover_by_item)
-        items_by_employee = @active_items.index_by(&:employee_id)
+        carryover_dollars = @active_items.sum(ZERO) do |item|
+          carryover = allowed_carryover_by_item.fetch(item.id, { regular_hours: ZERO, overtime_hours: ZERO })
+          carryover_hours_dollars(item, carryover)
+        end
 
+        # Never fabricate expected == applied when no legacy_adjustments input was supplied.
         if @legacy_adjustments_input.nil?
-          carryover_dollars = @active_items.sum(ZERO) do |item|
-            carryover = allowed_carryover_by_item.fetch(item.id, { regular_hours: ZERO, overtime_hours: ZERO })
-            carryover_hours_dollars(item, carryover)
-          end
           return {
+            "provided" => false,
             "count" => 0,
-            "expected_total" => fmt_dec(carryover_dollars),
-            "applied_total" => fmt_dec(carryover_dollars),
+            "carryover_hours_dollars" => fmt_dec(carryover_dollars),
+            "expected_total" => fmt_dec(ZERO),
+            "applied_total" => fmt_dec(ZERO),
             "unexplained_diff" => fmt_dec(ZERO),
             "entries" => []
           }
         end
 
-        entries = Array(@legacy_adjustments_input).map { |e| e.is_a?(Hash) ? e.deep_stringify_keys : {} }
+        unless @legacy_adjustments_input.is_a?(Array)
+          add_blocker(
+            check: "money_reconciliation",
+            code: "legacy_adjustment_money_mismatch",
+            details: { "reason" => "legacy_adjustments_must_be_array" }
+          )
+          return {
+            "provided" => true,
+            "count" => 0,
+            "carryover_hours_dollars" => fmt_dec(carryover_dollars),
+            "expected_total" => fmt_dec(ZERO),
+            "applied_total" => fmt_dec(ZERO),
+            "unexplained_diff" => fmt_dec(ZERO),
+            "entries" => []
+          }
+        end
+
+        items_by_employee = @active_items.index_by(&:employee_id)
+        adjustment_pools = @active_items.to_h do |item|
+          [ item.id, build_consumable_adjustment_pool(item, allowed_carryover_by_item) ]
+        end
+
         seen_references = Set.new
         expected_total = ZERO
         applied_total = ZERO
         abs_diff_total = ZERO
         results = []
 
-        entries.each_with_index do |entry, index|
+        @legacy_adjustments_input.each_with_index do |raw_entry, index|
+          unless raw_entry.is_a?(Hash)
+            add_blocker(
+              check: "money_reconciliation",
+              code: "legacy_adjustment_money_mismatch",
+              details: { "entry_index" => index, "reason" => "entry_must_be_object" }
+            )
+            next
+          end
+
+          entry = raw_entry.deep_stringify_keys
           emp_id = parse_int!(entry["employee_id"])
-          amount = parse_decimal(entry["amount"])
+          raw_amount = entry["amount"]
+          amount = parse_strict_decimal(raw_amount)
           orig_date = entry["original_work_date"].present? ? parse_date!(entry["original_work_date"], "legacy_adjustments.original_work_date") : nil
           ref_id = entry["reference_id"].to_s.strip.presence
-          kind = entry["kind"].to_s.strip.presence || "any"
+          raw_kind = entry["kind"].nil? ? "any" : entry["kind"].to_s.strip
+
+          unless ALLOWED_ADJUSTMENT_KINDS.include?(raw_kind)
+            add_blocker(
+              check: "money_reconciliation",
+              code: "legacy_adjustment_invalid_kind",
+              employee_id: emp_id,
+              details: { "entry_index" => index, "reason" => "kind_not_allowlisted" }
+            )
+            next
+          end
 
           if amount.nil?
+            reason = raw_amount.is_a?(Float) ? "float_not_permitted" : "invalid_amount"
             add_blocker(
               check: "money_reconciliation",
               code: "legacy_adjustment_money_mismatch",
               employee_id: emp_id,
-              details: { "entry_index" => index, "reason" => "invalid_amount" }
+              details: { "entry_index" => index, "reason" => reason }
             )
             next
           end
@@ -1432,10 +1757,20 @@ module Timekeeping
           end
 
           item = items_by_employee[emp_id]
-          applied = item ? applied_legacy_adjustment_amount(item, entry, kind, allowed_carryover_by_item) : ZERO
-          diff = (applied - amount.round(2)).round(2)
+          expected_amt = amount.round(2)
+          applied = if item
+            consume_legacy_adjustment_from_pool!(
+              pool: adjustment_pools.fetch(item.id),
+              expected_amount: expected_amt,
+              kind: raw_kind,
+              label: entry["label"].to_s.strip.presence
+            )
+          else
+            ZERO
+          end
+          diff = (applied - expected_amt).round(2)
 
-          expected_total += amount.round(2)
+          expected_total += expected_amt
           applied_total += applied
           abs_diff_total += diff.abs
 
@@ -1447,8 +1782,8 @@ module Timekeeping
               payroll_item_id: item&.id,
               details: {
                 "entry_index" => index,
-                "kind" => kind,
-                "expected_amount" => fmt_dec(amount),
+                "kind" => raw_kind,
+                "expected_amount" => fmt_dec(expected_amt),
                 "applied_amount" => fmt_dec(applied),
                 "diff" => fmt_dec(diff)
               }
@@ -1459,9 +1794,9 @@ module Timekeeping
             "employee_id" => emp_id,
             "payroll_item_id" => item&.id,
             "original_work_date" => orig_date.iso8601,
-            "kind" => kind,
+            "kind" => raw_kind,
             "reference_sha256" => ref_id ? Digest::SHA256.hexdigest(ref_id) : nil,
-            "expected_amount" => fmt_dec(amount),
+            "expected_amount" => fmt_dec(expected_amt),
             "applied_amount" => fmt_dec(applied),
             "diff" => fmt_dec(diff)
           }
@@ -1474,7 +1809,9 @@ module Timekeeping
         end
 
         {
-          "count" => entries.size,
+          "provided" => true,
+          "count" => @legacy_adjustments_input.size,
+          "carryover_hours_dollars" => fmt_dec(carryover_dollars),
           "expected_total" => fmt_dec(expected_total),
           "applied_total" => fmt_dec(applied_total),
           "unexplained_diff" => fmt_dec(abs_diff_total),
@@ -1490,50 +1827,96 @@ module Timekeeping
         ).round(2)
       end
 
-      def applied_legacy_adjustment_amount(item, entry, kind, allowed_carryover_by_item)
-        label = entry["label"].to_s.strip.presence
-        if label
-          adj_match = item.active_payroll_adjustments
-            .select { |row| row["label"].to_s.strip == label }
-            .sum(ZERO) { |row| BigDecimal(row["amount"].to_s) }
-          return adj_match.round(2) if adj_match.nonzero?
-
-          ce_match = Array(item.custom_earnings)
-            .select { |row| row["label"].to_s.strip == label }
-            .sum(ZERO) { |row| line_amount(row["amount"]) }
-          return ce_match.round(2) if ce_match.nonzero?
-
-          cd_match = Array(item.custom_deductions)
-            .select { |row| row["label"].to_s.strip == label }
-            .sum(ZERO) { |row| BigDecimal(row["amount"].to_s) }
-          return cd_match.round(2) if cd_match.nonzero?
-        end
-
+      # Builds a consumable 1:1 list of adjustment slots on a PayrollItem so two
+      # distinct references can never reuse the same underlying dollar slot.
+      def build_consumable_adjustment_pool(item, allowed_carryover_by_item)
+        slots = []
         carryover = allowed_carryover_by_item.fetch(item.id, { regular_hours: ZERO, overtime_hours: ZERO })
         carryover_pay = carryover_hours_dollars(item, carryover)
-        custom_earnings_sum = Array(item.custom_earnings).sum(ZERO) { |ce| line_amount(ce["amount"]) }
-
-        case kind
-        when "carryover_hours"
-          carryover_pay
-        when "taxable_addition"
-          (item.taxable_payroll_adjustments_total.to_d + item.taxable_payroll_field_entries_total.to_d + custom_earnings_sum + item.bonus.to_d).round(2)
-        when "non_taxable_addition"
-          (item.non_taxable_pay.to_d + item.non_taxable_payroll_adjustments_total.to_d + item.non_taxable_payroll_field_entries_total.to_d).round(2)
-        when "pre_tax_deduction"
-          (item.pre_tax_payroll_adjustments_total.to_d + item.pre_tax_payroll_field_entries_total.to_d).round(2)
-        when "post_tax_deduction"
-          (item.post_tax_payroll_adjustments_total.to_d + item.post_tax_payroll_field_entries_total.to_d + item.custom_deductions_total.to_d).round(2)
-        else
-          (
-            carryover_pay +
-            item.taxable_payroll_adjustments_total.to_d +
-            item.non_taxable_payroll_adjustments_total.to_d +
-            item.non_taxable_pay.to_d +
-            custom_earnings_sum +
-            item.bonus.to_d
-          ).round(2)
+        if carryover_pay.nonzero?
+          slots << { kind: "carryover_hours", label: nil, remaining: carryover_pay }
         end
+
+        item.active_payroll_adjustments.each do |row|
+          amt = line_amount(row["amount"])
+          next if amt.zero?
+
+          slots << {
+            kind: row["treatment"].to_s,
+            label: row["label"].to_s.strip.presence,
+            remaining: amt
+          }
+        end
+
+        item.payroll_field_entries_for_calculation.each do |entry|
+          next unless entry.active?
+
+          amt = entry.amount.to_d.round(2)
+          next if amt.zero?
+
+          slots << {
+            kind: entry.tax_treatment.to_s,
+            label: entry.label.to_s.strip.presence,
+            remaining: amt
+          }
+        end
+
+        Array(item.custom_earnings).each do |row|
+          amt = line_amount(row["amount"])
+          next if amt.zero?
+
+          slots << { kind: "taxable_addition", label: row["label"].to_s.strip.presence, remaining: amt }
+        end
+
+        Array(item.custom_deductions).each do |row|
+          amt = line_amount(row["amount"])
+          next if amt.zero?
+
+          slots << { kind: "post_tax_deduction", label: row["label"].to_s.strip.presence, remaining: amt }
+        end
+
+        if item.bonus.to_d.nonzero?
+          slots << { kind: "taxable_addition", label: nil, remaining: item.bonus.to_d.round(2) }
+        end
+
+        if item.non_taxable_pay.to_d.nonzero?
+          slots << { kind: "non_taxable_addition", label: nil, remaining: item.non_taxable_pay.to_d.round(2) }
+        end
+
+        slots
+      end
+
+      def consume_legacy_adjustment_from_pool!(pool:, expected_amount:, kind:, label:)
+        return ZERO if expected_amount.zero?
+
+        eligible = pool.select do |slot|
+          next false unless slot[:remaining].positive?
+          next false unless kind == "any" || slot[:kind] == kind
+          next false if label.present? && slot[:label] != label
+
+          true
+        end
+        return ZERO if eligible.empty?
+
+        # Prefer an exact 1:1 slot match first so a single adjustment entry maps cleanly.
+        exact = eligible.find { |slot| slot[:remaining] == expected_amount }
+        if exact
+          exact[:remaining] = ZERO
+          return expected_amount
+        end
+
+        # Otherwise consume up to expected_amount across unclaimed eligible slots.
+        consumed = ZERO
+        remaining_needed = expected_amount
+        eligible.each do |slot|
+          break unless remaining_needed.positive?
+
+          take = [ slot[:remaining], remaining_needed ].min
+          slot[:remaining] = (slot[:remaining] - take).round(2)
+          consumed = (consumed + take).round(2)
+          remaining_needed = (remaining_needed - take).round(2)
+        end
+        consumed
       end
 
       # Gate (d): Fresh approval on final payable revision & stale-commit/release hold.
@@ -1562,7 +1945,8 @@ module Timekeeping
         current_evidence = freshness.evidence(lock: false)
         client_required = @pay_period.client_payroll_approval_required?
 
-        staff_seal = if @pay_period.approved_at
+        # Strict binding: NEVER fall back to an older staff seal when current approved_at has none.
+        staff_seal = if @pay_period.approved_at.present?
           PayrollSourceSeal.where(
             company_id: @company.id,
             pay_period_id: @pay_period.id,
@@ -1570,11 +1954,6 @@ module Timekeeping
             sealed_at: @pay_period.approved_at
           ).order(id: :desc).first
         end
-        staff_seal ||= PayrollSourceSeal.where(
-          company_id: @company.id,
-          pay_period_id: @pay_period.id,
-          stage: "staff_approval"
-        ).order(id: :desc).first
 
         current_package = @pay_period.payroll_review_packages.current.order(revision: :desc).first
         client_seal = if client_required && current_package&.approved?
@@ -1586,11 +1965,15 @@ module Timekeeping
           ).order(id: :desc).first
         end
 
-        commit_seal = PayrollSourceSeal.where(
-          company_id: @company.id,
-          pay_period_id: @pay_period.id,
-          stage: "commit"
-        ).order(id: :desc).first
+        # Strict binding: NEVER fall back to an older commit seal when committed_at has none.
+        commit_seal = if @pay_period.committed? && @pay_period.committed_at.present?
+          PayrollSourceSeal.where(
+            company_id: @company.id,
+            pay_period_id: @pay_period.id,
+            stage: "commit",
+            sealed_at: @pay_period.committed_at
+          ).order(id: :desc).first
+        end
 
         if client_required && (!current_package&.approved? || current_package.changes_requested_at.present?)
           add_blocker(
@@ -1603,14 +1986,23 @@ module Timekeeping
           )
         end
 
-        approval_seal = client_required ? client_seal : staff_seal
-        if approval_seal.nil?
+        if staff_seal.nil?
           add_blocker(
             check: "approval_freshness",
             code: "missing_approval_seal",
-            details: { "expected_stage" => client_required ? "client_approval" : "staff_approval" }
+            details: { "expected_stage" => "staff_approval" }
           )
         end
+
+        if client_required && client_seal.nil?
+          add_blocker(
+            check: "approval_freshness",
+            code: "missing_approval_seal",
+            details: { "expected_stage" => "client_approval" }
+          )
+        end
+
+        approval_seal = client_required ? client_seal : staff_seal
 
         if @pay_period.committed? && commit_seal.nil?
           add_blocker(
@@ -1622,7 +2014,6 @@ module Timekeeping
 
         reference_seal = @pay_period.committed? ? (commit_seal || approval_seal) : approval_seal
 
-        # Check timestamps for post-approval recalculation or re-apply without fresh approval.
         if @pay_period.calculated_at.present? && @pay_period.approved_at.present? &&
             @pay_period.calculated_at > @pay_period.approved_at
           add_blocker(
@@ -1743,7 +2134,6 @@ module Timekeeping
 
         verified_dispositions = verified_dispositions.uniq(&:id)
 
-        # Verify allocated native DailyTimeRecords were not superseded unless covered by a valid late-correction route.
         superseded_dtr_ids = PayrollTimeAllocation.native_clock.joins(:daily_time_record)
           .where(payroll_item_id: @active_items.map(&:id))
           .where.not(daily_time_records: { superseded_at: nil })
@@ -1904,7 +2294,8 @@ module Timekeeping
             )
           end
 
-          if !disp.delivered? && target.pay_date.present? && disp.deliver_by.present? && target.pay_date > disp.deliver_by
+          # Enforce target pay_date <= deliver_by UNCONDITIONALLY (even when committed).
+          if target.pay_date.present? && disp.deliver_by.present? && target.pay_date > disp.deliver_by
             valid = false
             add_blocker(
               check: "approval_freshness",
@@ -1952,15 +2343,16 @@ module Timekeeping
           "overdue" => disp.overdue?(@as_of),
           "target_pay_period_id" => target&.id,
           "target_pay_period_status" => target&.status,
+          "target_pay_date" => target&.pay_date&.iso8601,
           "delivery_link_count" => disp.deliveries.size
         }
       end
 
-      # Gate (e): Dated method-appropriate on-time delivery/settlement evidence.
+      # Gate (e): Authoritative DB dated, method-appropriate on-time delivery/settlement evidence.
       def check_delivery_evidence
         if @stage == "pre_commit"
           return {
-            "passed" => true,
+            "passed" => @blockers.none? { |b| b["check"] == "delivery_evidence" },
             "deferred_pre_commit" => true,
             "on_time_delivery_verified" => false,
             "delivery_deadline" => @delivery_deadline&.iso8601,
@@ -1998,7 +2390,7 @@ module Timekeeping
         missing_or_unverified_count = 0
 
         @payable_items.each do |item|
-          method_name = item.effective_payment_delivery_method
+          method_name = safe_enum(item.effective_payment_delivery_method, ALLOWED_DELIVERY_METHODS)
           supplemental = supplemental_index[:by_item][item.id] || supplemental_index[:by_employee][item.employee_id]
           remediation = supplemental_index[:remediations_by_item][item.id] ||
             supplemental_index[:remediations_by_employee][item.employee_id] ||
@@ -2082,17 +2474,20 @@ module Timekeeping
       end
 
       def verify_item_delivery_evidence(item:, method_name:, supplemental:, remediation:)
-        if supplemental && supplemental["method"].present? && supplemental["method"].to_s != method_name
-          add_blocker(
-            check: "delivery_evidence",
-            code: "delivery_method_mismatch",
-            employee_id: item.employee_id,
-            payroll_item_id: item.id,
-            details: {
-              "expected_method" => method_name,
-              "provided_method" => supplemental["method"].to_s
-            }
-          )
+        if supplemental && supplemental["method"].present?
+          provided_method = supplemental["method"].to_s
+          if !ALLOWED_DELIVERY_METHODS.include?(provided_method) || provided_method != method_name
+            add_blocker(
+              check: "delivery_evidence",
+              code: "delivery_method_mismatch",
+              employee_id: item.employee_id,
+              payroll_item_id: item.id,
+              details: {
+                "expected_method" => method_name,
+                "provided_method" => safe_enum(provided_method, ALLOWED_DELIVERY_METHODS)
+              }
+            )
+          end
         end
 
         db_evidence = resolve_db_delivery_evidence(item, method_name)
@@ -2110,6 +2505,8 @@ module Timekeeping
             "payment_delivery_method" => method_name,
             "status" => "unverified",
             "evidence_source" => db_evidence[:source],
+            "evidence_id" => nil,
+            "evidence_type" => nil,
             "delivered_or_settled_on" => nil,
             "on_time" => false,
             "replacement_chain" => db_evidence[:replacement_chain]
@@ -2121,6 +2518,8 @@ module Timekeeping
         evidence_id = db_evidence[:evidence_id]
         evidence_type = db_evidence[:evidence_type]
 
+        # Supplemental JSON may cross-check recorded dates (flagging conflicts)
+        # or supply allowlisted late remediation, but NEVER fabricate missing DB delivery evidence.
         if supplemental && (supplemental["delivered_on"].present? || supplemental["settled_on"].present?)
           supp_date = parse_optional_date(supplemental["delivered_on"] || supplemental["settled_on"])
           if delivery_date && supp_date && delivery_date != supp_date
@@ -2134,12 +2533,6 @@ module Timekeeping
                 "provided_date" => supp_date.iso8601
               }
             )
-          elsif delivery_date.nil? && supp_date &&
-              supplemental["authoritative"] == true &&
-              supplemental["method"].to_s == method_name
-            delivery_date = supp_date
-            evidence_source = "supplemental_authoritative"
-            evidence_type = supplemental["evidence_type"].to_s.presence
           end
         end
 
@@ -2165,7 +2558,7 @@ module Timekeeping
           }
         end
 
-        if delivery_date > @as_of
+        if delivery_date > @as_of || delivery_date > @business_today
           add_blocker(
             check: "delivery_evidence",
             code: "future_dated_delivery_evidence",
@@ -2200,9 +2593,14 @@ module Timekeeping
             status = "late_remediated"
           else
             status = "late_unremediated"
+            code = if remediation.is_a?(Hash) && remediation["remediation_recorded"] == true
+              "invalid_delivery_remediation"
+            else
+              "late_delivery_without_remediation"
+            end
             add_blocker(
               check: "delivery_evidence",
-              code: "late_delivery_without_remediation",
+              code: code,
               employee_id: item.employee_id,
               payroll_item_id: item.id,
               details: {
@@ -2230,9 +2628,11 @@ module Timekeeping
       end
 
       def resolve_db_delivery_evidence(item, method_name)
+        events = item.check_events.sort_by { |e| [ e.created_at || Time.at(0), e.id.to_i ] }
+        chain_info = summarize_check_chain(item, events)
+
         if method_name == "direct_deposit"
           confirmation = item.direct_deposit_payment_confirmation
-          chain_info = summarize_check_chain(item)
           if confirmation&.historical_evidence_valid?
             return {
               source: "direct_deposit_payment_confirmation",
@@ -2245,7 +2645,6 @@ module Timekeeping
           return { source: nil, date: nil, replacement_chain: chain_info }
         end
 
-        chain_info = summarize_check_chain(item)
         if item.voided?
           return {
             source: "check_event",
@@ -2260,25 +2659,100 @@ module Timekeeping
 
         return { source: nil, date: nil, replacement_chain: chain_info } if item.check_number.blank?
 
-        events = item.check_events.sort_by { |e| [ e.created_at || Time.at(0), e.id.to_i ] }
+        chain_problem = validate_check_replacement_chain(item, events)
+        if chain_problem
+          return {
+            source: "check_event",
+            blocker_code: "invalid_check_replacement_chain",
+            blocker_details: { "reason" => chain_problem },
+            replacement_chain: chain_info.merge("chain_valid" => false)
+          }
+        end
+
         current_events = events.select { |e| e.check_number == item.check_number }
         head = current_events.reverse.find { |e| e.event_type.in?(%w[delivered voided replaced]) }
+        reconciliation_status = CheckReconciliationStatus.for(item)
 
-        if head&.event_type == "delivered" && head.historical_delivery_evidence_valid?
+        if head&.event_type == "delivered" && head.historical_delivery_evidence_valid? &&
+            reconciliation_status.in?(%w[issued cleared])
+          ev_type = head.evidence_type.present? ? safe_enum(head.evidence_type, ALLOWED_EVIDENCE_TYPES) : "check_delivery"
           return {
             source: "check_event",
             evidence_id: head.id,
-            evidence_type: head.evidence_type || "check_delivery",
+            evidence_type: ev_type,
             date: head.effective_on,
-            replacement_chain: chain_info
+            replacement_chain: chain_info.merge("chain_valid" => true)
+          }
+        end
+
+        if reconciliation_status == "replacement_required"
+          return {
+            source: "check_event",
+            blocker_code: "invalid_check_replacement_chain",
+            blocker_details: { "reason" => "replacement_required" },
+            replacement_chain: chain_info.merge("chain_valid" => false)
           }
         end
 
         { source: nil, date: nil, replacement_chain: chain_info }
       end
 
-      def summarize_check_chain(item)
-        events = item.check_events.to_a
+      # Validates paper-check replacement and reprint chains end-to-end:
+      # - replaced_check_number must differ from current check_number, be voided,
+      #   and have a replacement/delivery sequence ending on current check_number.
+      # - reprint_of_check_number must differ from current check_number, be voided
+      #   or superseded by a reprint event, and deliver on the successor check_number.
+      # - No earlier check_number may remain delivered without a subsequent void.
+      def validate_check_replacement_chain(item, events)
+        current_number = item.check_number
+        events_by_check = events.group_by(&:check_number)
+
+        if item.replaced_check_number.present?
+          return "replaced_check_matches_current" if item.replaced_check_number == current_number
+
+          old_events = events_by_check[item.replaced_check_number] || []
+          return "replaced_check_not_voided" unless old_events.any? { |e| e.event_type == "voided" }
+
+          replacement_event = events.find { |e| e.event_type == "replaced" && e.check_number == current_number }
+          return "missing_replacement_event_on_successor" unless replacement_event
+
+          delivered_after = events.any? do |e|
+            e.check_number == current_number && e.event_type == "delivered" &&
+              (e.created_at.nil? || replacement_event.created_at.nil? || e.created_at >= replacement_event.created_at)
+          end
+          return "replacement_successor_not_delivered" unless delivered_after
+        end
+
+        if item.reprint_of_check_number.present?
+          return "reprint_check_matches_current" if item.reprint_of_check_number == current_number
+
+          old_events = events_by_check[item.reprint_of_check_number] || []
+          reprint_event = events.find do |e|
+            e.event_type == "reprinted" &&
+              (e.check_number == current_number || e.check_number == item.reprint_of_check_number)
+          end
+          unless old_events.any? { |e| e.event_type == "voided" } || reprint_event
+            return "reprint_origin_not_voided_or_reprinted"
+          end
+
+          delivered_after = events.any? do |e|
+            e.check_number == current_number && e.event_type == "delivered" &&
+              (reprint_event.nil? || e.created_at.nil? || reprint_event.created_at.nil? || e.created_at >= reprint_event.created_at)
+          end
+          return "reprint_successor_not_delivered" unless delivered_after
+        end
+
+        events_by_check.each do |check_num, check_evts|
+          next if check_num == current_number
+
+          last_lifecycle = check_evts.reverse.find { |e| e.event_type.in?(%w[delivered voided]) }
+          return "prior_check_delivered_without_void" if last_lifecycle&.event_type == "delivered"
+        end
+
+        nil
+      end
+
+      def summarize_check_chain(item, events)
         {
           "total_event_count" => events.size,
           "void_event_count" => events.count { |e| e.event_type == "voided" },
@@ -2289,19 +2763,25 @@ module Timekeeping
         }
       end
 
+      # Strict closed-enum allowlist for remediation codes (zero free-text PII).
       def valid_remediation_summary(remediation)
         return nil unless remediation.is_a?(Hash) && remediation["remediation_recorded"] == true
 
         code = remediation["remediation_code"].to_s.strip
-        return nil unless code.match?(REMEDIATION_CODE_PATTERN)
+        return nil unless ALLOWED_REMEDIATION_CODES.include?(code)
 
         remediated_on = parse_optional_date(remediation["remediated_on"])
-        return nil unless remediated_on && remediated_on <= @as_of
+        return nil unless remediated_on && remediated_on <= @as_of && remediated_on <= @business_today
 
         {
           "remediation_code" => code,
           "remediated_on" => remediated_on.iso8601
         }
+      end
+
+      def safe_enum(value, allowlist)
+        str = value.to_s
+        allowlist.include?(str) ? str : "not_allowlisted"
       end
 
       def parse_optional_date(value)
