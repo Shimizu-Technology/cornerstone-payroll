@@ -66,8 +66,8 @@ class CreatePayrollItemCertifiedLines < ActiveRecord::Migration[8.1]
         "Certified pay must be retained. Reset certified pay and remove the lines' payrolls, then roll back the application code."
     end
 
-    execute CertifiedPayrollLineGuards.drop_sql
     drop_table TABLE
+    execute CertifiedPayrollLineGuards.drop_sql
     remove_check_constraint :payroll_items, name: "payroll_items_certified_marker_pair"
     remove_foreign_key :payroll_items, name: "fk_payroll_items_certified_switch"
     remove_index :payroll_items, name: "idx_payroll_items_certified_switch"
