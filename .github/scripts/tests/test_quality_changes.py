@@ -1,3 +1,4 @@
+import gzip
 import importlib.util
 import json
 import os
@@ -891,7 +892,7 @@ class PlaywrightContainerScriptsTest(unittest.TestCase):
 
     def _stub_docker(self, tmp: Path, body: str) -> dict:
         bin_dir = tmp / "bin"
-        bin_dir.mkdir()
+        bin_dir.mkdir(exist_ok=True)
         docker = bin_dir / "docker"
         docker.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
         docker.chmod(0o755)
@@ -1011,6 +1012,123 @@ class PlaywrightContainerScriptsTest(unittest.TestCase):
             # Restarts between attempts only: 3 attempts, 2 restarts, none after the last.
             self.assertEqual(calls.count("pull"), 3)
             self.assertEqual(calls.count(self.RESTART), 2)
+
+    # docker stub for the cache-load path: `load` swallows stdin and marks the image present.
+    LOADABLE = (
+        'echo "$1" >> "$STUB_LOG"\n'
+        'case "$1" in\n'
+        '  image) [[ -f "$STUB_LOG.loaded" ]] ;;\n'
+        '  load) cat > /dev/null; [[ "${LOAD_EXIT:-0}" == 0 ]] && : > "$STUB_LOG.loaded"; exit "${LOAD_EXIT:-0}" ;;\n'
+        '  pull) exit 0 ;;\n'
+        "esac\n"
+    )
+
+    def _cache_dir(self, tmp: Path, name: str, data: bytes) -> Path:
+        cache = tmp / "cache"
+        cache.mkdir()
+        (cache / name).write_bytes(data)
+        return cache
+
+    def test_pull_loads_the_cached_archive_and_never_pulls(self):
+        for name, data in (("image.tar.gz", gzip.compress(b"image")), ("image.tar.zst", b"image")):
+            with self.subTest(archive=name), tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                cache = self._cache_dir(tmp_path, name, data)
+                # A zstd stand-in that passes the file through, so the test needs no zstd binary.
+                (tmp_path / "bin").mkdir()
+                zstd = tmp_path / "bin" / "zstd"
+                zstd.write_text('#!/usr/bin/env bash\n[[ "$1" == -dc ]] && exec cat "$2"\nexit 1\n', encoding="utf-8")
+                zstd.chmod(0o755)
+                result, calls = self._pull(tmp_path, self.LOADABLE, PLAYWRIGHT_IMAGE_CACHE_DIR=str(cache))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, ["image", "load", "image"])  # inspect, load, verify
+                self.assertNotIn("pull", calls)
+                self.assertFalse((cache / name).exists(), "the archive is deleted after loading")
+
+    def test_pull_falls_back_to_mcr_when_the_cache_archive_is_corrupt_or_will_not_load(self):
+        cases = (
+            ("corrupt archive", gzip.compress(b"image")[:8], {}),
+            ("docker load fails", gzip.compress(b"image"), {"LOAD_EXIT": "1"}),
+        )
+        for label, data, extra in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                cache = self._cache_dir(tmp_path, "image.tar.gz", data)
+                result, calls = self._pull(
+                    tmp_path, self.LOADABLE, PLAYWRIGHT_IMAGE_CACHE_DIR=str(cache), **extra
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("::warning::Could not load", result.stdout)
+                self.assertEqual(calls[-1], "pull")
+                self.assertFalse((cache / "image.tar.gz").exists())
+
+    def test_pull_ignores_a_missing_empty_or_unset_cache_and_pulls(self):
+        for label, prepare in (("unset", None), ("missing", "missing"), ("empty", "empty")):
+            with self.subTest(cache=label), tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                extra = {}
+                if prepare == "missing":
+                    extra["PLAYWRIGHT_IMAGE_CACHE_DIR"] = str(tmp_path / "nope")
+                elif prepare == "empty":
+                    extra["PLAYWRIGHT_IMAGE_CACHE_DIR"] = str(self._cache_dir(tmp_path, "image.tar.zst", b""))
+                result, calls = self._pull(tmp_path, self.LOADABLE, **extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, ["image", "pull"])
+
+    def test_pull_prefers_an_image_already_on_the_runner_over_the_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cache = self._cache_dir(tmp_path, "image.tar.gz", gzip.compress(b"image"))
+            result, calls = self._pull(
+                tmp_path, 'echo "$1" >> "$STUB_LOG"\nexit 0\n', PLAYWRIGHT_IMAGE_CACHE_DIR=str(cache)
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(calls, ["image"])
+            self.assertTrue((cache / "image.tar.gz").exists())
+
+    SAVE = SCRIPTS_DIR / "save-playwright-image.sh"
+    SAVE_DOCKER = 'echo "$1" >> "$STUB_LOG"\n[[ "$1" == save ]] && printf "layers"\nexit "${SAVE_EXIT:-0}"\n'
+
+    def test_save_writes_a_zstd_archive_when_zstd_is_available(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env = self._stub_docker(tmp_path, self.SAVE_DOCKER)
+            zstd = tmp_path / "bin" / "zstd"
+            # Records its flags; `-o FILE` receives stdin; `-tq FILE` is the integrity check.
+            zstd.write_text(
+                '#!/usr/bin/env bash\necho "zstd $*" >> "$STUB_LOG"\n'
+                'if [[ "$1" == -T0 ]]; then cat > "$5"; fi\n',
+                encoding="utf-8",
+            )
+            zstd.chmod(0o755)
+            cache = tmp_path / "out"
+            result = subprocess.run(["bash", str(self.SAVE), "img:1", str(cache)], capture_output=True, text=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((cache / "image.tar.zst").read_bytes(), b"layers")
+            log = (tmp_path / "calls.log").read_text(encoding="utf-8")
+            self.assertIn(f"zstd -T0 -3 -q -o {cache}/image.tar.zst", log)
+            self.assertIn(f"zstd -tq {cache}/image.tar.zst", log)
+
+    def test_save_falls_back_to_gzip_without_zstd_and_fails_when_docker_save_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env = self._stub_docker(tmp_path, self.SAVE_DOCKER)
+            # A PATH holding only the stubs and the tools the script needs, so zstd is absent.
+            tools = tmp_path / "bin"
+            for tool in ("bash", "gzip", "mkdir", "rm", "wc", "cat", "env"):
+                (tools / tool).symlink_to(shutil.which(tool))
+            env["PATH"] = str(tools)
+            cache = tmp_path / "out"
+            result = subprocess.run([shutil.which("bash"), str(self.SAVE), "img:1", str(cache)], capture_output=True, text=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(gzip.decompress((cache / "image.tar.gz").read_bytes()), b"layers")
+            self.assertIn("::warning::zstd not found", result.stdout)
+            # A failing `docker save` fails the script instead of caching a partial archive.
+            failing = subprocess.run(
+                [shutil.which("bash"), str(self.SAVE), "img:1", str(cache)],
+                capture_output=True, text=True, env={**env, "SAVE_EXIT": "1"},
+            )
+            self.assertNotEqual(failing.returncode, 0)
 
     def test_pull_fails_closed_after_every_attempt_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1292,6 +1410,47 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
             self.assertEqual(
                 pull["env"]["RUNNER_ENVIRONMENT"], "${{ runner.environment }}", f"{job_id} pull step"
             )
+        # One warmer pulls the image from MCR once and saves it to the Actions cache; every
+        # E2E job restores it (github-hosted only) before the load-or-pull step.
+        image_tag = jobs["frontend-e2e"]["env"]["PLAYWRIGHT_IMAGE"].rsplit(":", 1)[1]
+        cache_key = f"playwright-docker-image-linux-x64-{image_tag}-v1"
+        prepare = jobs["prepare-playwright-image"]
+        self.assertEqual(prepare["runs-on"], "ubuntu-24.04")
+        self.assertEqual(prepare["timeout-minutes"], 10)
+        self.assertEqual(prepare["env"]["PLAYWRIGHT_IMAGE"], jobs["frontend-e2e"]["env"]["PLAYWRIGHT_IMAGE"])
+        self.assertIn("needs.changes.result == 'success'", prepare["if"])
+        self.assertIn("needs.changes.outputs.frontend != 'false'", prepare["if"])
+        self.assertIn("vars.PAYROLL_CI_RUNNER != 'asus'", prepare["if"])
+        lookup = next(step for step in prepare["steps"] if step.get("id") == "cache")
+        self.assertEqual(lookup["uses"], "actions/cache@v4")
+        self.assertEqual(lookup["with"]["key"], cache_key)
+        self.assertEqual(lookup["with"]["path"], "/tmp/playwright-image-cache")
+        self.assertTrue(lookup["with"]["lookup-only"])
+        miss_steps = [step for step in prepare["steps"] if step is not lookup]
+        for step in miss_steps:
+            self.assertEqual(step["if"], "steps.cache.outputs.cache-hit != 'true'", step)
+        self.assertEqual(
+            [s_["run"].split()[1].rsplit("/", 1)[1] for s_ in miss_steps if "run" in s_],
+            ["pull-playwright-image.sh", "save-playwright-image.sh"],
+        )
+        pull_step = next(s_ for s_ in miss_steps if "pull-playwright-image.sh" in s_.get("run", ""))
+        self.assertEqual(pull_step["env"]["RUNNER_ENVIRONMENT"], "${{ runner.environment }}")
+        for job_id in ("frontend-e2e", "kiosk-e2e"):
+            job = jobs[job_id]
+            self.assertIn("prepare-playwright-image", job["needs"], job_id)
+            self.assertIn("needs.prepare-playwright-image.result == 'success'", job["if"], job_id)
+            self.assertIn("needs.prepare-playwright-image.result == 'skipped'", job["if"], job_id)
+            restores = [s_ for s_ in job["steps"] if str(s_.get("uses", "")).startswith("actions/cache/restore@")]
+            self.assertEqual(len(restores), 1, job_id)
+            self.assertEqual(restores[0]["uses"], "actions/cache/restore@v4")
+            self.assertEqual(restores[0]["if"], "runner.environment == 'github-hosted'")
+            self.assertEqual(restores[0]["with"]["key"], cache_key)
+            self.assertEqual(restores[0]["with"]["path"], "/tmp/playwright-image-cache")
+            load = next(s_ for s_ in job["steps"] if "pull-playwright-image.sh" in s_.get("run", ""))
+            self.assertEqual(load["env"]["PLAYWRIGHT_IMAGE_CACHE_DIR"], "/tmp/playwright-image-cache")
+            self.assertLess(job["steps"].index(restores[0]), job["steps"].index(load), job_id)
+        self.assertIn("prepare-playwright-image", jobs["frontend"]["needs"])
+
         frontend_uploads = [
             step for step in jobs["frontend-e2e"]["steps"]
             if str(step.get("uses", "")).startswith("actions/upload-artifact@")

@@ -9,6 +9,10 @@
 # the same wedged layer. On a GitHub-hosted runner (its own VM, daemon not shared) a timed
 # out attempt therefore restarts dockerd before the next one. Never on any other runner:
 # a self-hosted daemon may be serving sibling jobs.
+# On GitHub-hosted runners the quality workflow's prepare-playwright-image job pulls once
+# and saves the image to the Actions cache (save-playwright-image.sh), so the E2E shards
+# restore it into PLAYWRIGHT_IMAGE_CACHE_DIR instead of all pulling from mcr.microsoft.com
+# at once. A missing or unloadable archive falls back to the pull below.
 set -euo pipefail
 
 image="${1:?image required}"
@@ -16,6 +20,31 @@ attempts="${PULL_ATTEMPTS:-3}"
 attempt_timeout="${PULL_ATTEMPT_TIMEOUT_SECONDS:-90}"
 backoff="${PULL_BACKOFF_SECONDS:-5}"
 daemon_wait_seconds="${DOCKER_READY_WAIT_SECONDS:-15}"
+cache_dir="${PLAYWRIGHT_IMAGE_CACHE_DIR:-}"
+
+# Load the image from the restored cache archive. The archive is deleted either way to
+# give the runner its disk back; any failure (corrupt archive, load error, image still
+# missing afterwards) returns non-zero so the caller falls back to pulling.
+load_cached_image() {
+  [[ -n "$cache_dir" ]] || return 1
+  local archive decompress
+  for archive in "$cache_dir/image.tar.zst" "$cache_dir/image.tar.gz"; do
+    [[ -s "$archive" ]] || continue
+    case "$archive" in
+      *.zst) decompress=(zstd -dc) ;;
+      *) decompress=(gzip -dc) ;;
+    esac
+    echo "Loading $image from the Actions cache archive ${archive##*/}"
+    if "${decompress[@]}" "$archive" | docker load && docker image inspect "$image" >/dev/null 2>&1; then
+      rm -f "$archive"
+      echo "Loaded $image from cache; no pull from mcr.microsoft.com needed."
+      return 0
+    fi
+    rm -f "$archive"
+    echo "::warning::Could not load $image from the cache archive; falling back to docker pull."
+  done
+  return 1
+}
 
 # Reset dockerd's wedged download, then wait for it to answer again.
 restart_docker_daemon() {
@@ -45,6 +74,10 @@ done
 
 if docker image inspect "$image" >/dev/null 2>&1; then
   echo "Playwright image already present on this runner: $image"
+  exit 0
+fi
+
+if load_cached_image; then
   exit 0
 fi
 
