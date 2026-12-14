@@ -285,6 +285,8 @@ Rails.application.routes.draw do
         get :help, to: "help#show", format: false
         get :job, to: "job#show", format: false
         get :clock, to: "clock#show", format: false
+        get "clock/cutoff_notice", to: "cutoff_notices#show", format: false
+        post "clock/cutoff_notice/acknowledge", to: "cutoff_notices#acknowledge", format: false
         post "clock/in", to: "clock#clock_in", format: false
         post "clock/out", to: "clock#clock_out", format: false
         post "clock/breaks/start", to: "clock#start_break", format: false
@@ -349,6 +351,7 @@ Rails.application.routes.draw do
         post "actions/:action_key/cancel", to: "kiosks#cancel_intent", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
         post "actions/:action_key/failed", to: "kiosks#report_failed", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
         post "actions/:action_key/undo", to: "kiosks#undo_action", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
+        post "cutoff_notice/acknowledge", to: "cutoff_notices#acknowledge"
       end if employee_routes
 
       # Company-scoped time supervisor workspace (#874): team review, the
@@ -369,6 +372,8 @@ Rails.application.routes.draw do
         get :kiosk_pins, to: "kiosk_pins#index"
         post "kiosk_pins/workers/:employee_id/unlock", to: "kiosk_pins#unlock"
         post "kiosk_pins/workers/:employee_id/reset", to: "kiosk_pins#reset"
+        get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"
+        post "timekeeping_cutoff/acknowledge", to: "timekeeping_cutoffs#acknowledge"
       end if payroll_routes
 
       # Company operations only. Reviewer grants and practice tools stay in admin.
@@ -1162,6 +1167,9 @@ Rails.application.routes.draw do
         post "timekeeping_time_only_grants/:id/revoke", to: "timekeeping_time_only_grants#revoke"
 
         get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
+        get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"
+        post "timekeeping_cutoff/changes", to: "timekeeping_cutoffs#change", format: false
+        post "timekeeping_cutoff/acknowledge", to: "timekeeping_cutoffs#acknowledge", format: false
         get  "timekeeping_work_details", to: "timekeeping_work_details#index"
         put  "timekeeping_work_details/settings", to: "timekeeping_work_details#update_settings"
         post "timekeeping_work_details/shifts/:shift_id/lines", to: "timekeeping_work_details#correct_shift"

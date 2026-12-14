@@ -263,6 +263,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         payroll.loan_deduction_schedules
         company.website.publishing
         payroll.certified_payroll
+        timekeeping.cutoff_controls
       ])
       expect(result.switches_left_off.fetch("timekeeping.phone_clock"))
         .to eq(described_class::RESERVED_SWITCH_REASONS.fetch("timekeeping.phone_clock"))

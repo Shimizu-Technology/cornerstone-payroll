@@ -38,6 +38,8 @@ import {
   clientTimekeepingWorkforceExportsApi,
   type TimekeepingWorkforceExportsApi,
 } from '@/services/timekeeping-workforce-exports';
+import { staffCutoffApi, supervisorCutoffApi, type TimekeepingCutoffApi } from '@/services/timekeeping-cutoff';
+import { TimekeepingCutoffPanel } from '@/components/timekeeping/TimekeepingCutoffPanel';
 import TimekeepingWorkforceExports from './TimekeepingWorkforceExports';
 import {
   ShiftFixDrawer,
@@ -75,6 +77,8 @@ interface TimekeepingShiftReviewProps {
   audience?: 'staff' | 'supervisor' | 'client';
   reviewsApi?: Omit<TimekeepingReviewsApi, 'bulkDecide'> & Partial<Pick<TimekeepingReviewsApi, 'bulkDecide'>>;
   exportsApi?: TimekeepingWorkforceExportsApi;
+  /** The active cutoff and its notice (#879); hidden while the company's cutoff switch is off and in the client portal. */
+  cutoffApi?: TimekeepingCutoffApi;
 }
 
 type ReviewWorkspaceTab = 'review' | 'report';
@@ -165,6 +169,7 @@ function TimekeepingShiftReviewContent({
   audience = 'staff',
   reviewsApi = audience === 'client' ? clientTimekeepingReviewsApi : timekeepingReviewsApi,
   exportsApi = audience === 'client' ? clientTimekeepingWorkforceExportsApi : timekeepingWorkforceExportsApi,
+  cutoffApi = audience === 'supervisor' ? supervisorCutoffApi : audience === 'staff' ? staffCutoffApi : undefined,
   activeTab,
   onSelectTab,
 }: TimekeepingShiftReviewContentProps) {
@@ -1322,6 +1327,8 @@ function TimekeepingShiftReviewContent({
           aria-labelledby={showReportTab ? 'timekeeping-tab-review' : undefined}
           className="space-y-5"
         >
+      {cutoffApi && <TimekeepingCutoffPanel cutoffApi={cutoffApi} />}
+
       {/* Page-level error/conflict alerts when drawer is closed */}
       {!drawerOpen && error && <Alert tone="error">{error}</Alert>}
       {!drawerOpen && conflictMessage && <Alert tone="warning">{conflictMessage}</Alert>}

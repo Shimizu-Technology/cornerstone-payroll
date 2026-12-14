@@ -9,6 +9,12 @@ require "rails_helper"
 # A route-completeness check fails automatically whenever a new employee route
 # is added without isolation coverage here.
 RSpec.describe "Employee endpoint isolation matrix", type: :request do
+  # Every employee response is no-store. The cutoff notice (#879) is also private, so no shared cache keeps it either.
+  PRIVATE_NO_STORE_ROUTES = %r{/employee/clock/cutoff_notice}
+
+  def expected_cache_control(route_text)
+    route_text.match?(PRIVATE_NO_STORE_ROUTES) ? "private, no-store" : "no-store"
+  end
   include EmployeeLinkHelpers
   include W4ReviewSpecHelpers
   include ActiveSupport::Testing::TimeHelpers
@@ -108,6 +114,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     [ "POST",   "/api/v1/employee/clock/exceptions" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/clock/recoveries" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/clock/cutoff_notice" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/clock/cutoff_notice/acknowledge" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/work_lines" ] =>
       { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
@@ -415,9 +425,15 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     EmployeeAppSwitch::Enforcement.reset_cache!
     @clock_alpha_profile = enable_all_employee_features!(clock_demo_alpha)
     @clock_bravo_profile = enable_all_employee_features!(clock_demo_bravo)
+    # The cutoff notice (#879) is on too, with a cutoff due before tonight ends, so
+    # its read and acknowledge routes have a live notice to isolate.
+    guam_today = PayrollBusinessClock.today
     [ clock_demo_alpha, clock_demo_bravo ].each do |demo_company|
       TenantScope.with_company(demo_company.id) do
         ModuleSwitch.turn_on_for_demo!(demo_company, Timekeeping::PhoneClock::SWITCH_KEY, actor: staff, expected_id: nil)
+        ModuleSwitch.turn_on_for_demo!(demo_company, Timekeeping::Cutoff::SWITCH_KEY, actor: staff, expected_id: nil)
+        create(:company_pay_schedule, company: demo_company, confirmed_by: staff, time_tracking_cutoff_days: 1, payroll_cutoff_at_minutes: 1439)
+        create(:pay_period, company: demo_company, start_date: guam_today - 15, end_date: guam_today - 1, pay_date: guam_today + 1)
       end
     end
     # Work lines (p2.03) need the practice company's client choices.
@@ -570,6 +586,11 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         typed_name: "Jordan Reyes",
         ceremony_version_id: @w9_ceremony.id
       }
+    when "/api/v1/employee/clock/cutoff_notice/acknowledge"
+      TenantScope.with_company(clock_demo_alpha.id) do
+        resolved = Timekeeping::Cutoff.active(clock_demo_alpha)
+        { notice_id: resolved.notice_id, stage: Timekeeping::Cutoff.stage(resolved, Time.current) }
+      end
     when "/api/v1/employee/kiosk_pin"
       { pin: "5821", pin_confirmation: "5821" }
     when "/api/v1/employee/kiosk_pin/generate"
@@ -721,7 +742,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
   def expect_empty_not_found(context_label)
     expect(response).to have_http_status(:not_found), "#{context_label}: expected 404, got #{response.status} (#{response.body.inspect})"
     expect(response.body).to eq(""), "#{context_label}: expected empty body, got #{response.body.inspect}"
-    expect(response.headers["Cache-Control"]).to eq("no-store"), "#{context_label}: expected Cache-Control: no-store"
+    expected = expected_cache_control(context_label)
+    expect(response.headers["Cache-Control"]).to eq(expected), "#{context_label}: expected Cache-Control: #{expected}"
   end
 
   # 1. Fail-closed route coverage guard: CI fails if a new employee route is
@@ -1182,6 +1204,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         expect(TimekeepingShiftException.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id).count).to eq(1)
         expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
       },
+      [ "POST", "/api/v1/employee/clock/cutoff_notice/acknowledge" ] => lambda {
+        expect(TimekeepingCutoffAcknowledgement.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id).count).to eq(1)
+        expect(TimekeepingCutoffAcknowledgement.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+      },
       [ "POST", "/api/v1/employee/clock/recoveries" ] => lambda {
         subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
         expect(TimekeepingRecoveryEvent.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id).count).to eq(1)
@@ -1622,7 +1648,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       if meta[:feature] == :phone_clock
         expect(response).to have_http_status(:not_found), "phone_clock switch off #{route.join(' ')} returned #{response.status}"
         expect(response.parsed_body).to eq("code" => "module_switched_off")
-        expect(response.headers["Cache-Control"]).to eq("no-store")
+        expect(response.headers["Cache-Control"]).to eq(expected_cache_control(route.join(" ")))
       else
         expect_empty_not_found("sub-feature off #{route.join(' ')}")
       end

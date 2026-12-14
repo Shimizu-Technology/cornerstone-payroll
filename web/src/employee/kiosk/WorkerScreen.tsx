@@ -149,6 +149,7 @@ export function WorkerScreen({
   onLeaving,
   onPage,
   onExit,
+  cutoffNotice = null,
 }: {
   state: WorkerState;
   serverNow: number | null;
@@ -165,6 +166,8 @@ export function WorkerScreen({
   onLeaving: () => void;
   onPage: (delta: 1 | -1) => void;
   onExit: () => void;
+  /** The cutoff notice (#879): in the information column where notices sit above band A, below it on portrait tablets, so it never moves band A. */
+  cutoffNotice?: ReactNode;
 }): ReactElement {
   const headingRef = useHeadingFocus(focusSeq);
   const phone = useMediaQuery(PHONE);
@@ -202,7 +205,7 @@ export function WorkerScreen({
         shortPhone,
         compact: shortLandscape ? 'short' : compact,
         leaving,
-        notice: notice !== null,
+        notice: notice !== null || cutoffNotice !== null,
       });
       actions = <>{leave}<JobTiles categories={cats} page={state.page} size={size} onClockIn={onClockIn} onPage={onPage} /></>;
     } else {
@@ -290,10 +293,12 @@ export function WorkerScreen({
         <StatusBlock worker={worker} serverNow={serverNow} timeZone={timeZone} />
         {!((!landscape || compact) && !busy && leaving) ? <HoursSummaryBlock worker={worker} serverNow={serverNow} /> : null}
         {notice && noticeAbove ? <div className="k-notice" data-kiosk-notice="">{notice}</div> : null}
+        {noticeAbove ? cutoffNotice : null}
       </section>
       <section className="k-act" aria-label={t('region.actions')} data-kiosk-zone="action">
         <div className="k-band-a" data-band="A" style={splitRow ? { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' } : undefined}>{actions}</div>
         {notice && !noticeAbove ? <div className="k-notice k-notice-act" data-kiosk-notice="">{notice}</div> : null}
+        {!noticeAbove && cutoffNotice ? <div className="k-notice-act" data-kiosk-cutoff-zone="act">{cutoffNotice}</div> : null}
         <div className="k-a-lift" aria-hidden="true" />
         <BottomRow right={<ExitButton onClick={onExit} />} />
       </section>

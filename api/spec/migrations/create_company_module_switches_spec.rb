@@ -60,6 +60,8 @@ require Rails.root.join("db/migrate/20261212195350_create_certified_payroll_wage
 require Rails.root.join("db/migrate/20261213035046_create_certified_payroll_time_entries")
 require Rails.root.join("db/migrate/20261212174524_add_native_ids_to_payroll_crosswalk_tables")
 require Rails.root.join("db/migrate/20261213034339_configure_timekeeping_break_lengths")
+require Rails.root.join("db/migrate/20261213232847_create_timekeeping_cutoff_tables")
+require Rails.root.join("db/migrate/20261213232849_add_timekeeping_cutoff_controls_module_switch_key")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
@@ -123,6 +125,11 @@ RSpec.describe CreateCompanyModuleSwitches do
         work_line_native_ids = AddNativeIdsToPayrollCrosswalkTables.new
         work_line_native_ids.suppress_messages { work_line_native_ids.down }
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        cutoff_tables = CreateTimekeepingCutoffTables.new
+        cutoff_key = AddTimekeepingCutoffControlsModuleSwitchKey.new
+        # The cutoff migrations are the newest, so they come off first and go back last.
+        cutoff_key.suppress_messages { cutoff_key.down }
+        cutoff_tables.suppress_messages { cutoff_tables.down }
         CertifiedPayrollRollbackLocks.acquire!(connection, CreateCertifiedPayrollProjectsAndClassifications)
         # The certified payroll setup tables reference timekeeping sites and work categories.
         certified_payroll_setup = CreateCertifiedPayrollProjectsAndClassifications.new
@@ -262,8 +269,13 @@ RSpec.describe CreateCompanyModuleSwitches do
           SELECT pg_get_constraintdef(oid) FROM pg_constraint
           WHERE conrelid = 'company_module_switches'::regclass AND conname = 'company_module_switches_key_check' AND convalidated
         SQL
+        cutoff_tables.suppress_messages { cutoff_tables.up }
+        cutoff_key.suppress_messages { cutoff_key.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
+        cutoff_status = RlsDatabase.table_status(connection).select { |row| CreateTimekeepingCutoffTables::TABLES.map(&:to_s).include?(row.fetch("table")) }
+        expect(cutoff_status.size).to eq(CreateTimekeepingCutoffTables::TABLES.size)
+        expect(cutoff_status).to all(include("policy" => true))
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
           .to include("policy" => true, "enabled" => enforced, "forced" => enforced)
       ensure

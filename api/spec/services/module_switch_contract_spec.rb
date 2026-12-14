@@ -14,7 +14,8 @@ RSpec.describe ModuleSwitch do
       "payroll.firm_ops",
       "payroll.loan_deduction_schedules",
       "company.website.publishing",
-      "payroll.certified_payroll"
+      "payroll.certified_payroll",
+      "timekeeping.cutoff_controls"
     )
   end
 

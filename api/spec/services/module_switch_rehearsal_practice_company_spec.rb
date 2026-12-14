@@ -58,7 +58,7 @@ RSpec.describe ModuleSwitch do
   end
 
   it "keeps DEMO_ONLY_KEYS as they were" do
-    expect(described_class::DEMO_ONLY_KEYS).to eq(%w[timekeeping.phone_clock payroll.certified_payroll])
+    expect(described_class::DEMO_ONLY_KEYS).to eq(%w[timekeeping.phone_clock timekeeping.cutoff_controls payroll.certified_payroll])
     expect(described_class::REHEARSAL_PRACTICE_KEYS).to eq(%w[timekeeping.phone_clock])
   end
 

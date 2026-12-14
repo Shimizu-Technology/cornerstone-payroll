@@ -42,6 +42,7 @@ module ModuleSwitch
     payroll.loan_deduction_schedules
     company.website.publishing
     payroll.certified_payroll
+    timekeeping.cutoff_controls
   ].freeze
 
   # Switch keys acquired in canonical sorted order at payroll commit, corrective
@@ -65,7 +66,8 @@ module ModuleSwitch
     "hr.w4_assisted_signing" => "hr.w4_digital",
     "payroll.remittance_tax_dates" => "payroll.remittance_estimates",
     "payroll.remittance_client_view" => "payroll.remittance_recording",
-    "payroll.remittance_queue" => "payroll.remittance_estimates"
+    "payroll.remittance_queue" => "payroll.remittance_estimates",
+    "timekeeping.cutoff_controls" => "timekeeping.phone_clock"
   }.freeze
 
   LABELS = KEYS.zip([
@@ -73,7 +75,8 @@ module ModuleSwitch
     "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue",
     "Corrected filings, notices & commit receipts", "Register import across tax years", "Phone clock",
-    "Run deadlines & cycle reminders", "Scheduled loan deductions", "Website publishing", "Certified payroll"
+    "Run deadlines & cycle reminders", "Scheduled loan deductions", "Website publishing", "Certified payroll",
+    "Timekeeping cutoff notices & reminders"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
@@ -81,6 +84,7 @@ module ModuleSwitch
     "Confirm an automatic pay schedule for this client before turning on scheduled loan deductions."
   DEMO_ONLY_KEY_BLOCKERS = {
     "timekeeping.phone_clock" => "Phone clock is available for demo companies only during Phase 1.",
+    "timekeeping.cutoff_controls" => "Timekeeping cutoff notices are available for demo companies only during Phase 1.",
     CERTIFIED_PAYROLL_KEY => "Certified payroll is available for demo companies only until release."
   }.freeze
   DEMO_ONLY_KEYS = DEMO_ONLY_KEY_BLOCKERS.keys.freeze
