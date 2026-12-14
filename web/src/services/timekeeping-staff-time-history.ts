@@ -122,7 +122,12 @@ export const timekeepingStaffTimeHistoryApi = {
   stopImport: (importId: string, reason: string) => api.post<{ import: HistoryImport }>(`${BASE}/imports/${importId}/stop`, { reason }),
   disposeItem: (itemId: string, disposition: string, reason: string) =>
     api.post<{ item: HistoryItem }>(`${BASE}/items/${itemId}/disposition`, { disposition, reason }),
-  bulkAcceptUnassigned: (expectedCount: number, reason: string, status: HistoryItemFilter = 'open', itemIds?: string[]) =>
+  bulkAcceptUnassigned: (
+    expectedCount: number,
+    reason: string,
+    status: HistoryItemFilter = 'open',
+    itemIds?: string[],
+  ): Promise<BulkAcceptUnassignedResponse> =>
     api.post<BulkAcceptUnassignedResponse>(`${BASE}/items/bulk_accept_unassigned`, {
       expected_count: expectedCount,
       reason,

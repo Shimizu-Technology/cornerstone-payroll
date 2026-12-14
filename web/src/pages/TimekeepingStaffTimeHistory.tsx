@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { type ReactElement, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { ArrowLeft, ExternalLink, Upload } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -337,29 +337,33 @@ function BulkAcceptUnassignedDialog({
   open,
   count,
   filter,
+  countStale,
+  staleError,
   onOpenChange,
+  onCountStale,
   onCompleted,
   onReload,
 }: {
   open: boolean;
   count: number;
   filter: HistoryItemFilter;
+  countStale: boolean;
+  staleError: string;
   onOpenChange: (open: boolean) => void;
-  onCompleted: (result: BulkAcceptUnassignedResponse) => void;
+  onCountStale: (message: string) => void;
+  onCompleted: (result: BulkAcceptUnassignedResponse, submittedFilter: HistoryItemFilter) => void;
   onReload: () => Promise<ReloadResult>;
-}) {
+}): ReactElement {
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [error, setError] = useState('');
-  const [countChanged, setCountChanged] = useState(false);
   const reasonId = useId();
 
   useEffect(() => {
     if (open) {
       setReason('');
       setError('');
-      setCountChanged(false);
     }
   }, [open]);
 
@@ -373,23 +377,22 @@ function BulkAcceptUnassignedDialog({
   const title = count === 1
     ? "Accept 1 'Time with no client' item as recorded"
     : `Accept all ${count} 'Time with no client' items as recorded`;
+  const displayedError = error || (countStale ? staleError : '');
 
-  async function submit() {
+  async function submit(): Promise<void> {
+    const submittedFilter = filter;
     setSaving(true);
     setError('');
-    setCountChanged(false);
     try {
-      const result = await historyApi.bulkAcceptUnassigned(count, reason, filter);
-      onCompleted(result);
+      const result = await historyApi.bulkAcceptUnassigned(count, reason, submittedFilter);
+      onCompleted(result, submittedFilter);
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && errorCode(err) === 'unassigned_count_changed') {
         const actual = (err.data as { details?: { actual_count?: number } } | undefined)?.details?.actual_count;
-        setCountChanged(true);
-        setError(
-          typeof actual === 'number'
-            ? `The number of open 'Time with no client' items changed before this saved (now ${actual}). Reload the list to review the current count before trying again.`
-            : "The number of open 'Time with no client' items changed before this saved. Reload the list to review the current count before trying again.",
-        );
+        const message = typeof actual === 'number'
+          ? `The number of open 'Time with no client' items changed before this saved (now ${actual}). Reload the list to review the current count before trying again.`
+          : "The number of open 'Time with no client' items changed before this saved. Reload the list to review the current count before trying again.";
+        onCountStale(message);
       } else {
         setError(errorMessage(err, "Could not accept these 'Time with no client' items."));
       }
@@ -398,20 +401,16 @@ function BulkAcceptUnassignedDialog({
     }
   }
 
-  async function handleReload() {
+  async function handleReload(): Promise<void> {
     setReloading(true);
+    setError('');
     try {
       const result = await onReload();
-      if (result.ok) {
-        setCountChanged(false);
-        setError('');
-      } else {
-        setCountChanged(true);
-        setError(result.error || 'Could not reload Tax time history. Try reloading again before confirming.');
+      if (!result.ok) {
+        onCountStale(result.error || 'Could not reload Tax time history. Try reloading again before confirming.');
       }
     } catch (err) {
-      setCountChanged(true);
-      setError(errorMessage(err, 'Could not reload Tax time history. Try reloading again before confirming.'));
+      onCountStale(errorMessage(err, 'Could not reload Tax time history. Try reloading again before confirming.'));
     } finally {
       setReloading(false);
     }
@@ -427,7 +426,7 @@ function BulkAcceptUnassignedDialog({
             {' '}“Accept as recorded” with the reason below. Other reconciliation items stay open, and nothing here becomes approved, billed, or paid.
           </DialogDescription>
         </DialogHeader>
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <label htmlFor={reasonId} className={FIELD_LABEL}>Why</label>
           <Textarea
             id={reasonId}
@@ -441,8 +440,8 @@ function BulkAcceptUnassignedDialog({
           <p className="text-xs text-neutral-600">{reason.trim().length} / 500 characters · Recorded in the audit log.</p>
         </div>
         <div className="space-y-2">
-          <p role={error ? 'alert' : undefined} aria-live="polite" className="min-h-5 break-words text-sm text-red-700">{error}</p>
-          {countChanged && (
+          <p role={displayedError ? 'alert' : undefined} aria-live="polite" className="min-h-5 break-words text-sm text-red-700">{displayedError}</p>
+          {countStale && (
             <Button
               type="button"
               variant="outline"
@@ -471,7 +470,7 @@ function BulkAcceptUnassignedDialog({
             className="min-h-[44px]"
             loading={saving}
             loadingLabel="Accepting…"
-            disabled={saving || reloading || countChanged || !reason.trim()}
+            disabled={saving || reloading || countStale || !reason.trim()}
             onClick={() => void submit()}
           >
             Accept {count} {itemLabel} as recorded
@@ -502,11 +501,15 @@ export default function TimekeepingStaffTimeHistory() {
   const [stopReason, setStopReason] = useState('');
   const [stopping, setStopping] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [unassignedCountStale, setUnassignedCountStale] = useState(false);
+  const [unassignedStaleError, setUnassignedStaleError] = useState('');
   const stopReasonId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
   // Only the newest request may fill the page: a slow answer for an earlier
   // filter must not replace the list for the current one.
   const requestSeq = useRef(0);
+  const filterRef = useRef<HistoryItemFilter>(filter);
+  filterRef.current = filter;
 
   const load = useCallback(async (): Promise<ReloadResult> => {
     const seq = ++requestSeq.current;
@@ -517,6 +520,8 @@ export default function TimekeepingStaffTimeHistory() {
       if (seq !== requestSeq.current) return { ok: false, error: 'A newer load replaced this request.' };
       setWorkspace(fresh);
       setUnavailable(null);
+      setUnassignedCountStale(false);
+      setUnassignedStaleError('');
       return { ok: true };
     } catch (err) {
       if (seq !== requestSeq.current) return { ok: false, error: 'A newer load replaced this request.' };
@@ -625,15 +630,21 @@ export default function TimekeepingStaffTimeHistory() {
     setNotice("Someone else already decided that item. The list now shows what's current, including their decision.");
   }
 
-  function onBulkCompleted(result: BulkAcceptUnassignedResponse) {
-    requestSeq.current += 1;
-    setWorkspace(result.workspace);
+  function onBulkCompleted(result: BulkAcceptUnassignedResponse, submittedFilter: HistoryItemFilter): void {
     setBulkOpen(false);
     setNotice(
       result.resolved_count === 1
         ? "Accepted 1 'Time with no client' item as recorded."
         : `Accepted ${result.resolved_count} 'Time with no client' items as recorded.`,
     );
+    if (submittedFilter === filterRef.current) {
+      requestSeq.current += 1;
+      setWorkspace(result.workspace);
+      setUnassignedCountStale(false);
+      setUnassignedStaleError('');
+    } else {
+      void load();
+    }
   }
 
   if (loading && !workspace && !unavailable) return <div className="p-6 text-sm text-muted-foreground">Loading Tax time history…</div>;
@@ -828,7 +839,7 @@ export default function TimekeepingStaffTimeHistory() {
                 })}
               </div>
               {openUnassignedCount > 0 && (
-                <div className="mb-3 flex flex-col gap-2 rounded-lg border border-neutral-200 bg-neutral-50 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="mb-4 flex flex-col gap-2 rounded-lg border border-neutral-200 bg-neutral-50 p-4 sm:flex-row sm:items-center sm:justify-between">
                   <p className="min-w-0 break-words text-sm text-neutral-700">
                     {openUnassignedCount === 1
                       ? "1 open 'Time with no client' item can be accepted as recorded."
@@ -867,7 +878,13 @@ export default function TimekeepingStaffTimeHistory() {
             open={bulkOpen}
             count={openUnassignedCount}
             filter={filter}
+            countStale={unassignedCountStale}
+            staleError={unassignedStaleError}
             onOpenChange={setBulkOpen}
+            onCountStale={(message) => {
+              setUnassignedCountStale(true);
+              setUnassignedStaleError(message);
+            }}
             onCompleted={onBulkCompleted}
             onReload={load}
           />
