@@ -20,8 +20,9 @@ module Timekeeping
   # row for the old time is skipped, never sent. An approver is never asked to
   # approve their own shifts.
   #
-  # Only demo companies with the cutoff switch on are ever read; every send
-  # goes through DemoOutbound, so only allow-listed addresses receive mail.
+  # Only companies where Cutoff.enabled? holds are ever read: demos, and real
+  # companies that turned on the cutoff switch. Every send goes through
+  # DemoOutbound, so a demo's mail reaches only allow-listed addresses.
   # The email carries the period, the deadline and a shift count: no pay
   # rates, wages, hours or worker names.
   class CutoffApprovalReminders
@@ -34,7 +35,7 @@ module Timekeeping
     def self.company_ids
       TenantScope.as_system(reason: "Discover companies with timekeeping cutoff reminders on") do
         Company.where(id: CompanyModuleSwitch.open.where(key: Cutoff::SWITCH_KEY).select(:company_id))
-          .to_a.select { |company| ModuleSwitch.key_allowed_for_company?(company, Cutoff::SWITCH_KEY) }.map(&:id)
+          .to_a.select { |company| Cutoff.enabled?(company) }.map(&:id)
       end
     end
 

@@ -3,9 +3,10 @@
 module Timekeeping
   # Native timekeeping cutoff (p3.06, #879): which pay period's cutoff is
   # active, when it is, which notice stage workers and managers see, and who
-  # has acknowledged it. Everything here is dark unless the company is a demo
-  # company with both timekeeping.phone_clock and timekeeping.cutoff_controls
-  # on. Nothing here writes to a pay period or touches clocking.
+  # has acknowledged it. Everything here is dark unless the company is an
+  # active, operating demo or real company (not a practice copy) with both
+  # timekeeping.phone_clock and timekeeping.cutoff_controls on. Nothing here
+  # writes to a pay period or touches clocking.
   #
   # A notice is one pay period, notice version and cutoff time. Its stage is
   # 24h, 4h or locked (for NOTICE_RETENTION after the cutoff passes). An
@@ -47,10 +48,17 @@ module Timekeeping
 
     module_function
 
-    # Dark gate: demo, not a practice copy, and both switches open.
+    # Dark gate: a demo, or an active real company running live payroll, not
+    # a practice copy, with both switches open.
     def enabled?(company)
-      company.is_a?(Company) && company.demo? && !company.practice_copy? &&
+      company.is_a?(Company) && usable_company?(company) &&
         ModuleSwitch.on?(company, PARENT_KEY) && ModuleSwitch.on?(company, SWITCH_KEY)
+    end
+
+    def usable_company?(company)
+      return false if company.practice_copy?
+
+      company.demo? || (company.active? && company.operating?)
     end
 
     # Locks Organization (FOR SHARE) -> Company (FOR KEY SHARE) -> the open
@@ -60,7 +68,7 @@ module Timekeeping
       TimekeepingCutoff.transaction do
         locked_org = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
         locked_company = Company.lock("FOR KEY SHARE").find(company.id)
-        unless locked_company.organization_id == locked_org.id && locked_company.demo? && !locked_company.practice_copy?
+        unless locked_company.organization_id == locked_org.id && usable_company?(locked_company)
           raise ModuleSwitch::Off, "This module is off"
         end
 

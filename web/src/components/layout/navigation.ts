@@ -158,6 +158,8 @@ export interface NavigationCompany {
   timekeeping_used?: boolean;
   /** Staff only: the phone clock is switched on for this client right now. */
   phone_clock_on?: boolean;
+  /** Staff only: cutoff notices are on, which opens leave and pay stub requests for a real client. */
+  cutoff_controls_on?: boolean;
   /** Staff only: this client is its organization's practice company, the only one with practice choices and Tax time history. */
   timekeeping_practice_company?: boolean;
   manage_client_timekeeping?: boolean;
@@ -289,6 +291,15 @@ const TAX_INELIGIBLE_ROLES = new Set(['client', 'employee', 'portal_employee', '
 
 const isDemoCompanyStaff = (ctx: NavigationContext) =>
   Boolean(ctx.activeCompanyId) && ctx.activeCompany?.demo === true && !ctx.isClient;
+
+/**
+ * Staff at a company that has the Phase 3 worker pages (leave and pay stub requests): every demo,
+ * and a real client only once cutoff notices are on. Mirrors Timekeeping::RealCompanyRollout, so a
+ * real client with only the phone clock on sees neither.
+ */
+const hasPhase3TimePages = (ctx: NavigationContext) =>
+  isDemoCompanyStaff(ctx) ||
+  (Boolean(ctx.activeCompanyId) && !ctx.isClient && ctx.activeCompany?.cutoff_controls_on === true);
 
 /**
  * The timekeeping pages, for a client whose phone clock has been on (its history stays
@@ -789,9 +800,9 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'client',
     href: (ctx) =>
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-leave` : '/timekeeping-leave',
-    // Demo companies only, even where the phone clock is open for a real company (#878).
+    // Demo companies, and real ones with cutoff notices on; the phone clock alone isn't enough (#878).
     visible: (ctx) =>
-      isDemoCompanyStaff(ctx) && usesTimekeeping(ctx) && ctx.activeCompany?.phone_clock_on === true && ctx.canManageClientConfiguration,
+      hasPhase3TimePages(ctx) && usesTimekeeping(ctx) && ctx.activeCompany?.phone_clock_on === true && ctx.canManageClientConfiguration,
     icon: CalendarOff,
     keywords: ['timekeeping', 'leave', 'time off', 'vacation', 'sick', 'requests', 'approve', 'decline'],
   },
@@ -935,7 +946,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-pay-stubs` : '/timekeeping-pay-stubs',
     // The page and API are dark unless the phone clock is on right now, so a missing hint hides the link.
     visible: (ctx) =>
-      permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.activeCompany?.phone_clock_on === true &&
+      permitsTimekeeping(ctx) && hasPhase3TimePages(ctx) && ctx.activeCompany?.phone_clock_on === true &&
       ctx.canManageClientConfiguration,
     icon: FileText,
     keywords: ['timekeeping', 'pay stub', 'pay stubs', 'statement', 'time clock', 'email', 'request'],

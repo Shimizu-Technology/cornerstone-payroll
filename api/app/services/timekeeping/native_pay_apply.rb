@@ -5,10 +5,13 @@ require "digest"
 module Timekeeping
   # Applies reviewed native time ("Payroll time") to a payable run (p2.11).
   #
-  # Only a demo company with the phone clock on and an active, dated
-  # NativeTimePayAuthorization covering every date of the pay period can apply.
-  # Everyone else keeps Payroll time preview-only and every other hours source
-  # on its existing path.
+  # Only a company with the phone clock on and an active, dated
+  # NativeTimePayAuthorization covering every date of the pay period can apply:
+  # a demo, or an active real company running live payroll that has opted in
+  # with Cutoff notices (Timekeeping::RealCompanyRollout) and whose period
+  # ownership fence, where one is recorded, is native_active. Everyone else
+  # keeps Payroll time preview-only and every other hours source on its
+  # existing path.
   #
   # The apply re-reads the Native Hours Preview under the payroll locks and
   # writes only when its manifest digest still matches the one the operator
@@ -28,6 +31,7 @@ module Timekeeping
     TIMEKEEPING_SOURCE = "native_time"
     SWITCH_KEY = Timekeeping::ShiftReview::SWITCH_KEY
     LOCK_KEYS = (ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS + [ SWITCH_KEY ]).freeze
+    FENCE_NATIVE_STATE = "native_active"
     OPEN_STATUSES = %w[draft calculated].freeze
     IDEMPOTENCY_KEY_PATTERN = /\A[A-Za-z0-9_.:-]{8,128}\z/
     DIGEST_PATTERN = /\A[0-9a-f]{64}\z/
@@ -52,13 +56,13 @@ module Timekeeping
     # Display only; apply! checks everything again under its locks.
     def self.availability(pay_period)
       company = pay_period.company
-      return { "enabled" => false, "reason" => "phone_clock_off" } unless company&.demo? &&
+      return { "enabled" => false, "reason" => "phone_clock_off" } unless company_eligible?(company) &&
         ModuleSwitch.on?(company, SWITCH_KEY)
 
       authorization = NativeTimePayAuthorization.covering(company.id, pay_period.start_date, pay_period.end_date)
       return { "enabled" => false, "reason" => "not_authorized_for_period" } unless authorization
 
-      run_problem = run_problem(pay_period)
+      run_problem = fence_problem(company) || run_problem(pay_period)
       latest = NativeTimePayApplication.where(pay_period_id: pay_period.id).order(:id).last
       {
         "enabled" => run_problem.nil?,
@@ -71,6 +75,26 @@ module Timekeeping
         },
         "latest_application" => latest && present(latest)
       }
+    end
+
+    # A demo, or an active real company running live payroll that has opted in.
+    # Practice copies never: ModuleSwitch keeps their switches off as well.
+    def self.company_eligible?(company)
+      return false unless company.is_a?(Company) && !company.practice_copy?
+      return true if company.demo?
+
+      company.active? && company.operating? && Timekeeping::RealCompanyRollout.opted_in?(company)
+    end
+
+    # The period ownership fence (p3.16) where it is deployed and recorded for
+    # the company: native time pays only while it says native_active.
+    def self.fence_problem(company)
+      return unless Timekeeping::Cutover::HandoffInventory::FenceSeam.deployed?
+
+      fence = ::TimekeepingPeriodOwnershipFence.find_by(company_id: company.id)
+      return if fence.nil? || fence.state.to_s == FENCE_NATIVE_STATE
+
+      [ "ownership_fence_not_native", "This company's time ownership isn't on Payroll time, so Payroll time can't be applied." ]
     end
 
     def self.run_problem(pay_period)
@@ -129,43 +153,15 @@ module Timekeeping
       result = nil
       ModuleSwitch.with_open_locks(@pay_period.company, LOCK_KEYS, organization_lock: "FOR SHARE") do |locked|
         company = locked.fetch(:company)
-        unless company.demo? && locked.fetch(:activations).key?(SWITCH_KEY)
+        unless self.class.company_eligible?(company) && locked.fetch(:activations).key?(SWITCH_KEY)
           raise Error.new("module_switched_off", "Phone clock is switched off for this company.", status: :not_found)
         end
 
-        @pay_period.lock!
-        existing = NativeTimePayApplication.find_by(pay_period_id: @pay_period.id, idempotency_key: key)
-        if existing
-          unless ActiveSupport::SecurityUtils.secure_compare(existing.request_fingerprint, fingerprint)
-            raise Error.new("idempotency_key_reused", "This request was already used for different Payroll time. " \
-              "Reload the page and review it again.", status: :conflict)
-          end
-          result = Result.new(application: existing, replayed: true)
-          next
+        # A real company's cutoff switch, FOR SHARE after the phone clock, so a
+        # switch-off waits for this apply.
+        Timekeeping::RealCompanyRollout.with_opt_in!(company) do
+          result = apply_with_locks!(company: company, key: key, expected: expected, fingerprint: fingerprint)
         end
-
-        if (problem = self.class.run_problem(@pay_period))
-          status = problem.first.in?(%w[payroll_committed payroll_approved]) ? :conflict : :unprocessable_entity
-          raise Error.new(problem.first, problem.last, status: status)
-        end
-
-        authorization = NativeTimePayAuthorization.covering(company.id, @pay_period.start_date, @pay_period.end_date,
-          lock: "FOR SHARE")
-        unless authorization
-          raise Error.new("not_authorized_for_period", "Payroll time is not authorized to pay #{period_label}. " \
-            "Its hours stay preview-only, and the other hours sources work as usual.", status: :forbidden)
-        end
-
-        manifest = @preview.preview(company: company, actor: @actor, pay_period_id: @pay_period.id,
-          persist: false, request_method: "POST", action_name: "create")
-        current_digest = manifest.dig("manifest", "manifest_digest").to_s
-        unless ActiveSupport::SecurityUtils.secure_compare(current_digest, expected)
-          raise Error.new("stale_manifest", "Payroll time changed since you reviewed it. Refresh the preview and review it again.",
-            status: :conflict, details: { "current_manifest_digest" => current_digest })
-        end
-
-        result = apply_locked!(company: company, authorization: authorization, manifest: manifest,
-          key: key, fingerprint: fingerprint)
       end
       result
     rescue ActiveRecord::RecordNotUnique
@@ -174,6 +170,44 @@ module Timekeeping
     end
 
     private
+
+    def apply_with_locks!(company:, key:, expected:, fingerprint:)
+      @pay_period.lock!
+      existing = NativeTimePayApplication.find_by(pay_period_id: @pay_period.id, idempotency_key: key)
+      if existing
+        unless ActiveSupport::SecurityUtils.secure_compare(existing.request_fingerprint, fingerprint)
+          raise Error.new("idempotency_key_reused", "This request was already used for different Payroll time. " \
+            "Reload the page and review it again.", status: :conflict)
+        end
+        return Result.new(application: existing, replayed: true)
+      end
+
+      if (problem = self.class.fence_problem(company))
+        raise Error.new(problem.first, problem.last, status: :conflict)
+      end
+      if (problem = self.class.run_problem(@pay_period))
+        status = problem.first.in?(%w[payroll_committed payroll_approved]) ? :conflict : :unprocessable_entity
+        raise Error.new(problem.first, problem.last, status: status)
+      end
+
+      authorization = NativeTimePayAuthorization.covering(company.id, @pay_period.start_date, @pay_period.end_date,
+        lock: "FOR SHARE")
+      unless authorization
+        raise Error.new("not_authorized_for_period", "Payroll time is not authorized to pay #{period_label}. " \
+          "Its hours stay preview-only, and the other hours sources work as usual.", status: :forbidden)
+      end
+
+      manifest = @preview.preview(company: company, actor: @actor, pay_period_id: @pay_period.id,
+        persist: false, request_method: "POST", action_name: "create")
+      current_digest = manifest.dig("manifest", "manifest_digest").to_s
+      unless ActiveSupport::SecurityUtils.secure_compare(current_digest, expected)
+        raise Error.new("stale_manifest", "Payroll time changed since you reviewed it. Refresh the preview and review it again.",
+          status: :conflict, details: { "current_manifest_digest" => current_digest })
+      end
+
+      apply_locked!(company: company, authorization: authorization, manifest: manifest,
+        key: key, fingerprint: fingerprint)
+    end
 
     def apply_locked!(company:, authorization:, manifest:, key:, fingerprint:)
       employees = Array(manifest["employees"])

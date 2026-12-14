@@ -1597,10 +1597,10 @@ module Api
           Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: current_user).any?
         end
 
-        # Payroll time can pay this run only with dated pay authorization, and only at a
-        # demo company (p2.11): the hours preview is open to real companies, paying from it is not.
+        # Payroll time can pay this run only with dated pay authorization, at a company
+        # Timekeeping::NativePayApply accepts: a demo, or a real company that opted in.
         def native_time_pay_available?(pay_period)
-          pay_period.company&.demo? == true && native_hours_preview_available?(pay_period) &&
+          Timekeeping::NativePayApply.company_eligible?(pay_period.company) && native_hours_preview_available?(pay_period) &&
             NativeTimePayAuthorization.covering(pay_period.company_id, pay_period.start_date, pay_period.end_date).present?
         end
 

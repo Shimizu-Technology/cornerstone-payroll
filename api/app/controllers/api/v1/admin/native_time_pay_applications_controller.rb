@@ -54,7 +54,8 @@ module Api
 
         def require_phone_clock!
           company = @pay_period.company
-          return if company.demo? && ModuleSwitch.on?(company, Timekeeping::NativePayApply::SWITCH_KEY)
+          return if Timekeeping::NativePayApply.company_eligible?(company) &&
+            ModuleSwitch.on?(company, Timekeeping::NativePayApply::SWITCH_KEY)
 
           render_module_switched_off
         end

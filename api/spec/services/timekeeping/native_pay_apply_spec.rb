@@ -302,14 +302,14 @@ RSpec.describe Timekeeping::NativePayApply do
       expect(apply_error(period).code).to eq("payroll_committed")
     end
 
-    it "refuses to authorize a real client" do
+    it "refuses to authorize a real client that hasn't opted in with cutoff notices" do
       real = create(:company, organization: organization, name: "Real Client", payroll_environment: "live")
       expect {
         TenantScope.with_company(real.id) do
           Timekeeping::NativePayOwnership.new(actor: admin).authorize!(company: real, expected_company_name: "Real Client",
             starts_on: "2026-12-06", reason: "Should never be allowed for a real client")
         end
-      }.to raise_error(Timekeeping::NativePayOwnership::Error, /demo company/)
+      }.to raise_error(Timekeeping::NativePayOwnership::Error, /Turn on cutoff notices/)
       expect(NativeTimePayAuthorization.where(company_id: real.id)).to be_empty
     end
   end

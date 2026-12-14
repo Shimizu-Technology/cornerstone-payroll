@@ -89,6 +89,20 @@ describe('Time & shifts for staff', () => {
     expect(labels).not.toContain('Workforce history');
   });
 
+  it('offers Leave requests and Pay stub requests to a real client once cutoff notices are on, never to a client user', () => {
+    const optedIn = { id: 9, demo: false, timekeeping_used: true, phone_clock_on: true, cutoff_controls_on: true, aire_source_active: false };
+    const labels = timeLabels(optedIn);
+    expect(labels).toEqual(expect.arrayContaining(['Leave requests', 'Pay stub requests']));
+    // Workforce history stays demo-only.
+    expect(labels).not.toContain('Workforce history');
+    // The cutoff switch without the phone clock open right now shows neither.
+    const clockOff = timeLabels({ ...optedIn, phone_clock_on: false });
+    expect(clockOff).not.toContain('Leave requests');
+    expect(clockOff).not.toContain('Pay stub requests');
+    expect(getVisibleNavigationGroups({ ...staffContext(optedIn), isClient: true }).flatMap(({ entries }) => entries.map((entry) => entry.id)))
+      .not.toContain('timekeeping-leave');
+  });
+
   it('leaves the section as it was when the server sends no hint', () => {
     expect(timeLabels({ id: 7, demo: true })).toEqual(expect.arrayContaining(['Review shifts', 'Time-clock kiosks', 'Review time history']));
   });
