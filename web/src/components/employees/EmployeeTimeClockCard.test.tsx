@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
@@ -333,6 +333,116 @@ describe('EmployeeTimeClockCard', () => {
       await screen.findByText('Needs a PIN');
       await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
       expect(document.getElementById('time-clock')).toBeTruthy();
+    });
+
+    it('re-aligns #time-clock when async sibling cards mount above it, ignores siblings below, and stops once the user manually scrolls', async () => {
+      hubWorkspace();
+      window.location.hash = '#time-clock';
+      const scroll = vi.fn();
+      Element.prototype.scrollIntoView = scroll;
+
+      const renderOverview = (opts: { returned?: boolean; hrTasks?: boolean; payHistory?: boolean }) => (
+        <FeedbackProvider>
+          <MemoryRouter>
+            <main>
+              <div data-page-header style={{ position: 'sticky' }} />
+              <div className="space-y-6">
+                {opts.returned ? <section>Returned items</section> : null}
+                {opts.hrTasks ? (
+                  <>
+                    <section>Onboarding</section>
+                    <section>Other HR tasks</section>
+                  </>
+                ) : null}
+                <EmployeeTimeClockCard employee={employee} enabled canEdit />
+                {opts.payHistory ? <section>Pay history</section> : null}
+              </div>
+            </main>
+          </MemoryRouter>
+        </FeedbackProvider>
+      );
+
+      const { rerender } = render(renderOverview({}));
+
+      await screen.findByText('Needs a PIN');
+      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+
+      // Mounting an async sibling below #time-clock should NOT trigger unnecessary re-alignment.
+      rerender(renderOverview({ payHistory: true }));
+      await act(async () => {
+        await new Promise((resolve) => window.setTimeout(resolve, 40));
+      });
+      expect(scroll).toHaveBeenCalledTimes(1);
+
+      // Async Onboarding / Other HR tasks cards mounting above #time-clock re-align it into view.
+      rerender(renderOverview({ hrTasks: true, payHistory: true }));
+      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(2));
+      expect(scroll).toHaveBeenLastCalledWith({ block: 'start' });
+
+      // Once the user manually scrolls, never hijack scroll when another async card mounts above.
+      fireEvent.scroll(window);
+
+      rerender(renderOverview({ returned: true, hrTasks: true, payHistory: true }));
+      await act(async () => {
+        await new Promise((resolve) => window.setTimeout(resolve, 40));
+      });
+      expect(scroll).toHaveBeenCalledTimes(2);
+    });
+
+    it('re-aligns #time-clock when an existing sibling above grows via ResizeObserver and stops after wheel interaction', async () => {
+      hubWorkspace();
+      window.location.hash = '#time-clock';
+      const scroll = vi.fn();
+      Element.prototype.scrollIntoView = scroll;
+
+      let resizeCallback: ResizeObserverCallback | null = null;
+      const observed = new Set<Element>();
+      const OriginalResizeObserver = globalThis.ResizeObserver;
+      class FakeResizeObserver {
+        constructor(cb: ResizeObserverCallback) { resizeCallback = cb; }
+        observe(el: Element) { observed.add(el); }
+        unobserve(el: Element) { observed.delete(el); }
+        disconnect() { observed.clear(); }
+      }
+      vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+
+      try {
+        render(
+          <FeedbackProvider>
+            <MemoryRouter>
+              <div className="space-y-6">
+                <section data-testid="above-card">Employee app</section>
+                <EmployeeTimeClockCard employee={employee} enabled canEdit />
+              </div>
+            </MemoryRouter>
+          </FeedbackProvider>,
+        );
+
+        await screen.findByText('Needs a PIN');
+        await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+
+        const aboveCard = screen.getByTestId('above-card');
+        expect(observed.has(aboveCard)).toBe(true);
+
+        // Simulate the sibling above expanding from 0px to 240px as its async content renders.
+        act(() => {
+          resizeCallback?.([{ target: aboveCard, contentRect: { height: 240 } } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        });
+        await waitFor(() => expect(scroll).toHaveBeenCalledTimes(2));
+
+        // User interacts via wheel — ResizeObserver disconnects and stops re-aligning.
+        fireEvent.wheel(window);
+        expect(observed.size).toBe(0);
+        act(() => {
+          resizeCallback?.([{ target: aboveCard, contentRect: { height: 420 } } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        });
+        await act(async () => {
+          await new Promise((resolve) => window.setTimeout(resolve, 40));
+        });
+        expect(scroll).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.stubGlobal('ResizeObserver', OriginalResizeObserver);
+      }
     });
 
     it('hides itself without an error when the server says no (403 or 404)', async () => {

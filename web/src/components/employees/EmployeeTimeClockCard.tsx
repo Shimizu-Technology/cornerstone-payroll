@@ -46,6 +46,26 @@ interface AssignmentDraft {
 
 const EMPTY_CATALOG: Catalog = { sites: [], reviewGroups: [], workCategories: [], schedules: [] };
 const HASH = '#time-clock';
+const HASH_SCROLL_SETTLE_MS = 4000;
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ', 'Tab']);
+
+function nodePrecedes(node: Node, target: Node): boolean {
+  if (node === target || target.contains(node)) return false;
+  return (node.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+}
+
+function mutationAffectsAbove(records: MutationRecord[], card: HTMLElement, parent: HTMLElement): boolean {
+  return records.some((record) => {
+    if (record.target !== parent) return nodePrecedes(record.target, card);
+    for (const node of record.addedNodes) {
+      if (nodePrecedes(node, card)) return true;
+    }
+    if (record.removedNodes.length > 0) {
+      return record.nextSibling === card || (record.nextSibling !== null && nodePrecedes(record.nextSibling, card));
+    }
+    return false;
+  });
+}
 
 /** Which saved revision of the assignment this is; any change by anyone creates a new one. */
 function assignmentStamp(assignment: TimekeepingWorkerAssignment | null): string {
@@ -120,7 +140,7 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
   const [hidden, setHidden] = useState(false);
   const [reloadSeq, setReloadSeq] = useState(0);
   const cardRef = useRef<HTMLDivElement>(null);
-  const scrolledRef = useRef(false);
+  const scrolledKeyRef = useRef<string | null>(null);
   const { notify } = useFeedback();
   const pinCheck = useStaffPinCheck(mode === 'pin_only' && pinChoice === 'custom' ? String(employee.id) : null, pin, 6, adapter?.checkWorkerPin);
 
@@ -186,20 +206,165 @@ export function EmployeeTimeClockCard({ employee, enabled, canEdit, audience = '
   }, [adapter, enabled, employee.status, load, reloadSeq]);
 
   const visible = Boolean(adapter) && enabled && employee.status === 'active' && !hidden && moduleOn === true && !loading && !loadError;
+  const scrollKey = `${employee.company_id}:${employee.id}`;
   // Links like /companies/1/employees/5#time-clock land here once the card has loaded.
+  // Async sibling cards above #time-clock (e.g. Onboarding, Other HR tasks, Employee app) can
+  // mount or grow after the initial scrollIntoView, so re-align during a brief settle window
+  // until the user manually scrolls or interacts.
   useEffect(() => {
-    if (!visible || scrolledRef.current || window.location.hash !== HASH) return;
-    scrolledRef.current = true;
+    if (!visible || reloadSeq > 0 || scrolledKeyRef.current === scrollKey || window.location.hash !== HASH) return;
     const card = cardRef.current;
     if (!card) return;
-    // The sticky desktop header can grow when a name or department wraps.
-    const header = card.closest('main')?.querySelector<HTMLElement>('[data-page-header]');
-    if (header && getComputedStyle(header).position === 'sticky') {
-      card.style.scrollMarginTop = `max(8rem, ${header.offsetHeight + 12}px)`;
+
+    const main = card.closest('main');
+    const parent = card.parentElement;
+    const getHeader = () => main?.querySelector<HTMLElement>('[data-page-header]') ?? null;
+    const getScrollPos = () => ({ winY: window.scrollY, mainY: main ? main.scrollTop : 0 });
+
+    let stopped = false;
+    let alignFrame: number | null = null;
+    let clearExpectedFrame: number | null = null;
+    let expectedScroll: { winY: number; mainY: number } | null = null;
+    let settleTimer = 0;
+
+    function align(initial: boolean) {
+      if (stopped || window.location.hash !== HASH || !card) return;
+      // The sticky desktop header can grow when a name or department wraps.
+      const header = getHeader();
+      if (header && getComputedStyle(header).position === 'sticky') {
+        card.style.scrollMarginTop = `max(8rem, ${header.offsetHeight + 12}px)`;
+      }
+      const before = getScrollPos();
+      card.scrollIntoView?.({ block: 'start' });
+      const after = getScrollPos();
+      if (after.winY !== before.winY || after.mainY !== before.mainY) {
+        expectedScroll = after;
+        if (clearExpectedFrame !== null) window.cancelAnimationFrame(clearExpectedFrame);
+        clearExpectedFrame = window.requestAnimationFrame(() => {
+          clearExpectedFrame = null;
+          expectedScroll = null;
+        });
+      }
+      if (initial) card.focus({ preventScroll: true });
     }
-    card.scrollIntoView?.({ block: 'start' });
-    card.focus({ preventScroll: true });
-  }, [visible]);
+
+    function scheduleAlign() {
+      if (stopped || alignFrame !== null) return;
+      alignFrame = window.requestAnimationFrame(() => {
+        alignFrame = null;
+        align(false);
+      });
+    }
+
+    const observedHeights = new Map<Element, number>();
+    const resizeObserver = typeof ResizeObserver === 'function'
+      ? new ResizeObserver((entries) => {
+          if (stopped) return;
+          let changed = false;
+          for (const entry of entries) {
+            const nextHeight = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+            const prevHeight = observedHeights.get(entry.target);
+            observedHeights.set(entry.target, nextHeight);
+            if (prevHeight !== undefined && Math.abs(nextHeight - prevHeight) > 0.5) {
+              changed = true;
+            }
+          }
+          if (changed) scheduleAlign();
+        })
+      : null;
+
+    function observeTarget(el: Element) {
+      if (!resizeObserver || observedHeights.has(el)) return;
+      observedHeights.set(el, el.getBoundingClientRect().height);
+      resizeObserver.observe(el);
+    }
+
+    function syncObservedSiblings() {
+      if (!resizeObserver || !parent || !card) return;
+      const header = getHeader();
+      if (header) observeTarget(header);
+      for (const child of parent.children) {
+        if (child === card) break;
+        observeTarget(child);
+      }
+    }
+
+    const mutationObserver = parent && typeof MutationObserver === 'function'
+      ? new MutationObserver((records) => {
+          if (stopped) return;
+          syncObservedSiblings();
+          if (mutationAffectsAbove(records, card, parent)) scheduleAlign();
+        })
+      : null;
+
+    function handleScroll() {
+      if (expectedScroll) {
+        const current = getScrollPos();
+        if (Math.abs(current.winY - expectedScroll.winY) <= 1 && Math.abs(current.mainY - expectedScroll.mainY) <= 1) {
+          expectedScroll = null;
+          if (clearExpectedFrame !== null) {
+            window.cancelAnimationFrame(clearExpectedFrame);
+            clearExpectedFrame = null;
+          }
+          return;
+        }
+      }
+      finish();
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (SCROLL_KEYS.has(event.key)) finish();
+    }
+
+    function handleHashChange() {
+      if (window.location.hash !== HASH) finish();
+    }
+
+    function teardown() {
+      stopped = true;
+      if (alignFrame !== null) {
+        window.cancelAnimationFrame(alignFrame);
+        alignFrame = null;
+      }
+      if (clearExpectedFrame !== null) {
+        window.cancelAnimationFrame(clearExpectedFrame);
+        clearExpectedFrame = null;
+      }
+      window.clearTimeout(settleTimer);
+      mutationObserver?.disconnect();
+      resizeObserver?.disconnect();
+      window.removeEventListener('wheel', finish);
+      window.removeEventListener('touchstart', finish);
+      window.removeEventListener('touchmove', finish);
+      window.removeEventListener('pointerdown', finish);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('hashchange', handleHashChange);
+      window.removeEventListener('scroll', handleScroll);
+      main?.removeEventListener('scroll', handleScroll);
+    }
+
+    function finish() {
+      scrolledKeyRef.current = scrollKey;
+      teardown();
+    }
+
+    settleTimer = window.setTimeout(finish, HASH_SCROLL_SETTLE_MS);
+
+    align(true);
+    syncObservedSiblings();
+    if (parent) mutationObserver?.observe(parent, { childList: true, subtree: true });
+
+    window.addEventListener('wheel', finish, { passive: true });
+    window.addEventListener('touchstart', finish, { passive: true });
+    window.addEventListener('touchmove', finish, { passive: true });
+    window.addEventListener('pointerdown', finish, { passive: true });
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('hashchange', handleHashChange);
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    main?.addEventListener('scroll', handleScroll, { passive: true });
+
+    return teardown;
+  }, [visible, reloadSeq, scrollKey]);
 
   if (!adapter || !enabled || employee.status !== 'active' || hidden || moduleOn === false) return null;
   if (moduleOn === null && !loadError) return null;

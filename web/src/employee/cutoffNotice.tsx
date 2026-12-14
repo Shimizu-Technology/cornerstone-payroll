@@ -9,10 +9,10 @@ import { EmpButton } from './ui';
  * moves them. Acknowledging is optional and separate from clocking; the same acknowledgment
  * counts on the site kiosk. The row keeps its height after the tap (UI-07).
  */
-export function PhoneCutoffNoticeBlock(): ReactElement | null {
+export function PhoneCutoffNoticeBlock({ available = false }: { available?: boolean }): ReactElement | null {
   const { api, state: session, isViewOnly } = useReadySession();
   const linkId = session.link.id;
-  const enabled = Boolean(session.info.features.phoneClock);
+  const enabled = Boolean(session.info.features.phoneClock) && available;
   const [notice, setNotice] = useState<PhoneCutoffNotice | null>(null);
   const [saving, setSaving] = useState(false);
 

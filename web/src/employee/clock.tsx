@@ -1346,11 +1346,12 @@ function ClockActionControls({
 export function ClockHomeCard(): ReactElement | null {
   const clock = usePhoneClock();
   if (!clock.enabled) return null;
+  const cutoffAvailable = clock.state.status === 'ready' && clock.state.data.cutoffControlsEnabled === true;
 
   return (
     <Card title="Time clock">
       <ClockActionControls clock={clock} showHistoryLink />
-      <PhoneCutoffNoticeBlock />
+      <PhoneCutoffNoticeBlock available={cutoffAvailable} />
     </Card>
   );
 }
@@ -2185,12 +2186,13 @@ export function ClockScreen(): ReactElement {
   }
 
   const canEdit = clock.state.status === 'ready' && clock.state.data.canClock && !clock.isViewOnly;
+  const cutoffAvailable = clock.state.status === 'ready' && clock.state.data.cutoffControlsEnabled === true;
 
   return (
     <Page title="Time clock" before={back}>
       <Card title="Current status">
         <ClockActionControls clock={clock} showHistoryLink={false} onRecoverLocation={recoverLocation} />
-        <PhoneCutoffNoticeBlock />
+        <PhoneCutoffNoticeBlock available={cutoffAvailable} />
       </Card>
 
       {canEdit && (clock.pendingRecord || clock.recordRetryError) && (

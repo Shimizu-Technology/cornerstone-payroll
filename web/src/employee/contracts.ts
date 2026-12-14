@@ -1265,6 +1265,8 @@ export interface PhoneClockState {
   breakTypes?: ClockBreakType[];
   status: ClockStatusKind;
   canClock: boolean;
+  /** True only while timekeeping.cutoff_controls is enabled for this company; false/omitted skips GET /employee/clock/cutoff_notice. */
+  cutoffControlsEnabled?: boolean;
   timezone: string;
   serverNow: string;
   /** Browser time (ms) when this response was received; pairs with `serverNow` so a cached remount still reads the right offset. */
@@ -1717,6 +1719,7 @@ export function parseClockState(data: unknown): PhoneClockState | null {
   return {
     status,
     canClock: bool(body.can_clock),
+    cutoffControlsEnabled: bool(body.cutoff_controls_enabled),
     restBreakMinutes: nonNegativeInt(body.rest_break_minutes) || 15,
     minimumUnpaidMealMinutes: Math.max(30, nonNegativeInt(body.minimum_unpaid_meal_minutes) ?? 30),
     breakTypes: Array.isArray(body.break_types)

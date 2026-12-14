@@ -2135,4 +2135,62 @@ describe('employee phone clock UI', () => {
     expect(await screen.findByText('Ineligible (>6h)')).toBeTruthy();
     expect(screen.queryByText('Effective (attested)')).toBeNull();
   });
+
+  it('does not request /employee/clock/cutoff_notice on Home when cutoff_controls_enabled is false', async () => {
+    signedIn();
+    const fetchMock = respond({
+      '/employee/links': () => Response.json({ links: [{ id: 17, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'clocked_out',
+        can_clock: true,
+        cutoff_controls_enabled: false,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-06T09:00:00+10:00',
+        local_date: '2026-12-06',
+        active_shift: null,
+        recent_shifts: [],
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<EmployeeApp />);
+    const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+    expect((await within(clockCard).findByTestId('clock-status-chip')).textContent).toBe('Clocked out');
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/employee/clock/cutoff_notice'))).toBe(false);
+  });
+
+  it('requests and displays /employee/clock/cutoff_notice on Home when cutoff_controls_enabled is true', async () => {
+    signedIn();
+    const fetchMock = respond({
+      '/employee/links': () => Response.json({ links: [{ id: 18, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'clocked_out',
+        can_clock: true,
+        cutoff_controls_enabled: true,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-06T09:00:00+10:00',
+        local_date: '2026-12-06',
+        active_shift: null,
+        recent_shifts: [],
+      }),
+      'GET /employee/clock/cutoff_notice': () => Response.json({
+        cutoff_notice: {
+          notice_id: '143.0.1797490800',
+          stage: '24h',
+          cutoff_at: '2026-12-17T17:00:00+10:00',
+          time_zone: 'Pacific/Guam',
+          period: { start_date: '2026-12-01', end_date: '2026-12-15' },
+          acknowledged: false,
+        },
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<EmployeeApp />);
+    const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+    expect(await within(clockCard).findByText(/Time for Dec 1–15 locks Thu, Dec 17/)).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/employee/clock/cutoff_notice'))).toBe(true);
+  });
 });
