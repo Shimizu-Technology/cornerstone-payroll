@@ -1,5 +1,7 @@
 # Tax cutover: write fence, upload drain, and legacy URL switch
 
+> **Going live?** Follow the [p4.08 live cutover runbook](TAX_LIVE_CUTOVER_P4_08.md) for production order and rollback. Keep portal email off until Step 12. Use this page for the p4.07 rehearsal and fence details.
+
 This runbook moves one accounting/tax firm from cornerstone-tax to Payroll Tax Practice (Phase 4, p4.06). It covers the two-step write fence on cornerstone-tax, the final data delta, the static site and legacy redirects, and the client portal invitations.
 
 Run it with one operator at the keyboard and one reviewer reading along. Write each step's start time, result and evidence in the cutover log. Never paste a client's name, email, return data or invite link into the log, a ticket or chat. Counts and record IDs only.
