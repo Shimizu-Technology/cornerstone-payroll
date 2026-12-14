@@ -215,10 +215,14 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body["code"]).to eq("cutoff_forbidden")
 
-      { "/api/v1/admin/timekeeping_cutoff/acknowledge" => org_admin, "/api/v1/supervisor/timekeeping_cutoff/acknowledge" => supervisor }.each do |path, user|
+      # The supervisor workspace refuses every View as and Sign in as session before the cutoff controller runs.
+      {
+        "/api/v1/admin/timekeeping_cutoff/acknowledge" => [ org_admin, "cutoff_forbidden" ],
+        "/api/v1/supervisor/timekeeping_cutoff/acknowledge" => [ supervisor, "view_as_forbidden" ]
+      }.each do |path, (user, code)|
         post path, params: { notice_id: notice["notice_id"], stage: notice["stage"] }.to_json, headers: staff_headers(user, act: impersonator)
         expect(response).to have_http_status(:forbidden), "#{path}: #{response.body}"
-        expect(response.parsed_body["code"]).to eq("cutoff_forbidden")
+        expect(response.parsed_body["code"]).to eq(code)
       end
       TenantScope.with_company(company.id) do
         expect(TimekeepingCutoffEvent.count).to eq(0)

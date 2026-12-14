@@ -402,7 +402,7 @@ describe('ClockScreen schedule window', () => {
   };
 
   it('shows the next shift and the early window before clocking in', async () => {
-    const api = { clockStatus: vi.fn().mockResolvedValue(makeClockState({ scheduleWindow: window })) } as unknown as EmployeeApi;
+    const api = { clockStatus: vi.fn().mockResolvedValue(makeClockState({ scheduleWindow: window })), cutoffNotice: vi.fn().mockResolvedValue(null) } as unknown as EmployeeApi;
     render(
       <MemoryRouter initialEntries={['/clock']}>
         <EmployeeSessionContext.Provider value={makeSession(api)}>
@@ -421,7 +421,7 @@ describe('ClockScreen schedule window', () => {
     const user = userEvent.setup();
     const clockStatus = vi.fn().mockResolvedValue(makeClockState({ scheduleWindow: window, workChoices: undefined }));
     const clockIn = vi.fn().mockRejectedValue(new EmployeeApiError(kind, 409));
-    const api = { clockStatus, clockIn } as unknown as EmployeeApi;
+    const api = { clockStatus, clockIn, cutoffNotice: vi.fn().mockResolvedValue(null) } as unknown as EmployeeApi;
     render(
       <MemoryRouter initialEntries={['/clock']}>
         <EmployeeSessionContext.Provider value={makeSession(api)}>
@@ -442,7 +442,7 @@ describe('ClockScreen schedule window', () => {
       storedDuringCall = sessionStorage.getItem('emp-clock-pending:1');
       return Promise.reject(new EmployeeApiError('clock_in_too_early', 409));
     });
-    const api = { clockStatus, clockIn } as unknown as EmployeeApi;
+    const api = { clockStatus, clockIn, cutoffNotice: vi.fn().mockResolvedValue(null) } as unknown as EmployeeApi;
     render(
       <MemoryRouter initialEntries={['/clock']}>
         <EmployeeSessionContext.Provider value={makeSession(api)}>
