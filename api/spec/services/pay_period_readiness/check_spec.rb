@@ -131,6 +131,27 @@ RSpec.describe PayPeriodReadiness::Check do
     expect(alert[:pay_date]).not_to eq("2027-01-15")
   end
 
+  # Round 5: same-date regular drafts are allowed, so any of them can be the
+  # period's ready run.
+  describe "more than one regular run for the period" do
+    let!(:older) { second_half_run }
+    let!(:newer) { second_half_run }
+
+    it "is ready when any run's cutoff is confirmed, even the newer one" do
+      publish!(newer, delivery: "delivered")
+
+      expect(alerts_at(guam.local(2026, 12, 3, 9))).to be_empty
+      expect(alerts_at(guam.local(2026, 12, 8, 9))).to be_empty
+    end
+
+    it "warns about the run with an unconfirmed publication, else the newest" do
+      expect(alerts_at(guam.local(2026, 12, 3, 9)).sole).to include(state: "needs_publication", pay_period_id: newer.id)
+
+      publish!(older, delivery: "rejected")
+      expect(alerts_at(guam.local(2026, 12, 3, 9)).sole).to include(state: "publication_failed", pay_period_id: older.id)
+    end
+  end
+
   # Round 4 item 3: retired history is never the period's run.
   it "ignores a retired history run for the period" do
     retire!(second_half_run)

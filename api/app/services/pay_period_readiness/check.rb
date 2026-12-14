@@ -44,7 +44,9 @@ module PayPeriodReadiness
     # The source has, or may have, the cutoff: retry delivery before locking.
     UNCONFIRMED_DELIVERY = %w[pending unconfirmed].freeze
 
-    Cycle = Struct.new(:company, :adapter, :schedule, :start_date, :end_date, :run, :expired_exception, keyword_init: true)
+    # runs: every qualifying regular run for the period (same-date drafts are
+    # allowed); run: the one a warning is about.
+    Cycle = Struct.new(:company, :adapter, :schedule, :start_date, :end_date, :runs, :run, :expired_exception, keyword_init: true)
 
     def self.for_companies(companies, now: Time.current)
       new(companies, now: now).alerts
@@ -133,9 +135,9 @@ module PayPeriodReadiness
             next unless @ends.cover?(end_date)
             next if adapter.first_period_start && start_date < adapter.first_period_start
 
+            runs = @runs_by_dates.fetch([ company.id, start_date, end_date ], [])
             Cycle.new(company: company, adapter: adapter, schedule: schedule, start_date: start_date, end_date: end_date,
-              run: @runs_by_dates[[ company.id, start_date, end_date ]]&.first,
-              expired_exception: schedule.payday_exception_expired_for?(end_date))
+              runs: runs, run: relevant_run(adapter, runs), expired_exception: schedule.payday_exception_expired_for?(end_date))
           end
         end.uniq { |cycle| [ cycle.start_date, cycle.end_date ] }
       end
@@ -161,12 +163,19 @@ module PayPeriodReadiness
       catalog.scheduled_cycles(schedule, from: @ends.begin, through: @ends.end).map { |entry| [ entry.start_date, entry.end_date ] }
     end
 
+    # The run to warn about when none is ready: one whose cutoff was sent but
+    # not confirmed, else the newest.
+    def relevant_run(adapter, runs)
+      runs.select { |run| adapter.sent?(run) }.max_by(&:id) || runs.max_by(&:id)
+    end
+
     # Screens a cycle from the loaded rows alone: ready and settled cycles
     # drop out, and so does any cycle whose earliest possible cutoff is past
     # the lead window or whose latest possible payday has passed.
     def candidate?(cycle)
       run = cycle.run
-      return false if run&.committed? || cycle.adapter.ready?(run)
+      # Ready when any of the period's regular runs is.
+      return false if cycle.runs.any? { |candidate| candidate.committed? || cycle.adapter.ready?(candidate) }
 
       earliest_payday, latest_payday = run ? [ run.pay_date, run.pay_date ] : payday_bounds(cycle.schedule, cycle.end_date, cycle.expired_exception)
       return false if latest_payday.nil? || latest_payday < @today
@@ -229,7 +238,7 @@ module PayPeriodReadiness
       schedule_blocker ||= expired_exception_message(cycle.schedule) if needs_schedule_fix
       delivery = run ? adapter.publication_status(run) : "none"
       if cutoff_at <= @now
-        return if period.pay_date < @today || (run && adapter.recovered?(run))
+        return if period.pay_date < @today || cycle.runs.any? { |candidate| adapter.recovered?(candidate) }
 
         state = "cutoff_missed"
       else

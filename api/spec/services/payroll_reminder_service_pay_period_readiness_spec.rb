@@ -82,84 +82,48 @@ RSpec.describe PayrollReminderService do
       .to eq([ [ "2026-11-23", "2026-12-15" ], [ "2026-11-30", "2026-12-15" ] ])
   end
 
-  # A failed or timed-out send is retried with the payload and idempotency key
-  # of the first attempt, only while Resend keeps the key.
+  # Round 5: one send attempt per recipient, never resent. The in-app
+  # warning is the primary signal; the email is best effort.
   describe "failed deliveries" do
-    let(:attempts) { [] }
-
-    def fail_first_send
-      calls = 0
-      allow(Resend::Emails).to receive(:send) do |payload, **options|
-        calls += 1
-        attempts << payload.merge(options)
-        raise Net::ReadTimeout if calls == 1
-
-        sent << payload.merge(options)
-      end
-    end
-
-    it "replays a timed-out reminder from the replay job with the same payload and key" do
-      fail_first_send
-      expect { run_at(guam.local(2026, 12, 3, 8)) }.to have_enqueued_job(PayrollReminderReplayJob).with(kind_of(Integer))
-      expect(cutoff_emails).to be_empty
-      expect(logs.sole).to have_attributes(delivered_recipients: [], pending_recipients: [ "payroll-team@example.com" ])
-
-      travel_to(guam.local(2026, 12, 3, 9, 30)) { PayrollReminderReplayJob.perform_now(logs.sole.id) }
-      expect(cutoff_emails.size).to eq(1)
-      expect(attempts.map { |attempt| attempt.slice(:subject, :html, :options) }.uniq.size).to eq(1)
-      expect(logs.sole).to have_attributes(delivered_recipients: [ "payroll-team@example.com" ], pending_recipients: [])
-
-      run_at(guam.local(2026, 12, 4, 8))
-      expect(cutoff_emails.size).to eq(1)
-    end
-
-    # Round 4 item 5: a retry after the cutoff used to render a new email.
-    it "replays the frozen email even after the period's state changes" do
-      fail_first_send
-      run_at(guam.local(2026, 12, 7, 8))
-      second_half_run
-      run_at(guam.local(2026, 12, 8, 7, 30))
-
-      expect(attempts.size).to eq(2)
-      expect(attempts.last.slice(:subject, :html, :options)).to eq(attempts.first.slice(:subject, :html, :options))
-      expect(cutoff_emails.sole[:subject]).to eq("Next pay period not ready for Coral Reef Cleaning: cutoff Dec 7 (estimated)")
-    end
-
-    it "marks an unanswered send delivery unknown after 24 hours instead of resending it" do
+    it "records a lost answer as delivery unknown and never resends it" do
       allow(Resend::Emails).to receive(:send) { raise Net::ReadTimeout }
       run_at(guam.local(2026, 12, 3, 8))
-      run_at(guam.local(2026, 12, 4, 8, 30))
+      expect(logs.sole).to have_attributes(delivered_recipients: [], delivery_unknown_recipients: [ "payroll-team@example.com" ])
 
-      expect(Resend::Emails).to have_received(:send).once
-      expect(logs.sole).to have_attributes(pending_recipients: [], delivery_unknown_recipients: [ "payroll-team@example.com" ])
-      run_at(guam.local(2026, 12, 5, 8))
+      run_at(guam.local(2026, 12, 3, 9, 30))
+      run_at(guam.local(2026, 12, 4, 8))
+      run_at(guam.local(2026, 12, 8, 8))
       expect(Resend::Emails).to have_received(:send).once
     end
 
-    it "sends only to the recipients a partial failure missed" do
+    it "records a refused send as not delivered and never resends it" do
+      allow(Resend::Emails).to receive(:send) { raise Resend::Error, "The from address is not verified" }
+      run_at(guam.local(2026, 12, 3, 8))
+      expect(logs.sole).to have_attributes(not_delivered_recipients: [ "payroll-team@example.com" ], delivery_unknown_recipients: [])
+
+      run_at(guam.local(2026, 12, 3, 9, 30))
+      expect(Resend::Emails).to have_received(:send).once
+    end
+
+    it "keeps each recipient's single outcome after a partial failure" do
       config.update!(recipients: [ "payroll-team@example.com", "backup@example.com" ])
-      fail_backup = true
       allow(Resend::Emails).to receive(:send) do |payload, **options|
-        raise Net::ReadTimeout if fail_backup && payload[:to] == "backup@example.com"
+        raise Net::ReadTimeout if payload[:to] == "backup@example.com"
 
         sent << payload.merge(options)
       end
       run_at(guam.local(2026, 12, 3, 8))
-      expect(cutoff_emails.map { |email| email[:to] }).to eq([ "payroll-team@example.com" ])
-      expect(logs.sole).to have_attributes(delivered_recipients: [ "payroll-team@example.com" ], pending_recipients: [ "backup@example.com" ])
+      run_at(guam.local(2026, 12, 3, 9, 30))
 
-      fail_backup = false
-      travel_to(guam.local(2026, 12, 3, 9, 30)) { PayrollReminderReplayJob.perform_now(logs.sole.id) }
-      expect(cutoff_emails.map { |email| email[:to] }).to eq([ "payroll-team@example.com", "backup@example.com" ])
-      expect(logs.sole.delivered_recipients).to contain_exactly("payroll-team@example.com", "backup@example.com")
+      expect(cutoff_emails.map { |email| email[:to] }).to eq([ "payroll-team@example.com" ])
+      expect(logs.sole).to have_attributes(delivered_recipients: [ "payroll-team@example.com" ], delivery_unknown_recipients: [ "backup@example.com" ])
     end
 
-    it "leaves a claim another run is still sending alone" do
+    it "skips a period that already has a claim, whatever its status" do
       travel_to(guam.local(2026, 12, 3, 8)) do
         PayrollReminderLog.create!(company: company, reminder_type: "pay_period_not_ready", cycle_start_date: Date.new(2026, 11, 16),
-          cycle_end_date: Date.new(2026, 11, 30), scheduled_pay_date: Date.new(2026, 12, 15), sent_at: Time.current,
-          recipients_snapshot: { "subject" => "s", "html" => "h", "reminder_date" => "2026-11-16_2026-11-30", "first_attempt_at" => Time.current.iso8601,
-            "attempts" => 0, "delivered" => [], "pending" => [ "payroll-team@example.com" ], "unknown" => [] })
+          cycle_end_date: Date.new(2026, 11, 30), scheduled_pay_date: Date.new(2026, 12, 15), sent_at: 2.days.ago,
+          recipients_snapshot: { "attempted" => [ "payroll-team@example.com" ], "delivered" => [], "not_delivered" => [], "unknown" => [] })
         described_class.run_all!
       end
 

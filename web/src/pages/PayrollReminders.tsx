@@ -369,7 +369,7 @@ export default function PayrollReminders() {
                     <li><strong>Overdue</strong> — sent if payroll is still not committed after the pay date.</li>
                     <li>Each reminder type is sent once per pay period — no duplicate emails.</li>
                     <li>With firm run deadlines turned on for this company, <strong>Files due</strong> and <strong>Approve by</strong> replace Create Payroll and Upcoming. Each is sent once per pay period, the set number of days before that deadline.</li>
-                    <li><strong>Next pay period not ready</strong> — for a client whose hours come from time tracking, sent once per pay period when its time cutoff is 5 days away (or has passed) and the pay run is missing or, for AIRE, its cutoff isn't published to AIRE or AIRE hasn't confirmed it. It doesn't use the number of days above.</li>
+                    <li><strong>Next pay period not ready</strong> — for a client whose hours come from time tracking, sent once per pay period when its time cutoff is 5 days away (or has passed) and the pay run is missing or, for AIRE, its cutoff isn't published to AIRE or AIRE hasn't confirmed it. It doesn't use the number of days above. Each recipient gets one try: an email that fails shows here as not delivered (or delivery unknown) and isn't sent again. The warning in Payroll stays up either way.</li>
                   </ul>
                 </div>
               </div>
@@ -433,6 +433,7 @@ export default function PayrollReminders() {
                         {payday.current && <p className="mt-1 text-xs text-neutral-500">Pay date is now {formatDate(payday.current)}</p>}
                         <p className="mt-1 text-sm text-neutral-700">Period: {period ?? 'Not yet created'}{!log.pay_period && period ? ' (pay period not created when sent)' : ''}</p>
                         <p className="mt-3 break-all text-xs text-neutral-500">Sent to {log.recipients_snapshot.join(', ') || 'no one yet'}</p>
+                        {!!log.not_delivered_recipients?.length && <p className="mt-1 break-all text-xs text-danger-800">Not delivered: {log.not_delivered_recipients.join(', ')}</p>}
                         {!!log.delivery_unknown_recipients?.length && <p className="mt-1 break-all text-xs text-warning-800">Delivery unknown: {log.delivery_unknown_recipients.join(', ')}</p>}
                       </div>
                     );
@@ -479,6 +480,7 @@ export default function PayrollReminders() {
                             </TableCell>
                             <TableCell className="text-sm text-neutral-500">
                               {log.recipients_snapshot.join(', ') || 'No one yet'}
+                              {!!log.not_delivered_recipients?.length && <span className="block text-xs text-danger-800">Not delivered: {log.not_delivered_recipients.join(', ')}</span>}
                               {!!log.delivery_unknown_recipients?.length && <span className="block text-xs text-warning-800">Delivery unknown: {log.delivery_unknown_recipients.join(', ')}</span>}
                             </TableCell>
                           </TableRow>

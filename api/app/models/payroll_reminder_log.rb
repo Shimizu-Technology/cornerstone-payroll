@@ -29,10 +29,10 @@ class PayrollReminderLog < ApplicationRecord
     CYCLE_KEYED_TYPES.include?(reminder_type)
   end
 
-  # A pay_period_not_ready claim keeps its frozen email and each recipient's
-  # delivery in recipients_snapshot (PayrollReminderService): subject, html,
-  # first_attempt_at, and delivered / pending / unknown recipients. Older
-  # types keep the plain list of recipients sent to.
+  # A pay_period_not_ready claim records each recipient's single send in
+  # recipients_snapshot (PayrollReminderService): attempted, delivered,
+  # not_delivered and unknown (the answer was lost). Older types keep the
+  # plain list of recipients sent to.
   def delivery
     recipients_snapshot.is_a?(Hash) ? recipients_snapshot : nil
   end
@@ -41,11 +41,10 @@ class PayrollReminderLog < ApplicationRecord
     delivery ? Array(delivery["delivered"]) : Array(recipients_snapshot)
   end
 
-  def pending_recipients
-    delivery ? Array(delivery["pending"]) : []
+  def not_delivered_recipients
+    delivery ? Array(delivery["not_delivered"]) : []
   end
 
-  # Sends whose answer was lost and could no longer be safely retried.
   def delivery_unknown_recipients
     delivery ? Array(delivery["unknown"]) : []
   end
