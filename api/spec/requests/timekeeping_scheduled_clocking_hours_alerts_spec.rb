@@ -649,6 +649,38 @@ RSpec.describe "Scheduled clocking rules, category switches and hours alerts", t
       end
     end
 
+    it "skips a 12-hour close whose sweep started before a switch committed, and closes it on the next sweep" do
+      ids = setup_team!
+      shift_id = nil
+      at(7, 6, 0) do
+        clock_in(worker_a, link_a, "p302-race-in", ids)
+        shift_id = response.parsed_body.dig("shift", "id")
+      end
+      at(7, 18, 40) do
+        switch_category(worker_a, link_a, "p302-race-switch", ids[:prep])
+        expect(response).to have_http_status(:created), response.body
+      end
+
+      # A sweep that read the clock at 18:30, before the 18:40 switch took the shift lock.
+      at(7, 18, 41) do
+        closed = TenantScope.with_company(company.id) do
+          Timekeeping::StuckShifts.new.close_overdue!(company: company, shift_id: shift_id, now: guam.local(2026, 12, 7, 18, 30))
+        end
+        expect(closed).to be_nil
+        TenantScope.with_company(company.id) do
+          expect(TimekeepingShift.find(shift_id)).to have_attributes(status: "working", clocked_out_at: nil)
+          expect(TimekeepingShiftAutoClosure.where(company_id: company.id, shift_id: shift_id)).to be_empty
+        end
+      end
+
+      at(7, 18, 50) { expect(Timekeeping::StuckShifts.new.sweep!).to eq(1) }
+      TenantScope.with_company(company.id) do
+        shift = TimekeepingShift.find(shift_id)
+        expect(shift.clocked_out_at).to eq(guam.local(2026, 12, 7, 18, 40))
+        expect(TimekeepingWorkCategorySwitch.find_by!(company_id: company.id, shift_id: shift.id).switched_at).to be <= shift.clocked_out_at
+      end
+    end
+
     it "keeps segments whole when a reviewer's correction moves the clock-out before a switch or the clock-in after it" do
       ids = setup_team!
       shift_id = nil

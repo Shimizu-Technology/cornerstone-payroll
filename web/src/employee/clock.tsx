@@ -1444,7 +1444,10 @@ function WorkCategorySwitcher({
     if (targetId && !options.some((category) => category.id === targetId)) setTargetId('');
   }, [options, targetId]);
 
-  if (!enabled || !data || clock.isViewOnly || options.length === 0) return null;
+  // With nothing left to switch to, the picker goes but a switch's
+  // confirmation and any refresh warning stay.
+  const canSwitch = options.length > 0;
+  if (!enabled || !data || clock.isViewOnly || (!canSwitch && !notice && !refreshWarning)) return null;
 
   const submit = async () => {
     if (!targetId) return;
@@ -1478,25 +1481,29 @@ function WorkCategorySwitcher({
 
   return (
     <div className="space-y-2 rounded-lg border border-neutral-200 p-2.5" data-testid="work-category-switch">
-      <label className="block text-sm">
-        <span className="emp-label-quiet mb-1 block">Switch work category</span>
-        <select
-          aria-label="Switch to work category"
-          className="emp-input w-full"
-          disabled={disabled || saving}
-          value={targetId}
-          onChange={(event) => setTargetId(event.target.value)}
-        >
-          <option value="">Choose what you're working on now</option>
-          {options.map((category) => (
-            <option key={category.id} value={category.id}>{category.name}</option>
-          ))}
-        </select>
-      </label>
-      <EmpButton variant="secondary" block disabled={disabled || saving || !targetId} onClick={() => { void submit(); }}>
-        <Repeat aria-hidden="true" className="size-4" />
-        {saving ? 'Switching…' : 'Switch work'}
-      </EmpButton>
+      {canSwitch && (
+        <>
+          <label className="block text-sm">
+            <span className="emp-label-quiet mb-1 block">Switch work category</span>
+            <select
+              aria-label="Switch to work category"
+              className="emp-input w-full"
+              disabled={disabled || saving}
+              value={targetId}
+              onChange={(event) => setTargetId(event.target.value)}
+            >
+              <option value="">Choose what you're working on now</option>
+              {options.map((category) => (
+                <option key={category.id} value={category.id}>{category.name}</option>
+              ))}
+            </select>
+          </label>
+          <EmpButton variant="secondary" block disabled={disabled || saving || !targetId} onClick={() => { void submit(); }}>
+            <Repeat aria-hidden="true" className="size-4" />
+            {saving ? 'Switching…' : 'Switch work'}
+          </EmpButton>
+        </>
+      )}
       {notice && <FormMessage tone={notice.tone}>{notice.text}</FormMessage>}
       {refreshWarning && (
         <FormMessage tone="bad">
