@@ -1,0 +1,114 @@
+# Move a demo company into an existing demo organization
+
+Use this runbook to move a demo company out of one organization and into another organization that already exists and is marked demo. The company keeps its id, payroll history, employees, demo logins, approved demo addresses, employee app links and paired kiosks. The destination keeps its own plan, primary company and firm defaults.
+
+The move runs through `OrganizationCompanyTransfer` with `destination_organization:`, called by the rake task `operations:demo_org:transfer_company`. The platform admin company transfer (`Api::V1::Admin::OrganizationsController#transfer_company`) is unchanged and still creates a new organization. It can't target an existing one.
+
+## What the transfer refuses
+
+The preview lists every blocker, and the transfer re-checks all of them under the organization locks. Nothing changes while any blocker remains.
+
+- The company must be a demo company and not a practice copy. A live client never moves into a demo organization.
+- The destination must be an active demo organization, and it can't be the company's current organization. A demo company never moves into a live organization this way.
+- The company can't be the source organization's primary company, and the source must have another primary company for its staff to fall back to.
+- Invoices don't move. Run the preview without a billing profile. Source invoices and recipients that still point at the company stay in the source, unlinked from it.
+- An open company switch that needs an organization module (for example Firm Operations) moves only if the destination's plan already includes that module. Otherwise turn the switch off first.
+- Tax Practice client links and company Website sites must be removed first, as on the new-organization path.
+- Home logins must be demo logins (client, employee app, time supervisor) or staff. Any other home login needs reassigning first.
+- Employee app links must belong to logins that move with the company.
+- Pending employee app sign-in revocations from a demo stop must finish first.
+- Work-hour links in the source that point at the company or its employees must be unlinked first.
+- The existing new-organization checks still apply: a company finance book, invoices or assistant sessions in another organization, a linked practice copy, and client logins assigned to other companies.
+
+## What moves and what stays
+
+| Item | Result |
+| --- | --- |
+| Company, payroll records, employees, timekeeping, kiosks, sites, shifts and punches | Moves. These tables are keyed by company only, so their rows don't change. |
+| Company audit history | Rehomed by `rehome_company_audit_logs`, which also writes an `audit_logs#rehomed` row. |
+| Company entitlement versions | Move to the destination. The destination's own organization entitlement isn't touched. |
+| Client, employee app and time supervisor home logins | Move to the destination with their company assignments. Assignment grantors who stay behind are replaced by the operator (a super admin). |
+| Approved demo addresses and "Only allow listed addresses" | Stay with the company. Who added or changed them is cleared when that person stays in the source. |
+| Portal notification events for the company | Move to the destination, so notices reach the moved logins. |
+| Source staff whose home company was this company | Stay in the source and move to the source's primary company. Their assignments to this company are removed. |
+| Destination primary company | Kept. If the destination has none, the moved company becomes it. |
+| Destination finance books | Never changed. A finance book can't link to a demo company. |
+| Firm defaults | Copied from the source only if the company reads firm defaults, the destination has no firm-default rows, and no other destination company reads them. Otherwise the destination's own defaults apply, and the preview warns. |
+| Demo shape conversion history | Stays recorded under the source. The preview warns that it can't be reverted after the move. |
+
+## Before you start
+
+1. Confirm the release that contains this task is live on the API service.
+2. Collect the ids you need from the admin screens or a read-only console query: the demo company, its current (source) organization, the destination organization, and your own super admin user. Keep them out of tickets and chat. Record them only in the operator log.
+3. Sign in as an org admin of the destination and note which staff can already see which companies. You'll compare this afterwards.
+4. Make sure no one is running payroll or editing settings for the company during the move.
+
+## 1. Preview
+
+Open a shell on the payroll API service and run from the `api/` directory. `DRY_RUN` defaults to `true`, so this run changes nothing.
+
+```sh
+COMPANY_ID=<demo company id> \
+DESTINATION_ORGANIZATION_ID=<destination organization id> \
+ACTOR_ID=<your super admin user id> \
+bin/rails operations:demo_org:transfer_company
+```
+
+The task prints the full preview as JSON and ends with a line like:
+
+```text
+OK    operations:demo_org:transfer_company mode=dry_run company_id=<id> source_organization_id=<id> destination_organization_id=<id> blockers=0
+```
+
+Check the preview before going on:
+
+- `blockers` is empty. Fix each listed blocker in the app, then preview again.
+- `destination_mode` is `existing_demo_organization`, and `destination_organization` shows `demo: true` and `status: "active"`.
+- `destination_primary_company` is `kept`, or `set_to_company` if the destination has no primary company yet.
+- `switches_kept_open` lists the switches that stay on because the destination's plan includes their module.
+- `firm_defaults` is `none`, `copy` or `destination`. Read `warnings` for what that means for this company.
+- `home_users_to_move`, `staff_home_users_to_rehome` and `assignments_to_remove` match what you expect.
+- Record the `source_organization.id`. You need it to apply.
+
+## 2. Transfer
+
+Run the same command with `DRY_RUN=false` and the source organization id from the preview. The task prints the preview again, then moves the company in one transaction.
+
+```sh
+COMPANY_ID=<demo company id> \
+DESTINATION_ORGANIZATION_ID=<destination organization id> \
+ACTOR_ID=<your super admin user id> \
+EXPECTED_SOURCE_ORGANIZATION_ID=<source organization id from the preview> \
+DRY_RUN=false \
+bin/rails operations:demo_org:transfer_company
+```
+
+Expect `OK    operations:demo_org:transfer_company mode=applied ...`. A `FAIL` line means nothing changed. Read the message, fix the cause, and start again from the preview. If the company moved since the preview, the task refuses with "Source organization changed; preview again" or "Company moved; preview again".
+
+To move several companies, run the preview and transfer for each one in turn. Each transfer locks both organizations in ascending id order, so two operators moving companies in opposite directions wait for each other instead of deadlocking.
+
+## 3. Verify
+
+Check each item for every company you moved.
+
+1. **Audit trail.** In the source organization's audit log, find `organizations#company_transferred_out` for the company. In the destination's, find `organizations#company_transferred_in`. Both carry `destination_mode: existing_demo_organization` in their metadata. The company's earlier history now appears under the destination.
+2. **Org admin access.** Sign in as a destination org admin. The moved company appears in the company switcher next to the destination's own companies. Source staff no longer see it.
+3. **Accountant, manager and admin access.** These roles see a company only once assigned to it. In the destination, assign the staff who should work on the moved company, then sign in as one of them and confirm the company opens.
+4. **Client logins.** Sign in as one of the company's client logins (an approved demo address). The portal opens on the same company with the same documents.
+5. **Employee app logins.** Sign in to the employee app as a moved worker. Their pay stubs and time history appear as before.
+6. **Time supervisor.** If the company has a demo time supervisor, sign in and confirm the company still appears for review.
+7. **Kiosk pairing.** On a kiosk paired to the company, start a worker session. It should open without re-pairing. In the company's timekeeping settings, the device still shows as paired to the same site.
+8. **Demo access settings.** In the company's Settings → Demo access, the approved addresses and the "Only allow listed addresses" switch are unchanged.
+9. **Switches.** The switches listed under `switches_kept_open` are still on, and the destination's plan page shows the module that covers them.
+
+## Rollback and re-runs
+
+There is no automatic undo. To move a company back, run this runbook again in the other direction: preview with the old source as `DESTINATION_ORGANIZATION_ID`, then transfer with the current organization as `EXPECTED_SOURCE_ORGANIZATION_ID`. The same blockers apply. Expect these differences after a round trip:
+
+- Source staff assignments to the company were removed and must be granted again.
+- Assignment grantors who stayed behind remain replaced by the operator.
+- The record of who added an approved demo address stays cleared.
+- Firm defaults copied into the destination stay there.
+- Demo shape conversion history stays under the original source, so a revert works again only after the company is back in that organization.
+
+A re-run that finds the company already in the destination refuses with "Destination is the company's current organization" and changes nothing. A transfer that fails partway rolls back completely, because every step runs in one database transaction.
