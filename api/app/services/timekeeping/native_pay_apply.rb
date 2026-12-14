@@ -23,7 +23,8 @@ module Timekeeping
   # to approval and commit.
   #
   # Lock order: Organization (FOR SHARE) -> Company (FOR UPDATE) ->
-  # module switches (FOR SHARE, sorted) -> PayPeriod (FOR UPDATE) ->
+  # module switches (FOR SHARE, sorted; then a real company's cutoff switch)
+  # -> ownership fence (FOR SHARE) -> PayPeriod (FOR UPDATE) ->
   # authorization (FOR SHARE) -> the preview's Employee, User and clock
   # subject locks -> PayrollItem (FOR UPDATE).
   class NativePayApply
@@ -79,19 +80,25 @@ module Timekeeping
 
     # A demo, or an active real company running live payroll that has opted in.
     # Practice copies never: ModuleSwitch keeps their switches off as well.
-    def self.company_eligible?(company)
+    def self.company_eligible?(company, activations: nil)
       return false unless company.is_a?(Company) && !company.practice_copy?
       return true if company.demo?
 
-      company.active? && company.operating? && Timekeeping::RealCompanyRollout.opted_in?(company)
+      company.active? && company.operating? && Timekeeping::RealCompanyRollout.opted_in?(company, activations: activations)
     end
 
     # The period ownership fence (p3.16) where it is deployed and recorded for
-    # the company: native time pays only while it says native_active.
-    def self.fence_problem(company)
-      return unless Timekeeping::Cutover::HandoffInventory::FenceSeam.deployed?
+    # the company: native time pays only while it says native_active. The
+    # fence counts as absent only when its model isn't loaded at all; once it
+    # is, any lookup error propagates, so a broken read refuses instead of
+    # passing. apply! passes lock: "FOR SHARE" so an ownership change waits
+    # for the apply, and the apply sees the state it commits under.
+    def self.fence_problem(company, lock: nil)
+      return unless defined?(::TimekeepingPeriodOwnershipFence)
 
-      fence = ::TimekeepingPeriodOwnershipFence.find_by(company_id: company.id)
+      scope = ::TimekeepingPeriodOwnershipFence.where(company_id: company.id)
+      scope = scope.lock(lock) if lock
+      fence = scope.first
       return if fence.nil? || fence.state.to_s == FENCE_NATIVE_STATE
 
       [ "ownership_fence_not_native", "This company's time ownership isn't on Payroll time, so Payroll time can't be applied." ]
@@ -154,7 +161,7 @@ module Timekeeping
       ModuleSwitch.with_open_locks(@pay_period.company, LOCK_KEYS, organization_lock: "FOR SHARE") do |locked|
         company = locked.fetch(:company)
         unless self.class.company_eligible?(company) && locked.fetch(:activations).key?(SWITCH_KEY)
-          raise Error.new("module_switched_off", "Phone clock is switched off for this company.", status: :not_found)
+          raise Error.new("module_switched_off", "Payroll time isn't available for this company.", status: :not_found)
         end
 
         # A real company's cutoff switch, FOR SHARE after the phone clock, so a
@@ -171,7 +178,12 @@ module Timekeeping
 
     private
 
+    # Lock order inside: ownership fence (FOR SHARE) -> PayPeriod (FOR UPDATE).
     def apply_with_locks!(company:, key:, expected:, fingerprint:)
+      if (problem = self.class.fence_problem(company, lock: "FOR SHARE"))
+        raise Error.new(problem.first, problem.last, status: :conflict)
+      end
+
       @pay_period.lock!
       existing = NativeTimePayApplication.find_by(pay_period_id: @pay_period.id, idempotency_key: key)
       if existing
@@ -182,9 +194,6 @@ module Timekeeping
         return Result.new(application: existing, replayed: true)
       end
 
-      if (problem = self.class.fence_problem(company))
-        raise Error.new(problem.first, problem.last, status: :conflict)
-      end
       if (problem = self.class.run_problem(@pay_period))
         status = problem.first.in?(%w[payroll_committed payroll_approved]) ? :conflict : :unprocessable_entity
         raise Error.new(problem.first, problem.last, status: status)

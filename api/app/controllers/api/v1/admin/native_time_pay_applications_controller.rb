@@ -84,7 +84,7 @@ module Api
         end
 
         def render_module_switched_off(_error = nil)
-          render json: { code: "module_switched_off", error: "Phone clock is switched off for this company." }, status: :not_found
+          render json: { code: "module_switched_off", error: "Payroll time isn't available for this company." }, status: :not_found
         end
 
         def render_apply_error(error)

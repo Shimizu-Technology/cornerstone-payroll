@@ -17,7 +17,7 @@ module ExternalWorkforceHistory
     module_function
 
     def enabled?(company)
-      return false unless company.present? && !company.practice_copy?
+      return false unless company.present? && !company.practice_copy? && company.organization&.active?
       return ModuleSwitch.on?(company, SWITCH_KEY) if company.demo?
       return false unless company.active? && company.operating?
 

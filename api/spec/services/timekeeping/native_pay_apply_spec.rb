@@ -4,6 +4,7 @@ require "rails_helper"
 
 RSpec.describe Timekeeping::NativePayApply do
   include NativeTimePayFixture
+  include OwnershipFenceStub
   include ActiveSupport::Testing::TimeHelpers
 
   let(:organization) { create(:organization) }
@@ -233,6 +234,61 @@ RSpec.describe Timekeeping::NativePayApply do
 
       expect([ error.code, error.status ]).to eq([ "outside_review_scope", :forbidden ])
       expect(items(period)).to be_empty
+    end
+  end
+
+  describe "period ownership fence (p3.16)" do
+    before { shifts_for!(ana, week_days(NativeTimePayFixture::PERIOD_START)) }
+
+    let!(:authorization) { authorize_native_pay!(company, admin) }
+    let(:period) { native_pay_period!(company) }
+
+    %w[legacy_only activating_native rolling_back_to_legacy].each do |state|
+      it "refuses Payroll time while the fence says #{state}" do
+        period
+        reads = stub_ownership_fence!(state)
+        expect(described_class.availability(period)).to include("enabled" => false, "reason" => "ownership_fence_not_native")
+
+        error = apply_error(period)
+        expect([ error.code, error.status ]).to eq([ "ownership_fence_not_native", :conflict ])
+        expect(items(period)).to be_empty
+        expect(applications(period)).to be_empty
+        expect(reads).to include([ company.id, "FOR SHARE" ])
+      end
+    end
+
+    it "applies while the fence says native_active, reading it FOR SHARE under the apply's locks" do
+      period
+      reads = stub_ownership_fence!("native_active")
+      expect(described_class.availability(period)).to include("enabled" => true)
+
+      result = apply_native_time!(period, admin)
+      expect(result.replayed).to be(false)
+      expect(items(period).map(&:hours_source_key)).to eq([ "payroll_time" ])
+      expect(reads.last).to eq([ company.id, "FOR SHARE" ])
+    end
+
+    it "re-reads the fence under the apply's locks and refuses an ownership change since the availability check" do
+      period
+      digest = TenantScope.with_company(company.id) { project_native_time!(company, admin, period).dig("manifest", "manifest_digest") }
+      reads = stub_ownership_fence!("native_active", "rolling_back_to_legacy")
+      expect(described_class.availability(period)).to include("enabled" => true)
+
+      error = apply_error(period, digest: digest)
+      expect([ error.code, error.status ]).to eq([ "ownership_fence_not_native", :conflict ])
+      expect(reads).to eq([ [ company.id, nil ], [ company.id, "FOR SHARE" ] ])
+      expect(items(period)).to be_empty
+    end
+
+    it "fails closed when the fence lookup errors instead of treating the fence as absent" do
+      period
+      digest = TenantScope.with_company(company.id) { project_native_time!(company, admin, period).dig("manifest", "manifest_digest") }
+      stub_ownership_fence!("native_active", error: ActiveRecord::StatementInvalid.new("fence read failed"))
+
+      expect { described_class.availability(period) }.to raise_error(ActiveRecord::StatementInvalid)
+      expect { apply_native_time!(period, admin, digest: digest) }.to raise_error(ActiveRecord::StatementInvalid)
+      expect(items(period)).to be_empty
+      expect(applications(period)).to be_empty
     end
   end
 

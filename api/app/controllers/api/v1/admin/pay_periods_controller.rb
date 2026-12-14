@@ -1577,9 +1577,13 @@ module Api
         # Display reads of module switches share one query per company for the request, so a
         # detail read doesn't ask once per key (the detail query count is bounded in its spec).
         def module_switch_on?(company, key)
+          ModuleSwitch.on_among?(company, key, open_module_switches(company))
+        end
+
+        # One read of the company's open switches per request.
+        def open_module_switches(company)
           @open_module_switches ||= {}
-          activations = @open_module_switches[company.id] ||= ModuleSwitch.open_activations(company)
-          ModuleSwitch.on_among?(company, key, activations)
+          @open_module_switches[company.id] ||= ModuleSwitch.open_activations(company)
         end
 
         def native_hours_preview_available?(pay_period)
@@ -1598,9 +1602,13 @@ module Api
         end
 
         # Payroll time can pay this run only with dated pay authorization, at a company
-        # Timekeeping::NativePayApply accepts: a demo, or a real company that opted in.
+        # Timekeeping::NativePayApply accepts (a demo, or a real company that opted in),
+        # while any recorded ownership fence says native_active: the same checks as apply.
         def native_time_pay_available?(pay_period)
-          Timekeeping::NativePayApply.company_eligible?(pay_period.company) && native_hours_preview_available?(pay_period) &&
+          company = pay_period.company
+          Timekeeping::NativePayApply.company_eligible?(company, activations: open_module_switches(company)) &&
+            native_hours_preview_available?(pay_period) &&
+            Timekeeping::NativePayApply.fence_problem(company).nil? &&
             NativeTimePayAuthorization.covering(pay_period.company_id, pay_period.start_date, pay_period.end_date).present?
         end
 

@@ -297,9 +297,12 @@ const isDemoCompanyStaff = (ctx: NavigationContext) =>
  * and a real client only once cutoff notices are on. Mirrors Timekeeping::RealCompanyRollout, so a
  * real client with only the phone clock on sees neither.
  */
-const hasPhase3TimePages = (ctx: NavigationContext) =>
+const hasPhase3TimePages = (ctx: NavigationContext): boolean =>
   isDemoCompanyStaff(ctx) ||
-  (Boolean(ctx.activeCompanyId) && !ctx.isClient && ctx.activeCompany?.cutoff_controls_on === true);
+  (Boolean(ctx.activeCompanyId) &&
+    !ctx.isClient &&
+    ctx.activeCompany?.active === true &&
+    ctx.activeCompany?.cutoff_controls_on === true);
 
 /**
  * The timekeeping pages, for a client whose phone clock has been on (its history stays

@@ -49,28 +49,32 @@ module Timekeeping
     module_function
 
     # Dark gate: a demo, or an active real company running live payroll, not
-    # a practice copy, with both switches open.
+    # a practice copy, in an active organization, with both switches open.
     def enabled?(company)
       company.is_a?(Company) && usable_company?(company) &&
         ModuleSwitch.on?(company, PARENT_KEY) && ModuleSwitch.on?(company, SWITCH_KEY)
     end
 
-    def usable_company?(company)
-      return false if company.practice_copy?
+    def usable_company?(company, organization: company.organization)
+      return false if company.practice_copy? || !organization&.active?
 
       company.demo? || (company.active? && company.operating?)
     end
 
-    # Locks Organization (FOR SHARE) -> Company (FOR KEY SHARE) -> the open
+    # Locks Organization (FOR SHARE) -> Company (FOR SHARE) -> the open
     # phone clock and cutoff switches (FOR SHARE), the same order
     # ModuleSwitch#transition uses, so a switch-off waits for this to finish.
+    # Company FOR SHARE (not FOR KEY SHARE) also makes a status or operating
+    # change to the company wait, as the phone clock's own writes do.
     def with_enabled_company(company)
       TimekeepingCutoff.transaction do
         locked_org = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
-        locked_company = Company.lock("FOR KEY SHARE").find(company.id)
-        unless locked_company.organization_id == locked_org.id && usable_company?(locked_company)
+        locked_company = Company.lock("FOR SHARE").find(company.id)
+        unless locked_company.organization_id == locked_org.id && usable_company?(locked_company, organization: locked_org)
           raise ModuleSwitch::Off, "This module is off"
         end
+
+        locked_company.association(:organization).target = locked_org
 
         ModuleSwitch.with_open_family!(locked_company, parent_key: PARENT_KEY, required_keys: [ PARENT_KEY, SWITCH_KEY ]) do
           yield locked_company

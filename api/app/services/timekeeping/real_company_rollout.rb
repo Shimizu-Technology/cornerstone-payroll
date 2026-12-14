@@ -12,8 +12,12 @@ module Timekeeping
 
     module_function
 
-    def opted_in?(company)
-      company.demo? || ModuleSwitch.on?(company, SWITCH_KEY)
+    # activations: the company's ModuleSwitch.open_activations when the caller
+    # already read them, so this adds no query.
+    def opted_in?(company, activations: nil)
+      return true if company.demo?
+
+      activations ? ModuleSwitch.on_among?(company, SWITCH_KEY, activations) : ModuleSwitch.on?(company, SWITCH_KEY)
     end
 
     # Under the caller's Company lock and open phone clock activation: a real

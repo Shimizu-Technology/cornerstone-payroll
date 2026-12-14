@@ -155,6 +155,33 @@ RSpec.describe "Timekeeping Phase 3 rollout for real companies", type: :request 
       expect(response).to have_http_status(:not_found)
     end
 
+    it "emails a worker's own on-file address that isn't on the demo allow-list" do
+      enable_stubs!(opted_in)
+      worker = TenantScope.as_system(reason: "Fixture") do
+        create(:employee, company: opted_in, department: nil, first_name: "Ria", last_name: "Real", email: "ria.real@worker-mail.example")
+      end
+      expect(DemoOutbound.allowed?(worker.email)).to be(false)
+      period = create(:pay_period, :committed, company: opted_in, start_date: Date.new(2026, 11, 16), end_date: Date.new(2026, 11, 30),
+        pay_date: Date.new(2026, 12, 5), committed_at: Time.zone.local(2026, 12, 3))
+      item = create(:payroll_item, pay_period: period, employee: worker, gross_pay: 1600, net_pay: 1200, hours_worked: 80, pay_rate: 20,
+        payment_delivery_method: "direct_deposit")
+      bytes = "%PDF-1.4 stub #{item.id}"
+      EmployeeDocument.create!(company_id: opted_in.id, payroll_item: item, revision: 1, status: "posted",
+        storage_key: "employee_documents/test/#{item.id}-1.pdf", sha256: Digest::SHA256.hexdigest(bytes), posted_at: Time.current,
+        payment_line: "Direct deposit")
+      allow(EmployeeLinks::AppUrl).to receive(:origin_for).and_return("https://opted-in.example.test")
+
+      with_portal_email do
+        TenantScope.with_company(opted_in.id) do
+          WorkerStatements::Delivery.new.send_for_worker!(company: opted_in, employee_id: worker.id.to_s,
+            scope: WorkerStatements::STAFF_SCOPE, authorize: ->(_locked) { org_admin })
+        end
+        expect(captured_portal_emails.flat_map { |mail| Array(mail[:to] || mail["to"]) }).to eq([ worker.email ])
+      end
+      link = TenantScope.with_company(opted_in.id) { WorkerStatementLink.where(company_id: opted_in.id, employee_id: worker.id).sole }
+      expect(link.email_status).to eq("captured")
+    end
+
     # The authorization model and the native_time_pay_authorizations_demo_only
     # trigger still refuse a real company; lifting them needs a migration.
     it "opens Payroll time pay up to the authorization, which the model and database still keep demo-only" do
@@ -220,6 +247,27 @@ RSpec.describe "Timekeeping Phase 3 rollout for real companies", type: :request 
       source.update!(active: false)
       expect(ExternalWorkforceHistory::Gate.enabled?(on_aire)).to be(false)
       expect { import_snapshot!(on_aire) }.to raise_error(ModuleSwitch::Off)
+    end
+
+    it "keeps each company's history to itself when both have the gate open" do
+      create(:time_tracking_source, company: on_aire, source_type: "aire_services", name: "AIRE")
+      expect(ExternalWorkforceHistory::Gate.enabled?(on_aire)).to be(true)
+      expect(ExternalWorkforceHistory::Gate.enabled?(opted_in)).to be(true)
+      import_snapshot!(on_aire)
+      snapshot = TenantScope.with_company(on_aire.id) { ExternalWorkforceSnapshot.where(company_id: on_aire.id).sole }
+
+      get "/api/v1/admin/external_workforce_history", headers: headers_for(on_aire)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("snapshots").pluck("id")).to eq([ snapshot.id ])
+
+      # The other open company lists nothing and can't reach the snapshot or its records by id.
+      get "/api/v1/admin/external_workforce_history", headers: headers_for(opted_in)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("snapshots")).to be_empty
+      get "/api/v1/admin/external_workforce_history/snapshots/#{snapshot.id}", headers: headers_for(opted_in)
+      expect(response).to have_http_status(:not_found)
+      expect(response.body).not_to include("Cruz")
+      # Row-level isolation under the runtime role is external_workforce_history_rls_spec.rb's job.
     end
 
     it "never opens for a non-AIRE external source" do
