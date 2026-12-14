@@ -79,6 +79,18 @@ RSpec.describe AirePayrollCalendar::Publisher do
     expect(AirePayrollCalendarPublication).not_to have_received(:dispatch_one!)
   end
 
+  it "refuses to publish retired payroll history" do
+    batch = create(:historical_import_batch, company: company, status: "locked", locked_at: Time.current)
+    pay_period.update_columns(status: "retired_history", retired_to_historical_import_batch_id: batch.id)
+
+    expect do
+      described_class.new(pay_period: pay_period, source: source, actor: actor, now: now).call
+    end.to raise_error(described_class::Error, "Retired payroll history can't be published to time tracking. Publish the period's live pay run instead.")
+
+    expect(source.aire_payroll_calendar_periods).to be_empty
+    expect(AirePayrollCalendarPublication).not_to have_received(:dispatch_one!)
+  end
+
   it "rejects adjustment publication with a provider-neutral explanation" do
     pay_period.update!(run_purpose: "adjustment")
 

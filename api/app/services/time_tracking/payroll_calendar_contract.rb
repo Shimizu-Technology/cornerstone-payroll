@@ -5,16 +5,18 @@ module TimeTracking
     Error = AirePayrollCalendar::Contract::Error
     WEEKDAYS = %w[sunday monday tuesday wednesday thursday friday saturday].freeze
 
-    def initialize(pay_period)
+    # previous_pay_date: an estimate's previous regular payday, used instead
+    # of looking up the adjacent run (PayPeriodReadiness, before that run is
+    # usable). Never pass it when publishing.
+    def initialize(pay_period, previous_pay_date: nil)
       @period = pay_period
+      @assumed_previous_pay_date = previous_pay_date
     end
 
     def payload
       validate!
-      previous = previous_regular_payday if schedule.time_tracking_cutoff_rule == "after_previous_regular_payday"
-      date = previous ? previous + schedule.time_tracking_cutoff_days : @period.pay_date - schedule.time_tracking_cutoff_days
-      hour, minute = schedule.payroll_cutoff_at_minutes.divmod(60)
-      cutoff = Time.find_zone!(schedule.timezone).local(date.year, date.month, date.day, hour, minute)
+      cutoff = policy_cutoff_at
+      previous = @previous
       fail!("The cutoff must precede the scheduled payday", "cutoff_after_payday") if cutoff.to_date >= @period.pay_date
       {
         "schema_version" => "2.0", "start_date" => @period.start_date.iso8601,
@@ -26,6 +28,14 @@ module TimeTracking
           "workweek_start" => WEEKDAYS.fetch(workweek.starts_on_weekday), "time_zone" => workweek.timezone
         }
       }.tap { |fields| fields["previous_regular_pay_date"] = previous.iso8601 if previous }
+    end
+
+    # The cutoff the schedule produces, in the schedule's own timezone.
+    def policy_cutoff_at
+      @previous = previous_regular_payday if schedule.time_tracking_cutoff_rule == "after_previous_regular_payday"
+      date = @previous ? @previous + schedule.time_tracking_cutoff_days : @period.pay_date - schedule.time_tracking_cutoff_days
+      hour, minute = schedule.payroll_cutoff_at_minutes.divmod(60)
+      Time.find_zone!(schedule.timezone).local(date.year, date.month, date.day, hour, minute)
     end
 
     def validate!
@@ -58,6 +68,8 @@ module TimeTracking
     end
 
     def previous_regular_payday
+      return @assumed_previous_pay_date if @assumed_previous_pay_date
+
       candidates = PayPeriod.where(company_id: @period.company_id, end_date: @period.start_date - 1.day,
         cycle: "regular", run_purpose: "regular", correction_status: nil, parallel_run: false).where.not(id: @period.id).limit(2).to_a
       previous = candidates.one? ? candidates.first : nil

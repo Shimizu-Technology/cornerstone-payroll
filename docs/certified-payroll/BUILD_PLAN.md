@@ -247,7 +247,7 @@ Legend: `Q#`/`B#` = [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md); `SR-#` = [SPEC
 |---|---|---|---|---|---|---|
 | **CP-4.1** CCPWR schedule | Global effective-dated `guam_ccpwr_schedules` seeded from the GDOL 8/24/2026 table. | `RLS_GLOBAL_TABLES` | CP-0.2 | Yes | — | — |
 | **CP-4.2** H-2B profiles and site lock | Child switch `...h2b_guam`; `employee_h2b_profiles`, `employee_h2b_approved_projects`; clock-in and entry refusal outside approved project/trade. | Two tables | CP-4.1, CP-1.2 | Yes | — (Q2 sets priority) | — |
-| **CP-4.3** CCPWR floor and local parity — Money | Resolver and weekly calculation take `ccpwr_floor`, `parity_floor`; `ccpwr_offsets_fringe` off by default (J8). | none | CP-4.2, CP-0.5, CP-1.3b | Yes | — | SR-08 |
+| **CP-4.3** CCPWR floor and local parity — Money | Resolver and weekly calculation take `ccpwr_floor`, `parity_floor`. The CCPWR schedule applies by the H-2B certification's filing date, not the work date; certifications approved before a new schedule keep their prior rates for their duration (GDOL 2026 notice; see `GuamCcpwrSchedule`). `ccpwr_offsets_fringe` off by default (J8). | none | CP-4.2, CP-0.5, CP-1.3b | Yes | — | SR-08 |
 | **CP-4.4** Board and lodging cap, remittance ban — Money | Lodging cap and exit-notice days from the `guam_h2b_ccpwr` rule set; consent upload; off-island remittance deduction blocked through `ApprovalGuard`. | Columns on profiles / deduction types | CP-4.2, CP-1.4b | Yes | — | SR-09 |
 | **CP-4.5** GDOL monthly workplace report | CSV + printable PDF, due-day reminder from the rule set. | none | CP-4.2 | Yes (CSV and fields); printable layout adjusts if GDOL names a format | — | SR-09 |
 
