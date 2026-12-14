@@ -128,8 +128,8 @@ module Api
               parent = ModuleSwitch::PARENTS[key]
               readiness = RemittanceEstimateReadiness.new(company: @module_company).status if !practice && key == RemittanceEstimateReadiness::KEY
               missed_tasks = HrTaskSources.missed_while_on(@module_company.id, key: key) if !practice && rows.any? && hr_catch_up_keys.include?(key)
-              on = rows.first&.open? == true
-              parent_on = parent.nil? || histories.fetch(parent).first&.open? == true
+              on = open_and_effective?(rows.first)
+              parent_on = parent.nil? || open_and_effective?(histories.fetch(parent).first)
               blocker = readiness&.fetch(:activation_blocker) || activation_blocker_for(key, practice: practice, w4_readiness: w4_readiness)
               {
                 key: key, label: ModuleSwitch::LABELS.fetch(key), on: on, latest_id: rows.first&.id,
@@ -150,6 +150,11 @@ module Api
               { key: key, on: false, **entitlements.switch_status(key, on: false, readiness_pending: true) }
             end
           }
+        end
+
+        # A real company's Phone clock row without go-live results is inert, so it reads as off.
+        def open_and_effective?(activation)
+          activation&.open? == true && !ModuleSwitch.inert_activation?(@module_company, activation)
         end
 
         def forthcoming_switch_keys

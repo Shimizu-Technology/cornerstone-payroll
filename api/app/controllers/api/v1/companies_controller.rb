@@ -288,9 +288,8 @@ module Api
         return nil if current_user.client? || Current.view_as_grant
 
         key = Timekeeping::PhoneClock::SWITCH_KEY
-        eligible_ids = companies.filter_map { |company| company.id if ModuleSwitch.key_allowed_for_company?(company, key) }
         {
-          timekeeping: CompanyModuleSwitch.where(company_id: eligible_ids, key: key).distinct.pluck(:company_id).to_set,
+          timekeeping: ModuleSwitch.ever_activated_company_ids(companies, key).to_set,
           phone_clock_on: ModuleSwitch.enabled_company_ids(companies, key).to_set,
           aire: TimeTrackingSource.active.where(company_id: companies.map(&:id), source_type: "aire_services").distinct.pluck(:company_id).to_set
         }

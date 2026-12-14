@@ -1555,7 +1555,7 @@ module Api
 
         def native_hours_preview_available?(pay_period)
           company = pay_period.company
-          return false unless company&.demo?
+          return false unless company&.active? && company.operating? && !company.practice_copy?
           return false unless ModuleSwitch.on?(company, Timekeeping::NativeHoursWorksheetPreview::SWITCH_KEY)
           return false unless Timekeeping::ShiftReview.can_review_company?(
             user: current_user,
@@ -1568,9 +1568,10 @@ module Api
           Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: current_user).any?
         end
 
-        # Payroll time can pay this run only with dated pay authorization.
+        # Payroll time can pay this run only with dated pay authorization, and only at a
+        # demo company (p2.11): the hours preview is open to real companies, paying from it is not.
         def native_time_pay_available?(pay_period)
-          native_hours_preview_available?(pay_period) &&
+          pay_period.company&.demo? == true && native_hours_preview_available?(pay_period) &&
             NativeTimePayAuthorization.covering(pay_period.company_id, pay_period.start_date, pay_period.end_date).present?
         end
 

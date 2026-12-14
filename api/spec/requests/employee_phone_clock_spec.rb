@@ -189,6 +189,31 @@ RSpec.describe "Employee phone clock", type: :request do
       end
     end
 
+    it "keeps a pre-GA switch row on a real company inert until Phone clock is turned on through the gates" do
+      # A stray open row with no go-live readiness results, as if written before general availability.
+      stray = TenantScope.with_company(real_company.id) do
+        CompanyModuleSwitch.create!(company: real_company, key: Timekeeping::PhoneClock::SWITCH_KEY, turned_on_at: Time.current, turned_on_by: admin)
+      end
+
+      get "/api/v1/employee/context", headers: headers_for("user_clock_dana", real_link)
+      expect(response.parsed_body.fetch("features")).not_to have_key("phone_clock")
+      get "/api/v1/employee/clock", headers: headers_for("user_clock_dana", real_link)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq("code" => "module_switched_off")
+      post "/api/v1/employee/clock/in", params: { action_key: "ck-stray-real-1" }.to_json,
+        headers: headers_for("user_clock_dana", real_link, extra: { "CONTENT_TYPE" => "application/json" })
+      expect(response).to have_http_status(:not_found)
+      expect(TimekeepingShift.count).to eq(0)
+
+      approve_real_company_wording!
+      TenantScope.with_company(real_company.id) do
+        ModuleSwitch.turn_on!(real_company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: stray.id,
+          checks: readiness, session_claims: session_claims)
+      end
+      get "/api/v1/employee/context", headers: headers_for("user_clock_dana", real_link)
+      expect(response.parsed_body.dig("features", "phone_clock")).to eq(true)
+    end
+
     it "keeps the demo company's switch separate from the real company's" do
       enable_phone_clock!(company)
       get "/api/v1/employee/clock", headers: headers_for("user_clock_dana", real_link)

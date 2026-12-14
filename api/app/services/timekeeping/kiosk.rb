@@ -136,11 +136,10 @@ module Timekeeping
     end
 
     class << self
-      # Demo companies that have turned the switch on at least once keep
-      # listing and revocation after a pause.
+      # Companies that have properly turned the switch on at least once keep
+      # listing and revocation after a pause (so staff can still revoke tablets).
       def manageable_while_paused?(company)
-        ModuleSwitch.key_allowed_for_company?(company, SWITCH_KEY) &&
-          CompanyModuleSwitch.where(company_id: company.id, key: SWITCH_KEY).exists?
+        ModuleSwitch.ever_activated?(company, SWITCH_KEY)
       end
 
       # Narrow system lookup returning only [id, company_id] so all real work

@@ -837,7 +837,7 @@ RSpec.describe "Kiosk delivery", type: :request do
       end
     end
 
-    it "sweeps a module-off demo company, and skips practice copies and non-demo or inactive companies" do
+    it "sweeps a module-off company, and skips practice copies and inactive companies" do
       open_intent!("gate", "2026-12-07 07:00")
       in_company do
         ModuleSwitch.turn_off!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, reason: "Spec pause",
@@ -854,11 +854,11 @@ RSpec.describe "Kiosk delivery", type: :request do
       expect(intent_for("skip").outcome).to be_nil
     end
 
-    it "leaves an open intent alone for a non-demo company" do
-      open_intent!("skip-live", "2026-12-07 07:00")
+    it "sweeps a real (non-demo) company's abandoned intents too" do
+      open_intent!("sweep-live", "2026-12-07 07:00")
       allow_any_instance_of(Company).to receive(:demo?).and_return(false)
       expire_grant_and_sweep!("2026-12-07 07:26")
-      expect(intent_for("skip-live").outcome).to be_nil
+      expect(intent_for("sweep-live")).to have_attributes(outcome: "unresolved", outcome_reason: "sweep")
     end
 
     it "leaves an open intent alone for a practice copy" do

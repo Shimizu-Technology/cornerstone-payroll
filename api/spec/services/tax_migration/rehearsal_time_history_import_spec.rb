@@ -54,7 +54,7 @@ RSpec.describe TaxMigration::RehearsalTimeHistoryImport, :rls do
   end
 
   # The practice company, its recorded wording approval and Phone clock on
-  # through its go-live gates (ModuleSwitch.turn_on!).
+  # through the rehearsal activation (ModuleSwitch.turn_on_for_rehearsal!).
   def practice_company!(phone_clock_on: true)
     TenantScope.as_system(reason: "Designate the practice company for the spec") do
       setting = ClientProfitabilitySetting.for(organization)
@@ -66,9 +66,7 @@ RSpec.describe TaxMigration::RehearsalTimeHistoryImport, :rls do
     TenantScope.with_company(company.id) do
       Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: operator, note: "Client approved the wording",
         expected_version: Timekeeping::PolicySettings.for(company).version)
-      ModuleSwitch.turn_on!(company, phone_clock, actor: operator, expected_id: nil,
-        checks: ModuleSwitch::CHECKS.fetch(phone_clock).transform_values { "Verified fixture" },
-        session_claims: { "sub" => "user_operator", "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true })
+      ModuleSwitch.turn_on_for_rehearsal!(company, actor: operator, expected_id: nil)
     end
   end
 

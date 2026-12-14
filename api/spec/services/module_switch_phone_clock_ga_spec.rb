@@ -107,29 +107,16 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
       expect(turn_on).to be_open
     end
 
-    context "when a period ownership fence exists (p3.16)" do
-      let(:fence_model) { double("TimekeepingPeriodOwnershipFence") }
-
-      def stub_fence(native_active:)
-        allow(fence_model).to receive(:where).with(company_id: company.id, state: "native_active")
-          .and_return(double("fence scope", exists?: native_active))
-        stub_const("TimekeepingPeriodOwnershipFence", fence_model)
-      end
-
-      before do
+    context "when a period ownership fence row exists (p3.16, not integrated yet)" do
+      it "still refuses, because only a dated, source-bound fence will lift the single-clock rule" do
         approve_wording!
         connect_aire!
-      end
+        fence_model = double("TimekeepingPeriodOwnershipFence", where: double("scope", exists?: true))
+        stub_const("TimekeepingPeriodOwnershipFence", fence_model)
 
-      it "still refuses while the fence is not natively active" do
-        stub_fence(native_active: false)
+        expect(described_class.phone_clock_single_clock_blocker(company)).to eq(described_class::PHONE_CLOCK_SINGLE_CLOCK_BLOCKER)
         expect { turn_on }.to raise_error(described_class::Invalid, described_class::PHONE_CLOCK_SINGLE_CLOCK_BLOCKER)
-      end
-
-      it "allows the turn-on once native ownership is actively fenced" do
-        stub_fence(native_active: true)
-        expect(described_class.phone_clock_single_clock_blocker(company)).to be_nil
-        expect(turn_on).to be_open
+        expect(fence_model).not_to have_received(:where)
       end
     end
 
@@ -184,6 +171,118 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
       CompanyModuleSwitch.create!(company: company, key: "timekeeping.cutoff_controls", turned_on_at: now, turned_on_by: actor)
       expect(described_class.on?(company, "timekeeping.cutoff_controls")).to be(false)
       expect(Timekeeping::Cutoff.enabled?(company)).to be(false)
+    end
+  end
+
+  describe "a Phone clock row that predates general availability" do
+    def stray_row!(target = company, checks: [])
+      CompanyModuleSwitch.create!(company: target, key: key, turned_on_at: 1.day.ago, turned_on_by: actor, checks: checks)
+    end
+
+    it "stays inert on a real company with no readiness results, everywhere the switch is read" do
+      stray_row!
+
+      expect(described_class.on?(company, key)).to be(false)
+      expect(described_class.enabled_company_ids([ company ], key)).to be_empty
+      expect(described_class.ever_activated?(company, key)).to be(false)
+      expect(described_class.ever_activated_company_ids([ company ], key)).to be_empty
+      expect(described_class.with_open_or_skip(company, key) { raise "unexpected write" }).to be_nil
+      expect { described_class.with_open!(company, key) { raise "unexpected write" } }.to raise_error(described_class::Off)
+      described_class.with_open_locks(company, [ key ]) { |locked| expect(locked.fetch(:activations)).to be_empty }
+      described_class.with_open_family(company, parent_key: key, required_keys: [ key ]) { raise "unexpected write" }
+    end
+
+    it "stays inert when a readiness result is missing, blank or malformed" do
+      [
+        [ { "key" => "workweek_and_breaks", "result" => "Confirmed" } ],
+        [ { "key" => "workweek_and_breaks", "result" => "Confirmed" }, { "key" => "walkthrough", "result" => "  " } ],
+        [ { "key" => "workweek_and_breaks", "result" => "Confirmed" }, { "key" => "other", "result" => "Passed" } ],
+        [ "walkthrough", { "key" => "workweek_and_breaks" } ]
+      ].each do |checks|
+        row = stray_row!(checks: checks)
+        expect(described_class.on?(company, key)).to be(false), checks.inspect
+        row.update_columns(turned_off_at: Time.current, turned_off_by_id: actor.id, off_reason: "Spec reset")
+      end
+    end
+
+    it "counts once it carries every readiness result, and a demo company's older row always counts" do
+      stray_row!(checks: described_class::CHECKS.fetch(key).map { |check_key, label| { "key" => check_key, "label" => label, "result" => "Confirmed" } })
+      expect(described_class.on?(company, key)).to be(true)
+      expect(described_class.ever_activated?(company, key)).to be(true)
+
+      demo = create_live_demo_company(organization: organization)
+      stray_row!(demo)
+      expect(described_class.on?(demo, key)).to be(true)
+      expect(described_class.enabled_company_ids([ company, demo ], key)).to contain_exactly(company.id, demo.id)
+    end
+
+    it "is replaced, not blocked, when an admin turns Phone clock on through the gates" do
+      approve_wording!
+      stray = stray_row!
+
+      activation = turn_on_with_expected(stray.id)
+      expect(activation).to be_open
+      expect(stray.reload).to have_attributes(off_reason: /Replaced by a Phone clock activation/)
+      expect(stray).not_to be_open
+      expect(described_class.on?(company, key)).to be(true)
+      expect(CompanyModuleSwitch.open.where(company: company, key: key).count).to eq(1)
+    end
+
+    it "still has to pass every gate to replace it" do
+      stray = stray_row!
+      expect { turn_on_with_expected(stray.id) }
+        .to raise_error(described_class::Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
+      expect(stray.reload).to be_open
+      expect(described_class.on?(company, key)).to be(false)
+    end
+
+    def turn_on_with_expected(expected_id)
+      described_class.turn_on!(company, key, actor: actor, expected_id: expected_id, checks: readiness, session_claims: claims)
+    end
+  end
+
+  describe "connecting an external time source while Phone clock is on" do
+    let(:service) { TimeTracking::SourceConfigurationService.new(company_id: company.id, actor: actor) }
+    let(:source_attributes) do
+      { name: "AIRE", source_type: "aire_services", base_url: "https://aire.example.com", shared_secret: "secret" }
+    end
+
+    before do
+      approve_wording!
+      turn_on
+    end
+
+    it "refuses a new active source, in plain English, and writes nothing" do
+      expect { service.save!(source_attributes) }.to raise_error(ActiveRecord::RecordInvalid, /#{Regexp.escape(described_class::PHONE_CLOCK_SOURCE_BLOCKER)}/)
+      expect(TimeTrackingSource.where(company_id: company.id)).to be_empty
+    end
+
+    it "refuses reactivating an inactive source, but lets an inactive source be saved" do
+      source = create(:time_tracking_source, company: company, source_type: "aire_services", active: false)
+      expect { service_for(source).save!(active: true) }
+        .to raise_error(ActiveRecord::RecordInvalid, /#{Regexp.escape(described_class::PHONE_CLOCK_SOURCE_BLOCKER)}/)
+      expect(source.reload.active).to be(false)
+
+      expect(service_for(source).save!(name: "AIRE (paused)", active: false)).to have_attributes(name: "AIRE (paused)", active: false)
+      expect(service.save!(source_attributes.merge(name: "Paused AIRE", active: false))).to be_persisted
+    end
+
+    it "allows the source again once Phone clock is off" do
+      activation = CompanyModuleSwitch.open.find_by!(company: company, key: key)
+      described_class.turn_off!(company, key, actor: actor, expected_id: activation.id, reason: "Cut back to the external clock")
+
+      expect(service.save!(source_attributes)).to have_attributes(active: true)
+      expect { described_class.turn_on!(company, key, actor: actor, expected_id: activation.id, checks: readiness, session_claims: claims) }
+        .to raise_error(described_class::Invalid, described_class::PHONE_CLOCK_SINGLE_CLOCK_BLOCKER)
+    end
+
+    it "refuses it at the model, so no other path can create dual clocks either" do
+      expect { create(:time_tracking_source, company: company, source_type: "custom") }
+        .to raise_error(ActiveRecord::RecordInvalid, /#{Regexp.escape(described_class::PHONE_CLOCK_SOURCE_BLOCKER)}/)
+    end
+
+    def service_for(source)
+      TimeTracking::SourceConfigurationService.new(company_id: company.id, actor: actor, source: source)
     end
   end
 

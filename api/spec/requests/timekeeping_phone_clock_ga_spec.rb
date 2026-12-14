@@ -187,6 +187,36 @@ RSpec.describe "Phone clock general availability for a real company", type: :req
       get "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager)
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body).to include("preview_only" => true, "payable" => false, "demo_only" => false)
+
+      # The pay period says the hours preview is open, and that paying from it stays demo-only (p2.11):
+      # the database itself refuses a pay authorization for a real company.
+      get "/api/v1/admin/pay_periods/#{pay_period.id}", headers: staff_headers(manager)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("pay_period")).to include("native_hours_preview_available" => true, "native_time_pay_available" => false)
+      expect do
+        TenantScope.with_company(company.id) do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            NativeTimePayAuthorization.insert_all!([ { company_id: company.id, starts_on: pay_period.start_date, ends_on: pay_period.end_date,
+              reason: "Spec authorization for the pay period", authorized_by_id: org_admin.id, authorized_at: Time.current,
+              created_at: Time.current } ])
+          end
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /demo company/)
+    end
+
+    it "refuses connecting an external time source over HTTP while it is on, and allows it once it is off" do
+      source_params = { time_tracking_source: { name: "AIRE", source_type: "aire_services", base_url: "https://aire.example.com", shared_secret: "secret" } }
+      post "/api/v1/admin/time_tracking_sources", params: source_params.to_json, headers: staff_headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("errors")).to eq([ ModuleSwitch::PHONE_CLOCK_SOURCE_BLOCKER ])
+      expect(TimeTrackingSource.where(company_id: company.id)).to be_empty
+
+      activation = CompanyModuleSwitch.open.find_by!(company: company, key: ModuleSwitch::PHONE_CLOCK_KEY)
+      TenantScope.with_company(company.id) do
+        ModuleSwitch.turn_off!(company, ModuleSwitch::PHONE_CLOCK_KEY, actor: org_admin, expected_id: activation.id, reason: "Cut back to AIRE")
+      end
+      post "/api/v1/admin/time_tracking_sources", params: source_params.to_json, headers: staff_headers
+      expect(response).to have_http_status(:created), response.body
     end
 
     it "keeps the Phase 3 and native pay apply surfaces dark" do

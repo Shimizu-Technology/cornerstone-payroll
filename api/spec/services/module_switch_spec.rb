@@ -563,6 +563,125 @@ RSpec.describe ModuleSwitch do
       expect(activation).to be_open
       expect(described_class.on?(company, "timekeeping.phone_clock")).to be(true)
     end
+
+    it "keeps a pre-GA Phone clock row on a real company inert, while a demo company's row still counts" do
+      # A stray open row without go-live readiness results (written before general availability).
+      CompanyModuleSwitch.create!(company: company, key: "timekeeping.phone_clock", turned_on_at: Time.current, turned_on_by: actor)
+      expect(described_class.on?(company, "timekeeping.phone_clock")).to be(false)
+      expect(described_class.enabled_company_ids([ company ], "timekeeping.phone_clock")).to be_empty
+      expect(described_class.with_open_or_skip(company, "timekeeping.phone_clock") { raise "unexpected write" }).to be_nil
+      expect { described_class.with_open!(company, "timekeeping.phone_clock") { raise "unexpected write" } }
+        .to raise_error(described_class::Off)
+
+      demo = create_live_demo_company(organization: company.organization)
+      CompanyModuleSwitch.create!(company: demo, key: "timekeeping.phone_clock", turned_on_at: Time.current, turned_on_by: actor)
+      expect(described_class.on?(demo, "timekeeping.phone_clock")).to be(true)
+      expect(described_class.enabled_company_ids([ company, demo ], "timekeeping.phone_clock")).to eq([ demo.id ])
+    end
+
+    it "closes with its paper W-4 summary parent" do
+      activation = turn_on_digital(session_claims: claims(fva: [ 0, 0 ]))
+      parent = CompanyModuleSwitch.open.find_by!(company: company, key: "hr.w4_summary")
+
+      turn_off(parent)
+
+      expect(activation.reload.off_reason).to eq("Parent hr.w4_summary turned off: Pause rollout")
+    end
+
+    it "holds the demo company to the same rule" do
+      %i[create_live_demo_company create_demo_company].each do |factory|
+        demo = public_send(factory, organization: company.organization)
+        described_class.turn_on!(demo, "hr.w4_summary", actor: actor, expected_id: nil)
+
+        expect { turn_on_digital(target: demo, session_claims: claims(fva: [ 0, -1 ])) }
+          .to raise_error(described_class::StepUpRequired)
+        expect(turn_on_digital(target: demo, session_claims: claims(fva: [ 0, 0 ]))).to be_persisted
+      end
+    end
+
+    it "requires a fresh second factor and walkthrough checks for hr.signed_form_uploads without needing a parent switch" do
+      other = create(:company, organization: company.organization)
+      upload_checks = {
+        "upload_walkthrough" => "Upload walkthrough passed",
+        "r2_private_bucket" => "Verified private bucket with no r2.dev or custom domain",
+        "r2_no_overwrite_412" => "Verified second PUT returns 412 on staging R2"
+      }
+
+      expect do
+        described_class.turn_on!(other, "hr.signed_form_uploads", actor: actor, expected_id: nil,
+          checks: upload_checks, session_claims: claims(fva: [ 0, -1 ]))
+      end.to raise_error(described_class::StepUpRequired, /second sign-in step/)
+
+      expect do
+        described_class.turn_on!(other, "hr.signed_form_uploads", actor: actor, expected_id: nil,
+          checks: { "upload_walkthrough" => "Only one check" }, session_claims: claims(fva: [ 0, 0 ]))
+      end.to raise_error(described_class::Invalid, /readiness check/)
+
+      activation = described_class.turn_on!(other, "hr.signed_form_uploads", actor: actor, expected_id: nil,
+        checks: upload_checks, session_claims: claims(fva: [ 15, 2 ]))
+      expect(activation).to have_attributes(key: "hr.signed_form_uploads", turned_on_by: actor)
+      expect(activation.checks).to eq([
+        {
+          "key" => "upload_walkthrough",
+          "label" => "Signed paper form upload, download, private-bucket and role-restriction walkthrough passed for this client",
+          "result" => "Upload walkthrough passed"
+        },
+        {
+          "key" => "r2_private_bucket",
+          "label" => "Production bucket has no r2.dev or custom-domain public access",
+          "result" => "Verified private bucket with no r2.dev or custom domain"
+        },
+        {
+          "key" => "r2_no_overwrite_412",
+          "label" => "A second PUT to the same key on staging R2 returns 412",
+          "result" => "Verified second PUT returns 412 on staging R2"
+        }
+      ])
+      expect(described_class.on?(other, "hr.signed_form_uploads")).to be(true)
+    end
+  end
+
+  describe ".with_open_locks organization verification" do
+    it "raises ArgumentError when lock_organization is true and company.organization_id is blank" do
+      unassigned = Company.new(id: company.id, organization_id: nil)
+
+      expect do
+        described_class.with_open_locks(unassigned, [ key ], lock_organization: true) { :never }
+      end.to raise_error(ArgumentError, /organization_id is required/)
+    end
+
+    it "raises ModuleSwitch::OrganizationChanged (< ModuleSwitch::Error) when organization_id mismatches inside an already-open transaction" do
+      other_org = create(:organization)
+      stale_company = Company.find(company.id)
+      stale_company.organization_id = other_org.id
+
+      expect(described_class::OrganizationChanged < described_class::Error).to be(true)
+      expect do
+        described_class.with_open_locks(stale_company, [ key ], lock_organization: true) { :never }
+      end.to raise_error(described_class::OrganizationChanged, /organization changed/)
+    end
+
+    it "raises ModuleSwitch::OrganizationChanged when expected_organization_id mismatches even when lock_organization is false" do
+      other_org = create(:organization)
+      fresh_company = Company.find(company.id)
+      block_ran = false
+
+      expect do
+        described_class.with_open_locks(fresh_company, [ key ], lock_organization: false, expected_organization_id: other_org.id) do
+          block_ran = true
+        end
+      end.to raise_error(described_class::OrganizationChanged, /organization changed/)
+      expect(block_ran).to be(false)
+
+      stale_company = Company.find(company.id)
+      stale_company.organization_id = other_org.id
+      expect do
+        described_class.with_open_locks(stale_company, [ key ], lock_organization: false) do
+          block_ran = true
+        end
+      end.to raise_error(described_class::OrganizationChanged, /organization changed/)
+      expect(block_ran).to be(false)
+    end
   end
 
   # p1.08 B5 (defaults-policy-research-memo 5.2): a real company needs the

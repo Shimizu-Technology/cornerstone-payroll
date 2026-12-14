@@ -52,9 +52,7 @@ RSpec.describe "operations:tax_migration:rehearse_time_history" do
     TenantScope.with_company(company.id) do
       Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: operator, note: "Client approved the wording",
         expected_version: Timekeeping::PolicySettings.for(company).version)
-      ModuleSwitch.turn_on!(company, phone_clock, actor: operator, expected_id: nil,
-        checks: ModuleSwitch::CHECKS.fetch(phone_clock).transform_values { "Verified fixture" },
-        session_claims: { "sub" => "user_operator", "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true })
+      ModuleSwitch.turn_on_for_rehearsal!(company, actor: operator, expected_id: nil)
     end
   end
 
@@ -163,5 +161,73 @@ RSpec.describe "operations:tax_migration:rehearse_time_history" do
     expect(stdout).to be_empty
     expect(stderr).to match(/^Staff time history rehearsal failed \(PG::ConnectionBad\)$/)
     expect(stderr).not_to include("tax-snapshot.invalid")
+  end
+
+  describe "operations:tax_migration:enable_rehearsal_phone_clock" do
+    let(:enable_task) { Rake::Task["operations:tax_migration:enable_rehearsal_phone_clock"] }
+
+    before do
+      Rails.application.load_tasks unless Rake::Task.task_defined?("operations:tax_migration:enable_rehearsal_phone_clock")
+      TenantScope.as_system(reason: "Designate the practice company for the spec") do
+        setting = ClientProfitabilitySetting.for(organization)
+        setting.practice_company = company
+        setting.save!
+      end
+      TenantScope.with_company(company.id) do
+        Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: operator, note: "Client approved the wording",
+          expected_version: Timekeeping::PolicySettings.for(company).version)
+      end
+    end
+
+    def enable(values)
+      stub_const("ENV", process_env.merge(values.compact))
+      enable_task.reenable
+      stdout = StringIO.new
+      stderr = StringIO.new
+      previous = [ $stdout, $stderr ]
+      begin
+        $stdout = stdout
+        $stderr = stderr
+        yield
+      ensure
+        $stdout, $stderr = previous
+      end
+      [ stdout.string, stderr.string ]
+    end
+
+    it "turns Phone clock on for the practice company without a Clerk second factor, and says so on the audit entry" do
+      stdout, = enable(env) { enable_task.invoke }
+
+      report = JSON.parse(stdout)
+      expect(report).to include("ok" => true, "company_id" => company.id)
+      activation = CompanyModuleSwitch.find(report.fetch("activation_id"))
+      expect(activation).to be_open
+      expect(TenantScope.with_company(company.id) { ModuleSwitch.on?(company, phone_clock) }).to be(true)
+      expect(AuditLog.find_by!(action: "module_switch#turned_on", record_id: activation.id).metadata)
+        .to include("second_factor_waived_for_rehearsal" => true)
+    end
+
+    it "is safe to run again" do
+      enable(env) { enable_task.invoke }
+      stdout, = enable(env) { enable_task.invoke }
+      expect(JSON.parse(stdout)).to include("ok" => true)
+      expect(CompanyModuleSwitch.where(company_id: company.id, key: phone_clock).count).to eq(1)
+    end
+
+    it "refuses outside the isolated rehearsal and writes nothing" do
+      [ "production", "staging", "local", nil ].each do |deployment|
+        expect { enable(env.merge("DEPLOYMENT_ENV" => deployment)) { enable_task.invoke } }.to raise_error(SystemExit)
+      end
+      expect { enable(env.merge("PRODUCTION_DATABASE_HOSTS" => nil)) { enable_task.invoke } }.to raise_error(SystemExit)
+      expect(CompanyModuleSwitch.where(company_id: company.id, key: phone_clock)).to be_empty
+    end
+
+    it "refuses an organization with no practice company" do
+      TenantScope.as_system(reason: "Spec: clear the practice company") do
+        ClientProfitabilitySetting.for(organization).tap { |setting| setting.practice_company = nil }.save!
+      end
+      expect { enable(env) { enable_task.invoke } }.to raise_error(SystemExit)
+      expect(CompanyModuleSwitch.where(company_id: company.id, key: phone_clock)).to be_empty
+    end
   end
 end

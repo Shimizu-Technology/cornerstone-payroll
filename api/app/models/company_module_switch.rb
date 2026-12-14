@@ -16,6 +16,22 @@ class CompanyModuleSwitch < ApplicationRecord
 
   scope :open, -> { where(turned_off_at: nil) }
 
+  # Rows whose checks hold a non-blank result for every Phone clock go-live
+  # readiness check (ModuleSwitch::PHONE_CLOCK_GO_LIVE_CHECK_KEYS). Apply it
+  # only to Phone clock rows of real companies.
+  scope :phone_clock_go_live_ready, lambda {
+    keys = ModuleSwitch::PHONE_CLOCK_GO_LIVE_CHECK_KEYS
+    where(<<~SQL.squish, keys, keys.size)
+      CASE WHEN jsonb_typeof(company_module_switches.checks) = 'array' THEN (
+        SELECT COUNT(DISTINCT readiness.value ->> 'key')
+        FROM jsonb_array_elements(company_module_switches.checks) AS readiness(value)
+        WHERE jsonb_typeof(readiness.value) = 'object'
+          AND readiness.value ->> 'key' IN (?)
+          AND btrim(COALESCE(readiness.value ->> 'result', '')) <> ''
+      ) ELSE 0 END = ?
+    SQL
+  }
+
   def open?
     turned_off_at.nil?
   end

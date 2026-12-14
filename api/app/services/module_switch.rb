@@ -22,6 +22,12 @@ module ModuleSwitch
   PHONE_CLOCK_SINGLE_CLOCK_BLOCKER =
     "Disconnect or fence the active external timekeeping source before turning on Phone clock " \
     "so workers cannot clock in two systems."
+  # The same rule seen from the other side: connecting or reactivating an
+  # external source while Phone clock is on would leave two clocks open.
+  PHONE_CLOCK_SOURCE_BLOCKER =
+    "Turn off Phone clock before connecting or reactivating an external timekeeping source " \
+    "so workers cannot clock in two systems."
+  PHONE_CLOCK_REHEARSAL_ONLY_ERROR = "Rehearsal activation is allowed only for the practice company in the isolated rehearsal"
 
   KEYS = %w[
     hr.checklists
@@ -96,6 +102,7 @@ module ModuleSwitch
   }.freeze
   DEMO_ONLY_KEYS = DEMO_ONLY_KEY_BLOCKERS.keys.freeze
   DEMO_SETUP_REASON = "Demo company setup"
+  REHEARSAL_SETUP_REASON = "Isolated rehearsal setup"
   DEMO_ONLY_ACTIVATION_ERROR = "Demo activation is allowed only for demo companies"
   NEW_SHAPE_DEMO_ONLY_KEYS = [ FILING_CORRECTIONS_AND_NOTICES_KEY, FIRM_OPS_KEY, REGISTER_IMPORT_KEY ].freeze
   NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR = "This module can only be enabled on a new-shape demo company"
@@ -114,6 +121,8 @@ module ModuleSwitch
     LOAN_DEDUCTION_SCHEDULES_KEY => "Not usable yet: screens and calculations arrive in follow-up releases.",
     CERTIFIED_PAYROLL_KEY => "Not usable yet: screens arrive in follow-up releases."
   }.freeze
+
+  PHONE_CLOCK_GO_LIVE_CHECK_KEYS = %w[workweek_and_breaks walkthrough].freeze
 
   CHECKS = {
     "hr.checklists.client_view" => { "staff_script" => "Staff checklist walkthrough passed for this client" },
@@ -192,7 +201,31 @@ module ModuleSwitch
     end
 
     def on?(company, key)
-      key_allowed_for_company?(company, key) && switches_for(company, key).open.exists?
+      key_allowed_for_company?(company, key) && open_switches_for(company, key).exists?
+    end
+
+    # A real company's open Phone clock row counts only if it carries the
+    # go-live readiness results #turn_on! records. A row that predates general
+    # availability, or was written another way, stays inert until an admin
+    # turns Phone clock on through the gates (which replaces it).
+    def inert_activation?(company, activation)
+      phone_clock_gated?(company, activation.key) && !go_live_checks_recorded?(activation.checks)
+    end
+
+    # Whether the company has ever properly turned the key on (display only).
+    def ever_activated?(company, key)
+      key_allowed_for_company?(company, key) && history_for(company, key).exists?
+    end
+
+    # Companies (of those given) that have ever properly turned the key on.
+    def ever_activated_company_ids(companies, key)
+      eligible = Array(companies).select { |company| key_allowed_for_company?(company, key) }
+      return [] if eligible.empty?
+
+      gated, plain = eligible.partition { |company| phone_clock_gated?(company, key) }
+      ids = CompanyModuleSwitch.where(company_id: plain.map(&:id), key: key).distinct.pluck(:company_id)
+      ids += CompanyModuleSwitch.phone_clock_go_live_ready.where(company_id: gated.map(&:id), key: key).distinct.pluck(:company_id) if gated.any?
+      ids
     end
 
     # Display read only: never use this to authorize a write.
@@ -202,7 +235,13 @@ module ModuleSwitch
       eligible_ids = Array(companies).filter_map { |company| company.id if key_allowed_for_company?(company, key) }
       return [] if eligible_ids.empty?
 
-      CompanyModuleSwitch.open.where(company_id: eligible_ids, key: key).distinct.pluck(:company_id)
+      eligible = Array(companies).select { |company| eligible_ids.include?(company.id) }
+      gated, plain = eligible.partition { |company| phone_clock_gated?(company, key) }
+      ids = CompanyModuleSwitch.open.where(company_id: plain.map(&:id), key: key).distinct.pluck(:company_id)
+      if gated.any?
+        ids += CompanyModuleSwitch.open.phone_clock_go_live_ready.where(company_id: gated.map(&:id), key: key).distinct.pluck(:company_id)
+      end
+      ids
     end
 
     def with_open!(company, key)
@@ -233,7 +272,7 @@ module ModuleSwitch
           next nil
         end
 
-        parent = switches_for(company, parent_key).open.lock("FOR SHARE").first
+        parent = open_switches_for(company, parent_key).lock("FOR SHARE").first
         unless parent
           raise Off, "This module is off" if raise_if_off
           next nil
@@ -244,7 +283,7 @@ module ModuleSwitch
         if child_keys.any?
           CompanyModuleSwitch.where(company_id: company.id, key: child_keys)
             .open.order(:id).lock("FOR SHARE").each do |child|
-              next unless key_allowed_for_company?(company, child.key)
+              next unless key_allowed_for_company?(company, child.key) && !inert_activation?(company, child)
 
               activations[child.key] = child
             end
@@ -319,6 +358,8 @@ module ModuleSwitch
               .lock("FOR SHARE")
               .to_a
               .each do |activation|
+                next if inert_activation?(locked_company, activation)
+
                 activations[activation.key] = activation
               end
           end
@@ -336,7 +377,7 @@ module ModuleSwitch
     # session_claims: the actor's verified Clerk session token payload. Only
     # SECOND_FACTOR_KEYS read it; every other key ignores it.
     def turn_on!(company, key, actor:, expected_id:, checks: {}, catch_up_from: nil, session_claims: nil)
-      transition(company, key, actor, expected_id, currently_on: false) do |_latest, locked_company|
+      transition(company, key, actor, expected_id, currently_on: false) do |latest, locked_company|
         PlatformEntitlements.require_switch!(locked_company, key)
         if NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && locked_company.legacy_demo?
           raise Forbidden, NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR
@@ -351,6 +392,7 @@ module ModuleSwitch
         # After every other check, so the admin isn't asked to verify for a
         # change that would be refused anyway.
         require_second_factor!(key, session_claims)
+        retire_inert_activation!(latest, locked_company, actor, now)
         activation = CompanyModuleSwitch.create!(company: locked_company, key: key, turned_on_at: now, turned_on_by: actor,
           checks: recorded, catch_up_from: catch_up)
         audit!(activation, actor, "turned_on", { checks: activation.checks, catch_up_from: activation.catch_up_from })
@@ -399,6 +441,63 @@ module ModuleSwitch
           second_factor_waived_for_demo: SECOND_FACTOR_KEYS.include?(key)
         })
         activation
+      end
+    end
+
+    # The isolated p4.07 rehearsal has no live Clerk session, so no second
+    # factor can be verified there. This fail-closed path turns Phone clock on
+    # for the organization's practice company only, only while
+    # RehearsalDeployment.rehearsal_time_history_allowed? holds (checked again
+    # under the company lock), and never for another company or key. It keeps
+    # every other gate: the plan, the client's wording approval and the single
+    # clock rule. The readiness results are recorded as a rehearsal override,
+    # and the audit entry says the second factor was waived for the rehearsal.
+    def turn_on_for_rehearsal!(company, actor:, expected_id:, reason: REHEARSAL_SETUP_REASON)
+      raise Forbidden, PHONE_CLOCK_REHEARSAL_ONLY_ERROR unless rehearsal_practice_company?(company)
+
+      normalized_reason = reason.is_a?(String) ? reason.strip : nil
+      unless normalized_reason.present? && normalized_reason.length <= 500
+        raise Invalid, "Enter a reason of up to 500 characters"
+      end
+
+      key = PHONE_CLOCK_KEY
+      transition(company, key, actor, expected_id, currently_on: false) do |latest, locked_company|
+        raise Forbidden, PHONE_CLOCK_REHEARSAL_ONLY_ERROR unless rehearsal_practice_company?(locked_company)
+
+        PlatformEntitlements.require_switch!(locked_company, key)
+        validate_turn_on_prerequisites!(locked_company, key)
+
+        now = Time.current
+        recorded = recorded_checks(locked_company, key, rehearsal_setup_checks)
+        retire_inert_activation!(latest, locked_company, actor, now)
+        activation = CompanyModuleSwitch.create!(company: locked_company, key: key, turned_on_at: now, turned_on_by: actor,
+          checks: recorded)
+        audit!(activation, actor, "turned_on", {
+          checks: activation.checks,
+          rehearsal_setup: true,
+          reason: normalized_reason,
+          operator_user_id: actor.id,
+          second_factor_waived_for_rehearsal: true
+        })
+        activation
+      end
+    end
+
+    # Runs the block holding the lock that serializes Phone clock turn-on with
+    # connecting or reactivating an external time source, in the canonical
+    # order (Organization FOR SHARE -> Company FOR KEY SHARE -> the module
+    # switch family advisory lock). Yields the locked company.
+    def with_phone_clock_family_lock(company)
+      CompanyModuleSwitch.transaction do
+        OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
+        locked_company = Company.lock("FOR KEY SHARE").find(company.id)
+        if locked_company.organization_id != company.organization_id
+          raise OrganizationChanged,
+            "Company ##{locked_company.id} organization changed from #{company.organization_id} to #{locked_company.organization_id} while acquiring locks"
+        end
+
+        acquire_family_advisory_locks!([ [ locked_company.id, PHONE_CLOCK_KEY ] ])
+        yield locked_company
       end
     end
 
@@ -478,13 +577,30 @@ module ModuleSwitch
 
     private
 
+    def rehearsal_practice_company?(company)
+      company.present? && !company.demo? && !company.practice_copy? && company.active? && company.operating? &&
+        RehearsalDeployment.rehearsal_time_history_allowed? && Timekeeping::PracticeChoices.practice_company?(company)
+    end
+
+    def rehearsal_setup_checks
+      CHECKS.fetch(PHONE_CLOCK_KEY).transform_values { |label| "Rehearsal-only readiness override — #{label}" }
+    end
+
+    # Closes an open Phone clock row that never carried go-live results, in
+    # the step that replaces it.
+    def retire_inert_activation!(latest, locked_company, actor, now)
+      return unless latest&.open? && inert_activation?(locked_company, latest)
+
+      close!(latest, actor, now, "Replaced by a Phone clock activation with go-live readiness results")
+    end
+
     def new_shape_demo?(company)
       company.present? && company[:demo] == true && !company.practice_copy? && !company.legacy_demo?
     end
 
     def with_activation(company, key, required:)
       CompanyModuleSwitch.transaction do
-        activation = switches_for(company, key).open.lock("FOR SHARE").first if key_allowed_for_company?(company, key)
+        activation = open_switches_for(company, key).lock("FOR SHARE").first if key_allowed_for_company?(company, key)
         raise Off, "This module is off" if required && !activation
 
         yield activation if activation
@@ -495,6 +611,30 @@ module ModuleSwitch
       raise Invalid, "Unknown module key" unless KEYS.include?(key)
 
       CompanyModuleSwitch.where(company_id: company.id, key: key)
+    end
+
+    def open_switches_for(company, key)
+      scope = switches_for(company, key).open
+      phone_clock_gated?(company, key) ? scope.phone_clock_go_live_ready : scope
+    end
+
+    def history_for(company, key)
+      scope = switches_for(company, key)
+      phone_clock_gated?(company, key) ? scope.phone_clock_go_live_ready : scope
+    end
+
+    # Demo companies are exempt: their rows come from demo setup, including
+    # rows written before general availability.
+    def phone_clock_gated?(company, key)
+      key == PHONE_CLOCK_KEY && !company.demo?
+    end
+
+    def go_live_checks_recorded?(checks)
+      return false unless checks.is_a?(Array)
+
+      PHONE_CLOCK_GO_LIVE_CHECK_KEYS.all? do |check_key|
+        checks.any? { |check| check.is_a?(Hash) && check["key"] == check_key && check["result"].to_s.strip.present? }
+      end
     end
 
     def ancestor_keys(key)
@@ -544,7 +684,10 @@ module ModuleSwitch
         acquire_family_advisory_locks!([ [ locked_company.id, key ] ])
 
         latest = history.order(id: :desc).lock.first
-        unless latest&.id == expected_id && (latest&.open? || false) == currently_on
+        # A real company's Phone clock row without go-live results is inert,
+        # so for turning on it counts as off; it is replaced in the same step.
+        effectively_open = latest&.open? && !inert_activation?(locked_company, latest)
+        unless latest&.id == expected_id && (effectively_open || false) == currently_on
           raise Conflict, "This module changed. Reload its status and try again."
         end
 
@@ -560,7 +703,7 @@ module ModuleSwitch
       end
 
       parent = PARENTS[key]
-      if parent && switches_for(company, parent).open.lock("FOR SHARE").first.nil?
+      if parent && open_switches_for(company, parent).lock("FOR SHARE").first.nil?
         raise Invalid, "Turn on #{LABELS.fetch(parent)} first"
       end
       raise Invalid, "PTO handoff requires an effective payroll PTO setting" if key == "hr.pto_handoff"
@@ -607,20 +750,12 @@ module ModuleSwitch
     end
 
     # Workers must never be able to clock in two systems. A company with an
-    # active external time source (AIRE, Tax) keeps that source as its one
-    # clock until native Payroll timekeeping owns its periods: a verified,
-    # native_active period ownership fence (p3.16). The fence model ships
-    # separately, so it is read only when it exists.
+    # active external time source (AIRE, Tax, custom) keeps that source as its
+    # one clock, so Phone clock stays off for it. A dated, source-bound period
+    # ownership fence (p3.16, #1116) will be the only way past this, once its
+    # contract is integrated here.
     def single_clock_conflict?(company)
-      return false unless TimeTrackingSource.active.where(company_id: company.id).exists?
-
-      !native_ownership_fenced?(company)
-    end
-
-    def native_ownership_fenced?(company)
-      return false unless defined?(::TimekeepingPeriodOwnershipFence)
-
-      ::TimekeepingPeriodOwnershipFence.where(company_id: company.id, state: "native_active").exists?
+      TimeTrackingSource.active.where(company_id: company.id).exists?
     end
 
     # Demo setup supplies the walkthrough answers itself, as
