@@ -20,12 +20,29 @@ class EncryptedDataReadiness
       end
   end
 
+  # Payroll models are read under Payroll's system scope. Tax-isolated models
+  # (#971) show no rows there, so they're read afterwards, never nested, under
+  # the audited Tax system scope, which appends one tax_audit_logs entry and
+  # writes nothing to Payroll's audit_logs.
   def self.verify!
-    TenantScope.as_system(reason: "Read persisted encryption readiness across companies") { verify_records! }
+    payroll_targets, tax_targets = targets.partition { |model, _| !tax_isolated?(model) }.map(&:to_h)
+    TenantScope.as_system(reason: "Read persisted encryption readiness across companies") { verify_records!(payroll_targets) }
+    if tax_targets.any?
+      TenantScope.as_tax_system(reason: "Read persisted Tax encryption readiness across organizations",
+        actor: name, action: "encrypted_data_readiness") do
+        tax_targets.each { |model, attributes| verify_model!(model, attributes) }
+      end
+    end
+    true
   end
 
-  def self.verify_records!
-    targets.each do |model, attributes|
+  def self.tax_isolated?(model)
+    RlsTables::RLS_TAX_PROTECTED_TABLES.include?(model.table_name)
+  end
+  private_class_method :tax_isolated?
+
+  def self.verify_records!(payroll_targets)
+    payroll_targets.each do |model, attributes|
       verify_model!(model, attributes)
     end
 

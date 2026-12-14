@@ -532,6 +532,35 @@ RSpec.describe "Api::V1::Client::Reports", type: :request do
         draft_pay_period.update_columns(status: "approved")
       end
 
+      # Staff see every calculated or approved run in a practice copy; a client sees
+      # only the finished, copied baseline. The cached year-to-date block must not
+      # carry one view's figures to the other.
+      it "keeps the cached year-to-date totals of the staff and client views apart" do
+        allow(Rails).to receive(:cache).and_return(ActiveSupport::Cache::MemoryStore.new)
+        staff_user = create(:user, company: company, role: "admin", email: "reports-staff@example.com")
+        create(:payroll_item, pay_period: draft_pay_period, employee: create(:employee, company: company, department: department),
+          company: company, gross_pay: 300, net_pay: 250)
+        staff_view = lambda do
+          allow_any_instance_of(Api::V1::Admin::ReportsController).to receive(:current_user).and_return(staff_user)
+          allow_any_instance_of(Api::V1::Admin::ReportsController).to receive(:current_company_id).and_return(company.id)
+          get "/api/v1/admin/reports/dashboard"
+          response.parsed_body.dig("stats", "ytd_totals", "gross_pay").to_f
+        end
+        client_view = lambda do
+          allow_any_instance_of(Api::V1::Client::ReportsController).to receive(:current_user).and_return(client_user)
+          allow_any_instance_of(Api::V1::Client::ReportsController).to receive(:current_company_id).and_return(company.id)
+          get "/api/v1/client/reports/dashboard"
+          response.parsed_body.dig("stats", "ytd_totals", "gross_pay").to_f
+        end
+
+        staff, client, staff_again, client_again = [ staff_view.call, client_view.call, staff_view.call, client_view.call ]
+
+        expect(client).to eq(1450.0)
+        expect(staff).to be > client
+        expect(staff_again).to eq(staff)
+        expect(client_again).to eq(client)
+      end
+
       it "serves copied baseline history for payroll_summary_by_employee_pdf" do
         get "/api/v1/client/reports/payroll_summary_by_employee_pdf", params: report_params
         expect(response).to have_http_status(:ok)

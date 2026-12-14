@@ -149,8 +149,8 @@ export function parseTimeToMinutes(value: string): number | null {
   return hours * 60 + mins;
 }
 
-export const timekeepingAssignmentsApi = {
-  getWorkspace: () => api.get<TimekeepingAssignmentsWorkspace>('/admin/timekeeping_assignments'),
+const createTimekeepingAssignmentsApi = (base: '/admin' | '/client') => ({
+  getWorkspace: () => api.get<TimekeepingAssignmentsWorkspace>(`${base}/timekeeping_assignments`),
   getWorkerDetail: (employeeId: number, options?: { evidencePage?: number; evidencePerPage?: number }) => {
     const query = new URLSearchParams();
     if (options?.evidencePage && options.evidencePage > 0) {
@@ -160,30 +160,24 @@ export const timekeepingAssignmentsApi = {
       query.set('evidence_per_page', String(options.evidencePerPage));
     }
     const suffix = query.toString() ? `?${query.toString()}` : '';
-    return api.get<TimekeepingWorkerDetail>(`/admin/timekeeping_assignments/workers/${employeeId}${suffix}`);
+    return api.get<TimekeepingWorkerDetail>(`${base}/timekeeping_assignments/workers/${employeeId}${suffix}`);
   },
   createSite: (payload: { name: string; code?: string; timezone?: string }) =>
-    api.post<{ site: TimekeepingSite }>('/admin/timekeeping_assignments/sites', payload),
+    api.post<{ site: TimekeepingSite }>(`${base}/timekeeping_assignments/sites`, payload),
+  updateSite: (id: number, payload: { name?: string; code?: string | null; timezone?: string }) =>
+    api.patch<{ site: TimekeepingSite }>(`${base}/timekeeping_assignments/sites/${id}`, payload),
   archiveSite: (id: number) =>
-    api.post<{ site: TimekeepingSite }>(`/admin/timekeeping_assignments/sites/${id}/archive`, {}),
+    api.post<{ site: TimekeepingSite }>(`${base}/timekeeping_assignments/sites/${id}/archive`, {}),
+  unarchiveSite: (id: number) =>
+    api.post<{ site: TimekeepingSite }>(`${base}/timekeeping_assignments/sites/${id}/unarchive`, {}),
   createReviewGroup: (payload: { name: string; code?: string }) =>
-    api.post<{ review_group: TimekeepingReviewGroup }>('/admin/timekeeping_assignments/review_groups', payload),
+    api.post<{ review_group: TimekeepingReviewGroup }>(`${base}/timekeeping_assignments/review_groups`, payload),
   archiveReviewGroup: (id: number) =>
-    api.post<{ review_group: TimekeepingReviewGroup }>(`/admin/timekeeping_assignments/review_groups/${id}/archive`, {}),
-  assignReviewer: (reviewGroupId: number, userId: number): Promise<{ reviewer: TimekeepingReviewGroupReviewer }> =>
-    api.post<{ reviewer: TimekeepingReviewGroupReviewer }>(
-      `/admin/timekeeping_assignments/review_groups/${reviewGroupId}/reviewers`,
-      { user_id: userId },
-    ),
-  revokeReviewer: (reviewGroupId: number, userId: number): Promise<{ reviewer: TimekeepingReviewGroupReviewer }> =>
-    api.post<{ reviewer: TimekeepingReviewGroupReviewer }>(
-      `/admin/timekeeping_assignments/review_groups/${reviewGroupId}/reviewers/${userId}/revoke`,
-      {},
-    ),
+    api.post<{ review_group: TimekeepingReviewGroup }>(`${base}/timekeeping_assignments/review_groups/${id}/archive`, {}),
   createWorkCategory: (payload: { name: string; code?: string }) =>
-    api.post<{ work_category: TimekeepingWorkCategory }>('/admin/timekeeping_assignments/work_categories', payload),
+    api.post<{ work_category: TimekeepingWorkCategory }>(`${base}/timekeeping_assignments/work_categories`, payload),
   archiveWorkCategory: (id: number) =>
-    api.post<{ work_category: TimekeepingWorkCategory }>(`/admin/timekeeping_assignments/work_categories/${id}/archive`, {}),
+    api.post<{ work_category: TimekeepingWorkCategory }>(`${base}/timekeeping_assignments/work_categories/${id}/archive`, {}),
   createSchedule: (payload: {
     name: string;
     timezone?: string;
@@ -192,9 +186,9 @@ export const timekeepingAssignmentsApi = {
     end_time_minutes: number;
     crosses_midnight?: boolean;
     early_clock_in_minutes?: number;
-  }) => api.post<{ schedule: TimekeepingSchedule }>('/admin/timekeeping_assignments/schedules', payload),
+  }) => api.post<{ schedule: TimekeepingSchedule }>(`${base}/timekeeping_assignments/schedules`, payload),
   archiveSchedule: (id: number) =>
-    api.post<{ schedule: TimekeepingSchedule }>(`/admin/timekeeping_assignments/schedules/${id}/archive`, {}),
+    api.post<{ schedule: TimekeepingSchedule }>(`${base}/timekeeping_assignments/schedules/${id}/archive`, {}),
   assignWorker: (
     employeeId: number,
     payload: {
@@ -205,5 +199,20 @@ export const timekeepingAssignmentsApi = {
       work_category_ids: number[];
       flexible_hours?: boolean;
     },
-  ) => api.put<{ assignment: TimekeepingWorkerAssignment }>(`/admin/timekeeping_assignments/workers/${employeeId}`, payload),
+  ) => api.put<{ assignment: TimekeepingWorkerAssignment }>(`${base}/timekeeping_assignments/workers/${employeeId}`, payload),
+});
+
+export const timekeepingAssignmentsApi = {
+  ...createTimekeepingAssignmentsApi('/admin'),
+  assignReviewer: (reviewGroupId: number, userId: number): Promise<{ reviewer: TimekeepingReviewGroupReviewer }> =>
+    api.post<{ reviewer: TimekeepingReviewGroupReviewer }>(
+      `/admin/timekeeping_assignments/review_groups/${reviewGroupId}/reviewers`,
+      { user_id: userId },
+    ),
+  revokeReviewer: (reviewGroupId: number, userId: number): Promise<{ reviewer: TimekeepingReviewGroupReviewer }> =>
+    api.post<{ reviewer: TimekeepingReviewGroupReviewer }>(
+      `/admin/timekeeping_assignments/review_groups/${reviewGroupId}/reviewers/${userId}/revoke`,
+      {},
+    ),
 };
+export const clientTimekeepingAssignmentsApi = createTimekeepingAssignmentsApi('/client');

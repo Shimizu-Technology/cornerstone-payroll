@@ -86,7 +86,7 @@ module Timekeeping
 
     def submit!(phone_clock:, params:)
       input = normalize_request_input!(params)
-      phone_clock.with_worker_write_locks do |locked_company, _activation, fresh_employee, _link, fresh_user, subject|
+      phone_clock.with_worker_write_locks(create_subject: true) do |locked_company, _activation, fresh_employee, _link, fresh_user, subject|
         if fresh_employee.termination_date && fresh_employee.termination_date <= input[:end_date]
           raise ValidationError.new("employee_terminated", "Leave can only be requested for days you are still employed.")
         end
@@ -128,7 +128,7 @@ module Timekeeping
     def cancel!(phone_clock:, id:, expected_version:)
       request_id = parse_id!(id)
       version = parse_version!(expected_version)
-      phone_clock.with_worker_write_locks do |locked_company, _activation, _employee, _link, fresh_user, subject|
+      phone_clock.with_worker_write_locks(create_subject: true) do |locked_company, _activation, _employee, _link, fresh_user, subject|
         request = find_worker_request!(locked_company, subject, request_id)
         require_version!(request, version)
         unless request.pending?
@@ -150,7 +150,7 @@ module Timekeeping
     def undo_cancel!(phone_clock:, id:, expected_version:)
       request_id = parse_id!(id)
       version = parse_version!(expected_version)
-      phone_clock.with_worker_write_locks do |locked_company, _activation, _employee, _link, fresh_user, subject|
+      phone_clock.with_worker_write_locks(create_subject: true) do |locked_company, _activation, _employee, _link, fresh_user, subject|
         request = find_worker_request!(locked_company, subject, request_id)
         require_version!(request, version)
         now = Time.current.floor(6)

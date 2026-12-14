@@ -8,23 +8,48 @@ class PayrollWageWarnings
   SUPPLEMENTAL_STANDALONE = "supplemental_standalone"
   MINIMUM_WAGES = Rails.application.config_for(:guam_minimum_wages).to_h
     .map { |date, amount| [ Date.iso8601(date.to_s), BigDecimal(amount) ] }.sort.freeze
+  # When a salary's covered hours or overtime status are unknown, a salary
+  # that still clears the floor at this many hours a week (or the employee's
+  # configured or recorded weekly hours, when higher) is not flagged.
+  PLAUSIBLE_WEEKLY_HOURS = 60
+
+  FEDERAL_MINIMUM_WAGES = Rails.application.config_for(:federal_minimum_wages).to_h
+    .map { |date, amount| [ Date.iso8601(date.to_s), BigDecimal(amount) ] }.sort.freeze
 
   def self.floor_on(date)
     MINIMUM_WAGES.reverse_each.find { |effective_on, _| effective_on <= date }&.last
   end
 
+  def self.federal_floor_on(date)
+    FEDERAL_MINIMUM_WAGES.reverse_each.find { |effective_on, _| effective_on <= date }&.last
+  end
+
+  # The higher of the Guam and federal minimum on the date, or nil when either
+  # isn't on file (certified lines fail closed on an unknown floor).
+  def self.effective_floor_on(date)
+    guam = floor_on(date)
+    federal = federal_floor_on(date)
+    [ guam, federal ].max if guam && federal
+  end
+
   def self.salary_rate(pay_rate:, salary_type:, frequency:, covered_hours:, override: nil)
-    return unless covered_hours.to_d.positive? && salary_type.present?
+    return unless covered_hours.to_d.positive?
+
+    annual = annual_salary(pay_rate: pay_rate, salary_type: salary_type, frequency: frequency, override: override)
+    annual / (52 * covered_hours.to_d) if annual
+  end
+
+  def self.annual_salary(pay_rate:, salary_type:, frequency:, override: nil)
+    return unless salary_type.present?
 
     periods = SalaryPayrollCalculator::PERIODS_PER_YEAR[frequency]
-    annual_salary = if override.to_d.positive?
+    if override.to_d.positive?
       override.to_d * periods if periods
     elsif salary_type == "annual"
       pay_rate.to_d
     elsif salary_type == "per_period"
       pay_rate.to_d * periods if periods
     end
-    annual_salary / (52 * covered_hours.to_d) if annual_salary
   end
 
   # Records a staff review of one current warning, as the pay run's Record
@@ -75,14 +100,19 @@ class PayrollWageWarnings
   def minimum_wage_warnings
     # Compensation for a run resolves at the end of its earning period.
     floor = self.class.floor_on(@period.end_date)
-    return [] unless floor
-
     items = @period.payroll_items.reject { |item| item.correction_entry? || item.timekeeping_source == "correction_reference" }
+    certified = PayrollItemCertifiedLine.where(payroll_item_id: items.map(&:id)).in_line_order.group_by(&:payroll_item_id)
+    certified_warnings = certified_minimum_wage_warnings(items.select { |item| certified.key?(item.id) }, certified)
+    return certified_warnings unless floor
+
+    items = items.reject { |item| certified.key?(item.id) }
     ActiveRecord::Associations::Preloader.new(records: items, associations: :employee).call
     profiles = preload_salary_context(items)
-    items.sort_by(&:id).flat_map do |item|
+    ordinary_warnings = items.sort_by(&:id).flat_map do |item|
       rates(item, profiles[item.employee_id]).filter_map do |rate_id, label, rate|
         if rate.nil? && rate_id == "salary"
+          next if salary_clears_floor?(item, profiles[item.employee_id], floor)
+
           next warning("minimum_wage_unchecked", [ @period.start_date, @period.end_date, item.employee_id ],
             "#{item.employee.full_name}: Couldn't check minimum wage. Confirm weekly hours and salary setup.")
         end
@@ -91,7 +121,32 @@ class PayrollWageWarnings
         warning("minimum_wage", [ @period.start_date, @period.end_date, item.employee_id, rate_id, rate.to_s("F"), floor.to_s("F") ],
                 "#{item.employee.full_name} (#{label}): \$#{money(rate)}/hr is below Guam’s \$#{money(floor)}/hr minimum (22 GCA § 3105). Tips do not count toward this floor.")
       end
-    end.uniq { |entry| entry.fetch(:key) }
+    end
+    certified_warnings + ordinary_warnings.uniq { |entry| entry.fetch(:key) }
+  end
+
+  # A delegated certified paycheck pays each line's applied basic rate, so
+  # each line is checked against the higher of the Guam and federal minimum on
+  # its own work date (docs/certified-payroll/CALCULATION_DESIGN.md §5.4 F6),
+  # instead of the paycheck rate against the Guam floor at period end.
+  def certified_minimum_wage_warnings(items, lines_by_item)
+    ActiveRecord::Associations::Preloader.new(records: items, associations: :employee).call
+    items.sort_by(&:id).flat_map do |item|
+      lines_by_item.fetch(item.id).filter_map do |line|
+        date = line.work_date
+        floor = self.class.effective_floor_on(date)
+        unless floor
+          next warning("minimum_wage_unchecked", [ date, item.employee_id, line.id ],
+            "#{item.employee.full_name}: Couldn't check minimum wage for certified hours on #{date.iso8601}; the minimum wage for that date isn't on file.")
+        end
+        rate = line.applied_basic_rate.to_d
+        next unless rate < floor
+
+        warning("minimum_wage", [ date, item.employee_id, line.time_entry_id, rate.to_s("F"), floor.to_s("F") ],
+          "#{item.employee.full_name} (certified hours on #{date.iso8601}): \$#{money(rate)}/hr is below the \$#{money(floor)}/hr " \
+          "minimum wage (22 GCA § 3105; 29 U.S.C. § 206). Tips do not count toward this floor.")
+      end
+    end
   end
 
   # A bonus, commission or back-pay payment with no regular paycheck this
@@ -119,7 +174,7 @@ class PayrollWageWarnings
       .to_a.uniq(&:employee_id).index_by(&:employee_id)
     missing_compensation = salaries.filter_map do |item|
       status = item.timekeeping_context_snapshot.to_h["overtime_status"].presence || profiles[item.employee_id]&.overtime_status
-      item.employee if status == "nonexempt" && item.calculation_context_snapshot.to_h["employee"].blank?
+      item.employee if status != "exempt" && item.calculation_context_snapshot.to_h["employee"].blank?
     end
     ActiveRecord::Associations::Preloader.new(records: missing_compensation, associations: :employee_compensation_changes).call
     profiles
@@ -140,15 +195,10 @@ class PayrollWageWarnings
     when "salary"
       return [] unless @period.includes_base_salary?
 
-      timekeeping = item.timekeeping_context_snapshot.to_h
-      profile = nil if timekeeping["overtime_status"].present?
-      status = timekeeping["overtime_status"].presence || profile&.overtime_status
+      status = work_setting(item, profile, "overtime_status").presence
       return [] if status == "exempt"
 
-      rate = if status == "nonexempt"
-        covered_hours = profile ? profile.salary_covers_weekly_hours : timekeeping["salary_covers_weekly_hours"]
-        salary_rate(item, covered_hours)
-      end
+      rate = salary_rate(item, work_setting(item, profile, "salary_covers_weekly_hours")) if status == "nonexempt"
       [ [ "salary", "salary equivalent", rate ] ]
     else
       []
@@ -156,11 +206,48 @@ class PayrollWageWarnings
   end
 
   def salary_rate(item, covered_hours)
+    self.class.salary_rate(**salary_basis(item), covered_hours: covered_hours)
+  end
+
+  # The salary equivalent is unknown (no covered hours, or the overtime status
+  # is unset or under review). Only a salary that would fall below the floor
+  # at the most weekly hours it could cover (covered, standard or recorded
+  # hours, and never fewer than PLAUSIBLE_WEEKLY_HOURS) needs staff to
+  # confirm the setup.
+  def salary_clears_floor?(item, profile, floor)
+    annual = self.class.annual_salary(**salary_basis(item))
+    return false unless annual&.positive?
+
+    hours = [
+      work_setting(item, profile, "salary_covers_weekly_hours").to_d,
+      work_setting(item, profile, "standard_weekly_hours").to_d,
+      recorded_weekly_hours(item),
+      PLAUSIBLE_WEEKLY_HOURS
+    ].max
+    annual / (52 * hours) >= floor
+  end
+
+  # The run's timekeeping snapshot when it recorded an overtime status,
+  # otherwise the work profile effective at period end.
+  def work_setting(item, profile, key)
+    timekeeping = item.timekeeping_context_snapshot.to_h
+    source = timekeeping["overtime_status"].present? ? nil : profile
+    source ? source.public_send(key) : timekeeping[key]
+  end
+
+  # Regular and overtime hours recorded on the paycheck, per week of the period.
+  def recorded_weekly_hours(item)
+    hours = item.hours_worked.to_d + item.overtime_hours.to_d
+    weeks = BigDecimal((@period.end_date - @period.start_date).to_i + 1) / 7
+    weeks.positive? ? hours / weeks : 0
+  end
+
+  def salary_basis(item)
     basis = item.calculation_context_snapshot.to_h["employee"].to_h
     compensation = item.employee.payroll_compensation_on(@period.end_date) if basis.blank?
-    self.class.salary_rate(pay_rate: item.pay_rate, override: item.salary_override,
+    { pay_rate: item.pay_rate, override: item.salary_override,
       salary_type: basis["salary_type"] || compensation&.salary_type,
-      frequency: basis["pay_frequency"] || compensation&.pay_frequency, covered_hours: covered_hours)
+      frequency: basis["pay_frequency"] || compensation&.pay_frequency }
   end
 
   def money(amount)

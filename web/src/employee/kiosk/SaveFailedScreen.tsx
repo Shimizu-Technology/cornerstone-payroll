@@ -35,7 +35,7 @@ export function SaveFailedScreen({
     ? t('failed.trying')
     : t('failed.next', { secs: secondsWords(Math.max(0, nextAt - now) / 1000) });
   return (
-    <main className="k-body k-wk k-res" data-kiosk-screen="saveFailed">
+    <main className="k-body k-wk k-res k-res-failed" data-kiosk-screen="saveFailed">
       <section className="k-info k-res-card" data-kiosk-zone="info">
         <div className="k-card k-err">
           <h1 ref={headingRef} tabIndex={-1} className="k-title">

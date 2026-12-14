@@ -1,0 +1,379 @@
+import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
+import { Link } from 'react-router';
+import { Copy, MailPlus, UserX } from 'lucide-react';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
+import { Textarea } from '@/components/ui/textarea';
+import { FIELD_LABEL } from '@/components/ui/field-styles';
+import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
+import { basisChoices, BASIS_LABELS, RELATIONSHIP_LABELS } from '@/lib/tax-portal';
+import { errorCode, taxClientPath, validationMessage } from '@/lib/tax-practice';
+import { safeExternalUrl } from '@/lib/safe-url';
+import { formatGuamDate } from '@/lib/utils';
+import type { TaxClientDetail, TaxConsent } from '@/services/tax-practice';
+import { taxPracticeApi } from '@/services/tax-practice';
+import { taxPortalAccessApi, type StaffPortalInvitation, type StaffPortalInvitationInput, type StaffPortalLink } from '@/services/tax-portal-access';
+import type { TaxPortalAuthorizationBasis, TaxPortalRelationship } from '@/services/tax-portal';
+import { ConfirmDialog, TaxDialog } from './TaxFormParts';
+import { loadEvidence, type EvidenceOption } from './vaultDocuments';
+
+// Staff Portal Access (#990): who can open this client in the firm's tax
+// portal, invitations, and ending access. Tax admins only; the server checks
+// every rule again.
+
+const RELATIONSHIPS: TaxPortalRelationship[] = ['self', 'spouse', 'parent', 'authorized_representative', 'business_owner'];
+const DOCUMENT_BASES = new Set<TaxPortalAuthorizationBasis>(['form_2848_poa', 'form_8821', 'entity_officer']);
+const EXPIRY_CHOICES = [7, 14, 30];
+
+const STAFF_RELATIONSHIP_LABELS: Record<TaxPortalRelationship, string> = {
+  ...RELATIONSHIP_LABELS,
+  self: 'The taxpayer',
+};
+
+function statusBadge(link: StaffPortalLink): ReactElement {
+  if (link.status === 'active') return <Badge variant="success">Active</Badge>;
+  if (link.status === 'revoked') return <Badge>Access ended</Badge>;
+  return link.invite_expired ? <Badge variant="warning">Invitation expired</Badge> : <Badge variant="info">Invited</Badge>;
+}
+
+function inviteProblem(error: unknown): string {
+  switch (errorCode(error)) {
+    case 'tax_portal_disabled': return 'The tax portal is off for your firm, so no invitation was sent. An organization admin can turn it on in Tax Practice setup.';
+    case 'portal_self_link_exists': return 'This client already has an active taxpayer link. End it first to invite someone else as the taxpayer.';
+    case 'portal_invite_pending': return 'An invitation to this email is still waiting. End it first to send a new one.';
+    case 'authority_document_required': return 'Choose the signed authority document from this client’s documents.';
+    case 'authority_document_invalid': return 'That document can’t be used. Choose a clean file from this client’s documents.';
+    case 'authorization_consent_required': return 'Choose the client’s active signed consent to share access.';
+    case 'tax_client_archived': return 'This client is archived. Make them active before inviting anyone.';
+    default: return `${validationMessage(error, 'The invitation couldn’t be sent.')} Nothing was sent.`;
+  }
+}
+
+interface InviteForm {
+  relationship: TaxPortalRelationship;
+  email: string;
+  basis: TaxPortalAuthorizationBasis | '';
+  documentId: string;
+  consentId: string;
+  notes: string;
+  expiresInDays: string;
+}
+
+const EMPTY_FORM: InviteForm = { relationship: 'self', email: '', basis: '', documentId: '', consentId: '', notes: '', expiresInDays: '' };
+
+function InviteDialog({ open, client, onClose, onInvited }: {
+  open: boolean;
+  client: TaxClientDetail;
+  onClose: () => void;
+  onInvited: (invitation: StaffPortalInvitation) => void;
+}): ReactElement {
+  const [form, setForm] = useState<InviteForm>(EMPTY_FORM);
+  const [documents, setDocuments] = useState<EvidenceOption[]>();
+  const [consents, setConsents] = useState<TaxConsent[]>();
+  const [errors, setErrors] = useState<Partial<Record<keyof InviteForm, string>>>({});
+  const [problem, setProblem] = useState<string>();
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    setForm(EMPTY_FORM);
+    setErrors({});
+    setProblem(undefined);
+    const controller = new AbortController();
+    loadEvidence(client.id, controller.signal).then(setDocuments).catch(() => { if (!controller.signal.aborted) setDocuments([]); });
+    taxPracticeApi.listConsents(client.id, controller.signal)
+      .then((list) => setConsents(list.filter((consent) => consent.purpose_key === 'portal_third_party_access' && consent.consent_kind === 'disclosure' && consent.status === 'active')))
+      .catch(() => { if (!controller.signal.aborted) setConsents([]); });
+    return () => controller.abort();
+  }, [open, client.id]);
+
+  const choices = basisChoices(form.relationship, client);
+  const needsDocument = form.basis !== '' && DOCUMENT_BASES.has(form.basis);
+  const needsConsent = form.basis === 'sec_7216_disclosure_consent';
+  const set = <K extends keyof InviteForm>(key: K, value: InviteForm[K]) => setForm((current) => ({ ...current, [key]: value }));
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    const nextErrors: Partial<Record<keyof InviteForm, string>> = {};
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) nextErrors.email = 'Enter the email address the invitation goes to.';
+    if (form.relationship !== 'self' && !form.basis) nextErrors.basis = 'Choose why this person is allowed access.';
+    if (needsDocument && !form.documentId) nextErrors.documentId = 'Choose the signed authority document.';
+    if (needsConsent && !form.consentId) nextErrors.consentId = 'Choose the client’s signed consent to share access.';
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
+
+    const input: StaffPortalInvitationInput = {
+      relationship: form.relationship,
+      invited_email: form.email.trim(),
+      ...(form.relationship !== 'self' && form.basis ? { authorization_basis: form.basis } : {}),
+      ...(form.documentId ? { authority_document_id: Number(form.documentId) } : {}),
+      ...(needsConsent && form.consentId ? { tax_return_consent_id: Number(form.consentId) } : {}),
+      ...(form.notes.trim() ? { authorization_notes: form.notes.trim() } : {}),
+      ...(form.expiresInDays ? { expires_in_days: Number(form.expiresInDays) } : {}),
+    };
+    setBusy(true);
+    setProblem(undefined);
+    try {
+      onInvited(await taxPortalAccessApi.invite(client.id, input));
+    } catch (error) {
+      setProblem(inviteProblem(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <TaxDialog
+      open={open}
+      onOpenChange={(next) => { if (!next) onClose(); }}
+      busy={busy}
+      title="Invite to the tax portal"
+      description={`The person gets a single-use link to see ${client.display_name}’s published returns and documents.`}
+      footer={<>
+        <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
+        <Button type="submit" form="portal-invite-form" loading={busy}>Create invitation</Button>
+      </>}
+    >
+      <form id="portal-invite-form" noValidate onSubmit={(event) => { void submit(event); }} className="space-y-4">
+        <Select
+          label="Who is this?"
+          value={form.relationship}
+          onChange={(event) => setForm((current) => ({ ...current, relationship: event.target.value as TaxPortalRelationship, basis: '', documentId: '', consentId: '' }))}
+        >
+          {RELATIONSHIPS.map((value) => <option key={value} value={value}>{STAFF_RELATIONSHIP_LABELS[value]}</option>)}
+        </Select>
+        <Input label="Their email" type="email" autoComplete="off" value={form.email} error={errors.email} onChange={(event) => set('email', event.target.value)} />
+        {form.relationship !== 'self' && (
+          <>
+            <Select label="Why are they allowed access?" value={form.basis} error={errors.basis} onChange={(event) => setForm((current) => ({ ...current, basis: event.target.value as TaxPortalAuthorizationBasis, documentId: '', consentId: '' }))}>
+              <option value="" disabled>Choose one</option>
+              {choices.map((value) => <option key={value} value={value}>{BASIS_LABELS[value]}</option>)}
+            </Select>
+            {(form.basis === 'form_8821' || form.basis === 'sec_7216_disclosure_consent') && (
+              <p className="text-sm text-neutral-600">This access is view and download only: they can’t send documents, sign, or change who has access.</p>
+            )}
+          </>
+        )}
+        {form.relationship !== 'self' && form.basis && (
+          <Select
+            label={needsDocument ? 'Signed authority document' : 'Supporting document (optional)'}
+            value={form.documentId}
+            error={errors.documentId}
+            disabled={!documents}
+            onChange={(event) => set('documentId', event.target.value)}
+          >
+            <option value="">{documents ? (documents.length ? 'Choose a document' : 'No clean documents on file') : 'Loading documents…'}</option>
+            {documents?.map((option) => <option key={option.document.id} value={option.document.id}>{option.label}</option>)}
+          </Select>
+        )}
+        {needsDocument && documents?.length === 0 && (
+          <Alert tone="info">Upload the signed form to one of this client’s returns first. It can be used once the virus check finds it clean.</Alert>
+        )}
+        {needsConsent && (
+          <>
+            <Select label="Client’s signed consent to share access" value={form.consentId} error={errors.consentId} disabled={!consents} onChange={(event) => set('consentId', event.target.value)}>
+              <option value="">{consents ? (consents.length ? 'Choose a consent' : 'No active consent to share access') : 'Loading consents…'}</option>
+              {consents?.map((consent) => (
+                <option key={consent.id} value={consent.id}>
+                  {consent.recipient_name ? `Shared with ${consent.recipient_name}` : 'Consent to share access'} · signed {formatGuamDate(consent.granted_at)}
+                </option>
+              ))}
+            </Select>
+            {consents?.length === 0 && (
+              <p className="text-sm text-neutral-600">
+                The taxpayer signs this in the portal, or you record a signed paper copy under <Link className="font-semibold text-primary-700 underline" to={taxClientPath(client.id, 'consents')}>Client consents</Link>.
+              </p>
+            )}
+          </>
+        )}
+        <Select label="Link works for" value={form.expiresInDays} onChange={(event) => set('expiresInDays', event.target.value)}>
+          <option value="">The usual time</option>
+          {EXPIRY_CHOICES.map((days) => <option key={days} value={days}>{days} days</option>)}
+        </Select>
+        <div className="space-y-1.5">
+          <label htmlFor="portal-invite-notes" className={FIELD_LABEL}>Notes for your team (optional)</label>
+          <Textarea id="portal-invite-notes" rows={2} maxLength={1000} value={form.notes} onChange={(event) => set('notes', event.target.value)} />
+        </div>
+        {problem && <Alert tone="error">{problem}</Alert>}
+      </form>
+    </TaxDialog>
+  );
+}
+
+function InvitationReady({ invitation, onClose }: { invitation: StaffPortalInvitation | null; onClose: () => void }): ReactElement {
+  const [copied, setCopied] = useState<'copied' | 'failed' | null>(null);
+  const url = invitation ? safeExternalUrl(invitation.invite_url) : null;
+  useEffect(() => { setCopied(null); }, [invitation]);
+  const copy = async () => {
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied('copied');
+    } catch {
+      setCopied('failed');
+    }
+  };
+  return (
+    <TaxDialog
+      open={invitation !== null}
+      onOpenChange={(next) => { if (!next) onClose(); }}
+      title="Invitation ready"
+      footer={<Button type="button" onClick={onClose}>Done</Button>}
+    >
+      {invitation && (
+        <div className="space-y-3 text-sm leading-6 text-neutral-800">
+          {url ? (
+            <>
+              <p>
+                Send this link to <span className="break-words font-semibold [overflow-wrap:anywhere]">{invitation.link.invited_email}</span>. It works once
+                {invitation.link.invite_expires_at ? ` and expires ${formatGuamDate(invitation.link.invite_expires_at)}` : ''}. It won’t be shown again.
+              </p>
+              <label htmlFor="portal-invite-url" className={FIELD_LABEL}>Invitation link</label>
+              <input id="portal-invite-url" readOnly value={url} onFocus={(event) => event.currentTarget.select()} className="min-h-11 w-full rounded-xl border border-neutral-300 bg-neutral-50 px-3 text-sm" />
+              <Button type="button" variant="outline" onClick={() => { void copy(); }}>
+                <Copy aria-hidden="true" className="mr-2 h-4 w-4" />Copy link
+              </Button>
+              {copied === 'copied' && <p role="status" className="text-success-800">Copied.</p>}
+              {copied === 'failed' && <p role="status" className="text-neutral-700">Couldn’t copy. Select the link and copy it yourself.</p>}
+            </>
+          ) : (
+            <Alert tone="warning">The invitation was saved, but your firm’s portal address isn’t set up, so there’s no link to send. End this invitation, set the address in Tax Practice setup, then invite again.</Alert>
+          )}
+        </div>
+      )}
+    </TaxDialog>
+  );
+}
+
+export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClientDetail; portalActive: boolean }): ReactElement {
+  const [links, setLinks] = useState<StaffPortalLink[]>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [inviting, setInviting] = useState(false);
+  const [invitation, setInvitation] = useState<StaffPortalInvitation | null>(null);
+  const [ending, setEnding] = useState<StaffPortalLink | null>(null);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [endError, setEndError] = useState<string>();
+  const [notice, setNotice] = useState<string>();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setFailed(false);
+    taxPortalAccessApi.list(client.id, controller.signal)
+      .then((value) => { if (!controller.signal.aborted) setLinks(value); })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [client.id, attempt]);
+
+  const endAccess = async () => {
+    if (!ending || busy) return;
+    setBusy(true);
+    setEndError(undefined);
+    try {
+      const updated = await taxPortalAccessApi.revoke(client.id, ending.id, reason.trim() || undefined);
+      setLinks((current) => current?.map((item) => (item.id === updated.id ? updated : item)));
+      setNotice(`Access ended for ${updated.invited_email ?? 'that person'}. It stops working right away.`);
+      setEnding(null);
+      setReason('');
+    } catch (error) {
+      setEndError(errorCode(error) === 'portal_link_already_revoked' ? 'This access already ended.' : `${validationMessage(error, 'Access couldn’t be ended.')} Nothing was changed.`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section aria-labelledby="tax-portal-access-title" className="space-y-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h2 id="tax-portal-access-title" className="text-lg font-bold text-neutral-950">Portal access</h2>
+          <p className="mt-1 max-w-2xl text-sm leading-6 text-neutral-600">
+            Who can see this client’s published returns and documents in your tax portal. Anyone other than the taxpayer needs a recorded reason, like a power of attorney or the taxpayer’s signed consent.
+          </p>
+        </div>
+        {portalActive && !client.archived && !client.internal && (
+          <Button type="button" onClick={() => { setNotice(undefined); setInviting(true); }}>
+            <MailPlus aria-hidden="true" className="mr-2 h-4 w-4" />Invite someone
+          </Button>
+        )}
+      </div>
+
+      {!portalActive && <Alert tone="info">The tax portal is off for your firm. You can still see and end access here; new invitations wait until it’s on.</Alert>}
+      {notice && <Alert tone="success">{notice}</Alert>}
+
+      {failed ? (
+        <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <span>Portal access couldn’t be loaded.</span>
+          <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
+        </Alert>
+      ) : !links ? (
+        <WorkspaceLoader label="Loading portal access" minHeightClassName="min-h-32" />
+      ) : links.length === 0 ? (
+        <p className="rounded-xl border border-dashed border-neutral-300 bg-white p-4 text-sm text-neutral-600">Nobody has portal access to this client yet.</p>
+      ) : (
+        <ul className="space-y-2">
+          {links.map((link) => (
+            <li key={link.id} className="flex flex-col gap-3 rounded-xl border border-neutral-200 bg-white p-4 sm:flex-row sm:items-start sm:justify-between">
+              <div className="min-w-0 space-y-1">
+                <p className="flex flex-wrap items-center gap-2 font-semibold text-neutral-950">
+                  {STAFF_RELATIONSHIP_LABELS[link.relationship]}{statusBadge(link)}
+                </p>
+                <p className="break-words text-sm text-neutral-700 [overflow-wrap:anywhere]">{link.invited_email ?? 'No email on file'}</p>
+                <p className="text-sm text-neutral-600">Allowed as: {BASIS_LABELS[link.authorization_basis]}</p>
+                {link.authority_document_id && <p className="text-sm text-neutral-600">Authority document on file</p>}
+                {link.tax_return_consent_id && (
+                  <p className="text-sm text-neutral-600">
+                    Backed by the client’s <Link className="font-semibold text-primary-700 underline" to={taxClientPath(client.id, 'consents')}>signed consent</Link>
+                  </p>
+                )}
+                <p className="text-xs text-neutral-600">
+                  {link.status === 'revoked' && link.revoked_at ? `Ended ${formatGuamDate(link.revoked_at)}${link.revocation_reason ? ` · ${link.revocation_reason}` : ''}`
+                    : link.accepted_at ? `Accepted ${formatGuamDate(link.accepted_at)}`
+                      : `Invited ${formatGuamDate(link.invited_at)}${link.invite_expires_at ? ` · link ${link.invite_expired ? 'expired' : 'expires'} ${formatGuamDate(link.invite_expires_at)}` : ''}`}
+                </p>
+              </div>
+              {link.status !== 'revoked' && (
+                <Button type="button" variant="outline" className="w-full sm:w-auto" onClick={() => { setEndError(undefined); setEnding(link); }}>
+                  <UserX aria-hidden="true" className="mr-2 h-4 w-4" />{link.status === 'invited' ? 'Cancel invitation' : 'End access'}
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <InviteDialog
+        open={inviting}
+        client={client}
+        onClose={() => setInviting(false)}
+        onInvited={(result) => {
+          setInviting(false);
+          setLinks((current) => [...(current ?? []), result.link]);
+          setInvitation(result);
+        }}
+      />
+      <InvitationReady invitation={invitation} onClose={() => setInvitation(null)} />
+      <ConfirmDialog
+        open={ending !== null}
+        title={ending?.status === 'invited' ? 'Cancel this invitation?' : 'End this person’s portal access?'}
+        description={ending ? `${ending.invited_email ?? 'This person'} won’t be able to open ${client.display_name} in the portal. This takes effect right away.` : ''}
+        confirmLabel={ending?.status === 'invited' ? 'Cancel invitation' : 'End access'}
+        danger
+        busy={busy}
+        error={endError}
+        onCancel={() => { setEnding(null); setReason(''); }}
+        onConfirm={() => { void endAccess(); }}
+      >
+        <div className="space-y-1.5">
+          <label htmlFor="portal-end-reason" className={FIELD_LABEL}>Reason (optional, kept in the history)</label>
+          <Textarea id="portal-end-reason" rows={2} maxLength={500} value={reason} onChange={(event) => setReason(event.target.value)} />
+        </div>
+      </ConfirmDialog>
+    </section>
+  );
+}

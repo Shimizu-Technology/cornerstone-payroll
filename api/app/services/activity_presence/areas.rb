@@ -23,6 +23,7 @@ module ActivityPresence
       "client_messages" => "Messages",
       "client_documents" => "Documents",
       "change_requests" => "Change requests",
+      "team_access" => "Team Access",
       "verifications" => "Verifications",
       "employee_loans" => "Employee loans",
       "payroll_fields" => "Payroll fields",

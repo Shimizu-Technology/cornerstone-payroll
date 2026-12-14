@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { PayrollPeriodPage } from './PayrollPeriodPage';
 import type { PeriodDetail, SubmissionRevision } from '@/services/payrollSubmissions';
 import type { ClientDocument } from '@/services/api';
@@ -40,7 +41,7 @@ const renderAt = (audience: 'client' | 'staff', path = audience === 'client' ? '
   <MemoryRouter initialEntries={[path]}><Routes>
     <Route path="/payroll-files/:ref" element={<PayrollPeriodPage audience="client" />} />
     <Route path="/companies/:companyId/payroll-submissions/:ref" element={<PayrollPeriodPage audience="staff" />} />
-  </Routes></MemoryRouter>);
+  </Routes></MemoryRouter>, { wrapper: FeedbackProvider });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -119,6 +120,7 @@ it('lets staff confirm the exact current revision and records the page as seen',
   await waitFor(() => expect(mocks.acknowledge).toHaveBeenCalledWith('9', 2));
   expect(mocks.seen).toHaveBeenCalledWith('9', 41);
   expect(await screen.findByRole('button', { name: 'Start review' })).toBeTruthy();
+  expect(screen.getByText('Receipt of revision 2 confirmed. The client can see it.').closest('[role="status"]')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Post draft for review' })).toBeNull();
 });
 
@@ -308,4 +310,26 @@ it('shows neutral copy to a client manager when an open period is not taking fil
   renderAt('client');
   expect(await screen.findByText("This period isn't taking files right now.")).toBeTruthy();
   expect(screen.queryByText('Only client managers can send payroll files.')).toBeNull();
+});
+
+it.each([390, 1280])('shows clients the firm schedule dates in Guam time apart from tax deposit dates at %ipx, with no upload before the period opens', async width => {
+  window.innerWidth = width;
+  mocks.get.mockResolvedValue({ data: period({
+    status: 'waiting_for_files', status_label: 'Waiting for files', open_for_files: false, opens_on: '2026-11-15',
+    current_revision: null, last_submitted_at: null, submissions: [], allowed_actions: ['message'],
+    firm_schedule: { files_due_on: '2026-11-16', approval_due_on: '2026-11-18', pay_date: '2026-11-20', files_due_overridden: false, approval_due_overridden: false, warnings: [] },
+  }) });
+  renderAt('client');
+  const section = (await screen.findByRole('heading', { name: 'Firm schedule dates' })).closest('section') as HTMLElement;
+  expect(within(section).getByText('Files due')).toBeTruthy();
+  expect(within(section).getByText('Mon, Nov 16, 2026')).toBeTruthy();
+  expect(within(section).getByText('Approve by')).toBeTruthy();
+  expect(within(section).getByText('Wed, Nov 18, 2026')).toBeTruthy();
+  expect(within(section).getByText('Pay date')).toBeTruthy();
+  expect(within(section).getByText(/Dates are Guam time \(ChST\)\. .*separate from IRS and Guam statutory tax deposit due dates/)).toBeTruthy();
+  // One column on a phone, three side by side from the sm breakpoint.
+  expect(section.querySelector('dl')?.className).toContain('sm:grid-cols-3');
+  expect(screen.getByText('This period opens for files on Nov 15, 2026.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Send/ })).toBeNull();
+  expect(screen.queryByLabelText(/Revel/)).toBeNull();
 });

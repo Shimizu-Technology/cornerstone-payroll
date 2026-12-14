@@ -11,6 +11,9 @@ module Api
 
         FEATURES = %i[stubs tax_forms profile_requests delivery_consent].freeze
 
+        # The app reads the terms status here to ask for acceptance.
+        skip_before_action :require_current_terms_acceptance!
+
         def show
           response.headers["Cache-Control"] = "no-store"
           features = CompanyFeatures.for(employee_access_context.company)
@@ -22,6 +25,7 @@ module Api
           if Timekeeping::PhoneClock.can_view?(link: @employee_link, user: current_user, impersonated: impersonated_session?)
             open_features[:phone_clock] = true
           end
+          open_features[:statement_email] = true if statement_email_open?
           task = W4HrTasks.current(@employee_link.employee) if open_features[:w4_drafts] && Current.view_as_grant.nil?
           render json: {
             first_name: employee_access_context.employee.first_name.to_s.squish.presence,
@@ -33,11 +37,23 @@ module Api
             demo: employee_access_context.company.demo?,
             features: open_features,
             **(task ? { w4_task: W4HrTasks.portal_status(task) } : {}),
+            **terms_status,
             **supervisor_workspace
           }
         end
 
         private
+
+        # The Terms and Privacy Notice in effect, and whether this link agreed
+        # to them. The app asks again when a new version takes effect. Not in a
+        # support view, which can't agree for the employee.
+        def terms_status
+          # A former employee isn't asked (EmployeePortal::BaseController).
+          return {} if impersonated_session? || @employee_link.nil? || @employee_link.former?
+
+          status = EmployeeTermsAcceptance.status(@employee_link)
+          status ? { terms: status } : {}
+        end
 
         # A time supervisor who also works here switches back to team review
         # with the same sign-in (#874). Never offered in a support view.
@@ -54,6 +70,14 @@ module Api
           "#{uri.scheme}://#{uri.authority}/supervisor" if uri.is_a?(URI::HTTP) && uri.host.present?
         rescue URI::InvalidURIError
           nil
+        end
+
+        # Email-to-self (#880): the worker's own link, never a support view.
+        def statement_email_open?
+          return false if impersonated_session? || Current.view_as_grant.present? || @employee_link.nil?
+
+          WorkerStatements.available?(@employee_link.company) && @employee_link.active? &&
+            WorkerStatements.current_worker?(@employee_link.employee)
         end
 
         # Profile cards close at a former link's original cutoff, even while a

@@ -652,6 +652,16 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to include("employee's record")
     end
+
+    it "refuses a turned-off login that never accepted its invite" do
+      managed_user.update_columns(active: false)
+      expect_any_instance_of(Api::V1::Admin::UsersController).not_to receive(:create_clerk_invitation)
+
+      post "/api/v1/admin/users/#{managed_user.id}/resend_invitation"
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("This login is turned off. Turn it on before resending the invite.")
+    end
   end
 
   # Organization admins can reset other people's two-step sign-in, so every

@@ -29,3 +29,11 @@
 
 en:
   hello: "Hello world"
+  activerecord:
+    attributes:
+      employee:
+        ssa_address_line1: "Address for SSA filing street address"
+        ssa_address_line2: "Address for SSA filing address line 2"
+      company:
+        ssa_address_line1: "Address for SSA filing street address"
+        ssa_address_line2: "Address for SSA filing address line 2"

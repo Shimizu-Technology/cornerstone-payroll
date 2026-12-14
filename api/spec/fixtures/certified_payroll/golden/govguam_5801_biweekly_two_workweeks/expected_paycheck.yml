@@ -1,0 +1,12 @@
+# Hand-computed in expected_workings.md (CALCULATION_DESIGN.md §7.12).
+A:
+  gross_pay: "82.22"
+  hours_worked: "5.00"
+  overtime_hours: "0.00"
+  lines:
+    - ["2026-06-08", "2.5000", "15.3333", "38.33", "1.1111", "2.78"]
+    - ["2026-06-15", "2.5000", "15.3333", "38.33", "1.1111", "2.78"]
+  earnings:
+    - [regular, "PROJ-G Technician", "5.00", "15.3333", "76.66"]
+    - [prevailing_wage_cash_fringe, "PROJ-G Technician cash fringe", "5.00", "1.1111", "5.56"]
+  approval: allowed

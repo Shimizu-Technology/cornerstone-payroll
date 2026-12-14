@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { ClerkInstanceContext } from '@clerk/shared/react';
-import { cleanup, fireEvent, render as renderBase, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render as renderBase, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ContextType, PropsWithChildren, ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +8,8 @@ import { ApiError, MFA_REQUIRED_EVENT } from '@/services/api';
 import { moduleSwitchesApi, type CompanyModule, type ModuleSwitchStatus } from '@/services/module-switches';
 import { CompanyModules } from './CompanyModules';
 
+const refreshCompanies = vi.hoisted(() => vi.fn());
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ refreshCompanies }) }));
 vi.mock('@/services/module-switches', () => ({
   moduleSwitchesApi: { get: vi.fn(), update: vi.fn(), previewCatchUp: vi.fn(), sendWithToken: vi.fn() },
 }));
@@ -18,6 +20,14 @@ const { getToken } = vi.hoisted(() => ({ getToken: vi.fn() }));
 vi.mock('@clerk/react', async (importOriginal) => ({
   ...await importOriginal<typeof import('@clerk/react')>(),
   useAuth: () => ({ getToken }),
+}));
+vi.mock('@/components/timekeeping/TimekeepingPolicySettingsCard', () => ({
+  TimekeepingPolicySettingsCard: ({ companyId, onWordingApprovalChange }: { companyId?: number; onWordingApprovalChange?: () => void }) => (
+    <div data-testid="timekeeping-policy-card">
+      {companyId}
+      <button type="button" onClick={onWordingApprovalChange}>Approval changed</button>
+    </div>
+  ),
 }));
 vi.mock('@/lib/useOptionalStepUpRequest', async () => ({
   useOptionalStepUpRequest: (await import('@/lib/useStepUpRequest')).useStepUpRequest,
@@ -88,6 +98,33 @@ describe('CompanyModules', () => {
     });
     expect(await screen.findByText('Staff checklists turned on.')).toBeTruthy();
     expect(screen.getByText(/Dec 2, 2026.*by Example Administrator/)).toBeTruthy();
+    // Menu hints (Time & shifts after the phone clock, for one) come from the companies list.
+    expect(refreshCompanies).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads the companies list after turning on the phone clock, so Time & shifts appears', async () => {
+    const phoneClock: CompanyModule = { ...off, key: 'timekeeping.phone_clock', label: 'Phone clock' };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [phoneClock] });
+    vi.mocked(moduleSwitchesApi.update).mockResolvedValue({ ...defaultStatus, modules: [{ ...phoneClock, on: true, latest_id: 9 }] });
+    const user = userEvent.setup();
+    render(<CompanyModules companyId={7} canManage />);
+    await user.click(await screen.findByRole('button', { name: 'Turn on Phone clock' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm turn on' }));
+    expect(await screen.findByText('Phone clock turned on.')).toBeTruthy();
+    expect(refreshCompanies).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows switch-on warnings in the turn-on form without blocking it', async () => {
+    const certified: CompanyModule = {
+      ...off, key: 'payroll.certified_payroll', label: 'Certified payroll',
+      activation_warnings: ['Pay periods on this schedule split workweeks. Overtime is checked across both payrolls.'],
+    };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [certified] });
+    const user = userEvent.setup();
+    render(<CompanyModules companyId={7} canManage />);
+    await user.click(await screen.findByRole('button', { name: 'Turn on Certified payroll' }));
+    expect(screen.getByText('Pay periods on this schedule split workweeks. Overtime is checked across both payrolls.')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Confirm turn on' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it.each(['Client', 'Cornerstone'])('requires selecting %s as the Guam new-hire report submitter before saving', async submitter => {
@@ -159,6 +196,45 @@ describe('CompanyModules', () => {
         pay_schedule: 27, counting_rule: 'Synthetic approval', earlier_terms: { 'Example Retirement': 'earlier_term_applies' },
       },
     });
+  });
+
+  it('shows the timekeeping policy beside Phone clock to staff who manage modules', async () => {
+    const phoneClock: CompanyModule = {
+      ...off, key: 'timekeeping.phone_clock', label: 'Phone clock',
+      activation_blocker: 'Phone clock is available for demo companies only during Phase 1.',
+    };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [phoneClock] });
+    render(<CompanyModules companyId={7} canManage />);
+    expect((await screen.findByTestId('timekeeping-policy-card')).textContent).toContain('7');
+    cleanup();
+
+    render(<CompanyModules companyId={7} canManage={false} />);
+    expect(await screen.findByText('Phone clock')).toBeTruthy();
+    expect(screen.queryByTestId('timekeeping-policy-card')).toBeNull();
+    cleanup();
+
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue(defaultStatus);
+    render(<CompanyModules companyId={7} canManage />);
+    expect(await screen.findByText('Staff checklists')).toBeTruthy();
+    expect(screen.queryByTestId('timekeeping-policy-card')).toBeNull();
+  });
+
+  it('refreshes Phone clock readiness after the wording approval is recorded or withdrawn', async () => {
+    const needed: CompanyModule = {
+      ...off, key: 'timekeeping.phone_clock', label: 'Phone clock',
+      activation_blocker: 'Record the client’s approval of the time clock rules and worker wording in Timekeeping policy before turning on Phone clock.',
+    };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValueOnce({ ...defaultStatus, modules: [needed] });
+    render(<CompanyModules companyId={7} canManage />);
+    expect(await screen.findByText(needed.activation_blocker as string)).toBeTruthy();
+
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValueOnce({ ...defaultStatus, modules: [{ ...needed, activation_blocker: null }] });
+    fireEvent.click(screen.getByRole('button', { name: 'Approval changed' }));
+
+    await waitFor(() => expect(screen.queryByText(needed.activation_blocker as string)).toBeNull());
+    expect(moduleSwitchesApi.get).toHaveBeenCalledTimes(2);
+    // The policy card stays mounted, so an approval in progress isn't lost.
+    expect(screen.getByTestId('timekeeping-policy-card')).toBeTruthy();
   });
 
   it('renders practice modules off without toggle controls', async () => {
@@ -407,13 +483,37 @@ describe('CompanyModules', () => {
         ...off,
         key: 'timekeeping.phone_clock',
         label: 'Phone clock',
-        activation_blocker: 'Phone clock is available for demo companies only during Phase 1.',
+        activation_blocker: 'This timekeeping module is available for demo companies only during Phase 1.',
       };
       vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [phoneClockBlocked] });
       render(<CompanyModules companyId={7} canManage />);
 
-      expect(await screen.findByText('Phone clock is available for demo companies only during Phase 1.')).toBeTruthy();
+      expect(await screen.findByText('This timekeeping module is available for demo companies only during Phase 1.')).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Turn on Phone clock' })).toBeNull();
+    });
+
+    it('renders "paid on period end" for remittance readiness when days after period end is 0', async () => {
+      const remittanceZero: CompanyModule = {
+        ...off,
+        key: 'payroll.remittance_estimates',
+        label: 'Remittance estimates',
+        remittance_readiness: {
+          schedule_id: 31,
+          schedule_frequency: 'semimonthly',
+          pay_date_rule: 'days_after_period_end',
+          pay_date_offset_days: 0,
+          statutory_cap_warning: false,
+          recipients: [],
+          generic_order_recipients: [],
+        },
+      };
+      vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [remittanceZero] });
+      const user = userEvent.setup();
+      render(<CompanyModules companyId={7} canManage />);
+
+      await user.click(await screen.findByRole('button', { name: 'Turn on Remittance estimates' }));
+      expect(screen.getByText('Confirmed semimonthly schedule · paid on period end')).toBeTruthy();
+      expect(screen.queryByText(/payday 0 days after period end/)).toBeNull();
     });
   });
 });

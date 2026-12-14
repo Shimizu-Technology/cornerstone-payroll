@@ -1,4 +1,4 @@
-import api from '@/services/api';
+import api, { ApiError } from '@/services/api';
 import type { AttendanceSummary } from '@/services/timekeeping-schedule';
 
 export type ShiftReviewStatus = 'pending' | 'approved' | 'denied' | 'needs_correction';
@@ -20,9 +20,29 @@ export interface TimekeepingShiftPunch {
   work_date: string;
   timezone: string;
   notes: string | null;
+  location_check?: TimekeepingLocationCheck | null;
+}
+
+/** p3.03: the stored result of a phone clock-in location check, never coordinates. */
+export interface TimekeepingLocationCheck {
+  result: 'inside' | 'outside' | 'refused' | 'unavailable' | 'no_site_pin';
+  decision: 'allowed' | 'allowed_flagged' | 'blocked';
+  reason: string | null;
+  site_name: string | null;
+  radius_meters: number | null;
+  distance_meters: number | null;
+  accuracy_meters: number | null;
+}
+
+/** A clock-in the site location rules refused, shown beside a location-blocked recovery. */
+export interface TimekeepingLocationBlockAttempt {
+  attempted_at: string;
+  code: string;
+  location_check: TimekeepingLocationCheck | null;
 }
 
 export interface TimekeepingShiftBreak {
+  minimum_unpaid_meal_seconds?: number;
   id: string;
   break_type: string;
   status: string;
@@ -37,9 +57,14 @@ export interface TimekeepingShiftBreak {
 export interface TimekeepingShiftExceptionItem {
   id: string;
   shift_id?: string;
-  exception_type: 'meal_waiver' | 'split_shift_emergency';
+  exception_type:
+    | 'meal_waiver'
+    | 'split_shift_emergency'
+    | 'long_break_review'
+    | 'stale_shift_review'
+    | 'late_delivery_review';
   authority_kind: 'worker_report' | 'employer_attestation';
-  capture_channel: string;
+  capture_channel: 'phone' | 'manual_recovery' | 'employer_review' | 'kiosk';
   work_date: string;
   related_shift_id: string | null;
   worker_consented: boolean;
@@ -48,8 +73,10 @@ export interface TimekeepingShiftExceptionItem {
   reason: string;
   evidence_summary: string;
   recorded_at: string;
-  actor_user_id: number;
+  // Null for kiosk rows, which read as their tablet through actor_label.
+  actor_user_id: number | null;
   actor_name: string | null;
+  actor_label?: string | null;
 }
 
 export interface TimekeepingShiftRecoveryEvent {
@@ -67,7 +94,7 @@ export interface TimekeepingShiftCorrectionItem {
   shift_id: string;
   revision_number: number;
   supersedes_correction_id: string | null;
-  review_group_id: number;
+  review_group_id: number | null;
   actor_user_id: number;
   actor_name: string | null;
   corrected_clocked_in_at: string;
@@ -122,15 +149,21 @@ export interface TimekeepingShiftReviewDecisionItem {
   supersedes_decision_id: string | null;
   shift_correction_id: string | null;
   target_source_revision: number;
-  review_group_id: number;
+  review_group_id: number | null;
   actor_user_id: number;
   actor_name: string | null;
   review_status: ShiftDecisionStatus;
   overtime_authorization_status: OvertimeAuthorizationStatus;
   compensable_worked_seconds: number;
-  reason: string;
+  reason: string | null;
   decided_at: string;
   metadata: Record<string, unknown>;
+}
+
+export interface TimekeepingReapprovalReason {
+  summary: string;
+  changes: string[];
+  caused_by: string[];
 }
 
 export interface TimekeepingSourceRevision {
@@ -150,6 +183,41 @@ export interface TimekeepingSourceRevision {
   revision_token: string;
 }
 
+/** The system's record of a shift it closed after 12 hours open (p2.09). */
+export interface TimekeepingShiftAutoClosure {
+  id: string;
+  author: 'system';
+  prior_status: 'working' | 'on_break';
+  threshold_hours: number;
+  original_clocked_in_at: string;
+  closed_at: string;
+  detected_at: string;
+  required_details_missing: boolean;
+  missing_details: string[];
+  period_locked: boolean;
+  reason: string;
+}
+
+export interface TimekeepingLockedPeriodRef {
+  id: string;
+  starts_on: string;
+  ends_on: string;
+}
+
+/** One entry in a shift's full history, oldest first (p2.09). */
+export interface TimekeepingShiftHistoryEvent {
+  kind: 'clock_in' | 'clock_out' | 'recovery' | 'auto_close' | 'correction' | 'decision';
+  occurred_at: string | null;
+  actor: string;
+  channel: string;
+  reason: string | null;
+  summary: string;
+  locked_period_override?: boolean;
+}
+
+export type ReviewQueueFlag = 'all' | 'auto_closed' | 'stuck' | 'unscheduled' | 'staff_assisted' | 'exceptions' | 'overtime';
+export type ReviewQueueSort = 'newest' | 'oldest';
+
 export interface TimekeepingShiftReviewItem {
   id: string;
   clock_subject_id: string;
@@ -166,6 +234,8 @@ export interface TimekeepingShiftReviewItem {
   has_exceptions: boolean;
   /** Attendance evidence from clock-in (p2.08); absent for older shifts. */
   attendance?: AttendanceSummary | null;
+  location_flagged?: boolean;
+  location_block_attempts?: TimekeepingLocationBlockAttempt[];
   original: {
     clocked_in_at: string;
     clocked_out_at: string | null;
@@ -231,7 +301,18 @@ export interface TimekeepingShiftReviewItem {
   long_break_corrections?: TimekeepingLongBreakCorrectionSource[];
   decisions: TimekeepingShiftReviewDecisionItem[];
   current_decision: TimekeepingShiftReviewDecisionItem | null;
+  /**
+   * Set when an earlier approval no longer covers this shift: what changed,
+   * and which other shift caused it. Plain English, ready to show.
+   */
+  reapproval_reason?: TimekeepingReapprovalReason | null;
   source_revision: TimekeepingSourceRevision;
+  auto_closure?: TimekeepingShiftAutoClosure | null;
+  /** Still open past the 12-hour mark. */
+  stuck?: boolean;
+  period_lock?: TimekeepingLockedPeriodRef | null;
+  /** Present on the shift detail only. */
+  history?: TimekeepingShiftHistoryEvent[] | null;
 }
 
 export interface TimekeepingReviewWorkspace {
@@ -247,9 +328,50 @@ export interface TimekeepingReviewWorkspace {
     needs_correction_count: number;
     exceptions_count: number;
     overtime_flagged_count: number;
+    auto_closed_count?: number;
+    stuck_count?: number;
+    period_locked_count?: number;
   };
+  filters?: { flag: ReviewQueueFlag; sort: ReviewQueueSort };
+  /** The reviewer may change locked time with an acknowledged override (organization admins). */
+  can_correct_locked_time?: boolean;
+  stuck_after_hours?: number;
   shifts: TimekeepingShiftReviewItem[];
   pagination?: { next_cursor: string | null };
+}
+
+export interface BulkDecisionResult {
+  shift_id: string;
+  outcome: 'saved' | 'replayed' | 'refused';
+  decision_id?: string | null;
+  decision_number?: number | null;
+  review_status?: ShiftDecisionStatus | null;
+  revision_token?: string | null;
+  code?: string;
+  message?: string;
+  details?: Record<string, unknown>;
+}
+
+export interface BulkDecisionResponse {
+  action: 'bulk_decide';
+  action_key: string;
+  review_status: 'approved' | 'needs_correction';
+  summary: { requested: number; saved: number; replayed: number; refused: number };
+  results: BulkDecisionResult[];
+}
+
+export interface BulkDecisionItem {
+  shift_id: string;
+  expected_correction_revision: number;
+  expected_decision_number: number;
+  expected_revision_token: string;
+}
+
+/** The refusal code in an API error body, such as period_locked. */
+export function reviewErrorCode(err: unknown): string | null {
+  if (!(err instanceof ApiError) || !err.data || typeof err.data !== 'object') return null;
+  const code = (err.data as Record<string, unknown>).code;
+  return typeof code === 'string' ? code : null;
 }
 
 export function formatSecondsAsHours(seconds: number | null | undefined): string {
@@ -265,7 +387,7 @@ export function generateReviewActionKey(prefix: string): string {
 }
 
 /** Staff review lives under /admin; a company-scoped time supervisor's under /supervisor (#874). */
-export type TimekeepingReviewsBase = '/admin' | '/supervisor';
+export type TimekeepingReviewsBase = '/admin' | '/supervisor' | '/client';
 
 export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
   return {
@@ -274,6 +396,8 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
       employee_id?: number | string;
       status?: string;
       exceptions_only?: boolean;
+      flag?: ReviewQueueFlag;
+      sort?: ReviewQueueSort;
       work_date_from?: string;
       work_date_to?: string;
       cursor?: string;
@@ -283,6 +407,8 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
       if (filters?.employee_id) query.set('employee_id', String(filters.employee_id));
       if (filters?.status && filters.status !== 'all') query.set('status', filters.status);
       if (filters?.exceptions_only) query.set('exceptions_only', 'true');
+      if (filters?.flag && filters.flag !== 'all') query.set('flag', filters.flag);
+      if (filters?.sort && filters.sort !== 'newest') query.set('sort', filters.sort);
       if (filters?.work_date_from) query.set('work_date_from', filters.work_date_from);
       if (filters?.work_date_to) query.set('work_date_to', filters.work_date_to);
       if (filters?.cursor) query.set('cursor', filters.cursor);
@@ -291,7 +417,15 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
     },
 
     getShiftDetail: (shiftId: string | number) =>
-      api.get<{ shift: TimekeepingShiftReviewItem }>(`${base}/timekeeping_reviews/shifts/${shiftId}`),
+      api.get<{ shift: TimekeepingShiftReviewItem; can_correct_locked_time?: boolean }>(`${base}/timekeeping_reviews/shifts/${shiftId}`),
+
+    /** One reason for every selected shift; each row reports its own outcome. */
+    bulkDecide: (payload: {
+      action_key: string;
+      review_status: 'approved' | 'needs_correction';
+      reason: string;
+      items: BulkDecisionItem[];
+    }) => api.post<BulkDecisionResponse>(`${base}/timekeeping_reviews/bulk_decisions`, payload),
 
     createDecision: (
       shiftId: string | number,
@@ -299,10 +433,13 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
         action_key: string;
         review_status: ShiftDecisionStatus;
         overtime_authorization_status?: OvertimeAuthorizationStatus;
-        reason: string;
+        reason?: string | null;
         expected_correction_revision: number;
         expected_decision_number: number;
         expected_revision_token: string;
+        /** Confirms correcting time that a saved hours export covers. */
+        export_acknowledged?: boolean;
+        locked_period_override?: boolean;
       },
     ) =>
       api.post<{
@@ -324,6 +461,9 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
         expected_correction_revision: number;
         expected_decision_number: number;
         expected_revision_token: string;
+        /** Confirms correcting time that a saved hours export covers. */
+        export_acknowledged?: boolean;
+        locked_period_override?: boolean;
       },
     ) =>
       api.post<{
@@ -352,4 +492,5 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
 }
 
 export const timekeepingReviewsApi = createTimekeepingReviewsApi('/admin');
+export const clientTimekeepingReviewsApi = createTimekeepingReviewsApi('/client');
 export type TimekeepingReviewsApi = ReturnType<typeof createTimekeepingReviewsApi>;

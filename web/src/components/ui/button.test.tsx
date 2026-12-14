@@ -35,3 +35,14 @@ it('mounts an empty polite live region before work starts and keeps its sizing c
   expect(screen.getByRole('status')).toBe(status);
   expect(status.lastElementChild?.textContent).toBe('Calculating payroll for 52 employees…');
 });
+
+it('stays on one line by default and wraps a long label only when asked', () => {
+  const view = render(<Button>Record decision</Button>);
+  const button = screen.getByRole('button', { name: 'Record decision' });
+  expect(button.classList.contains('whitespace-nowrap')).toBe(true);
+  expect(button.classList.contains('whitespace-normal')).toBe(false);
+  view.rerender(<Button wrap>Record decision</Button>);
+  expect(button.classList.contains('whitespace-normal')).toBe(true);
+  expect(button.classList.contains('whitespace-nowrap')).toBe(false);
+  expect(button.hasAttribute('wrap')).toBe(false);
+});

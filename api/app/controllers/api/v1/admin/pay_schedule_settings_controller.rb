@@ -5,7 +5,9 @@ module Api
     module Admin
       class PayScheduleSettingsController < BaseController
         def show
-          render json: current_payload
+          render json: current_payload(preview_effective_on: parsed_preview_effective_on)
+        rescue Date::Error, ArgumentError, TypeError => e
+          render json: { error: "Invalid effective date: #{e.message}" }, status: :unprocessable_entity
         end
 
         def update
@@ -14,31 +16,79 @@ module Api
             actor: current_user,
             effective_on: Date.iso8601(settings_params.fetch(:effective_on)),
             schedule_attributes: schedule_params,
-            workweek_attributes: workweek_params
+            workweek_attributes: workweek_params,
+            payday_non_business_day_rule: payday_non_business_day_rule_param,
+            operating_profile_lock_version: parsed_operating_profile_lock_version
           )
 
           render json: schedule ? payload(schedule, workweek) : current_payload
         rescue KeyError, Date::Error, ArgumentError, TypeError => e
           render json: { error: "Invalid effective date: #{e.message}" }, status: :unprocessable_entity
-        rescue CompanyPayScheduleChangeService::ChangeError => e
+        rescue CompanyPayScheduleChangeService::ChangeError, ClientOperatingProfiles::UpdateService::Invalid => e
           render json: { error: e.message }, status: :unprocessable_entity
+        rescue ClientOperatingProfiles::UpdateService::Forbidden => e
+          render json: { error: e.message }, status: :forbidden
+        rescue ClientOperatingProfiles::UpdateService::Conflict => e
+          render json: { error: e.message }, status: :conflict
         rescue ActiveRecord::RecordInvalid => e
           render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
         end
 
+        # GET /api/v1/admin/pay_schedule_settings/payday_calendar?year=2027
+        # The year's paydays on the schedule in effect at the year's start (or
+        # today's), after the company's weekend and holiday rule, with the pay
+        # count and the 27th-check flag.
+        def payday_calendar
+          year = Integer(params[:year].presence || PayrollBusinessClock.today.year.to_s, 10)
+          schedule = CompanyPaySchedule.for_date(current_company_id, Date.new(year, 1, 1)) || current_schedule
+          return render json: { payday_calendar: nil, reason: "No automatic pay schedule is set up." } unless automatic?(schedule)
+
+          render json: { payday_calendar: PaydayRule.year_calendar(schedule, year).merge(schedule_id: schedule.id,
+            schedule_effective_on: schedule.effective_on.iso8601, schedule_ends_on: schedule.ends_on&.iso8601) }
+        rescue ArgumentError, TypeError, KeyError
+          render json: { error: "Enter a valid year." }, status: :unprocessable_entity
+        rescue BusinessCalendar::UnsupportedYearError => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        end
+
+        # GET /api/v1/admin/pay_schedule_settings/payday_proposal?start_date=…&end_date=…
+        # The pay date the company's rule proposes for one regular period.
+        def payday_proposal
+          start_date = Date.iso8601(params.require(:start_date))
+          end_date = Date.iso8601(params.require(:end_date))
+          schedule = CompanyPaySchedule.for_date(current_company_id, start_date)
+          decision = PaydayRule.decide_for(schedule, end_date)
+          return render json: { payday_decision: nil } unless decision
+
+          # Each period in the year uses its own effective settings, as payday_calendar does.
+          calendar = PaydayRule.year_calendar(schedule, decision.pay_on.year)
+          render json: { payday_decision: decision.as_json, pay_count: calendar.slice(:year, :count, :expected_count, :flags) }
+        rescue ActionController::ParameterMissing, Date::Error, TypeError
+          render json: { error: "Enter valid start and end dates." }, status: :unprocessable_entity
+        rescue BusinessCalendar::UnsupportedYearError
+          render json: { payday_decision: decision&.as_json, pay_count: nil }
+        end
+
         private
 
-        def current_payload
+        def automatic?(schedule)
+          schedule && !schedule.manual_dates? && schedule.pay_date_rule != "manual"
+        end
+
+        def current_payload(preview_effective_on: nil)
           upcoming = current_company.company_pay_schedules.where(effective_on: (configuration_date + 1)..).order(:effective_on).first
-          payload(current_schedule, current_workweek, upcoming: upcoming)
+          payload(current_schedule, current_workweek, upcoming: upcoming, preview_effective_on: preview_effective_on)
         end
 
         def settings_params
           params.require(:pay_schedule_settings).permit(
-            :effective_on, :workweek_only,
-            pay_schedule: [ :frequency, :period_rule, :period_start_weekday, :period_anchor_date, :pay_date_rule, :pay_date_offset_days,
+            :effective_on, :workweek_only, :payday_non_business_day_rule, :operating_profile_lock_version,
+            pay_schedule: [ :frequency, :period_rule, :period_start_weekday, :period_anchor_date,
+                            :semimonthly_weekday, :semimonthly_first_ordinal, :semimonthly_second_ordinal,
+                            :pay_date_rule, :pay_date_offset_days,
                             :payroll_cutoff_days_before, :payroll_cutoff_at_minutes, :time_tracking_cutoff_rule,
-                            :time_tracking_cutoff_days, :timezone, :notes, :payday_exception_reason, :payday_exception_ends_on ],
+                            :time_tracking_cutoff_days, :timezone, :notes, :payday_exception_reason, :payday_exception_ends_on,
+                            :client_files_due_days_before_payday, :client_approval_due_days_before_payday ],
             workweek: [ :starts_on_weekday, :starts_at_minutes, :timezone, :notes,
                         :weekly_overtime_threshold_hours, :daily_overtime_threshold_hours ]
           )
@@ -46,7 +96,7 @@ module Api
 
         def schedule_params
           if ActiveModel::Type::Boolean.new.cast(settings_params[:workweek_only])
-            if settings_params.key?(:pay_schedule)
+            if settings_params.key?(:pay_schedule) || settings_params[:payday_non_business_day_rule].present?
               raise CompanyPayScheduleChangeService::ChangeError, "A workweek-only confirmation cannot include payroll schedule changes."
             end
 
@@ -54,6 +104,26 @@ module Api
           end
 
           settings_params.fetch(:pay_schedule).to_h.symbolize_keys
+        end
+
+        def payday_non_business_day_rule_param
+          settings_params[:payday_non_business_day_rule].presence
+        end
+
+        def parsed_operating_profile_lock_version
+          raw = settings_params[:operating_profile_lock_version]
+          return nil if raw.nil? || raw == ""
+
+          Integer(raw.to_s, 10)
+        rescue ArgumentError, TypeError
+          raise ClientOperatingProfiles::UpdateService::Invalid, "Provide a valid lock_version."
+        end
+
+        def parsed_preview_effective_on
+          raw = params[:effective_on].presence
+          return nil unless raw
+
+          Date.iso8601(raw.to_s)
         end
 
         def workweek_params
@@ -72,15 +142,98 @@ module Api
           PayrollBusinessClock.today
         end
 
-        def payload(schedule, workweek, upcoming: nil)
+        def payload(schedule, workweek, upcoming: nil, preview_effective_on: nil)
+          firm_ops = ModuleSwitch.on?(current_company, ModuleSwitch::FIRM_OPS_KEY)
+          history_cutoff = preview_effective_on || schedule&.effective_on || upcoming&.effective_on || configuration_date
           {
             pay_schedule_settings: {
               aire_connected: current_company.time_tracking_sources.active.exists?(source_type: "aire_services"),
               pay_schedule: serialize_schedule(schedule),
               upcoming_pay_schedule: upcoming && serialize_schedule(upcoming),
-              workweek: serialize_workweek(workweek)
+              workweek: serialize_workweek(workweek),
+              firm_ops_enabled: firm_ops,
+              firm_deadline_defaults: {
+                client_files_due_days_before_payday: PayrollOperationalDeadlines::DEFAULT_FILES_DUE_DAYS_BEFORE_PAYDAY,
+                client_approval_due_days_before_payday: PayrollOperationalDeadlines::DEFAULT_APPROVAL_DUE_DAYS_BEFORE_PAYDAY,
+                max_days_before_payday: PayrollOperationalDeadlines::MAX_DAYS_BEFORE_PAYDAY
+              },
+              next_firm_schedule: (next_firm_schedule if firm_ops),
+              payday_rule: payday_rule_payload(on: payday_rule_effective_date(schedule)),
+              payday_rule_at_effective_on: (payday_rule_payload(on: preview_effective_on) if preview_effective_on),
+              operating_profile_lock_version: operating_profile_lock_version,
+              suggested_period: suggested_period_payload(schedule),
+              open_calculated_history_runs: open_calculated_history_runs_payload(history_cutoff)
             }
           }
+        end
+
+        # The next scheduled cycle's firm dates (Files due, Approve by, Pay
+        # date). Manual schedules have no derived next cycle, so none is shown.
+        def next_firm_schedule
+          catalog = PayrollSubmissions::Catalog.new(company: current_company, today: configuration_date)
+          entry = catalog.next_scheduled_entry(on_or_after: configuration_date)
+          return unless entry
+
+          saved = PayrollSubmissionPeriod.find_by(company_id: current_company.id, start_date: entry.start_date, end_date: entry.end_date)
+          entry.record ||= saved
+          pay_date = catalog.pay_date_for(entry)
+          return unless pay_date
+
+          deadlines = PayrollOperationalDeadlines.call(end_date: entry.end_date, pay_date: pay_date,
+            schedule: entry.schedule, files_due_on: saved&.files_due_on, approval_due_on: saved&.approval_due_on)
+          { start_date: entry.start_date, end_date: entry.end_date }.merge(deadlines.as_json)
+        end
+
+        # The company's weekend and holiday payday rule, set on the operating
+        # profile (firm default with a company override).
+        def payday_rule_payload(on: configuration_date)
+          rule, calendar = PaydayRule.settings_for(current_company, on: on)
+          { rule: rule, rule_label: PaydayRule::RULE_LABELS.fetch(rule), calendar: calendar }
+        end
+
+        def payday_rule_effective_date(schedule)
+          return configuration_date unless schedule&.nth_weekday_schedule?
+
+          [ configuration_date, schedule.effective_on ].compact.max
+        end
+
+        def operating_profile_lock_version
+          current_company.client_operating_profiles.history_order.limit(1).pick(:lock_version) || 0
+        end
+
+        def suggested_period_payload(schedule)
+          return nil unless schedule&.nth_weekday_schedule?
+
+          reference = [ configuration_date, schedule.effective_on ].compact.max
+          entry = PayrollSubmissions::Catalog.new(company: current_company, today: configuration_date)
+            .next_scheduled_entry(on_or_after: reference)
+          return nil unless entry
+
+          {
+            start_date: entry.start_date.iso8601,
+            end_date: entry.end_date.iso8601,
+            pay_date: entry.pay_date&.iso8601
+          }
+        end
+
+        # Non-retired, uncommitted calculated regular runs that should be
+        # recorded as prior-provider history before live payroll begins.
+        def open_calculated_history_runs_payload(cutoff_date)
+          scope = current_company.pay_periods
+            .where(status: "calculated", committed_at: nil, cycle: "regular", run_purpose: "regular",
+              correction_status: [ nil, "correction" ], parallel_run: false, test_workspace_role: nil)
+          scope = scope.where("start_date < ?", cutoff_date) if cutoff_date
+          scope
+            .order(:end_date, :id)
+            .pluck(:id, :start_date, :end_date, :pay_date)
+            .map do |id, start_date, end_date, pay_date|
+              {
+                id: id,
+                start_date: start_date.iso8601,
+                end_date: end_date.iso8601,
+                pay_date: pay_date.iso8601
+              }
+            end
         end
 
         def serialize_schedule(schedule)
@@ -94,10 +247,12 @@ module Api
             effective_on: configuration_date
           )
           schedule.as_json(only: [
-            :id, :frequency, :period_rule, :period_start_weekday, :period_anchor_date, :pay_date_rule,
-            :pay_date_offset_days, :payroll_cutoff_days_before, :payroll_cutoff_at_minutes,
+            :id, :frequency, :period_rule, :period_start_weekday, :period_anchor_date,
+            :semimonthly_weekday, :semimonthly_first_ordinal, :semimonthly_second_ordinal,
+            :pay_date_rule, :pay_date_offset_days, :payroll_cutoff_days_before, :payroll_cutoff_at_minutes,
             :time_tracking_cutoff_rule, :time_tracking_cutoff_days, :timezone, :source, :confirmation_status,
-            :confirmed_at, :effective_on, :ends_on, :notes, :payday_exception_reason, :payday_exception_ends_on
+            :confirmed_at, :effective_on, :ends_on, :notes, :payday_exception_reason, :payday_exception_ends_on,
+            :client_files_due_days_before_payday, :client_approval_due_days_before_payday
           ])
         end
 

@@ -22,6 +22,16 @@ export const SETTING_VALUE_LABELS: Record<string, Record<string, string>> = {
     flat_rate: 'Flat supplemental rate',
     aggregate: 'Aggregate with regular pay',
   },
+  'payday.non_business_day_rule': {
+    keep_in_calendar_year: 'Previous business day, keeping the pay count in the calendar year (recommended)',
+    previous_business_day: 'Previous business day',
+    next_business_day: 'Next business day, within 7 days of the period end',
+    no_shift: 'Keep the scheduled date',
+  },
+  'payday.calendar': {
+    fed_and_guam: 'Federal Reserve and Guam holidays',
+    fed_only: 'Federal Reserve holidays only',
+  },
 };
 
 const BOOLEAN_LABELS: Record<string, [string, string]> = {
@@ -47,7 +57,7 @@ export const PROVENANCE_LABELS: Record<ProvenanceKey, string> = {
   plan: 'Plan default',
   firm: 'Firm default',
   client: 'Client override',
-  legacy_pinned: 'Legacy pinned',
+  legacy_pinned: 'Pinned to client',
 };
 
 const PROVENANCE_HELP: Record<ProvenanceKey, string> = {
@@ -72,4 +82,9 @@ export const PROVENANCE_VARIANT: Record<ProvenanceKey, 'default' | 'info' | 'war
 
 export function provenanceHelp(key: ProvenanceKey): string {
   return PROVENANCE_HELP[key] ?? '';
+}
+
+/** Where a setting's value comes from, in this app's words rather than the API's label. */
+export function provenanceLabel(setting: { provenance: string; provenance_key: ProvenanceKey }): string {
+  return PROVENANCE_LABELS[setting.provenance_key] ?? setting.provenance;
 }

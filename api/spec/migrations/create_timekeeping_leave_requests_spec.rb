@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261208050000_create_timekeeping_leave_requests")
+require Rails.root.join("db/migrate/20261214180500_create_timekeeping_leave_requests")
 
 RSpec.describe CreateTimekeepingLeaveRequests do
   let(:organization) { create(:organization) }

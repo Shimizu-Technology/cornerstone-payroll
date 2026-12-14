@@ -1,0 +1,121 @@
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router';
+import { Button } from '@/components/ui/button';
+import { useLiveRefresh } from '@/hooks/useLiveRefresh';
+import {
+  employeeAppRolloutApi, formatEmployeeAppDate, inviteOutcomeMessage, type InviteBatch,
+} from '@/services/employee-app-rollout-api';
+
+const POLL_MS = 3_000;
+const textLink = 'inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline underline-offset-2 [overflow-wrap:anywhere]';
+const problem = (outcome: InviteBatch['results'][number]['outcome']) => outcome === 'error' || outcome === 'failed' || outcome === 'skipped';
+
+// A group of email invites going out in the background. While it runs, the
+// page checks its progress every few seconds; when it ends, the rollout
+// reloads so everyone's status is current.
+export function InviteGroupProgress({ batch: initial, companyId, audience, recordPath, onFinished, onHide }: {
+  batch: InviteBatch;
+  companyId: number;
+  audience: 'admin' | 'client';
+  recordPath: (employeeId: number) => string;
+  onFinished: (batch: InviteBatch) => void;
+  onHide: () => void;
+}) {
+  const [batch, setBatch] = useState(initial);
+  const finishedRef = useRef(initial.state !== 'running');
+  useEffect(() => { setBatch(initial); finishedRef.current = initial.state !== 'running'; }, [initial]);
+
+  useLiveRefresh({
+    intervalMs: POLL_MS,
+    enabled: batch.state === 'running',
+    resetKey: batch.id,
+    onRefresh: async (signal) => {
+      const { data } = await employeeAppRolloutApi(companyId, audience).group(batch.id, signal);
+      setBatch(data);
+      if (data.state !== 'running' && !finishedRef.current) {
+        finishedRef.current = true;
+        onFinished(data);
+      }
+    },
+  });
+
+  const resend = batch.operation === 'resend';
+  const problems = batch.results.filter((row) => problem(row.outcome));
+  const skipped = batch.results.filter((row) => row.outcome === 'already_sent');
+  const others = batch.results.filter((row) => !problem(row.outcome) && row.outcome !== 'already_sent');
+  const sentShown = others.length < batch.sent ? `${others.length} most recent shown` : null;
+  const percent = batch.total ? Math.round((batch.done / batch.total) * 100) : 100;
+  const heading = batch.state === 'running'
+    ? (resend ? 'Resending invites' : 'Sending invites')
+    : batch.state === 'stopped' ? 'These invites stopped before they finished' : (resend ? 'Resends finished' : 'Invites finished');
+
+  return (
+    <section aria-label="Invite progress" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 space-y-1">
+          <h3 className="font-semibold text-neutral-950">{heading}</h3>
+          <p className="text-sm text-neutral-600">
+            {batch.started_by ? `Started by ${batch.started_by}, ` : 'Started '}{formatEmployeeAppDate(batch.started_at, true)} (Guam time).
+            {batch.state === 'running' && ' You can leave this page. Invites keep going.'}
+          </p>
+        </div>
+        {batch.state !== 'running' && <Button type="button" variant="ghost" size="sm" onClick={onHide}>Hide</Button>}
+      </div>
+      <div className="space-y-1.5">
+        <div role="progressbar" aria-label={heading} aria-valuemin={0} aria-valuemax={batch.total} aria-valuenow={batch.done}
+          className="h-2 overflow-hidden rounded-full bg-neutral-100">
+          <div className="h-full rounded-full bg-primary-600 transition-[width] duration-300 ease-out motion-reduce:transition-none" style={{ width: `${percent}%` }} />
+        </div>
+        <p role="status" aria-live="polite" className="text-sm text-neutral-800">
+          <span className="tabular-nums">{batch.done}</span> of <span className="tabular-nums">{batch.total}</span> done
+          {' · '}<span className="tabular-nums">{batch.sent}</span> sent
+          {(batch.already_sent ?? 0) > 0 && <> · <span className="tabular-nums">{batch.already_sent}</span> skipped</>}
+          {batch.problems > 0 && <> · <span className="tabular-nums text-danger-700">{batch.problems}</span> need a look</>}
+        </p>
+        {batch.state === 'stopped' && (
+          <p className="text-sm text-neutral-700">
+            {batch.total - batch.done} {batch.total - batch.done === 1 ? 'person didn’t' : 'people didn’t'} get an invite yet.
+            Use the same button again to send the rest. Anyone who got an invite in the last hour is skipped.
+          </p>
+        )}
+      </div>
+      {problems.length > 0 && (
+        <div className="space-y-1">
+          <h4 className="text-sm font-semibold text-neutral-900">Need a look ({problems.length})</h4>
+          <ResultList rows={problems} recordPath={recordPath} tone="problem" />
+        </div>
+      )}
+      {skipped.length > 0 && (
+        <details className="rounded-xl border border-neutral-200 px-3">
+          <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-neutral-800">Skipped ({skipped.length})</summary>
+          <ResultList rows={skipped} recordPath={recordPath} tone="ok" />
+        </details>
+      )}
+      {others.length > 0 && (
+        <details className="rounded-xl border border-neutral-200 px-3">
+          <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-neutral-800">
+            {resend ? 'Resent' : 'Sent'} ({batch.sent}){sentShown && <span className="font-normal text-neutral-600">, {sentShown}</span>}
+          </summary>
+          <ResultList rows={others} recordPath={recordPath} tone="ok" />
+        </details>
+      )}
+    </section>
+  );
+}
+
+function ResultList({ rows, recordPath, tone }: {
+  rows: InviteBatch['results'];
+  recordPath: (employeeId: number) => string;
+  tone: 'problem' | 'ok';
+}) {
+  return (
+    <ul className="max-h-64 divide-y divide-neutral-100 overflow-y-auto">
+      {rows.map((row) => (
+        <li key={row.id} className="py-1.5 text-sm [overflow-wrap:anywhere]">
+          <Link className={textLink} to={recordPath(row.id)}>{row.name}</Link>
+          <p className={tone === 'problem' ? 'text-danger-700' : 'text-neutral-600'}>{inviteOutcomeMessage(row)}</p>
+        </li>
+      ))}
+    </ul>
+  );
+}

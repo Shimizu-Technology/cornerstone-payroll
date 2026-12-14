@@ -22,8 +22,10 @@ module Timekeeping
         scope: "Their own records at this company",
         can: [
           "Clock in and out on their phone or the site kiosk",
+          "Change their own time clock PIN in the employee app",
           "See their own shifts, schedule, pay statements and tax forms in the employee app",
-          "Ask for time off, cancel a request while it waits for review, and see each decision and its reason"
+          "Ask for time off, cancel a request while it waits for review, and see each decision and its reason",
+          "Email one of their own pay stubs to their own verified email, or ask for one at the site kiosk"
         ],
         cannot: [
           "See anyone else's time, pay or personal details",
@@ -39,17 +41,25 @@ module Timekeeping
           "See hours and break details for those shifts",
           "Approve or decline leave requests from workers in their review groups, undo their own decision " \
             "within 15 minutes, or change a decision with a reason",
+          "See the company's site location rules for phone clock-ins, and the location result on each shift they review",
+          "Download team hours (PDF and CSV, with no pay data) and see team shift activity for those review groups",
+          "Unlock a team member's time clock number, or give them a new time clock PIN",
+          "Send a current team member a link to their own pay stub, only to the email on that person's record, " \
+            "and close their pay stub requests from the kiosk with a reason",
           "Open their own employee view with the same sign-in, if they also work here"
         ],
         cannot: [
           "See coworkers' pay rates, wages, pay statements, Social Security numbers, bank or tax details",
           "Open payroll registers or pay reports, or export pay data",
-          "See the company's record activity history",
+          "See the company's payroll record activity history, or any download but their own",
           "Approve, calculate, commit or void payroll",
-          "Change company settings, users, plans, module switches or tax filings",
+          "Change company settings, users, plans, module switches, site location rules or tax filings",
           "Open any other company",
           "Change the weekly schedule or clear scheduled shifts",
-          "Approve, deny or correct their own shifts, or decide their own leave requests (another authorized reviewer handles those)"
+          "Approve, deny or correct their own shifts, or decide their own leave requests (another authorized reviewer handles those)",
+          "See or reset anyone's time clock PIN outside their review groups, or reset their own here",
+          "See the pay stub, its amounts or the link they send, choose or change where it goes, " \
+            "or send pay stubs to anyone outside their review groups or to themselves"
         ]
       },
       {
@@ -73,6 +83,7 @@ module Timekeeping
         can: [
           "Run payroll and manage employee records for assigned companies",
           "Review team shifts in review groups they are assigned to",
+          "Download hours exports and see timekeeping activity history for the whole company, including shifts with no review group",
           "Decide leave requests for any worker at companies they configure, and build the weekly schedule " \
             "where they administer the company"
         ],

@@ -633,6 +633,46 @@ RSpec.describe Efw2cW2GuGenerator do
       )
   end
 
+  describe "addresses over the 22-character Location and Delivery Address fields" do
+    def ssn_only_item
+      W2cCorrectionItem.create!(company: company, w2c_correction_batch: batch, employee: employee_one,
+                                before_ssn: "111223333", after_ssn: "123456789", before_values: w2c_values, after_values: w2c_values)
+    end
+
+    it "writes USPS-abbreviated and Address for SSA filing lines at the RCA/RCE/RCW positions" do
+      employee_one.update!(address_line1: "1234 Marine Corps Drive", address_line2: "Apartment 12, Building 400")
+      company.update!(address_line1: "1600 Army Drive Northwest", address_line2: "Attention Payroll Office Suite 201", ssa_address_line2: "Attn Payroll Ste 201")
+      submitter.update!(address_line1: "414 West Soledad Avenue")
+      ssn_only_item
+
+      rca, rce, rcw = lines_from(described_class.new(batch: batch.reload, submitter: submitter.reload).generate)
+      expect(slice(rca, 89, 110)).to eq("FLOOR 3".ljust(22))
+      expect(slice(rca, 111, 132)).to eq("414 W SOLEDAD AVE".ljust(22))
+      expect(slice(rca, 133, 154)).to eq("HAGATNA".ljust(22))
+      expect(slice(rce, 101, 122)).to eq("ATTN PAYROLL STE 201".ljust(22))
+      expect(slice(rce, 123, 144)).to eq("1600 ARMY DR NW".ljust(22))
+      expect(slice(rce, 145, 166)).to eq("HAGATNA".ljust(22))
+      expect(slice(rcw, 122, 143)).to eq("APT 12 BLDG 400".ljust(22))
+      expect(slice(rcw, 144, 165)).to eq("1234 MARINE CORPS DR".ljust(22))
+      expect(slice(rcw, 166, 187)).to eq("TAMUNING".ljust(22))
+      expect(company.reload.address_line2).to eq("Attention Payroll Office Suite 201")
+      expect(employee_one.reload.address_line1).to eq("1234 Marine Corps Drive")
+    end
+
+    it "refuses the file and names each line that still does not fit" do
+      employee_one.update!(address_line1: "777 Pale San Vitores Road #305")
+      company.update!(address_line2: "Attention Payroll Office Suite 201")
+      ssn_only_item
+
+      expect { described_class.new(batch: batch.reload, submitter: submitter).generate }.to raise_error(described_class::InvalidFile) { |error|
+        expect(error.problems).to include(
+          a_string_including('Employer: the address line 2 "ATTENTION PAYROLL OFFICE STE 201" is 32 characters'),
+          a_string_including('the street address "777 PALE SAN VITORES RD #305" is 28 characters', "Address for SSA filing")
+        )
+      }
+    end
+  end
+
   it "explains alphabetic SSA EFW2C name rules when a non-blank name contains only digits" do
     W2cCorrectionItem.create!(
       company: company,

@@ -60,6 +60,11 @@ const activity: TeamActivity = {
     { employee_id: 77, full_name: 'Cora Lim', scheduled_seconds: 0, scheduled_count: 0, worked_seconds: 1_800, shift_count: 1,
       early_count: 0, on_time_count: 0, late_count: 0, unscheduled_count: 1, review_flag_count: 1, currently: 'on_break' },
   ],
+  recordable_workers: [
+    { employee_id: 55, full_name: 'Ana Cruz' },
+    { employee_id: 77, full_name: 'Cora Lim' },
+    { employee_id: 99, full_name: 'Elena Gomez' },
+  ],
   refused_clock_ins: [
     { clock_action_id: '4001', employee_id: 55, full_name: 'Ana Cruz', attempted_at: '2026-12-07T17:30:00+10:00', code: 'scheduled_shift_ended',
       message: 'Your shift ended at 5:00 PM. Ask your manager to record any time you worked after it.', scheduled_shift: shiftSummary, work_recorded: false },
@@ -128,6 +133,40 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     expect(payload.action_key).toMatch(/^staff-/);
     expect(await screen.findByText(/Recorded 1.5 h for Ana Cruz\. It goes to shift review\. It is flagged as unscheduled work for review\./)).toBeTruthy();
     expect(getActivity.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('clocks a working worker out at a corrected time with a reason, and refuses a shift the system already closed', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    const clockOut = vi.spyOn(timekeepingScheduleApi, 'staffClockOut')
+      .mockRejectedValueOnce(new ApiError('The system already closed this shift after 12 hours. Correct its clock-out in review.', 409, undefined,
+        { code: 'shift_not_active', auto_closed: true }))
+      .mockResolvedValueOnce({
+        action: 'staff_assisted_clock_out', saved: true, employee_id: 55, reason: 'Left at 10', corrected: true,
+        shift: { id: '501', status: 'completed', clocked_in_at: '2026-12-07T08:56:00+10:00', clocked_out_at: '2026-12-07T10:00:00+10:00', worked_seconds: 3_840 },
+      });
+
+    render(<TimekeepingTeam />);
+    // Ana's shift is the first one on Who's working.
+    await user.click((await screen.findAllByRole('button', { name: 'Clock out' }))[0]);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/Clocked in at 8:56 AM/)).toBeTruthy();
+    const stopped = within(dialog).getByLabelText('Stopped (Guam time)') as HTMLInputElement;
+    await user.clear(stopped);
+    await user.type(stopped, '2026-12-07T10:00');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Left at 10');
+    await user.click(within(dialog).getByRole('button', { name: 'Clock out' }));
+    expect(await within(dialog).findByText(/already closed this shift after 12 hours/)).toBeTruthy();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Clock out' }));
+    await waitFor(() => expect(clockOut).toHaveBeenCalledTimes(2));
+    expect(clockOut.mock.calls[1][0]).toMatchObject({
+      employee_id: 55, shift_id: '501', clocked_out_at: '2026-12-07T10:00:00+10:00', reason: 'Left at 10',
+    });
+    expect(clockOut.mock.calls[1][0].action_key).not.toBe(clockOut.mock.calls[0][0].action_key);
+    expect(await screen.findByText(/Clocked Ana Cruz out at 10:00 AM \(corrected time\)/)).toBeTruthy();
   });
 
   it('explains when the viewer is not in a review group', async () => {
@@ -216,5 +255,66 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     expect(second).not.toBe(first);
     expect(third).toBe(second);
     expect(await screen.findByText(/Recorded 1.5 h for Ana Cruz/)).toBeTruthy();
+  });
+
+  it('offers both actions for a scoped worker with no weekly shifts', async () => {
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
+    render(<TimekeepingTeam />);
+    const row = within((await screen.findByText('Elena Gomez')).closest('li')!);
+    expect(row.getByRole('button', { name: 'Record work' })).toBeTruthy();
+    await userEvent.click(row.getByRole('button', { name: 'Clock in' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Clock in Elena Gomez' }));
+    vi.spyOn(timekeepingScheduleApi, 'staffClockIn').mockRejectedValue(
+      new ApiError('Clock them out first.', 409, undefined, { code: 'already_clocked_in' }),
+    );
+    await userEvent.type(dialog.getByLabelText('Reason'), 'Forgot to punch');
+    await userEvent.click(dialog.getByRole('button', { name: 'Clock in' }));
+    expect(await dialog.findByText(/ask a manager who can see it/)).toBeTruthy();
+  });
+
+  it('lets staff record assisted work for an eligible worker with no activity yet and pre-selects row workers', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue({
+      ...activity,
+      workers: [],
+      refused_clock_ins: [],
+      summary: { ...activity.summary, worker_count: 0, refused_clock_in_count: 0 },
+    });
+    const createEntry = vi.spyOn(timekeepingScheduleApi, 'createStaffAssistedEntry').mockResolvedValue({
+      saved: true,
+      employee_id: 99,
+      shift: { id: '602', clocked_in_at: '2026-12-07T09:00:00+10:00', clocked_out_at: '2026-12-07T12:00:00+10:00', worked_seconds: 10_800 },
+      attendance: null,
+    });
+
+    render(<TimekeepingTeam />);
+    expect(await screen.findByText('No scheduled or worked time this week.')).toBeTruthy();
+    await user.click(screen.getAllByRole('button', { name: 'Record work' })[0]);
+
+    const dialog = await screen.findByRole('dialog');
+    const workerSelect = within(dialog).getByLabelText('Worker') as HTMLSelectElement;
+    expect(Array.from(workerSelect.options).map((option) => option.text)).toEqual([
+      'Choose a worker',
+      'Ana Cruz',
+      'Cora Lim',
+      'Elena Gomez',
+    ]);
+    await user.selectOptions(workerSelect, '99');
+    await user.type(within(dialog).getByLabelText('Started'), '2026-12-07T09:00');
+    await user.type(within(dialog).getByLabelText('Stopped'), '2026-12-07T12:00');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Worked during internet outage');
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+
+    await waitFor(() => expect(createEntry).toHaveBeenCalledTimes(1));
+    expect(createEntry.mock.calls[0][0]).toMatchObject({
+      employee_id: 99,
+      clocked_in_at: '2026-12-07T09:00:00+10:00',
+      clocked_out_at: '2026-12-07T12:00:00+10:00',
+      reason: 'Worked during internet outage',
+      recovery_source: 'missed_punch',
+    });
+    expect(await screen.findByText(/Recorded 3 h for Elena Gomez\. It goes to shift review\./)).toBeTruthy();
   });
 });

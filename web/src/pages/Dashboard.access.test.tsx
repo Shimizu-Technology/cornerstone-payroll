@@ -6,6 +6,7 @@ import { Dashboard } from './Dashboard';
 
 const mocks = vi.hoisted(() => ({ company: {} as Record<string, unknown>, dashboard: vi.fn() }));
 vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => null }));
+vi.mock('@/services/clientInbox', () => ({ clientInboxApi: { payPeriodReadiness: () => Promise.resolve({ data: [], meta: { lead_days: 5 } }) } }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 11, activeCompany: mocks.company }) }));
 vi.mock('@/services/api', () => ({ reportsApi: { dashboard: mocks.dashboard } }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ actions }: { actions: React.ReactNode }) => <div>{actions}</div> }));
@@ -65,4 +66,16 @@ it('does not offer processing of a draft after effective access becomes read-onl
   expect(screen.queryByText('Gross pay')).toBeNull();
   expect(screen.queryByText('Net pay')).toBeNull();
   expect(screen.queryByText(/fewer handoffs/)).toBeNull();
+});
+
+it('does not reserve Recent payrolls on a return visit when the client had none', async () => {
+  mocks.company = { id: 11 };
+  render(<MemoryRouter><Dashboard /></MemoryRouter>);
+  expect(await screen.findByText('1 total records')).toBeTruthy();
+  cleanup();
+
+  mocks.dashboard.mockReturnValue(new Promise(() => {}));
+  render(<MemoryRouter><Dashboard /></MemoryRouter>);
+  expect(screen.getByText('Loading current pay period…')).toBeTruthy();
+  expect(screen.queryByText('Loading recent payrolls')).toBeNull();
 });

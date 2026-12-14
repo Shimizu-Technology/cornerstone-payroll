@@ -56,6 +56,9 @@ module Api
 
           results = { applied: [], skipped: [], errors: [] }
           excluded_employee_ids = @pay_period.pay_period_excluded_employees.pluck(:employee_id).to_set
+          worksheet_expectation = PayPeriodWorksheetDrafts.expectation(params)
+          @worksheet_drafts.check_change!(touched: timecard_worksheet_touched(mappings, excluded_employee_ids),
+            expectation: worksheet_expectation)
 
           ActiveRecord::Base.transaction do
             mappings.each do |mapping|
@@ -111,6 +114,12 @@ module Api
               }
             end
           end
+          if results[:applied].any?
+            applied = results[:applied].to_h { |row| [ row[:employee_id], PayPeriodWorksheetDrafts::HOURS_FIELDS ] }
+            @worksheet_drafts.preserve_through_change!(touched: applied, expectation: worksheet_expectation)
+          elsif !@worksheet_drafts.firm_ops_on?
+            @worksheet_drafts.preserve_through_change!(touched: {}, expectation: worksheet_expectation)
+          end
 
           render json: results
         rescue ActiveRecord::RecordInvalid => e
@@ -119,8 +128,26 @@ module Api
 
         private
 
+        # Employees whose rows this import will write, so an overlap prompt never
+        # names someone the import skips (missing, excluded, not ready, or kept).
+        def timecard_worksheet_touched(mappings, excluded_employee_ids)
+          ids = mappings.filter_map { |mapping| mapping[:employee_id].to_i.nonzero? }.uniq - excluded_employee_ids.to_a
+          items = @pay_period.payroll_items.where(employee_id: ids).index_by(&:employee_id)
+          Employee.active.where(id: ids, company_id: current_company_id).each_with_object({}) do |employee, touched|
+            item = items[employee.id]
+            next if PayrollReadinessPolicy.readiness_blocker_for(pay_period: @pay_period, employee: employee, payroll_item: item)
+            next if hours_source_write.will_keep?(item, source: "timecard_ocr")
+
+            touched[employee.id] = PayPeriodWorksheetDrafts::HOURS_FIELDS
+          end
+        end
+
         def with_financial_pay_period_lock
-          @pay_period.with_financial_lock(requires_new: true) { yield }
+          PayPeriodWorksheetDrafts.with_lock(@pay_period, actor: current_user, requires_new: true) do |drafts|
+            @worksheet_drafts = drafts
+            yield
+            raise ActiveRecord::Rollback if response.status >= 400
+          end
         end
 
         def set_pay_period

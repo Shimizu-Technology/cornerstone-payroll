@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ClientPayrollReview } from './ClientPayrollReview';
 import { clientPayPeriodsApi } from '@/services/api';
 import type { PayPeriod } from '@/types';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 vi.mock('@/services/api', () => ({ clientPayPeriodsApi: { approveReview: vi.fn(), requestChanges: vi.fn(), previewPdf: vi.fn() } }));
 vi.mock('@/components/documents/PdfPreview', () => ({ PdfPreview: () => null }));
 const auth = vi.hoisted(() => ({ isClientViewer: false }));
@@ -39,6 +41,14 @@ it('requires acknowledgement for approval and binds it to the displayed revision
   fireEvent.click(approve);
   await waitFor(() => expect(clientPayPeriodsApi.approveReview).toHaveBeenCalledWith(5, 3, { revision_id: 11, acknowledgement: period.payroll_review!.acknowledgement, notes: undefined }));
   expect(onDone).toHaveBeenCalled();
+  expect((await screen.findByRole('status')).textContent).toContain(`Payroll approved. Cornerstone has your approval of revision ${period.payroll_review!.revision}.`);
+});
+it('confirms a sent change request', async () => {
+  vi.mocked(clientPayPeriodsApi.requestChanges).mockResolvedValueOnce(undefined as never);
+  render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);
+  fireEvent.change(screen.getByLabelText('Note for Cornerstone (required to request changes)'), { target: { value: 'Add two hours' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Request changes' }));
+  expect((await screen.findByRole('status')).textContent).toContain('Change request sent to Cornerstone.');
 });
 it('requires a change note and preserves it after a failed request', async () => {
   vi.mocked(clientPayPeriodsApi.requestChanges).mockRejectedValueOnce(new Error('Connection lost'));
@@ -73,6 +83,25 @@ it.each(['approve', 'changes', 'preview'])('reloads stale %s and asks for a fres
   await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
   expect(screen.getByRole('checkbox')).toHaveProperty('checked', false);
   expect(screen.getByLabelText('Note for Cornerstone (required to request changes)')).toHaveProperty('value', 'Add two hours');
+});
+
+it('explains changed employee time in plain words without reloading or asking the client to fix it', async () => {
+  const message = 'Employee time changed after this payroll was prepared. Cornerstone needs to recheck the updated time before you can approve it.';
+  vi.mocked(clientPayPeriodsApi.approveReview).mockRejectedValueOnce(
+    Object.assign(new Error(message), { status: 409, data: { code: 'payroll_time_changed', error: message } }),
+  );
+  render(<ClientPayrollReview payPeriod={period} companyId={3} onDone={onDone} />);
+  fireEvent.change(screen.getByLabelText('Note for Cornerstone (required to request changes)'), { target: { value: 'Looks right' } });
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button', { name: 'Approve this revision' }));
+
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(screen.queryByText('This payroll was updated. Review the latest preview.')).toBeNull();
+  expect(screen.queryByText(/recalculate|late-correction/i)).toBeNull();
+  expect(onDone).not.toHaveBeenCalled();
+  expect(clientPayPeriodsApi.approveReview).toHaveBeenCalledOnce();
+  expect(screen.getByRole('checkbox')).toHaveProperty('checked', false);
+  expect(screen.getByLabelText('Note for Cornerstone (required to request changes)')).toHaveProperty('value', 'Looks right');
 });
 
 it('shows no review card for an unpublished internal revision after setting-off payroll commits', () => {

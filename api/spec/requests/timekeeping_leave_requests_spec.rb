@@ -597,13 +597,19 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
       expect(response.parsed_body.dig("scheduled_shift", "starts_at")).to eq("2026-12-14T14:00:00+10:00")
       expect(response.parsed_body.dig("cleared_scheduled_shift", "status")).to eq("cleared")
 
-      # Clear one day only.
+      # Clear one day only, confirming the exact shifts to be cleared that day.
+      get "/api/v1/admin/timekeeping_schedule_board", params: { week_start: "2026-12-13" }, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      day_ids = response.parsed_body["workers"].flat_map { |worker| worker["shifts"] }
+        .select { |shift| shift["work_date"] == "2026-12-16" && shift["status"] == "scheduled" && !shift["worked"] }
+        .map { |shift| shift["id"] }.sort
+      expect(day_ids.length).to eq(2)
       post "/api/v1/admin/timekeeping_schedule_board/clear_week",
-        params: { week_start: "2026-12-13", work_date: "2026-12-16", reason: "Store closed", expected_count: 2 }.to_json, headers: headers_for(org_admin)
+        params: { week_start: "2026-12-13", work_date: "2026-12-16", reason: "Store closed", expected_count: 2, expected_clearable_shift_ids: day_ids }.to_json, headers: headers_for(org_admin)
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body["cleared_count"]).to eq(2)
       post "/api/v1/admin/timekeeping_schedule_board/clear_week",
-        params: { week_start: "2026-12-13", work_date: "2026-12-26", reason: "Wrong week", expected_count: 0 }.to_json, headers: headers_for(org_admin)
+        params: { week_start: "2026-12-13", work_date: "2026-12-26", reason: "Wrong week", expected_count: 0, expected_clearable_shift_ids: [] }.to_json, headers: headers_for(org_admin)
       expect(response.parsed_body["code"]).to eq("invalid_work_date")
 
       TenantScope.with_company(company.id) do
