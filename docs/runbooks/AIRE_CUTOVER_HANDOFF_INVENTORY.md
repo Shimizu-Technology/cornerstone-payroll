@@ -66,7 +66,7 @@ The packet has these parts:
 Owner and paying-path rules:
 
 - An item follows its pay period. A standalone check with no period follows its payment date.
-- A late correction follows its **linked, executable** paying payroll (not voided, not a parallel run). With no such payroll it has no paying path (`missing_executable_paying_path`); its deadline never assigns an owner.
+- A late correction follows its **linked, executable** paying payroll (not voided, not a parallel run). With no such payroll it has no paying path (`missing_executable_paying_path`); its deadline never assigns an owner. The rehearsal checks last-legacy actions against that paying payroll's period, not the period the correction came from.
 - An external batch item is always on the legacy path through its own import, so one on a native or boundary-spanning period has two paths.
 - Any record that puts the same period on the other time path adds a path: a native time application on a legacy period, or an applied external import on a native period. The item is then in conflict and has no single owner.
 
@@ -75,14 +75,14 @@ Owner and paying-path rules:
 | Code | What to do |
 | --- | --- |
 | `boundary_spanning_period` | A period crosses the effective date. Move the date to a period start (1st or 16th) or split the period. |
-| `precreated_draft_has_external_import` / `precreated_draft_has_published_calendar` | A native-period draft already holds external time or calendar state. Resolve it before activation; do not delete it from this tool. |
+| `precreated_draft_has_external_import` / `precreated_draft_has_published_calendar` | A native-period draft already holds an external import, or a calendar publication that is delivered or still pending. A calendar AIRE never applied (rejected, expired or superseded) does not count. Resolve it before activation; do not delete it from this tool. |
 | `blocked_external_calendar`, `pending_delivery_for_native_period`, `blocked_external_calendar_reported` | A calendar covers a date on or after the effective date, on Payroll's side or the external service's. |
 | `open_item_without_owner`, `missing_executable_paying_path`, `paying_path_conflict` | An open item has no paying path (a boundary period, or a late correction with no linked executable payroll) or more than one. Fix the period, link the correction, or resolve the stray import or native application, then rerun. |
 | `legacy_actions_removed` | A last-legacy item lost an action. Should never fire; stop and escalate. |
 | `external_ownership_snapshot_missing` / `_invalid` | Supply or repair the external snapshot. An empty one counts as missing. Invalid never repeats what it received. |
 | `external_calendar_entry_invalid` | An entry in the snapshot's `calendars` has no valid UUID id, start date or integer version. It is reported as `entry_<position>` and dropped. |
 | `fence_not_deployed` | The period ownership fence is not on this release, so ownership cannot be recorded or compared. The inventory is never ready until it is deployed. |
-| `fence_generation_missing`, `source_not_pinned`, `fence_source_mismatch` | The recorded fence has no generation, there is no active source with a pinned identity, or the fence names another source. |
+| `fence_generation_missing`, `source_not_pinned`, `fence_source_unbound`, `fence_source_mismatch` | The recorded fence has no generation, there is no active source with a pinned identity, the fence is bound to no source while one is active, or it names another source. |
 | `external_generation_missing`, `external_native_effective_on_missing`, `external_source_instance_missing` | With the fence deployed, the external side must report its generation, effective date and source identity. |
 | `external_native_effective_on_mismatch`, `fence_native_effective_on_mismatch` | The two services recorded different effective dates. |
 | `ownership_state_mismatch`, `ownership_generation_mismatch`, `external_fence_state_missing`, `source_instance_mismatch` | The two services disagree on fence state, generation or which source is paired. |
@@ -138,14 +138,15 @@ Simulated (`in_memory_contract`): `never_two_clocks_open`, `handoff_steps_close_
 
 Persistence: `zero_persisted_changes`.
 
-Live fence (`live_fence`, only when the fence is deployed): `fence_state_machine_parity` and `live_fence_recoverable`.
+Live fence (`live_fence`, only when the fence is deployed): `fence_state_machine_parity`, `live_fence_effective_date_matches` and `live_fence_recoverable`.
 
 ### Before and after the fence ships
 
 Before the fence is deployed the report says `"fence_seam": "fence_not_yet_deployed"` and `live_fence.verified` is `false`; there are no live checks. The simulated checks can pass, but they are a contract rehearsal, not evidence about the real fence. When the fence is deployed:
 
 - `fence_state_machine_parity` fails if the deployed fence's states differ from the mirror. A failure means the mirror needs updating before you trust the rehearsal.
-- `live_fence_recoverable` replays the company's recorded state and generation into the mirror and walks it back to `legacy_only`. It is **never** true when the company has no recorded fence, or while any native write is in flight (open shifts, uncommitted native periods holding punches, or completed native shifts no pay period has picked up), because the real rollback would be refused. It reads and never writes.
+- `live_fence_effective_date_matches` fails when the recorded fence is for a different native effective date than the one being rehearsed.
+- `live_fence_recoverable` replays the company's recorded state and generation into the mirror and walks it back to `legacy_only`. It is **never** true when the company has no recorded fence, or while any native write is in flight (open shifts, uncommitted native periods holding punches, or completed native shifts no pay period has picked up), because the real rollback would be refused. In-flight writes are counted from the earlier of the recorded and requested dates, so a recorded date earlier than the one you are rehearsing cannot hide any. It reads and never writes.
 
 The rehearsal does not drive the real transitions (those need an operator, an external proof and row locks). A driver backed by them can be supplied as `driver_factory:`; the mode then reads `live_fence_driver` and the same checks apply. Only supply a driver that really is backed by the fence.
 
@@ -153,13 +154,13 @@ The rehearsal does not drive the real transitions (those need an operator, an ex
 
 Do not call the handoff ready until all of these hold for the same company and effective date, with the two digests kept together:
 
-- The fence is **deployed** (`seam` is `deployed`, never `fence_not_yet_deployed`) and Payroll has a recorded fence for this company with a valid generation, the same native effective date, and the one active source, whose identity is pinned.
+- The fence is **deployed** (`seam` is `deployed`, never `fence_not_yet_deployed`) and Payroll has a recorded fence for this company with a valid generation, the same native effective date, and bound to the one active source, whose identity is pinned.
 - The external snapshot is supplied and complete, and its state, generation, effective date and source identity all match Payroll's. Both services' delivered calendars agree.
 - `ready_for_cutover` is `true`: no blockers at all.
 - Every open payable item has exactly one paying path (`all_single_owner` is `true`) and last-legacy actions are intact (`legacy_actions_intact` is `true`).
-- No `boundary_spanning` period. No published calendar (delivered or pending) on or after the effective date. Every precreated draft is plain: none carries an external import or a published calendar. A plain precreated draft is expected and does not block.
+- No `boundary_spanning` period. No published calendar (delivered or pending) on or after the effective date. Every precreated draft is plain: none carries an external import or a delivered or pending calendar. A plain precreated draft is expected and does not block.
 - The rehearsal's `passed` is `true` with `persisted_changes` `[]` and `never_two_clocks_open` at most one clock.
-- `live_fence.verified` is `true`: the deployed fence matches the rehearsed state machine, a fence is recorded for the company, and no native write is in flight. A rehearsal run with `rehearsal_mode: in_memory_contract` and no live fence is not sign-off evidence.
+- `live_fence.verified` is `true`: the deployed fence matches the rehearsed state machine, a fence is recorded for the company for this same effective date, and no native write is in flight. A rehearsal run with `rehearsal_mode: in_memory_contract` and no live fence is not sign-off evidence.
 
 ## Zero personal data
 

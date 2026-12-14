@@ -195,6 +195,26 @@ RSpec.describe Timekeeping::Cutover::HandoffInventory do
         expect(packet["warnings"]).to be_empty
       end
 
+      it "does not block a draft whose only calendar publication AIRE never applied" do
+        rejected = failed_publication(version: 1, last_response_status: 422, next_delivery_attempt_at: nil)
+
+        packet = inventory
+
+        expect(state_of(packet, rejected)).to include("publication_state" => "rejected", "disposition" => "not_applied")
+        expect(packet["precreated_drafts"]).to contain_exactly(a_hash_including("pay_period_id" => native.id, "has_published_calendar" => false))
+        expect(blocker_codes(packet)).to be_empty
+      end
+
+      it "still blocks a draft whose publication is delivered or pending" do
+        failed_publication(version: 1, last_response_status: 422, next_delivery_attempt_at: nil)
+        failed_publication(version: 2, cutoff: "2099-01-01T00:00:00+10:00", next_delivery_attempt_at: 1.hour.from_now)
+
+        packet = inventory
+
+        expect(packet["precreated_drafts"].first["has_published_calendar"]).to be(true)
+        expect(blocker_codes(packet)).to include("precreated_draft_has_published_calendar")
+      end
+
       it "still treats a failed publication that will be retried as pending" do
         retrying = failed_publication(version: 1, cutoff: "2099-01-01T00:00:00+10:00", next_delivery_attempt_at: 1.hour.from_now)
 
@@ -242,6 +262,17 @@ RSpec.describe Timekeeping::Cutover::HandoffInventory do
         packet = inventory(external: external)
 
         expect(JSON.generate(packet)).not_to include("Jane", "example.test", "123-45", sentinel)
+        expect(packet["ready_for_cutover"]).to be(false)
+      end
+    end
+
+    it "rejects an array snapshot instead of coercing it" do
+      pairs = [ [ "fence_state", "legacy_only" ], [ "calendars", [] ] ]
+
+      [ pairs, [ { "fence_state" => "legacy_only" } ], [ 1, 2 ] ].each do |array|
+        packet = inventory(external: array)
+
+        expect(blocker_codes(packet)).to include("external_ownership_snapshot_invalid")
         expect(packet["ready_for_cutover"]).to be(false)
       end
     end
@@ -370,6 +401,16 @@ RSpec.describe Timekeeping::Cutover::HandoffInventory do
         end
         expect(blocker_codes(inventory(external: full_external.merge("source_instance_id" => SecureRandom.uuid))))
           .to include("source_instance_mismatch")
+      end
+
+      it "blocks a fence bound to no source while an active source exists" do
+        recorded_fence
+        fence_class.row.time_tracking_source_id = nil
+
+        packet = inventory(external: full_external)
+
+        expect(blocker_codes(packet)).to eq([ "fence_source_unbound" ])
+        expect(packet["ready_for_cutover"]).to be(false)
       end
 
       it "blocks a fence with no generation, an unpinned source or another source" do

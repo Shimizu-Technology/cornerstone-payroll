@@ -367,11 +367,14 @@ module Timekeeping
       def ownership_probes
         packet = HandoffInventory.new(company: company, native_effective_on: @native_effective_on).call
         real = packet.dig("open_payable_items", "items")
-        starts = PayPeriod.where(id: real.filter_map { |i| i["pay_period_id"] }).pluck(:id, :start_date).to_h
+        # Ownership follows the period that pays an item. For a late correction
+        # that is its paying target, not the period it came from.
+        paying = ->(item) { item["kind"] == "late_correction_disposition" ? item["target_pay_period_id"] : item["pay_period_id"] }
+        starts = PayPeriod.where(id: real.filter_map(&paying)).pluck(:id, :start_date).to_h
         probes = real.map do |item|
           owner = item["owner_system"]
           { kind: item["kind"], id: item["id"], owner: owner, paying_path_count: item["paying_path_count"], synthetic: false,
-            period_start: starts[item["pay_period_id"]] || (owner == NATIVE_OWNER ? @native_effective_on : @native_effective_on - 1) }
+            period_start: starts[paying.call(item)] || (owner == NATIVE_OWNER ? @native_effective_on : @native_effective_on - 1) }
         end
         synthetic = HandoffInventory::PERMITTED_ACTIONS.keys.flat_map do |kind|
           [ { kind: kind, id: 0, owner: LEGACY_OWNER, paying_path_count: 1, synthetic: true, period_start: @native_effective_on - 15 },
@@ -402,12 +405,26 @@ module Timekeeping
           return
         end
 
-        in_flight = HandoffInventory.native_in_flight(company: company, native_effective_on: @native_effective_on)
+        # Count native writes from the earlier of the two dates, so a recorded
+        # date earlier than the one being inventoried cannot hide any.
+        recorded_on = parse_date(recorded["native_effective_on"])
+        date_matches = recorded_on == @native_effective_on
+        in_flight = HandoffInventory.native_in_flight(company: company,
+          native_effective_on: [ recorded_on, @native_effective_on ].compact.min)
+        record("live_fence_effective_date_matches", date_matches,
+          "recorded_native_effective_on #{date_matches ? 'matches' : 'differs from'} the date being rehearsed", evidence: "live_fence")
         recoverable = recorded_recoverable?(recorded) && in_flight["unhandled"].zero?
         record("live_fence_recoverable", recoverable,
           "recorded_state=#{recorded['state']} unhandled_native_writes=#{in_flight['unhandled']}", evidence: "live_fence")
-        @live_fence = { "status" => "deployed_recorded", "verified" => parity && recoverable, "recorded_state" => recorded["state"],
-                        "recorded_generation" => recorded["activation_generation"], "unhandled_native_writes" => in_flight["unhandled"] }
+        @live_fence = { "status" => "deployed_recorded", "verified" => parity && recoverable && date_matches,
+                        "recorded_state" => recorded["state"], "recorded_generation" => recorded["activation_generation"],
+                        "recorded_date_matches" => date_matches, "unhandled_native_writes" => in_flight["unhandled"] }
+      end
+
+      def parse_date(value)
+        Date.iso8601(value.to_s)
+      rescue Date::Error
+        nil
       end
 
       # Replays only the recorded state and generation into the model and walks

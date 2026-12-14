@@ -142,8 +142,8 @@ module Timekeeping
         period_index = periods.index_by(&:id)
         evidence = period_evidence(periods)
 
-        drafts = precreated_drafts(periods, evidence)
         calendars = published_calendars(period_index)
+        drafts = precreated_drafts(periods, evidence, calendars)
         ownership = ownership_section(calendars)
         items, closed_voids = open_payable_items(periods, period_index, evidence)
         check_paying_paths(items)
@@ -230,16 +230,19 @@ module Timekeeping
           .group_by(&:first).transform_values { |rows| rows.map(&:last) }
         native = NativeTimePayApplication.where(pay_period_id: ids).order(:id).pluck(:pay_period_id, :id)
           .group_by(&:first).transform_values { |rows| rows.map(&:last) }
-        calendar_periods = AirePayrollCalendarPeriod.where(pay_period_id: ids).distinct.pluck(:pay_period_id).to_set
-        { imports: imports, applied_imports: applied, native_applications: native, calendars: calendar_periods }
+        { imports: imports, applied_imports: applied, native_applications: native }
       end
 
       # -- precreated drafts -------------------------------------------------
 
       # Unfinished periods that already exist on or after the effective date.
       # A plain one is expected and listed. One that already holds external
-      # time (an import or a published calendar) is a blocker.
-      def precreated_drafts(periods, evidence)
+      # time (an import, or a calendar that is delivered or still pending) is a
+      # blocker. A calendar AIRE never applied (rejected, expired or
+      # superseded) is not.
+      def precreated_drafts(periods, evidence, calendars)
+        live_calendar_periods = calendars.reject { |row| row["disposition"] == "not_applied" }
+          .pluck("pay_period_id").to_set
         rows = periods.select do |period|
           classification_for(period) == NATIVE_PERIOD && OPEN_RUN_STATUSES.include?(period.status) &&
             period.correction_status != "voided"
@@ -247,7 +250,7 @@ module Timekeeping
 
         rows.map do |period|
           imports = evidence[:imports][period.id].to_i
-          calendar = evidence[:calendars].include?(period.id)
+          calendar = live_calendar_periods.include?(period.id)
           if imports.positive?
             block("precreated_draft_has_external_import", "pay_period", period.id,
               "A pay period on or after the native effective date already carries an external time import.")
@@ -372,12 +375,17 @@ module Timekeeping
       end
 
       # The fence must be tied to the one active source, and that source's
-      # identity must be pinned so the external side can be matched to it.
+      # identity must be pinned so the external side can be matched to it. A
+      # fence bound to no source cannot be compared, so it fails closed.
       def check_pinned_source(recorded)
         source = active_source
+        bound = recorded["time_tracking_source_id"]
         if source.nil? || !source.remote_identity_pinned?
           block("source_not_pinned", "company", company.id, "Payroll has no active source with a pinned identity.")
-        elsif recorded["time_tracking_source_id"].present? && recorded["time_tracking_source_id"] != source.id
+        end
+        if source && bound.nil?
+          block("fence_source_unbound", "company", company.id, "Payroll's recorded fence is not bound to the active source.")
+        elsif bound.present? && bound != source&.id
           block("fence_source_mismatch", "company", company.id, "Payroll's recorded fence names a different source.")
         end
       end
@@ -407,11 +415,9 @@ module Timekeeping
       # nil (with a blocker recorded) when the snapshot cannot be trusted. No
       # snapshot text is ever copied into a finding.
       def normalize_snapshot(raw)
-        unless raw.respond_to?(:to_h) && raw.to_h.is_a?(Hash)
-          return invalid_snapshot("The external ownership snapshot is not a hash.")
-        end
+        return invalid_snapshot("The external ownership snapshot is not a hash.") unless raw.is_a?(Hash)
 
-        data = raw.to_h.deep_stringify_keys
+        data = raw.deep_stringify_keys
         state = data["fence_state"]
         unless state.nil? || FENCE_STATES.include?(state)
           return invalid_snapshot("The external ownership snapshot reports an unknown fence state.")

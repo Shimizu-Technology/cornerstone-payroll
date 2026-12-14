@@ -220,6 +220,49 @@ RSpec.describe Timekeeping::Cutover::RecoveryVerifier do
       expect(report["steps"].reject { |s| s["legacy_actions_permitted"] }).not_to be_empty
     end
 
+    context "with a late correction paid by a different period" do
+      let(:origin_start) { Date.new(2026, 12, 1) }
+      let(:target_start) { Date.new(2026, 12, 16) }
+
+      before do
+        approver = create(:user, organization: organization, company: company)
+        in_company do
+          origin = create(:pay_period, company: company, start_date: origin_start, end_date: Date.new(2026, 12, 15),
+            pay_date: Date.new(2026, 12, 20), status: "committed", committed_at: Time.current)
+          target = create(:pay_period, company: company, start_date: target_start, end_date: Date.new(2026, 12, 31),
+            pay_date: Date.new(2027, 1, 5))
+          seal = PayrollSourceSeal.create!(company: company, pay_period: origin, stage: "staff_approval", sealed_at: Time.current,
+            payable_revision_digest: "a" * 64, source_digest: "b" * 64, spanning_started_on: origin.start_date,
+            spanning_ended_on: origin.end_date, material_ended_on: origin.end_date)
+          PayrollLateCorrectionDisposition.create!(company: company, pay_period: origin, payroll_source_seal: seal,
+            base_source_digest: SecureRandom.hex(32), observed_source_digest: SecureRandom.hex(32), paying_path: "next_regular_payroll",
+            deliver_by: Date.new(2026, 12, 28), reason: "Spec late correction reason", approved_by: approver,
+            approved_at: Time.current, target_pay_period: target)
+        end
+      end
+
+      def denying(blocked_start)
+        lambda do |effective|
+          model_class.new(native_effective_on: effective).tap do |model|
+            model.define_singleton_method(:legacy_action_permitted?) { |start| start != blocked_start }
+          end
+        end
+      end
+
+      it "checks last-legacy actions on the paying target, not the originating period" do
+        report = rehearse(driver_factory: denying(target_start))
+
+        expect(report["passed"]).to be(false)
+        expect(check(report, "last_legacy_actions_remain_permitted")["passed"]).to be(false)
+      end
+
+      it "does not fail for actions closed only on the period the correction came from" do
+        report = rehearse(driver_factory: denying(origin_start))
+
+        expect(check(report, "last_legacy_actions_remain_permitted")["passed"]).to be(true)
+      end
+    end
+
     it "closes new-period actions while a handoff step is in flight but never last-legacy ones" do
       model = fresh_model
       model.begin_activation(expected_generation: 0)
@@ -321,6 +364,35 @@ RSpec.describe Timekeeping::Cutover::RecoveryVerifier do
       expect(report["live_fence"]).to eq("status" => "deployed_no_recorded_fence", "verified" => false)
       expect(report["contract_passed"]).to be(true)
       expect(report["passed"]).to be(false)
+    end
+
+    it "is not verified, and counts native writes from the earlier date, when the recorded date differs" do
+      earlier = Date.new(2026, 12, 16)
+      fence_class.row = row_class.new("legacy_only", 1, earlier, nil)
+      allow(Timekeeping::Cutover::HandoffInventory).to receive(:native_in_flight).and_return("open_shifts" => 0, "unclosed_native_periods" => 0, "uncovered_native_shifts" => 0, "unhandled" => 0)
+
+      report = rehearse
+
+      expect(Timekeeping::Cutover::HandoffInventory).to have_received(:native_in_flight)
+        .with(company: company, native_effective_on: earlier)
+
+      expect(check(report, "live_fence_effective_date_matches")).to include("passed" => false, "evidence" => "live_fence")
+      expect(report["live_fence"]).to include("verified" => false, "recorded_date_matches" => false)
+      expect(report["passed"]).to be(false)
+    end
+
+    it "counts from the requested date when the recorded date is later, and is still not verified" do
+      later = Date.new(2027, 1, 16)
+      fence_class.row = row_class.new("legacy_only", 1, later, nil)
+      allow(Timekeeping::Cutover::HandoffInventory).to receive(:native_in_flight).and_return("open_shifts" => 0, "unclosed_native_periods" => 0, "uncovered_native_shifts" => 0, "unhandled" => 0)
+
+      report = rehearse
+
+      expect(Timekeeping::Cutover::HandoffInventory).not_to have_received(:native_in_flight)
+        .with(company: company, native_effective_on: later)
+
+      expect(report["live_fence"]["verified"]).to be(false)
+      expect(check(report, "live_fence_effective_date_matches")["passed"]).to be(false)
     end
 
     it "never calls the live fence recoverable while native writes are in flight" do
