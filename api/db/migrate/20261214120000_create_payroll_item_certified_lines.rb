@@ -31,6 +31,10 @@ require_relative "support/certified_payroll_line_guards"
 # their indexes are built concurrently (20261214120030).
 class CreatePayrollItemCertifiedLines < ActiveRecord::Migration[8.1]
   TABLE = :payroll_item_certified_lines
+  # payroll_items_certified_marker_pair keeps the two marker columns set or
+  # unset together, so the switch id's partial index answers "any marked
+  # paycheck".
+  RETENTION_TABLES = %i[payroll_items certified_payroll_time_entries payroll_item_certified_lines].freeze
   ROLLBACK_LOCK_ORDER = %i[
     companies company_module_switches employees employee_wage_rates pay_periods payroll_items
     certified_payroll_projects certified_payroll_project_regimes certified_payroll_classifications
@@ -59,13 +63,20 @@ class CreatePayrollItemCertifiedLines < ActiveRecord::Migration[8.1]
   def down
     execute "SET LOCAL lock_timeout = '5s'"
     execute "SET LOCAL row_security = off"
-    execute "LOCK TABLE #{ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE NOWAIT"
+    # The retention check runs before the exclusive lock (review round 2,
+    # GPT 3): SHARE stops writes, so no certified data can appear between the
+    # check and the drop, while reads carry on. Each check is a bounded EXISTS
+    # the partial indexes from 20261214120030 can answer (they stay until the
+    # columns go below), never a scan under ACCESS EXCLUSIVE.
+    execute "LOCK TABLE #{RETENTION_TABLES.join(', ')} IN SHARE MODE NOWAIT"
     if connection.select_value("SELECT EXISTS (SELECT 1 FROM #{TABLE})") ||
-        connection.select_value("SELECT EXISTS (SELECT 1 FROM payroll_items WHERE certified_calculated_at IS NOT NULL)") ||
+        connection.select_value("SELECT EXISTS (SELECT 1 FROM payroll_items WHERE certified_calculated_switch_id IS NOT NULL)") ||
         connection.select_value("SELECT EXISTS (SELECT 1 FROM certified_payroll_time_entries WHERE employee_wage_rate_id IS NOT NULL)")
       raise ActiveRecord::IrreversibleMigration,
         "Certified pay must be retained. Reset certified pay and remove the lines' payrolls, then roll back the application code."
     end
+
+    execute "LOCK TABLE #{ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE NOWAIT"
 
     drop_table TABLE
     execute CertifiedPayrollLineGuards.drop_sql

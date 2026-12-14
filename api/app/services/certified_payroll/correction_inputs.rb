@@ -39,6 +39,20 @@ module CertifiedPayroll
       raise error_class, LEAVE_IN_BUCKETS if leave_changed_in_buckets?(item, inputs)
     end
 
+    # The inputs with an accepted bucket echo taken out, so a correction keeps
+    # the original bucket objects exactly as saved and never re-runs them
+    # through PayrollItem#wage_rate_hours=, which drops unlabelled buckets
+    # (review round 2, GPT 1). Call after refuse_changed!.
+    def without_bucket_echo(item, inputs)
+      return inputs unless certified?(item)
+
+      inputs = inputs.except(:wage_rate_hours)
+      columns = inputs[:custom_columns_data]
+      return inputs unless columns.is_a?(Hash) && columns.stringify_keys.key?("wage_rate_hours")
+
+      inputs.merge(custom_columns_data: columns.stringify_keys.except("wage_rate_hours"))
+    end
+
     OMITTED = Object.new.freeze
 
     # The submitted buckets, OMITTED when the correction doesn't send them.
@@ -54,33 +68,33 @@ module CertifiedPayroll
       columns.key?("wage_rate_hours") ? Array(columns["wage_rate_hours"]) : OMITTED
     end
 
-    # Each bucket by identity with its rate and hours, leaving out empty ones.
-    def normalized_buckets(list)
-      Array(list).filter_map do |entry|
+    # Every bucket, empty ones included, as [identity, label, rate, regular,
+    # overtime, holiday, pto]. Adding or removing any bucket, or changing its
+    # label, is a change: it can move leave between scalar and bucketed pay
+    # (review round 2, GPT 1).
+    def bucket_rows(list)
+      Array(list).map do |entry|
         entry = entry.to_h.stringify_keys
-        hours = %w[regular_hours overtime_hours holiday_hours pto_hours].map { |key| decimal(entry[key]) }
-        next if hours.all?(&:zero?)
-
-        [ (entry["employee_wage_rate_id"].presence || entry["source_bucket_key"].presence || entry["label"]).to_s, decimal(entry["rate"]), *hours ]
-      end.sort
+        identity = [ entry["employee_wage_rate_id"].presence&.to_s, entry["source_bucket_key"].presence&.to_s ].join("/")
+        [ identity, entry["label"].to_s.strip, decimal(entry["rate"]),
+          *%w[regular_hours overtime_hours holiday_hours pto_hours].map { |key| decimal(entry[key]) } ]
+      end.sort_by { |row| row.map(&:to_s) }
     end
 
-    # Worked hours or rates in the buckets changed. Identities and rates are
-    # compared too, so a bucket can't be repriced or dropped through a correction.
+    # The buckets' set, identities, labels, rates or worked hours changed.
     def buckets_changed?(item, buckets)
       return false if buckets.equal?(OMITTED)
 
-      submitted = normalized_buckets(buckets)
-      original = normalized_buckets(item.wage_rate_hours)
-      worked = ->(rows) { rows.map { |identity, rate, regular, overtime, _holiday, _pto| [ identity, rate, regular, overtime ] } }
-      worked.call(submitted) != worked.call(original) || submitted.map(&:first) != original.map(&:first)
+      worked = ->(rows) { rows.map { |row| row.first(5) } }
+      worked.call(bucket_rows(buckets)) != worked.call(bucket_rows(item.wage_rate_hours))
     end
 
+    # Anything else in the buckets changed: after buckets_changed?, that's
+    # holiday or PTO hours.
     def leave_in_buckets_changed?(item, buckets)
       return false if buckets.equal?(OMITTED)
 
-      leave = ->(rows) { rows.map { |identity, rate, _regular, _overtime, holiday, pto| [ identity, rate, holiday, pto ] } }
-      leave.call(normalized_buckets(buckets)) != leave.call(normalized_buckets(item.wage_rate_hours))
+      bucket_rows(buckets) != bucket_rows(item.wage_rate_hours)
     end
 
     def decimal(value)

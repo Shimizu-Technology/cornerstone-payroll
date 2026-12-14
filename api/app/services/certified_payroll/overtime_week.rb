@@ -128,14 +128,18 @@ module CertifiedPayroll
       frozen_lines.select { |line| line.payroll_item_id == item.id }.map { |line| [ line.work_date, line.hours_worked.to_d ] }
     end
 
-    # [regular, overtime] for one paycheck: bucket sums on an original with
-    # buckets, else the scalar fields (a supplemental holds signed deltas).
+    # [regular, overtime, negative] for one paycheck. An original with
+    # buckets sums each bucket's regular and overtime hours floored at 0, and
+    # any bucket below 0 is negative on its own, so a negative bucket never
+    # offsets another (review round 2, Gemini). Otherwise the scalar fields;
+    # a supplemental holds signed deltas, netted across its chain.
     def worked_parts(item)
       if item.correction_for_payroll_item_id.nil? && item.wage_rate_hours.present?
-        [ item.wage_rate_hours.sum(ZERO) { |entry| BigDecimal(entry["regular_hours"].to_s) },
-          item.wage_rate_hours.sum(ZERO) { |entry| BigDecimal(entry["overtime_hours"].to_s) } ]
+        parts = item.wage_rate_hours.map { |entry| [ BigDecimal(entry["regular_hours"].to_s), BigDecimal(entry["overtime_hours"].to_s) ] }
+        [ parts.sum(ZERO) { |regular, _| [ regular, ZERO ].max }, parts.sum(ZERO) { |_, overtime| [ overtime, ZERO ].max },
+          parts.flatten.any?(&:negative?) ]
       else
-        [ BigDecimal(item.hours_worked.to_s), BigDecimal(item.overtime_hours.to_s) ]
+        [ BigDecimal(item.hours_worked.to_s), BigDecimal(item.overtime_hours.to_s), false ]
       end
     end
 
@@ -143,9 +147,11 @@ module CertifiedPayroll
     # separately, so negative regular hours never offset overtime or another
     # paycheck's hours (§5.2, review round 1, GPT 3).
     def ordinary_member(run, items)
-      regular, overtime = items.map { |item| worked_parts(item) }.transpose.map { |parts| parts.sum(ZERO) }
+      parts = items.map { |item| worked_parts(item) }
+      regular = parts.sum(ZERO) { |part| part[0] }
+      overtime = parts.sum(ZERO) { |part| part[1] }
       Member.new(run: run, hours: [ regular, ZERO ].max + [ overtime, ZERO ].max, certified_hours: ZERO, covered: false,
-        negative: regular.negative? || overtime.negative?, days: {})
+        negative: regular.negative? || overtime.negative? || parts.any? { |part| part[2] }, days: {})
     end
 
     def days_hash(pairs)

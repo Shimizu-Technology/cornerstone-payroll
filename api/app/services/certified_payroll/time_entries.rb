@@ -46,7 +46,8 @@ module CertifiedPayroll
     module_function
 
     def open?(pay_period)
-      OPEN_STATUSES.include?(pay_period.status) && !pay_period.voided?
+      # committed_at too, in case a status and its commit stamp ever disagree (review round 2).
+      OPEN_STATUSES.include?(pay_period.status) && !pay_period.voided? && pay_period.committed_at.nil?
     end
 
     def locked_message(pay_period)
@@ -106,7 +107,7 @@ module CertifiedPayroll
     # (CALCULATION_DESIGN.md §1.4 step 8). Paychecks are left alone; a marked
     # paycheck still needs ResetPay. Audited with the removed entries.
     def discard!(pay_period:, employee_ids:, actor:, reason:)
-      reason = reason.to_s.strip
+      reason = reason.is_a?(String) ? reason.strip : ""
       raise Setup::Invalid, "Give a reason for removing these certified hours." if reason.empty?
 
       PayPeriodWorksheetDrafts.with_lock(pay_period, actor: actor) do

@@ -14,6 +14,7 @@ import {
   type CertifiedHoursResponse,
   type HoursPayPeriod,
 } from '@/services/certified-payroll';
+import { CertifiedHoursRecovery } from './CertifiedHoursRecovery';
 import { CertifiedPayrollOffState } from './CertifiedPayrollOffState';
 import { HoursEditor } from './HoursEditor';
 import { HoursImportPanel } from './HoursImportPanel';
@@ -91,6 +92,7 @@ export function CertifiedPayrollHours() {
         {error && <Alert tone="error">{error}</Alert>}
         {data === undefined && !error && <p role="status" className="text-sm text-neutral-600">Loading certified hours…</p>}
         {data === null && <CertifiedPayrollOffState companyId={companyId} canOpenModules={!isClient} />}
+        {data === null && !isClient && <CertifiedHoursRecovery companyId={companyId} />}
 
         {data && data.pay_periods.length === 0 && (
           <Card><CardContent className="py-6 text-sm text-neutral-700">Create a pay period first. Certified hours are entered on a pay period.</CardContent></Card>

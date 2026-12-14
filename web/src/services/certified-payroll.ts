@@ -303,6 +303,20 @@ export interface HoursImportPreview {
 }
 
 const BASE = '/admin/certified_payroll';
+
+/** Certified hours still on an open payroll, for the recovery controls (§5.6). */
+export interface CertifiedHoursRecoveryRow {
+  pay_period_id: number;
+  start_date: string;
+  end_date: string;
+  status: string;
+  employee_id: number;
+  name: string;
+  hours: string;
+  payroll_item_id: number | null;
+  /** none: no paycheck yet; certified: paid from certified hours, so it needs Reset; ordinary: paid ordinarily. */
+  paycheck: 'none' | 'ordinary' | 'certified';
+}
 const wdPath = (projectId: number, wdId?: number): string => `${BASE}/projects/${projectId}/wage_determinations${wdId === undefined ? '' : `/${wdId}`}`;
 
 /** The server answers 403 with this code on every endpoint while the module is off for the company. */
@@ -381,6 +395,10 @@ export const certifiedPayrollApi = {
   },
   listHours(companyId: number, payPeriodId: number | null, signal?: AbortSignal): Promise<CertifiedHoursResponse> {
     return api.get<CertifiedHoursResponse>(`${BASE}/time_entries`, payPeriodId === null ? undefined : { pay_period_id: payPeriodId }, { companyId, signal });
+  },
+  /** Certified hours on open payrolls; answers with the switch on or off. */
+  listHoursRecovery(companyId: number, signal?: AbortSignal): Promise<{ rows: CertifiedHoursRecoveryRow[]; can_manage: boolean }> {
+    return api.get<{ rows: CertifiedHoursRecoveryRow[]; can_manage: boolean }>(`${BASE}/time_entries/recovery`, undefined, { companyId, signal });
   },
   /** Replaces one employee's lines on the pay period; an empty list clears them. */
   saveEmployeeHours(companyId: number, payPeriodId: number, employeeId: number, entries: CertifiedTimeEntryInput[]): Promise<CertifiedHoursResponse> {

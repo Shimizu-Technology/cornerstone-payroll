@@ -3,7 +3,8 @@
 # Certified payroll CP-1.3a: the indexes on the two existing tables that
 # 20261214120000 gave new columns. payroll_items is large, so both are built
 # concurrently, outside a transaction, under a short session lock timeout. An
-# interrupted build leaves an invalid index, which a rerun rebuilds.
+# interrupted build leaves an invalid index, which a rerun rebuilds. Rolling
+# back keeps them; see #down.
 class IndexCertifiedPayrollColumns < ActiveRecord::Migration[8.1]
   disable_ddl_transaction!
 
@@ -23,11 +24,10 @@ class IndexCertifiedPayrollColumns < ActiveRecord::Migration[8.1]
     end
   end
 
-  def down
-    with_session_lock_timeout do
-      INDEXES.reverse_each { |table, _columns, name, _predicate| remove_index table, name: name, algorithm: :concurrently, if_exists: true }
-    end
-  end
+  # The indexes stay until 20261214120000's rollback, whose retention check
+  # uses them before it takes its exclusive lock; they go with their columns
+  # there (review round 2, GPT 3).
+  def down; end
 
   private
 

@@ -123,13 +123,27 @@ RSpec.describe "Certified payroll correction rows (CP-1.3a §10 A13, E7, F2, F5,
     it "passes withholding-only and an unchanged bucket echo, keeping the holiday bucket, in preview and issue" do
       result = preview.call({ additional_withholding: 5 })
       expect(result.dig(:corrected, :gross_pay).to_d).to eq(BigDecimal("719.36"))
-      echoed = preview.call({ custom_columns_data: { "wage_rate_hours" => [ bucket ] }, additional_withholding: 5 })
+      # A full-form echo sends every custom column back (review round 2: omitting one is a change).
+      columns = PayrollItem.find_by!(pay_period: run, employee: worker).custom_columns_data.merge("wage_rate_hours" => [ bucket ])
+      echoed = preview.call({ custom_columns_data: columns, additional_withholding: 5 })
       expect(echoed.dig(:corrected, :gross_pay).to_d).to eq(BigDecimal("719.36"))
       supplemental, item = IssueCorrectivePaycheckService.issue!(original_pay_period: run, employee: worker,
-        corrected_inputs: { custom_columns_data: { "wage_rate_hours" => [ bucket ] }, bonus: 25 }, pay_date: Date.new(2026, 6, 26),
+        corrected_inputs: { custom_columns_data: columns, bonus: 25 }, pay_date: Date.new(2026, 6, 26),
         reason: "Add the missed safety bonus", actor: admin)
       expect(supplemental.reload).to be_committed
       expect(item.gross_pay.to_d).to eq(25)
+    end
+
+    it "issues a withholding-only corrective paycheck, keeping the original's certified pay and buckets" do
+      original = PayrollItem.find_by!(pay_period: run, employee: worker)
+      saved = original.custom_columns_data.fetch("wage_rate_hours")
+      supplemental, item = IssueCorrectivePaycheckService.issue!(original_pay_period: run, employee: worker,
+        corrected_inputs: { additional_withholding_override: 5 }, pay_date: Date.new(2026, 6, 26), reason: "Employee asked for extra withholding",
+        actor: admin)
+      expect(supplemental.reload).to be_committed
+      expect([ item.gross_pay.to_d, item.hours_worked.to_d, item.additional_withholding.to_d, item.net_pay.to_d ]).to eq([ 0, 0, 5, -5 ])
+      expect(original.reload.custom_columns_data.fetch("wage_rate_hours")).to eq(saved)
+      expect(original.certified_lines.count).to eq(4)
     end
 
     it "refuses changed hours, a changed bucket and a holiday change, in preview and in issue" do

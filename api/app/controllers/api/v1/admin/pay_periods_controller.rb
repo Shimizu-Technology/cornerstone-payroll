@@ -284,8 +284,16 @@ module Api
         # ordinarily or deleted (docs/certified-payroll/CALCULATION_DESIGN.md
         # §1.4 step 8). Paychecks stay; a certified paycheck still needs Reset.
         def discard_certified_hours
-          employee_ids = Array(params[:employee_ids]).map(&:to_i).uniq
-          return render json: { error: "Choose the workers whose certified hours to remove." }, status: :unprocessable_entity if employee_ids.empty?
+          # Exact positive whole-number ids only: "123-invalid" must not become 123. One bad id refuses the
+          # whole request before anything is deleted (review round 2, GPT 2).
+          raw_ids = params[:employee_ids]
+          raw_ids = [] unless raw_ids.is_a?(Array)
+          employee_ids = raw_ids.map { |value| strict_employee_id(value) }
+          if employee_ids.empty? || employee_ids.any?(&:nil?)
+            return render json: { error: "Choose the workers whose certified hours to remove." }, status: :unprocessable_entity
+          end
+
+          employee_ids = employee_ids.uniq
 
           removed = ::CertifiedPayroll::TimeEntries.discard!(pay_period: @pay_period, employee_ids: employee_ids, actor: current_user,
             reason: params[:reason])
@@ -2078,6 +2086,15 @@ module Api
           rescue ArgumentError, FloatDomainError
             nil
           end
+        end
+
+        # A positive whole-number id from JSON (an integer, or digits only), else nil.
+        def strict_employee_id(value)
+          id = case value
+          when Integer then value
+          when String then Integer(value, 10) if value.match?(/\A[1-9][0-9]*\z/)
+          end
+          id if id&.positive?
         end
 
         # An early refusal (docs/certified-payroll/CALCULATION_DESIGN.md §5.6):

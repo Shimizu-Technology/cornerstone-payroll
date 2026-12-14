@@ -27,7 +27,8 @@ module CertifiedPayroll
     module_function
 
     def call!(payroll_item:, actor:, reason:)
-      reason = reason.to_s.strip
+      # A string only: a list or object isn't a reason (review round 2).
+      reason = reason.is_a?(String) ? reason.strip : ""
       raise Invalid, "Give a reason for resetting certified pay." if reason.empty?
 
       PayPeriodWorksheetDrafts.with_lock(payroll_item.pay_period, actor: actor) do

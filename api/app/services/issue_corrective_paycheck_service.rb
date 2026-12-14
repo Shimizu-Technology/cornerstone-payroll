@@ -449,15 +449,16 @@ class IssueCorrectivePaycheckService
   # ---------------------------------------------------------------------
   # A certified original's buckets were already compared by value above
   # (refuse_changed!), so an echo of them is unchanged input however it is
-  # formatted. Other custom columns still have to match exactly; the
-  # temporary item then keeps the original's columns as copied (§3.5 step 3).
+  # formatted. Every other custom column has to match the original exactly,
+  # omitted ones included (review round 2, Gemini); the temporary item then
+  # keeps the original's columns, buckets included, as copied (§3.5 step 3).
   def accept_certified_bucket_echo!
     columns = @corrected_inputs[:custom_columns_data]
     return unless columns.is_a?(Hash)
 
     submitted = columns.stringify_keys.except("wage_rate_hours")
-    original = original_item.custom_columns_data.to_h.stringify_keys
-    return unless submitted.all? { |key, value| original[key] == value }
+    original = original_item.custom_columns_data.to_h.stringify_keys.except("wage_rate_hours")
+    return unless submitted == original
 
     @corrected_inputs = @corrected_inputs.except(:custom_columns_data)
   end

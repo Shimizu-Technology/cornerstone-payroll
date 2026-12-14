@@ -343,7 +343,10 @@ module CertifiedPayroll
 
     def worked_hours(item)
       if item.wage_rate_hours.present?
-        item.wage_rate_hours.sum(ZERO) { |entry| BigDecimal(entry["regular_hours"].to_s) + BigDecimal(entry["overtime_hours"].to_s) }
+        # Each bucket floored at 0, so a negative bucket can't hide worked hours (review round 2, Gemini).
+        item.wage_rate_hours.sum(ZERO) do |entry|
+          [ BigDecimal(entry["regular_hours"].to_s), ZERO ].max + [ BigDecimal(entry["overtime_hours"].to_s), ZERO ].max
+        end
       else
         BigDecimal(item.hours_worked.to_s) + BigDecimal(item.overtime_hours.to_s)
       end

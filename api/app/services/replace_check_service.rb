@@ -249,6 +249,7 @@ class ReplaceCheckService
             "This payroll item predates immutable calculation snapshots and cannot be safely recomputed automatically"
     end
     CertifiedPayroll::CorrectionInputs.refuse_changed!(@payroll_item, @corrected_inputs, InvalidInputError)
+    @corrected_inputs = CertifiedPayroll::CorrectionInputs.without_bucket_echo(@payroll_item, @corrected_inputs)
   end
 
   def validate_for_replace!

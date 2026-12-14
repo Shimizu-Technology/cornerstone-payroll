@@ -80,7 +80,7 @@ RSpec.describe CreatePayrollItemCertifiedLines, :ddl do
       end
     end
 
-    it "builds the indexes concurrently outside a transaction, under a 5s lock timeout it then restores" do
+    it "builds the indexes concurrently outside a transaction, under a 5s lock timeout it then restores, and keeps them on rollback" do
       expect(IndexCertifiedPayrollColumns.disable_ddl_transaction).to be(true)
       index_migration = IndexCertifiedPayrollColumns.new.tap { |m| m.verbose = false }
       statements = []
@@ -88,7 +88,8 @@ RSpec.describe CreatePayrollItemCertifiedLines, :ddl do
       before = connection.select_value("SHOW lock_timeout")
       begin
         index_migration.down
-        expect(valid_indexes).to be_empty
+        expect(valid_indexes).to match_array(indexes) # 20261214120000's rollback check still uses them.
+        indexes.each { |name| connection.execute("DROP INDEX IF EXISTS #{connection.quote_table_name(name)}") }
         index_migration.up
       ensure
         ActiveSupport::Notifications.unsubscribe(subscriber)
@@ -98,6 +99,34 @@ RSpec.describe CreatePayrollItemCertifiedLines, :ddl do
       expect(statements.grep(/CREATE INDEX/)).to all(include("CONCURRENTLY"))
       expect(statements).to include("SET lock_timeout = '5s'")
       expect(connection.select_value("SHOW lock_timeout")).to eq(before)
+    end
+
+    it "checks for retained data under SHARE locks with indexed EXISTS, before taking ACCESS EXCLUSIVE (review round 2, GPT 3)" do
+      rolled_back do
+        statements = []
+        subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") { |*, payload| statements << payload[:sql] }
+        begin
+          migration.down
+        ensure
+          ActiveSupport::Notifications.unsubscribe(subscriber)
+        end
+        share = statements.index { |sql| sql.match?(/LOCK TABLE payroll_items, certified_payroll_time_entries, payroll_item_certified_lines IN SHARE MODE NOWAIT/) }
+        exclusive = statements.index { |sql| sql.include?("IN ACCESS EXCLUSIVE MODE NOWAIT") }
+        checks = statements.each_index.select { |index| statements[index].start_with?("SELECT EXISTS") }
+        expect(share).to be < checks.min
+        expect(exclusive).to be > checks.max
+        expect(statements.values_at(*checks).join("\n")).to include("certified_calculated_switch_id IS NOT NULL", "employee_wage_rate_id IS NOT NULL")
+      end
+    end
+
+    it "answers both existing-table retention checks from their partial indexes, never a table scan (review round 2, GPT 3)" do
+      rolled_back do
+        connection.execute("SET LOCAL enable_seqscan = off")
+        { "payroll_items" => "certified_calculated_switch_id", "certified_payroll_time_entries" => "employee_wage_rate_id" }.each do |table, column|
+          plan = connection.select_values("EXPLAIN SELECT EXISTS (SELECT 1 FROM #{table} WHERE #{column} IS NOT NULL)").join("\n")
+          expect(plan).to match(/Index (Only )?Scan using idx_/), plan
+        end
+      end
     end
   end
 
