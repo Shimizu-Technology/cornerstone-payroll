@@ -154,6 +154,28 @@ RSpec.describe Timekeeping::Cutover::StatementContinuityVerifier do
       expect(report["passed"]).to be(true), report["checks"].reject { |entry| entry["status"] == "pass" }.inspect
     end
 
+    it "reads the module switches and profiles inside the company scope, and resolves the link outside it, under RLS" do
+      allow(RlsContextGuard).to receive(:enabled?).and_return(true)
+      available_in = []
+      allow(WorkerStatements).to receive(:available?).and_wrap_original do |original, *args|
+        available_in << TenantScope.current&.company_id
+        original.call(*args)
+      end
+      resolved_in = []
+      allow(WorkerStatements::LinkAccess).to receive(:resolve).and_wrap_original do |original, *args|
+        resolved_in << TenantScope.current
+        original.call(*args)
+      end
+
+      report = verifier.verify
+
+      expect(available_in).not_to be_empty
+      expect(available_in.uniq).to eq([ company.id.to_s ])
+      expect(resolved_in.size).to eq(4)
+      expect(resolved_in).to all(be_nil)
+      expect(report["passed"]).to be(true)
+    end
+
     it "serves the active copy of the real link with its real expiry and allowance" do
       @link.update_columns(use_count: 1)
       entry = check(verifier.verify, "issued_link_resolution")
@@ -616,6 +638,13 @@ RSpec.describe Timekeeping::Cutover::StatementContinuityVerifier do
       entry = check(verifier.verify, "current_and_historical_statements")
       expect(entry["detail"]).to include("former_workers_bounded" => 1, "access_bound_violations" => 1)
       expect(entry["status"]).to eq("fail")
+    end
+
+    it "marks a mandatory check that is missing from the results as incomplete, never as a pass" do
+      report = verifier.send(:build_report, [ { "key" => "rollback_isolation", "status" => "pass" } ])
+      expect(report).to include("passed" => false, "incomplete" => true)
+      expect(report["incomplete_checks"]).to eq(described_class::MANDATORY_CHECKS - [ "rollback_isolation" ])
+      expect(verifier.send(:build_report, [])["incomplete_checks"]).to eq(described_class::MANDATORY_CHECKS)
     end
 
     it "is not applicable when no worker has a statement" do

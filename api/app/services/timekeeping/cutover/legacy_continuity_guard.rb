@@ -58,9 +58,16 @@ module Timekeeping
 
       # The only things an outcome may hold: closed codes, record IDs,
       # SHA-256 digests, counts and money totals. No free text, no names.
-      OUTCOME_KEY_PATTERN = /\A[a-z][a-z0-9_]{0,47}\z/
+      # Field names and code values are closed lists, not patterns: a name
+      # that is not listed, or a code value that is not listed, is refused.
       OUTCOME_STATUSES = %w[applied cancelled received superseded pending].freeze
-      OUTCOME_CODE_PATTERN = /\A[a-z][a-z0-9_]{2,47}\z/
+      OUTCOME_ID_FIELDS = %w[payment_id payroll_item_id pay_period_id check_id correction_id cancellation_id receipt_id].freeze
+      OUTCOME_DIGEST_FIELDS = %w[source_sha256 receipt_sha256 payload_sha256].freeze
+      OUTCOME_COUNT_FIELDS = %w[applied_count line_count].freeze
+      OUTCOME_TOTAL_FIELDS = %w[paid_total gross_total net_total].freeze
+      OUTCOME_CODES = { "result_code" => %w[paid_in_full partial_payment cancelled_in_full receipt_recorded no_change] }.freeze
+      # Only a cancellation that actually completed retires its payment.
+      CONFIRMED_CANCELLATION_STATUS = "cancelled"
       OUTCOME_TOTAL_PATTERN = /\A-?\d{1,12}(?:\.\d{1,4})?\z/
       OUTCOME_MAX_KEYS = 16
 
@@ -321,9 +328,8 @@ module Timekeeping
 
       # Runs the block once for a new or interrupted request and returns the
       # saved outcome for a repeat. The block receives the request and returns
-      # a Hash limited to allowlisted structured fields (see
-      # OUTCOME_KEY_PATTERN): record IDs, digests, counts, totals and closed
-      # codes. It runs in its own savepoint with the clock fingerprint
+      # a Hash limited to the closed OUTCOME_* field lists: record IDs,
+      # digests, counts, totals, a status and a closed result code. It runs in its own savepoint with the clock fingerprint
       # checked before and after, so a violation undoes it.
       def process!(request)
         raise ArgumentError, "process! needs the work as a block" unless block_given?
@@ -414,8 +420,8 @@ module Timekeeping
       end
 
       def coerce(request)
-        return request if request.is_a?(Request)
-
+        # A prebuilt Request is revalidated like any other input: Data#with
+        # can change a field without going through build_request.
         build_request(**request.to_h.symbolize_keys)
       rescue ArgumentError, NoMethodError
         raise Refusal.new("invalid_request")
@@ -470,8 +476,12 @@ module Timekeeping
 
           check_period!(request, disposition.pay_period)
           { settled: disposition.delivered? }
-        else
+        when REHEARSAL_KIND
+          raise Refusal.new("invalid_request") unless Isolation.active?
+
           { settled: false }
+        else
+          raise Refusal.new("invalid_request")
         end
       end
 
@@ -482,7 +492,8 @@ module Timekeeping
 
       # Per obligation, from the append-only ledger: payment keys that are
       # live (started and not retired) and keys that are retired for good.
-      # A completed cancellation retires exactly the key it names.
+      # A cancellation that completed with a confirmed "cancelled" outcome
+      # retires exactly the key it names; a "pending" one retires nothing.
       def payment_state(obligation_key)
         live = []
         retired = []
@@ -490,7 +501,8 @@ module Timekeeping
           meta = entry.metadata
           if meta["action_type"] == "correction" && entry.action == STARTED_ACTION
             live |= [ meta["idempotency_key_sha256"] ] unless retired.include?(meta["idempotency_key_sha256"])
-          elsif meta["action_type"] == "cancellation" && entry.action == COMPLETED_ACTION
+          elsif meta["action_type"] == "cancellation" && entry.action == COMPLETED_ACTION &&
+              meta.dig("outcome", "status") == CONFIRMED_CANCELLATION_STATUS
             target = meta["target_payment_key_sha256"]
             live -= [ target ]
             retired |= [ target ]
@@ -534,7 +546,7 @@ module Timekeeping
 
         outcome.each_with_object({}) do |(key, value), clean|
           name = key.to_s
-          normalized = OUTCOME_KEY_PATTERN.match?(name) ? outcome_value(name, value) : nil
+          normalized = outcome_value(name, value)
           raise Refusal.new("invalid_request") if normalized.nil? || clean.key?(name)
 
           clean[name] = normalized
@@ -542,13 +554,13 @@ module Timekeeping
       end
 
       def outcome_value(name, value)
-        case name
-        when "status" then value if OUTCOME_STATUSES.include?(value)
-        when /_id\z/ then value.to_i if (value.is_a?(Integer) || value.is_a?(String)) && RECORD_ID_PATTERN.match?(value.to_s)
-        when /_sha256\z/ then value if value.is_a?(String) && SHA256_PATTERN.match?(value)
-        when /_count\z/ then value if value.is_a?(Integer) && value.between?(0, 1_000_000_000)
-        when /_total\z/ then outcome_total(value)
-        when /_code\z/ then value if value.is_a?(String) && OUTCOME_CODE_PATTERN.match?(value)
+        if name == "status" then value if OUTCOME_STATUSES.include?(value)
+        elsif OUTCOME_ID_FIELDS.include?(name)
+          value.to_i if (value.is_a?(Integer) || value.is_a?(String)) && RECORD_ID_PATTERN.match?(value.to_s)
+        elsif OUTCOME_DIGEST_FIELDS.include?(name) then value if value.is_a?(String) && SHA256_PATTERN.match?(value)
+        elsif OUTCOME_COUNT_FIELDS.include?(name) then value if value.is_a?(Integer) && value.between?(0, 1_000_000_000)
+        elsif OUTCOME_TOTAL_FIELDS.include?(name) then outcome_total(value)
+        elsif OUTCOME_CODES.key?(name) then value if OUTCOME_CODES.fetch(name).include?(value)
         end
       end
 
@@ -602,7 +614,7 @@ module Timekeeping
       def run_rehearsal_checks(checks)
         clock_before = @clock_probe.call(company)
         runs = Hash.new(0)
-        work = ->(label) { ->(_request) { runs[label] += 1; { "status" => "applied", "applied_count" => runs[label] } } }
+        work = ->(label, status = "applied") { ->(_request) { runs[label] += 1; { "status" => status, "applied_count" => runs[label] } } }
 
         # Correction, then an identical repeat that must not run the work again.
         correction = rehearsal_request("correction", "correction-1", obligation: "o1")
@@ -639,7 +651,7 @@ module Timekeeping
 
         # Cancellation (of one named payment) and receipt, then one replacement and a duplicate.
         cancellation = process!(rehearsal_request("cancellation", "cancellation-1", obligation: "o1", cancels: "correction-1"),
-          &work.call("cancellation-1"))
+          &work.call("cancellation-1", "cancelled"))
         receipt = process!(rehearsal_request("receipt", "receipt-1", obligation: "o1"), &work.call("receipt-1"))
         checks << check("cancellation_and_receipt_prior_period", cancellation.status == :completed && receipt.status == :completed)
         replacement = process!(rehearsal_request("correction", "correction-3", obligation: "o1"), &work.call("correction-3"))
@@ -656,7 +668,7 @@ module Timekeeping
         rescue IOError
           nil
         end
-        process!(rehearsal_request("cancellation", "cancellation-2", obligation: "o4", cancels: "correction-6"), &work.call("cancellation-2"))
+        process!(rehearsal_request("cancellation", "cancellation-2", obligation: "o4", cancels: "correction-6"), &work.call("cancellation-2", "cancelled"))
         process!(rehearsal_request("correction", "correction-7", obligation: "o4"), &work.call("correction-7"))
         retired = refusal_code { process!(stale, &work.call("correction-6")) }
         checks << check("retired_payment_not_resumed", retired == "payment_retired" && runs["correction-6"].zero? &&

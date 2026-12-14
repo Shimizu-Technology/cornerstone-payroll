@@ -231,6 +231,28 @@ RSpec.describe Timekeeping::Cutover::LegacyContinuityGuard do
       expect(guard.evaluate(request_for(key: "retry-key-0005")).code).to eq("duplicate_payment_blocked")
     end
 
+    it "does not retire a payment, or allow a replacement, until the cancellation is confirmed" do
+      guard.process!(request_for) { applied }
+      pending = guard.process!(request_for(action: "cancellation", key: "retry-key-0002", cancels: "retry-key-0001")) { { "status" => "pending" } }
+      expect(pending.status).to eq(:completed)
+
+      replacement = request_for(key: "retry-key-0004")
+      expect(guard.evaluate(replacement).code).to eq("duplicate_payment_blocked")
+      expect(refusal_code { guard.process!(replacement) { raise "must not run" } }).to eq("duplicate_payment_blocked")
+      expect(guard.evaluate(request_for(key: "retry-key-0001"))).to have_attributes(allowed: true, verdict: :replay)
+
+      guard.process!(request_for(action: "cancellation", key: "retry-key-0003", cancels: "retry-key-0001")) { { "status" => "cancelled" } }
+      expect(guard.evaluate(replacement)).to have_attributes(allowed: true, verdict: :proceed)
+    end
+
+    it "does not retire an interrupted payment on a pending cancellation, so resuming it is still the live payment" do
+      payment_a = request_for(key: "retry-key-000A")
+      interrupted(payment_a)
+      guard.process!(request_for(action: "cancellation", key: "retry-key-0002", cancels: "retry-key-000A")) { { "status" => "pending" } }
+      expect(guard.evaluate(request_for(key: "retry-key-000B")).code).to eq("duplicate_payment_blocked")
+      expect(guard.evaluate(payment_a)).to have_attributes(allowed: true, verdict: :resume)
+    end
+
     it "does not let a cancellation of some other payment free the obligation" do
       guard.process!(request_for) { applied }
       guard.process!(request_for(action: "cancellation", key: "retry-key-0002", cancels: "retry-key-0099")) { { "status" => "cancelled" } }
@@ -335,7 +357,9 @@ RSpec.describe Timekeeping::Cutover::LegacyContinuityGuard do
 
       [
         { "note" => "paid to Ana Cruz" }, { "status" => "Ana Cruz" }, { "payment_id" => "abc" }, { "payment_id" => -4 }, { "source_sha256" => "xyz" },
-        { "line_count" => "3" }, { "gross_total" => "12 dollars" }, { "result_code" => "Ana Cruz paid" }, { "Payment_id" => 4 }, {}
+        { "line_count" => "3" }, { "gross_total" => "12 dollars" }, { "result_code" => "Ana Cruz paid" }, { "Payment_id" => 4 }, {},
+        { "result_code" => "sample_worker_name" }, { "result_code" => "no_such_code" }, { "worker_id" => 4 }, { "payment_ids" => 4 },
+        { "note_code" => "paid_in_full" }, { "custom_sha256" => evidence }, { "extra_count" => 1 }, { "extra_total" => "1.00" }
       ].each_with_index do |bad, index|
         code = refusal_code { guard.process!(request_for(obligation: index + 1, key: "retry-key-bad#{index}")) { bad } }
         expect(code).to eq("invalid_request"), bad.inspect
@@ -364,6 +388,30 @@ RSpec.describe Timekeeping::Cutover::LegacyContinuityGuard do
       result = guard.process!(action_type: "receipt", target_obligation_key: target[:key], period_start: target[:period].start_date.iso8601,
         period_end: target[:period].end_date.iso8601, idempotency_key: "retry-key-0001", evidence_sha256: evidence) { { "status" => "received" } }
       expect(result.status).to eq(:completed)
+    end
+  end
+
+  describe "a prebuilt Request" do
+    it "is revalidated, so Data#with can't smuggle in an unknown obligation kind" do
+      built = request_for
+      %w[unknown:1 check:12 legacy_obligation:alpha payroll:12 rehearsal:abc123 payroll_item:abc].each do |key|
+        forged = built.with(target_obligation_key: key)
+        expect(guard.evaluate(forged)).to have_attributes(allowed: false, code: "invalid_request"), key
+        expect(refusal_code { guard.process!(forged) { raise "must not run" } }).to eq("invalid_request"), key
+      end
+      expect(ledger).to be_empty
+    end
+
+    it "is revalidated for every other field too" do
+      built = request_for
+      [ { action_type: "void" }, { idempotency_key: "short" }, { evidence_sha256: "nope" }, { target_payment_idempotency_key: "retry-key-0000" },
+        { period_end: built.period_start - 1 } ].each do |change|
+        expect(guard.evaluate(built.with(**change)).code).to eq("invalid_request"), change.inspect
+      end
+    end
+
+    it "still accepts a valid prebuilt request" do
+      expect(guard.evaluate(request_for)).to have_attributes(allowed: true, verdict: :proceed)
     end
   end
 

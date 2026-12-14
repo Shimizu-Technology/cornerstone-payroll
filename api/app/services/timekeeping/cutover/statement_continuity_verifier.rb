@@ -99,7 +99,11 @@ module Timekeeping
       private
 
       def build_report(checks)
-        incomplete = checks.select { |check| MANDATORY_CHECKS.include?(check.fetch("key")) && !%w[pass fail].include?(check.fetch("status")) }
+        # A mandatory check that is missing altogether counts as one that did not run.
+        present = checks.map { |check| check.fetch("key") }
+        unproven = checks.select { |check| MANDATORY_CHECKS.include?(check.fetch("key")) && !%w[pass fail].include?(check.fetch("status")) }
+          .map { |check| check.fetch("key") }
+        incomplete = (unproven + (MANDATORY_CHECKS - present)).uniq
         summary = checks.map { |check| check.fetch("status") }.tally
         report = {
           "contract" => CONTRACT,
@@ -108,7 +112,7 @@ module Timekeeping
           "checks" => checks,
           "summary" => { "pass" => 0, "fail" => 0, "not_applicable" => 0, "not_run" => 0 }.merge(summary),
           "incomplete" => incomplete.any?,
-          "incomplete_checks" => incomplete.map { |check| check.fetch("key") },
+          "incomplete_checks" => incomplete,
           "passed" => !summary.key?("fail") && incomplete.empty?
         }
         report.merge("digest_sha256" => self.class.digest(report))
@@ -314,7 +318,7 @@ module Timekeeping
       # so no stored file is read and no use is spent.
       def link_resolution_check
         key = "issued_link_resolution"
-        return not_applicable(key, "statements_feature_off") unless WorkerStatements.available?(company)
+        return not_applicable(key, "statements_feature_off") unless in_company { WorkerStatements.available?(company) }
 
         source = in_company { pre_cutover_link }
         return not_applicable(key, "no_pre_cutover_link_to_resolve") unless source
@@ -380,7 +384,7 @@ module Timekeeping
       # imports or AIRE), and the clock is unchanged.
       def kiosk_only_check
         key = "kiosk_only_path"
-        return not_applicable(key, "statements_feature_off") unless WorkerStatements.available?(company)
+        return not_applicable(key, "statements_feature_off") unless in_company { WorkerStatements.available?(company) }
 
         worker, site_id, reason = in_company { kiosk_candidate }
         return not_applicable(key, reason) unless worker
