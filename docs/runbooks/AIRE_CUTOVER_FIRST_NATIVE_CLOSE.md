@@ -13,7 +13,7 @@ Never paste employee names, emails, SSNs, check numbers, or bank references into
 Confirm all of the following before verifying the first native close:
 
 1. **Exact boundary date (`NATIVE_EFFECTIVE_ON`):** Confirm the Guam date (`YYYY-MM-DD`) on which Cornerstone native timekeeping became authoritative for the company. The first native pay period must satisfy `pay_period.start_date >= NATIVE_EFFECTIVE_ON`.
-2. **Ownership fence (`TimekeepingPeriodOwnershipFence`):** `TimekeepingPeriodOwnershipFence` must be deployed (`fence_checked: true`; if not deployed, the verifier fails closed with `fence_not_deployed`). The company's fence row must have `state == "native_active"`, `native_effective_on == NATIVE_EFFECTIVE_ON`, positive integer `activation_generation`, and a non-nil `time_tracking_source_id` matching the company's external source when present. Any violation fails closed (`period_ownership_fence_conflict`).
+2. **Ownership fence (`TimekeepingPeriodOwnershipFence`):** `TimekeepingPeriodOwnershipFence` must be deployed (`fence_checked: true`; if not deployed, the verifier fails closed with `fence_not_deployed`). The company's fence row must have `state == "native_active"`, `native_effective_on == NATIVE_EFFECTIVE_ON`, positive integer `activation_generation`, and — whenever `time_tracking_source_id` is set or the company is a live (non-demo) company — a `time_tracking_source_id` matching an actual `TimeTrackingSource` record owned by the company. Any violation fails closed (`period_ownership_fence_conflict`).
 3. **Last legacy close completed:** If `NATIVE_EFFECTIVE_ON` falls mid-workweek, the final legacy AIRE regular batch covering the prior days of that workweek must be finalized and committed (or exported into an authoritative zero-PII JSON evidence file).
 4. **Native hours applied and calculated:** Native shifts are approved, projected, applied through a genuine `NativeTimePayApplication` with an active covering `NativeTimePayAuthorization`, and calculated. Bare allocations without a `NativeTimePayApplication` fail closed (`missing_native_time_application`).
 5. **Database target check:** The rake task unconditionally writes `db_target=<db> <host> <port>` to `stderr` (never suppressed by `ruby -W0`, zero credentials) **before** reading ENV or querying the database. Confirm it matches the intended environment before trusting the output.
@@ -82,9 +82,9 @@ Only explicitly bounded pre-boundary legacy adjustments (`original_work_date < N
 ]
 ```
 
-- `amount` must be a quoted decimal string (`"45.50"`) or integer (binary floats are rejected).
+- `amount` must be a non-zero quoted decimal string (`"45.50"`) or integer with at most 2 decimal places (sub-cent precision such as `"45.504"`, zero-dollar claims without a matching slot, and binary floats are rejected).
 - `kind` must be one of the closed allowlist values: `any`, `carryover_hours`, `taxable_addition`, `non_taxable_addition`, `pre_tax_deduction`, `post_tax_deduction`.
-- Each adjustment entry must match a single unclaimed paycheck slot 1:1 with exact amount equality (one slot can never be split across multiple references or combined across slots).
+- Each adjustment entry must match a single unclaimed paycheck slot 1:1 with exact unrounded amount equality (one slot can never be split across multiple references or combined across slots).
 
 ### Optional late-delivery remediation JSON format (`DELIVERY_EVIDENCE_PATH`)
 

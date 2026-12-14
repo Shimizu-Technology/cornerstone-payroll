@@ -342,7 +342,7 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
     period.reload
   end
 
-  def stub_active_fence!(target_company: company, effective_on: Date.new(2026, 12, 6), source_id: 901, generation: 1, state: "native_active")
+  def stub_active_fence!(target_company: company, effective_on: Date.new(2026, 12, 6), source_id: nil, generation: 1, state: "native_active")
     fence_struct = Struct.new(:id, :company_id, :state, :native_effective_on, :activation_generation, :time_tracking_source_id)
     row = fence_struct.new(77, target_company.id, state, effective_on, generation, source_id)
     fake_fence_class = class_double("TimekeepingPeriodOwnershipFence")
@@ -1162,6 +1162,47 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       expect(split_claim.dig("checks", "money_reconciliation", "totals", "legacy_adjustments_applied")).to eq("0.00")
       expect(split_claim.dig("checks", "money_reconciliation", "totals", "unexplained_legacy_adjustment_diff")).to eq("45.50")
 
+      # Sub-cent precision ("45.504") MUST NOT round to match "$45.50"!
+      sub_cent_claim = TenantScope.with_company(company.id) do
+        described_class.call(
+          company: company,
+          pay_period: p.reload,
+          native_effective_on: Date.new(2026, 12, 6),
+          legacy_adjustments: [
+            {
+              "employee_id" => ana.id,
+              "original_work_date" => "2026-12-04",
+              "kind" => "non_taxable_addition",
+              "label" => "Legacy Dec 4 Meal Reimbursement",
+              "reference_id" => "legacy-adj-subcent",
+              "amount" => "45.504"
+            }
+          ]
+        )
+      end
+      expect(sub_cent_claim["passed"]).to be(false)
+      expect(sub_cent_claim.dig("summary", "blocker_codes")).to include("legacy_adjustment_money_mismatch")
+
+      # Zero-dollar claim ("0.00") without a matching slot MUST fail closed!
+      zero_dollar_claim = TenantScope.with_company(company.id) do
+        described_class.call(
+          company: company,
+          pay_period: p.reload,
+          native_effective_on: Date.new(2026, 12, 6),
+          legacy_adjustments: [
+            {
+              "employee_id" => ana.id,
+              "original_work_date" => "2026-12-04",
+              "kind" => "non_taxable_addition",
+              "reference_id" => "legacy-adj-zero",
+              "amount" => "0.00"
+            }
+          ]
+        )
+      end
+      expect(zero_dollar_claim["passed"]).to be(false)
+      expect(zero_dollar_claim.dig("summary", "blocker_codes")).to include("legacy_adjustment_money_mismatch")
+
       # Pure string BigDecimal formatter preserves precision beyond IEEE-754 float64 and rejects Float inputs.
       verifier_instance = described_class.new(company: company, pay_period: p, native_effective_on: Date.new(2026, 12, 6))
       expect(verifier_instance.send(:fmt_dec, BigDecimal("12345678901234567890.12"))).to eq("12345678901234567890.12")
@@ -1432,6 +1473,27 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       expect(valid_chain["on_time_delivery_verified"]).to be(true)
     end
 
+    it "matches every void 1:1 to a replacement/reprint and rejects void A -> void B -> reprint C from B -> deliver C" do
+      stub_active_fence!(effective_on: Date.new(2026, 12, 6))
+      ana_item = period.payroll_items.find_by!(employee_id: ana.id)
+      ben_item = period.payroll_items.find_by!(employee_id: ben.id)
+      confirm_direct_deposit!(ben_item, settled_on: Date.new(2026, 12, 24))
+
+      TenantScope.with_company(company.id) do
+        ana_item.update_columns(check_number: "5303", reprint_of_check_number: "5302", check_date: Date.new(2026, 12, 24), voided: false)
+        ana_item.check_events.create!(user: admin, event_type: "voided", check_number: "5301", effective_on: Date.new(2026, 12, 24), reason: "Void check A")
+        ana_item.check_events.create!(user: admin, event_type: "voided", check_number: "5302", effective_on: Date.new(2026, 12, 24), reason: "Void check B")
+        ana_item.check_events.create!(user: admin, event_type: "reprinted", check_number: "5303", effective_on: Date.new(2026, 12, 24), details: { "reprint_of_check_number" => "5302" })
+        ana_item.check_events.create!(user: admin, event_type: "delivered", check_number: "5303", effective_on: Date.new(2026, 12, 24), evidence_type: "hand_delivery")
+      end
+
+      unmatched_void = TenantScope.with_company(company.id) do
+        described_class.call(company: company, pay_period: period.reload, native_effective_on: Date.new(2026, 12, 6))
+      end
+      expect(unmatched_void["passed"]).to be(false)
+      expect(unmatched_void.dig("summary", "blocker_codes")).to include("invalid_check_replacement_chain")
+    end
+
     it "rejects arbitrary non-allowlisted remediation codes (preventing PII leak) and accepts allowlisted remediation codes" do
       stub_active_fence!(effective_on: Date.new(2026, 12, 6))
       travel_to Time.find_zone!(NativeTimePayFixture::GUAM).local(2026, 12, 26, 12, 0)
@@ -1507,7 +1569,7 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       stub_const("TimekeepingPeriodOwnershipFence", fake_fence_class)
     end
 
-    it "fails closed with fence_not_deployed when TimekeepingPeriodOwnershipFence is undefined, and rejects invalid state, nil/zero generation, or nil/mismatched source_id" do
+    it "fails closed with fence_not_deployed when TimekeepingPeriodOwnershipFence is undefined, rejects arbitrary source_id when company has no sources, and validates live source binding" do
       # Undefined TimekeepingPeriodOwnershipFence MUST fail closed with fence_not_deployed.
       undeployed_report = TenantScope.with_company(company.id) do
         described_class.call(company: company, pay_period: period, native_effective_on: Date.new(2026, 12, 6))
@@ -1519,7 +1581,7 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       fence_struct = Struct.new(:id, :company_id, :state, :native_effective_on, :activation_generation, :time_tracking_source_id)
 
       # legacy_only MUST fail closed!
-      stub_fence!(fence_struct.new(77, company.id, "legacy_only", Date.new(2026, 12, 6), 1, 12))
+      stub_fence!(fence_struct.new(77, company.id, "legacy_only", Date.new(2026, 12, 6), 1, nil))
       legacy_report = TenantScope.with_company(company.id) do
         described_class.call(company: company, pay_period: period, native_effective_on: Date.new(2026, 12, 6))
       end
@@ -1529,7 +1591,7 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
 
       # nil or zero activation_generation MUST fail closed!
       [ nil, 0 ].each do |bad_gen|
-        stub_fence!(fence_struct.new(77, company.id, "native_active", Date.new(2026, 12, 6), bad_gen, 12))
+        stub_fence!(fence_struct.new(77, company.id, "native_active", Date.new(2026, 12, 6), bad_gen, nil))
         gen_report = TenantScope.with_company(company.id) do
           described_class.call(company: company, pay_period: period, native_effective_on: Date.new(2026, 12, 6))
         end
@@ -1537,15 +1599,15 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
         expect(gen_report.dig("summary", "blocker_codes")).to include("period_ownership_fence_conflict")
       end
 
-      # nil time_tracking_source_id MUST fail closed!
-      stub_fence!(fence_struct.new(77, company.id, "native_active", Date.new(2026, 12, 6), 1, nil))
-      nil_source_report = TenantScope.with_company(company.id) do
+      # Company has NO TimeTrackingSource rows, yet fence sets time_tracking_source_id = 999 -> MUST fail closed!
+      stub_fence!(fence_struct.new(77, company.id, "native_active", Date.new(2026, 12, 6), 1, 999))
+      phantom_source_report = TenantScope.with_company(company.id) do
         described_class.call(company: company, pay_period: period, native_effective_on: Date.new(2026, 12, 6))
       end
-      expect(nil_source_report["passed"]).to be(false)
-      expect(nil_source_report.dig("summary", "blocker_codes")).to include("period_ownership_fence_conflict")
+      expect(phantom_source_report["passed"]).to be(false)
+      expect(phantom_source_report.dig("summary", "blocker_codes")).to include("period_ownership_fence_conflict")
 
-      # Mismatched time_tracking_source_id against company's external TimeTrackingSource MUST fail closed!
+      # Non-demo live company migrating from external clock: nil source_id OR mismatched source_id MUST fail, real matching source_id passes!
       ctx = create_live_aire_company!
       live_company = ctx[:company]
       live_period = create_live_native_period!(
@@ -1562,6 +1624,13 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
           }
         ]
       )
+      stub_active_fence!(target_company: live_company, effective_on: Date.new(2026, 12, 6), source_id: nil, generation: 1)
+      nil_live_source_report = TenantScope.with_company(live_company.id) do
+        described_class.call(company: live_company, pay_period: live_period, native_effective_on: Date.new(2026, 12, 6))
+      end
+      expect(nil_live_source_report["passed"]).to be(false)
+      expect(nil_live_source_report.dig("summary", "blocker_codes")).to include("period_ownership_fence_conflict")
+
       stub_active_fence!(
         target_company: live_company,
         effective_on: Date.new(2026, 12, 6),
@@ -1574,20 +1643,24 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       expect(mismatch_source_report["passed"]).to be(false)
       expect(mismatch_source_report.dig("summary", "blocker_codes")).to include("period_ownership_fence_conflict")
 
-      # native_active with matching native_effective_on, positive generation, and valid source_id passes!
-      stub_fence!(fence_struct.new(77, company.id, "native_active", Date.new(2026, 12, 6), 1, 12))
-      active_report = TenantScope.with_company(company.id) do
-        described_class.call(company: company, pay_period: period, native_effective_on: Date.new(2026, 12, 6))
+      stub_active_fence!(
+        target_company: live_company,
+        effective_on: Date.new(2026, 12, 6),
+        source_id: ctx[:source].id,
+        generation: 1
+      )
+      active_live_report = TenantScope.with_company(live_company.id) do
+        described_class.call(company: live_company, pay_period: live_period, native_effective_on: Date.new(2026, 12, 6))
       end
-      expect(active_report["passed"]).to be(true)
-      expect(active_report["fence_checked"]).to be(true)
-      expect(active_report.dig("checks", "period_ownership_fence")).to include(
+      expect(active_live_report["passed"]).to be(true)
+      expect(active_live_report["fence_checked"]).to be(true)
+      expect(active_live_report.dig("checks", "period_ownership_fence")).to include(
         "available" => true,
         "fence_checked" => true,
         "status" => "passed",
         "state" => "native_active",
         "activation_generation" => 1,
-        "time_tracking_source_id" => 12
+        "time_tracking_source_id" => ctx[:source].id
       )
     end
   end

@@ -456,23 +456,23 @@ module Timekeeping
         state_ok = safe_state == "native_active"
         date_ok = fence_effective_on == @native_effective_on
         generation_ok = generation.is_a?(Integer) && generation.positive?
-        source_present_ok = source_id.is_a?(Integer) && source_id.positive?
-        source_match_ok = if !source_present_ok
-          false
-        elsif active_source_id.present?
-          source_id == active_source_id
-        elsif company_source_ids.any?
-          company_source_ids.include?(source_id)
-        else
-          true
-        end
 
         reasons = []
         reasons << "fence_not_native_active" unless state_ok
         reasons << "fence_native_effective_on_mismatch" unless date_ok
         reasons << "invalid_activation_generation" unless generation_ok
-        reasons << "missing_time_tracking_source_binding" unless source_present_ok
-        reasons << "time_tracking_source_mismatch" if source_present_ok && !source_match_ok
+
+        if source_id.nil?
+          if !@company.demo? || company_source_ids.any?
+            reasons << "missing_time_tracking_source_binding"
+          end
+        elsif !source_id.is_a?(Integer) || !source_id.positive?
+          reasons << "invalid_time_tracking_source_binding"
+        elsif !company_source_ids.include?(source_id)
+          reasons << "time_tracking_source_not_found_for_company"
+        elsif active_source_id.present? && source_id != active_source_id
+          reasons << "time_tracking_source_mismatch"
+        end
 
         if reasons.any?
           add_blocker(
@@ -1749,6 +1749,26 @@ module Timekeeping
             next
           end
 
+          if amount != amount.round(2)
+            add_blocker(
+              check: "money_reconciliation",
+              code: "legacy_adjustment_money_mismatch",
+              employee_id: emp_id,
+              details: { "entry_index" => index, "reason" => "sub_cent_precision_not_permitted" }
+            )
+            next
+          end
+
+          if amount.zero?
+            add_blocker(
+              check: "money_reconciliation",
+              code: "legacy_adjustment_money_mismatch",
+              employee_id: emp_id,
+              details: { "entry_index" => index, "reason" => "zero_amount_adjustment_without_slot" }
+            )
+            next
+          end
+
           if orig_date.nil? || orig_date >= @native_effective_on
             add_blocker(
               check: "money_reconciliation",
@@ -1777,7 +1797,7 @@ module Timekeeping
           end
 
           item = items_by_employee[emp_id]
-          expected_amt = amount.round(2)
+          expected_amt = amount
           applied = if item
             consume_legacy_adjustment_from_pool!(
               pool: adjustment_pools.fetch(item.id),
@@ -1909,10 +1929,9 @@ module Timekeeping
         slots
       end
 
-      # Strict 1:1 exact-amount slot matching: never splits or combines slots.
+      # Strict 1:1 exact-amount slot matching: never rounds, splits, combines,
+      # or accepts a zero-dollar claim without a matching slot.
       def consume_legacy_adjustment_from_pool!(pool:, expected_amount:, kind:, label:)
-        return ZERO if expected_amount.zero?
-
         exact = pool.find do |slot|
           next false if slot[:consumed]
           next false unless slot[:amount] == expected_amount
@@ -2706,10 +2725,10 @@ module Timekeeping
       end
 
       # Validates paper-check void/replacement/reprint/delivery ordering end-to-end:
-      # (a) Every `voided` event must be paired with a matching subsequent `replaced`
-      #     or `reprinted` event (no orphaned void).
-      # (b) Every `reprinted` / `replaced` event must follow a prior `voided` event
-      #     (no reprint/replacement without voiding the superseded check first).
+      # (a) Every `voided` event must pair 1:1 with a distinct subsequent `replaced`
+      #     or `reprinted` event (no orphaned or unmatched void).
+      # (b) Every `reprinted` / `replaced` event must pair 1:1 with a distinct prior
+      #     `voided` event (no reprint/replacement without voiding the superseded check first).
       # (c) The governing `delivered` event must be on the final/current check number
       #     and occur strictly AFTER the last `reprinted` / `replaced` event by order
       #     and timestamp.
@@ -2719,28 +2738,30 @@ module Timekeeping
         events_by_check = events.group_by(&:check_number)
         indexed = events.each_with_index.to_a
 
-        void_indices = indexed.select { |e, _| e.event_type == "voided" }.map(&:last)
+        void_entries = indexed.select { |e, _| e.event_type == "voided" }
         reissue_entries = indexed.select { |e, _| e.event_type.in?(%w[replaced reprinted]) }
-        reissue_indices = reissue_entries.map(&:last)
 
-        # (a) Any voided event requires a matching subsequent replaced/reprinted event.
-        if void_indices.any?
-          void_indices.each do |void_idx|
-            void_evt = events[void_idx]
-            return "voided_current_check_number" if void_evt.check_number == current_number
-            return "void_without_replacement_or_reprint" unless reissue_indices.any? { |idx| idx > void_idx }
-          end
+        void_entries.each do |void_evt, _|
+          return "voided_current_check_number" if void_evt.check_number == current_number
         end
 
-        # (b) Any replaced/reprinted event requires a prior voided event.
-        reissue_entries.each do |reissue_evt, reissue_idx|
-          has_prior_void = void_indices.any? do |v_idx|
-            v_evt = events[v_idx]
-            v_idx < reissue_idx &&
-              (v_evt.created_at.nil? || reissue_evt.created_at.nil? || v_evt.created_at <= reissue_evt.created_at)
+        # Strict 1:1 chronological pairing between each void and its reissue event.
+        unclaimed_voids = void_entries.dup
+        reissue_entries.each_with_index do |(reissue_evt, reissue_idx), pos|
+          expected_origin = reissue_origin_check_number(item, reissue_evt, is_last: pos == reissue_entries.size - 1)
+          match = unclaimed_voids.reverse.find do |v_evt, v_idx|
+            next false unless v_idx < reissue_idx
+            next false if v_evt.created_at.present? && reissue_evt.created_at.present? && v_evt.created_at > reissue_evt.created_at
+            next false if expected_origin.present? && v_evt.check_number != expected_origin
+
+            true
           end
-          return "reprint_or_replacement_without_prior_void" unless has_prior_void
+          return "reprint_or_replacement_without_prior_void" unless match
+
+          unclaimed_voids.delete(match)
         end
+
+        return "void_without_replacement_or_reprint" if unclaimed_voids.any?
 
         # Validate explicit replaced_check_number linkage.
         if item.replaced_check_number.present?
@@ -2793,6 +2814,22 @@ module Timekeeping
         end
 
         nil
+      end
+
+      def reissue_origin_check_number(item, reissue_evt, is_last:)
+        details = reissue_evt.details.is_a?(Hash) ? reissue_evt.details : {}
+        from_details = details["original_check_number"].presence ||
+          details["replaced_check_number"].presence ||
+          details["reprint_of_check_number"].presence
+        return from_details.to_s if from_details
+
+        return nil unless is_last && reissue_evt.check_number == item.check_number
+
+        if reissue_evt.event_type == "replaced"
+          item.replaced_check_number.presence
+        elsif reissue_evt.event_type == "reprinted"
+          item.reprint_of_check_number.presence
+        end
       end
 
       def summarize_check_chain(item, events)
