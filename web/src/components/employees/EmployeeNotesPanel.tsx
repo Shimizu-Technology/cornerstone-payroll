@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { AlertTriangle, ChevronDown, ChevronRight, EyeOff, RefreshCw, StickyNote } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -43,6 +44,7 @@ export function EmployeeNotesPanel({
   const notesRef = useRef<EmployeeNote[]>([]);
 
   const [notes, setNotes] = useState<EmployeeNote[]>([]);
+  const { notify } = useFeedback();
   const [listMeta, setListMeta] = useState<EmployeeNotesListMeta | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -155,6 +157,7 @@ export function EmployeeNotesPanel({
         ));
       }
       setDraftBody('');
+      notify({ tone: 'success', message: 'Note added.' });
       if (reloadList) void loadNotes();
     } catch (caught) {
       if (scopeRef.current !== requestScope) return;
@@ -199,6 +202,7 @@ export function EmployeeNotesPanel({
       setNotes((current) => current.map((item) => (item.id === noteId ? response.data : item)));
       setHidingNoteId(null);
       setHideReason('');
+      notify({ tone: 'success', message: 'Note hidden. It stays in the record history.' });
       if (reloadList) void loadNotes();
     } catch (caught) {
       if (scopeRef.current !== requestScope) return;

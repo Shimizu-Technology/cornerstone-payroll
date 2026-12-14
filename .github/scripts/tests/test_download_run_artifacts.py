@@ -56,8 +56,11 @@ class DownloadRunArtifactsTest(unittest.TestCase):
         return subprocess.run(['bash', str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=60)
 
     @staticmethod
-    def artifact(artifact_id, name, files, expired=False):
-        return {'id': artifact_id, 'name': name, 'expired': expired, 'files': files}
+    def artifact(artifact_id, name, files, expired=False, created_at=None):
+        row = {'id': artifact_id, 'name': name, 'expired': expired, 'files': files}
+        if created_at:
+            row['created_at'] = created_at
+        return row
 
     def two_artifacts(self):
         return [self.artifact(11, 'a-1', {'shard-1.json': 'one'}), self.artifact(12, 'a-2', {'shard-2.json': 'two'})]
@@ -115,6 +118,20 @@ class DownloadRunArtifactsTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
             self.assertEqual((tmp / 'out' / 'g-1' / 'shard-1.json').read_text(), 'attempt1-pass')
             self.assertEqual((tmp / 'out' / 'g-2' / 'shard-2.json').read_text(), 'attempt2-pass')
+
+    def test_partial_rerun_trusts_created_at_over_a_lower_id(self):
+        # Seen on run 47812363613: the rerun's group-2 artifact got a LOWER id than attempt 1's.
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            artifacts = [
+                self.artifact(16058251006, 'g-1', {'shard-1.json': 'attempt1-pass'}, created_at='2026-12-07T11:59:21Z'),
+                self.artifact(16057851066, 'g-2', {'shard-2.json': 'attempt1-FAIL'}, created_at='2026-12-07T11:58:14Z'),
+                self.artifact(16057384737, 'g-2', {'shard-2.json': 'attempt2-pass'}, created_at='2026-12-07T12:20:03Z'),
+            ]
+            proc = self.run_script(tmp, artifacts, 'g-*', str(tmp / 'out'), '--merge')
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            self.assertEqual((tmp / 'out' / 'shard-1.json').read_text(), 'attempt1-pass')
+            self.assertEqual((tmp / 'out' / 'shard-2.json').read_text(), 'attempt2-pass')
 
     def test_expired_artifacts_are_ignored(self):
         with tempfile.TemporaryDirectory() as temp:

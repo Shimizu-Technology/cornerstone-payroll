@@ -2,7 +2,7 @@
 // Desktop (1024px+): Pay is the list on the left and the stub on the right,
 // with Older and Newer. Phone: Pay opens directly on the full list by year,
 // with the latest stub on top; a stub opens as its own screen.
-import { useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Banknote, CalendarDays, ChevronLeft, ChevronRight, Download, FileText, House } from 'lucide-react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { formatDateRange } from '@/lib/display-date';
@@ -18,8 +18,6 @@ import {
 } from './format';
 import { today } from './config';
 import { Amount, HideAmountsToggle } from './HideAmounts';
-import { ClockHomeCard } from './clock';
-import { ScheduleHomeCard } from './schedule';
 import { JobLine } from './job';
 import { DeliveryHomeCards } from './paperless';
 import { Card, Chip, EmpButton, EmpButtonLink, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
@@ -305,6 +303,11 @@ function NextPayday(): ReactElement | null {
 }
 
 /** Desktop: latest pay and recent pay on the left, the year and questions on the right. Phone: one column. */
+// Only for employers with the phone clock: their code (and the clock screens it
+// links to) loads alongside Home's own reads instead of in everyone's first download.
+const ClockHomeCard = lazy(() => import('./clock').then((m) => ({ default: m.ClockHomeCard })));
+const ScheduleHomeCard = lazy(() => import('./schedule').then((m) => ({ default: m.ScheduleHomeCard })));
+
 export function HomeTab(): ReactElement {
   const { state: session } = useReadySession();
   const name = session.info.firstName;
@@ -314,8 +317,12 @@ export function HomeTab(): ReactElement {
       <JobLine />
       <FormerNotice />
       <NextPayday />
-      {session.info.features.phoneClock && <ClockHomeCard key={`clock:${session.link.id}`} />}
-      {session.info.features.phoneClock && <ScheduleHomeCard key={`schedule:${session.link.id}`} />}
+      {session.info.features.phoneClock && (
+        <Suspense fallback={null}>
+          <ClockHomeCard key={`clock:${session.link.id}`} />
+          <ScheduleHomeCard key={`schedule:${session.link.id}`} />
+        </Suspense>
+      )}
       {session.info.features.w4Drafts && <W4HomeTask key={session.link.id} initial={session.info.w4Task} />}
       <DeliveryHomeCards />
       {stubsOn ? <HomeWithPay /> : (
@@ -347,18 +354,27 @@ export function HomeTab(): ReactElement {
 }
 
 function W4HomeTask({ initial }: { initial: EmployeeContextInfo['w4Task'] }): ReactElement | null {
-  const { api, state: session, reportError } = useReadySession();
+  const { api, state: session, reportError, memory } = useReadySession();
   const linkId = session.link.id;
+  const info = session.info;
   const [task, setTask] = useState<EmployeeContextInfo['w4Task']>(initial);
 
   useEffect(() => {
+    // Home refreshes the task each time it opens (a W-4 sent meanwhile shows as
+    // submitted). The first Home after the session opened already has the
+    // context it just read, so it doesn't ask again.
+    const seenKey = `w4-task-context:${linkId}`;
+    if (memory.get(seenKey) !== info) {
+      memory.set(seenKey, info);
+      return undefined;
+    }
     const controller = new AbortController();
     void api.context(linkId, controller.signal).then(
       info => { if (!controller.signal.aborted) setTask(info.w4Task); },
       error => { if (!controller.signal.aborted && isSessionError(error)) reportError(error); },
     );
     return () => controller.abort();
-  }, [api, linkId, reportError]);
+  }, [api, linkId, reportError, memory, info]);
 
   if (!task) return null;
 
@@ -380,8 +396,8 @@ function HomeWithPay(): ReactElement {
   const latest = statements[0];
   const recent = statements.slice(1, 4);
   const latestActive = statements.find((statement) => !statement.withdrawn);
-  const body = (content: (latestCheck: StatementSummary) => ReactNode, empty: ReactNode): ReactNode => {
-    if (state.status === 'loading') return <SkeletonRows label="Loading your pay" />;
+  const body = (content: (latestCheck: StatementSummary) => ReactNode, empty: ReactNode, loading: ReactNode = <SkeletonRows label="Loading your pay" />): ReactNode => {
+    if (state.status === 'loading') return loading;
     if (state.status === 'error') return <LoadProblem kind={state.kind} onRetry={reload} what="your pay" />;
     return latest ? content(latest) : empty;
   };
@@ -389,7 +405,7 @@ function HomeWithPay(): ReactElement {
     <div className="emp-home-grid">
       <div className="emp-column">
         <Card title="Latest pay" className="emp-home-latest" action={latestActive ? <HideAmountsToggle /> : undefined}>
-          {body((check) => <LatestPay statement={check} statements={statements} />, <NoPayYet />)}
+          {body((check) => <LatestPay statement={check} statements={statements} />, <NoPayYet />, <LatestPaySkeleton />)}
         </Card>
         {(state.status !== 'ready' || recent.length > 0) && (
           <Card title="Recent pay" className="emp-home-recent">
@@ -413,6 +429,36 @@ function HomeWithPay(): ReactElement {
 }
 
 // ---------- Pay ----------
+
+/** Shaped like Latest pay (amount, date lines, button), so the card doesn't grow when it loads. */
+export function LatestPaySkeleton(): ReactElement {
+  return (
+    <div className="space-y-4" aria-busy="true">
+      <span className="sr-only" role="status">Loading your pay</span>
+      <div aria-hidden="true" className="space-y-2">
+        <div className="emp-skel h-4 w-1/3" />
+        <div className="emp-skel h-11 w-1/2" />
+        <div className="emp-skel h-4 w-2/3" />
+        <div className="emp-skel h-4 w-1/4" />
+      </div>
+      <div aria-hidden="true" className="emp-skel h-[52px] w-full" />
+    </div>
+  );
+}
+
+/**
+ * The list before the newest year is known. How many years there are isn't
+ * known yet either, so it reserves only the plain year label's row (one year);
+ * the taller year switch replaces it only for people with more than one year.
+ */
+export function PayListSkeleton(): ReactElement {
+  return (
+    <div className="space-y-4">
+      <div aria-hidden="true" className="emp-skel h-6 w-14" />
+      <SkeletonRows rows={5} label="Loading your pay stubs" />
+    </div>
+  );
+}
 
 function YearPicker({ years, year, onChange }: { years: number[]; year: number; onChange: (year: number) => void }): ReactElement | null {
   if (years.length < 2) return null;
@@ -516,7 +562,7 @@ function PayDesktop(): ReactElement {
       <div className="emp-pay-grid">
         <Card title="Your pay">
           {year === null
-            ? (newest.state.status === 'error' ? <LoadProblem kind={newest.state.kind} onRetry={newest.reload} what="your pay stubs" /> : <SkeletonRows rows={5} label="Loading your pay stubs" />)
+            ? (newest.state.status === 'error' ? <LoadProblem kind={newest.state.kind} onRetry={newest.reload} what="your pay stubs" /> : <PayListSkeleton />)
             : newest.state.status === 'ready' && newest.state.data.statements.length === 0 ? <NoPayYet />
               : (
                 <PayHistory
@@ -571,7 +617,7 @@ function PayListPhone(): ReactElement {
   } else if (newest.state.status === 'error') {
     body = <LoadProblem kind={newest.state.kind} onRetry={newest.reload} what="your pay stubs" />;
   } else {
-    body = <SkeletonRows rows={5} label="Loading your pay stubs" />;
+    body = <PayListSkeleton />;
   }
   const shown = useStatements(year);
   const hasAmounts = shown.state.status === 'ready' && shown.state.data.statements.some((statement) => !statement.withdrawn);
@@ -675,7 +721,7 @@ function EarningRow({ line }: { line: EarningLine }): ReactElement {
   );
 }
 
-function AmountRow({ line, tax }: { line: TaxLine; tax: true } | { line: AmountLine; tax?: false }): ReactElement {
+function AmountRow({ line, tax, notes }: { line: TaxLine; tax: true; notes?: string[] } | { line: AmountLine; tax?: false; notes?: string[] }): ReactElement {
   const label = tax ? line.displayLabel ?? line.label : line.label;
   const term = tax && line.kind === 'guam_income_tax' ? 'Withholding'
     : tax && (line.kind === 'social_security' || line.kind === 'medicare' || line.kind === 'additional_medicare') ? 'FICA' : null;
@@ -684,6 +730,7 @@ function AmountRow({ line, tax }: { line: TaxLine; tax: true } | { line: AmountL
       <th scope="row">
         <span className="block"><MaskedText text={label} /></span>
         {term && <span className="emp-term block">{term}</span>}
+        {notes?.map((note, idx) => <span key={idx} className="emp-term block"><MaskedText text={note} /></span>)}
       </th>
       <td><Money value={line.amount} /></td>
       <td className="emp-ytd"><Money value={line.ytd} /></td>
@@ -749,7 +796,7 @@ function StubDetail({ id, siblings, linkSuffix = '', newScreen = false }: { id: 
   return <StubDetailView state={state} reload={reload} siblings={siblings} linkSuffix={linkSuffix} newScreen={newScreen} />;
 }
 
-function StubDetailView({
+export function StubDetailView({
   state,
   reload,
   siblings,
@@ -816,9 +863,19 @@ function StubDetailView({
         )}
         {stub.deductions.length > 0 && (
           <StubTable caption="Deductions" total={sum(stub.deductions)}>
-            {stub.deductions.map((line, index) => <AmountRow key={`${line.label}-${index}`} line={line} />)}
+            {stub.deductions.map((line, index) => {
+              const rowLoanNotes = stub.loanNotes
+                .filter((note) => note.kind === 'deduction' && note.deductionLabel === line.label)
+                .flatMap((note) => note.lines);
+              return <AmountRow key={`${line.label}-${index}`} line={line} notes={rowLoanNotes.length ? rowLoanNotes : undefined} />;
+            })}
           </StubTable>
         )}
+        {stub.loanNotes.filter((note) => note.kind === 'statement').map((note, index) => (
+          <div key={`${note.loanName}-${index}`} role="status" className="space-y-1">
+            {note.lines.map((line, lineIdx) => <p key={lineIdx} className="emp-hint"><MaskedText text={line} /></p>)}
+          </div>
+        ))}
         {stub.otherPay.length > 0 && (
           <StubTable caption="Added after taxes" total={sum(stub.otherPay)}>
             {stub.otherPay.map((line, index) => <AmountRow key={`${line.label}-${index}`} line={line} />)}

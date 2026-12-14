@@ -199,11 +199,14 @@ RSpec.describe W4Timing do
 
       expect(timing).to be_predictable
       predicted = timing.runs.select(&:predicted?).map(&:pay_date)
-      expect(predicted).to include(Date.new(2026, 12, 19), Date.new(2027, 1, 2))
+      # Predictions follow the payday rule a new company uses (keep_in_calendar_year):
+      # Sat Dec 19 is paid Fri Dec 18, and Sat Jan 2 (Fri Jan 1 a holiday, Thu Dec 31
+      # in the prior year) is paid Mon Jan 4, 7 days after the period ends.
+      expect(predicted).to include(Date.new(2026, 12, 18), Date.new(2027, 1, 4))
       expect(predicted).not_to include(saved.pay_date)
       target = timing.targets.find { |candidate| candidate.pay_date == saved.pay_date }
-      expect(target.effective_on).to eq(Date.new(2027, 1, 3))
-      expect(timing.default_target.pay_date).to eq(Date.new(2026, 12, 19))
+      expect(target.effective_on).to eq(Date.new(2027, 1, 5))
+      expect(timing.default_target.pay_date).to eq(Date.new(2026, 12, 18))
     end
 
     it "predicts semimonthly apply-by payrolls across a February month end" do
@@ -214,7 +217,16 @@ RSpec.describe W4Timing do
       expect(timing.apply_by).to have_attributes(pay_date: Date.new(2027, 3, 5))
       expect(timing.apply_by.runs).to contain_exactly(have_attributes(start_date: Date.new(2027, 2, 16), end_date: Date.new(2027, 2, 28)))
       expect(timing.apply_by.runs).to all(be_predicted)
+      # Sat Feb 20 is paid on the previous business day under the payday rule.
+      expect(timing("2027-01-20").apply_by.pay_date).to eq(Date.new(2027, 2, 19))
+    end
+
+    it "keeps predicting the scheduled pay date for a company that predates the payday rule" do
+      company.update!(payday_rule_baseline: "no_shift")
+      create(:company_pay_schedule, company: company, confirmed_by: actor)
+
       expect(timing("2027-01-20").apply_by.pay_date).to eq(Date.new(2027, 2, 20))
+      expect(timing("2027-01-25").apply_by.pay_date).to eq(Date.new(2027, 3, 5))
     end
 
     it "predicts from a schedule version that starts after receipt" do
@@ -222,7 +234,8 @@ RSpec.describe W4Timing do
       timing = timing("2027-01-20")
 
       expect(timing).to be_predictable
-      expect(timing.apply_by).to have_attributes(pay_date: Date.new(2027, 2, 20))
+      # Sat Feb 20 moves to Fri Feb 19 under the payday rule.
+      expect(timing.apply_by).to have_attributes(pay_date: Date.new(2027, 2, 19))
     end
 
     it "measures coverage from a saved run's moved pay date and offers the next payroll staff create" do
@@ -269,8 +282,9 @@ RSpec.describe W4Timing do
 
       expect(timing.due_on).to eq(Date.new(2027, 2, 11))
       expect(timing).to be_predictable
-      expect(timing.apply_by).to have_attributes(pay_date: Date.new(2027, 2, 20))
-      expect(timing.default_target).to have_attributes(pay_date: Date.new(2027, 2, 20), effective_on: Date.new(2027, 1, 12))
+      # Sat Feb 20 moves to Fri Feb 19 under the payday rule.
+      expect(timing.apply_by).to have_attributes(pay_date: Date.new(2027, 2, 19))
+      expect(timing.default_target).to have_attributes(pay_date: Date.new(2027, 2, 19), effective_on: Date.new(2027, 1, 12))
     end
 
     it "falls back to saved runs when the schedule can't be predicted" do

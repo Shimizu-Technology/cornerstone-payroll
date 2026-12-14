@@ -113,7 +113,8 @@ module Api
             row_overrides: apply_params[:rows] || [],
             actor: current_user,
             force_overwrite: ActiveModel::Type::Boolean.new.cast(apply_params[:force_overwrite]),
-            acknowledge_warnings: ActiveModel::Type::Boolean.new.cast(apply_params[:acknowledge_warnings])
+            acknowledge_warnings: ActiveModel::Type::Boolean.new.cast(apply_params[:acknowledge_warnings]),
+            worksheet_expectation: PayPeriodWorksheetDrafts.expectation(params)
           ).call
 
           status = results[:errors].any? ? :unprocessable_entity : :ok
@@ -124,7 +125,7 @@ module Api
           }, status: status
         rescue ArgumentError, ActiveRecord::RecordInvalid, ClientDocumentScanner::Blocked => e
           render json: { error: e.message }, status: :unprocessable_entity
-        rescue HoursSources::Write::Conflict
+        rescue HoursSources::Write::Conflict, PayPeriodWorksheetDrafts::Error, PayPeriod::OrganizationChanged
           raise
         rescue StandardError => e
           Rails.logger.error("Payroll intake apply failed: #{e.class}: #{e.message}")

@@ -1,0 +1,86 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PayrollReminderConfig, PayrollReminderLog } from '@/services/api';
+import PayrollReminders from './PayrollReminders';
+
+const mocks = vi.hoisted(() => ({
+  getConfig: vi.fn<() => Promise<{ payroll_reminder_config: PayrollReminderConfig }>>(),
+  getLogs: vi.fn<() => Promise<{ logs: PayrollReminderLog[] }>>(),
+}));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
+  activeCompany: { id: 2, name: 'Sample Client', payroll_environment: 'live', test_workspace: false }, activeCompanyId: 2,
+}) }));
+vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
+vi.mock('@/services/api', () => ({ payrollReminderApi: {
+  getConfig: mocks.getConfig, getLogs: mocks.getLogs, updateConfig: vi.fn(), sendTest: vi.fn(),
+} }));
+
+const config: PayrollReminderConfig = {
+  id: 1, enabled: true, recipients: ['payroll@example.test'], days_before_due: 3, send_overdue_alerts: true,
+  firm_ops_enabled: true, created_at: null, updated_at: null,
+};
+
+const logs: PayrollReminderLog[] = [
+  {
+    id: 3, reminder_type: 'approval_due', sent_at: '2026-12-13T22:00:00Z', recipients_snapshot: ['payroll@example.test'],
+    expected_pay_date: null, scheduled_pay_date: '2026-12-18', cycle_start_date: '2026-11-29', cycle_end_date: '2026-12-12',
+    pay_period: { id: 9, start_date: '2026-11-29', end_date: '2026-12-12', pay_date: '2026-12-17', status: 'draft' },
+  },
+  {
+    id: 2, reminder_type: 'files_due', sent_at: '2026-12-10T22:00:00Z', recipients_snapshot: ['payroll@example.test'],
+    expected_pay_date: null, scheduled_pay_date: '2026-12-18', cycle_start_date: '2026-11-29', cycle_end_date: '2026-12-12',
+  },
+  {
+    id: 1, reminder_type: 'overdue', sent_at: '2026-11-20T22:00:00Z', recipients_snapshot: ['payroll@example.test'],
+    expected_pay_date: null, pay_period: { id: 8, start_date: '2026-11-01', end_date: '2026-11-14', pay_date: '2026-11-20', status: 'draft' },
+  },
+];
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.getConfig.mockResolvedValue({ payroll_reminder_config: config });
+  mocks.getLogs.mockResolvedValue({ logs });
+});
+afterEach(cleanup);
+
+async function openLog() {
+  render(<PayrollReminders />);
+  await userEvent.setup().click(await screen.findByRole('button', { name: 'View Sent Log' }));
+  await screen.findByRole('table');
+}
+
+describe('payroll reminder log', () => {
+  it('labels cycle reminders in plain English and keeps the send-time payday on the phone layout', async () => {
+    await openLog();
+    const cards = screen.getByRole('table').closest('.hidden')!.previousElementSibling as HTMLElement;
+    const [approval, files, overdue] = Array.from(cards.children) as HTMLElement[];
+
+    expect(within(approval).getByText('Approve by')).toBeTruthy();
+    expect(within(approval).getByText('Pay date: Dec 18, 2026')).toBeTruthy();
+    expect(within(approval).getByText('Pay date is now Dec 17, 2026')).toBeTruthy();
+    expect(within(files).getByText('Files due')).toBeTruthy();
+    expect(within(files).getByText('Pay date: Dec 18, 2026')).toBeTruthy();
+    expect(within(files).getByText(/pay period not created when sent/i)).toBeTruthy();
+    expect(within(overdue).getByText('Pay date: Nov 20, 2026')).toBeTruthy();
+    expect(cards.textContent).not.toMatch(/files_due|approval_due/);
+  });
+
+  it('keeps the send-time payday on the desktop table', async () => {
+    await openLog();
+    const [, approval, files] = within(screen.getByRole('table')).getAllByRole('row');
+
+    expect(within(approval).getByText('Approve by')).toBeTruthy();
+    expect(within(approval).getByText('Dec 18, 2026')).toBeTruthy();
+    expect(within(approval).getByText('Now Dec 17, 2026')).toBeTruthy();
+    expect(within(files).getByText('Files due')).toBeTruthy();
+    expect(within(files).getByText('Dec 18, 2026')).toBeTruthy();
+    expect(screen.getByRole('table').textContent).not.toMatch(/files_due|approval_due/);
+  });
+
+  it('explains that the window counts back from each firm deadline', async () => {
+    render(<PayrollReminders />);
+    expect(await screen.findByText('day(s) before Files due and Approve by')).toBeTruthy();
+  });
+});

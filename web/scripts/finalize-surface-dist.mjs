@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs after `vite build` (npm "postbuild") to write each surface's headers and
 // redirects. The employee build also removes staff-only static files.
-import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { loadEnv } from 'vite'
@@ -10,7 +10,7 @@ import { config as assistedW4ProxyConfig } from '../netlify/edge-functions/assis
 const webDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const STAFF_ONLY_FILES = ['sw.js', 'offline.html', 'sitemap.xml', 'manifest.json', 'favicon.svg', 'icon-192.png', 'icon-512.png', 'og-image.png']
 const ROBOTS_TXT = '# Employee app: nothing here is for search engines.\nUser-agent: *\nDisallow: /\n'
-const DEFAULT_STAFF_API_ORIGIN = 'https://cornerstone-payroll.onrender.com'
+const DEFAULT_STAFF_API_ORIGIN = 'https://cornerstone-payroll-usw.onrender.com'
 const DEFAULT_STAFF_CLERK_ORIGIN = 'https://clerk.shimizu-technology.com'
 
 export function apiOrigin(apiUrl) {
@@ -89,6 +89,25 @@ export function posthogOrigins(env = {}) {
   )
 }
 
+const SENTRY_INGEST_HOST_PATTERN = /^(?:(?:[a-z0-9-]+\.)?ingest(?:\.[a-z0-9-]+)?\.sentry\.io|sentry\.io)$/i
+
+export function sentryOrigin(env = {}) {
+  if (env.VITE_DEPLOYMENT_ENV === 'local') return null
+  const rawDsn = String(env.VITE_SENTRY_DSN ?? '').trim()
+  if (!rawDsn) return null
+
+  let url
+  try {
+    url = new URL(rawDsn)
+  } catch {
+    throw new Error('VITE_SENTRY_DSN must be a valid Sentry HTTPS DSN URL')
+  }
+  if (url.protocol !== 'https:' || url.port || !SENTRY_INGEST_HOST_PATTERN.test(url.hostname)) {
+    throw new Error('VITE_SENTRY_DSN must use an official Sentry HTTPS ingest host')
+  }
+  return `https://${url.hostname.toLowerCase()}`
+}
+
 // Same host rule as ClerkTokenVerifier::HOSTNAME_PATTERN (api/app/services/clerk_token_verifier.rb),
 // so the build accepts exactly the frontend API hosts the API would verify tokens for.
 const CLERK_HOSTNAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i
@@ -120,11 +139,12 @@ export function clerkFrontendOrigin(publishableKey, { production = false } = {})
 // origins (e.g. https://us.i.posthog.com and https://us-assets.i.posthog.com). Custom hosts
 // are rejected so script-src is never opened to arbitrary third-party domains.
 // The only wildcards allowed are the documented Clerk ones (employeeSurfaceDeploy.test.ts enforces that).
-export function contentSecurityPolicy({ apiOrigin: api, clerkOrigin, posthog = null }) {
+export function contentSecurityPolicy({ apiOrigin: api, clerkOrigin, posthog = null, sentry = null }) {
   const posthogScriptSources = posthog ? [posthog.assetsOrigin] : []
   const posthogConnectSources = posthog
     ? Array.from(new Set([posthog.apiOrigin, posthog.assetsOrigin]))
     : []
+  const sentryConnectSources = sentry ? [sentry] : []
   const scriptSrc = [
     "'self'",
     clerkOrigin,
@@ -140,6 +160,7 @@ export function contentSecurityPolicy({ apiOrigin: api, clerkOrigin, posthog = n
     'https://clerk-telemetry.com',
     'https://*.clerk-telemetry.com',
     ...posthogConnectSources,
+    ...sentryConnectSources,
   ].join(' ')
 
   return [
@@ -184,6 +205,7 @@ export function finalizeEmployeeDist({ distDir, deployDir, env }) {
       production: env.VITE_DEPLOYMENT_ENV === 'production',
     }),
     posthog: posthogOrigins(env),
+    sentry: sentryOrigin(env),
   }
   writeFileSync(
     path.join(distDir, '_headers'),
@@ -199,11 +221,12 @@ export function finalizeEmployeeDist({ distDir, deployDir, env }) {
   return origins
 }
 
-export function staffReportOnlyCsp({ apiOrigin: api, apiWsOrigin, clerkOrigin, posthog = null }) {
+export function staffReportOnlyCsp({ apiOrigin: api, apiWsOrigin, clerkOrigin, posthog = null, sentry = null }) {
   const posthogScriptSources = posthog ? [posthog.assetsOrigin] : []
   const posthogConnectSources = posthog
     ? Array.from(new Set([posthog.apiOrigin, posthog.assetsOrigin]))
     : []
+  const sentryConnectSources = sentry ? [sentry] : []
   const scriptSrc = [
     "'self'",
     clerkOrigin,
@@ -220,7 +243,9 @@ export function staffReportOnlyCsp({ apiOrigin: api, apiWsOrigin, clerkOrigin, p
     'https://clerk-telemetry.com',
     'https://*.clerk-telemetry.com',
     'https://*.r2.cloudflarestorage.com',
+    'https://tile.openstreetmap.org',
     ...posthogConnectSources,
+    ...sentryConnectSources,
   ].join(' ')
 
   return [
@@ -240,7 +265,35 @@ export function staffReportOnlyCsp({ apiOrigin: api, apiWsOrigin, clerkOrigin, p
   ].join('; ')
 }
 
-export function renderStaffHeaders(origins) {
+// Vite names every file in /assets/ after a hash of its contents, so a given
+// URL never changes. Without a rule Netlify serves them with max-age=0, and each
+// visit spends a round trip per file asking whether it changed. Netlify applies
+// _headers by request path, even to a 404, so a "/assets/*" rule would also
+// cache the 404 for a missing old chunk for a year. Each built file therefore
+// gets its own exact rule: a path that doesn't exist matches none and keeps
+// Netlify's revalidating default. Only names carrying a Vite content hash
+// qualify. The staff "/*" block sets no Cache-Control, so Netlify's rule
+// merging leaves these alone.
+export const STAFF_ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable'
+const HASHED_ASSET = /-[A-Za-z0-9_-]{8}\.[A-Za-z0-9]+$/
+
+// A file copied from public/assets/ keeps its own name, which can look hashed
+// (inter-semibold.woff2) without being immutable, so those never qualify.
+export function hashedStaffAssets(distDir, publicAssetsDir = path.join(webDir, 'public', 'assets')) {
+  const assetsDir = path.join(distDir, 'assets')
+  if (!existsSync(assetsDir)) return []
+  const copied = new Set(existsSync(publicAssetsDir) ? readdirSync(publicAssetsDir) : [])
+  return readdirSync(assetsDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && !copied.has(entry.name) && HASHED_ASSET.test(entry.name))
+    .map((entry) => entry.name)
+    .sort()
+}
+
+function staffAssetCacheRules(assetFiles) {
+  return assetFiles.flatMap((name) => ['', `/assets/${name}`, `  Cache-Control: ${STAFF_ASSET_CACHE_CONTROL}`])
+}
+
+export function renderStaffHeaders(origins, assetFiles = []) {
   const cspReportOnly = staffReportOnlyCsp(origins)
   return [
     '# Staff surface headers generated by scripts/finalize-surface-dist.mjs from build configuration.',
@@ -252,6 +305,7 @@ export function renderStaffHeaders(origins) {
     '  Referrer-Policy: no-referrer',
     '  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()',
     '  Cross-Origin-Opener-Policy: same-origin-allow-popups',
+    ...staffAssetCacheRules(assetFiles),
     '',
   ].join('\n')
 }
@@ -267,8 +321,9 @@ export function finalizeStaffDist({ distDir, env }) {
   const posthog = posthogOrigins(env) ?? (['staging', 'local'].includes(env.VITE_DEPLOYMENT_ENV)
     ? null
     : { apiOrigin: DEFAULT_POSTHOG_HOST, assetsOrigin: 'https://us-assets.i.posthog.com' })
-  const origins = { apiOrigin: httpOrigin, apiWsOrigin: wsOrigin, clerkOrigin, posthog }
-  writeFileSync(path.join(distDir, '_headers'), renderStaffHeaders(origins))
+  const sentry = sentryOrigin(env)
+  const origins = { apiOrigin: httpOrigin, apiWsOrigin: wsOrigin, clerkOrigin, posthog, sentry }
+  writeFileSync(path.join(distDir, '_headers'), renderStaffHeaders(origins, hashedStaffAssets(distDir)))
   const staffRedirects = readFileSync(path.join(webDir, 'public', '_redirects'), 'utf8')
   const apiUrl = String(env.VITE_API_URL ?? '').trim()
   // Use the configured API only. The default CSP allowlist is not a routing target.

@@ -247,7 +247,7 @@ export function Clients() {
   const allPromotionDispositionsSelected = Boolean(promotionPreview?.source_periods.length) &&
     promotionPreview!.source_periods.every(period => Boolean(promotionDispositions[period.id]));
   const groupedCompanies = [
-    { label: 'Production clients', companies: productionCompanies },
+    { label: productionCompanies.every(company => company.demo) ? 'Companies' : 'Production clients', companies: productionCompanies },
     { label: 'Test workspaces', companies: activeTestWorkspaces },
     ...(showArchivedWorkspaces ? [{ label: 'Archived test workspaces', companies: archivedTestWorkspaces }] : []),
   ].filter(group => group.companies.length > 0);
@@ -793,7 +793,7 @@ export function Clients() {
     <>
       <Header
         organizationWide
-        title={canManageClients ? 'Client Management' : 'Client Info'}
+        title="All clients"
         subtitle={canManageClients ? 'Manage payroll clients' : 'View and update your assigned clients'}
         actions={canManageClients && !showForm && (
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">

@@ -281,6 +281,9 @@ export interface NativeHoursWorksheetPreviewResponse {
   pay_period_start_date: string;
   pay_period_end_date: string;
   timezone: string;
+  // The company's default paid-meal view (p1.08 B5). Labels only: break_summary
+  // always keeps on_duty_meal_seconds and paid_meal_seconds apart.
+  meal_pay_reporting_mode?: 'separate' | 'combined';
   manifest: NativeHoursPreviewManifest;
   employees: NativeHoursEmployeePreview[];
 }

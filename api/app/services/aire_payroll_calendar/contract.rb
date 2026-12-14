@@ -103,7 +103,7 @@ module AirePayrollCalendar
         fail_contract!("Confirm AIRE's fixed 15th/month-end paydays and seven days after the previous regular payday at 17:00 Guam", "cutoff_rule_invalid")
       end
       fail_contract!("AIRE payroll periods must be the 1st–15th or 16th–month end", "period_dates_invalid") unless semimonthly_dates?
-      unless pay_period.pay_date == pay_schedule.scheduled_pay_date_for(pay_period.end_date)
+      unless PaydayRule.pay_date_follows_schedule?(pay_schedule, pay_period.end_date, pay_period.pay_date, pay_period: pay_period)
         message = if legacy_fixed_paydays?
           "Use the fixed regular scheduled payday before publishing to AIRE."
         else
@@ -195,7 +195,7 @@ module AirePayrollCalendar
       else
         previous.company_pay_schedule || CompanyPaySchedule.for_date(previous.company_id, previous.start_date)
       end
-      unless date == previous_schedule&.scheduled_pay_date_for(previous.end_date)
+      unless PaydayRule.pay_date_follows_schedule?(previous_schedule, previous.end_date, date, pay_period: previous)
         message = if legacy_fixed_paydays?
           "The previous regular payday must use the fixed scheduled date."
         else

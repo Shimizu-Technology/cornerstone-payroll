@@ -16,6 +16,10 @@ require "tempfile"
 # - Streams each object through a temporary file so large objects are never
 #   loaded fully into Ruby memory.
 # - Releases any active ActiveRecord connection before starting S3 I/O.
+# - Never copies Tax Documents Vault keys (tax_quarantine/, tax_vault/), even
+#   if a Tax bucket were misconfigured as the primary: quarantined files stay
+#   out of immutable backups and Tax files back up only to their own target
+#   (TaxDocumentBackupService).
 class StorageBackupService
   DEFAULT_MAX_OBJECTS = 500
   DEFAULT_MAX_BYTES = 2 * 1024 * 1024 * 1024 # 2 GiB
@@ -149,6 +153,8 @@ class StorageBackupService
 
         page = list_primary_page(continuation_token)
         Array(page.contents).each do |object|
+          next if TaxDocumentStorage.prefixed?(object.key)
+
           counts[:scanned] += 1
 
           unless needs_copy?(object, backup_index)

@@ -34,7 +34,8 @@ module TaxStaffAccess
       end
 
       normalized_origin = ClerkTokenVerifier.normalize_origin(@origin)
-      if normalized_origin.nil? || TenantSubdomainRegistry.client_origin?(@origin) || !origins.include?(normalized_origin)
+      if normalized_origin.nil? || TenantSubdomainRegistry.client_origin?(@origin) ||
+          TaxPortalOriginRegistry.portal_origin?(@origin, env: @env) || !origins.include?(normalized_origin)
         return fail_result(:forbidden, "Origin is not allowed for Tax staff access", "origin_not_allowed")
       end
 
@@ -46,7 +47,8 @@ module TaxStaffAccess
 
       azp = payload["azp"]
       normalized_azp = ClerkTokenVerifier.normalize_origin(azp) if azp.is_a?(String)
-      if normalized_azp.nil? || TenantSubdomainRegistry.client_origin?(azp) || !origins.include?(normalized_azp)
+      if normalized_azp.nil? || TenantSubdomainRegistry.client_origin?(azp) ||
+          TaxPortalOriginRegistry.portal_origin?(azp, env: @env) || !origins.include?(normalized_azp)
         return fail_result(:forbidden, "Token origin is not allowed for Tax staff access", "origin_not_allowed")
       end
 
@@ -111,6 +113,13 @@ module TaxStaffAccess
             return fail_result(:forbidden, message, code)
           end
 
+          # Defense in depth for a grant that predates a role's ineligibility (or
+          # a role changed after the grant): these logins never enter Tax, and
+          # never trigger a Clerk session lookup.
+          if GrantService::INELIGIBLE_USER_ROLES.include?(user.role)
+            return fail_result(:forbidden, "This account type is not eligible for Tax staff access", "role_not_eligible")
+          end
+
           if SharedIdentity::SessionFence.fenced?(user, payload, clerk: @clerk)
             return Result.new(
               status: :unauthorized,
@@ -151,7 +160,8 @@ module TaxStaffAccess
     def allowed_origins
       @env["TAX_STAFF_ALLOWED_ORIGINS"].to_s.split(",").filter_map do |raw|
         normalized = ClerkTokenVerifier.normalize_origin(raw)
-        next if normalized.nil? || TenantSubdomainRegistry.client_origin?(normalized)
+        next if normalized.nil? || TenantSubdomainRegistry.client_origin?(normalized) ||
+          TaxPortalOriginRegistry.portal_origin?(normalized, env: @env)
 
         normalized
       end.uniq

@@ -25,6 +25,7 @@ Payroll database/storage/runtime settings:
 - `MIGRATION_DATABASE_URL`, `CACHE_DATABASE_URL`, `QUEUE_DATABASE_URL`, `CABLE_DATABASE_URL`, `MIGRATION_CACHE_DATABASE_URL`, `MIGRATION_QUEUE_DATABASE_URL`, `MIGRATION_CABLE_DATABASE_URL`
 - `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, `R2_BUCKET`, `R2_ENDPOINT`, `ACTIVE_STORAGE_SERVICE`
 - `TIME_TRACKING_ALLOWED_HOSTS`, `USE_SOLID_QUEUE`, `SOLID_QUEUE_IN_PUMA`
+- `RACK_ATTACK_REDIS_URL` is optional. Leave it unset and staging keeps rate-limit counters in each process. If it is set, its host must be listed in `STAGING_REDIS_HOSTS` and must not be in `PRODUCTION_REDIS_HOSTS`, or boot fails. Never copy the production Key Value URL.
 - `ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY`, `ACTIVE_RECORD_ENCRYPTION_DETERMINISTIC_KEY`, `ACTIVE_RECORD_ENCRYPTION_KEY_DERIVATION_SALT`, `RAILS_MASTER_KEY`
 
 Optional shared production credentials (all three settings are required together):

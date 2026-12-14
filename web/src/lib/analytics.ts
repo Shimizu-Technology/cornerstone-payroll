@@ -1,5 +1,6 @@
 import posthog, { type CaptureResult, type PostHog, type PostHogConfig } from 'posthog-js';
 import { resolveRouteTemplate, UNKNOWN_ROUTE_TEMPLATE } from '@/lib/analytics-routes';
+import { isPublicWebsitePath } from '@/lib/public-routes';
 import { isStaging } from '@/lib/staging';
 import { clientSubdomainHost } from '@/lib/tenant-subdomain';
 import { supportToken } from '@/support/grant';
@@ -240,12 +241,16 @@ export function isAssistedW4Path(pathname: string): boolean {
   return /^\/+assisted-w4(?:\/|$)/i.test(decodedPath);
 }
 
+export function isSupportSession(hasSupportToken?: boolean): boolean {
+  return hasSupportToken ?? Boolean(supportToken);
+}
+
 export function shouldEnableAnalytics(options: AnalyticsGateOptions = {}): boolean {
   const env = options.env ?? import.meta.env;
   const staging = options.isStagingEnv ?? (env.VITE_DEPLOYMENT_ENV === 'staging' || isStaging);
   // A local production copy never reports to PostHog.
   const local = env.VITE_DEPLOYMENT_ENV === 'local';
-  const inSupport = options.hasSupportToken ?? Boolean(supportToken);
+  const inSupport = isSupportSession(options.hasSupportToken);
   const currentPath =
     options.pathname ??
     (typeof window !== 'undefined' ? window.location?.pathname ?? '' : '');
@@ -257,6 +262,8 @@ export function shouldEnableAnalytics(options: AnalyticsGateOptions = {}): boole
     local ||
     inSupport ||
     isAssistedW4Path(currentPath) ||
+    // Visitors to a client's public website are never tracked (#988).
+    isPublicWebsitePath(currentPath) ||
     !explicitlyEnabled ||
     !key ||
     key === 'YOUR_POSTHOG_KEY'
@@ -679,7 +686,7 @@ export function initAnalytics(options: AnalyticsGateOptions & {
     options.pathname ??
     (typeof window !== 'undefined' ? window.location?.pathname ?? '' : '');
 
-  if (stoppedForAssistedW4 || isAssistedW4Path(currentPath)) {
+  if (stoppedForAssistedW4 || isAssistedW4Path(currentPath) || isPublicWebsitePath(currentPath)) {
     return false;
   }
 

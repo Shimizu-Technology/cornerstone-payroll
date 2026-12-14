@@ -8,7 +8,8 @@
 # A rerun keeps the same run id, so the run holds one artifact per name for every attempt that
 # uploaded it. `gh run download` fetches all of them into one directory, where a stale failed
 # shard JSON from attempt 1 overwrote the passing one from attempt 3 (run 47717982854, #1037).
-# This lists the run's artifacts, keeps only the newest (highest id) per name, and downloads
+# This lists the run's artifacts, keeps only the newest (latest created_at, then highest id)
+# per name, and downloads
 # those. That is the current attempt for every job that reran. A job that did not rerun
 # ("Re-run failed jobs") keeps its earlier, still-valid artifact, so a name is never lost.
 #
@@ -42,6 +43,9 @@ import sys
 pattern, path = sys.argv[1:3]
 text = open(path).read()
 decoder = json.JSONDecoder()
+# name -> (created_at, id). GitHub doesn't hand out artifact ids in creation order: a
+# rerun's artifact can get a lower id than the attempt it replaces. created_at decides;
+# the id only breaks a tie (or orders artifacts that have no created_at).
 latest = {}
 position = 0
 # `gh api --paginate` prints one JSON document per page, back to back.
@@ -54,9 +58,10 @@ while position < len(text):
         name = artifact['name']
         if artifact.get('expired') or not fnmatch.fnmatchcase(name, pattern):
             continue
-        if name not in latest or artifact['id'] > latest[name]:
-            latest[name] = artifact['id']
-for name, artifact_id in sorted(latest.items()):
+        key = (artifact.get('created_at') or '', artifact['id'])
+        if name not in latest or key > latest[name]:
+            latest[name] = key
+for name, (_, artifact_id) in sorted(latest.items()):
     print(artifact_id, name)
 PY
 }

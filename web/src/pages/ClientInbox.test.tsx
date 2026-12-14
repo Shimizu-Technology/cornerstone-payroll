@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, useLocation } from 'react-router';
 import { ClientInbox } from './ClientInbox';
 import type { CompanyListItem } from '@/services/api';
-import { mergeInboxRows, type InboxRow } from '@/services/clientInbox';
-const mocks = vi.hoisted(() => ({ list: vi.fn(), counts: vi.fn(), hrTasks: vi.fn(), switchCompany: vi.fn(), companies: [] as CompanyListItem[] }));
-vi.mock('@/services/clientInbox', async original => ({ ...await original<object>(), clientInboxApi: { list: mocks.list, counts: mocks.counts, hrTasks: mocks.hrTasks } }));
+import { mergeInboxRows, type InboxRow, type RunBoardRow } from '@/services/clientInbox';
+const mocks = vi.hoisted(() => ({ list: vi.fn(), counts: vi.fn(), hrTasks: vi.fn(), runBoard: vi.fn(), switchCompany: vi.fn(), companies: [] as CompanyListItem[] }));
+vi.mock('@/services/clientInbox', async original => ({ ...await original<object>(), clientInboxApi: { list: mocks.list, counts: mocks.counts, hrTasks: mocks.hrTasks, runBoard: mocks.runBoard } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 1, organization_id: 1 } }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ companies: mocks.companies, switchCompany: mocks.switchCompany }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
@@ -126,7 +126,7 @@ it('refreshes live work without duplicate rows and drops newly inaccessible comp
 it('refreshes every loaded page atomically and preserves scroll during a live burst', async () => {
   const meta = (next: string | null) => ({ next_cursor: next });
   mocks.list.mockImplementation(({ cursor }) => Promise.resolve(cursor ? { data: [row('document', 2)], meta: meta(null) } : { data: [row('message')], meta: meta('page2') }));
-  render(<MemoryRouter initialEntries={['/app/client-inbox?client=2']}><main><ClientInbox /></main></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/app/client-inbox?client=2']}><main style={{ overflowY: 'auto' }}><ClientInbox /></main></MemoryRouter>);
   await screen.findByText('message item 1');
   fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
   await screen.findByText('document item 2');
@@ -167,7 +167,7 @@ it('stops automatic scroll restoration after a page failure and retries that cur
     if (cursor) return Promise.resolve({ data: [row('message', 2)], meta: { next_cursor: 'old3' } });
     return Promise.resolve({ data: [row('message', short ? 3 : 1)], meta: { next_cursor: short ? 'fresh2' : 'old2' } });
   });
-  render(<MemoryRouter initialEntries={['/app/client-inbox?client=2&status=all']}><main><ClientInbox /></main></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/app/client-inbox?client=2&status=all']}><main style={{ overflowY: 'auto' }}><ClientInbox /></main></MemoryRouter>);
   await screen.findByText('message item 1');
   const main = screen.getByRole('main');
   Object.defineProperty(main, 'scrollHeight', { configurable: true, get: () => short ? 500 : 3000 });
@@ -459,4 +459,125 @@ it('opens the full count card result set and keeps the selected client', async (
   await waitFor(() => expect(mocks.hrTasks).toHaveBeenLastCalledWith(
     expect.objectContaining({ company_id: 2, due: 'overdue', owner_party: undefined }),
   ));
+});
+
+describe('Payroll runs tab (C-03)', () => {
+  const boardRow: RunBoardRow = {
+    key: 'pay_period:11', company_id: 2, company_name: 'Second client', is_demo: false, source: 'pay_period',
+    pay_period_id: 11, pay_period_status: 'calculated', correction_run: false, submission_period_id: 21, submission_status: 'submitted',
+    start_date: '2026-11-15', end_date: '2026-11-28', period_label: 'Nov 15 – Nov 28, 2026', files_open: true,
+    files_due_on: '2026-11-30', approval_due_on: '2026-12-02', pay_date: '2026-12-04', files_due_overridden: false,
+    approval_due_overridden: false, warnings: [], stage: 'draft', next_owner: 'cornerstone', portal_files_enabled: true,
+    staff_contact: null, blockers: [], overdue: false, tax_deposits: { active: false },
+    links: { primary: '/companies/2/pay-runs/11/work', pay_period: '/companies/2/pay-runs/11/work', submission_period: '/companies/2/payroll-submissions/21' },
+  };
+
+  beforeEach(() => {
+    mocks.runBoard.mockResolvedValue({
+      enabled: true, data: [boardRow],
+      summary: { total_active_runs: 1, overdue_count: 0, awaiting_files_count: 0, changes_requested_count: 0, draft_count: 1,
+        awaiting_approval_count: 0, ready_to_commit_count: 0, waiting_on_client_count: 0, blocked_count: 0, unassigned_count: 1 },
+      meta: { as_of: '2026-12-07', enabled_company_count: 1, live_company_count: 1, demo_run_count: 0 },
+    });
+  });
+
+  it('stays hidden and strips ?view=runs when no accessible client has payroll.firm_ops on', async () => {
+    render(<MemoryRouter initialEntries={['/app/client-inbox?view=runs&stage=draft']}><ClientInbox /><Destination /></MemoryRouter>);
+    await screen.findByText('message item 1');
+    expect(screen.queryByRole('tab', { name: 'Payroll runs' })).toBeNull();
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(mocks.runBoard).not.toHaveBeenCalled();
+    expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox');
+  });
+
+  it('shows the tab when a client has payroll.firm_ops on and opens a run with a return link', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
+    await screen.findByText('message item 1');
+    fireEvent.click(screen.getByRole('tab', { name: 'Payroll runs' }));
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?view=runs'));
+    expect(screen.getByRole('tab', { name: 'Payroll runs', selected: true })).toBeTruthy();
+    const table = await screen.findByRole('table');
+    fireEvent.click(within(table).getByRole('button', { name: /Open Second client/ }));
+    expect(mocks.switchCompany).toHaveBeenCalledWith(2);
+    const [path, query] = screen.getByTestId('destination').textContent!.split('?');
+    expect(path).toBe('/companies/2/pay-runs/11/work');
+    expect(new URLSearchParams(query).get('return_to')).toBe('/app/client-inbox?view=runs');
+  });
+
+  it('strips a ?client= that does not have payroll.firm_ops on instead of trapping the filter', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    mocks.companies.push({ id: 9, organization_id: 1, name: 'Switch Off Client', active: true, payroll_environment: 'live' } as CompanyListItem);
+    render(<MemoryRouter initialEntries={['/app/client-inbox?view=runs&client=9&stage=draft']}><ClientInbox /><Destination /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?view=runs&stage=draft'));
+    await screen.findByRole('table');
+    expect((screen.getByLabelText('Client') as HTMLSelectElement).value).toBe('');
+    expect(screen.queryByRole('option', { name: 'Switch Off Client' })).toBeNull();
+  });
+
+  it('drops a non-firm-ops client when switching to Payroll runs and clears owner when leaving for HR tasks', async () => {
+    Object.assign(mocks.companies[0], { firm_ops_enabled: true, hr_checklists_enabled: true });
+    mocks.companies.push({ id: 9, organization_id: 1, name: 'Switch Off Client', active: true, payroll_environment: 'live' } as CompanyListItem);
+    render(<MemoryRouter initialEntries={['/app/client-inbox?client=9']}><ClientInbox /><Destination /></MemoryRouter>);
+    await screen.findByText('message item 1');
+    const tablist = screen.getByRole('tablist', { name: 'Inbox views' });
+    expect(tablist.hasAttribute('data-scroll-row')).toBe(true);
+    expect(tablist.className).toContain('flex-nowrap');
+    expect(tablist.className).toContain('overflow-x-auto');
+    within(tablist).getAllByRole('tab').forEach(tab => expect(tab.className).toContain('shrink-0 whitespace-nowrap'));
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Payroll runs' }));
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?view=runs'));
+    await screen.findByRole('table');
+    fireEvent.change(screen.getByLabelText('Next owner'), { target: { value: 'client' } });
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?view=runs&owner=client'));
+    fireEvent.click(screen.getByRole('tab', { name: 'HR tasks' }));
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?kind=hr_task'));
+    expect(mocks.hrTasks).toHaveBeenLastCalledWith(expect.objectContaining({ owner_party: undefined }));
+  });
+
+  it('keeps run board filters in the URL and returns to All inbox cleanly', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    render(<MemoryRouter initialEntries={['/app/client-inbox?view=runs&stage=draft']}><ClientInbox /><Destination /></MemoryRouter>);
+    await screen.findByRole('table');
+    expect((screen.getByLabelText('Stage') as HTMLSelectElement).value).toBe('draft');
+    fireEvent.change(screen.getByLabelText('Next owner'), { target: { value: 'cornerstone' } });
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox?view=runs&stage=draft&owner=cornerstone'));
+    fireEvent.click(screen.getByRole('tab', { name: 'All inbox' }));
+    await waitFor(() => expect(screen.getByTestId('destination').textContent).toBe('/app/client-inbox'));
+    await screen.findByText('message item 1');
+  });
+
+  it('merges the inbox return link cleanly when opening an overdue agency notice blocker with existing query params', async () => {
+    mocks.companies[0].firm_ops_enabled = true;
+    mocks.runBoard.mockResolvedValue({
+      enabled: true,
+      data: [{
+        ...boardRow,
+        blockers: [{
+          kind: 'overdue_agency_notices',
+          label: '1 overdue agency notice',
+          severity: 'danger',
+          overdue: false,
+          count: 1,
+          link: '/app/agency-notices?status=overdue&company_id=2',
+        }],
+      }],
+      summary: { total_active_runs: 1, overdue_count: 0, awaiting_files_count: 0, changes_requested_count: 0, draft_count: 1,
+        awaiting_approval_count: 0, ready_to_commit_count: 0, waiting_on_client_count: 0, blocked_count: 1, unassigned_count: 1 },
+      meta: { as_of: '2026-12-07', enabled_company_count: 1, live_company_count: 1, demo_run_count: 0 },
+    });
+    render(<MemoryRouter initialEntries={['/app/client-inbox?view=runs&blocker=overdue_agency_notices']}><ClientInbox /><Destination /></MemoryRouter>);
+    const table = await screen.findByRole('table');
+    fireEvent.click(within(table).getByRole('button', { name: '1 overdue agency notice' }));
+    expect(mocks.switchCompany).toHaveBeenCalledWith(2);
+    const destination = screen.getByTestId('destination').textContent!;
+    expect(destination.split('?')).toHaveLength(2);
+    const [path, query] = destination.split('?');
+    expect(path).toBe('/app/agency-notices');
+    const params = new URLSearchParams(query);
+    expect(params.get('status')).toBe('overdue');
+    expect(params.get('company_id')).toBe('2');
+    expect(params.get('inbox')).toBe('/app/client-inbox?view=runs&blocker=overdue_agency_notices');
+  });
 });

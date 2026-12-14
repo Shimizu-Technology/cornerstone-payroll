@@ -193,12 +193,14 @@ module PayrollSubmissions
             exclusion = @period.pay_period_excluded_employees.create!(employee_id: decision[:employee_id], reason: decision[:reason], excluded_by: actor)
             decision[:exclusion_id] = exclusion.id
           end
+          # Invalidate an approval before the paycheck (and its frozen loan
+          # schedule lines) is removed, as PayrollItemsController#destroy does.
+          @period.invalidate_calculation!(reason: "Owner excluded after a reviewed no-pay decision.")
           begin
             @period.payroll_items.where(employee_id: decision[:employee_id]).find_each(&:destroy!)
           rescue ActiveRecord::RecordNotDestroyed, ActiveRecord::DeleteRestrictionError
             raise ArgumentError, "#{decision[:employee_name]} already has a check, payment or tax record on this pay run. Resolve it before choosing No pay this period."
           end
-          @period.invalidate_calculation!(reason: "Owner excluded after a reviewed no-pay decision.")
         elsif decision[:decision] == "apply" && decision[:kind] == "owner_pay"
           managed_owner_exclusion(decision[:employee_id])&.destroy!
         end

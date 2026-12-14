@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { clientPayrollStatus } from '@/lib/clientPayrollStatus';
 import { hasPortalSubmittableAdapter } from '@/lib/importSources';
 import { formatDate, formatGuam, statusVariant } from '@/lib/payrollSubmissionFormat';
+import { FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
 import { adminPayrollSubmissionsApi, clientPayrollSubmissionsApi, type PeriodSummary } from '@/services/payrollSubmissions';
 
 export function PayrollPeriodsList({ audience }: { audience: 'client' | 'staff' }): ReactElement {
@@ -48,6 +49,7 @@ export function PayrollPeriodsList({ audience }: { audience: 'client' | 'staff' 
                   {row.current_revision ? ` · Revision ${row.current_revision} sent ${formatGuam(row.last_submitted_at)}` : ''}
                   {(row.accepts_files ?? canSend) && !row.open_for_files && row.status === 'waiting_for_files' ? ` · Opens ${formatDate(row.opens_on)}` : ''}
                 </span>
+                {row.firm_schedule && <span className="mt-1 block"><FirmScheduleDatesList dates={row.firm_schedule} compact /></span>}
                 {audience === 'client' && row.status === 'in_review' && row.client_payroll_status === 'committed' && (
                   <span className="mt-1 block text-sm text-neutral-700">{row.status_label}</span>
                 )}

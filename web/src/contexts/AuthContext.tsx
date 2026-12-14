@@ -5,7 +5,12 @@ import { ApiError, authApi, isMfaRequiredCode, MFA_REQUIRED_EVENT, setAuthToken,
 import { clearAllDrafts } from '@/components/client-portal/messageDrafts';
 import { clearClientBrandLogoCache } from '@/hooks/useClientBrandLogo';
 import { resetAnalytics } from '@/lib/analytics';
-import type { AuthEntitlements } from '@/services/platform-entitlements';
+import { clearPendingSentryReports } from '@/lib/sentry';
+import { clearStoredAuthReturnPath } from '@/lib/auth-return-url';
+import { confirmEarlyCompanyList, dropEarlyCompanyList, startEarlyCompanyList } from '@/lib/company-list-bootstrap';
+import { isStaffEntitlements, type AuthEntitlements } from '@/services/platform-entitlements';
+import { safeExternalUrl } from '@/lib/safe-url';
+import { supportToken } from '@/support/grant';
 
 interface User {
   id: number;
@@ -18,11 +23,38 @@ interface User {
   company_id: number | null;
   company_name: string | null;
   employee_app_url?: string | null;
+  /** Time for costing in the employee app, when the firm granted it (p2.01). */
+  time_entry_url?: string | null;
+  employee_app_urls?: { company_id: number; company_name: string; url: string }[];
   tax_staff_entrance_url?: string | null;
   assigned_company_ids: number[];
   capabilities: string[];
   company_capabilities?: Record<string, string[]>;
+  /** An active Tax staff grant (never in a support view): the Tax Practice workspace may open. */
+  tax_staff?: boolean;
+  /** Tax access and the organization's Tax Practice workspace is on, so it can open now. */
+  tax_workspace_active?: boolean;
+  /** Organization modules in the plan, for example org.tax_practice. */
+  organization_modules?: string[];
+  /** Branded Tax Client Portals where this login has a tax profile (#990), for the workspace switch. Never in a support view. */
+  tax_portal_workspaces?: { organization_id: number; organization_name: string; portal_url: string }[];
 }
+
+/**
+ * A sign-out that takes over the screen until the next page opens (or it
+ * fails). 'reloading' covers a back-forward cache restore until the reload
+ * replaces the page.
+ */
+export type SignOutStatus = 'idle' | 'signing_out' | 'failed' | 'reloading';
+
+/** A sign-out Clerk hasn't answered by then is reported as failed, with a retry. */
+export const SIGN_OUT_TIMEOUT_MS = 12_000;
+
+/** Page changes after sign-out, kept apart so tests can watch them. */
+export const signOutNavigation = {
+  assign: (url: string): void => { window.location.assign(url); },
+  reload: (): void => { window.location.reload(); },
+};
 
 /** Why the backend refused to open an account, kept so the sign-in screen can explain it. */
 export interface AuthProblem {
@@ -36,6 +68,10 @@ interface AuthContextType {
   user: User | null;
   /** /auth/me entitlements, role-scoped by the server (and for the viewed user in a support view). */
   entitlements?: AuthEntitlements | null;
+  /** The company ID that `entitlements` was fetched for (needed for limited summaries that carry no company_id). */
+  entitlementsCompanyId?: number | null;
+  /** True while refreshEntitlements is waiting on /auth/me for a newly selected client. */
+  entitlementsRefreshing?: boolean;
   authProblem: AuthProblem | null;
   isLoading: boolean;
   isAuthenticated: boolean;
@@ -47,13 +83,20 @@ interface AuthContextType {
   /** A read-only client login: the API refuses every write (CLIENT_VIEW_ONLY_MESSAGE). */
   isClientViewer: boolean;
   hasCapability: (capability: string) => boolean;
-  signOut: (options?: { redirectUrl?: string; deferAccountClear?: boolean; onSignedOut?: () => void }) => Promise<void>;
+  /**
+   * showSigningOut swaps the workspace for the "Signing out" screen until the
+   * page changes, and keeps that screen (with a retry) if Clerk refuses.
+   */
+  signOut: (options?: { redirectUrl?: string; deferAccountClear?: boolean; showSigningOut?: boolean; onSignedOut?: () => void }) => Promise<void>;
+  /** Set only by a showSigningOut sign-out; idle in dev mode, which has no Clerk session to end. */
+  signOutStatus?: SignOutStatus;
   refreshUser: (options?: { skipTokenCache?: boolean }) => Promise<void>;
   /**
    * Re-read /auth/me entitlements for a newly selected client. A failure keeps
    * the signed-in user and the last summary (the API enforces every module).
+   * Returns false when the latest request fails so callers can schedule a retry.
    */
-  refreshEntitlements?: (companyId: number) => Promise<void>;
+  refreshEntitlements?: (companyId: number) => Promise<boolean | void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -72,9 +115,19 @@ const mfaRequiredProblem: AuthProblem = {
   message: 'Multi-factor authentication is required before accessing payroll.',
 };
 
-type AuthResponseUser = NonNullable<Awaited<ReturnType<typeof authApi.me>>['user']>;
+type AuthResponse = Extract<Awaited<ReturnType<typeof authApi.me>>, { user: unknown }>;
 
-function mapAuthUser(user: AuthResponseUser): User {
+function taxPortalWorkspaces(response: AuthResponse): NonNullable<User['tax_portal_workspaces']> {
+  // The server sends none in a support view; the support token makes sure.
+  if (supportToken || !Array.isArray(response.tax_portal_workspaces)) return [];
+  return response.tax_portal_workspaces.flatMap((workspace) => {
+    const url = safeExternalUrl(workspace.portal_url);
+    return url ? [{ organization_id: workspace.organization_id, organization_name: workspace.organization_name, portal_url: url }] : [];
+  });
+}
+
+function mapAuthUser(response: AuthResponse): User {
+  const { user, roles, entitlements } = response;
   return {
     id: user.id,
     email: user.email,
@@ -86,29 +139,62 @@ function mapAuthUser(user: AuthResponseUser): User {
     company_id: user.company_id,
     company_name: user.company_name,
     employee_app_url: user.employee_app_url,
+    time_entry_url: user.time_entry_url,
+    employee_app_urls: user.employee_app_urls,
     tax_staff_entrance_url: user.tax_staff_entrance_url,
     assigned_company_ids: user.assigned_company_ids || [],
     capabilities: user.capabilities || [],
     company_capabilities: user.company_capabilities || {},
+    tax_staff: roles?.tax_staff === true,
+    tax_workspace_active: roles?.tax_staff === true && roles.tax_workspace_active === true,
+    organization_modules: (entitlements && 'organization_modules' in entitlements ? entitlements.organization_modules : null) ?? [],
+    tax_portal_workspaces: taxPortalWorkspaces(response),
   };
 }
 
 // Dev mode bypass — when VITE_CLERK_PUBLISHABLE_KEY is not set
 const isDevMode = !import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
 
+function entitlementsCompanyIdFor(
+  entitlements: AuthEntitlements | null | undefined,
+  user?: { company_id?: number | null } | null,
+  requestedCompanyId?: number,
+): number | null {
+  if (!entitlements) return null;
+  if (isStaffEntitlements(entitlements)) return entitlements.company_id ?? null;
+  return requestedCompanyId ?? user?.company_id ?? null;
+}
+
 /** Latest-wins entitlement refresh: an older answer never replaces a newer client's summary. */
-function useEntitlementRefresh(setEntitlements: (value: AuthEntitlements | null) => void) {
+function useEntitlementRefresh(
+  applyEntitlements: (
+    value: AuthEntitlements | null | undefined,
+    user?: { company_id?: number | null } | null,
+    requestedCompanyId?: number,
+  ) => void,
+  setEntitlementsRefreshing: (value: boolean) => void,
+) {
   const sequence = useRef(0);
-  return useCallback(async (companyId: number) => {
+  return useCallback(async (companyId: number): Promise<boolean> => {
     const request = sequence.current + 1;
     sequence.current = request;
+    setEntitlementsRefreshing(true);
     try {
       const res = await authApi.me(undefined, companyId);
-      if (request === sequence.current && res.user) setEntitlements(res.entitlements ?? null);
+      if (request === sequence.current && res.user) {
+        applyEntitlements(res.entitlements, res.user, companyId);
+        return true;
+      }
+      return request !== sequence.current;
     } catch {
       // Keep the user and the previous summary; a transient failure must not sign anyone out.
+      return false;
+    } finally {
+      if (request === sequence.current) {
+        setEntitlementsRefreshing(false);
+      }
     }
-  }, [setEntitlements]);
+  }, [applyEntitlements, setEntitlementsRefreshing]);
 }
 const authEnabled = import.meta.env.VITE_AUTH_ENABLED === 'true';
 
@@ -119,7 +205,17 @@ function isAdminRole(role?: string) {
 function DevAuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [entitlements, setEntitlements] = useState<AuthEntitlements | null>(null);
-  const refreshEntitlements = useEntitlementRefresh(setEntitlements);
+  const [entitlementsCompanyId, setEntitlementsCompanyId] = useState<number | null>(null);
+  const [entitlementsRefreshing, setEntitlementsRefreshing] = useState(false);
+  const applyEntitlements = useCallback(
+    (value: AuthEntitlements | null | undefined, nextUser?: { company_id?: number | null } | null, requestedCompanyId?: number) => {
+      const resolved = value ?? null;
+      setEntitlements(resolved);
+      setEntitlementsCompanyId(entitlementsCompanyIdFor(resolved, nextUser, requestedCompanyId));
+    },
+    [],
+  );
+  const refreshEntitlements = useEntitlementRefresh(applyEntitlements, setEntitlementsRefreshing);
   const [authProblem, setAuthProblem] = useState<AuthProblem | null>(null);
   const [isLoading, setIsLoading] = useState(!authEnabled);
   const previousUserIdRef = useRef<number | null>(null);
@@ -128,8 +224,10 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
     const nextUserId = nextUser?.id ?? null;
     if (previousUserIdRef.current !== null && previousUserIdRef.current !== nextUserId) {
       clearClientBrandLogoCache();
+      clearPendingSentryReports();
     }
     previousUserIdRef.current = nextUserId;
+    if (!nextUser) dropEarlyCompanyList();
     setUser(nextUser);
   }, []);
 
@@ -146,23 +244,28 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    // In dev mode, just fetch /auth/me without a token
+    // In dev mode, just fetch /auth/me without a token. The client list starts
+    // beside it and is used only once /auth/me confirms the user.
+    startEarlyCompanyList(null);
     authApi.me()
       .then((res) => {
         if (!res.user) throw new Error('Could not load your account');
-        updateUser(mapAuthUser(res.user));
-        setEntitlements(res.entitlements ?? null);
+        confirmEarlyCompanyList(null, res.user.id);
+        updateUser(mapAuthUser(res));
+        applyEntitlements(res.entitlements, res.user);
         setAuthProblem(null);
       })
-      .catch((err) => { updateUser(null); setEntitlements(null); setAuthProblem(authProblemFrom(err)); })
+      .catch((err) => { updateUser(null); applyEntitlements(null); setAuthProblem(authProblemFrom(err)); })
       .finally(() => setIsLoading(false));
-  }, [updateUser]);
+  }, [applyEntitlements, updateUser]);
 
   return (
     <AuthContext.Provider
       value={{
         user,
         entitlements,
+        entitlementsCompanyId,
+        entitlementsRefreshing,
         authProblem,
         isLoading,
         isAuthenticated: !!user,
@@ -173,19 +276,22 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
         isClient: user?.role === 'client',
         isClientViewer: user?.role === 'client' && user.client_access_level === 'viewer',
         hasCapability: (capability) => user?.capabilities.includes(capability) === true,
+        signOutStatus: 'idle',
         signOut: async (options) => {
+          clearStoredAuthReturnPath();
           clearAllDrafts();
           clearClientBrandLogoCache();
           authApi.logout();
           options?.onSignedOut?.();
           updateUser(null);
-          setEntitlements(null);
+          applyEntitlements(null);
+          setEntitlementsRefreshing(false);
         },
         refreshUser: async () => {
           const res = await authApi.me();
           if (!res.user) throw new Error('Could not load your account');
-          updateUser(mapAuthUser(res.user));
-          setEntitlements(res.entitlements ?? null);
+          updateUser(mapAuthUser(res));
+          applyEntitlements(res.entitlements, res.user);
           setAuthProblem(null);
         },
         refreshEntitlements,
@@ -200,9 +306,28 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
   const { isSignedIn, isLoaded, getToken, signOut: clerkSignOut } = useClerkAuth();
   const [user, setUser] = useState<User | null>(null);
   const [entitlements, setEntitlements] = useState<AuthEntitlements | null>(null);
-  const refreshEntitlements = useEntitlementRefresh(setEntitlements);
+  const [entitlementsCompanyId, setEntitlementsCompanyId] = useState<number | null>(null);
+  const [entitlementsRefreshing, setEntitlementsRefreshing] = useState(false);
+  const applyEntitlements = useCallback(
+    (value: AuthEntitlements | null | undefined, nextUser?: { company_id?: number | null } | null, requestedCompanyId?: number) => {
+      const resolved = value ?? null;
+      setEntitlements(resolved);
+      setEntitlementsCompanyId(entitlementsCompanyIdFor(resolved, nextUser, requestedCompanyId));
+    },
+    [],
+  );
+  const refreshEntitlements = useEntitlementRefresh(applyEntitlements, setEntitlementsRefreshing);
   const [authProblem, setAuthProblem] = useState<AuthProblem | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [signOutStatus, setSignOutStatus] = useState<SignOutStatus>('idle');
+  const signOutInFlight = useRef<Promise<void> | null>(null);
+  const signOutAttempt = useRef(0);
+  // Set once any attempt has ended the session and opened the next page;
+  // only a back-forward cache restore (a new generation) starts over.
+  const signOutFinished = useRef(false);
+  const signOutGeneration = useRef(0);
+  const signOutStatusRef = useRef<SignOutStatus>('idle');
+  signOutStatusRef.current = signOutStatus;
   const backendUnauthorized = useRef(false);
   const previousUserIdRef = useRef<number | null>(null);
 
@@ -213,11 +338,16 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
     const nextUserId = nextUser?.id ?? null;
     if (previousUserIdRef.current !== null && previousUserIdRef.current !== nextUserId) {
       clearClientBrandLogoCache();
+      clearPendingSentryReports();
     }
     previousUserIdRef.current = nextUserId;
     setUser(nextUser);
-    if (!nextUser) setEntitlements(null);
-  }, []);
+    if (!nextUser) {
+      dropEarlyCompanyList();
+      applyEntitlements(null);
+      setEntitlementsRefreshing(false);
+    }
+  }, [applyEntitlements]);
 
   useEffect(() => {
     if (!isSignedIn) {
@@ -272,7 +402,12 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
         setAuthToken(token);
       }
 
-      const res = options?.skipTokenCache ? await authApi.me(token) : await authApi.me();
+      // Before any account has loaded, the client list starts with the same
+      // token so it doesn't wait a round trip behind /auth/me. It is used only
+      // for the user /auth/me confirms for that token (see company-list-bootstrap).
+      const startsCompanyList = Boolean(token) && !options?.skipTokenCache && previousUserIdRef.current === null;
+      if (startsCompanyList) startEarlyCompanyList(token);
+      const res = options?.skipTokenCache || startsCompanyList ? await authApi.me(token) : await authApi.me();
       if (res.mfa_required === true && res.mfa_verified === false) {
         // The bootstrap carries the same code as every MFA 403: set up a
         // second factor (mfa_enrollment_required) or finish it (mfa_required).
@@ -284,8 +419,9 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (!res.user) throw new Error('Could not load your account');
-      updateUser(mapAuthUser(res.user));
-      setEntitlements(res.entitlements ?? null);
+      if (startsCompanyList) confirmEarlyCompanyList(token, res.user.id);
+      updateUser(mapAuthUser(res));
+      applyEntitlements(res.entitlements, res.user);
       setAuthProblem(null);
     } catch (err) {
       const problem = authProblemFrom(err);
@@ -297,6 +433,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
           setAuthProblem(problem);
           clearAllDrafts();
           clearClientBrandLogoCache();
+          clearPendingSentryReports();
           authApi.logout();
           try {
             await clerkSignOut();
@@ -314,7 +451,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setIsLoading(false);
     }
-  }, [isSignedIn, getToken, clerkSignOut, updateUser]);
+  }, [applyEntitlements, isSignedIn, getToken, clerkSignOut, updateUser]);
 
   // Refresh user when Clerk auth state changes
   useEffect(() => {
@@ -322,6 +459,93 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
       refreshUser();
     }
   }, [isLoaded, isSignedIn, refreshUser]);
+
+  const signOut = useCallback<AuthContextType['signOut']>((options) => {
+    // A second click (Log out, Try again) joins the sign-out already running;
+    // after one has finished the page is already leaving.
+    if (signOutInFlight.current) return signOutInFlight.current;
+    if (signOutFinished.current) return Promise.resolve();
+    const attempt = signOutAttempt.current + 1;
+    signOutAttempt.current = attempt;
+    const generation = signOutGeneration.current;
+    const clearAccount = (): void => {
+      updateUser(null);
+      setAuthProblem(null);
+    };
+    const deferClear = Boolean(options?.redirectUrl || options?.deferAccountClear);
+    // Keeping the user until Clerk confirms sign-out keeps the screen
+    // mounted so it can report a failed attempt or complete an isolated handoff.
+    if (!deferClear) clearAccount();
+    let settled = false;
+    // Runs once Clerk has ended the session: from Clerk's callback, or after
+    // it resolves without one (another tab already signed out). Everything
+    // is cleared before this page leaves, so nothing reaches the next login.
+    // A timed-out attempt that Clerk completes after a retry started still
+    // counts, once, for every attempt.
+    const finish = (): void => {
+      if (signOutFinished.current || signOutGeneration.current !== generation) return;
+      signOutFinished.current = true;
+      if (options?.showSigningOut) setSignOutStatus('signing_out');
+      clearStoredAuthReturnPath();
+      clearAllDrafts();
+      clearClientBrandLogoCache();
+      dropEarlyCompanyList();
+      resetAnalytics();
+      clearPendingSentryReports();
+      authApi.logout();
+      if (options?.onSignedOut) options.onSignedOut();
+      else signOutNavigation.assign(options?.redirectUrl ?? '/');
+    };
+    const fail = (): void => {
+      if (signOutFinished.current || signOutAttempt.current !== attempt || signOutGeneration.current !== generation) return;
+      settled = true;
+      signOutInFlight.current = null;
+      if (options?.showSigningOut) setSignOutStatus('failed');
+    };
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    if (options?.showSigningOut) {
+      setSignOutStatus('signing_out');
+      timeout = setTimeout(fail, SIGN_OUT_TIMEOUT_MS);
+    }
+    const run = (async () => {
+      try {
+        await clerkSignOut(finish);
+      } catch (error) {
+        // Clerk refused, so this person is still signed in: keep their
+        // drafts, selected company, token and return page.
+        fail();
+        if (!deferClear && authProblem?.status === 403 && isMfaRequiredCode(authProblem.code)) {
+          updateUser(null);
+          setAuthProblem({ ...authProblem, signOutFailed: true });
+        }
+        throw error;
+      } finally {
+        clearTimeout(timeout);
+      }
+      finish();
+      if (deferClear) clearAccount();
+    })();
+    // A synchronous refusal has already failed (and freed retries) by now.
+    if (!settled) signOutInFlight.current = run;
+    return run;
+  }, [authProblem, clerkSignOut, updateUser]);
+
+  // A page restored from the back-forward cache would come back mid-sign-out
+  // with Clerk's state from before: start that page over instead. The screen
+  // stays covered until the reload replaces it, so the workspace never
+  // remounts and ProtectedRoute never routes to /login with a return_to.
+  useEffect(() => {
+    const restore = (event: PageTransitionEvent): void => {
+      if (!event.persisted || (!signOutInFlight.current && signOutStatusRef.current === 'idle')) return;
+      signOutInFlight.current = null;
+      signOutFinished.current = false;
+      signOutGeneration.current += 1;
+      setSignOutStatus('reloading');
+      signOutNavigation.reload();
+    };
+    window.addEventListener('pageshow', restore);
+    return () => window.removeEventListener('pageshow', restore);
+  }, []);
 
   // Keep token fresh
   useEffect(() => {
@@ -346,6 +570,8 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         entitlements,
+        entitlementsCompanyId,
+        entitlementsRefreshing,
         authProblem,
         isLoading: !isLoaded || isLoading,
         isAuthenticated: !!user && isSignedIn === true,
@@ -356,31 +582,8 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
         isClient: user?.role === 'client',
         isClientViewer: user?.role === 'client' && user.client_access_level === 'viewer',
         hasCapability: (capability) => user?.capabilities.includes(capability) === true,
-        signOut: async (options) => {
-          const clearAccount = () => {
-            updateUser(null);
-            setAuthProblem(null);
-          };
-          const deferClear = Boolean(options?.redirectUrl || options?.deferAccountClear);
-          // Keeping the user until Clerk confirms sign-out keeps the screen
-          // mounted so it can report a failed attempt or complete an isolated handoff.
-          if (!deferClear) clearAccount();
-          clearAllDrafts();
-          clearClientBrandLogoCache();
-          resetAnalytics();
-          authApi.logout();
-          try {
-            await clerkSignOut(options?.redirectUrl ? { redirectUrl: options.redirectUrl } : undefined);
-            options?.onSignedOut?.();
-            if (deferClear) clearAccount();
-          } catch (error) {
-            if (!deferClear && authProblem?.status === 403 && isMfaRequiredCode(authProblem.code)) {
-              updateUser(null);
-              setAuthProblem({ ...authProblem, signOutFailed: true });
-            }
-            throw error;
-          }
-        },
+        signOutStatus,
+        signOut,
         refreshUser,
         refreshEntitlements,
       }}

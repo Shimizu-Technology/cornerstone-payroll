@@ -29,6 +29,8 @@ module EmployeeEmails
     HOSTED_API_HOSTS = %w[
       cornerstone-payroll.onrender.com
       cornerstone-payroll-employee-api.onrender.com
+      cornerstone-payroll-usw.onrender.com
+      cornerstone-payroll-usw-employee-api.onrender.com
     ].freeze
     NON_PRODUCTION_HOSTS = %w[localhost 127.0.0.1 [::1] www.example.com example.org].freeze
 
@@ -134,7 +136,7 @@ module EmployeeEmails
         email = contact.email.to_s.delete("\u2028\u2029").strip
         next unless reply_to_address?(email)
         return email unless company.demo?
-        return email if DemoOutbound.allowed?(email)
+        return email if DemoOutbound.listed?(company, email)
       end
       nil
     end

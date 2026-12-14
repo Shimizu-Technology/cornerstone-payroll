@@ -155,6 +155,7 @@ RSpec.describe "Platform staff seat limit and client limit Postgres concurrency"
   it "prevents concurrent create_admin_user and user activate requests from bypassing staff_seat_limit or deadlocking" do
     stub_actor_by_header!(Api::V1::Admin::OrganizationsController)
     stub_actor_by_header!(Api::V1::Admin::UsersController)
+    allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(true)
 
     inactive_staff = TenantScope.as_system(reason: "Create inactive staff") do
       create(

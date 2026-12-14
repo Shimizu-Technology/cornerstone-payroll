@@ -233,18 +233,30 @@ module ClientOperatingProfiles
       provenance_changed = provenance != previous.carried_provenance.merge(explicit_override_keys: previous.explicit_override_keys.sort) ||
         (previous.inherits_legacy_workbook_defaults? && (@reset_keys & OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS).any?)
       # A baseline split's own carried values aren't a change anyone asked for.
-      raise Invalid, "Change at least one setting before saving." if after == base && !provenance_changed
+      # Resetting the payday rule (or adopting firm defaults) on a company that
+      # predates it ends its stored baseline on the effective date, so it
+      # inherits from then on and keeps no_shift before it.
+      clears_payday_baseline = @company.payday_rule_baseline_on(@effective_on).present? &&
+        @reset_keys.include?(PaydayRule::RULE_SETTING)
+      raise Invalid, "Change at least one setting before saving." if after == base && !provenance_changed && !clears_payday_baseline
 
       lifecycle_attrs = resolve_lifecycle_activation_attributes!(previous: previous, before: before, after: after)
-      attributes = OperatingProfileCatalog.attributes_from(after, inherit_workbook_defaults: inherit_workbook_defaults)
+      attributes = OperatingProfileCatalog.attributes_from(after, inherit_workbook_defaults: inherit_workbook_defaults,
+        previous: previous, before: before, explicit_keys: provenance[:legacy_pinned] ? [] : provenance[:explicit_override_keys])
         .merge(lifecycle_attrs)
         .merge(provenance)
       candidate = ResolvedSettings.candidate(previous, attributes.merge(
         effective_on: @effective_on, ends_on: amend ? previous.ends_on : nil,
         version: amend ? previous.version : next_version, changed_by_id: @actor.id, reason: @reason.strip
       ))
-      resolved = check_resolution!(previous, candidate, amend: amend, immediate: immediate, resolved_before: resolved_before)
+      baseline_until_before = @company.payday_rule_baseline_until
+      # The cutover is written between the before and after resolutions, so
+      # the candidate resolves with it; the transaction undoes it on refusal.
+      resolved = check_resolution!(previous, candidate, amend: amend, immediate: immediate, resolved_before: resolved_before,
+        before_candidate: clears_payday_baseline ? -> { @company.update_column(:payday_rule_baseline_until, @effective_on) } : nil)
       before_provenance = { legacy_pinned: previous.legacy_pinned, explicit_override_keys: Array(previous.explicit_override_keys).dup }
+      # An amendment rewrites previous in place; compare against its options as they were.
+      previous_options = previous.options.deep_dup
       attributes.merge!(changed_by: @actor, reason: @reason.strip)
       profile = if amend
         previous.update!(**attributes)
@@ -259,6 +271,13 @@ module ClientOperatingProfiles
         amended: amend, changed_fields: changed_fields, before_values: before.slice(*changed_fields), after_values: after.slice(*changed_fields)
       }
       metadata[:parent_version] = previous.version unless amend || profile.version == previous.version + 1
+      materialized = OperatingProfileCatalog::FOLLOWS_DEFAULT_IDS.select do |key|
+        !OperatingProfileCatalog.option_stored?(previous_options, key) && OperatingProfileCatalog.option_stored?(profile.options, key)
+      end - changed_fields
+      metadata[:materialized_values] = after.slice(*materialized) if materialized.any?
+      if clears_payday_baseline
+        metadata[:payday_rule_baseline_until] = { before: baseline_until_before&.iso8601, after: @effective_on.iso8601 }
+      end
       # Setting a value the baseline already stores, but the split would have
       # resolved differently (a workbook tip default, say), changes no stored
       # field. Record what it changed from the resolved values instead.
@@ -273,7 +292,7 @@ module ClientOperatingProfiles
         resolved_fields = after.keys.reject { |key| after.fetch(key) == base.fetch(key) }
         metadata.merge!(baseline_split: true, resolved_before_values: base.slice(*resolved_fields),
           resolved_after_values: after.slice(*resolved_fields))
-      elsif provenance_changed
+      elsif provenance_changed || clears_payday_baseline
         # Provenance changes stored options no further, so parity replays the
         # parent's; the resolved values it changed are recorded apart.
         metadata.merge!(provenance_only: changed_fields.empty?, resolved_before_values: resolved.fetch(:before),
@@ -351,9 +370,12 @@ module ClientOperatingProfiles
     # - a reset or adoption effective today leaves the pay-calculation values
     #   payroll resolves unchanged on every period it would reach (every
     #   period for an amendment; calculated or later ones for a new version).
-    def check_resolution!(previous, candidate, amend:, immediate:, resolved_before:)
+    # before_candidate: run after the before resolution and ahead of the
+    # candidate's (the payday baseline cutover).
+    def check_resolution!(previous, candidate, amend:, immediate:, resolved_before:, before_candidate: nil)
       sources = ResolvedSettings.source_types(@company, previous, candidate)
       before = ResolvedSettings.values(company: @company, profile: resolved_before, source_types: sources, on: @effective_on)
+      before_candidate&.call
       after = ResolvedSettings.values(company: @company, profile: candidate, source_types: sources, on: @effective_on)
       changed = ResolvedSettings.changed_keys(before, after)
       if @reset_keys.any? && (unexpected = changed - @reset_keys - @changes.keys).any?

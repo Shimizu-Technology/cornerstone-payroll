@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NonEmployeeCheck } from '@/types';
 import { NonEmployeeChecksPanel } from './NonEmployeeChecksPanel';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 const api = vi.hoisted(() => ({
   list: vi.fn(), create: vi.fn(), voidCheck: vi.fn(), delete: vi.fn(),
@@ -158,6 +160,16 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     expect((screen.getByPlaceholderText('Reason...') as HTMLInputElement).value).toBe('');
     expect((screen.getByLabelText('What happened to the money?') as HTMLSelectElement).value).toBe('');
+  });
+
+  it('reports a failed delete instead of ignoring it, and confirms a successful one', async () => {
+    await renderChecks();
+    api.delete.mockRejectedValueOnce(new Error('This check is already printed.'));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('This check is already printed.');
+    api.delete.mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect((await screen.findByRole('status')).textContent).toContain('Check deleted.');
   });
 
   it('preserves the loaded-check observer after a successful saved mutation and reload', async () => {

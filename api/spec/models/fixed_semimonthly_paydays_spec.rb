@@ -48,7 +48,7 @@ RSpec.describe "Fixed semimonthly scheduled paydays" do
     expect(period).to be_valid
     period.pay_date = Date.new(2026, 9, 1)
     expect(period).not_to be_valid
-    expect(period.errors[:pay_date]).to include(/weekends and holidays do not shift/)
+    expect(period.errors[:pay_date]).to include(/payday rule moves it/)
     period.run_purpose = "adjustment"
     expect(period).to be_valid
   end
@@ -63,7 +63,7 @@ RSpec.describe "Fixed semimonthly scheduled paydays" do
     period = create(:pay_period, company: company, start_date: Date.new(2026, 8, 1), end_date: Date.new(2026, 8, 15),
       pay_date: Date.new(2026, 9, 1), run_purpose: "adjustment")
     expect(period.update(run_purpose: "regular")).to be(false)
-    expect(period.errors[:pay_date]).to include(/weekends and holidays do not shift/)
+    expect(period.errors[:pay_date]).to include(/payday rule moves it/)
   end
 
   it "does not retroactively move previously recorded paydays when configuration changes" do

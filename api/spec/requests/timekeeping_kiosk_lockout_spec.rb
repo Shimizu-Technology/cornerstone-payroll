@@ -47,6 +47,7 @@ RSpec.describe "Kiosk sign-in lockout", type: :request do
 
     TenantScope.with_company(company.id) do
       ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+      KioskSpecHelpers.use_worker_code_and_pin!(company, actor: admin)
       assignments = Timekeeping::Assignments.new
       auth = ->(_locked) { admin }
       @site_a = assignments.create_site!(company: company, params: { name: "Tamuning Clinic", code: "TAM" }, authorize: auth)[:id]
@@ -150,18 +151,35 @@ RSpec.describe "Kiosk sign-in lockout", type: :request do
   end
 
   describe "PIN only short waits" do
-    before { allow_any_instance_of(Timekeeping::Kiosk).to receive(:identification_mode_for).and_return("pin_only") }
+    # The company gives every worker a system PIN and switches, as Payroll would.
+    before do
+      post "/api/v1/admin/timekeeping_kiosks/workers/pins/assign_all", params: {}.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok)
+      @pins = response.parsed_body.fetch("pins").to_h { |slip| [ slip.fetch("employee_id").to_i, slip.fetch("pin") ] }
+      put "/api/v1/admin/timekeeping_kiosks/settings", params: { identification_mode: "pin_only" }.to_json, headers: admin_headers
+      expect(response).to have_http_status(:ok)
+    end
+
+    def sign_in_pin(device, pin)
+      post "/api/v1/kiosk/sessions", params: { pin: pin }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => device[:token] }
+      response
+    end
+
+    def wrong_pin
+      @wrong_pin ||= (900_001..999_999).lazy.map { |n| n.to_s }.find { |pin| !@pins.value?(pin) }
+    end
 
     it "gives 3 free tries, then waits 5, 10, 15 and 15 seconds, refusing tries during a wait without counting them" do
       device = pair_kiosk!("Front")
       3.times do
-        sign_in(device, "1101", "0000")
+        sign_in_pin(device, wrong_pin)
         expect(response).to have_http_status(:unauthorized)
       end
       expect(lock_of(device)).to eq("state" => "open")
 
       [ 5, 10, 15, 15 ].each do |seconds|
-        sign_in(device, "1101", "0000")
+        sign_in_pin(device, wrong_pin)
         expect(response).to have_http_status(:too_many_requests)
         expect(response.parsed_body).to include("code" => "pin_retry_delay", "retry_after_seconds" => seconds)
         expect(response.headers["Retry-After"]).to eq(seconds.to_s)
@@ -169,35 +187,35 @@ RSpec.describe "Kiosk sign-in lockout", type: :request do
 
         counted = failure_count
         travel 2.seconds
-        sign_in(device, "1101", "2468")
+        sign_in_pin(device, @pins.fetch(employee_a.id))
         expect(response.parsed_body).to include("code" => "pin_retry_delay", "retry_after_seconds" => seconds - 2)
         expect(failure_count).to eq(counted)
         travel((seconds - 2).seconds)
       end
 
-      # No typed-number lock in PIN-only mode: 7 misses on one number are only waits.
+      # No typed-number lock in PIN-only mode: 7 misses are only waits.
       expect(lock_events.select { |event| event.kind == "failure" }.map(&:code_digest).uniq).to eq([ nil ])
-      sign_in(device, "1101", "2468")
+      sign_in_pin(device, @pins.fetch(employee_a.id))
       expect(response).to have_http_status(:created)
       expect(lock_of(device)).to eq("state" => "open")
     end
 
     it "resets the wait on a sign-in but keeps every failure in the hourly budget" do
       device = pair_kiosk!("Front")
-      3.times { sign_in(device, "1101", "0000") }
-      sign_in(device, "1102", "1357")
+      3.times { sign_in_pin(device, wrong_pin) }
+      sign_in_pin(device, @pins.fetch(employee_b.id))
       expect(response).to have_http_status(:created)
       TenantScope.with_company(company.id) do
         expect(TimekeepingKioskDevice.find(device[:id])).to have_attributes(consecutive_pin_failures: 0, pin_retry_not_before: nil)
       end
 
-      sign_in(device, "1101", "0000")
+      sign_in_pin(device, wrong_pin)
       expect(response).to have_http_status(:unauthorized)
       expect(failure_count(device)).to eq(4)
 
       # 4 real misses plus 15 more make 19; the 20th pauses (the success reset nothing).
       seed_failures!(device, 15)
-      sign_in(device, "1101", "0000")
+      sign_in_pin(device, wrong_pin)
       expect_paused(response, scope: "device", trigger: "hourly_device", requires_manager: false,
         paused_until: Time.current + 15.minutes)
     end
@@ -205,7 +223,7 @@ RSpec.describe "Kiosk sign-in lockout", type: :request do
     it "lets a pause outrank an active wait" do
       device = pair_kiosk!("Front")
       seed_failures!(device, 16)
-      4.times { sign_in(device, "1101", "0000") }
+      4.times { sign_in_pin(device, wrong_pin) }
       expect_paused(response, scope: "device", trigger: "hourly_device", requires_manager: false,
         paused_until: Time.current + 15.minutes)
       expect(lock_of(device)).to include("state" => "paused")

@@ -21,6 +21,7 @@ const PATHS = {
   ruler: <><path d="M3 17L17 3l4 4L7 21z" /><path d="M7 13l2 2M10 10l2 2M13 7l2 2" /></>,
   door: <><path d="M13 4h5a1 1 0 0 1 1 1v15" /><path d="M3 20h18" /><path d="M13 4v16l-7-2V6z" /><path d="M10 12h.01" /></>,
   cup: <><path d="M4 8h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z" /><path d="M17 9h1.5a2.5 2.5 0 0 1 0 5H17" /><path d="M8 3v2M12 3v2" /></>,
+  meal: <><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2" /><path d="M7 2v20" /><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3zm0 0v7" /></>,
   play: <path d="M7 5l12 7-12 7z" />,
   circle: <circle cx="12" cy="12" r="8" />,
   up: <path d="M12 19V5M5 12l7-7 7 7" />,

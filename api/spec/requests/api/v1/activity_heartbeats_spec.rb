@@ -139,4 +139,14 @@ RSpec.describe "Activity heartbeats", type: :request do
     expect(portal_emp.reload.last_active_area).to be_nil
     expect(UserDailyActivity.for_organization(organization.id).where(user: portal_emp)).to be_empty
   end
+
+  it "ignores time_supervisor heartbeats without writing" do
+    supervisor = create(:user, company: company, organization: organization, role: :time_supervisor, name: "Supervisor Fixture")
+    allow_any_instance_of(Api::V1::ActivityHeartbeatsController).to receive(:current_user).and_return(supervisor)
+
+    post "/api/v1/activity/heartbeat", params: { area: "dashboard", company_id: company.id }, as: :json
+    expect(response).to have_http_status(:no_content)
+    expect(supervisor.reload.last_active_area).to be_nil
+    expect(UserDailyActivity.for_organization(organization.id).where(user: supervisor)).to be_empty
+  end
 end

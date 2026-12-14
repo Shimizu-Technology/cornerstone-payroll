@@ -66,3 +66,15 @@ it('does not offer processing of a draft after effective access becomes read-onl
   expect(screen.queryByText('Net pay')).toBeNull();
   expect(screen.queryByText(/fewer handoffs/)).toBeNull();
 });
+
+it('does not reserve Recent payrolls on a return visit when the client had none', async () => {
+  mocks.company = { id: 11 };
+  render(<MemoryRouter><Dashboard /></MemoryRouter>);
+  expect(await screen.findByText('1 total records')).toBeTruthy();
+  cleanup();
+
+  mocks.dashboard.mockReturnValue(new Promise(() => {}));
+  render(<MemoryRouter><Dashboard /></MemoryRouter>);
+  expect(screen.getByText('Loading current pay period…')).toBeTruthy();
+  expect(screen.queryByText('Loading recent payrolls')).toBeNull();
+});

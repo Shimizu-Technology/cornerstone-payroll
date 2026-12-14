@@ -102,9 +102,9 @@ RSpec.describe Efw2W2GuGenerator do
 
   it "rejects every over-width text field by name and accepts its exact cleaned width" do
     groups = [
-      [ company, :employer, { name: 57, filing_contact_name: 27, establishment_number: 4, address_line1: 22, address_line2: 22, city: 22 } ],
-      [ submitter, :submitter, { name: 57, contact_name: 27, address_line1: 22, address_line2: 22, city: 22 } ],
-      [ employee, :employee, { first_name: 15, middle_name: 15, last_name: 20, name_suffix: 4, address_line1: 22, address_line2: 22, city: 22 } ]
+      [ company, :employer, { name: 57, filing_contact_name: 27, establishment_number: 4, city: 22 } ],
+      [ submitter, :submitter, { name: 57, contact_name: 27, city: 22 } ],
+      [ employee, :employee, { first_name: 15, middle_name: 15, last_name: 20, name_suffix: 4, city: 22 } ]
     ]
     groups.each do |object, scope, widths|
       widths.each do |field, width|
@@ -118,6 +118,160 @@ RSpec.describe Efw2W2GuGenerator do
         expect(fresh.problems.grep(/#{field.to_s.humanize.downcase} exceeds/)).to be_empty
         object.update_columns(field => original)
       end
+    end
+  end
+
+  describe "addresses over the 22-character Location and Delivery Address fields" do
+    def generate_records(for_report = report)
+      described_class.new(company: company.reload, year: 2026, submitter: submitter.reload, report: for_report).generate.split("\r\n")
+    end
+
+    it "writes the USPS-abbreviated lines at the SSA v4 positions and leaves the stored address unchanged" do
+      employee.update!(address_line1: "1234 Marine Corps Drive", address_line2: "Apartment 12, Building 400")
+      company.update!(address_line1: "1600 Army Drive Northwest", address_line2: "Building 4000, Suite 2010")
+      submitter.update!(address_line1: "414 West Soledad Avenue", address_line2: "Suite 1200 GCIC Building")
+      records = generate_records
+
+      expect(field(records, "RA", 95, 116)).to eq("STE 1200 GCIC BUILDING")
+      expect(field(records, "RA", 117, 138)).to eq("414 W SOLEDAD AVE".ljust(22))
+      expect(field(records, "RA", 139, 160)).to eq("HAGATNA".ljust(22))
+      expect(field(records, "RA", 274, 295)).to eq("STE 1200 GCIC BUILDING")
+      expect(field(records, "RA", 296, 317)).to eq("414 W SOLEDAD AVE".ljust(22))
+      expect(field(records, "RE", 97, 118)).to eq("BLDG 4000 STE 2010".ljust(22))
+      expect(field(records, "RE", 119, 140)).to eq("1600 ARMY DR NW".ljust(22))
+      expect(field(records, "RE", 141, 162)).to eq(Efw2Formatting.clean(company.city).ljust(22))
+      expect(field(records, "RW", 66, 87)).to eq("APT 12 BLDG 400".ljust(22))
+      expect(field(records, "RW", 88, 109)).to eq("1234 MARINE CORPS DR".ljust(22))
+      expect(field(records, "RW", 110, 131)).to eq("HAGATNA".ljust(22))
+      expect(field(records, "RW", 132, 142)).to eq("GU969101234")
+
+      expect(employee.reload.attributes.slice("address_line1", "address_line2")).to eq("address_line1" => "1234 Marine Corps Drive", "address_line2" => "Apartment 12, Building 400")
+      expect(company.reload.attributes.slice("address_line1", "address_line2")).to eq("address_line1" => "1600 Army Drive Northwest", "address_line2" => "Building 4000, Suite 2010")
+      expect(Efw2Formatting.filing_address_changes(employee)).to eq([
+        { field: "address_line1", before: "1234 Marine Corps Drive", after: "1234 MARINE CORPS DR", source: "abbreviated" },
+        { field: "address_line2", before: "Apartment 12, Building 400", after: "APT 12 BLDG 400", source: "abbreviated" }
+      ])
+    end
+
+    it "blocks the file and names each record whose line still does not fit" do
+      employee.update!(address_line1: "777 Pale San Vitores Road #305")
+      company.update!(address_line2: "Attention Payroll Office Suite 201")
+      # The submitter profile refuses this on save (FilingSubmitter#ssa_format); the preflight still names it.
+      expect { submitter.update!(address_line1: "777 Pale San Vitores Road") }.to raise_error(ActiveRecord::RecordInvalid, /Submitter: the street address/)
+      submitter.reload.update_columns(address_line1: "777 Pale San Vitores Road")
+      fresh = described_class.new(company: company.reload, year: 2026, submitter: submitter.reload, report: report)
+
+      expect(fresh.structured_problems).to include(
+        { scope: :employee, employee_id: employee.id, code: :address_too_long, address_line: "address_line1",
+          message: "José! A. O'Neil JR: the street address \"777 PALE SAN VITORES RD #305\" is 28 characters even after USPS abbreviation; " \
+                   "the SSA e-file allows 22. Enter a shorter street address under Address for SSA filing" },
+        { scope: :employer, employee_id: nil, code: :address_too_long, address_line: "address_line2",
+          message: "Employer: the address line 2 \"ATTENTION PAYROLL OFFICE STE 201\" is 32 characters even after USPS abbreviation; " \
+                   "the SSA e-file allows 22. Enter a shorter address line 2 under Address for SSA filing" },
+        { scope: :submitter, employee_id: nil, code: :address_too_long, address_line: "address_line1",
+          message: "Submitter: the street address \"777 PALE SAN VITORES RD\" is 23 characters even after USPS abbreviation; the SSA e-file allows 22. Shorten the street address" }
+      )
+      expect { fresh.generate }.to raise_error(described_class::InvalidFile, /José! A\. O'Neil JR: the street address.*Address for SSA filing/)
+
+      # A line abbreviation cannot shorten is still listed for review.
+      employee.update!(address_line1: "1234 Chalan Pale Duenas Tamuning")
+      expect(Efw2Formatting.filing_address_changes(employee)).to eq([
+        { field: "address_line1", before: "1234 Chalan Pale Duenas Tamuning", after: "1234 CHALAN PALE DUENAS TAMUNING", source: "abbreviated" }
+      ])
+    end
+
+    it "uses the Address for SSA filing line in place of its stored line" do
+      employee.update!(address_line1: "777 Pale San Vitores Road #305", address_line2: "Apt 4", ssa_address_line1: "777 PSV Rd #305")
+      company.update!(address_line1: "1234 Chalan Pale Duenas Tamuning", address_line2: nil, ssa_address_line1: "1234 Chalan P Duenas", ssa_address_line2: "Attn Payroll")
+      records = generate_records
+
+      expect(field(records, "RW", 66, 87)).to eq("APT 4".ljust(22))
+      expect(field(records, "RW", 88, 109)).to eq("777 PSV RD #305".ljust(22))
+      expect(field(records, "RE", 97, 118)).to eq("ATTN PAYROLL".ljust(22))
+      expect(field(records, "RE", 119, 140)).to eq("1234 CHALAN P DUENAS".ljust(22))
+      expect(employee.reload.address_line1).to eq("777 Pale San Vitores Road #305")
+      expect(company.reload.address_line1).to eq("1234 Chalan Pale Duenas Tamuning")
+      expect(Efw2Formatting.filing_address_changes(company)).to eq([
+        { field: "address_line1", before: "1234 Chalan Pale Duenas Tamuning", after: "1234 CHALAN P DUENAS", source: "ssa_address" },
+        { field: "address_line2", before: "", after: "ATTN PAYROLL", source: "ssa_address" }
+      ])
+    end
+
+    it "checks the letters of the line the e-file writes: the Address for SSA filing line when entered" do
+      employee.update_columns(address_line1: "123 Chalan 李")
+      problems = -> { described_class.new(company: company.reload, year: 2026, submitter: submitter, report: report).structured_problems }
+      expect(problems.call).to include(hash_including(code: :text_unsupported, employee_id: employee.id, message: /address line1 contains letters/))
+
+      employee.update!(ssa_address_line1: "123 Chalan Lujan")
+      expect(problems.call.pluck(:code)).not_to include(:text_unsupported)
+      expect(field(generate_records, "RW", 88, 109)).to eq("123 CHALAN LUJAN".ljust(22))
+
+      employee.update_columns(ssa_address_line1: "123 Chalan 李")
+      expect(problems.call).to include(hash_including(code: :text_unsupported, message: /Address for SSA filing street address contains letters/))
+    end
+
+    it "lists an Address for SSA filing line even when it matches the stored line" do
+      employee.update!(address_line1: "123 Main St", ssa_address_line1: "123 MAIN ST")
+      expect(Efw2Formatting.filing_address_changes(employee)).to eq([
+        { field: "address_line1", before: "123 Main St", after: "123 MAIN ST", source: "ssa_address" }
+      ])
+    end
+
+    it "writes a line that already fits exactly as cleaned, including repeated spaces" do
+      employee.update_columns(address_line1: "123  Main St")
+      expect(field(generate_records, "RW", 88, 109)).to eq("123  MAIN ST".ljust(22))
+      expect(Efw2Formatting.filing_address_changes(employee.reload)).to eq([])
+    end
+
+    it "refuses to save an Address for SSA filing line that cannot be written in 22 characters" do
+      employee.ssa_address_line1 = "777 Pale San Vitores Rd #305"
+      expect(employee).not_to be_valid
+      expect(employee.errors.full_messages).to include("Address for SSA filing street address must be 22 characters or fewer for the SSA e-file")
+      company.ssa_address_line2 = "李"
+      expect(company).not_to be_valid
+      expect(company.errors[:ssa_address_line2]).to include("contains letters that cannot be written in the e-file")
+      company.ssa_address_line2 = "   "
+      company.valid?
+      expect(company.ssa_address_line2).to be_nil
+      company.ssa_address_line2 = "\u0001"
+      expect(company).not_to be_valid
+      expect(company.errors[:ssa_address_line2]).to include("has no characters that can be written in the e-file")
+      company.ssa_address_line2 = "Ste 2"
+      company.valid?
+      expect(company.errors[:ssa_address_line2]).to be_empty
+    end
+
+    it "round-trips a full file with abbreviated, overridden and unchanged addresses through the self-check" do
+      company.update!(address_line1: "1270 North Marine Corps Drive", address_line2: nil, city: "Tamuning", zip: "96913")
+      others = [
+        create(:employee, company: company, first_name: "Ana", last_name: "Cruz", ssn_encrypted: "123-45-6780", address_line1: "590 South Marine Corps Drive",
+               address_line2: "Apartment 12", city: "Tamuning", state: "GU", zip: "96913"),
+        create(:employee, company: company, first_name: "Ben", last_name: "Santos", ssn_encrypted: "123-45-6781", address_line1: "1234 Chalan Pale Duenas Tamuning",
+               ssa_address_line1: "1234 Chalan P Duenas", city: "Tamuning", state: "GU", zip: "96913")
+      ]
+      rows = [ row, *others.map { |other| row.merge(employee_id: other.id) } ]
+      totals = described_class::BOXES.to_h { |box| [ box, rows.sum { |entry| entry[box] } ] }
+      full_report = { meta: { year: 2026, employee_count: 3 }, employees: rows,
+                      totals: totals.merge(box12_code_d_total: 300, box12_code_aa_total: 150, box12_code_tp_total: 90, box12_code_tt_total: 120) }
+
+      file = described_class.new(company: company.reload, year: 2026, submitter: submitter.reload, report: full_report).generate
+      records = file.split("\r\n")
+      expect(file.end_with?("\r\n")).to be(true)
+      expect(records.map { |r| r[0, 2] }).to eq(%w[RA RE RW RO RW RO RW RO RT RU RF])
+      expect(records).to all(satisfy { |r| r.bytesize == 512 && r.ascii_only? })
+      expect(field(records, "RE", 119, 140)).to eq("1270 N MARINE CORPS DR")
+      employee_addresses = records.select { |r| r.start_with?("RW") }.map { |r| [ r.byteslice(65, 22), r.byteslice(87, 22), r.byteslice(109, 22).strip, r.byteslice(131, 7) ] }
+      expect(employee_addresses).to eq([
+        [ " " * 22, "123 MAIN ST".ljust(22), "HAGATNA", "GU96910" ],
+        [ "APARTMENT 12".ljust(22), "590 S MARINE CORPS DR".ljust(22), "TAMUNING", "GU96913" ],
+        [ " " * 22, "1234 CHALAN P DUENAS".ljust(22), "TAMUNING", "GU96913" ]
+      ])
+      # Every address field is uppercase, left-justified and blank-filled; the delivery address is present.
+      records.select { |r| r.start_with?("RW") }.each do |r|
+        expect(r.byteslice(87, 22)).to match(/\A[A-Z0-9][ -~&&[^a-z]]*\z/)
+      end
+      expect(field(records, "RT", 3, 9)).to eq("0000003")
+      expect(field(records, "RF", 8, 16)).to eq("000000003")
     end
   end
 

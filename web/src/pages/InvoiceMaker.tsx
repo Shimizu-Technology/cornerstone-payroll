@@ -2523,12 +2523,12 @@ export function InvoiceMaker() {
       )}
 
       {previewUrl && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="flex h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
+        <div data-scroll-lock className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="invoice-maker-preview-title" className="flex h-[88dvh] w-full max-w-5xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
             <div className="flex items-center justify-between border-b px-4 py-3">
               <div className="flex items-center gap-2">
                 <FileText className="h-5 w-5 text-primary-600" />
-                <h3 className="font-semibold text-neutral-900">Invoice Preview</h3>
+                <h3 id="invoice-maker-preview-title" className="font-semibold text-neutral-900">Invoice Preview</h3>
               </div>
               <Button
                 variant="ghost"

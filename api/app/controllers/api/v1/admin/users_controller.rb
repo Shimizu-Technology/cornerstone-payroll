@@ -58,6 +58,14 @@ module Api
           # to the inviter's company when it is a live, active client company;
           # client logins never fall back to their home company without an
           # active assignment. The web form always sends an explicit selection.
+          # A time supervisor (#874) works only in the companies it is given;
+          # it never falls back to the inviter's company.
+          if requested_role == "time_supervisor" && normalize_company_ids(company_ids).empty?
+            return render json: {
+              error: "Choose at least one company for a time supervisor.",
+              code: "time_supervisor_company_required"
+            }, status: :unprocessable_entity
+          end
           if requested_role == "client" && normalize_company_ids(company_ids).empty?
             if !company_ids_provided && home_company_fallback_client?
               company_ids = [ current_user.company_id ]
@@ -71,6 +79,7 @@ module Api
           end
 
           user = User.new(permitted)
+          user.email = EmailInput.clean(user.email)
           user.role = requested_role
           user.company_id = current_user.company_id
           user.organization = current_user.organization
@@ -78,7 +87,21 @@ module Api
           user.invitation_status = "pending"
           user.invited_by = current_user
           user.invited_at = Time.current
-          user.name = user.email.split("@").first.titleize if user.name.blank?
+          # A blank address leaves the name blank too; validation names both.
+          user.name = user.email.to_s.split("@").first.to_s.titleize.presence if user.name.blank?
+
+          demo_targets = []
+          if user.time_supervisor?
+            normalized_ids = normalize_company_ids(company_ids)
+            selected = Company.where(id: normalized_ids).to_a
+            unless selected.size == normalized_ids.size && (normalized_ids - assignable_company_ids).empty? &&
+                selected.map(&:demo?).uniq.size == 1
+              user.errors.add(:base, "Choose companies you can assign, all live or all demo, for one time supervisor login")
+              raise ActiveRecord::RecordInvalid, user
+            end
+            user.company = selected.min_by(&:id)
+            demo_targets = selected if user.company&.demo?
+          end
 
           if user.client? && company_ids_provided
             normalized_ids = normalize_company_ids(company_ids)
@@ -91,6 +114,7 @@ module Api
                 raise ActiveRecord::RecordInvalid, user
               end
               user.company = selected.first
+              demo_targets = selected
             elsif selected.any?(&:test_workspace?)
               unless selected.one? && assignable_company_ids.include?(selected.first.id) && selected.first.sandbox?
                 user.errors.add(:base, "Choose one practice copy for a separate practice-only login")
@@ -120,6 +144,8 @@ module Api
                 will_be_role: user.role
               )
             end
+            authorize_demo_access!(user, demo_targets)
+            authorize_demo_organization_access!(user)
             user.save!
             sync_company_assignments!(user, company_ids: company_ids, role: user.role, company_ids_provided: company_ids_provided)
             user.association(:company_assignments).reset
@@ -140,7 +166,7 @@ module Api
         rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
           render_staff_seat_limit_reached(e)
         rescue TaxStaffAccess::GrantService::Error => e
-          render json: { error: e.message, code: e.code }, status: e.status
+          render_tax_staff_grant_error(e)
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -167,6 +193,14 @@ module Api
               error: "Tax staff access grants cannot be managed while viewing as another user.",
               code: "view_as_forbidden"
             }, status: :forbidden
+          end
+          # Only organization or platform admins may change a Tax grant (#970),
+          # refused here before anything is locked or written. The grant service
+          # checks the role again under the locks and also requires the actor's
+          # fresh second factor.
+          if tax_grant_update_requested && !StaffRolePolicy.allowed?(current_user, :manage_tax_staff_access)
+            return render json: { error: StaffRolePolicy.error_message(:manage_tax_staff_access), code: "tax_staff_access_forbidden" },
+              status: :forbidden
           end
 
           if @user.id == current_user_id && role_changing
@@ -208,6 +242,13 @@ module Api
             if role_changing && !role_manageable?(requested_role, from: @user.role)
               return render json: { error: "Cannot assign that role" }, status: :forbidden
             end
+            # A supervisor login's Clerk identity stays a supervisor (#874).
+            if role_changing && (requested_role == "time_supervisor" || @user.time_supervisor?)
+              return render json: {
+                error: "A time supervisor login keeps its role. Create a separate login instead.",
+                code: "time_supervisor_role_fixed"
+              }, status: :unprocessable_entity
+            end
             active_tax_grant = TaxStaffAccessGrant
               .active
               .where(organization_id: @user.organization_id, user_id: @user.id)
@@ -236,13 +277,6 @@ module Api
               return render json: {
                 error: "Revoke this user's active Tax staff access grant before changing their role to #{requested_role}.",
                 code: "active_tax_staff_grant_exists"
-              }, status: :unprocessable_entity
-            end
-            if role_changing && requested_role == "tax_only" &&
-                (@user.employee_account_links.portal_eligible.exists? || @user.employee_account_links.active.exists?)
-              return render json: {
-                error: "Revoke this user's active employee portal links before changing their role to tax_only.",
-                code: "active_employee_links_exist"
               }, status: :unprocessable_entity
             end
             if role_changing && requested_role == "tax_only" && active_tax_grant.blank?
@@ -276,11 +310,31 @@ module Api
               raise ActiveRecord::RecordInvalid, @user
             end
 
+            # A standalone tax_only login (#970) has no Payroll company, so
+            # moving it to a Payroll role names a home company the actor can
+            # reach in the same organization.
+            if role_changing && @user.company_id.nil? && requested_role != "tax_only"
+              home_company_id = params.dig(:user, :company_id).to_s
+              home_company = Company.find_by(id: home_company_id.to_i) if home_company_id.match?(/\A[1-9]\d{0,18}\z/)
+              unless home_company && home_company.organization_id == @user.organization_id &&
+                  assignable_company_ids.include?(home_company.id)
+                return render json: {
+                  error: "Choose a home Payroll company in this organization before giving this Tax-only login a Payroll role.",
+                  code: "home_company_required"
+                }, status: :unprocessable_entity
+              end
+              @user.company = home_company
+            end
+
             was_active_client = @user.client? && @user.active?
             had_effective_grant = was_active_client && @user.has_effective_client_grant?
 
             @user.assign_attributes(permitted)
-            @user.role = requested_role if role_changing
+            if role_changing
+              @user.role = requested_role
+              # Standalone tax_only logins hold no Payroll home company (#970 / p2.12).
+              @user.company = nil if requested_role == "tax_only"
+            end
             # Validate immutable identity/role rules (such as fixed demo logins)
             # before syncing assignments so callers receive the real identity
             # validation message rather than a secondary client_required error.
@@ -308,9 +362,10 @@ module Api
               require_effective_grant: !was_active_client || had_effective_grant
             )
             @user.save!
+            authorize_demo_organization_access!(@user) if permitted.key?(:email)
             @user.association(:company_assignments).reset
             if tax_grant_update_requested
-              TaxStaffAccess::GrantService.new(actor: current_user).apply_locked_grant_update!(
+              TaxStaffAccess::GrantService.new(actor: current_user, session_claims: @clerk_token_payload).apply_locked_grant_update!(
                 grant: active_tax_grant,
                 target_user: @user,
                 tax_role: tax_grant_params.key?(:tax_role) ? tax_grant_params[:tax_role] : :unset,
@@ -347,7 +402,7 @@ module Api
         rescue PlatformEntitlements::StaffSeatEnforcer::LimitReached => e
           render_staff_seat_limit_reached(e)
         rescue TaxStaffAccess::GrantService::Error => e
-          render json: { error: e.message, code: e.code }, status: e.status
+          render_tax_staff_grant_error(e)
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -493,12 +548,17 @@ module Api
           unless @user.invitation_pending?
             return render json: { error: "User has already accepted their invitation" }, status: :unprocessable_entity
           end
+          # A turned-off login can't sign in, so a new invite would only lead to a dead end.
+          unless @user.active?
+            return render json: { error: "This login is turned off. Turn it on before resending the invite." }, status: :unprocessable_entity
+          end
           # An employee app sign-up binds only through its link (EmployeeLinks).
           if @user.portal_employee?
             return render json: { error: "Employee app sign-ups are resent from the employee's record" }, status: :unprocessable_entity
           end
 
           before_values = user_audit_snapshot(@user)
+          authorize_demo_resend!(@user)
           clerk_result = create_clerk_invitation(@user, ignore_existing: true)
           if clerk_result[:success] && clerk_result[:url].present?
             @user.update!(invited_at: Time.current)
@@ -567,6 +627,80 @@ module Api
           render json: { error: e.message, code: e.code.to_s }, status: status
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages }, status: :unprocessable_entity
+        end
+
+        # POST /api/v1/admin/users/lookup_phone_number
+        # Staff-only check to find which login currently holds a phone number
+        # in Clerk (so an admin can reset that login to free the number). Never
+        # leaks users outside an org admin's manageable scope.
+        def lookup_phone_number
+          skip_default_audit_log!
+          response.headers["Cache-Control"] = "private, no-store"
+          if impersonated_session?
+            return render json: { error: "Exit Sign in as before looking up a phone number.", code: "impersonated" },
+              status: :forbidden
+          end
+          if StagingOutboundPolicy.staging?
+            return render json: { error: "Look up phone numbers in the Clerk dashboard in staging.", code: "staging" },
+              status: :forbidden
+          end
+
+          e164 = TwoStepSignInReset.normalize_phone_number(params[:phone_number])
+          unless e164
+            return render json: {
+              error: "Enter a valid phone number (for example, 671-555-0108 or +16715550108).",
+              code: "invalid_phone_number"
+            }, status: :unprocessable_entity
+          end
+
+          clerk = ClerkInvitationService.new
+          unless clerk.configured?
+            return render json: { error: "Sign-in service is not configured.", code: "clerk_unavailable" },
+              status: :service_unavailable
+          end
+
+          clerk_users = clerk.users_with_phone_number(e164)
+          if clerk_users.nil?
+            return render json: { error: "Couldn't reach the sign-in service. Try again in a few minutes.", code: "clerk_unavailable" },
+              status: :service_unavailable
+          end
+
+          clerk_ids = clerk_users.filter_map { |entry| entry["id"] }
+          payroll_by_clerk_id = manageable_users.where(clerk_id: clerk_ids).index_by(&:clerk_id)
+
+          matches = clerk_users.map do |entry|
+            phone = Array(entry["phone_numbers"]).find { |item| item.is_a?(Hash) && item["phone_number"] == e164 }
+            reserved = phone.is_a?(Hash) && phone["reserved_for_second_factor"] == true
+            user = payroll_by_clerk_id[entry["id"]]
+            if user
+              {
+                in_payroll: true,
+                outside_scope: false,
+                id: user.id,
+                name: user.name,
+                email: user.email,
+                role: user.role,
+                active: user.active?,
+                can_reset_two_step: two_step_resettable?(user),
+                reserved_for_second_factor: reserved
+              }
+            elsif current_user.super_admin?
+              primary_email = clerk_primary_email(entry)
+              full_name = [ entry["first_name"], entry["last_name"] ].compact_blank.join(" ").presence
+              {
+                in_payroll: false,
+                outside_scope: false,
+                name: full_name,
+                email: primary_email,
+                reserved_for_second_factor: reserved
+              }
+            else
+              { in_payroll: false, outside_scope: true }
+            end
+          end
+
+          record_phone_lookup_audit!(e164, matches.size)
+          render json: { data: { phone_number: e164, matches: matches } }
         end
 
         # GET /api/v1/admin/users/:id/two_step_setup
@@ -705,6 +839,33 @@ module Api
           end
         end
 
+        def clerk_primary_email(entry)
+          emails = Array(entry["email_addresses"]).select { |item| item.is_a?(Hash) }
+          primary = emails.find { |item| item["id"] == entry["primary_email_address_id"] } || emails.first
+          primary&.dig("email_address")
+        end
+
+        def record_phone_lookup_audit!(e164, match_count)
+          TenantScope.as_system(reason: "Record staff phone number lookup security audit") do
+            AuditLog.record!(
+              user: current_user,
+              organization_id: current_user.organization_id,
+              company_id: nil,
+              action: "users#phone_number_lookup",
+              record_type: "users",
+              record_id: current_user.id,
+              subject_name: current_user.name.presence || current_user.email,
+              metadata: { phone_last_4: e164[-4..], match_count: match_count },
+              event_category: "security",
+              request_id: request.request_id,
+              ip_address: request.remote_ip,
+              user_agent: request.user_agent
+            )
+          end
+        rescue ActiveRecord::ActiveRecordError
+          Rails.logger.warn("[UsersController] Could not audit users#phone_number_lookup for user=#{current_user.id}")
+        end
+
         def render_two_step_reset_refusal(refusal, name)
           error, status = case refusal.code
           when :no_clerk_account
@@ -712,7 +873,7 @@ module Api
           when :clerk_account_not_found
             [ "The sign-in account for #{name} wasn't found in Clerk. Nothing was changed.", :unprocessable_entity ]
           when :nothing_enrolled
-            [ "#{name} hasn't set up two-step sign-in or a passkey yet. Nothing was changed.", :unprocessable_entity ]
+            [ "#{name} hasn't set up two-step sign-in, a phone number, or a passkey yet. Nothing was changed.", :unprocessable_entity ]
           when :setup_changed
             [ "#{name}'s setup changed since you checked. Nothing was changed. Here's what's there now.", :conflict ]
           when :setup_stale
@@ -898,6 +1059,7 @@ module Api
             raise ActiveRecord::RecordInvalid, assignment unless assignment.valid?
           end
           (existing_assignments - retained_assignments).each(&:destroy!)
+          authorize_demo_access!(user, Company.where(id: new_company_ids).to_a) if (user.client? || user.time_supervisor?) && user.company&.demo?
           new_company_ids.each do |company_id|
             company = Company.find(company_id)
             user.company_assignments.create!(
@@ -911,6 +1073,62 @@ module Api
             user.errors.add(:base, "Choose at least one client for an active client portal user, or deactivate the login instead.")
             raise ActiveRecord::RecordInvalid, user
           end
+        end
+
+        # A client or time supervisor login on a demo needs an address listed
+        # for each demo it can open. A staff admin's invite automatically
+        # approves the address they type for that demo (DemoAccess).
+        def authorize_demo_access!(user, companies)
+          # Ascending id, so two invites naming the same demos lock them in one order.
+          demos = companies.select(&:demo?).uniq(&:id).sort_by(&:id)
+          return if demos.empty? || !user.email.to_s.match?(URI::MailTo::EMAIL_REGEXP)
+
+          demos.each do |company|
+            DemoAccess.authorize_invite!(company: company, email: user.email, actor: current_user,
+              source: user.time_supervisor? ? "supervisor_invite" : "client_invite")
+          end
+        rescue DemoAccess::NotApproved
+          user.errors.add(:email, DemoAccess::NOT_APPROVED_MESSAGE)
+          raise ActiveRecord::RecordInvalid, user
+        rescue DemoAccess::Error => error
+          user.errors.add(:base, error.message)
+          raise ActiveRecord::RecordInvalid, user
+        end
+
+        def authorize_demo_organization_access!(user, source: nil)
+          organization = user.organization
+          # Only firm staff and standalone tax_only roles get organization-wide
+          # demo approvals; client and time supervisor logins stay scoped
+          # strictly to their demo companies.
+          return unless organization&.demo? && (user.staff_member? || user.tax_only?) && user.email.to_s.match?(URI::MailTo::EMAIL_REGEXP)
+
+          resolved_source = source || (user.tax_only? ? "tax_staff_invite" : (user.organization_admin? ? "org_admin_invite" : "staff_invite"))
+          DemoAccess.authorize_organization_invite!(
+            organization: organization,
+            email: user.email,
+            actor: current_user,
+            source: resolved_source
+          )
+          if user.company&.demo? && DemoAccess.approver?(current_user, user.company)
+            DemoAccess.authorize_invite!(company: user.company, email: user.email, actor: current_user, source: "admin_added")
+          end
+        rescue DemoAccess::NotApproved
+          user.errors.add(:email, DemoAccess::NOT_APPROVED_MESSAGE)
+          raise ActiveRecord::RecordInvalid, user
+        rescue DemoAccess::Error => error
+          user.errors.add(:base, error.message)
+          raise ActiveRecord::RecordInvalid, user
+        end
+
+        def authorize_demo_resend!(user)
+          if user.organization&.demo? && (user.staff_member? || user.tax_only?) && DemoAccess.organization_approver?(current_user, user.organization)
+            authorize_demo_organization_access!(user)
+          end
+          return unless (user.client? || user.time_supervisor?) && user.company&.demo?
+
+          demo_ids = ([ user.company_id ] + current_assignment_ids_for(user)).compact.uniq
+          demos = Company.demo.where(id: demo_ids).select { |company| DemoAccess.approver?(current_user, company) }
+          authorize_demo_access!(user, demos)
         end
 
         def current_assignment_ids_for(user)
@@ -943,9 +1161,10 @@ module Api
         end
 
         def manageable_users
-          return User.all if current_user&.super_admin?
+          scope = User.where.not(role: User.roles.fetch("tax_client"))
+          return scope if current_user&.super_admin?
 
-          User.where(organization_id: current_user&.organization_id).where.not(role: User.roles.fetch("super_admin"))
+          scope.where(organization_id: current_user&.organization_id).where.not(role: User.roles.fetch("super_admin"))
         end
 
         def active_peer_admins(user)
@@ -972,16 +1191,16 @@ module Api
         end
 
         def role_manageable?(role, from: nil)
-          %w[super_admin org_admin admin manager accountant client tax_only].include?(role) &&
+          %w[super_admin org_admin admin manager accountant client tax_only time_supervisor].include?(role) &&
             StaffRolePolicy.privileged_role_write_allowed?(current_user, role, from)
         end
 
         def role_requires_client_assignment?(role)
-          role == "manager" || role == "accountant" || role == "client"
+          role == "manager" || role == "accountant" || role == "client" || role == "time_supervisor"
         end
 
         def create_clerk_invitation(user, ignore_existing: false)
-          PayrollInvitation.new.send_invite(user, redirect_url: invitation_redirect_url, actor: current_user, ignore_existing: ignore_existing)
+          PayrollInvitation.new.send_invite(user, redirect_url: invitation_redirect_url(user), actor: current_user, ignore_existing: ignore_existing)
         end
 
         def user_json(user)

@@ -7,6 +7,8 @@ class PayrollItem < ApplicationRecord
   CUSTOM_EARNINGS_SOURCE_KEY = "custom_earnings_source"
   EMPLOYEE_DEFAULT_ADJUSTMENTS_SOURCE = "employee_default"
   MANUAL_ADJUSTMENTS_SOURCE = "manual"
+  FLOOR_CAPPED_LOANS_KEY = "floor_capped_loan_payments"
+  NET_PAY_FLOOR_REASON = "net_pay_floor"
   IMPORT_ORIGINS = %w[intake time_tracking timecard_ocr correction].freeze
 
   belongs_to :pay_period
@@ -27,6 +29,7 @@ class PayrollItem < ApplicationRecord
   has_many :payroll_item_deductions, dependent: :destroy
   has_many :payroll_item_earnings, dependent: :destroy
   has_many :payroll_item_field_entries, dependent: :destroy
+  has_many :loan_schedule_lines, class_name: "PayrollItemLoanScheduleLine", dependent: :delete_all
   has_many :loan_transactions, dependent: :nullify
   has_many :payroll_liability_entries, dependent: :restrict_with_error
   has_many :payroll_time_allocations, dependent: :destroy
@@ -215,67 +218,43 @@ class PayrollItem < ApplicationRecord
   # @param ip_address [String, nil]
   # @return [Hash] { already_printed: Boolean, event: CheckEvent }
   def mark_printed!(user:, ip_address: nil)
-    ensure_financial_source_payment_ready!
-    raise ArgumentError, "Cannot mark a voided check as printed" if voided?
-    raise ArgumentError, "No check number assigned" if check_number.blank?
-
     ApplicationRecord.transaction do
-      lock! # SELECT ... FOR UPDATE — prevents concurrent print-count undercount
-      ensure_financial_source_payment_ready!
-      raise ArgumentError, "Cannot mark a voided check as printed" if voided? # re-check under lock
-      raise ArgumentError, "No check number assigned" if check_number.blank? # re-check under lock
+      # One native-time verification under the release fence covers every
+      # check below, including the printed event's own validation.
+      with_source_release_fence do
+        ensure_financial_source_payment_ready!
+        raise ArgumentError, "Cannot mark a voided check as printed" if voided?
+        raise ArgumentError, "No check number assigned" if check_number.blank?
 
-      already_printed = check_printed_at.present?
+        lock! # SELECT ... FOR UPDATE — prevents concurrent print-count undercount
+        ensure_financial_source_payment_ready!
+        raise ArgumentError, "Cannot mark a voided check as printed" if voided? # re-check under lock
+        raise ArgumentError, "No check number assigned" if check_number.blank? # re-check under lock
 
-      update!(
-        check_printed_at: check_printed_at || Time.current,
-        check_print_count: check_print_count + 1
-      )
-      event = check_events.create!(
-        user: user,
-        event_type: "printed",
-        check_number: check_number,
-        ip_address: ip_address
-      )
+        already_printed = check_printed_at.present?
 
-      { already_printed: already_printed, event: event }
+        update!(
+          check_printed_at: check_printed_at || Time.current,
+          check_print_count: check_print_count + 1
+        )
+        event = check_events.create!(
+          user: user,
+          event_type: "printed",
+          check_number: check_number,
+          ip_address: ip_address
+        )
+
+        { already_printed: already_printed, event: event }
+      end
     end
   end
 
   def mark_delivered!(user:, delivered_on:, delivery_method:, attestation:, evidence_reference: nil, note: nil, ip_address: nil)
-    ensure_financial_source_payment_ready!
-    raise ArgumentError, "Cannot mark a voided check as delivered" if voided?
-    raise ArgumentError, "Generate a current check package before marking it delivered" unless check_printed_at.present? || (check_prepared? && CheckPackagePreparation.current_for?(self))
-    raise ArgumentError, "Check actions are only available for committed pay periods" unless pay_period.committed?
-    raise ArgumentError, "Confirm the delivery attestation" unless ActiveModel::Type::Boolean.new.cast(attestation)
-    unless CheckEvent::DELIVERY_EVIDENCE_TYPES.include?(delivery_method.to_s)
-      raise ArgumentError, "Select how the check was delivered"
-    end
-
-    effective_on = Date.iso8601(delivered_on.to_s)
-    raise ArgumentError, "Issue date cannot be in the future" if effective_on > PayrollBusinessClock.today
-
     ApplicationRecord.transaction do
-      lock!
-      ensure_financial_source_payment_ready!
-      raise ArgumentError, "Cannot mark a voided check as delivered" if voided?
-      raise ArgumentError, "Generate a current check package before marking it delivered" unless check_printed_at.present? || (check_prepared? && CheckPackagePreparation.current_for?(self))
-
-      existing = check_events.find_by(event_type: "delivered", check_number: check_number)
-      return { already_delivered: true, event: existing } if existing
-
-      event = check_events.create!(
-        user: user,
-        event_type: "delivered",
-        check_number: check_number,
-        effective_on: effective_on,
-        evidence_type: delivery_method,
-        evidence_reference: evidence_reference.to_s.strip.presence,
-        reason: note.to_s.strip.presence,
-        details: { attested: true },
-        ip_address: ip_address
-      )
-      { already_delivered: false, event: event }
+      with_source_release_fence do
+        mark_delivered_under_fence!(user: user, delivered_on: delivered_on, delivery_method: delivery_method,
+          attestation: attestation, evidence_reference: evidence_reference, note: note, ip_address: ip_address)
+      end
     end
   rescue Date::Error
     raise ArgumentError, "Delivery date is invalid"
@@ -292,7 +271,16 @@ class PayrollItem < ApplicationRecord
 
   def ensure_financial_source_payment_ready!
     TimeTracking::FinancialCorrectionService.require_payment_ready!(self)
-  rescue TimeTracking::FinancialCorrectionService::Error => e
+    PayrollSourceFreshness.require_release_ready!(pay_period)
+  rescue TimeTracking::FinancialCorrectionService::Error, PayrollSourceFreshness::Error => e
+    raise ArgumentError, e.message
+  end
+
+  # Opens the native-time release fence before this paycheck's row lock and
+  # verifies it once for the block (p2.10).
+  def with_source_release_fence(&block)
+    PayrollSourceFreshness.fence_release!(pay_period, &block)
+  rescue PayrollSourceFreshness::Error => e
     raise ArgumentError, e.message
   end
 
@@ -771,6 +759,32 @@ class PayrollItem < ApplicationRecord
     custom_columns_data.to_h.fetch("requested_loan_deduction", loan_deduction).to_d
   end
 
+  # Every-payday loans the net-pay floor cut to $0 on this check, as
+  # { loan_id => { "requested", "reason" } }. The calculator rewrites it on
+  # each calculation; PayrollLoanConfigurationGuard reads it at commit so a
+  # floor cut is not mistaken for a due payment the direct amount replaced.
+  def floor_capped_loan_payments
+    payments = custom_columns_data.to_h[FLOOR_CAPPED_LOANS_KEY]
+    payments.is_a?(Hash) ? payments : {}
+  end
+
+  def floor_capped_loan_payments=(payments)
+    data = custom_columns_data.to_h.except(FLOOR_CAPPED_LOANS_KEY)
+    data[FLOOR_CAPPED_LOANS_KEY] = payments if payments.present?
+    self.custom_columns_data = data unless data == custom_columns_data.to_h
+  end
+
+  # A floor cut only explains a missing loan row on a check the floor emptied.
+  # Anything else (a stale or copied entry, a check with net pay) fails closed.
+  def floor_capped_loan?(loan_id)
+    entry = floor_capped_loan_payments[loan_id.to_s]
+    return false unless entry.is_a?(Hash) && entry["reason"] == NET_PAY_FLOOR_REASON && net_pay.to_d.zero?
+
+    BigDecimal(entry["requested"].to_s).positive?
+  rescue ArgumentError
+    false
+  end
+
   def deduction_review_warnings
     warnings = []
     if missing_source_hours? && hours_worked.to_d.zero? && overtime_hours.to_d.zero?
@@ -779,6 +793,14 @@ class PayrollItem < ApplicationRecord
     shortfall = (requested_loan_deduction - loan_deduction.to_d).round(2)
     if shortfall.positive?
       warnings << format("Loan requested $%.2f; collected $%.2f; $%.2f could not be deducted because pay was too low. Recalculate after entering hours.", requested_loan_deduction, loan_deduction, shortfall)
+    end
+    capped = floor_capped_loan_payments
+    if capped.any?
+      employee.employee_loans.select { |loan| capped.key?(loan.id.to_s) }.sort_by(&:name).each do |loan|
+        balance_note = loan.balance_tracked? ? " The loan balance is unchanged." : ""
+        warnings << format("%s: $%.2f was not deducted because pay was too low.%s",
+          loan.name, capped.dig(loan.id.to_s, "requested").to_d, balance_note)
+      end
     end
     warnings
   end
@@ -850,6 +872,7 @@ class PayrollItem < ApplicationRecord
         self.calculation_context_snapshot = calculation_context_snapshot.merge(PayrollCompensationImpact::RECALCULATION_KEY => true)
       end
       save!
+      LoanSchedules::Lines.sync!(self, calculator.loan_schedule_lines) unless calculator.loan_schedule_lines.nil?
       TimeTracking::SourceEarningsConservation.validate!(self, calculated: true, employee: employee)
     end
   rescue *PayrollCalculationHistory::ERRORS => e
@@ -903,6 +926,41 @@ class PayrollItem < ApplicationRecord
   end
 
   private
+
+  def mark_delivered_under_fence!(user:, delivered_on:, delivery_method:, attestation:, evidence_reference:, note:, ip_address:)
+    ensure_financial_source_payment_ready!
+    raise ArgumentError, "Cannot mark a voided check as delivered" if voided?
+    raise ArgumentError, "Generate a current check package before marking it delivered" unless check_printed_at.present? || (check_prepared? && CheckPackagePreparation.current_for?(self))
+    raise ArgumentError, "Check actions are only available for committed pay periods" unless pay_period.committed?
+    raise ArgumentError, "Confirm the delivery attestation" unless ActiveModel::Type::Boolean.new.cast(attestation)
+    unless CheckEvent::DELIVERY_EVIDENCE_TYPES.include?(delivery_method.to_s)
+      raise ArgumentError, "Select how the check was delivered"
+    end
+
+    effective_on = Date.iso8601(delivered_on.to_s)
+    raise ArgumentError, "Issue date cannot be in the future" if effective_on > PayrollBusinessClock.today
+
+    lock!
+    ensure_financial_source_payment_ready!
+    raise ArgumentError, "Cannot mark a voided check as delivered" if voided?
+    raise ArgumentError, "Generate a current check package before marking it delivered" unless check_printed_at.present? || (check_prepared? && CheckPackagePreparation.current_for?(self))
+
+    existing = check_events.find_by(event_type: "delivered", check_number: check_number)
+    return { already_delivered: true, event: existing } if existing
+
+    event = check_events.create!(
+      user: user,
+      event_type: "delivered",
+      check_number: check_number,
+      effective_on: effective_on,
+      evidence_type: delivery_method,
+      evidence_reference: evidence_reference.to_s.strip.presence,
+      reason: note.to_s.strip.presence,
+      details: { attested: true },
+      ip_address: ip_address
+    )
+    { already_delivered: false, event: event }
+  end
 
   def prevent_retired_history_mutation
     return unless PayPeriod.where(id: pay_period_id, status: "retired_history").exists?

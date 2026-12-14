@@ -224,6 +224,34 @@ RSpec.describe ProductionReadiness do
       expect(Timekeeping::KioskLookupKey.required_versions).to eq([ 1 ])
       expect(default_report.call.failures.map(&:name)).to include(check_name)
     end
+
+    it "fails when an active credential's PIN uses a key version that isn't configured", :rls do
+      organization = create(:organization)
+      company = create(:company, organization: organization, name: "Readiness PIN Demo", payroll_environment: "live", demo: true,
+        subdomain_slug: "readiness-pin-#{SecureRandom.hex(3)}",
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "readiness-pin" })
+      admin = create(:user, role: :super_admin, organization: organization, company: company)
+      employee = TenantScope.with_company(company.id) { create(:employee, company: company, department: nil) }
+      default_report = lambda do
+        described_class.new(env: env, environment: environment, config: config, time_sources: -> { [] },
+          tax_configuration_valid: -> { true }, tax_year_readiness: -> { { warnings: [] } },
+          kiosk_lookup_credentials: kiosk_credentials).run(live: false)
+      end
+      kiosk_credentials[:TIMEKEEPING_KIOSK_PIN_LOOKUP_KEY_V1] = "configured-v1"
+
+      # A PIN issued under version 2, with the switch already off.
+      TenantScope.with_company(company.id) do
+        subject = TimekeepingClockSubject.create!(company: company, employee: employee, subject_kind: "employee")
+        TimekeepingKioskWorkerCredential.create!(company: company, clock_subject: subject, employee: employee, worker_code: "1001",
+          pin_verifier: Timekeeping::KioskPinVerifier.hash_pin("482916"), status: "active", configured_by_user: admin,
+          configured_at: Time.current, pin_lookup_digest: "f" * 64, pin_lookup_key_version: 2)
+      end
+      expect(Timekeeping::KioskLookupKey.required_versions).to eq([ 1, 2 ])
+      expect(default_report.call.failures.map(&:name)).to include(check_name)
+
+      kiosk_credentials[:TIMEKEEPING_KIOSK_PIN_LOOKUP_KEY_V2] = "configured-v2"
+      expect(default_report.call.failures.map(&:name)).not_to include(check_name)
+    end
   end
 
   it "checks runtime role and the staged policy phase when RLS is configured" do
@@ -275,7 +303,7 @@ RSpec.describe ProductionReadiness do
     report = with_sample_token { readiness.run(live: true) }
 
     expect(report).to be_passed
-    expect(report.checks.length).to eq(36)
+    expect(report.checks.length).to eq(40)
     expect(cache.values).to be_empty
     expect(cache.deleted.length).to eq(1)
     expect(storage.objects).to be_empty
@@ -448,7 +476,7 @@ RSpec.describe ProductionReadiness do
     report = readiness.run(live: false)
 
     expect(report).to be_passed
-    expect(report.checks.length).to eq(23)
+    expect(report.checks.length).to eq(27)
   end
 
   it "warns when a process runs the RLS guard in raise mode on the default process role" do
@@ -459,6 +487,8 @@ RSpec.describe ProductionReadiness do
     report = readiness.run(live: false)
     expect(report.warnings.map(&:name)).to include(name)
     expect(report.as_json[:checks]).to include(a_hash_including(name: name, passed: false, advisory: true, status: "WARN"))
+    detail = report.checks.find { |check| check.name == name }.detail
+    expect(detail).to include("employee_web on the employee service", "payroll_web or all on the payroll web service and worker")
 
     env["APP_PROCESS_ROLE"] = "payroll_web"
     expect(readiness.run(live: false).warnings.map(&:name)).not_to include(name)
@@ -471,14 +501,14 @@ RSpec.describe ProductionReadiness do
       report = readiness.run(live: false)
 
       expect(report).to be_passed
-      expect(report.warnings.map(&:name)).to eq([ name ])
+      expect(report.warnings.map(&:name)).to include(name)
       expect(report.as_json[:checks]).to include(a_hash_including(name: name, passed: false, advisory: true, status: "WARN", detail: a_string_including("starts with whsec_")))
     end
 
     env["RESEND_WEBHOOK_SECRET"] = "whsec_fixture-signing-value"
     report = readiness.run(live: false)
     evidence = report.as_json
-    expect(report.warnings).to be_empty
+    expect(report.warnings.map(&:name)).not_to include(name)
     expect(evidence[:checks]).to include(a_hash_including(name: name, passed: true, advisory: true, status: "PASS"))
     expect(evidence.to_json).not_to include(env.fetch("RESEND_WEBHOOK_SECRET"))
   end
@@ -970,13 +1000,16 @@ RSpec.describe ProductionReadiness do
       end
     end
 
-    it "runs every check inside the task's system scope without an unscoped query" do
+    it "runs every check through the task with no task-wide scope and without an unscoped query" do
       report = nil
       pool = ActiveRecord::Base.connection_pool
 
       with_sample_token do
         allow(described_class).to receive(:new).and_return(full_readiness)
-        allow(full_readiness).to receive(:run).and_wrap_original { |original, **| report = original.call(live: true) }
+        allow(full_readiness).to receive(:run).and_wrap_original do |original, **|
+          expect(TenantScope.current).to be_nil
+          report = original.call(live: true)
+        end
         expect { task.invoke }.to raise_error(SystemExit).and output.to_stdout.and output.to_stderr
       end
 
@@ -994,6 +1027,126 @@ RSpec.describe ProductionReadiness do
       expect(report.checks.map(&:detail).grep(/TenantScope|RlsConnection/)).to be_empty
       expect(report.failures.map(&:name).grep_v(/\A\d{4} payroll tax tables are verified\z/))
         .to eq([ "RLS runtime role and kill switch privileges" ])
+    end
+  end
+
+  describe "Tax document storage, backup, and malware scanner checks" do
+    let(:tax_check_names) do
+      [
+        "Tax document storage is configured",
+        "Tax document backup storage is configured",
+        "Tax document malware scanner is configured"
+      ]
+    end
+    let(:tax_env) do
+      {
+        "TAX_DOCUMENTS_BUCKET" => "cornerstone-tax-documents-prod",
+        "TAX_STORAGE_REGION" => "us-west-2",
+        "TAX_STORAGE_ACCESS_KEY_ID" => "tax-storage-key",
+        "TAX_STORAGE_SECRET_ACCESS_KEY" => "tax-storage-secret",
+        "TAX_BACKUP_S3_BUCKET" => "cornerstone-tax-backups-prod",
+        "TAX_BACKUP_S3_REGION" => "us-west-2",
+        "TAX_BACKUP_S3_ACCESS_KEY_ID" => "tax-backup-key",
+        "TAX_BACKUP_S3_SECRET_ACCESS_KEY" => "tax-backup-secret",
+        "UPLOAD_SCANNER" => "guardduty",
+        "UPLOAD_SCAN_BUCKET" => "cornerstone-tax-upload-scan-prod",
+        "UPLOAD_SCAN_REGION" => "us-west-2",
+        "UPLOAD_SCAN_ACCESS_KEY_ID" => "tax-scan-key",
+        "UPLOAD_SCAN_SECRET_ACCESS_KEY" => "tax-scan-secret",
+        "TAX_DATABASE_REGION" => "aws-us-west-2"
+      }
+    end
+
+    def run_tax_readiness(custom_env: env, live_tax_active: false, live_tax_region_settings: [])
+      described_class.new(
+        env: custom_env,
+        environment: environment,
+        config: config,
+        primary_record: record_class,
+        cache: cache,
+        cache_record: record_class,
+        queue_record: record_class,
+        queue_process: queue_process,
+        cable_record: record_class,
+        job_adapter: FakeSolidQueueAdapter.new,
+        cable_adapter: "solid_cable",
+        storage_factory: -> { storage },
+        time_sources: -> { [] },
+        encryption_credentials: encryption_credentials,
+        encrypted_data_probe: encrypted_data_probe,
+        tax_configuration_valid: tax_configuration_valid,
+        tax_year_readiness: -> { { warnings: [] } },
+        kiosk_lookup_key_versions: -> { [] },
+        live_tax_practice_active: -> { live_tax_active },
+        live_tax_region_settings: -> { live_tax_region_settings },
+        http_get: http_get
+      ).run(live: false)
+    end
+
+    it "reports Tax checks as non-blocking advisory warnings when completely unset and no live Tax org is active" do
+      report = run_tax_readiness(custom_env: env, live_tax_active: false)
+      expect(report.passed?).to be(true)
+      expect(report.warnings.map(&:name)).to include(*tax_check_names)
+      expect(report.failures.map(&:name)).not_to include(*tax_check_names)
+    end
+
+    it "fails closed when a live organization has Tax Practice active and Tax env vars are unset" do
+      report = run_tax_readiness(custom_env: env, live_tax_active: true)
+      expect(report.passed?).to be(false)
+      expect(report.failures.map(&:name)).to include(*tax_check_names)
+    end
+
+    it "fails closed when Tax storage, backup, or scanner env vars are partially or invalidly configured" do
+      partial = env.merge("TAX_DOCUMENTS_BUCKET" => "tax-vault-only", "UPLOAD_SCANNER" => "guardduty")
+      report = run_tax_readiness(custom_env: partial, live_tax_active: false)
+      expect(report.passed?).to be(false)
+      expect(report.failures.map(&:name)).to include(
+        "Tax document storage is configured",
+        "Tax document malware scanner is configured"
+      )
+      expect(report.warnings.map(&:name)).to include("Tax document backup storage is configured")
+    end
+
+    it "passes all three Tax checks when dedicated storage, backup, and GuardDuty scanner env vars are configured" do
+      report = run_tax_readiness(custom_env: env.merge(tax_env), live_tax_active: true)
+      expect(report.passed?).to be(true)
+      tax_checks = report.checks.select { |check| tax_check_names.include?(check.name) }
+      expect(tax_checks).to all(have_attributes(passed: true))
+      expect(tax_checks.find { |check| check.name == "Tax document malware scanner is configured" }.detail)
+        .to eq("configured (guardduty)")
+    end
+
+    it "skips Tax document configuration checks on employee_web processes" do
+      report = run_tax_readiness(custom_env: env.merge("APP_PROCESS_ROLE" => ProcessRole::EMPLOYEE_WEB), live_tax_active: true)
+      expect(report.checks.map(&:name)).not_to include(*tax_check_names)
+    end
+
+    it "treats non-US Tax regions as an advisory warning while no live Tax org is active, and fails closed when a live us_only org is active" do
+      apac_env = tax_env.merge(
+        "TAX_STORAGE_REGION" => "ap-southeast-1",
+        "TAX_BACKUP_S3_REGION" => "ap-southeast-1",
+        "UPLOAD_SCAN_REGION" => "ap-southeast-1"
+      )
+
+      advisory_report = run_tax_readiness(custom_env: env.merge(apac_env), live_tax_active: false)
+      expect(advisory_report.passed?).to be(true)
+      expect(advisory_report.warnings.map(&:name)).to include("Tax hosting regions match compliance policy")
+
+      blocking_report = run_tax_readiness(custom_env: env.merge(apac_env), live_tax_active: true)
+      expect(blocking_report.passed?).to be(false)
+      expect(blocking_report.failures.map(&:name)).to include("Tax hosting regions match compliance policy")
+
+      without_db_report = run_tax_readiness(custom_env: env.merge(tax_env.except("TAX_DATABASE_REGION")), live_tax_active: true)
+      expect(without_db_report.passed?).to be(false)
+      expect(without_db_report.failures.map(&:name)).to include("Tax hosting regions match compliance policy")
+
+      interim_setting = TaxPracticeSetting.new(hosting_region_policy: "us_preferred_interim_apac")
+      interim_report = run_tax_readiness(
+        custom_env: env.merge(apac_env),
+        live_tax_active: true,
+        live_tax_region_settings: [ interim_setting ]
+      )
+      expect(interim_report.passed?).to be(true)
     end
   end
 end
