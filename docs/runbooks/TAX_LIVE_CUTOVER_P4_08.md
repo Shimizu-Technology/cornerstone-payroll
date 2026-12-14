@@ -110,6 +110,13 @@ Preserve stored objects, backups and the existing production routes.
 
 ### Step 2 · Entitle the organization
 
+**Check for pre-existing clearance first.** Before staging Step 2 entitlements
+and the Step 6 portal host label, check
+`OrganizationComplianceClearance.active_for?(organization, "tax_practice_counsel")`.
+If a valid clearance already exists, the clearance-only activation lock below
+will not be in effect once Steps 2 and 6 are staged: confirm `#1313` and all
+access holds are verified before proceeding.
+
 For both entitlement steps use Platform Admin as a `super_admin`
 (`:manage_platform`) in your own session. Preview with `dry_run: true`, check
 the proposed scope and conflicts, then apply with a reason and fresh MFA.
@@ -128,13 +135,6 @@ default to `advisory` mode, which still permits access, while enforced
 entitlements block or turn off omitted modules; in either mode, read the
 `dry_run: true` preview first and confirm nothing in use will be turned off
 before you apply.
-
-**Check for pre-existing clearance first.** Before staging Step 2 entitlements
-and the Step 6 portal host label, check
-`OrganizationComplianceClearance.active_for?(organization, "tax_practice_counsel")`.
-If a valid clearance already exists, the clearance-only activation lock below
-will not be in effect once Steps 2 and 6 are staged: confirm `#1313` and all
-access holds are verified before proceeding.
 
 **Undo** after closing dependent switches by restoring the previous list.
 
