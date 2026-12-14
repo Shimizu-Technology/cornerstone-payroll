@@ -487,4 +487,48 @@ describe('TimekeepingStaffTimeHistory', () => {
     await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
     expect(await within(dialog).findByRole('button', { name: 'Accept 2 items as recorded' })).toBeTruthy();
   });
+
+  it('keeps bulk confirmation disabled and surfaces the error when reloading after unassigned_count_changed fails', async () => {
+    const initial = workspace({
+      summary: {
+        ...workspace().summary,
+        items: { by_status: { open: 4 }, open_by_kind: { unassigned_time: 4 } },
+      },
+    });
+    const refreshed = workspace({
+      summary: {
+        ...workspace().summary,
+        items: { by_status: { open: 3 }, open_by_kind: { unassigned_time: 3 } },
+      },
+    });
+    const getSpy = vi.spyOn(historyApi, 'getWorkspace')
+      .mockResolvedValueOnce(initial)
+      .mockRejectedValueOnce(new ApiError('Temporary server outage', 503))
+      .mockResolvedValueOnce(refreshed);
+    vi.spyOn(historyApi, 'bulkAcceptUnassigned').mockRejectedValueOnce(
+      new ApiError('Count changed', 409, undefined, { code: 'unassigned_count_changed', details: { expected_count: 4, actual_count: 3 } }),
+    );
+    renderPage();
+
+    await userEvent.click(await screen.findByRole('button', { name: "Accept all 4 'Time with no client' items as recorded" }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Why'), 'Legacy internal entries');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Accept 4 items as recorded' }));
+
+    expect(await within(dialog).findByRole('alert')).toBeTruthy();
+
+    // First reload fails: confirm stays disabled and the reload error is surfaced inside the dialog.
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Reload list' }));
+    await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('Temporary server outage');
+    expect((within(dialog).getByRole('button', { name: 'Accept 4 items as recorded' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(dialog).getByRole('button', { name: 'Reload list' })).toBeTruthy();
+
+    // Second reload succeeds: count updates and confirm is re-enabled.
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Reload list' }));
+    await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(3));
+    const updatedConfirm = (await within(dialog).findByRole('button', { name: 'Accept 3 items as recorded' })) as HTMLButtonElement;
+    expect(updatedConfirm.disabled).toBe(false);
+    expect(within(dialog).queryByRole('button', { name: 'Reload list' })).toBeNull();
+  });
 });

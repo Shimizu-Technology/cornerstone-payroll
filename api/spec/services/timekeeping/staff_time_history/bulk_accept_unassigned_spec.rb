@@ -105,7 +105,8 @@ RSpec.describe "Timekeeping::StaffTimeHistory bulk accept unassigned_time" do
         expect(items(kind).map(&:status)).to all(eq("open")), "expected #{kind} to remain open"
       end
 
-      # Single structured audit row.
+      # Single structured audit row (bounded hash/length only; no free-text reason copied into audit_logs.metadata).
+      expected_reason = "Legacy internal admin entries without a client"
       audit = AuditLog.where(action: "timekeeping_staff_time_history#bulk_accept_unassigned").sole
       expect(audit).to have_attributes(record_type: "TimekeepingHistoryImport", record_id: latest.id, company_id: company.id)
       expect(audit.metadata).to include(
@@ -117,8 +118,10 @@ RSpec.describe "Timekeeping::StaffTimeHistory bulk accept unassigned_time" do
         "item_ids_sha256" => expected_sha,
         "first_item_id" => open_unassigned.map(&:id).min,
         "last_item_id" => open_unassigned.map(&:id).max,
-        "reason" => "Legacy internal admin entries without a client"
+        "reason_sha256" => Digest::SHA256.hexdigest(expected_reason),
+        "reason_length" => expected_reason.length
       )
+      expect(audit.metadata).not_to have_key("reason")
 
       # Nothing becomes approved or payable time.
       expect(in_company { [ DailyTimeRecord.count, TimekeepingShift.count, TimekeepingTimeOnlyEntry.count ] }).to eq(pay_rows_before)
@@ -188,7 +191,7 @@ RSpec.describe "Timekeeping::StaffTimeHistory bulk accept unassigned_time" do
     it "validates reason and expected_count and refuses View As, non-practice companies, and switched-off modules" do
       import_mixed_history!
 
-      [ nil, "", "   ", { note: "x" }, [ "x" ], "a" * 501 ].each do |bad_reason|
+      [ nil, "", "   ", "\u00A0", "\u3000", "\u00A0 \u3000", { note: "x" }, [ "x" ], "a" * 501 ].each do |bad_reason|
         expect { in_company { service.bulk_accept_unassigned!(reason: bad_reason, expected_count: 3) } }
           .to raise_error(Timekeeping::StaffTimeHistory::ValidationError)
       end
@@ -239,10 +242,18 @@ RSpec.describe "Timekeeping::StaffTimeHistory bulk accept unassigned_time" do
       }
     end
 
-    it "runs dry-run by default without modifying any items and reports count mismatches" do
+    it "prints and flushes DB target before the first DB query, runs dry-run by default without modifying any items, and reports count mismatches" do
       import_mixed_history!
 
-      dry = StaffTimeHistoryTask.bulk_accept_unassigned(env: base_env)
+      output = StringIO.new
+      printed_before_query = nil
+      allow(Company).to receive(:find_by).and_wrap_original do |original, *args, **kwargs|
+        printed_before_query = output.string.dup
+        original.call(*args, **kwargs)
+      end
+
+      dry = StaffTimeHistoryTask.bulk_accept_unassigned(env: base_env, target_io: output)
+      expect(printed_before_query).to include("Database target: #{StaffTimeHistoryTask.database_target}")
       expect(dry).to include(
         apply: false,
         company_id: company.id,
@@ -257,7 +268,7 @@ RSpec.describe "Timekeeping::StaffTimeHistory bulk accept unassigned_time" do
       expect(items("unassigned_time").map(&:status)).to all(eq("open"))
       expect(AuditLog.where(action: "timekeeping_staff_time_history#bulk_accept_unassigned")).to be_empty
 
-      mismatch = StaffTimeHistoryTask.bulk_accept_unassigned(env: base_env.merge("EXPECTED_COUNT" => "2"))
+      mismatch = StaffTimeHistoryTask.bulk_accept_unassigned(env: base_env.merge("EXPECTED_COUNT" => "2"), target_io: StringIO.new)
       expect(mismatch).to include(apply: false, expected_count: 2, actual_count: 3, count_matches: false)
     end
 
@@ -265,19 +276,19 @@ RSpec.describe "Timekeeping::StaffTimeHistory bulk accept unassigned_time" do
       import_mixed_history!
       CompanyAssignment.create!(user: accountant, company: company)
 
-      expect { StaffTimeHistoryTask.bulk_accept_unassigned(env: base_env.merge("EXPECTED_COMPANY_NAME" => "Wrong Name")) }
+      expect { StaffTimeHistoryTask.bulk_accept_unassigned(env: base_env.merge("EXPECTED_COMPANY_NAME" => "Wrong Name"), target_io: StringIO.new) }
         .to raise_error(Timekeeping::StaffTimeHistory::ConflictError) { |error| expect(error.code).to eq("company_name_mismatch") }
 
-      expect { StaffTimeHistoryTask.bulk_accept_unassigned(env: base_env.merge("APPLY" => "true", "ACTOR_USER_ID" => accountant.id.to_s)) }
+      expect { StaffTimeHistoryTask.bulk_accept_unassigned(env: base_env.merge("APPLY" => "true", "ACTOR_USER_ID" => accountant.id.to_s), target_io: StringIO.new) }
         .to raise_error(Timekeeping::StaffTimeHistory::Error) { |error| expect(error.code).to eq("actor_unauthorized") }
 
       inactive_admin = create(:user, role: :org_admin, organization: organization, company: company, active: false)
-      expect { StaffTimeHistoryTask.bulk_accept_unassigned(env: base_env.merge("APPLY" => "true", "ACTOR_USER_ID" => inactive_admin.id.to_s)) }
+      expect { StaffTimeHistoryTask.bulk_accept_unassigned(env: base_env.merge("APPLY" => "true", "ACTOR_USER_ID" => inactive_admin.id.to_s), target_io: StringIO.new) }
         .to raise_error(Timekeeping::StaffTimeHistory::Error) { |error| expect(error.code).to eq("actor_unauthorized") }
 
       expect(items("unassigned_time").map(&:status)).to all(eq("open"))
 
-      applied = StaffTimeHistoryTask.bulk_accept_unassigned(env: base_env.merge("APPLY" => "true", "ACTOR_USER_ID" => admin.id.to_s))
+      applied = StaffTimeHistoryTask.bulk_accept_unassigned(env: base_env.merge("APPLY" => "true", "ACTOR_USER_ID" => admin.id.to_s), target_io: StringIO.new)
       expect(applied).to include(
         apply: true,
         company_id: company.id,

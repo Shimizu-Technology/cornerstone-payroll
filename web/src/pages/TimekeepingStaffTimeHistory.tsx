@@ -331,6 +331,8 @@ function parseExportFile(text: string): HistoryExportFile {
   return parsed as HistoryExportFile;
 }
 
+type ReloadResult = { ok: true } | { ok: false; error: string };
+
 function BulkAcceptUnassignedDialog({
   open,
   count,
@@ -344,7 +346,7 @@ function BulkAcceptUnassignedDialog({
   filter: HistoryItemFilter;
   onOpenChange: (open: boolean) => void;
   onCompleted: (result: BulkAcceptUnassignedResponse) => void;
-  onReload: () => Promise<void>;
+  onReload: () => Promise<ReloadResult>;
 }) {
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
@@ -399,9 +401,17 @@ function BulkAcceptUnassignedDialog({
   async function handleReload() {
     setReloading(true);
     try {
-      await onReload();
-      setCountChanged(false);
-      setError('');
+      const result = await onReload();
+      if (result.ok) {
+        setCountChanged(false);
+        setError('');
+      } else {
+        setCountChanged(true);
+        setError(result.error || 'Could not reload Tax time history. Try reloading again before confirming.');
+      }
+    } catch (err) {
+      setCountChanged(true);
+      setError(errorMessage(err, 'Could not reload Tax time history. Try reloading again before confirming.'));
     } finally {
       setReloading(false);
     }
@@ -498,24 +508,28 @@ export default function TimekeepingStaffTimeHistory() {
   // filter must not replace the list for the current one.
   const requestSeq = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<ReloadResult> => {
     const seq = ++requestSeq.current;
     setLoading(true);
     setError('');
     try {
       const fresh = await historyApi.getWorkspace(filter);
-      if (seq !== requestSeq.current) return;
+      if (seq !== requestSeq.current) return { ok: false, error: 'A newer load replaced this request.' };
       setWorkspace(fresh);
       setUnavailable(null);
+      return { ok: true };
     } catch (err) {
-      if (seq !== requestSeq.current) return;
+      if (seq !== requestSeq.current) return { ok: false, error: 'A newer load replaced this request.' };
       if (err instanceof ApiError && err.status === 404) {
-        setUnavailable((err.data as { code?: string } | undefined)?.code === 'practice_company_only'
+        const message = (err.data as { code?: string } | undefined)?.code === 'practice_company_only'
           ? "Tax time history is only available to the organization's practice company."
-          : "Time tracking isn't turned on for this company yet. Ask an administrator to turn on the Phone clock to import Tax time history.");
-      } else {
-        setError(errorMessage(err, 'Could not load Tax time history.'));
+          : "Time tracking isn't turned on for this company yet. Ask an administrator to turn on the Phone clock to import Tax time history.";
+        setUnavailable(message);
+        return { ok: false, error: message };
       }
+      const message = errorMessage(err, 'Could not load Tax time history.');
+      setError(message);
+      return { ok: false, error: message };
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }

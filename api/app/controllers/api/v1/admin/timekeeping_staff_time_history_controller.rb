@@ -56,6 +56,13 @@ module Api
         end
 
         def bulk_accept_unassigned
+          if params.key?(:item_ids) && params[:item_ids].nil?
+            raise Timekeeping::StaffTimeHistory::ValidationError.new(
+              "invalid_item_ids",
+              "Choose one or more open \"Time with no client\" items, or omit item_ids to accept all open items."
+            )
+          end
+
           item_ids = params.key?(:item_ids) ? params[:item_ids] : nil
           result = Timekeeping::StaffTimeHistory::Disposition.new(company: current_company, actor: current_user, authorize: authorize_write)
                                                              .bulk_accept_unassigned!(

@@ -89,7 +89,8 @@ module Timekeeping
             item_ids_sha256: item_ids_sha256,
             first_item_id: sorted_ids.first,
             last_item_id: sorted_ids.last,
-            reason: reason
+            reason_sha256: Digest::SHA256.hexdigest(reason),
+            reason_length: reason.length
           )
 
           {
@@ -107,8 +108,8 @@ module Timekeeping
       attr_reader :company, :actor, :authorize
 
       def validate_reason!(value)
-        reason = StaffTimeHistory.reason_text(value)
-        raise ValidationError.new("reason_required", "Say why, in a few words.") if reason.empty?
+        reason = StaffTimeHistory.reason_text(value).gsub(/\A[[:space:]]+|[[:space:]]+\z/, "")
+        raise ValidationError.new("reason_required", "Say why, in a few words.") if reason.blank?
         raise ValidationError.new("reason_too_long", "Keep the reason under 500 characters.") if reason.length > 500
 
         reason

@@ -52,8 +52,8 @@ module StaffTimeHistoryTask
   end
 
   def reason!(env: ENV)
-    reason = Timekeeping::StaffTimeHistory.reason_text(env["REASON"])
-    raise Timekeeping::StaffTimeHistory::ValidationError.new("reason_required", "Set REASON to a plain-English explanation (1-500 chars).") if reason.empty?
+    reason = Timekeeping::StaffTimeHistory.reason_text(env["REASON"]).gsub(/\A[[:space:]]+|[[:space:]]+\z/, "")
+    raise Timekeeping::StaffTimeHistory::ValidationError.new("reason_required", "Set REASON to a plain-English explanation (1-500 chars).") if reason.blank?
     raise Timekeeping::StaffTimeHistory::ValidationError.new("reason_too_long", "Keep REASON under 500 characters.") if reason.length > 500
 
     reason
@@ -99,13 +99,19 @@ module StaffTimeHistoryTask
     end
   end
 
-  def bulk_accept_unassigned(env: ENV)
+  def bulk_accept_unassigned(env: ENV, target_io: $stderr)
+    # Print and flush DB target from config before any database read or write.
+    db_target = database_target
+    if target_io
+      target_io.puts("Database target: #{db_target}")
+      target_io.flush
+    end
+
     company = company!(env: env)
     expected = expected_count!(env: env)
     reason = reason!(env: env)
     apply = env["APPLY"] == "true"
     actor = resolve_actor!(env: env) if apply
-    db_target = database_target
 
     TenantScope.with_company(company.id) do
       Timekeeping::StaffTimeHistory.require_available!(company)

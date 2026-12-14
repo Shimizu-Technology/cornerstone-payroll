@@ -280,7 +280,16 @@ RSpec.describe "Timekeeping staff time history", type: :request do
       expect(body.dig("workspace", "items").map { |row| row["kind"] }).to contain_exactly("unmapped_client", "split_mismatch")
 
       audit = AuditLog.find_by!(action: "timekeeping_staff_time_history#bulk_accept_unassigned")
-      expect(audit.metadata).to include("resolved_count" => 2, "expected_count" => 2, "disposition" => "accept_as_is", "kind" => "unassigned_time")
+      expected_reason = "Legacy internal entries without a client"
+      expect(audit.metadata).to include(
+        "resolved_count" => 2,
+        "expected_count" => 2,
+        "disposition" => "accept_as_is",
+        "kind" => "unassigned_time",
+        "reason_sha256" => Digest::SHA256.hexdigest(expected_reason),
+        "reason_length" => expected_reason.length
+      )
+      expect(audit.metadata).not_to have_key("reason")
     end
 
     it "returns 409 unassigned_count_changed when expected_count does not match live open unassigned_time items" do
@@ -296,7 +305,7 @@ RSpec.describe "Timekeeping staff time history", type: :request do
       expect(TenantScope.with_company(company.id) { TimekeepingHistoryReconciliationItem.where(kind: "unassigned_time", status: "open").count }).to eq(2)
     end
 
-    it "rejects empty/non-unassigned item_ids, missing reason, and invalid expected_count" do
+    it "rejects empty/null/non-unassigned item_ids, missing or Unicode-whitespace reason, and invalid expected_count" do
       split_item = TenantScope.with_company(company.id) { TimekeepingHistoryReconciliationItem.find_by!(kind: "split_mismatch") }
 
       post "/api/v1/admin/timekeeping_staff_time_history/items/bulk_accept_unassigned",
@@ -312,16 +321,51 @@ RSpec.describe "Timekeeping staff time history", type: :request do
       expect(response.parsed_body["code"]).to eq("invalid_item_ids")
 
       post "/api/v1/admin/timekeeping_staff_time_history/items/bulk_accept_unassigned",
-           params: { expected_count: 2, reason: "" },
+           params: { expected_count: 2, reason: "Null ids", item_ids: nil },
            as: :json, headers: headers_for(org_admin)
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["code"]).to eq("reason_required")
+      expect(response.parsed_body["code"]).to eq("invalid_item_ids")
+
+      [ "", "\u00A0", "\u3000" ].each do |blank_reason|
+        post "/api/v1/admin/timekeeping_staff_time_history/items/bulk_accept_unassigned",
+             params: { expected_count: 2, reason: blank_reason },
+             as: :json, headers: headers_for(org_admin)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["code"]).to eq("reason_required")
+      end
 
       post "/api/v1/admin/timekeeping_staff_time_history/items/bulk_accept_unassigned",
            params: { expected_count: 0, reason: "Zero" },
            as: :json, headers: headers_for(org_admin)
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("invalid_expected_count")
+
+      expect(TenantScope.with_company(company.id) { TimekeepingHistoryReconciliationItem.where(kind: "unassigned_time", status: "open").count }).to eq(2)
+    end
+
+    it "refuses a real ViewAsGrant support session with 403 view_as_read_only through ViewAsEnforcement" do
+      saved_allowlist = ENV[DemoOutbound::ENV_KEY]
+      ENV[DemoOutbound::ENV_KEY] = "client@demo-history.example"
+      support_staff = create(:user, role: :super_admin, organization: organization, company: company,
+                                    clerk_id: "user_sth_support", email: "support@demo-history.example", view_as_allowed: true)
+      client_user = create(:user, :with_client_assignment, role: :client, organization: organization, company: company,
+                                                           email: "client@demo-history.example")
+      base = headers_for(support_staff)
+      post "/api/v1/auth/view_as", headers: base, params: {
+        target_type: "client", target_id: client_user.id, reason: "Verify view-only support session blocks bulk accept."
+      }, as: :json
+      expect(response).to have_http_status(:created), response.body
+      grant_headers = base.merge(ViewAsGrant::HEADER => response.parsed_body.fetch("token"))
+
+      post "/api/v1/admin/timekeeping_staff_time_history/items/bulk_accept_unassigned",
+           params: { expected_count: 2, reason: "Legacy internal entries" },
+           as: :json, headers: grant_headers
+
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("view_as_read_only")
+      expect(TenantScope.with_company(company.id) { TimekeepingHistoryReconciliationItem.where(kind: "unassigned_time", status: "open").count }).to eq(2)
+    ensure
+      saved_allowlist.nil? ? ENV.delete(DemoOutbound::ENV_KEY) : ENV[DemoOutbound::ENV_KEY] = saved_allowlist
     end
 
     it "refuses Clerk Sign in as (act) tokens, View As sessions, unauthorized roles, non-practice companies, and switched-off modules" do
