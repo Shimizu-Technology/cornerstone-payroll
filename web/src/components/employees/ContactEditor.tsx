@@ -14,6 +14,7 @@ import {
   type RowSaveState,
 } from '@/lib/employee-contact-editor';
 import { cn } from '@/lib/utils';
+import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
 import type { ContactEmployee, EmployeeContactWarning } from '@/types';
 
 // The contact editor shared by the Contact details grid and the employee
@@ -93,6 +94,9 @@ export function EditorField({
         placeholder={placeholder}
         maxLength={maxLength}
         onChange={(event) => onChange(event.target.value)}
+        // A pasted "mailto:" link or "<address>" becomes the address alone.
+        onPaste={type === 'email' ? (event) => pasteCleanEmail(event, onChange) : undefined}
+        onBlur={type === 'email' ? (event) => { const cleaned = cleanEmailInput(event.target.value); if (cleaned !== event.target.value) onChange(cleaned); } : undefined}
         onKeyDown={onKeyDown}
         className={gridInputClass(cn('mt-1 px-2', inputClassName), errors.length > 0)}
       />
@@ -306,11 +310,10 @@ export function ContactEditor({
           onDiscard={onUseTheirs}
         />
       )}
-      {state.error && !state.conflict && !state.samePersonRequired && !Object.entries(state.fieldErrors).some(([field, messages]) => field !== 'base' && messages.length > 0) && (
+      {/* The error itself is a toast from the page; this stays only to link the pending request. */}
+      {state.error && state.pendingAddressRequestId && !state.conflict && !state.samePersonRequired && !Object.entries(state.fieldErrors).some(([field, messages]) => field !== 'base' && messages.length > 0) && (
         <Alert tone="error">
-          {state.error}{state.pendingAddressRequestId && (
-            <> <Link className="font-medium underline" to={`/change-requests?request_id=${state.pendingAddressRequestId}`}>View address request</Link></>
-          )}
+          {state.error} <Link className="font-medium underline" to={`/change-requests?request_id=${state.pendingAddressRequestId}`}>View address request</Link>
         </Alert>
       )}
 

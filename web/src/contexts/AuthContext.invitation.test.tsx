@@ -79,11 +79,12 @@ it('keeps the Clerk sign-in intact and allows a retry when invitation binding is
 it('preserves the invitation URL and the account on a failed sign-out so it can be retried', async () => {
   clerk.signOut.mockReset().mockRejectedValueOnce(new Error('Synthetic sign-out failure')).mockResolvedValue(undefined);
   vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_synthetic');
-  const { AuthProvider, useAuth } = await import('./AuthContext');
+  const { AuthProvider, useAuth, signOutNavigation } = await import('./AuthContext');
   vi.spyOn(authApi, 'me').mockResolvedValue({
     user: { id: 1, name: 'Payroll User', email: 'payroll@example.test', role: 'admin', organization_id: 1, company_id: 1, company_name: 'Payroll QA', home_company_id: 1, assigned_company_ids: [1], capabilities: [] },
   });
   const logout = vi.spyOn(authApi, 'logout');
+  const assign = vi.spyOn(signOutNavigation, 'assign').mockImplementation(() => {});
   const redirectUrl = '/login?__clerk_status=sign_up&__clerk_ticket=fake-ticket';
 
   function SignOutProbe() {
@@ -96,11 +97,16 @@ it('preserves the invitation URL and the account on a failed sign-out so it can 
   render(<AuthProvider><SignOutProbe /></AuthProvider>);
   const signOut = await screen.findByRole('button', { name: 'Sign out to accept invitation' });
   fireEvent.click(signOut);
-  await waitFor(() => expect(clerk.signOut).toHaveBeenCalledExactlyOnceWith({ redirectUrl }));
+  await waitFor(() => expect(clerk.signOut).toHaveBeenCalledTimes(1));
   expect(screen.getByRole('button', { name: 'Sign out to accept invitation' })).toBe(signOut);
+  // Still signed in, so the token and selected company stay for the retry.
+  expect(logout).not.toHaveBeenCalled();
+  expect(assign).not.toHaveBeenCalled();
 
   fireEvent.click(signOut);
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Sign out to accept invitation' })).toBeNull());
-  expect(logout).toHaveBeenCalledTimes(2);
-  expect(clerk.signOut.mock.calls).toEqual([[{ redirectUrl }], [{ redirectUrl }]]);
+  expect(logout).toHaveBeenCalledTimes(1);
+  expect(clerk.signOut).toHaveBeenCalledTimes(2);
+  // The invitation URL survives: Payroll opens it after Clerk confirms.
+  expect(assign).toHaveBeenCalledExactlyOnceWith(redirectUrl);
 });

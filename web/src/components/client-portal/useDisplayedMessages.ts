@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
+import { refreshPortalCounts } from '@/hooks/usePortalCounts';
 import { ApiError, type ClientPortalThread, type PortalReadDisplay } from '@/services/api';
 
 // DOM visibility, focus and the server-issued fetched range are all required.
@@ -32,6 +33,8 @@ export function useDisplayedMessages(thread: ClientPortalThread | null, enabled:
         if (!visible.size || !ids.length || sent.has(key)) return;
         sent.add(key);
         void markRead(thread.id, { foreground: true, display_token: thread.display_token!, displayed_message_ids: ids })
+          // The live feed doesn't announce your own reads, so the unread badge asks again.
+          .then(refreshPortalCounts)
           .catch((error: unknown) => {
             if (error instanceof ApiError && error.isWriteMaintenance) {
               pausedUntil.current = Date.now() + (error.retryAfterMs ?? 60_000);
@@ -40,20 +43,43 @@ export function useDisplayedMessages(thread: ClientPortalThread | null, enabled:
           });
       }, 200);
     };
-    const observer = new IntersectionObserver(entries => {
+    const onEntries: IntersectionObserverCallback = entries => {
       for (const entry of entries) {
         const id = Number((entry.target as HTMLElement).dataset.messageId);
         if (entry.isIntersecting && entry.intersectionRatio >= 0.5) visible.add(id);
         else visible.delete(id);
       }
       flush();
-    }, { threshold: [0, 0.5, 1] });
-    node.querySelectorAll('[data-message-id]').forEach(element => observer.observe(element));
+    };
+    // On phones the document scrolls under the sticky top bar (and the support
+    // bar above it), so a message behind them is not shown. Their height changes
+    // when the window crosses lg, rotates, or the support bar grows, so the
+    // observer is rebuilt whenever that top inset moves.
+    let observer: IntersectionObserver | null = null;
+    let inset = -1;
+    const watch = () => {
+      const top = Math.max(0, Math.round(document.querySelector('[data-app-top-bar]')?.getBoundingClientRect().bottom ?? 0));
+      if (observer && top === inset) return;
+      inset = top;
+      observer?.disconnect();
+      visible.clear();
+      observer = new IntersectionObserver(onEntries, { threshold: [0, 0.5, 1], rootMargin: `-${top}px 0px 0px 0px` });
+      node.querySelectorAll('[data-message-id]').forEach(element => observer!.observe(element));
+    };
+    watch();
+    const wide = window.matchMedia?.('(min-width: 64rem)');
+    wide?.addEventListener?.('change', watch);
+    const topBar = document.querySelector('[data-app-top-bar]');
+    const resize = topBar && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(watch) : null;
+    if (topBar) resize?.observe(topBar);
+    // ClientSupportView publishes its bar height as an inline style on <html>.
+    const rootStyle = new MutationObserver(watch);
+    rootStyle.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
     const overlays = new MutationObserver(flush);
     overlays.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal', 'inert'] });
     window.addEventListener('focus', flush);
     document.addEventListener('visibilitychange', flush);
-    return () => { active = false; observer.disconnect(); overlays.disconnect(); clearTimeout(timer); window.removeEventListener('focus', flush); document.removeEventListener('visibilitychange', flush); };
+    return () => { active = false; observer?.disconnect(); wide?.removeEventListener?.('change', watch); resize?.disconnect(); rootStyle.disconnect(); overlays.disconnect(); clearTimeout(timer); window.removeEventListener('focus', flush); document.removeEventListener('visibilitychange', flush); };
   }, [thread, enabled, markRead]);
   return container;
 }

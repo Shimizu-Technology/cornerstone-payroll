@@ -79,6 +79,18 @@ RSpec.describe AirePayrollCalendar::Publisher do
     expect(AirePayrollCalendarPublication).not_to have_received(:dispatch_one!)
   end
 
+  it "refuses to publish retired payroll history" do
+    batch = create(:historical_import_batch, company: company, status: "locked", locked_at: Time.current)
+    pay_period.update_columns(status: "retired_history", retired_to_historical_import_batch_id: batch.id)
+
+    expect do
+      described_class.new(pay_period: pay_period, source: source, actor: actor, now: now).call
+    end.to raise_error(described_class::Error, "Retired payroll history can't be published to time tracking. Publish the period's live pay run instead.")
+
+    expect(source.aire_payroll_calendar_periods).to be_empty
+    expect(AirePayrollCalendarPublication).not_to have_received(:dispatch_one!)
+  end
+
   it "rejects adjustment publication with a provider-neutral explanation" do
     pay_period.update!(run_purpose: "adjustment")
 
@@ -125,12 +137,20 @@ RSpec.describe AirePayrollCalendar::Publisher do
       .to have_attributes(user_id: nil, actor_type: "source_system", actor_id: source.id.to_s, actor_name: "AIRE System")
   end
 
-  it "rejects a shifted target payday even when a legacy record bypassed date validation" do
+  it "rejects a shifted target payday for a company that keeps scheduled dates, even when a legacy record bypassed date validation" do
+    company.update!(payday_rule_baseline: "no_shift")
     pay_period.update_column(:pay_date, Date.new(2026, 10, 30))
     expect do
       described_class.new(pay_period: pay_period, source: source, actor: actor, now: now).call
     end.to raise_error(AirePayrollCalendar::Contract::Error, /fixed regular scheduled payday/)
     expect(source.aire_payroll_calendar_periods).to be_empty
+  end
+
+  it "publishes the payday rule's Friday for a Saturday month-end payday" do
+    # Sat Oct 31, 2026 moves to the previous business day under the default rule.
+    pay_period.update_column(:pay_date, Date.new(2026, 10, 30))
+    result = described_class.new(pay_period: pay_period, source: source, actor: actor, now: now).call
+    expect(result.publication.payload).to include("pay_date" => "2026-10-30")
   end
 
   it "rejects a shifted previous payday even when a legacy record bypassed date validation" do

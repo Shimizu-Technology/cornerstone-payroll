@@ -192,6 +192,9 @@ it('keeps the government-form review layout without asserting unsupported modal 
   const dialog = await screen.findByRole('dialog', { name: 'Government form review' });
   expect(dialog.hasAttribute('aria-modal')).toBe(false);
   expect(dialog.className).toContain('w-[min(1600px,calc(100vw-1.5rem))]');
+  // Phones still hold the page behind it, through the non-ARIA lock marker (index.css).
+  expect(document.querySelector('[data-scroll-lock]')).not.toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Close' }));
   expect(screen.queryByRole('dialog')).toBeNull();
+  expect(document.querySelector('[data-scroll-lock]')).toBeNull();
 });

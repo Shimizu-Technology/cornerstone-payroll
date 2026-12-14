@@ -193,7 +193,7 @@ Order of enrollment:
 
 Do these together, within a few minutes:
 
-1. In the Render dashboard, set the same values on **Payroll web**, **Payroll worker** and **the employee API** (`cornerstone-payroll-employee-api`, when it exists):
+1. In the Render dashboard, set the same values on **Payroll web**, **Payroll worker** and **the employee API** (`cornerstone-payroll-usw-employee-api`):
 
    | Variable | Value |
    |---|---|

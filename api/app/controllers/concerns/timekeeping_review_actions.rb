@@ -10,6 +10,7 @@ module TimekeepingReviewActions
   included do
     rescue_from ModuleSwitch::Off, with: :render_module_switched_off
     rescue_from Timekeeping::ShiftReview::Error, with: :render_review_error
+    rescue_from Timekeeping::HoursReport::Error, with: :render_review_error
     rescue_from Timekeeping::PhoneClock::Error, with: :render_clock_error
 
     before_action :require_module_enabled!
@@ -48,7 +49,8 @@ module TimekeepingReviewActions
       reason: input["reason"],
       expected_correction_revision: input["expected_correction_revision"],
       expected_decision_number: input["expected_decision_number"],
-      expected_revision_token: input["expected_revision_token"]
+      expected_revision_token: input["expected_revision_token"],
+      locked_period_override: input["locked_period_override"]
     )
     response.headers["X-Idempotent-Replay"] = "true" if result.replayed
     render json: result.payload, status: result.status_code
@@ -69,10 +71,12 @@ module TimekeepingReviewActions
       corrected_paid_break_seconds: input["corrected_paid_break_seconds"],
       corrected_unpaid_break_seconds: input["corrected_unpaid_break_seconds"],
       unpaid_meal_intervals: input["unpaid_meal_intervals"],
+      export_acknowledged: input["export_acknowledged"],
       reason: input["reason"],
       expected_correction_revision: input["expected_correction_revision"],
       expected_decision_number: input["expected_decision_number"],
-      expected_revision_token: input["expected_revision_token"]
+      expected_revision_token: input["expected_revision_token"],
+      locked_period_override: input["locked_period_override"]
     )
     response.headers["X-Idempotent-Replay"] = "true" if result.replayed
     render json: result.payload, status: result.status_code
@@ -81,7 +85,7 @@ module TimekeepingReviewActions
   private
 
   def review_service
-    @review_service ||= Timekeeping::ShiftReview.new
+    @review_service ||= Timekeeping::ShiftReview.new(audience: timekeeping_audience)
   end
 
   def require_module_enabled!
@@ -91,7 +95,7 @@ module TimekeepingReviewActions
   end
 
   def index_filters
-    params.permit(:review_group_id, :employee_id, :status, :exceptions_only, :work_date_from, :work_date_to, :cursor)
+    params.permit(:review_group_id, :employee_id, :status, :exceptions_only, :flag, :sort, :work_date_from, :work_date_to, :cursor)
   end
 
   def extract_action_key!

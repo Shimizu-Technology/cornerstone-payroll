@@ -55,6 +55,11 @@ vi.mock('@/components/employees/EmployeeW4SummaryPanel', () => ({
   ),
 }));
 vi.mock('@/components/documents/DocumentPreviewModal', () => ({ DocumentPreviewModal: () => null }));
+vi.mock('@/components/employees/EmployeeTimeClockCard', () => ({
+  EmployeeTimeClockCard: ({ employee: worker, enabled, canEdit, audience }: { employee: { id: number }; enabled: boolean; canEdit: boolean; audience?: string }) => (
+    <div data-testid="staff-time-hub">{`${worker.id}:${audience ?? 'staff'}:enabled=${enabled}:edit=${canEdit}`}</div>
+  ),
+}));
 
 vi.mock('@/components/documents/PdfPreview', () => ({
   PdfPreview: ({ artifact }: { artifact: { title: string } | null }) => artifact ? <div role="dialog">{artifact.title}</div> : null,
@@ -143,6 +148,16 @@ describe('EmployeeWorkspace imported setup certification', () => {
       acknowledgement: 'MARK SETUP ITEM REVIEWED',
     }));
     expect(await screen.findByText('Setup review item documented.')).toBeTruthy();
+  });
+
+  it('puts the time clock hub on the overview next to the pay and employee app cards', async () => {
+    companyState.activeCompany = { id: 1, client_capabilities: ['manage_client_administration'] };
+    render(
+      <MemoryRouter initialEntries={['/companies/1/employees/2/overview#time-clock']}>
+        <Routes><Route path="/companies/:companyId/employees/:id/:tab" element={<EmployeeWorkspace />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect((await screen.findByTestId('staff-time-hub')).textContent).toBe('2:staff:enabled=true:edit=true');
   });
 
   it('shows direct deposit and its external transfer limitation on the overview', async () => {

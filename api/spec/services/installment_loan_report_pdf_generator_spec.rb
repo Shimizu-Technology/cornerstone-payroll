@@ -37,4 +37,26 @@ RSpec.describe InstallmentLoanReportPdfGenerator do
     expect(text).to include("01/01/2026", "02/01/2026", "Beginning Balance", "Ending Balance", "$200.00", "$150.00", "CONFIDENTIAL")
     expect(text).not_to include("04/01/2026", "No employee loans found.")
   end
+
+  it "shows a voided payroll's loan payment as reversed so the Payments column nets to what was repaid" do
+    company = create(:company)
+    employee = create(:employee, company: company)
+    loan = EmployeeLoan.create!(company: company, employee: employee, name: "Synthetic Press Loan",
+      original_amount: 100, current_balance: 75, payment_amount: 25,
+      start_date: Date.new(2026, 1, 1), status: "active")
+    loan.loan_transactions.create!(transaction_type: "addition", amount: 100,
+      balance_before: 0, balance_after: 100, transaction_date: Date.new(2026, 1, 1))
+    loan.loan_transactions.create!(transaction_type: "payment", amount: 25,
+      balance_before: 100, balance_after: 75, transaction_date: Date.new(2026, 1, 15))
+    voided = loan.loan_transactions.create!(transaction_type: "payment", amount: 25,
+      balance_before: 75, balance_after: 50, transaction_date: Date.new(2026, 1, 31))
+    loan.loan_transactions.create!(transaction_type: "adjustment", amount: 25, reverses_transaction: voided,
+      balance_before: 50, balance_after: 75, transaction_date: Date.new(2026, 2, 2), notes: "Payroll void: synthetic")
+
+    bytes = described_class.new(company, as_of_date: Date.new(2026, 3, 1)).generate
+    text = PDF::Reader.new(StringIO.new(bytes)).pages.map(&:text).join(" ").gsub(/\s+/, " ")
+    expect(text).to include("02/02/2026", "$25.00 reversed", "Balance as of 03/01/2026: $75.00")
+    expect(text).to include("Reversed: a payroll payment added back to the loan when its payroll was voided.")
+    expect(text.scan("($25.00)").size).to eq(2)
+  end
 end

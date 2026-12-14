@@ -3,7 +3,7 @@
 import { NamedLoanInputs } from '@/components/payroll/NamedLoanInputs';
 import { NativeHoursWorksheetPreview } from '@/components/payroll/NativeHoursWorksheetPreview';
 
-import { Fragment, useContext, type MouseEvent } from 'react';
+import { Fragment, useContext, useState, type MouseEvent } from 'react';
 
 import { UNSAFE_DataRouterContext, Link } from 'react-router';
 
@@ -22,6 +22,7 @@ import { employeePath } from '@/lib/routes';
 
 import { payrollHoursInputLabel, TABLE_STICKY_TOP_CLASS, MAX_HOURS_PER_PERIOD, toNumber } from './payRunSupport';
 import { PayrollFieldAppliedNotice } from './PayrollFieldAppliedNotice';
+import { WorksheetDraftBar } from './WorksheetDraftControls';
 import type { PayRunSectionProps } from './usePayRunController';
 
 export function PayRunHoursWorksheet({
@@ -40,12 +41,13 @@ export function PayRunHoursWorksheet({
   employmentGroupTone,
   estimateWorksheetGross,
   hoursMap,
-  hasStagedWorksheetChanges,
+  hasUnsavedWorksheetChanges,
   hoursSortBy,
   hoursSortDirection,
   hoursTableOpen,
   isCalculated,
   isDraft,
+  loadPayPeriod,
   loansMap,
   namedLoanDrafts,
   namedLoanOptions,
@@ -81,14 +83,18 @@ export function PayRunHoursWorksheet({
   updateTip,
   updateTipsPaidOut,
   updateWageRateHours,
+  worksheetDraftBar,
   worksheetPayrollFields
 }: PayRunSectionProps<'hours'>) {
   const dataRouter = useContext(UNSAFE_DataRouterContext);
+  // Applying Payroll time rewrites hours and reloads the run, so the worksheet
+  // takes no edits until that finishes; none can be lost to the reload.
+  const [payrollTimeApplying, setPayrollTimeApplying] = useState(false);
   const savedHoursSources = new Map(payrollItems.map(item => [item.employee_id, item.hours_source_label]));
   const confirmEmployeeNavigation = (event: MouseEvent<HTMLAnchorElement>): void => {
     if (dataRouter) return;
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    if (hasStagedWorksheetChanges && !window.confirm('You have unsaved payroll changes. Stay here and calculate payroll to save them. Leave without saving?')) {
+    if (hasUnsavedWorksheetChanges && !window.confirm('You have unsaved payroll changes. Stay here and calculate payroll to save them. Leave without saving?')) {
       event.preventDefault();
     }
   };
@@ -104,6 +110,7 @@ export function PayRunHoursWorksheet({
           })}</ul>
         </section>}
 {(isDraft || isCalculated) && (
+          <fieldset disabled={payrollTimeApplying} className="contents" aria-label="Hours worksheet">
           <Card>
             <div
               role="button"
@@ -230,6 +237,7 @@ export function PayRunHoursWorksheet({
                 )}
               </div>
             </div>
+            {worksheetDraftBar && <WorksheetDraftBar {...worksheetDraftBar} />}
             {hoursTableOpen && (
             <div className="space-y-3 px-3 py-3 sm:hidden" aria-label="Employee payroll entry">
               {displayEmployeesForHours.map((emp) => {
@@ -665,9 +673,18 @@ export function PayRunHoursWorksheet({
             </div>
             )}
           </Card>
+          </fieldset>
         )}
         {(isDraft || isCalculated) && payPeriod.native_hours_preview_available && (
-          <NativeHoursWorksheetPreview payPeriodId={payPeriod.id} />
+          <NativeHoursWorksheetPreview
+            payPeriodId={payPeriod.id}
+            payable={payPeriod.native_time_pay_available === true}
+            hasStagedChanges={hasUnsavedWorksheetChanges}
+            excludedEmployeeIds={payPeriod.excluded_employee_ids ?? []}
+            payrollEmployeeIds={payPeriod.run_purpose === 'final' ? payrollItems.map(item => item.employee_id) : null}
+            onApplyingChange={setPayrollTimeApplying}
+            onApplied={() => loadPayPeriod(payPeriod.id, true)}
+          />
         )}
     </>
   );

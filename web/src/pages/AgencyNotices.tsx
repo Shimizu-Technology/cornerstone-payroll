@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Link, useSearchParams } from 'react-router';
 import {
   AlertTriangle,
@@ -16,6 +17,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
+import { InboxReturnLink } from '@/components/client-portal/InboxReturnLink';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -209,6 +211,8 @@ export function AgencyNotices() {
 function AgencyNoticesView() {
   const [searchParams, setSearchParams] = useSearchParams();
   const statusFilter = parseStatusFilterParam(searchParams.get('status'));
+  const parsedCompanyIdParam = parsePositiveIntParam(searchParams.get('company_id'));
+  const companyFilter = parsedCompanyIdParam ? String(parsedCompanyIdParam) : '';
   const selectedNoticeId =
     parsePositiveIntParam(searchParams.get('notice')) ??
     parsePositiveIntParam(searchParams.get('notice_id'));
@@ -217,7 +221,6 @@ function AgencyNoticesView() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [companyFilter, setCompanyFilter] = useState('');
   const [agencyFilter, setAgencyFilter] = useState('');
   const [assigneeFilter, setAssigneeFilter] = useState('');
   const [searchInput, setSearchInput] = useState('');
@@ -225,6 +228,26 @@ function AgencyNoticesView() {
   const [revision, setRevision] = useState(0);
 
   const [createOpen, setCreateOpen] = useState(false);
+
+  const handleCompanyFilterChange = useCallback(
+    (nextCompanyId: string) => {
+      const normalized = parsePositiveIntParam(nextCompanyId);
+      setPage(1);
+      setSearchParams(
+        prev => {
+          const next = new URLSearchParams(prev);
+          if (normalized) {
+            next.set('company_id', String(normalized));
+          } else {
+            next.delete('company_id');
+          }
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
 
   const handleStatusFilterChange = useCallback(
     (nextStatus: string) => {
@@ -328,7 +351,7 @@ function AgencyNoticesView() {
       <Header
         contextLabel="Staff Operations"
         contextValue="Employer Payroll Notices"
-        title="Agency Notices"
+        title="Agency notices"
         description="Track employer payroll agency notices across authorized clients with ChST deadlines and retained internal proof."
         actions={
           <>
@@ -357,6 +380,7 @@ function AgencyNoticesView() {
       />
 
       <div className="space-y-5 p-4 sm:p-6 lg:p-8" aria-busy={loading}>
+        <InboxReturnLink />
         {/* Payroll-vs.-Tax Scope Cue */}
         <Alert tone="info" className="border-primary-200 bg-primary-50/70">
           <div className="flex items-start gap-3">
@@ -407,10 +431,7 @@ function AgencyNoticesView() {
             <Select
               id="notice-filter-client"
               value={companyFilter}
-              onChange={e => {
-                setCompanyFilter(e.target.value);
-                setPage(1);
-              }}
+              onChange={e => handleCompanyFilterChange(e.target.value)}
             >
               <option value="">All accessible clients</option>
               {filterCompanies.map(company => (
@@ -729,6 +750,7 @@ interface LogAgencyNoticeDialogProps {
 
 function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: LogAgencyNoticeDialogProps) {
   const defaultDate = todayChstIso();
+  const { notify } = useFeedback();
   const [companyId, setCompanyId] = useState<string>(eligibleCompanies[0] ? String(eligibleCompanies[0].id) : '');
   const [agency, setAgency] = useState<AgencyNoticeAgency>('irs');
   const [noticeCode, setNoticeCode] = useState('');
@@ -908,9 +930,10 @@ function LogAgencyNoticeDialog({ open, onClose, eligibleCompanies, onCreated }: 
         linked_form_941x_id: linkedForm941xId ? Number(linkedForm941xId) : null,
         note: note.trim() || null,
       });
+      notify({ tone: 'success', message: 'Agency notice logged.' });
       onCreated(response.data);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not save agency notice.');
+      notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not save agency notice.' });
     } finally {
       setSubmitting(false);
     }
@@ -1243,6 +1266,9 @@ interface AgencyNoticeDetailDialogProps {
 
 function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNoticeDetailDialogProps) {
   const [notice, setNotice] = useState<AgencyNoticeDetail | null>(null);
+  const { notify, dismiss } = useFeedback();
+  // A download sends no success toast, so a retry withdraws its earlier failure.
+  const downloadFailure = useRef<string | null>(null);
   const [assignees, setAssignees] = useState<AgencyNoticeAssigneeOption[]>([]);
   const [assigneesLoaded, setAssigneesLoaded] = useState(false);
   const [assigneesError, setAssigneesError] = useState<string | null>(null);
@@ -1443,9 +1469,10 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       }
       const res = await agencyNoticesApi.update(notice.id, payload);
       syncForm(res.data);
+      notify({ tone: 'success', message: 'Notice updated.' });
       onChanged();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not update notice.');
+      notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not update notice.' });
     } finally {
       setBusyAction(null);
     }
@@ -1460,9 +1487,10 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       const res = await agencyNoticesApi.addNote(notice.id, noteInput.trim());
       mergeProofAndTimeline(res.data);
       setNoteInput('');
+      notify({ tone: 'success', message: 'Note added.' });
       onChanged();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not add note.');
+      notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not add note.' });
     } finally {
       setBusyAction(null);
     }
@@ -1482,9 +1510,10 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       setUploadFile(null);
       setUploadTitle('');
       if (uploadInputRef.current) uploadInputRef.current.value = '';
+      notify({ tone: 'success', message: 'Document uploaded to this notice.' });
       onChanged();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not upload document.');
+      notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not upload document.' });
     } finally {
       setBusyAction(null);
     }
@@ -1500,9 +1529,10 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       mergeProofAndTimeline(res.data);
       setLinkDocId('');
       setSelectedLinkDocOption(null);
+      notify({ tone: 'success', message: 'Document linked to this notice.' });
       onChanged();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not link document.');
+      notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not link document.' });
     } finally {
       setBusyAction(null);
     }
@@ -1515,9 +1545,10 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
     try {
       const res = await agencyNoticesApi.unlinkDocument(notice.id, clientDocumentId);
       mergeProofAndTimeline(res.data);
+      notify({ tone: 'success', message: 'Document unlinked.' });
       onChanged();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not unlink document.');
+      notify({ tone: 'error', message: failure instanceof Error ? failure.message : 'Could not unlink document.' });
     } finally {
       setBusyAction(null);
     }
@@ -1526,6 +1557,8 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
   const handleDownload = async (clientDocumentId: number, fallbackFilename: string) => {
     if (!notice) return;
     setError(null);
+    if (downloadFailure.current) dismiss({ tone: 'error', message: downloadFailure.current });
+    downloadFailure.current = null;
     setBusyAction(`download:${clientDocumentId}`);
     try {
       const { blob, filename } = await agencyNoticesApi.downloadDocument(notice.id, clientDocumentId);
@@ -1538,7 +1571,8 @@ function AgencyNoticeDetailDialog({ noticeId, onClose, onChanged }: AgencyNotice
       anchor.remove();
       URL.revokeObjectURL(url);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not download proof document.');
+      downloadFailure.current = failure instanceof Error ? failure.message : 'Could not download proof document.';
+      notify({ tone: 'error', message: downloadFailure.current });
     } finally {
       setBusyAction(null);
     }

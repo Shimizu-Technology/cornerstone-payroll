@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261208040000_create_worker_statement_delivery")
+require Rails.root.join("db/migrate/20261214064901_create_worker_statement_delivery")
 
 RSpec.describe CreateWorkerStatementDelivery do
   def savepoint(&block)
@@ -39,6 +39,29 @@ RSpec.describe CreateWorkerStatementDelivery do
         %w[worker_statement_links worker_statement_requests].each do |table|
           expect(status.fetch(table)).to include("policy" => true, "enabled" => enforced, "forced" => enforced)
         end
+      end
+    end
+  end
+
+  it "refuses to roll back while a request or a link is retained" do
+    company = create(:company)
+    employee = TenantScope.as_system(reason: "Fixture") { create(:employee, company: company) }
+    staff = create(:user, role: :admin, company: company, organization: company.organization)
+
+    ApplicationRecord.with_connection do |connection|
+      TenantScope.with_company(company.id) do
+        WorkerStatementRequest.create!(company: company, employee: employee)
+        expect { savepoint { migrate(:down) } }.to raise_error(ActiveRecord::IrreversibleMigration, /delivery history must be retained/)
+        expect(connection.table_exists?(:worker_statement_requests)).to be(true)
+
+        WorkerStatementRequest.delete_all
+        WorkerStatementLink.create!(
+          company_id: company.id, employee_id: employee.id, origin: "self", sent_by_user_id: staff.id,
+          statement_ref: "12", pay_date: Date.new(2026, 11, 27), recipient_digest: "c" * 64, token_digest: "d" * 64,
+          expires_at: 1.day.from_now, max_uses: 3
+        )
+        expect { savepoint { migrate(:down) } }.to raise_error(ActiveRecord::IrreversibleMigration, /delivery history must be retained/)
+        expect(connection.table_exists?(:worker_statement_links)).to be(true)
       end
     end
   end

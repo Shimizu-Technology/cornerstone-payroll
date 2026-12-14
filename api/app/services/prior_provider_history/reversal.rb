@@ -9,19 +9,26 @@ module PriorProviderHistory
     end
 
     def call
-      Authorization.ensure_authorized!(actor: actor, company_id: onboarding.company_id)
+      Authorization.ensure_authorized!(actor: actor, company_id: onboarding.company_id, admin: onboarding.requires_admin_activation?)
       raise ArgumentError, "Type #{ACKNOWLEDGEMENT} to confirm" unless acknowledgement == ACKNOWLEDGEMENT
       raise ArgumentError, "Record a reversal reason (1–2000 characters)" unless reason.length.in?(1..2_000)
-      onboarding.class.transaction do
-        company.lock!
+      # Organization, Company, the register-import switch, then this history.
+      ModuleSwitch.with_open_locks(onboarding.company, [ TaxYearScope::SWITCH_KEY ]) do |locks|
+        @company = locks.fetch(:company)
         onboarding.lock!
         batch.lock!
-        @actor = Authorization.ensure_authorized!(actor: actor, company_id: company.id, lock: true)
+        @actor = Authorization.ensure_authorized!(actor: actor, company_id: company.id, lock: true, admin: onboarding.requires_admin_activation?)
         next onboarding if onboarding.status == "reversed"
-        if company.pay_periods.committed.exists?
+        # Year-scoped history only looks at its own tax year's runs; other
+        # years' committed or uncommitted payroll is never touched.
+        runs = company.pay_periods
+        if TaxYearScope.scoped?(onboarding, switch_on: TaxYearScope.switch_open?(locks))
+          runs = runs.where(pay_date: TaxYearScope.year_range(onboarding.tax_year))
+        end
+        if runs.committed.exists?
           raise ArgumentError, "History cannot be reversed after the first live payroll commitment. Cornerstone has no in-app correction for recorded prior-provider history; escalate the correction for review"
         end
-        if company.pay_periods.where.not(status: "retired_history").exists?
+        if runs.where.not(status: "retired_history").exists?
           raise ArgumentError, "Remove downstream uncommitted payroll before reversal so no stale calculation or approval remains"
         end
         if HistoricalPayroll::Ledger.new(batch: batch).adjustments.exists?
@@ -50,7 +57,8 @@ module PriorProviderHistory
         onboarding.update!(status: "reversed", reversed_at: Time.current, reversed_by: actor, reversal_reason: reason)
         AuditLog.record!(user: actor, company_id: company.id, organization_id: company.organization_id,
           action: "prior_provider_history#reverse", record_type: "prior_provider_history_onboardings", record_id: onboarding.id,
-          subject_name: batch.source_label, metadata: { batch_id: batch.id, reason: reason, source_run_ids: onboarding.evidence.fetch("source_run_ids") })
+          subject_name: batch.source_label, metadata: { batch_id: batch.id, reason: reason, source_run_ids: onboarding.evidence.fetch("source_run_ids"),
+            tax_year: onboarding.tax_year, requires_admin_activation: onboarding.requires_admin_activation? })
         onboarding
       end
     end
@@ -58,7 +66,7 @@ module PriorProviderHistory
     private
 
     attr_reader :onboarding, :actor, :reason, :acknowledgement
-    def company = onboarding.company
+    def company = @company || onboarding.company
     def batch = onboarding.historical_import_batch
   end
 end

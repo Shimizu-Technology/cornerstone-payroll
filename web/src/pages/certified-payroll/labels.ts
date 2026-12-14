@@ -1,0 +1,97 @@
+import type {
+  CertifiedPayrollProjectStatus,
+  ConformanceStatus,
+  ContractorRole,
+  ExcessCashFringeOtTreatment,
+  SubmissionChannel,
+  WdChangeReason,
+  WdConstructionType,
+  WeightedOtFloorMode,
+} from '@/services/certified-payroll';
+
+export const projectStatusLabels: Record<CertifiedPayrollProjectStatus, string> = {
+  active: 'Active',
+  completed: 'Completed',
+  archived: 'Archived',
+};
+
+export const projectStatusVariants: Record<CertifiedPayrollProjectStatus, 'success' | 'info' | 'outline'> = {
+  active: 'success',
+  completed: 'info',
+  archived: 'outline',
+};
+
+export const contractorRoleLabels: Record<ContractorRole, string> = {
+  prime: 'Prime contractor',
+  subcontractor: 'Subcontractor',
+};
+
+export const weightedOtFloorLabels: Record<WeightedOtFloorMode, string> = {
+  per_classification_wd_floor: 'Never below each trade’s wage-determination rate (recommended)',
+  weekly_weighted_only: 'Weekly weighted average only',
+};
+
+export const excessCashLabels: Record<ExcessCashFringeOtTreatment, string> = {
+  include_full_cash_rate: 'Pay overtime on the full cash rate (recommended)',
+  exclude_up_to_wd_fringe: 'Leave out cash paid in lieu of fringes, up to the wage-determination fringe',
+};
+
+export const submissionChannelLabels: Record<SubmissionChannel, string> = {
+  wh347_pdf: 'WH-347 PDF',
+  lcptracker_csv: 'LCPtracker file',
+  emars_csv: 'eMars file',
+  custom_csv: 'Custom CSV',
+  both_pdf_and_portal: 'WH-347 PDF and portal file',
+  govguam_invoice_certification: 'GovGuam invoice certification',
+};
+
+export function boolLabel(value: boolean): string {
+  return value ? 'Yes' : 'No';
+}
+
+export const wdChangeReasonLabels: Record<WdChangeReason, string> = {
+  initial_award: 'Initial award',
+  option_exercise: 'Option exercised',
+  annual_anniversary: 'Annual anniversary',
+  renewal: 'Renewal',
+  scope_modification: 'Scope modification',
+  conformance: 'Conformance',
+};
+
+export const wdConstructionTypeLabels: Record<WdConstructionType, string> = {
+  building: 'Building',
+  heavy: 'Heavy',
+  highway: 'Highway',
+  residential: 'Residential',
+  multi: 'Multi-type',
+  service_procurement: 'Service procurement',
+};
+
+export const conformanceStatusLabels: Record<ConformanceStatus, string> = {
+  none: 'Not conformed',
+  pending_dol: 'Pending DOL (SF-1444)',
+  approved: 'Approved by DOL',
+  denied: 'Denied by DOL',
+};
+
+/** "$11.45" from a plain decimal string. */
+export function dollars(value: string | null | undefined): string {
+  return value ? `$${value}` : '—';
+}
+
+export function fileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function toTenThousandths(value: string): number {
+  const [whole, fraction = ''] = value.split('.');
+  return Number(whole) * 10_000 + Number(fraction.padEnd(4, '0').slice(0, 4));
+}
+
+/** Basic plus fringe as a plain decimal string with at least cents, without floating-point drift. */
+export function addRates(basic: string, fringe: string): string {
+  const total = toTenThousandths(basic) + toTenThousandths(fringe);
+  return (total / 10_000).toFixed(4).replace(/(\.\d\d)00$/, '$1').replace(/(\.\d\d\d)0$/, '$1');
+}

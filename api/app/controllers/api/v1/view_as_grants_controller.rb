@@ -159,10 +159,7 @@ module Api
       end
 
       def staff_origin
-        uri = URI.parse(ENV["FRONTEND_URL"].to_s.strip)
-        "#{uri.scheme}://#{uri.authority}" if uri.is_a?(URI::HTTP) && uri.host.present?
-      rescue URI::InvalidURIError
-        nil
+        WorkspaceDestinations.staff_origin
       end
 
       def allow_client_subdomain_token?

@@ -72,7 +72,7 @@ for (const width of [390, 1440]) {
     const position = await toast.boundingBox();
     expect(position?.y).toBeGreaterThanOrEqual(0);
     expect((position?.y || 0) + (position?.height || 0)).toBeLessThan(900);
-    await page.getByRole('button', { name: /Dismiss notification: Choose the first pay date/ }).click();
+    await page.locator('[data-feedback-portal] > div', { hasText: 'Choose the first pay date' }).getByRole('button', { name: 'Dismiss notification' }).click();
     await expect(toast).toHaveCount(0);
     await page.getByRole('button', { name: 'Save contribution change', exact: true }).click();
     await expect(toast).toContainText('Choose the first pay date');

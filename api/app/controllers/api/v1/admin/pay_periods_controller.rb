@@ -18,16 +18,20 @@ module Api
 
         audit_actions :approve, :commit, :run_payroll, :record_client_approval,
                       :create_correction_run, :refresh_setup, :generate_fit_check,
-                      :corrective_paychecks, :adopt_confirmed_workweek, :connect_corrected_hours
+                      :corrective_paychecks, :adopt_confirmed_workweek, :connect_corrected_hours,
+                      :discard_worksheet_draft
         before_action :set_pay_period, only: [
           :show, :review_wage_warning, :update, :destroy, :run_payroll, :adopt_confirmed_workweek, :approve, :unapprove, :commit,
           :promoted_payment_preview, :prepare_promoted_payment,
           :correct_pay_date, :void, :create_correction_run, :reopen_unpaid, :refresh_setup, :correction_preflight, :correction_history, :generate_fit_check, :complete_rollback_review,
           :corrective_paycheck_preview, :corrective_paychecks, :supplemental_pay_periods,
           :comparison, :payroll_field_inputs, :client_review, :record_client_approval, :override_client_approval, :corrected_hours, :connect_corrected_hours,
-          :supplemental_withholding_method
+          :supplemental_withholding_method, :save_worksheet_draft, :discard_worksheet_draft
         ]
-        around_action :with_financial_pay_period_lock, only: [ :review_wage_warning, :update, :destroy, :run_payroll, :refresh_setup, :generate_fit_check, :supplemental_withholding_method ]
+        around_action :with_financial_pay_period_lock, only: [
+          :review_wage_warning, :update, :destroy, :run_payroll, :refresh_setup, :generate_fit_check,
+          :supplemental_withholding_method, :save_worksheet_draft, :discard_worksheet_draft
+        ]
 
         # GET /api/v1/admin/pay_periods
         def index
@@ -152,10 +156,13 @@ module Api
           unless @pay_period.can_edit? && %w[draft calculated approved].include?(@pay_period.status)
             raise ArgumentError, "Only draft, calculated, or approved payroll can refresh setup"
           end
+          @worksheet_drafts.ensure_no_pending!("Refresh setup")
           scope_attributes = refresh_scope_attributes
           ids = @pay_period.payroll_items.pluck(:employee_id)
           return unless ids.empty? || source_coverage_acknowledged?
 
+          @worksheet_drafts.guard_pending!("Refresh setup")
+          @refreshing_setup = true
           @pay_period.invalidate_calculation!(reason: "Employee/client setup refreshed; previous approval is no longer valid")
           @pay_period.update!(scope_attributes)
           if ids.empty?
@@ -194,13 +201,17 @@ module Api
             if starting_check_number.present?
               apply_starting_check_number!(starting_check_number, company: locked_company)
             end
+            payday_guard = PaydayRule::PayPeriodGuard.prepare!(@pay_period, confirmed: params[:confirm_pay_date])
             @pay_period.save!
+            payday_guard.record_confirmation!(actor: current_user)
           end
 
           if @pay_period.persisted?
             render json: { pay_period: pay_period_json(@pay_period),
               unconfirmed_contact_changes: EmployeeContactChangeToConfirm.unconfirmed_count(current_company) }, status: :created
           end
+        rescue PaydayRule::PayPeriodGuard::ConfirmationRequired => e
+          render json: { error: e.message, errors: [ e.message ], payday_decision: e.decision.as_json }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
           errors = e.record&.errors&.full_messages.presence || [ e.message ]
           Rails.logger.warn("[PayPeriods#create] Rejected for company=#{current_company_id} user=#{current_user_id}: #{errors.join('; ')}")
@@ -244,7 +255,10 @@ module Api
                 update_attributes["includes_base_salary"] = update_attributes["run_purpose"] == "regular" unless update_attributes.key?("includes_base_salary")
                 update_attributes["includes_recurring_items"] = update_attributes["run_purpose"] == "regular" unless update_attributes.key?("includes_recurring_items")
               end
-              @pay_period.update!(update_attributes)
+              @pay_period.assign_attributes(update_attributes)
+              payday_guard = PaydayRule::PayPeriodGuard.prepare!(@pay_period, confirmed: params[:confirm_pay_date])
+              @pay_period.save!
+              payday_guard.record_confirmation!(actor: current_user)
               dates_changed = start_date_was != @pay_period.start_date || end_date_was != @pay_period.end_date || pay_date_was != @pay_period.pay_date
 
               inputs_changed = @pay_period.previous_changes.keys.intersect?(PayrollReview::CalculationSnapshot::PAY_PERIOD_FIELDS)
@@ -254,6 +268,8 @@ module Api
             end
 
             render json: { pay_period: pay_period_json(@pay_period) }
+          rescue PaydayRule::PayPeriodGuard::ConfirmationRequired => e
+            render json: { error: e.message, errors: [ e.message ], payday_decision: e.decision.as_json }, status: :unprocessable_entity
           rescue ActiveRecord::RecordInvalid
             render json: { errors: @pay_period.errors.full_messages }, status: :unprocessable_entity
           end
@@ -276,6 +292,7 @@ module Api
               if @pay_period.source_pay_period_id.blank?
                 return render json: { error: "Cannot delete orphaned correction run without source linkage" }, status: :unprocessable_entity
               end
+              @worksheet_drafts.before_delete!(worksheet_expectation)
 
               deleted_run_id = @pay_period.id
               source_period  = nil
@@ -355,11 +372,16 @@ module Api
             return render json: { error: "Cannot delete a committed pay period" }, status: :unprocessable_entity
           end
 
+          @worksheet_drafts.before_delete!(worksheet_expectation)
           # The action rescues below, inside the financial-lock transaction. A
           # savepoint must roll back child deletes before that rescue renders 422.
           @pay_period.with_lock(requires_new: true) do
             @pay_period.ensure_deletable!
             PayrollImportRecord.where(pay_period_id: @pay_period.id).delete_all
+            # A "next pay period not ready" reminder is keyed by its cycle
+            # dates, so it keeps its delivery history without the draft.
+            PayrollReminderLog.where(pay_period_id: @pay_period.id, reminder_type: PayrollReminderService::PAY_PERIOD_NOT_READY_TYPE)
+              .update_all(pay_period_id: nil, updated_at: Time.current)
             @pay_period.destroy!
           end
           head :no_content
@@ -379,6 +401,8 @@ module Api
           unless @pay_period.draft? || @pay_period.calculated?
             return render json: { error: "Can only run payroll on draft or calculated pay periods" }, status: :unprocessable_entity
           end
+          # refresh_setup already refused pending draft edits and passes no worksheet.
+          @worksheet_drafts.before_calculate!(worksheet_expectation) unless @refreshing_setup
           return unless source_coverage_acknowledged?
 
           if params.key?(:named_loan_payments) && !params[:named_loan_payments].respond_to?(:to_unsafe_h)
@@ -673,6 +697,10 @@ module Api
               reason: "Payroll calculation returned employee errors. Resolve them and calculate again before approval."
             )
           end
+          @worksheet_drafts.after_calculate!(
+            failed_employee_ids: results[:errors].map { |error| error[:employee_id] },
+            processed_employee_ids: employee_ids
+          )
 
           # Preserve the request outcome for the after-action audit hook. The
           # review revision service reloads the pay period, so saved_changes is
@@ -685,6 +713,24 @@ module Api
           }
         rescue PayrollGoLiveGate::BlockedError => e
           render json: { error: e.message }, status: :unprocessable_entity
+        end
+
+        # PATCH /api/v1/admin/pay_periods/:id/worksheet_draft
+        # Autosave and Save draft. Both expected_lock_version (blank when no
+        # draft exists yet) and expected_worksheet_revision must match.
+        def save_worksheet_draft
+          return render_worksheet_drafts_off unless @worksheet_drafts.firm_ops_on?
+
+          @worksheet_drafts.save!(params[:payload], worksheet_expectation)
+          render json: PayPeriodWorksheetDrafts.json(@pay_period, firm_ops_on: true)
+        end
+
+        # DELETE /api/v1/admin/pay_periods/:id/worksheet_draft
+        def discard_worksheet_draft
+          return render_worksheet_drafts_off unless @worksheet_drafts.firm_ops_on?
+
+          @worksheet_drafts.discard!(worksheet_expectation)
+          render json: PayPeriodWorksheetDrafts.json(@pay_period, firm_ops_on: true)
         end
 
         # GET /api/v1/admin/pay_periods/:id/comparison
@@ -717,6 +763,8 @@ module Api
             revision_id: params[:revision_id], acknowledgement: params[:acknowledgement], override_reason: params[:override_reason]
           )
           render json: { payroll_review: PayrollReview::PackagePresenter.call(package) }
+        rescue PayrollReview::RevisionService::TimeChangedError => e
+          render json: { error: e.staff_message, code: e.code }, status: :conflict
         rescue PayrollReview::RevisionService::StaleRevisionError => e
           render json: { error: e.message, code: "stale_payroll_review_revision" }, status: :unprocessable_entity
         rescue PayrollReview::RevisionService::Error => e
@@ -738,6 +786,8 @@ module Api
             revision_id: params[:revision_id]
           )
           render json: { payroll_review: PayrollReview::PackagePresenter.call(review_package) }
+        rescue PayrollReview::RevisionService::TimeChangedError => e
+          render json: { error: e.staff_message, code: e.code }, status: :conflict
         rescue PayrollReview::RevisionService::Error, ActiveRecord::RecordNotFound => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -775,7 +825,7 @@ module Api
           @acknowledged_verification_items = service.acknowledged_verification_items
           render json: { pay_period: pay_period_json(@pay_period) }
         rescue PayPeriodLifecycleService::CommitConflict => e
-          render json: { error: e.message, code: e.code }, status: :conflict
+          render json: { error: e.message, code: e.code, details: e.details.presence }.compact, status: :conflict
         rescue PayPeriodCorrectionService::CorrectionError => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue PayrollLiabilityPostingService::Error => e
@@ -1229,7 +1279,18 @@ module Api
         end
 
         def with_financial_pay_period_lock
-          @pay_period.with_financial_lock(requires_new: true) { yield }
+          PayPeriodWorksheetDrafts.with_lock(@pay_period, actor: current_user, requires_new: true) do |drafts|
+            @worksheet_drafts = drafts
+            yield
+          end
+        end
+
+        def worksheet_expectation
+          PayPeriodWorksheetDrafts.expectation(params)
+        end
+
+        def render_worksheet_drafts_off
+          render json: { error: "Saved worksheet drafts are not turned on for this client.", code: "module_off" }, status: :forbidden
         end
 
         def lifecycle_service
@@ -1507,10 +1568,24 @@ module Api
           Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: current_user).any?
         end
 
+        # Payroll time can pay this run only with dated pay authorization.
+        def native_time_pay_available?(pay_period)
+          native_hours_preview_available?(pay_period) &&
+            NativeTimePayAuthorization.covering(pay_period.company_id, pay_period.start_date, pay_period.end_date).present?
+        end
+
         def pay_period_json(pay_period, include_items: false, list: false)
           agg = pay_period_aggregates(pay_period)
           lifecycle = pay_period_lifecycle_summary(pay_period)
-          fica_review = pay_period.annual_fica_review
+          fica_review = if action_name == "show"
+            # Detail already loaded every item. FICA includes retained rows,
+            # but excludes reversals and voided runs, like financially_reportable.
+            items = pay_period.payroll_items.to_a
+            ActiveRecord::Associations::Preloader.new(records: items, associations: :employee).call
+            pay_period.annual_fica_review(items: items.select(&:payroll_included?))
+          else
+            pay_period.annual_fica_review
+          end
           fica_review_note = pay_period.annual_fica_review_note(review: fica_review)
 
           w4_notices = if include_items && !pay_period.committed?
@@ -1544,6 +1619,8 @@ module Api
             promoted_payment_prepared_by_id: pay_period.promoted_payment_prepared_by_id,
             training_baseline_locked: pay_period.training_baseline?,
             company_pay_schedule_id: pay_period.company_pay_schedule_id,
+            scheduled_pay_date: pay_period.scheduled_pay_date,
+            pay_date_shift_reason: pay_period.pay_date_shift_reason,
             company_workweek_id: pay_period.company_workweek_id,
             compliance_warnings: pay_period.compliance_warnings(fica_review_note: fica_review_note) + Array(w4_notices),
             compensation_warnings: pay_period.mid_period_compensation_warnings,
@@ -1554,6 +1631,7 @@ module Api
             period_description: pay_period.period_description,
             hours_sources: (hours_sources_json(pay_period) unless list),
             native_hours_preview_available: (native_hours_preview_available?(pay_period) unless list),
+            native_time_pay_available: (native_time_pay_available?(pay_period) unless list),
             payroll_intake_source_types: pay_period.company.payroll_intake_source_types,
             payroll_intake_adapters: pay_period.company.payroll_intake_descriptors.map do |descriptor|
               effective = PayrollIntake::EffectiveSettings.for(
@@ -1712,6 +1790,7 @@ module Api
           elsif !list
             json[:wage_warnings] = wage_warnings_for(pay_period)
           end
+          json.merge!(PayPeriodWorksheetDrafts.json(pay_period, firm_ops_on: ModuleSwitch.on?(pay_period.company, ModuleSwitch::FIRM_OPS_KEY))) unless list
 
           json
         end

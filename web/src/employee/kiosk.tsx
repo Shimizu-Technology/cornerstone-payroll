@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactElement, type ReactNode } from 'react';
 import { KIOSK_DEVICE_TOKEN_STORAGE_KEY } from './kiosk-api';
 import { BreakTypeScreen } from './kiosk/BreakTypeScreen';
 import { CheckScreen } from './kiosk/CheckScreen';
@@ -18,12 +18,15 @@ import type { KioskState, WorkerState } from './kiosk/state';
 import { StillHereDialog } from './kiosk/StillHereDialog';
 import { StopScreen } from './kiosk/StopScreen';
 import { SuccessScreen } from './kiosk/SuccessScreen';
+import { SwitchDeviceDialog } from './kiosk/SwitchDeviceDialog';
 import { TapGuardContext, useTapGuard } from './kiosk/tapGuard';
 import { monotonicNow, useMonotonicTick } from './kiosk/timers';
 import { UnconfirmedScreen } from './kiosk/UnconfirmedScreen';
 import { breakTypesFor, leavingOffered, sessionServerNow, useKioskController, type KioskController } from './kiosk/useKioskController';
 import { successContent } from './kiosk/view';
 import { WorkerScreen } from './kiosk/WorkerScreen';
+import { KioskCutoffNotice } from './kiosk/CutoffNotice';
+import { cutoffNoticeKey, rememberCutoffNotice, type CutoffNoticeMemory, type CutoffNoticeOutcome } from './kiosk/cutoffNoticeMemory';
 import './kiosk/tokens.css';
 
 // The device token is the only value this tablet keeps in browser storage.
@@ -55,12 +58,17 @@ function stillHereOpen(state: KioskState): boolean {
 export function KioskScreen(): ReactElement {
   const controller = useKioskController({ readToken: readStoredDeviceToken, persistToken: writeStoredDeviceToken });
   const { model } = controller;
+  const [switchOpen, setSwitchOpen] = useState(false);
+  useEffect(() => {
+    if (model.state.kind !== 'idle') setSwitchOpen(false);
+  }, [model.state.kind]);
   // The forward lock and the landing guard restart on every screen change, page change, and
-  // when Still here opens or closes (4.22).
-  const guard = useTapGuard(`${model.screenSeq}:${stillHereOpen(model.state) ? 'dialog' : ''}`);
+  // when a modal dialog (Still here or Switch time clock) opens or closes (4.22).
+  const dialogKey = stillHereOpen(model.state) ? 'dialog' : switchOpen ? 'switch' : '';
+  const guard = useTapGuard(`${model.screenSeq}:${dialogKey}`);
   return (
     <TapGuardContext.Provider value={guard}>
-      <KioskBody controller={controller} />
+      <KioskBody controller={controller} switchOpen={switchOpen} onSwitchOpenChange={setSwitchOpen} />
     </TapGuardContext.Provider>
   );
 }
@@ -116,7 +124,15 @@ function idleBanner(banners: IdleBanners, timeZone: string): ReactNode {
   return panels.length > 0 ? <div className="k-banners" data-kiosk-banners="">{panels}</div> : null;
 }
 
-function KioskBody({ controller }: { controller: KioskController }): ReactElement {
+function KioskBody({
+  controller,
+  switchOpen,
+  onSwitchOpenChange,
+}: {
+  controller: KioskController;
+  switchOpen: boolean;
+  onSwitchOpenChange: (open: boolean) => void;
+}): ReactElement {
   const { model } = controller;
   const { state, config } = model;
   const interval = tickFor(state);
@@ -127,11 +143,22 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
   // Never fall back to the tablet's wall clock (7.1): if no server time is
   // known yet, StopScreen omits the untrusted clock time.
   const serverNow = controller.serverNow();
+  // What the worker did with the cutoff notice (#879) outlives any one screen: the break and meal
+  // questions replace the worker screen, and coming back must not ask again. Keys carry the session
+  // token, so the next worker starts clean.
+  const [cutoffMemory, setCutoffMemory] = useState<CutoffNoticeMemory>({});
+  const sessionToken = state.kind === 'worker' ? state.session.token : null;
+  const rememberCutoff = useCallback(
+    (key: string, outcome: CutoffNoticeOutcome) => {
+      if (sessionToken) setCutoffMemory((current) => rememberCutoffNotice(current, sessionToken, key, outcome));
+    },
+    [sessionToken],
+  );
 
   switch (state.kind) {
     case 'booting':
       return (
-        <Frame variant={device ? 'company' : 'generic'} companyName={device?.company_name} siteName={device?.site_name}>
+        <Frame variant={device ? 'company' : 'generic'} companyName={device?.company_name} siteName={device?.site_name} deviceName={device?.name}>
           <main className="k-body" data-kiosk-screen="booting">
             <div className="k-center" role="status">
               <span className="k-spin" aria-hidden="true" />
@@ -141,29 +168,32 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
         </Frame>
       );
 
-    case 'setup':
+    case 'setup': {
       // An unpaired tablet has no company yet: a neutral clock and "Time clock" (4.1).
+      const hasReturn = state.fromStop !== null || state.fromIdle === true;
       return (
         <Frame
-          variant={state.fromStop && device ? 'company' : 'generic'}
+          variant={hasReturn && device ? 'company' : 'generic'}
           companyName={device?.company_name}
           siteName={device?.site_name}
+          deviceName={state.fromIdle ? device?.name : undefined}
         >
           <SetupScreen
-            fromStop={state.fromStop !== null}
+            fromStop={hasReturn}
             busy={state.busy}
             error={state.error}
             focusSeq={model.screenSeq}
             onConnect={controller.pair}
             onEdit={controller.setupEdit}
-            onBack={state.fromStop ? controller.setupBack : undefined}
+            onBack={hasReturn ? controller.setupBack : undefined}
           />
         </Frame>
       );
+    }
 
     case 'setupReady':
       return (
-        <Frame variant="company" companyName={state.device.company_name} siteName={state.device.site_name}>
+        <Frame variant="company" companyName={state.device.company_name} siteName={state.device.site_name} deviceName={state.device.name}>
           <SetupReadyScreen
             device={state.device}
             renewBy={config.renewBy}
@@ -176,7 +206,7 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
 
     case 'stop':
       return (
-        <Frame variant={device ? 'company' : 'generic'} companyName={device?.company_name} siteName={device?.site_name}>
+        <Frame variant={device ? 'company' : 'generic'} companyName={device?.company_name} siteName={device?.site_name} deviceName={device?.name}>
           <StopScreen
             reason={state.reason}
             requiresManager={state.requiresManager}
@@ -202,7 +232,7 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
     case 'idle':
     case 'checking':
       return (
-        <Frame variant="company" companyName={device?.company_name} siteName={device?.site_name}>
+        <Frame variant="company" companyName={device?.company_name} siteName={device?.site_name} deviceName={device?.name}>
           <IdleScreen
             state={state}
             identification={config.identification}
@@ -211,6 +241,7 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
             serverNow={serverNow}
             timeZone={config.timezone}
             renewBy={config.renewBy}
+            deviceName={device?.name}
             banner={idleBanner(controller.banners, config.timezone)}
             focusSeq={model.screenSeq}
             onDigit={controller.digit}
@@ -218,12 +249,24 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
             onErase={controller.erase}
             onContinue={controller.continueEntry}
             onChangeCode={controller.changeCode}
+            dialogOpen={switchOpen}
+            onSwitchDevice={state.kind === 'idle' && device ? () => onSwitchOpenChange(true) : undefined}
           />
+          {switchOpen && state.kind === 'idle' && device ? (
+            <SwitchDeviceDialog
+              deviceName={device.name}
+              onCancel={() => onSwitchOpenChange(false)}
+              onConfirm={() => {
+                onSwitchOpenChange(false);
+                controller.openSetup();
+              }}
+            />
+          ) : null}
         </Frame>
       );
 
     case 'worker':
-      return <WorkerViews state={state} controller={controller} now={now} />;
+      return <WorkerViews state={state} controller={controller} now={now} cutoffMemory={cutoffMemory} onCutoffOutcome={rememberCutoff} />;
 
     case 'countdown':
       return (
@@ -299,12 +342,17 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
           <SuccessScreen
             content={successContent(state.result, state.pending, name, device?.site_name ?? '', config.timezone)}
             clearsAt={state.clearsAt}
+            windowMs={state.windowMs}
             bumpUntil={state.bumpUntil}
             newShift={state.nextSession !== null}
+            canUndo={state.canUndo}
+            undoing={state.undoing}
+            undoError={state.undoError}
             now={now}
             focusSeq={model.screenSeq}
             onDone={controller.done}
             onNewShift={controller.newShift}
+            onUndo={controller.undo}
           />
         </Frame>
       );
@@ -316,12 +364,35 @@ function KioskBody({ controller }: { controller: KioskController }): ReactElemen
 }
 
 /** Every worker view, with This isn't me in the header and Still here over it (4.1, 4.13). */
-function WorkerViews({ state, controller, now }: { state: WorkerState; controller: KioskController; now: number }): ReactElement {
+function WorkerViews({
+  state,
+  controller,
+  now,
+  cutoffMemory,
+  onCutoffOutcome,
+}: {
+  state: WorkerState;
+  controller: KioskController;
+  now: number;
+  cutoffMemory: CutoffNoticeMemory;
+  onCutoffOutcome: (key: string, outcome: CutoffNoticeOutcome) => void;
+}): ReactElement {
   const { model } = controller;
   const { config } = model;
   const device = config.device;
   const serverNow = sessionServerNow(state.session, config.serverClock, now);
   const focusSeq = model.screenSeq;
+  const cutoff = state.session.data.cutoff_notice;
+  const cutoffNotice = cutoff && controller.deviceToken ? (
+    <KioskCutoffNotice
+      key={`${cutoff.notice_id}:${cutoff.stage}`}
+      notice={cutoff}
+      deviceToken={controller.deviceToken}
+      sessionToken={state.session.token}
+      outcome={cutoffMemory[cutoffNoticeKey(state.session.token, cutoff)]}
+      onOutcome={onCutoffOutcome}
+    />
+  ) : null;
   let view: ReactElement;
   switch (state.view) {
     case 'shiftCheck':
@@ -352,6 +423,7 @@ function WorkerViews({ state, controller, now }: { state: WorkerState; controlle
     case 'breakType':
       view = (
         <BreakTypeScreen
+          lengths={state.session.data.worker}
           types={breakTypesFor(state.session.data.worker, config.breakTypes)}
           focusSeq={focusSeq}
           onChoose={controller.chooseBreakType}
@@ -384,17 +456,19 @@ function WorkerViews({ state, controller, now }: { state: WorkerState; controlle
           onClockIn={controller.clockIn}
           onClockOut={controller.clockOut}
           onStartBreak={controller.startBreak}
+          onStartBreakType={controller.chooseBreakType}
           onEndBreak={controller.endBreak}
           onLeaving={controller.reportLeaving}
           onPage={controller.page}
           onExit={controller.exit}
           onPayStub={state.session.data.worker.pay_stub_requests ? controller.requestPayStub : undefined}
           payStubBusy={controller.payStubBusy}
+          cutoffNotice={cutoffNotice}
         />
       );
   }
   return (
-    <Frame variant="worker" companyName={device?.company_name} siteName={device?.site_name} onNotMe={controller.notMe}>
+    <Frame variant="worker" companyName={device?.company_name} siteName={device?.site_name} deviceName={device?.name} onNotMe={controller.notMe}>
       {view}
       {state.stillHere ? (
         <StillHereDialog

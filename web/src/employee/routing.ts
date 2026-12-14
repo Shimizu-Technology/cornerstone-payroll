@@ -1,3 +1,9 @@
+// Paths of screens that load on demand, kept here so the shell and the startup
+// screens can link to them without pulling those screens into the first download.
+export const SECURITY_PATH = '/security';
+/** Time entry for costing (p2.01): outside the employee link session, so a time-only contributor can open it. */
+export const TIME_ONLY_PATH = '/time';
+
 /**
  * Where to go after signing in: the page that sent the person to sign-in, or
  * Home. Only same-site paths: "//host" and "/\host" would leave the site.

@@ -80,8 +80,8 @@ class PayStubGenerator
   # copy (the employee and AIRE worker apps). Every row comes from the same
   # builders the PDF renders, so labels and amounts match, including the
   # employer contributions it prints (they never change take-home pay).
-  def statement
-    {
+  def statement(include_loan_notes: true)
+    payload = {
       earnings: statement_earnings,
       taxes: tax_lines.map { |label, amount, ytd| { label: label, amount: amount.to_d, ytd: ytd } },
       deductions: statement_ytd_breakdown.deductions.map { |row| { label: PayrollLabels.deduction(row), amount: row.current.to_d, ytd: row.ytd.to_d } },
@@ -89,6 +89,8 @@ class PayStubGenerator
       employer_contributions: statement_ytd_breakdown.employer_contributions.map { |row| { label: row.label, amount: row.current.to_d, ytd: row.ytd.to_d } },
       ytd: { gross: pay_ytd_total, net: statement_ytd_totals[:net] }
     }
+    payload[:loan_notes] = loan_schedule_notes.statement_notes if include_loan_notes && loan_schedule_notes
+    payload
   end
 
   # The printed legal name, this check's facts, and every printed YTD amount. A later
@@ -123,10 +125,12 @@ class PayStubGenerator
       "social_security_tax", "medicare_tax", "additional_withholding"
     )
     amounts["additional_medicare_tax"] = payroll_item.additional_medicare_tax.to_d unless legacy || payroll_item.contractor?
-    [
+    facts = [
       pay_period.start_date, pay_period.end_date, pay_period.pay_date, payroll_item.check_date,
       PayrollPaymentLabel.statement_line(payroll_item), amounts, earnings, components
     ]
+    facts << loan_schedule_notes.fingerprint_facts if loan_schedule_notes&.any?
+    facts
   end
 
   def printed_ytd_facts(legacy:)
@@ -489,6 +493,9 @@ class PayStubGenerator
 
     statement_ytd_breakdown.deductions.each do |row|
       deductions_data << [ PayrollLabels.deduction(row), format_currency(row.current), format_currency(row.ytd) ]
+      loan_schedule_notes&.notes_for_row(row)&.each do |note_line|
+        deductions_data << [ "  #{note_line}", "", "" ]
+      end
     end
 
     deductions_data
@@ -515,6 +522,15 @@ class PayStubGenerator
         cells.padding = [ 2, 6 ]
         columns(1..2).align = :right
         row(-1).background_color = "F5F5F5"
+      end
+    end
+
+    if loan_schedule_notes&.statement_only_notes&.any?
+      pdf.move_down 3
+      pdf.font_size(8) do
+        loan_schedule_notes.statement_only_notes.each do |note|
+          note.fetch(:lines).each { |text| pdf.text text, color: "444444" }
+        end
       end
     end
 
@@ -723,6 +739,12 @@ class PayStubGenerator
 
   def statement_ytd_breakdown
     @statement_ytd_breakdown ||= PayrollStatementYtdBreakdown.new(payroll_item, sources: ytd_sources)
+  end
+
+  def loan_schedule_notes
+    return @loan_schedule_notes if defined?(@loan_schedule_notes)
+
+    @loan_schedule_notes = LoanSchedules::StatementText.for_payroll_item(payroll_item, breakdown: statement_ytd_breakdown)
   end
 
   # The same earlier and current paychecks as the statement's YTD rows.

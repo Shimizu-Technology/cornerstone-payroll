@@ -22,12 +22,14 @@ export function Frame({
   variant,
   companyName,
   siteName,
+  deviceName,
   onNotMe,
   children,
 }: {
   variant: FrameVariant;
   companyName?: string | null;
   siteName?: string | null;
+  deviceName?: string | null;
   onNotMe?: () => void;
   children: ReactNode;
 }): ReactElement {
@@ -37,6 +39,7 @@ export function Frame({
   const company = companyName?.trim() || '';
   const showWorker = variant === 'worker' && typeof onNotMe === 'function';
   const generic = variant === 'generic' || !company;
+  const subLabel = [siteName?.trim(), deviceName?.trim()].filter(Boolean).join(' · ');
   // The tenant logo only when the employee app found real branding (useBrand, 8.2).
   const logo = !generic && !brand.isFallback && brand.logoUrl ? brand.logoUrl : null;
 
@@ -55,7 +58,7 @@ export function Frame({
             </div>
             <div className="k-hdr-name">
               <b>{company}</b>
-              {siteName ? <> <span><span className="k-sep">· </span>{siteName}</span></> : null}
+              {subLabel ? <> <span><span className="k-sep">· </span>{subLabel}</span></> : null}
             </div>
           </>
         )}

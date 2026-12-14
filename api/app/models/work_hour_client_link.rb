@@ -15,6 +15,15 @@ class WorkHourClientLink < ApplicationRecord
   # Unlinking deactivates the row (keeping who linked it and when);
   # relinking reactivates the same row.
   scope :active, -> { where(active: true) }
+  # Active links profitability may use: to a live client of the organization,
+  # or to a customer it may count under (InvoiceRecipient.linkable_for_profitability).
+  # Any other link reads as not linked.
+  scope :reportable, lambda { |organization, finance_book|
+    active.where(organization_id: organization.id)
+          .where("company_id IS NULL OR company_id IN (?)", Company.where(organization_id: organization.id).live_payroll.select(:id))
+          .where("invoice_recipient_id IS NULL OR invoice_recipient_id IN (?)",
+                 InvoiceRecipient.linkable_for_profitability(organization, finance_book).select(:id))
+  }
 
   validates :tax_client_id, presence: true, uniqueness: { scope: :organization_id }
   validates :disposition, inclusion: { in: DISPOSITIONS }

@@ -94,6 +94,26 @@ RSpec.describe "Client profitability", type: :request do
     expect(AuditLog.where(action: "client_profitability#update_settings").count).to eq(1)
   end
 
+  it "never offers a Tax Practice invoice's fee line or recipient to a Payroll-only admin (#976)" do
+    book = organization.finance_books.find_by!(is_default: true)
+    profile = create(:invoice_billing_profile, organization: organization, finance_book: book)
+    customer = create(:invoice_recipient, company: nil, organization: organization, finance_book: book, name: "Visible Customer")
+    taxpayer = create(:invoice_recipient, company: nil, organization: organization, finance_book: book, tax_practice_origin: true,
+      name: "Taxpayer Sample")
+    [ [ customer, "Monthly Bookkeeping", false ], [ taxpayer, "Schedule C for Taxpayer Sample", true ] ].each do |recipient, label, tagged|
+      invoice = build(:invoice, company: nil, organization: organization, finance_book: book, invoice_billing_profile: profile,
+        invoice_recipient: recipient, tax_practice_origin: tagged)
+      invoice.line_items.build(line_kind: "service_fee", item_name: label, description: label, quantity: 1, rate: 100, position: 0)
+      invoice.save!
+    end
+
+    get "/api/v1/admin/client_profitability"
+    expect(response).to have_http_status(:ok)
+    expect(json.dig("options", "service_names")).to include("Monthly Bookkeeping")
+    expect(response.body).not_to include("Schedule C")
+    expect(response.body).not_to include("Taxpayer Sample")
+  end
+
   it "queues a refresh, refuses a second one while it runs, and reports its status" do
     allow(TaxWorkHours::Configuration).to receive(:current).and_return(connected)
     allow(PayrollBusinessClock).to receive(:today).and_return(Date.new(2026, 11, 21))
@@ -345,6 +365,33 @@ RSpec.describe "Client profitability", type: :request do
 
       get "/api/v1/admin/client_profitability", headers: org_header(organization)
       expect(json.dig("settings", "practice_company_id")).to eq(practice.id)
+    end
+  end
+
+  context "with the Tax Practice timekeeping master on (p4.05)" do
+    before do
+      allow(TaxWorkHours::Configuration).to receive(:current).and_return(connected)
+      ClientProfitabilitySetting.create!(organization: organization, practice_company: practice)
+      seed_hours
+      native_clock_master_on!(organization)
+    end
+
+    it "refuses a refresh from Tax and reserves nothing" do
+      post "/api/v1/admin/client_profitability/refresh", params: { from: "2026-10", through: "2026-10" }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(json["code"]).to eq("native_clock_master")
+      expect(WorkHourImport.where(status: %w[queued running])).to be_empty
+    end
+
+    it "lists each client and person with its native ID beside the legacy one" do
+      WorkHourRow.where(tax_client_id: 345).update_all(native_tax_client_id: 9345)
+      WorkHourRow.where(tax_user_id: 12).update_all(native_user_id: 900)
+
+      get "/api/v1/admin/client_profitability/links"
+      expect(response).to have_http_status(:ok)
+      expect(json["clients"].find { |client| client["tax_client_id"] == 345 }).to include("native_tax_client_id" => 9345)
+      expect(json["clients"].find { |client| client["tax_client_id"] == 777 }).to include("native_tax_client_id" => nil)
+      expect(json["staff"].find { |person| person["tax_user_id"] == 12 }).to include("native_user_id" => 900)
     end
   end
 end
