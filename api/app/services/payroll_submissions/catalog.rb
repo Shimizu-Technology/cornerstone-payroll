@@ -3,12 +3,10 @@
 module PayrollSubmissions
   # Which pay periods a company is offered for submissions.
   #
-  # The company's active pay schedule decides. With an anchored weekly or
-  # biweekly rule (or a semimonthly rule, which needs no anchor) periods are
-  # derived from the schedule. A manual schedule, or a biweekly one with no
-  # anchor date yet, offers the regular pay periods Cornerstone has created.
-  # Periods already used for a submission stay listed either way. Dates are
-  # never hard-coded per client.
+  # The company's active pay schedule decides. Weekly, anchored biweekly,
+  # and semimonthly rules can supply their own periods. Manual or incomplete
+  # rules offer the regular pay periods Cornerstone has created. Periods
+  # already used for a submission stay listed either way.
   class Catalog
     TIME_ZONE = "Pacific/Guam"
     DERIVED_PAST_PERIODS = 4
@@ -54,7 +52,8 @@ module PayrollSubmissions
       return false unless target
 
       case target.period_rule
-      when "weekly", "biweekly" then target.period_anchor_date.present?
+      when "weekly" then target.period_anchor_date.present? || (0..6).cover?(target.period_start_weekday)
+      when "biweekly" then target.period_anchor_date.present?
       when "semimonthly" then true
       when "semimonthly_nth_weekdays" then PaySchedule::NthWeekdayCalendar.configured?(target)
       else false
@@ -269,7 +268,9 @@ module PayrollSubmissions
       end
 
       length = target.period_rule == "weekly" ? 7 : 14
-      anchor = target.period_anchor_date
+      # A weekday fixes the start of every weekly cycle. Biweekly rules
+      # still need an anchor to identify which of the two weeks starts it.
+      anchor = target.period_anchor_date || (reference - ((reference.wday - target.period_start_weekday) % 7))
       current = anchor + (((reference - anchor).to_i / length).floor * length)
       (0..DERIVED_PAST_PERIODS).map do |offset|
         start_date = current - (offset * length)

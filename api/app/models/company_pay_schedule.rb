@@ -14,6 +14,7 @@ class CompanyPaySchedule < ApplicationRecord
   MAX_EXCEPTION_OFFSET_DAYS = 31
   PAYROLL_CUTOFF_DAYS_BEFORE = 7
   TIME_TRACKING_CUTOFF_RULES = %w[before_pay_date after_previous_regular_payday].freeze
+  MAX_TIME_TRACKING_CUTOFF_DAYS = 31
 
   belongs_to :company
   belongs_to :confirmed_by, class_name: "User", optional: true
@@ -40,7 +41,7 @@ class CompanyPaySchedule < ApplicationRecord
             numericality: { only_integer: true, greater_than_or_equal_to: 0, less_than_or_equal_to: 1_439 }
   validates :time_tracking_cutoff_rule, inclusion: { in: TIME_TRACKING_CUTOFF_RULES }
   validates :time_tracking_cutoff_days,
-            numericality: { only_integer: true, greater_than_or_equal_to: 0, less_than_or_equal_to: 31 }
+            numericality: { only_integer: true, greater_than_or_equal_to: 0, less_than_or_equal_to: MAX_TIME_TRACKING_CUTOFF_DAYS }
   # C-01 firm deadlines (payroll.firm_ops); nil uses PayrollOperationalDeadlines' defaults.
   validates :client_files_due_days_before_payday, :client_approval_due_days_before_payday,
             numericality: { only_integer: true, greater_than_or_equal_to: 0,

@@ -624,6 +624,7 @@ Rails.application.routes.draw do
         get "client_inbox/counts", to: "client_inbox#counts"
         get "client_inbox/hr_tasks", to: "client_inbox#hr_tasks"
         get "client_inbox/run_board", to: "client_inbox#run_board"
+        get "client_inbox/pay_period_readiness", to: "client_inbox#pay_period_readiness"
         resources :accounting_handoff_measurements, only: %i[index create destroy] do
           get :availability, on: :collection
         end

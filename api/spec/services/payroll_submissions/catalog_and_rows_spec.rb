@@ -47,6 +47,45 @@ RSpec.describe "Pay-period catalog and change rows" do
     end
   end
 
+  it "derives complete unanchored weekly cycles across the Guam year boundary" do
+    schedule = create(:company_pay_schedule, company: company, frequency: "weekly", period_rule: "weekly",
+      period_start_weekday: 0, period_anchor_date: nil, timezone: "Pacific/Guam",
+      effective_on: Date.new(2026, 12, 23), ends_on: Date.new(2027, 1, 11))
+    travel_to(Time.utc(2027, 1, 1, 14)) do # Jan 2 at midnight in Guam
+      catalog = PayrollSubmissions::Catalog.new(company: company)
+      expect(catalog.today).to eq(Date.new(2027, 1, 2))
+      expect(catalog.scheduled_cycles(schedule, from: Date.new(2026, 12, 23), through: Date.new(2027, 1, 11))
+        .map { |entry| [ entry.ref, entry.pay_date.iso8601 ] }).to eq([
+          %w[2026-12-27_2027-01-02 2027-01-07],
+          %w[2027-01-03_2027-01-09 2027-01-14]
+        ])
+      expect(catalog.next_scheduled_entry(on_or_after: schedule.effective_on).ref).to eq("2026-12-27_2027-01-02")
+      expect(catalog.open_for_files?(catalog.entries.sole)).to be(true)
+    end
+  end
+
+  it "keeps anchored weekly cycles on the original dates, including before the anchor" do
+    schedule = create(:company_pay_schedule, company: company, frequency: "weekly", period_rule: "weekly",
+      period_start_weekday: 1, period_anchor_date: Date.new(2027, 1, 4), effective_on: Date.new(2026, 12, 20))
+    catalog = PayrollSubmissions::Catalog.new(company: company, today: Date.new(2027, 1, 1))
+
+    expect(catalog.entries.first.ref).to eq("2026-12-28_2027-01-03")
+    schedule.period_start_weekday = nil
+    expect(catalog.scheduled_cycles(schedule, from: catalog.today, through: Date.new(2027, 1, 4)).map(&:ref))
+      .to eq(%w[2026-12-28_2027-01-03 2027-01-04_2027-01-10])
+  end
+
+  it "cannot derive an unanchored biweekly schedule or a weekly schedule missing both date inputs" do
+    catalog = PayrollSubmissions::Catalog.new(company: company, today: Date.new(2027, 1, 1))
+    biweekly = build(:company_pay_schedule, company: company, period_rule: "biweekly", period_start_weekday: 0, period_anchor_date: nil)
+    weekly = build(:company_pay_schedule, company: company, period_rule: "weekly", period_start_weekday: nil, period_anchor_date: nil)
+
+    [ biweekly, weekly ].each do |schedule|
+      expect(catalog.derivable?(schedule)).to be(false)
+      expect(catalog.scheduled_cycles(schedule, from: catalog.today, through: catalog.today)).to be_empty
+    end
+  end
+
   it "derives semimonthly periods from the schedule without an anchor" do
     persist_legacy_configuration(CompanyPaySchedule, company: company, frequency: "semimonthly", period_rule: "semimonthly",
       pay_date_rule: "semimonthly_15th_and_month_end", timezone: "Pacific/Guam", source: "operator_confirmed",

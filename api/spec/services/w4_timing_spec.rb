@@ -209,6 +209,18 @@ RSpec.describe W4Timing do
       expect(timing.default_target.pay_date).to eq(Date.new(2026, 12, 18))
     end
 
+    it "predicts a weekly apply-by payroll from the start weekday without an anchor" do
+      create(:company_pay_schedule, company: company, frequency: "weekly", period_rule: "weekly",
+        period_start_weekday: 0, period_anchor_date: nil, confirmed_by: actor)
+      result = timing("2026-12-10", first_w4: false)
+
+      expect(result).to be_predictable
+      expect(result.apply_by).to have_attributes(pay_date: Date.new(2027, 1, 14))
+      expect(result.apply_by.runs).to contain_exactly(have_attributes(
+        start_date: Date.new(2027, 1, 3), end_date: Date.new(2027, 1, 9), predicted?: true
+      ))
+    end
+
     it "predicts semimonthly apply-by payrolls across a February month end" do
       create(:company_pay_schedule, company: company, confirmed_by: actor)
       timing = timing("2027-01-25")

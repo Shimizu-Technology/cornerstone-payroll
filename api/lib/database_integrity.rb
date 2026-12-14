@@ -84,6 +84,7 @@ module DatabaseIntegrity
     **CertifiedPayrollGuards::PROJECT_TRIGGER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     **CertifiedPayrollGuards::WD_TRIGGER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     CertifiedPayrollGuards::TIME_ENTRY_TRIGGER_FUNCTION_NAME => CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    CertifiedPayrollGuards::CCPWR_TRIGGER_FUNCTION_NAME => CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     **CertifiedPayrollLineGuards::FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollLineGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
     TaxIntakeGuards::GUARD_FUNCTION_NAME => TaxIntakeGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     LegacyTaxIdMappingGuards::GUARD_FUNCTION_NAME => LegacyTaxIdMappingGuards::TRIGGER_FUNCTION_ATTRIBUTES,
@@ -198,6 +199,7 @@ module DatabaseIntegrity
       CertifiedPayrollGuards.project_schema_sql +
       CertifiedPayrollGuards.wd_schema_sql(schema) +
       CertifiedPayrollGuards.time_entry_schema_sql(schema) +
+      CertifiedPayrollGuards.ccpwr_schema_sql(schema) +
       CertifiedPayrollLineGuards.schema_sql(schema) +
       TaxIntakeGuards.schema_sql(schema, include_legacy_source_id: true) +
       LegacyTaxIdMappingGuards.schema_sql(schema) +

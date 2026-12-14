@@ -108,7 +108,10 @@ module Api
                 id: log.id,
                 reminder_type: log.reminder_type,
                 sent_at: log.sent_at,
-                recipients_snapshot: log.recipients_snapshot,
+                recipients_snapshot: log.delivered_recipients,
+                not_delivered_recipients: log.not_delivered_recipients,
+                delivery_unknown_recipients: log.delivery_unknown_recipients,
+                skipped_recipients: log.skipped_recipients,
                 expected_pay_date: log.expected_pay_date,
                 # The payday a files_due / approval_due reminder was sent for,
                 # kept even if the pay period's payday changes later.

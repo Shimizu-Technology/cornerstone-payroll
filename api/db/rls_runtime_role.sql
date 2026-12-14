@@ -12,6 +12,8 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.tax_audit_logs FROM payr
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.website_audit_logs FROM payroll_app;
 -- certified_payroll_rule_sets is read-only for the runtime role; new versions arrive by migration (CP-0.2).
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.certified_payroll_rule_sets FROM payroll_app;
+-- guam_ccpwr_schedules is read-only for the runtime role; new schedules arrive by migration (CP-4.1).
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.guam_ccpwr_schedules FROM payroll_app;
 -- tax_return_workflow_events is append-only for the runtime role: SELECT and INSERT only (#972).
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.tax_return_workflow_events FROM payroll_app;
 -- tax_return_consents are revoked, never deleted; payroll_app holds no DELETE (#974).

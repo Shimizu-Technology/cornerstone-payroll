@@ -84,6 +84,30 @@ RSpec.describe "Api::V1::Admin::PayScheduleSettings", type: :request do
     expect(company.company_workweeks.last.confirmed_by).to eq(admin_user)
   end
 
+  it "shows the next firm dates after saving a weekly rule without an anchor" do
+    allow(PayrollBusinessClock).to receive(:today).and_return(Date.new(2026, 8, 10))
+    CompanyModuleSwitch.create!(company: company, key: ModuleSwitch::FIRM_OPS_KEY, turned_on_at: Time.current, turned_on_by: admin_user)
+    put "/api/v1/admin/pay_schedule_settings", params: {
+      pay_schedule_settings: {
+        effective_on: "2026-08-09",
+        pay_schedule: {
+          frequency: "weekly", period_rule: "weekly", period_start_weekday: 0, period_anchor_date: nil,
+          pay_date_rule: "days_after_period_end", pay_date_offset_days: 6, timezone: "Pacific/Guam", notes: "Confirmed by client"
+        },
+        workweek: {
+          starts_on_weekday: 1, starts_at_minutes: 0, timezone: "Pacific/Guam", notes: "Confirmed by client"
+        }
+      }
+    }
+
+    expect(response).to have_http_status(:ok), response.body
+    settings = response.parsed_body.fetch("pay_schedule_settings")
+    expect(settings.fetch("pay_schedule")).to include("confirmation_status" => "confirmed", "period_anchor_date" => nil)
+    expect(settings.fetch("next_firm_schedule")).to include(
+      "start_date" => "2026-08-09", "end_date" => "2026-08-15", "pay_date" => "2026-08-21"
+    )
+  end
+
   describe "confirming just the workweek for a past draft" do
     let(:period_start) { Date.new(2026, 8, 2) }
     let!(:legacy_workweek) do

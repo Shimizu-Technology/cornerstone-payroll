@@ -421,4 +421,61 @@ module CertifiedPayrollGuards
   def self.drop_time_entry_sql
     "DROP FUNCTION IF EXISTS #{TIME_ENTRY_TRIGGER_FUNCTION_NAME}();"
   end
+
+  CCPWR_TABLE = "guam_ccpwr_schedules"
+  CCPWR_TRIGGER_FUNCTION_NAME = "protect_guam_ccpwr_schedules"
+
+  # guam_ccpwr_schedules (CP-4.1) is append-only global reference data, matching
+  # certified_payroll_rule_sets: a biennial GDOL update is a new version, never
+  # an edit, because frozen calculation lines record the schedule row used. The
+  # only change allowed after insert is closing an open-ended version once
+  # (effective_to from NULL to a date); every other column must stay as it was.
+  # Rows are never deleted or truncated. PUBLIC holds nothing and payroll_app
+  # holds SELECT only; new schedules arrive by migration as the owner role.
+  def self.ccpwr_schema_sql(schema)
+    target = PG::Connection.quote_ident(schema)
+    <<~SQL
+      CREATE OR REPLACE FUNCTION #{CCPWR_TRIGGER_FUNCTION_NAME}()
+      RETURNS trigger
+      LANGUAGE plpgsql
+      SET search_path = pg_catalog, pg_temp
+      AS $$
+      BEGIN
+        IF TG_OP = 'UPDATE' AND OLD.effective_to IS NULL AND NEW.effective_to IS NOT NULL
+          AND (to_jsonb(NEW) - 'effective_to' - 'updated_at') = (to_jsonb(OLD) - 'effective_to' - 'updated_at') THEN
+          RETURN NEW;
+        END IF;
+        RAISE EXCEPTION 'guam_ccpwr_schedules are append-only; add a new version instead'
+          USING ERRCODE = 'check_violation';
+      END;
+      $$;
+
+      DROP TRIGGER IF EXISTS guam_ccpwr_schedules_append_only ON #{CCPWR_TABLE};
+      CREATE TRIGGER guam_ccpwr_schedules_append_only
+        BEFORE UPDATE OR DELETE ON #{CCPWR_TABLE}
+        FOR EACH ROW EXECUTE FUNCTION #{CCPWR_TRIGGER_FUNCTION_NAME}();
+
+      DROP TRIGGER IF EXISTS guam_ccpwr_schedules_no_truncate ON #{CCPWR_TABLE};
+      CREATE TRIGGER guam_ccpwr_schedules_no_truncate
+        BEFORE TRUNCATE ON #{CCPWR_TABLE}
+        FOR EACH STATEMENT EXECUTE FUNCTION #{CCPWR_TRIGGER_FUNCTION_NAME}();
+
+      REVOKE ALL ON TABLE #{target}.#{CCPWR_TABLE} FROM PUBLIC;
+
+      DO $guam_ccpwr_schedules_grants$
+      BEGIN
+        IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'payroll_app') THEN
+          REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE #{target}.#{CCPWR_TABLE} FROM payroll_app;
+          GRANT SELECT ON TABLE #{target}.#{CCPWR_TABLE} TO payroll_app;
+        END IF;
+      END;
+      $guam_ccpwr_schedules_grants$;
+    SQL
+  end
+
+  def self.drop_ccpwr_sql
+    <<~SQL
+      DROP FUNCTION IF EXISTS #{CCPWR_TRIGGER_FUNCTION_NAME}();
+    SQL
+  end
 end
