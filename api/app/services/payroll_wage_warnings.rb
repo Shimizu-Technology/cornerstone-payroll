@@ -13,8 +13,23 @@ class PayrollWageWarnings
   # configured or recorded weekly hours, when higher) is not flagged.
   PLAUSIBLE_WEEKLY_HOURS = 60
 
+  FEDERAL_MINIMUM_WAGES = Rails.application.config_for(:federal_minimum_wages).to_h
+    .map { |date, amount| [ Date.iso8601(date.to_s), BigDecimal(amount) ] }.sort.freeze
+
   def self.floor_on(date)
     MINIMUM_WAGES.reverse_each.find { |effective_on, _| effective_on <= date }&.last
+  end
+
+  def self.federal_floor_on(date)
+    FEDERAL_MINIMUM_WAGES.reverse_each.find { |effective_on, _| effective_on <= date }&.last
+  end
+
+  # The higher of the Guam and federal minimum on the date, or nil when either
+  # isn't on file (certified lines fail closed on an unknown floor).
+  def self.effective_floor_on(date)
+    guam = floor_on(date)
+    federal = federal_floor_on(date)
+    [ guam, federal ].max if guam && federal
   end
 
   def self.salary_rate(pay_rate:, salary_type:, frequency:, covered_hours:, override: nil)
@@ -85,12 +100,15 @@ class PayrollWageWarnings
   def minimum_wage_warnings
     # Compensation for a run resolves at the end of its earning period.
     floor = self.class.floor_on(@period.end_date)
-    return [] unless floor
-
     items = @period.payroll_items.reject { |item| item.correction_entry? || item.timekeeping_source == "correction_reference" }
+    certified = PayrollItemCertifiedLine.where(payroll_item_id: items.map(&:id)).in_line_order.group_by(&:payroll_item_id)
+    certified_warnings = certified_minimum_wage_warnings(items.select { |item| certified.key?(item.id) }, certified)
+    return certified_warnings unless floor
+
+    items = items.reject { |item| certified.key?(item.id) }
     ActiveRecord::Associations::Preloader.new(records: items, associations: :employee).call
     profiles = preload_salary_context(items)
-    items.sort_by(&:id).flat_map do |item|
+    ordinary_warnings = items.sort_by(&:id).flat_map do |item|
       rates(item, profiles[item.employee_id]).filter_map do |rate_id, label, rate|
         if rate.nil? && rate_id == "salary"
           next if salary_clears_floor?(item, profiles[item.employee_id], floor)
@@ -103,7 +121,32 @@ class PayrollWageWarnings
         warning("minimum_wage", [ @period.start_date, @period.end_date, item.employee_id, rate_id, rate.to_s("F"), floor.to_s("F") ],
                 "#{item.employee.full_name} (#{label}): \$#{money(rate)}/hr is below Guam’s \$#{money(floor)}/hr minimum (22 GCA § 3105). Tips do not count toward this floor.")
       end
-    end.uniq { |entry| entry.fetch(:key) }
+    end
+    certified_warnings + ordinary_warnings.uniq { |entry| entry.fetch(:key) }
+  end
+
+  # A delegated certified paycheck pays each line's applied basic rate, so
+  # each line is checked against the higher of the Guam and federal minimum on
+  # its own work date (docs/certified-payroll/CALCULATION_DESIGN.md §5.4 F6),
+  # instead of the paycheck rate against the Guam floor at period end.
+  def certified_minimum_wage_warnings(items, lines_by_item)
+    ActiveRecord::Associations::Preloader.new(records: items, associations: :employee).call
+    items.sort_by(&:id).flat_map do |item|
+      lines_by_item.fetch(item.id).filter_map do |line|
+        date = line.work_date
+        floor = self.class.effective_floor_on(date)
+        unless floor
+          next warning("minimum_wage_unchecked", [ date, item.employee_id, line.id ],
+            "#{item.employee.full_name}: Couldn't check minimum wage for certified hours on #{date.iso8601}; the minimum wage for that date isn't on file.")
+        end
+        rate = line.applied_basic_rate.to_d
+        next unless rate < floor
+
+        warning("minimum_wage", [ date, item.employee_id, line.time_entry_id, rate.to_s("F"), floor.to_s("F") ],
+          "#{item.employee.full_name} (certified hours on #{date.iso8601}): \$#{money(rate)}/hr is below the \$#{money(floor)}/hr " \
+          "minimum wage (22 GCA § 3105; 29 U.S.C. § 206). Tips do not count toward this floor.")
+      end
+    end
   end
 
   # A bonus, commission or back-pay payment with no regular paycheck this

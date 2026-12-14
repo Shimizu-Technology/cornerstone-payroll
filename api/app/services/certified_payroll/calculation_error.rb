@@ -8,11 +8,4 @@ module CertifiedPayroll
   # replaces certified pay with the switch off (docs/certified-payroll/
   # CALCULATION_DESIGN.md §1.3-§1.5). The message names the worker and the fix.
   class CalculationError < StandardError; end
-
-  module_function
-
-  # "June 8, 2026", the date format certified messages use.
-  def long_date(date)
-    date.strftime("%B %-d, %Y")
-  end
 end

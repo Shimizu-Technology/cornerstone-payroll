@@ -49,7 +49,11 @@ module ModuleSwitch
   # paycheck, rollback, and demo-seed transaction entry before PayPeriod locks.
   # payroll.firm_ops is included so fulfillment step generation reads a
   # switch state that a concurrent turn-off cannot change underneath it.
+  # payroll.certified_payroll is included so the certified money gate reads a
+  # switch state a turn-off can't change during approve or commit
+  # (docs/certified-payroll/CALCULATION_DESIGN.md D5, §2.2).
   PAYROLL_LIFECYCLE_LOCK_KEYS = [
+    CERTIFIED_PAYROLL_KEY,
     FILING_CORRECTIONS_AND_NOTICES_KEY,
     FIRM_OPS_KEY,
     LOAN_DEDUCTION_SCHEDULES_KEY

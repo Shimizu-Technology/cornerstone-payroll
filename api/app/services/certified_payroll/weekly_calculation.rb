@@ -61,7 +61,7 @@ module CertifiedPayroll
         classification: entry.classification, work_date: entry.work_date, employee_base_rate: choice.rate, hours: entry.hours_worked)
       [ result, choice ]
     rescue RateResolver::Error => error
-      where = [ @employee.full_name, CertifiedPayroll.long_date(entry.work_date), entry.classification&.name ].compact.join(", ")
+      where = [ @employee.full_name, CertifiedPayroll::LongDate.call(entry.work_date), entry.classification&.name ].compact.join(", ")
       raise error.class, "#{where}: #{error.message}"
     end
 

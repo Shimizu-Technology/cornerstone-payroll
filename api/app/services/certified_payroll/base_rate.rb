@@ -32,7 +32,7 @@ module CertifiedPayroll
       require_hourly!(date)
       choice = rate_id ? recorded(date, rate_id) : fallback(date)
       unless choice.rate&.positive?
-        raise CalculationError, "#{name}'s pay rate on #{CertifiedPayroll.long_date(date)} is missing or zero. " \
+        raise CalculationError, "#{name}'s pay rate on #{CertifiedPayroll::LongDate.call(date)} is missing or zero. " \
           "Set the rate before calculating certified hours."
       end
 
@@ -44,7 +44,7 @@ module CertifiedPayroll
       return if compensation.employment_type == "hourly" && compensation.hourly_pay_basis?
 
       basis = compensation.employment_type == "contractor" ? "as a contractor" : "salary"
-      raise CalculationError, "#{name} was paid #{basis} on #{CertifiedPayroll.long_date(date)}. " \
+      raise CalculationError, "#{name} was paid #{basis} on #{CertifiedPayroll::LongDate.call(date)}. " \
         "Certified hours can only be paid on dates the worker is paid hourly."
     end
 
@@ -54,7 +54,7 @@ module CertifiedPayroll
 
       version = employee.wage_rates_on(date, include_inactive: true).find { |rate| rate.id == rate_id }
       unless version&.active?
-        raise CalculationError, "#{name}'s pay rate #{row.label} isn't in effect on #{CertifiedPayroll.long_date(date)}. " \
+        raise CalculationError, "#{name}'s pay rate #{row.label} isn't in effect on #{CertifiedPayroll::LongDate.call(date)}. " \
           "Choose a pay rate in effect that day."
       end
 
@@ -73,12 +73,12 @@ module CertifiedPayroll
           label: rates.first.label)
       end
       if rates.none?
-        raise CalculationError, "#{name}'s pay rate on #{CertifiedPayroll.long_date(date)} is missing or zero. " \
+        raise CalculationError, "#{name}'s pay rate on #{CertifiedPayroll::LongDate.call(date)} is missing or zero. " \
           "Set the rate before calculating certified hours."
       end
 
       listed = rates.map { |rate| "#{rate.label} #{format('%.2f', rate.rate.to_d)}" }.join(", ")
-      raise CalculationError, "Choose which pay rate applies to #{name}'s certified hours on #{CertifiedPayroll.long_date(date)} (#{listed})."
+      raise CalculationError, "Choose which pay rate applies to #{name}'s certified hours on #{CertifiedPayroll::LongDate.call(date)} (#{listed})."
     end
 
     def decimal(value)
