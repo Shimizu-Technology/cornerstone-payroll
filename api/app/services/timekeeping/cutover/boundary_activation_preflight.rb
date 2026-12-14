@@ -613,14 +613,15 @@ module Timekeeping
 
       def evaluate_phone_clock_and_kiosk_readiness
         phone_clock_allowed = ModuleSwitch.key_allowed_for_company?(company, Timekeeping::PhoneClock::SWITCH_KEY)
-        open_switch = CompanyModuleSwitch.open.find_by(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
-        switch_effective_open = phone_clock_allowed && open_switch.present?
+        # The effective activation only: a real company's pre-GA or out-of-rehearsal row is inert (ModuleSwitch.inert_activation?).
+        open_switch_id = ModuleSwitch.open_activation_id(company, Timekeeping::PhoneClock::SWITCH_KEY)
+        switch_effective_open = phone_clock_allowed && open_switch_id.present?
         portal_enabled = EmployeeAccountLink.portal_enabled_for?(company, retire_windows: false)
         active_sites = TimekeepingSite.active.where(company_id: company.id).order(:id).pluck(:id)
 
         usable_devices = if switch_effective_open
           TimekeepingKioskDevice.paired
-            .where(company_id: company.id, module_switch_id: open_switch.id, site_id: active_sites)
+            .where(company_id: company.id, module_switch_id: open_switch_id, site_id: active_sites)
             .where("expires_at > ?", now)
             .order(:id)
             .pluck(:id)
@@ -646,7 +647,7 @@ module Timekeeping
 
         blockers = []
         blockers << "phone_clock_not_enabled_for_company" unless phone_clock_allowed
-        blockers << "phone_clock_switch_off" unless open_switch
+        blockers << "phone_clock_switch_off" unless open_switch_id
         blockers << "employee_portal_disabled" unless portal_enabled
         blockers << "no_eligible_phone_clock_workers" if phone_worker_ids.empty?
         blockers << "no_active_timekeeping_sites" if active_sites.empty?
@@ -661,7 +662,7 @@ module Timekeeping
           "blockers" => blockers,
           "phone_clock_allowed_for_company" => phone_clock_allowed,
           "phone_clock_switch_open" => switch_effective_open,
-          "phone_clock_module_switch_id" => open_switch&.id,
+          "phone_clock_module_switch_id" => open_switch_id,
           "employee_portal_enabled" => portal_enabled,
           "eligible_phone_clock_worker_count" => phone_worker_ids.size,
           "active_site_count" => active_sites.size,
@@ -1216,8 +1217,10 @@ module Timekeeping
           return failed_scenario("phone_clock_not_enabled_for_company")
         end
 
-        open_switch = CompanyModuleSwitch.open.find_by(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
-        return failed_scenario("phone_clock_switch_off") unless open_switch
+        open_switch_id = ModuleSwitch.open_activation_id(company, Timekeeping::PhoneClock::SWITCH_KEY)
+        return failed_scenario("phone_clock_switch_off") unless open_switch_id
+
+        open_switch = CompanyModuleSwitch.find(open_switch_id)
 
         unless EmployeeAccountLink.portal_enabled_for?(company, retire_windows: false)
           return failed_scenario("employee_portal_disabled")
@@ -1237,7 +1240,7 @@ module Timekeeping
 
         active_site_ids = TimekeepingSite.active.where(company_id: company.id).order(:id).pluck(:id)
         kiosk_device = TimekeepingKioskDevice.paired
-          .where(company_id: company.id, module_switch_id: open_switch.id, site_id: active_site_ids)
+          .where(company_id: company.id, module_switch_id: open_switch_id, site_id: active_site_ids)
           .where("expires_at > ?", Time.current)
           .order(:id)
           .first

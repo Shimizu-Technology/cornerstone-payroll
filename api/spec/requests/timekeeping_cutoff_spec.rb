@@ -269,6 +269,10 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.dig("cutoff_notice", "acknowledged")).to be(true)
 
+      get "/api/v1/employee/clock", headers: phone_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["cutoff_controls_enabled"]).to be(true)
+
       get "/api/v1/employee/clock/cutoff_notice", headers: phone_headers
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body["cutoff_notice"]).to include("notice_id" => notice["notice_id"], "acknowledged" => true)
@@ -340,8 +344,10 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
 
       get "/api/v1/employee/clock/cutoff_notice", headers: phone_headers
       expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
       get "/api/v1/employee/clock", headers: phone_headers
       expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["cutoff_controls_enabled"]).to be(false)
     end
   end
 end

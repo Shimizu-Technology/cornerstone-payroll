@@ -618,8 +618,10 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
       end
     end
 
-    it "Finding 2 & 3: on a live company with real AIRE source on main (without p3.16), exercises real AirePayrollEvents::Receiver, refuses ineligible phone clock, and marks p3.16 fence scenarios blocked_pending_p3_16_fence" do
-      configure_company!(live_company, target_admin: live_admin, target_employee: live_employee, target_worker: live_worker)
+    it "Finding 2 & 3: on a live company with real AIRE source on main (without p3.16), exercises real AirePayrollEvents::Receiver, refuses a Phone clock that was never turned on, and marks p3.16 fence scenarios blocked_pending_p3_16_fence" do
+      # Phone clock is generally available, so a live company is eligible for it but stays off until an admin turns it on.
+      configure_company!(live_company, target_admin: live_admin, target_employee: live_employee, target_worker: live_worker,
+        turn_on_switch: false)
       TenantScope.with_company(live_company.id) do
         create(:time_tracking_source, company: live_company, source_type: "aire_services",
           shared_secret: "p403-live-secret", cutoff_enforcement_starts_on: Date.new(2026, 12, 1), active: true)
@@ -633,11 +635,11 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
       expect(packet["live_activation_ready"]).to be(false)
       expect(packet["rehearsal_proof"]["fence_mode"]).to eq("blocked_pending_p3_16_fence")
 
-      # Live company cannot bypass ModuleSwitch demo gate for PhoneClock/Kiosk.
+      # A live company can't be exercised through Phone clock/Kiosk until its switch is really on.
       expect(scenarios["phone_and_kiosk_boundary_acceptance"]).to include(
         "passed" => false,
         "status" => "failed",
-        "code" => "phone_clock_not_enabled_for_company"
+        "code" => "phone_clock_switch_off"
       )
 
       # Missing p3.16 fence reports blocked_pending_p3_16_fence rather than faking passes.
@@ -674,6 +676,15 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
 
       serialized = JSON.generate(packet)
       expect(serialized).not_to include("Maria", "Santos", "maria.santos.secret", "p403-live-secret", live_company.name)
+    end
+
+    it "treats a live company's pre-GA Phone clock row as off, cleanly, instead of exercising the real services" do
+      configure_company!(live_company, target_admin: live_admin, target_employee: live_employee, target_worker: live_worker)
+      expect(ModuleSwitch.on?(live_company, Timekeeping::PhoneClock::SWITCH_KEY)).to be(false)
+
+      result = build_preflight(live_company).rehearse_boundary!
+      boundary = result.evidence_packet["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]
+      expect(boundary).to include("passed" => false, "status" => "failed", "code" => "phone_clock_switch_off")
     end
   end
 

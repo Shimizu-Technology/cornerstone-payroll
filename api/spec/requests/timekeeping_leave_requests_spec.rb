@@ -712,15 +712,23 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
   end
 
   describe "dark merge" do
-    # Phone clock general availability lifts the demo-only rule on the switch
-    # itself. Leave requests stay demo-only on their own.
+    # Phone clock is generally available (#1308): a real company opens it through
+    # the go-live gates (wording approval, confirmed workweek, readiness results).
+    # Leave requests stay demo-only on their own.
     def open_phone_clock_for_real_company!
-      allow(ModuleSwitch).to receive(:demo_only_key?).and_call_original
-      allow(ModuleSwitch).to receive(:demo_only_key?).with(Timekeeping::PhoneClock::SWITCH_KEY).and_return(false)
+      claims = { "sub" => "user_lv_admin", "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true }
+      readiness = ModuleSwitch::CHECKS.fetch(ModuleSwitch::PHONE_CLOCK_KEY).transform_values { "Verified fixture" }
       TenantScope.with_company(real_company.id) do
-        CompanyModuleSwitch.create!(company: real_company, key: Timekeeping::PhoneClock::SWITCH_KEY,
-          turned_on_at: Time.current, turned_on_by: org_admin)
+        Timekeeping::PolicySettings.record_wording_approval!(company: real_company, actor: org_admin, note: "Client approved the wording",
+          expected_version: Timekeeping::PolicySettings.for(real_company).version)
+        CompanyWorkweek.create!(
+          company: real_company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
+          effective_on: Date.new(2026, 1, 1), source: "operator_confirmed", confirmation_status: "confirmed",
+          confirmed_by: org_admin, confirmed_at: Time.current, notes: "Confirmed Sunday Guam workweek"
+        )
+        ModuleSwitch.turn_on!(real_company, ModuleSwitch::PHONE_CLOCK_KEY, actor: org_admin, expected_id: nil, checks: readiness, session_claims: claims)
       end
+      expect(real_company.demo?).to be(false)
       expect(ModuleSwitch.on?(real_company, Timekeeping::PhoneClock::SWITCH_KEY)).to be(true)
     end
 
@@ -784,11 +792,6 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
       real_worker = create(:user, role: :portal_employee, organization: organization, company: real_company, clerk_id: "user_lv_real_row")
       real_link = EmployeeAccountLink.create!(user: real_worker, company: real_company, employee: real_employee, status: "active")
       enable_employee_app!(real_company)
-      CompanyWorkweek.create!(
-        company: real_company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
-        effective_on: Date.new(2026, 1, 1), source: "operator_confirmed", confirmation_status: "confirmed",
-        confirmed_by: org_admin, confirmed_at: Time.current, notes: "Confirmed Sunday Guam workweek"
-      )
 
       # A leave row that exists anyway (the write paths refuse, so it is built directly).
       subject_id = TenantScope.with_company(real_company.id) do

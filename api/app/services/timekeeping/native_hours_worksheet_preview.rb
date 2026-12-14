@@ -11,7 +11,7 @@ module Timekeeping
   #
   # Invariants:
   # - Single atomic transaction holding canonical fences throughout:
-  #   Organization (FOR SHARE) -> Company (FOR SHARE, demo-only) ->
+  #   Organization (FOR SHARE) -> Company (FOR SHARE) ->
   #   ModuleSwitch.with_open! (FOR SHARE) -> Employees (FOR SHARE, ordered by id) ->
   #   User & CompanyAssignment & Reviewer grants (FOR SHARE) ->
   #   TimekeepingClockSubjects (FOR UPDATE when persist: true, FOR SHARE when read-only,
@@ -201,7 +201,7 @@ module Timekeeping
           "preview_only" => true,
           "payable" => false,
           "authority_level" => "preview_only",
-          "demo_only" => true,
+          "demo_only" => locked_company.demo?,
           "persisted" => persist,
           "company_id" => locked_company.id,
           "pay_period_id" => pay_period.id,

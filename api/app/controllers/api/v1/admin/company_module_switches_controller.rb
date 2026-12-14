@@ -128,8 +128,8 @@ module Api
               parent = ModuleSwitch::PARENTS[key]
               readiness = RemittanceEstimateReadiness.new(company: @module_company).status if !practice && key == RemittanceEstimateReadiness::KEY
               missed_tasks = HrTaskSources.missed_while_on(@module_company.id, key: key) if !practice && rows.any? && hr_catch_up_keys.include?(key)
-              on = rows.first&.open? == true
-              parent_on = parent.nil? || histories.fetch(parent).first&.open? == true
+              on = open_and_effective?(rows.first)
+              parent_on = parent.nil? || open_and_effective?(histories.fetch(parent).first)
               blocker = readiness&.fetch(:activation_blocker) || activation_blocker_for(key, practice: practice, w4_readiness: w4_readiness)
               {
                 key: key, label: ModuleSwitch::LABELS.fetch(key), on: on, latest_id: rows.first&.id,
@@ -151,6 +151,11 @@ module Api
               { key: key, on: false, **entitlements.switch_status(key, on: false, readiness_pending: true) }
             end
           }
+        end
+
+        # A real company's Phone clock row without go-live results is inert, so it reads as off.
+        def open_and_effective?(activation)
+          activation&.open? == true && !ModuleSwitch.inert_activation?(@module_company, activation)
         end
 
         def forthcoming_switch_keys
@@ -188,9 +193,13 @@ module Api
           return "PTO handoff requires an effective payroll PTO setting." if key == "hr.pto_handoff"
           return if practice
           return ModuleSwitch.demo_only_blocker(key) if ModuleSwitch.demo_only_refused?(@module_company, key)
-          if key == Timekeeping::PhoneClock::SWITCH_KEY && !@module_company.demo? &&
-              !Timekeeping::PolicySettings.for(@module_company).kiosk_wording_approved?
-            return Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER
+          if key == ModuleSwitch::PHONE_CLOCK_KEY
+            if !@module_company.demo? && !Timekeeping::PolicySettings.for(@module_company).kiosk_wording_approved?
+              return Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER
+            end
+
+            blocker = ModuleSwitch.phone_clock_single_clock_blocker(@module_company)
+            return blocker if blocker
           end
           if ModuleSwitch::NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && @module_company.legacy_demo?
             return ModuleSwitch::NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR

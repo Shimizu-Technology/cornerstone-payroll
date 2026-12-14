@@ -1574,10 +1574,18 @@ module Api
           HoursSources::Configuration.new(pay_period.company).payload(primary: source) if source.present?
         end
 
+        # Display reads of module switches share one query per company for the request, so a
+        # detail read doesn't ask once per key (the detail query count is bounded in its spec).
+        def module_switch_on?(company, key)
+          @open_module_switches ||= {}
+          activations = @open_module_switches[company.id] ||= ModuleSwitch.open_activations(company)
+          ModuleSwitch.on_among?(company, key, activations)
+        end
+
         def native_hours_preview_available?(pay_period)
           company = pay_period.company
-          return false unless company&.demo?
-          return false unless ModuleSwitch.on?(company, Timekeeping::NativeHoursWorksheetPreview::SWITCH_KEY)
+          return false unless company&.active? && company.operating? && !company.practice_copy?
+          return false unless module_switch_on?(company, Timekeeping::NativeHoursWorksheetPreview::SWITCH_KEY)
           return false unless Timekeeping::ShiftReview.can_review_company?(
             user: current_user,
             company: company,
@@ -1589,9 +1597,10 @@ module Api
           Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: current_user).any?
         end
 
-        # Payroll time can pay this run only with dated pay authorization.
+        # Payroll time can pay this run only with dated pay authorization, and only at a
+        # demo company (p2.11): the hours preview is open to real companies, paying from it is not.
         def native_time_pay_available?(pay_period)
-          native_hours_preview_available?(pay_period) &&
+          pay_period.company&.demo? == true && native_hours_preview_available?(pay_period) &&
             NativeTimePayAuthorization.covering(pay_period.company_id, pay_period.start_date, pay_period.end_date).present?
         end
 
@@ -1811,7 +1820,7 @@ module Api
           elsif !list
             json[:wage_warnings] = wage_warnings_for(pay_period)
           end
-          json.merge!(PayPeriodWorksheetDrafts.json(pay_period, firm_ops_on: ModuleSwitch.on?(pay_period.company, ModuleSwitch::FIRM_OPS_KEY))) unless list
+          json.merge!(PayPeriodWorksheetDrafts.json(pay_period, firm_ops_on: module_switch_on?(pay_period.company, ModuleSwitch::FIRM_OPS_KEY))) unless list
 
           json
         end

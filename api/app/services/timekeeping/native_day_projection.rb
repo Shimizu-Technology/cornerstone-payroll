@@ -9,7 +9,9 @@ module Timekeeping
   # key and `native_clock` source marker.
   #
   # Invariants:
-  # - Demo-only and gated behind ModuleSwitch `timekeeping.phone_clock`.
+  # - Gated behind ModuleSwitch `timekeeping.phone_clock` (off by default; real
+  #   companies turn it on once its go-live gates pass). Preview only: payable
+  #   native hours stay demo-only (NativePayApply, NativePayOwnership).
   # - Canonical lock hierarchy (matches #914 ShiftReview and PhoneClock):
   #   Organization (FOR SHARE) -> Company (FOR SHARE) ->
   #   ModuleSwitch.with_open! (FOR SHARE) -> Employee (FOR SHARE, ordered by id) ->
@@ -58,8 +60,7 @@ module Timekeeping
             locked_company = Company.lock("FOR SHARE").find(company.id)
             unless locked_company.organization_id == locked_organization.id &&
                 locked_organization.active? && locked_company.active? &&
-                locked_company.operating? && !locked_company.practice_copy? &&
-                locked_company.demo?
+                locked_company.operating? && !locked_company.practice_copy?
               raise Timekeeping::ShiftReview::ForbiddenError
             end
 

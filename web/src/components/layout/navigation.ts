@@ -158,6 +158,8 @@ export interface NavigationCompany {
   timekeeping_used?: boolean;
   /** Staff only: the phone clock is switched on for this client right now. */
   phone_clock_on?: boolean;
+  /** Staff only: this client is its organization's practice company, the only one with practice choices and Tax time history. */
+  timekeeping_practice_company?: boolean;
   manage_client_timekeeping?: boolean;
   /** Staff only: this client has an active AIRE connection. */
   aire_source_active?: boolean;
@@ -289,11 +291,24 @@ const isDemoCompanyStaff = (ctx: NavigationContext) =>
   Boolean(ctx.activeCompanyId) && ctx.activeCompany?.demo === true && !ctx.isClient;
 
 /**
- * The timekeeping pages, for a demo client whose phone clock has been on (its history stays
- * reviewable after it's turned off). A missing hint leaves them visible.
+ * The timekeeping pages, for a client whose phone clock has been on (its history stays
+ * reviewable after it's turned off). A demo client with no hint still sees them; a real
+ * client needs the server's hint, so the pages stay hidden until Phone clock is turned on.
  */
-const usesTimekeeping = (ctx: NavigationContext) =>
-  permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.activeCompany?.timekeeping_used !== false;
+const usesTimekeeping = (ctx: NavigationContext) => {
+  if (!permitsTimekeeping(ctx) || !ctx.activeCompanyId || ctx.isClient) return false;
+  return ctx.activeCompany?.demo === true
+    ? ctx.activeCompany?.timekeeping_used !== false
+    : ctx.activeCompany?.timekeeping_used === true;
+};
+
+/**
+ * Client & task choices and Tax time history answer only the organization's practice company, so an
+ * ordinary real client never sees them. A demo client keeps them (demo fixtures stand in for the practice).
+ */
+const usesPracticeTime = (ctx: NavigationContext) =>
+  usesTimekeeping(ctx) &&
+  (ctx.activeCompany?.demo === true || ctx.activeCompany?.timekeeping_practice_company === true);
 
 const managesClientTime = (ctx: NavigationContext) =>
   ctx.isClient && ctx.user?.client_access_level === 'manager' &&
@@ -837,7 +852,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
       ctx.activeCompanyId
         ? `/companies/${ctx.activeCompanyId}/timekeeping-practice-choices`
         : '/timekeeping-practice-choices',
-    visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientAdministration,
+    visible: (ctx) => usesPracticeTime(ctx) && ctx.canManageClientAdministration,
     icon: ListTree,
     keywords: ['timekeeping', 'practice', 'clients', 'categories', 'tasks', 'choices'],
   },
@@ -852,7 +867,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
       ctx.activeCompanyId
         ? `/companies/${ctx.activeCompanyId}/timekeeping-staff-time-history`
         : '/timekeeping-staff-time-history',
-    visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientAdministration,
+    visible: (ctx) => usesPracticeTime(ctx) && ctx.canManageClientAdministration,
     icon: FolderClock,
     keywords: ['timekeeping', 'tax', 'history', 'import', 'reconcile', 'staff time'],
   },

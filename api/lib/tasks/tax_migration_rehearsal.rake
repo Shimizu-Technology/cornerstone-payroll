@@ -77,6 +77,54 @@ namespace :operations do
       abort "Tax migration rehearsal failed: see the report above." unless report.ok?
     end
 
+    # Turns Phone clock on for the organization's practice company in the
+    # isolated Oregon rehearsal, which has no live Clerk session to verify a
+    # second factor with. ModuleSwitch.turn_on_for_rehearsal! does it only for
+    # that company, only while RehearsalDeployment.rehearsal_time_history_allowed?
+    # holds, and keeps the plan, wording approval and single-clock gates. Production
+    # and every other company keep the second factor. Run it before
+    # rehearse_time_history.
+    #
+    # Required ENV: what rehearse_time_history reads (PRODUCTION_DATABASE_HOSTS,
+    # ORGANIZATION_ID, OPERATOR_USER_ID). Prints a counts-only JSON line.
+    desc "Turn Phone clock on for the practice company in the isolated Oregon rehearsal (p4.07)"
+    task enable_rehearsal_phone_clock: :environment do
+      loggers = [ Rails.logger, ActiveRecord::Base.logger, ActiveJob::Base.logger ]
+      stderr = ActiveSupport::Logger.new($stderr, level: Rails.logger&.level || :info)
+      Rails.logger = ActiveRecord::Base.logger = ActiveJob::Base.logger = stderr
+      begin
+        TaxMigration::RehearsalRunner.preflight!(ENV)
+        abort "Rehearsal Phone clock needs PRODUCTION_DATABASE_HOSTS, ORGANIZATION_ID, OPERATOR_USER_ID" if
+          %w[PRODUCTION_DATABASE_HOSTS ORGANIZATION_ID OPERATOR_USER_ID].any? { |name| ENV[name].to_s.strip.blank? }
+        unless RehearsalDeployment.rehearsal_time_history_allowed?(env: ENV)
+          abort "Rehearsal Phone clock refused (TaxMigration::Refused): the rehearsal must run isolated, with PRODUCTION_DATABASE_HOSTS set and no Payroll database on it"
+        end
+
+        organization = Organization.find_by(id: Integer(ENV.fetch("ORGANIZATION_ID"), exception: false))
+        operator = User.find_by(id: Integer(ENV.fetch("OPERATOR_USER_ID"), exception: false))
+        abort "Rehearsal Phone clock needs an existing ORGANIZATION_ID" unless organization
+        abort "Rehearsal Phone clock needs an existing OPERATOR_USER_ID" unless operator
+
+        practice = TaxMigration::RehearsalTimeHistoryImport.practice_company!(organization, nil)
+        activation = TenantScope.with_company(practice.id) do
+          open = CompanyModuleSwitch.where(company_id: practice.id, key: ModuleSwitch::PHONE_CLOCK_KEY).order(id: :desc).first
+          if open&.open? && !ModuleSwitch.inert_activation?(practice, open)
+            open
+          else
+            ModuleSwitch.turn_on_for_rehearsal!(practice, actor: operator, expected_id: open&.id)
+          end
+        end
+      rescue TaxMigration::Error, ModuleSwitch::Error => error
+        abort "Rehearsal Phone clock refused (#{error.class.name}): #{TaxMigration::RehearsalRunner.safe_message(error)}"
+      rescue StandardError => error
+        abort "Rehearsal Phone clock failed (#{error.class.name})"
+      ensure
+        Rails.logger, ActiveRecord::Base.logger, ActiveJob::Base.logger = loggers
+      end
+
+      puts JSON.pretty_generate("ok" => true, "company_id" => practice.id, "activation_id" => activation.id)
+    end
+
     # Staff Time History (#841) for the same rehearsal: builds Tax's export
     # in memory from the snapshot and imports it into the organization's
     # practice company (TaxMigration::RehearsalTimeHistoryImport), so the
@@ -89,7 +137,7 @@ namespace :operations do
     # ORGANIZATION_ID, OPERATOR_USER_ID (active firm staff who may administer
     # the practice company) and LEGACY_TAX_DATABASE_URL. Optional: COMPANY_ID,
     # which must be the organization's practice company. Phone clock must
-    # already be on for that company (docs/runbooks/TAX_CUTOVER_WRITE_FENCE_AND_DRAIN.md).
+    # already be on for that company (enable_rehearsal_phone_clock turns it on) (docs/runbooks/TAX_CUTOVER_WRITE_FENCE_AND_DRAIN.md).
     #
     # Same output rules as rehearse: stdout holds only the report's JSON
     # (counts, ids and timings); a refusal prints only its error class and a

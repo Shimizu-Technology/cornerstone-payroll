@@ -39,7 +39,7 @@ describe('PhoneCutoffNoticeBlock (#879)', () => {
       .mockResolvedValueOnce(notice({ noticeId: '143.1.1797577200', stage: '4h' }));
     const acknowledgeCutoffNotice = vi.fn().mockRejectedValue(new EmployeeApiError('conflict', 409));
     setSession({ cutoffNotice, acknowledgeCutoffNotice });
-    render(<PhoneCutoffNoticeBlock />);
+    render(<PhoneCutoffNoticeBlock available />);
     await settle();
 
     fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
@@ -56,21 +56,41 @@ describe('PhoneCutoffNoticeBlock (#879)', () => {
       .mockReturnValueOnce(new Promise(() => undefined));
     const api = { cutoffNotice, acknowledgeCutoffNotice: vi.fn() };
     setSession(api);
-    const { rerender } = render(<PhoneCutoffNoticeBlock />);
+    const { rerender } = render(<PhoneCutoffNoticeBlock available />);
     await settle();
     expect(screen.getByText(/locks Thu, Dec 17/)).toBeTruthy();
 
     setSession(api, { linkId: 'link-2' });
-    rerender(<PhoneCutoffNoticeBlock />);
+    rerender(<PhoneCutoffNoticeBlock available />);
     expect(screen.queryByText(/locks Thu, Dec 17/)).toBeNull();
     expect(cutoffNotice).toHaveBeenLastCalledWith('link-2', expect.any(AbortSignal));
 
     setSession({ cutoffNotice: vi.fn().mockResolvedValue(notice()), acknowledgeCutoffNotice: vi.fn() });
-    rerender(<PhoneCutoffNoticeBlock />);
+    rerender(<PhoneCutoffNoticeBlock available />);
     await settle();
     expect(screen.getByText(/locks Thu, Dec 17/)).toBeTruthy();
     setSession({ cutoffNotice: vi.fn(), acknowledgeCutoffNotice: vi.fn() }, { phoneClock: false });
-    rerender(<PhoneCutoffNoticeBlock />);
+    rerender(<PhoneCutoffNoticeBlock available />);
+    expect(screen.queryByText(/locks Thu, Dec 17/)).toBeNull();
+  });
+
+  it('skips fetching and clears any notice when cutoff controls are off', async () => {
+    const cutoffNotice = vi.fn().mockResolvedValue(notice());
+    const api = { cutoffNotice, acknowledgeCutoffNotice: vi.fn() };
+    setSession(api);
+    const { rerender } = render(<PhoneCutoffNoticeBlock available={false} />);
+    await settle();
+    expect(cutoffNotice).not.toHaveBeenCalled();
+    expect(screen.queryByText(/locks Thu, Dec 17/)).toBeNull();
+
+    rerender(<PhoneCutoffNoticeBlock available />);
+    await settle();
+    expect(cutoffNotice).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/locks Thu, Dec 17/)).toBeTruthy();
+
+    rerender(<PhoneCutoffNoticeBlock available={false} />);
+    await settle();
+    expect(cutoffNotice).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(/locks Thu, Dec 17/)).toBeNull();
   });
 
@@ -81,9 +101,9 @@ describe('PhoneCutoffNoticeBlock (#879)', () => {
       .mockResolvedValueOnce(null);
     const api = { cutoffNotice, acknowledgeCutoffNotice: vi.fn() };
     setSession(api);
-    const { rerender } = render(<PhoneCutoffNoticeBlock />);
+    const { rerender } = render(<PhoneCutoffNoticeBlock available />);
     setSession(api, { linkId: 'link-2' });
-    rerender(<PhoneCutoffNoticeBlock />);
+    rerender(<PhoneCutoffNoticeBlock available />);
     await settle();
     await act(async () => { resolveFirst(notice()); await Promise.resolve(); });
     expect(screen.queryByText(/locks Thu, Dec 17/)).toBeNull();

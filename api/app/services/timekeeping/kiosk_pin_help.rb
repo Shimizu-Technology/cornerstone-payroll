@@ -7,7 +7,7 @@ module Timekeeping
   # shown once: random in worker number + PIN mode, a collision-free system PIN
   # in PIN-only mode (where a worker can't pick their own). It subclasses Kiosk to share its gates, lock order and serializers
   # while the p1.08 kiosk.rb work stays separate. Like the kiosk it is
-  # demo-only and behind the phone clock switch. No response, audit row or log
+  # behind the phone clock switch. No response, audit row or log
   # line carries a PIN or its verifier, and nobody can act on their own PIN
   # here except through the worker path.
   class KioskPinHelp < Kiosk
@@ -26,7 +26,8 @@ module Timekeeping
 
     class << self
       def self_service_available?(company)
-        company.present? && company.demo? && ModuleSwitch.on?(company, self::SWITCH_KEY)
+        company.present? && company.active? && company.operating? && !company.practice_copy? &&
+          ModuleSwitch.on?(company, self::SWITCH_KEY)
       end
     end
 
@@ -433,7 +434,7 @@ module Timekeeping
 
     def kiosk_company_usable?(locked_org, locked_company)
       locked_company.organization_id == locked_org.id && locked_org.active? && locked_company.active? &&
-        locked_company.operating? && locked_company.demo? && !locked_company.practice_copy?
+        locked_company.operating? && !locked_company.practice_copy?
     end
 
     # Locks the worker in sign-in order and refuses, with one not-found answer,

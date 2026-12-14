@@ -136,11 +136,10 @@ module Timekeeping
     end
 
     class << self
-      # Demo companies that have turned the switch on at least once keep
-      # listing and revocation after a pause.
+      # Companies that have properly turned the switch on at least once keep
+      # listing and revocation after a pause (so staff can still revoke tablets).
       def manageable_while_paused?(company)
-        ModuleSwitch.key_allowed_for_company?(company, SWITCH_KEY) &&
-          CompanyModuleSwitch.where(company_id: company.id, key: SWITCH_KEY).exists?
+        ModuleSwitch.ever_activated?(company, SWITCH_KEY)
       end
 
       # Narrow system lookup returning only [id, company_id] so all real work
@@ -172,7 +171,7 @@ module Timekeeping
       raise ModuleSwitch::Off, "This module is off" unless self.class.manageable_while_paused?(company)
 
       # Devices paired or issued under any other activation never work again.
-      open_activation_id = CompanyModuleSwitch.open.where(company_id: company.id, key: SWITCH_KEY).pick(:id)
+      open_activation_id = ModuleSwitch.open_activation_id(company, SWITCH_KEY)
       module_open = open_activation_id.present?
 
       sites = TimekeepingSite.where(company_id: company.id).ordered.to_a
@@ -1093,7 +1092,7 @@ module Timekeeping
           metadata: { kiosk_device_id: device.id, site_id: device.site_id, name: device.name, lock_event_id: event.id }
         )
 
-        open_activation_id = CompanyModuleSwitch.open.where(company_id: locked_company.id, key: SWITCH_KEY).pick(:id)
+        open_activation_id = ModuleSwitch.open_activation_id(locked_company, SWITCH_KEY)
         active_session = TimekeepingKioskSession.where(company_id: locked_company.id, kiosk_device_id: device.id)
           .active
           .where("expires_at > ?", Time.current)
@@ -1895,7 +1894,6 @@ module Timekeeping
         begin_delivery!(delivery, locked_company: locked_company, device: device, subject: subject, action_key: key,
           kind: "break_start")
 
-        assert_kiosk_breaks_allowed!(locked_company)
         unless KioskSettings.for(locked_company).break_types.include?(normalized_type)
           raise ValidationError.new("break_type_not_allowed", "This break type isn't offered at this time clock.")
         end
@@ -2109,7 +2107,6 @@ module Timekeeping
         begin_delivery!(delivery, locked_company: locked_company, device: device, subject: subject, action_key: key,
           kind: clock_out_requested ? "break_end_clock_out" : "break_end")
 
-        assert_kiosk_breaks_allowed!(locked_company)
         shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .active
           .lock("FOR UPDATE")
@@ -2957,7 +2954,7 @@ module Timekeeping
             locked_org = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
             locked_company = Company.lock("FOR SHARE").find(company.id)
             unless locked_company.organization_id == locked_org.id && locked_org.active? &&
-                locked_company.active? && locked_company.operating? && locked_company.demo? && !locked_company.practice_copy?
+                locked_company.active? && locked_company.operating? && !locked_company.practice_copy?
               raise ModuleSwitch::Off, "This module is off"
             end
 
@@ -2990,7 +2987,7 @@ module Timekeeping
             locked_org = OrganizationLock.acquire!(company_row.organization_id, mode: "FOR SHARE")
             locked_company = Company.lock("FOR SHARE").find(company_row.id)
             unless locked_company.organization_id == locked_org.id && locked_org.active? &&
-                locked_company.active? && locked_company.operating? && locked_company.demo? && !locked_company.practice_copy?
+                locked_company.active? && locked_company.operating? && !locked_company.practice_copy?
               raise ModuleSwitch::Off, "This module is off"
             end
 
@@ -4111,12 +4108,6 @@ module Timekeeping
       end
       payload.merge!(extra)
       Digest::SHA256.hexdigest(JSON.generate(payload))
-    end
-
-    # Kiosk breaks stay demo-only until long-break corrections ship (spec
-    # 8.13), even once the kiosk itself opens to real companies.
-    def assert_kiosk_breaks_allowed!(locked_company)
-      raise ModuleSwitch::Off, "This module is off" unless locked_company.demo?
     end
 
     # Every stored break and clock rejection says where the worker stands,
