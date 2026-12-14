@@ -895,6 +895,11 @@ class PlaywrightContainerScriptsTest(unittest.TestCase):
         docker = bin_dir / "docker"
         docker.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
         docker.chmod(0o755)
+        # `sudo -n systemctl restart docker` is stubbed: it logs its arguments and exits
+        # with $SUDO_EXIT (default 0).
+        sudo = bin_dir / "sudo"
+        sudo.write_text('#!/usr/bin/env bash\necho "$*" >> "$STUB_LOG"\nexit "${SUDO_EXIT:-0}"\n', encoding="utf-8")
+        sudo.chmod(0o755)
         # macOS has no coreutils `timeout`; a shim keeps the script testable there.
         if shutil.which("timeout") is None:
             shim = bin_dir / "timeout"
@@ -941,22 +946,50 @@ class PlaywrightContainerScriptsTest(unittest.TestCase):
         '[[ "$1" == pull ]] && exit 124\n'
         "exit 0\n"
     )
-    RESTART_CMD = 'echo restart >> "$STUB_LOG"'
+    RESTART = "-n systemctl restart docker"  # what the stub sudo logs
 
     def test_pull_restarts_docker_after_a_timeout_on_a_github_hosted_runner(self):
         with tempfile.TemporaryDirectory() as tmp:
             result, calls = self._pull(
                 Path(tmp), self.TIMEOUT_THEN_OK,
-                RUNNER_ENVIRONMENT="github-hosted", DOCKER_RESTART_CMD=self.RESTART_CMD,
+                RUNNER_ENVIRONMENT="github-hosted",
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(calls, ["image", "pull", "restart", "info", "pull"])
+            self.assertEqual(calls, ["image", "pull", self.RESTART, "info", "pull"])
+
+    def test_pull_restarts_docker_after_a_killed_attempt_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, calls = self._pull(
+                Path(tmp), self.TIMEOUT_THEN_OK.replace("exit 124", "exit 137"),
+                RUNNER_ENVIRONMENT="github-hosted",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(calls, ["image", "pull", self.RESTART, "info", "pull"])
+
+    def test_pull_retries_even_when_the_docker_restart_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, calls = self._pull(
+                Path(tmp), self.TIMEOUT_THEN_OK, RUNNER_ENVIRONMENT="github-hosted", SUDO_EXIT="1"
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("::warning::Docker daemon restart failed", result.stdout)
+            self.assertEqual(calls, ["image", "pull", self.RESTART, "pull"])
+
+    def test_pull_retries_even_when_the_docker_daemon_stays_unhealthy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            body = 'echo "$1" >> "$STUB_LOG"\n[[ "$1" == info ]] && exit 1\n' + self.TIMEOUT_THEN_OK.split("\n", 1)[1]
+            result, calls = self._pull(
+                Path(tmp), body, RUNNER_ENVIRONMENT="github-hosted", DOCKER_READY_WAIT_SECONDS="2"
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("::warning::Docker daemon not ready after 2s", result.stdout)
+            self.assertEqual(calls, ["image", "pull", self.RESTART, "info", "info", "pull"])
 
     def test_pull_never_restarts_docker_off_github_hosted_runners(self):
         for label, extra in (("self-hosted", {"RUNNER_ENVIRONMENT": "self-hosted"}), ("unset", {})):
             with self.subTest(runner=label), tempfile.TemporaryDirectory() as tmp:
                 result, calls = self._pull(
-                    Path(tmp), self.TIMEOUT_THEN_OK, DOCKER_RESTART_CMD=self.RESTART_CMD, **extra
+                    Path(tmp), self.TIMEOUT_THEN_OK, **extra
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(calls, ["image", "pull", "pull"])
@@ -965,19 +998,19 @@ class PlaywrightContainerScriptsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result, calls = self._pull(
                 Path(tmp), 'echo "$1" >> "$STUB_LOG"\nexit 7\n',
-                RUNNER_ENVIRONMENT="github-hosted", DOCKER_RESTART_CMD=self.RESTART_CMD,
+                RUNNER_ENVIRONMENT="github-hosted",
             )
             self.assertNotEqual(result.returncode, 0)
-            self.assertNotIn("restart", calls)
+            self.assertNotIn(self.RESTART, calls)
         with tempfile.TemporaryDirectory() as tmp:
             result, calls = self._pull(
                 Path(tmp), 'echo "$1" >> "$STUB_LOG"\n[[ "$1" == image ]] && exit 1\n[[ "$1" == pull ]] && exit 124\nexit 0\n',
-                RUNNER_ENVIRONMENT="github-hosted", DOCKER_RESTART_CMD=self.RESTART_CMD,
+                RUNNER_ENVIRONMENT="github-hosted",
             )
             self.assertNotEqual(result.returncode, 0)
             # Restarts between attempts only: 3 attempts, 2 restarts, none after the last.
             self.assertEqual(calls.count("pull"), 3)
-            self.assertEqual(calls.count("restart"), 2)
+            self.assertEqual(calls.count(self.RESTART), 2)
 
     def test_pull_fails_closed_after_every_attempt_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1036,8 +1069,12 @@ class PlaywrightContainerScriptsTest(unittest.TestCase):
             ("PULL_ATTEMPT_TIMEOUT_SECONDS", "-5"),
             ("PULL_BACKOFF_SECONDS", "x"),
             ("PULL_BACKOFF_SECONDS", "08"),
+            ("DOCKER_READY_WAIT_SECONDS", "08"),
+            ("DOCKER_READY_WAIT_SECONDS", "-1"),
+            ("DOCKER_READY_WAIT_SECONDS", "x"),
+            ("DOCKER_READY_WAIT_SECONDS", "1+1"),
         ):
-            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(name=name, value=value), tempfile.TemporaryDirectory() as tmp:
                 env = self._stub_docker(Path(tmp), "exit 1\n")
                 env[name] = value
                 result = subprocess.run(["bash", str(self.PULL), "img:1"], capture_output=True, text=True, env=env)

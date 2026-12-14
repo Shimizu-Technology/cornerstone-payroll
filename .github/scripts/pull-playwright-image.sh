@@ -15,13 +15,12 @@ image="${1:?image required}"
 attempts="${PULL_ATTEMPTS:-3}"
 attempt_timeout="${PULL_ATTEMPT_TIMEOUT_SECONDS:-90}"
 backoff="${PULL_BACKOFF_SECONDS:-5}"
-restart_cmd="${DOCKER_RESTART_CMD:-sudo systemctl restart docker}"
 daemon_wait_seconds="${DOCKER_READY_WAIT_SECONDS:-15}"
 
 # Reset dockerd's wedged download, then wait for it to answer again.
 restart_docker_daemon() {
   echo "Restarting the Docker daemon to drop the stalled download."
-  if ! bash -c "$restart_cmd"; then
+  if ! sudo -n systemctl restart docker; then
     echo "::warning::Docker daemon restart failed; retrying the pull anyway."
     return 0
   fi
@@ -35,11 +34,14 @@ restart_docker_daemon() {
   echo "::warning::Docker daemon not ready after ${daemon_wait_seconds}s; retrying the pull anyway."
 }
 
-# Positive integers; the backoff may be 0 (tests) but never negative or non-numeric.
+# Positive integers; the backoff and daemon wait may be 0 but never negative, non-numeric
+# or zero-padded (08 is not a valid arithmetic operand).
 for setting in attempts attempt_timeout; do
   [[ "${!setting}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::$setting must be a positive integer, got '${!setting}'." >&2; exit 2; }
 done
-[[ "$backoff" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "::error::backoff must be a non-negative integer without leading zeros, got '$backoff'." >&2; exit 2; }
+for setting in backoff daemon_wait_seconds; do
+  [[ "${!setting}" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "::error::$setting must be a non-negative integer without leading zeros, got '${!setting}'." >&2; exit 2; }
+done
 
 if docker image inspect "$image" >/dev/null 2>&1; then
   echo "Playwright image already present on this runner: $image"
