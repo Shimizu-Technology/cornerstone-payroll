@@ -1494,6 +1494,30 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       expect(unmatched_void.dig("summary", "blocker_codes")).to include("invalid_check_replacement_chain")
     end
 
+    it "rejects a multi-hop reissue chain when an intermediate replacement omits its origin (void A -> replace B without origin -> void B -> reprint C from B -> deliver C)" do
+      stub_active_fence!(effective_on: Date.new(2026, 12, 6))
+      ana_item = period.payroll_items.find_by!(employee_id: ana.id)
+      ben_item = period.payroll_items.find_by!(employee_id: ben.id)
+      confirm_direct_deposit!(ben_item, settled_on: Date.new(2026, 12, 24))
+
+      TenantScope.with_company(company.id) do
+        ana_item.update_columns(check_number: "5403", reprint_of_check_number: "5402", check_date: Date.new(2026, 12, 24), voided: false)
+        ana_item.check_events.create!(user: admin, event_type: "voided", check_number: "5401", effective_on: Date.new(2026, 12, 24), reason: "Void check A")
+        ana_item.check_events.create!(user: admin, event_type: "replaced", check_number: "5402", effective_on: Date.new(2026, 12, 24))
+        ana_item.check_events.create!(user: admin, event_type: "voided", check_number: "5402", effective_on: Date.new(2026, 12, 24), reason: "Void check B")
+        ana_item.check_events.create!(user: admin, event_type: "reprinted", check_number: "5403", effective_on: Date.new(2026, 12, 24), details: { "reprint_of_check_number" => "5402" })
+        ana_item.check_events.create!(user: admin, event_type: "delivered", check_number: "5403", effective_on: Date.new(2026, 12, 24), evidence_type: "hand_delivery")
+      end
+
+      missing_origin = TenantScope.with_company(company.id) do
+        described_class.call(company: company, pay_period: period.reload, native_effective_on: Date.new(2026, 12, 6))
+      end
+      expect(missing_origin["passed"]).to be(false)
+      expect(missing_origin.dig("summary", "blocker_codes")).to include("invalid_check_replacement_chain")
+      chain_blocker = missing_origin["blockers"].find { |b| b["code"] == "invalid_check_replacement_chain" }
+      expect(chain_blocker.dig("details", "reason")).to eq("reprint_missing_origin")
+    end
+
     it "rejects arbitrary non-allowlisted remediation codes (preventing PII leak) and accepts allowlisted remediation codes" do
       stub_active_fence!(effective_on: Date.new(2026, 12, 6))
       travel_to Time.find_zone!(NativeTimePayFixture::GUAM).local(2026, 12, 26, 12, 0)

@@ -2746,13 +2746,17 @@ module Timekeeping
         end
 
         # Strict 1:1 chronological pairing between each void and its reissue event.
+        # Every reissue must resolve an explicit non-blank origin check number matching
+        # an unclaimed prior voided check number (never matching an arbitrary void).
         unclaimed_voids = void_entries.dup
         reissue_entries.each_with_index do |(reissue_evt, reissue_idx), pos|
           expected_origin = reissue_origin_check_number(item, reissue_evt, is_last: pos == reissue_entries.size - 1)
+          return "reprint_missing_origin" if expected_origin.blank?
+
           match = unclaimed_voids.reverse.find do |v_evt, v_idx|
             next false unless v_idx < reissue_idx
             next false if v_evt.created_at.present? && reissue_evt.created_at.present? && v_evt.created_at > reissue_evt.created_at
-            next false if expected_origin.present? && v_evt.check_number != expected_origin
+            next false unless v_evt.check_number == expected_origin
 
             true
           end
