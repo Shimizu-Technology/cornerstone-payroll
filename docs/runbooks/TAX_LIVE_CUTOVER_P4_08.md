@@ -56,6 +56,14 @@ Check each gate before its dependent step and again before 11A.
   production, `DatabaseIntegrity.verify!` and
   `RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)` pass
   without overrides, and `RlsContextGuard.enabled?` is true.
+- [ ] The **Tax-specific portal email hold** (`#1313`) is merged and deployed
+  before Step 5 records clearance, and therefore before live Step 10
+  (`org.tax_practice.client_portal` activation). It lets Payroll hold Tax
+  onboarding email independently of the deployment-wide
+  `PORTAL_EMAIL_NOTIFICATIONS_ENABLED` flag. That flag gates live Payroll,
+  Employee, W-9 and Website notifications for every firm sharing the
+  deployment, so it cannot serve as the Tax hold. Verify the hold is on before
+  Step 10 and stays on through Step 11.
 - [ ] The operator and firm leadership jointly approve the quiet window,
   rollback deadline and traffic plan (`gate-p4-a2`). Staff know when to stop
   entering time. Confirm authorized J2 and J3 test access and verify Steps
@@ -85,15 +93,29 @@ immediately.
   quarantine and vault prefixes, a separate `TAX_BACKUP_S3_BUCKET` and a
   dedicated `UPLOAD_SCAN_BUCKET` with GuardDuty result tagging. Set
   `UPLOAD_SCANNER=guardduty`. Verify the scan worker and backup path.
-- Configure the sender but keep `PORTAL_EMAIL_NOTIFICATIONS_ENABLED=false`
-  through Step 11. This setting affects the deployment. Resolve any impact
-  on other firms before changing it. Keep legacy read access, the signed
-  choices and history feeds, and the protected migration inputs ready.
+- Configure and verify the sender, but **do not flip
+  `PORTAL_EMAIL_NOTIFICATIONS_ENABLED` to `false`** for dark pre-staging on a
+  multi-firm production deployment. The flag is deployment-wide: setting it to
+  `false` skips live Payroll, Employee and W-9 notifications for the other
+  firms, and skipped notifications do not replay. During dark pre-staging
+  `org.tax_practice.workspace` and `org.tax_practice.client_portal` stay off,
+  and `TaxMigration::PortalOnboardingCampaign` refuses while `client_portal` is
+  off, so the switches already prevent Tax email delivery. Use the Tax-specific
+  email hold (`#1313`) from before Step 10 through Step 11. Keep legacy read
+  access, the signed choices and history feeds, and the protected migration
+  inputs ready.
 
 To unwind, remove only the staged routes and restore prior configuration.
 Preserve stored objects, backups and the existing production routes.
 
 ### Step 2 · Entitle the organization
+
+**Check for pre-existing clearance first.** Before staging Step 2 entitlements
+and the Step 6 portal host label, check
+`OrganizationComplianceClearance.active_for?(organization, "tax_practice_counsel")`.
+If a valid clearance already exists, the clearance-only activation lock below
+will not be in effect once Steps 2 and 6 are staged: confirm `#1313` and all
+access holds are verified before proceeding.
 
 For both entitlement steps use Platform Admin as a `super_admin`
 (`:manage_platform`) in your own session. Preview with `dry_run: true`, check
@@ -104,6 +126,15 @@ Add `org.tax_practice` to the existing `OrganizationEntitlement` list
 `enabled_module_keys` for `<org_id>`. Preserve the other keys. Verify effective
 `org.website` through the implication in `PlatformModuleCatalog`. Confirm
 `org.firm_ops` permits the Client profitability writes needed in Step 8.
+
+**Include `org.firm_ops` alongside `org.tax_practice`.** This applies when you
+assign `OrganizationEntitlement` for the first time and whenever you update
+`enabled_module_keys` for a firm already using Firm Operations (open invoices,
+draft transmittals, Client profitability settings). First-time assignments
+default to `advisory` mode, which still permits access, while enforced
+entitlements block or turn off omitted modules; in either mode, read the
+`dry_run: true` preview first and confirm nothing in use will be turned off
+before you apply.
 
 **Undo** after closing dependent switches by restoring the previous list.
 
@@ -167,18 +198,6 @@ Changing hosting policy also requires `super_admin`.
 workspace is available. Preserve published template history. Stop for review
 if a different published version is needed.
 
-### Step 5 · Record clearance
-
-Verify the firm's approval reference. An active `super_admin` with
-`:manage_platform` records the `OrganizationComplianceClearance` through
-`OrganizationComplianceClearanceService.grant!(organization, kind: "tax_practice_counsel", actor: actor, reason: reason, session_claims: claims)`.
-Both grant and revoke require the admin's own fresh MFA, with no Clerk `act`
-or View-As. Let the admin controller supply the verified claims. Confirm an
-active record and save its ID. Preserve any valid existing clearance.
-
-**Undo** only the new grant after closing the Tax switches, using
-`OrganizationComplianceClearanceService.revoke!(organization, clearance_id: clearance_id, actor: actor, reason: reason, session_claims: claims)`.
-
 ### Step 6 · Set the branded portal label
 
 Use `:manage_organization_modules` (a `super_admin` or the firm's `org_admin`,
@@ -191,6 +210,20 @@ together with the reviewer.
 through the same service **before the first** `org.tax_practice.client_portal`
 activation. After that, `portal_host_label_locked?` checks activation history
 and permanently locks the label, even if the switch is turned off.
+
+**Step 5 is deliberately not staged here.** Step 5 (record clearance) keeps its
+number but runs in the cutover sequence, after Steps 6–8 and immediately before
+Step 9. Skip it during dark staging.
+
+**Dark pre-staging readiness check.** After Steps 1–4 and 6 are staged and
+clearance is still held, read the readiness for all three Tax switches
+(`org.tax_practice.workspace`, `org.tax_practice.client_portal` and
+`org.tax_practice.public_intake`). Each must report `on: false`,
+`entitled: true`, `permitted: true` and `ready: false`, blocked **only** by
+`tax_practice_counsel_clearance`. Any other failing check means staging is
+incomplete: fix it before the window. (If a valid clearance already existed
+before staging, confirm `on: false` and all other checks pass, and verify the
+access holds and `#1313` are enforced before leaving the switches reachable.)
 
 ## Before the window · timekeeping and #841, no downtime
 
@@ -258,6 +291,34 @@ satisfy the legacy lookups. Sync refuses a source that no longer matches.
 
 ## Before the window · dark organization switches
 
+### Step 5 · Record clearance (held until cutover, immediately before Step 9)
+
+Run this step only after Steps 1–4 and 6–8 are done, the `#1313` Tax email hold
+is deployed (see the hard gates) and the access holds are verified.
+
+**Why it waits.** Once entitlements (Step 2) and the branded portal host label
+(Step 6) are staged, `tax_practice_counsel` clearance is the **only** failing
+readiness check on all three Tax switches (`workspace`, `client_portal` and
+`public_intake`). Recording it days ahead would let any active `org_admin` with
+MFA turn those switches on before the cutover window opens, and before `#1313`
+or the staff holds are in place. Holding clearance until now keeps a hard
+`super_admin` plus fresh-MFA fail-closed lock on all three switches during dark
+staging. If a valid clearance already exists, that lock is not in effect:
+confirm the holds before leaving the switches reachable.
+
+Verify the firm's approval reference. If a valid active
+`tax_practice_counsel` clearance already exists, preserve it, record its ID and
+skip `grant!` (the service rejects duplicate active grants for the same kind).
+Otherwise, an active `super_admin` with `:manage_platform` records the
+`OrganizationComplianceClearance` through
+`OrganizationComplianceClearanceService.grant!(organization, kind: "tax_practice_counsel", actor: actor, reason: reason, session_claims: claims)`.
+Both grant and revoke require the admin's own fresh MFA, with no Clerk `act`
+or View-As. Let the admin controller supply the verified claims. Confirm an
+active record and save its ID.
+
+**Undo** only the new grant after closing the Tax switches, using
+`OrganizationComplianceClearanceService.revoke!(organization, clearance_id: clearance_id, actor: actor, reason: reason, session_claims: claims)`.
+
 ### Step 9 · Open the workspace under the access hold
 
 For Steps 9, 10 and 11D, use `:manage_organization_modules` as in Step 6
@@ -277,7 +338,7 @@ and all six Tax readiness checks before proceeding.
 | --- | --- |
 | `tax_isolation_ready` | The production connection passes isolated runtime verification. |
 | `org_admin_mfa_enrolled` | Clerk confirms MFA for an active, bound firm `org_admin`. Unknown blocks. |
-| `tax_practice_counsel_clearance` | The firm's clearance is active. |
+| `tax_practice_counsel_clearance` | The firm's clearance is active (recorded in Step 5, immediately before this step). |
 | `tax_malware_scanner_ready` | The real Tax scanner is ready. |
 | `tax_document_storage_ready` | Private vault and quarantine configuration passes. |
 | `tax_hosting_region_ready` | Step 4 policy passes against the running environment. |
@@ -294,7 +355,9 @@ website entitlement and isolation, no Tax step-up). Leave the site unpublished.
 Have the reviewer confirm the permanent label choice, then enable
 `org.tax_practice.client_portal` (Tax checks plus `portal_host_label_configured`).
 Verify both switches and the access holds. Leave public intake off until
-Step 11D. Keep `PORTAL_EMAIL_NOTIFICATIONS_ENABLED=false`. Do not invite anyone.
+Step 11D. Before enabling `client_portal`, confirm the `#1313` Tax email hold
+is on and keep it on through Step 11. Do not touch the deployment-wide
+`PORTAL_EMAIL_NOTIFICATIONS_ENABLED` flag. Do not invite anyone.
 
 ## Step 11 · Live quiet window
 
@@ -426,7 +489,7 @@ a missing entry, a conflict or an unexplained staff difference.
    legacy hours refresh is disabled. Keep business traffic held.
 
 **Run both checks read-only before publication.** Use the direct Payroll
-and branded portal hosts. Keep email off and public traffic held.
+and branded portal hosts. Keep the Tax email hold on and public traffic held.
 
 - **J2 staff smoke.** Sign in as approved firm staff. Open the migrated client,
   return, workflow and document list. Check the assignment, amounts and
@@ -501,8 +564,8 @@ resolve its outcome before considering rollback.
 
 ### Pre-write rollback · target < 5 minutes
 
-1. Start the timer. Stop the cutover, hold Payroll traffic and keep email
-   off. Confirm with the reviewer that nothing has published, sent or accepted
+1. Start the timer. Stop the cutover, hold Payroll traffic and keep the Tax
+   email hold on. Confirm with the reviewer that nothing has published, sent or accepted
    live work and no job can still do so.
 2. Close only switches opened for this cutover, in order. Disable native
    master, public intake, client portal, website publishing and workspace,
@@ -539,9 +602,12 @@ unpublishes the site and removes custom-domain routing. Turning off
 
 ## Step 12 · Onboard clients after smoke
 
-Require reviewer approval of both smoke results. Set
-`PORTAL_EMAIL_NOTIFICATIONS_ENABLED=true` in Payroll, apply the change and
-confirm `TaxPortal::InviteEmail.delivery_configured?`. Recheck the active Tax
+Require reviewer approval of both smoke results. Release the `#1313` Tax email
+hold in Payroll, apply the change and confirm
+`TaxPortal::InviteEmail.delivery_configured?`. The deployment-wide
+`PORTAL_EMAIL_NOTIFICATIONS_ENABLED` flag must already be `true`, as it is for
+the other live firms. If it is not, changing it affects every firm on the
+deployment: stop and get separate approval first. Recheck the active Tax
 admin grant, portal switch, host, isolated runtime and counsel clearance.
 Run the preview again against the migrated links.
 
