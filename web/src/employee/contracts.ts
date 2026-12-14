@@ -107,6 +107,8 @@ export interface EmployeeContextInfo {
     phoneClock?: boolean;
     /** Email one of your own pay stubs to your verified address as a link (#880). */
     statementEmail?: boolean;
+    /** Time off requests (#878): demo companies only, even where the phone clock is open. */
+    leaveRequests?: boolean;
   };
   /** Present only for a time supervisor who also works here: their team review, same sign-in (#874). */
   supervisorWorkspaceUrl?: string;
@@ -138,6 +140,7 @@ export function parseContext(data: unknown): EmployeeContextInfo {
       ...(features.w4_drafts === true ? { w4Drafts: true } : {}),
       ...(features.phone_clock === true ? { phoneClock: true } : {}),
       ...(features.statement_email === true ? { statementEmail: true } : {}),
+      ...(features.leave_requests === true ? { leaveRequests: true } : {}),
       profileRequests: bool(features.profile_requests),
       deliveryConsent: bool(features.delivery_consent),
     },

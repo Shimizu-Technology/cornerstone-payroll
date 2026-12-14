@@ -10,12 +10,14 @@ import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { useAuth } from '@/contexts/AuthContext';
 import { useSignOutToLogin } from '@/hooks/useSignOutToLogin';
 import TimekeepingActivityHistory from '@/pages/TimekeepingActivityHistory';
+import TimekeepingLeave from '@/pages/TimekeepingLeave';
 import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
 import TimekeepingWorkforceExports from '@/pages/TimekeepingWorkforceExports';
 import api from '@/services/api';
 import { supervisorActivityHistoryApi } from '@/services/timekeeping-activity-history';
 import { supervisorKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import { timekeepingLocationRulesApi, type LocationRules } from '@/services/timekeeping-location-rules';
+import { supervisorTimekeepingLeaveApi } from '@/services/timekeeping-leave';
 import { supervisorStatementsApi } from '@/services/timekeeping-statements';
 import {
   supervisorTimekeepingReviewsApi,
@@ -116,9 +118,9 @@ function SupervisorPayStubs(): ReactElement {
 
 /**
  * The company-scoped time supervisor workspace (#874): team time review,
- * team hours exports and activity history (#883), time clock PIN help for
- * their review groups (#877), pay stub links to the worker's own email
- * (#880), and the Roles & access guide, nothing else. The API decides every company,
+ * team leave requests (#878), team hours exports and activity history (#883),
+ * time clock PIN help for their review groups (#877), pay stub links to the
+ * worker's own email (#880), and the Roles & access guide, nothing else. The API decides every company,
  * review group and self-review question; this shell only chooses a company.
  */
 export default function SupervisorWorkspace(): ReactElement {
@@ -156,6 +158,8 @@ export default function SupervisorWorkspace(): ReactElement {
 
   const hasCompanies = context !== null && context.companies.length > 0;
   const company = context?.companies.find((item) => item.id === companyId) ?? null;
+  // Leave requests (#878) are demo-only, even where the phone clock is open for a real company.
+  const leaveOpen = company?.leave_requests_available === true;
   // The auth payload's URL only stands in until the context loads; after that
   // the context is the answer, including "none".
   const employeeViews: EmployeeViewLink[] = context
@@ -190,6 +194,7 @@ export default function SupervisorWorkspace(): ReactElement {
             <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 pb-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
               <nav aria-label="Supervisor" data-scroll-row className="-mx-1 flex min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap px-1">
                 <NavLink to="/supervisor" end className={navLinkClass}>Review shifts</NavLink>
+                {leaveOpen && <NavLink to="/supervisor/leave" className={navLinkClass}>Leave requests</NavLink>}
                 <NavLink to="/supervisor/hours" className={navLinkClass}>Team hours</NavLink>
                 <NavLink to="/supervisor/activity" className={navLinkClass}>Activity</NavLink>
                 <NavLink to={KIOSK_PINS_PATH} className={navLinkClass}>Time clock PINs</NavLink>
@@ -230,6 +235,12 @@ export default function SupervisorWorkspace(): ReactElement {
                 path="/supervisor"
                 element={<TimekeepingShiftReview key={companyId} audience="supervisor" reviewsApi={supervisorTimekeepingReviewsApi} />}
               />
+              {leaveOpen && (
+                <Route
+                  path="/supervisor/leave"
+                  element={<TimekeepingLeave key={companyId} audience="supervisor" leaveApi={supervisorTimekeepingLeaveApi} />}
+                />
+              )}
               <Route
                 path="/supervisor/hours"
                 element={<TimekeepingWorkforceExports key={companyId} audience="supervisor" exportsApi={supervisorWorkforceExportsApi} />}

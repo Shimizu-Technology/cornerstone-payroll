@@ -363,6 +363,8 @@ interface StaffScenario {
   workforceHistory?: boolean;
   /** Pay stub requests show for staff who manage the client's configuration while the phone clock is on right now. */
   payStubRequests?: boolean;
+  /** Leave requests show on a demo client whose phone clock is on right now, like Pay stub requests. */
+  leaveRequests?: boolean;
 }
 
 /** The sidebar groups a staff member sees, top to bottom: all clients, the selected client's frame, then the firm. */
@@ -384,6 +386,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
     remittance = false,
     workforceHistory = true,
     payStubRequests = true,
+    leaveRequests = true,
     overridesReport = scenario.role !== 'accountant',
   } = scenario;
   const superAdmin = role === 'super_admin';
@@ -457,6 +460,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
           item('Review shifts', '/companies/7/timekeeping-review', 'lucide-clock'),
           item('Weekly schedule', '/companies/7/timekeeping-schedule', 'lucide-calendar-plus'),
           item("Who's working", '/companies/7/timekeeping-team', 'lucide-users-round'),
+          ...(leaveRequests ? [item('Leave requests', '/companies/7/timekeeping-leave', 'lucide-calendar-off')] : []),
           item('Work details', '/companies/7/timekeeping-work-details', 'lucide-clipboard-pen'),
           item('Staff hours', '/companies/7/timekeeping-hours-report', 'lucide-clock3'),
           item('Assignments', '/companies/7/timekeeping-assignments', 'lucide-calendar-range'),
@@ -618,7 +622,7 @@ const BEFORE_PRIMARY_CLIENT = (portals: boolean): string[] => [
 const BEFORE_TOOLS_ADMIN = ['/tools/timecard-ocr', '/tools/transmittals', '/tools/finance', '/reports/client-profitability', '/tools/invoices', '/tools/expenses'];
 const BEFORE_TOOLS_NON_ADMIN = ['/tools/timecard-ocr', '/tools/transmittals'];
 const BEFORE_TIMEKEEPING_DEMO = [
-  '/companies/7/timekeeping-assignments', '/companies/7/timekeeping-practice-choices', '/companies/7/timekeeping-staff-time-history', '/companies/7/timekeeping-kiosks', '/companies/7/timekeeping-review', '/companies/7/timekeeping-schedule', '/companies/7/timekeeping-team', '/companies/7/timekeeping-work-details', '/companies/7/timekeeping-hours-report', '/companies/7/timekeeping-roles-access',
+  '/companies/7/timekeeping-assignments', '/companies/7/timekeeping-practice-choices', '/companies/7/timekeeping-staff-time-history', '/companies/7/timekeeping-kiosks', '/companies/7/timekeeping-review', '/companies/7/timekeeping-schedule', '/companies/7/timekeeping-team', '/companies/7/timekeeping-leave', '/companies/7/timekeeping-work-details', '/companies/7/timekeeping-hours-report', '/companies/7/timekeeping-roles-access',
   '/companies/7/timekeeping-location-rules', '/companies/7/timekeeping-workforce-exports', '/companies/7/timekeeping-activity-history',
 ];
 const BEFORE_SETTINGS = (role: TestRole, demo: boolean, portals: boolean): string[] => {
@@ -1294,7 +1298,7 @@ describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Fi
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, workforceHistory: false, payStubRequests: false }));
+    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, workforceHistory: false, payStubRequests: false, leaveRequests: false }));
     expect(screen.queryByRole('link', { name: 'Workforce history' })).toBeNull();
     expect(screen.getByRole('link', { name: 'Review shifts' })).toBeTruthy();
   });
@@ -1320,7 +1324,7 @@ describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Fi
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, workforceHistory: false, payStubRequests: false }));
+    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, workforceHistory: false, payStubRequests: false, leaveRequests: false }));
     expect(screen.queryByRole('link', { name: 'Pay stub requests' })).toBeNull();
     expect(screen.getByRole('link', { name: 'Review shifts' })).toBeTruthy();
   });

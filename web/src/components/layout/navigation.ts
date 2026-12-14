@@ -22,6 +22,7 @@ import {
   CalendarCheck,
   CalendarClock,
   CalendarDays,
+  CalendarOff,
   CalendarPlus,
   CalendarRange,
   ChartLine,
@@ -779,6 +780,20 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => managesClientTime(ctx) || (usesTimekeeping(ctx) && ctx.canManageClientConfiguration),
     icon: UsersRound,
     keywords: ['timekeeping', 'team', 'whos working', "Who's working & team activity", 'attendance', 'activity'],
+  },
+  {
+    id: 'timekeeping-leave',
+    label: 'Leave requests',
+    description: 'Review and decide time-off requests from employees.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-leave` : '/timekeeping-leave',
+    // Demo companies only, even where the phone clock is open for a real company (#878).
+    visible: (ctx) =>
+      isDemoCompanyStaff(ctx) && usesTimekeeping(ctx) && ctx.activeCompany?.phone_clock_on === true && ctx.canManageClientConfiguration,
+    icon: CalendarOff,
+    keywords: ['timekeeping', 'leave', 'time off', 'vacation', 'sick', 'requests', 'approve', 'decline'],
   },
   {
     id: 'timekeeping-work-details',

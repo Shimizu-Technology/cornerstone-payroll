@@ -36,7 +36,7 @@ export interface EmployeeViewLink {
 
 export interface SupervisorContext {
   user: { id: number; name: string; email: string };
-  companies: { id: number; name: string; demo: boolean }[];
+  companies: { id: number; name: string; demo: boolean; leave_requests_available?: boolean }[];
   employee_app_url: string | null;
   employee_app_urls?: EmployeeViewLink[];
 }

@@ -43,6 +43,7 @@ const TimekeepingShiftReview = lazyPage(() => import('@/pages/TimekeepingShiftRe
 const ExternalWorkforceHistory = lazyPage(() => import('@/pages/ExternalWorkforceHistory'));
 const TimekeepingSchedule = lazyPage(() => import('@/pages/TimekeepingSchedule'));
 const TimekeepingTeam = lazyPage(() => import('@/pages/TimekeepingTeam'));
+const TimekeepingLeave = lazyPage(() => import('@/pages/TimekeepingLeave'));
 const TimekeepingWorkDetails = lazyPage(() => import('@/pages/TimekeepingWorkDetails'));
 const TimekeepingHoursReport = lazyPage(() => import('@/pages/TimekeepingHoursReport'));
 const TimekeepingRolesAccess = lazyPage(() => import('@/pages/TimekeepingRolesAccess'));
@@ -488,6 +489,7 @@ function AppRoutes() {
           <Route path="timekeeping-review" element={<CompanyTimeRoute page={TimekeepingShiftReview} capability="manage_client_configuration" />} />
           <Route path="timekeeping-schedule" element={<CompanyTimeRoute page={TimekeepingSchedule} capability="manage_client_administration" />} />
           <Route path="timekeeping-team" element={<CompanyTimeRoute page={TimekeepingTeam} capability="manage_client_configuration" />} />
+          <Route path="timekeeping-leave" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingLeave /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-work-details" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingWorkDetails /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-hours-report" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingHoursReport /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-roles-access" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration"><TimekeepingRolesAccess /></CapabilityRoute></StaffOnlyRoute>} />

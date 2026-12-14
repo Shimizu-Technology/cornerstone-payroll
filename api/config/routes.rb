@@ -309,6 +309,10 @@ Rails.application.routes.draw do
         get "work_summary/csv", to: "work_summary#csv", format: false
         get "work_summary/pdf", to: "work_summary#pdf", format: false
         get :schedule, to: "schedule#show", format: false
+        get :leave_requests, to: "leave_requests#index", format: false
+        post :leave_requests, to: "leave_requests#create", format: false
+        post "leave_requests/cancel", to: "leave_requests#cancel", format: false
+        post "leave_requests/undo_cancel", to: "leave_requests#undo_cancel", format: false
         get :kiosk_pin, to: "kiosk_pin#show", format: false
         patch :kiosk_pin, to: "kiosk_pin#update", format: false
         post "kiosk_pin/generate", to: "kiosk_pin#generate", format: false
@@ -360,8 +364,8 @@ Rails.application.routes.draw do
       end if employee_routes
 
       # Company-scoped time supervisor workspace (#874): team review, the
-      # Roles & access guide, team hours exports and activity (#883), and
-      # kiosk PIN help for their review groups (#877).
+      # Roles & access guide, team hours exports and activity (#883), kiosk
+      # PIN help for their review groups (#877), and team leave requests (#878).
       namespace :supervisor, format: false do
         get :context, to: "context#show"
         get :roles_access, to: "roles_access#show"
@@ -370,6 +374,11 @@ Rails.application.routes.draw do
         get "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
+        get "timekeeping_leave_requests", to: "timekeeping_leave_requests#index"
+        post "timekeeping_leave_requests/:id/approve", to: "timekeeping_leave_requests#approve"
+        post "timekeeping_leave_requests/:id/decline", to: "timekeeping_leave_requests#decline"
+        post "timekeeping_leave_requests/:id/undo_decision", to: "timekeeping_leave_requests#undo_decision"
+        post "timekeeping_leave_requests/:id/change_decision", to: "timekeeping_leave_requests#change_decision"
         get "timekeeping_activity_history", to: "timekeeping_activity_history#index"
         get "timekeeping_activity_history/export", to: "timekeeping_activity_history#export"
         get "timekeeping_workforce_exports", to: "timekeeping_workforce_exports#show"
@@ -407,6 +416,9 @@ Rails.application.routes.draw do
         post "timekeeping_schedule_board/shifts", to: "timekeeping_schedule_boards#create_shifts"
         post "timekeeping_schedule_board/shifts/:id/clear", to: "timekeeping_schedule_boards#clear_shift"
         post "timekeeping_schedule_board/clear_week", to: "timekeeping_schedule_boards#clear_week"
+        post "timekeeping_schedule_board/copy_week", to: "timekeeping_schedule_boards#copy_week"
+        post "timekeeping_schedule_board/shifts/:id/replace", to: "timekeeping_schedule_boards#replace_shift"
+        post "timekeeping_schedule_board/presets/suggested", to: "timekeeping_schedule_boards#add_suggested_presets"
         get  "timekeeping_team/whos_working", to: "timekeeping_team_views#whos_working"
         get  "timekeeping_team/activity", to: "timekeeping_team_views#activity_summary"
         post "timekeeping_team/staff_assisted_entries", to: "timekeeping_team_views#create_staff_assisted_entry"
@@ -1189,6 +1201,11 @@ Rails.application.routes.draw do
         get "timekeeping_statements/workers/:employee_id", to: "timekeeping_statements#worker"
         post "timekeeping_statements/workers/:employee_id/deliver", to: "timekeeping_statements#deliver"
         post "timekeeping_statements/requests/:request_id/dismiss", to: "timekeeping_statements#dismiss"
+        get  "timekeeping_leave_requests", to: "timekeeping_leave_requests#index"
+        post "timekeeping_leave_requests/:id/approve", to: "timekeeping_leave_requests#approve"
+        post "timekeeping_leave_requests/:id/decline", to: "timekeeping_leave_requests#decline"
+        post "timekeeping_leave_requests/:id/undo_decision", to: "timekeeping_leave_requests#undo_decision"
+        post "timekeeping_leave_requests/:id/change_decision", to: "timekeeping_leave_requests#change_decision"
 
         get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
         get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"

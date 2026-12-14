@@ -62,6 +62,7 @@ vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
     id: 7,
     active: true,
     demo: actor.demo,
+    phone_clock_on: actor.demo,
     client_managed_employee_lifecycle: actor.queue,
     name: 'Assigned client',
     brand_display_name: actor.displayName,
@@ -153,6 +154,9 @@ describe('Accountant personal connection navigation', () => {
     expect(weekly.getAttribute('href')).toContain('/companies/7/timekeeping-schedule');
     expect(team.getAttribute('href')).toContain('/companies/7/timekeeping-team');
     const iconOf = (link: HTMLElement) => link.querySelector('svg')?.getAttribute('class') ?? '';
+    const leave = screen.getByRole('link', { name: 'Leave requests' });
+    expect(leave.getAttribute('href')).toContain('/companies/7/timekeeping-leave');
+    expect(iconOf(leave)).not.toBe(iconOf(weekly));
     // Each item has its own icon, distinct from its neighbours.
     expect(iconOf(weekly)).not.toBe(iconOf(screen.getByRole('link', { name: 'Assignments' })));
     expect(iconOf(team)).not.toBe(iconOf(screen.getByRole('link', { name: 'Review shifts' })));

@@ -50,6 +50,7 @@ const WorkSummaryScreen = lazy(() => import('./employee/work-summary').then((m) 
 const LegalDocumentScreen = lazy(() => import('./employee/legal').then((m) => ({ default: m.LegalDocumentScreen })));
 const TermsUpdateScreen = lazy(() => import('./employee/legal').then((m) => ({ default: m.TermsUpdateScreen })));
 const ScheduleScreen = lazy(() => loadSchedule().then((m) => ({ default: m.ScheduleScreen })));
+const LeaveScreen = lazy(() => import('./employee/leave').then((m) => ({ default: m.LeaveScreen })));
 const MyInfoTab = lazy(() => loadMyInfo().then((m) => ({ default: m.MyInfoTab })));
 const PaperlessStep = lazy(() => import('./employee/paperless').then((m) => ({ default: m.PaperlessStep })));
 const ActivateScreen = lazy(() => import('./employee/signup').then((m) => ({ default: m.ActivateScreen })));
@@ -187,6 +188,7 @@ function SignedInScreens({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactEl
           <Route path="clock/work" element={<WorkLinesScreen />} />
           <Route path="clock/summary" element={<WorkSummaryScreen />} />
           <Route path="schedule" element={<ScheduleScreen />} />
+          <Route path="leave" element={<LeaveScreen />} />
           <Route path={PAPERLESS_PATH.slice(1)} element={<PaperlessStep />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

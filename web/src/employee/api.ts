@@ -21,6 +21,7 @@ import {
   parseWorkerScheduleState,
   type WorkerScheduleState,
 } from './schedule-contracts';
+import { parseWorkerLeaveRequest, parseWorkerLeaveState, type LeaveRequestInput, type WorkerLeaveRequest, type WorkerLeaveState } from './leave-contracts';
 import {
   accessDay, addressBody, identityBody, isoDate, locationBody, parseActivation, parseClockActionResult, parseClockState, parseContext, parseDeliveryConsents, parseHelpContacts, parseJob,
   parseProfile, parseStatementDetail, parseStatementPage, parseTaxForms, parseW2GuAccessProof, verificationIdFrom,
@@ -59,6 +60,8 @@ export type EmployeeApiErrorKind =
   | 'work_category_not_assigned' | 'work_category_archived' | 'no_active_assignment'
   | 'incomplete_work_choice'
   | 'clock_in_too_early' | 'scheduled_shift_ended'
+  | 'leave_overlap' | 'leave_request_changed' | 'leave_request_not_cancellable' | 'undo_cancel_unavailable'
+  | 'other_description_required' | 'leave_too_long' | 'employee_terminated'
   | 'work_choice_retired' | 'work_choice_merged' | 'work_choices_unavailable'
   | 'invalid_work_choice' | 'client_required' | 'category_required_for_task' | 'category_not_for_client'
   | 'invalid_minutes' | 'invalid_description' | 'time_entry_key_reused'
@@ -214,6 +217,10 @@ export function errorForStatus(
     || code === 'work_category_archived'
     || code === 'no_active_assignment'
     || code === 'incomplete_work_choice'
+    || code === 'undo_cancel_unavailable'
+    || code === 'other_description_required'
+    || code === 'leave_too_long'
+    || code === 'employee_terminated'
     || code === 'invalid_work_choice'
     || code === 'client_required'
     || code === 'category_required_for_task'
@@ -262,6 +269,9 @@ export function errorForStatus(
     || code === 'assignment_changed'
     || code === 'clock_in_too_early'
     || code === 'scheduled_shift_ended'
+    || code === 'leave_overlap'
+    || code === 'leave_request_changed'
+    || code === 'leave_request_not_cancellable'
     || code === 'work_choice_retired'
     || code === 'work_choice_merged'
     || code === 'work_choices_unavailable'
@@ -367,6 +377,12 @@ function statementsQuery(year: number | null, page: number): string {
   const query = new URLSearchParams({ page: String(page) });
   if (year) query.set('year', String(year));
   return query.toString();
+}
+
+function leaveResult(data: unknown): WorkerLeaveRequest {
+  const parsed = parseWorkerLeaveRequest(record(data)?.leave_request);
+  if (!parsed) throw new EmployeeApiError('server');
+  return parsed;
 }
 
 function pathId(value: string): string {
@@ -896,6 +912,36 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       const parsed = parseWorkerScheduleState(await request<unknown>(`/employee/schedule${suffix}`, { linkId, signal }));
       if (!parsed) throw new EmployeeApiError('server');
       return parsed;
+    },
+    async leaveRequests(linkId: string, signal?: AbortSignal): Promise<WorkerLeaveState> {
+      const parsed = parseWorkerLeaveState(await request<unknown>('/employee/leave_requests', { linkId, signal }));
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async requestLeave(linkId: string, input: LeaveRequestInput): Promise<WorkerLeaveRequest> {
+      const body: Record<string, unknown> = {
+        leave_type: input.leaveType,
+        start_date: input.startDate,
+        end_date: input.endDate,
+        partial_day: input.partialDay,
+      };
+      if (input.leaveType === 'other') body.other_description = input.otherDescription.trim();
+      if (input.note.trim()) body.note = input.note.trim();
+      if (input.partialDay) {
+        body.start_time_minutes = input.startTimeMinutes;
+        body.end_time_minutes = input.endTimeMinutes;
+      }
+      return leaveResult(await request<unknown>('/employee/leave_requests', { linkId, method: 'POST', body }));
+    },
+    async cancelLeave(linkId: string, requestId: string, expectedVersion: number): Promise<WorkerLeaveRequest> {
+      return leaveResult(await request<unknown>('/employee/leave_requests/cancel', {
+        linkId, method: 'POST', body: { id: pathId(requestId), expected_version: expectedVersion },
+      }));
+    },
+    async undoCancelLeave(linkId: string, requestId: string, expectedVersion: number): Promise<WorkerLeaveRequest> {
+      return leaveResult(await request<unknown>('/employee/leave_requests/undo_cancel', {
+        linkId, method: 'POST', body: { id: pathId(requestId), expected_version: expectedVersion },
+      }));
     },
     async startW2GuAccessProof(linkId: string): Promise<W2GuAccessProofChallenge> {
       const challenge = parseW2GuAccessProof(await request<unknown>('/employee/delivery_consents/w2gu_access_proof/pdf', { linkId, method: 'POST' }));

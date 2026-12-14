@@ -28,12 +28,32 @@ export interface BoardShift {
   clear_reason: string | null;
 }
 
+export interface BoardLeave {
+  id: number;
+  status: 'pending' | 'approved';
+  leave_type: string;
+  leave_type_label: string;
+  start_date: string;
+  end_date: string;
+  partial_day: boolean;
+  starts_at: string;
+  ends_at: string;
+}
+
 export interface BoardWorker {
   employee_id: number;
   full_name: string;
   status: string;
   flexible_hours: boolean;
   shifts: BoardShift[];
+  leave?: BoardLeave[];
+}
+
+export interface SuggestedPreset {
+  name: string;
+  start_time_minutes: number;
+  end_time_minutes: number;
+  crosses_midnight: boolean;
 }
 
 export interface ScheduleBoard {
@@ -47,6 +67,7 @@ export interface ScheduleBoard {
   workweek_starts_on_weekday: number;
   days: string[];
   presets: SchedulePreset[];
+  suggested_presets?: SuggestedPreset[];
   workers: BoardWorker[];
   summary: {
     scheduled_count: number;
@@ -210,7 +231,32 @@ export interface ScheduleConflict {
   employee_id: number;
   full_name: string;
   work_date: string;
-  existing_scheduled_shift_id: number;
+  existing_scheduled_shift_id?: number;
+  leave_request_id?: number;
+}
+
+export type CopyIssueReason = 'existing_shift' | 'approved_leave' | 'employee_terminated';
+
+export interface CopyIssue {
+  source_scheduled_shift_id: number;
+  employee_id: number;
+  full_name: string;
+  work_date: string;
+  reason: CopyIssueReason;
+}
+
+export const COPY_ISSUE_LABELS: Record<CopyIssueReason, string> = {
+  existing_shift: 'already has a shift then',
+  approved_leave: 'has approved leave',
+  employee_terminated: 'is no longer employed',
+};
+
+export interface ShiftTemplateInput {
+  preset_id?: number;
+  start_time_minutes?: number;
+  end_time_minutes?: number;
+  crosses_midnight?: boolean;
+  early_clock_in_minutes?: number;
 }
 
 const createTimekeepingScheduleApi = (base: '/admin' | '/client') => ({
@@ -231,8 +277,18 @@ const createTimekeepingScheduleApi = (base: '/admin' | '/client') => ({
     expected_count: number;
     expected_clearable_shift_ids: number[];
     employee_id?: number;
+    work_date?: string;
   }) =>
     api.post<{ cleared_count: number; kept_worked_count: number }>(`${base}/timekeeping_schedule_board/clear_week`, payload),
+  addSuggestedPresets: () =>
+    api.post<{ presets: SchedulePreset[]; skipped_names: string[] }>(`${base}/timekeeping_schedule_board/presets/suggested`, {}),
+  copyWeek: (payload: { source_week_start: string; target_week_start: string; expected_count: number; skip_conflicts?: boolean }) =>
+    api.post<{ target_week_start: string; created_count: number; skipped: CopyIssue[]; scheduled_shifts: BoardShift[] }>(
+      `${base}/timekeeping_schedule_board/copy_week`,
+      payload,
+    ),
+  replaceShift: (id: number, payload: ShiftTemplateInput & { reason: string }) =>
+    api.post<{ cleared_scheduled_shift: BoardShift; scheduled_shift: BoardShift }>(`${base}/timekeeping_schedule_board/shifts/${id}/replace`, payload),
   getWhosWorking: () => api.get<WhosWorking>(`${base}/timekeeping_team/whos_working`),
   getActivity: (weekStart?: string) =>
     api.get<TeamActivity>(`${base}/timekeeping_team/activity`, weekStart ? { week_start: weekStart } : undefined),
