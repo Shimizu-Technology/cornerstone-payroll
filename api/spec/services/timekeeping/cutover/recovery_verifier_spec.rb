@@ -32,8 +32,11 @@ RSpec.describe Timekeeping::Cutover::RecoveryVerifier do
 
       expect(report["passed"]).to be(true)
       expect(report.fetch("checks").reject { |entry| entry["passed"] }).to be_empty
-      expect(report).to include("rehearsal_only" => true, "persisted_changes" => [], "fence_seam" => "fence_not_yet_deployed")
-      expect(check(report, "fence_state_machine_parity")["detail"]).to eq("fence_not_yet_deployed")
+      expect(report).to include("rehearsal_only" => true, "rehearsal_mode" => "in_memory_contract", "persisted_changes" => [],
+        "fence_seam" => "fence_not_yet_deployed", "contract_passed" => true,
+        "live_fence" => { "status" => "fence_not_yet_deployed", "verified" => false })
+      expect(report["checks"].pluck("evidence").uniq).to contain_exactly("in_memory_contract", "persistence")
+      expect(report["checks"].pluck("code")).not_to include("fence_state_machine_parity", "live_fence_recoverable")
       expect(report["digest"]).to eq(TimeTracking::CanonicalPayload.checksum(report.except("digest")))
     end
 
@@ -167,6 +170,56 @@ RSpec.describe Timekeeping::Cutover::RecoveryVerifier do
       end
     end
 
+    def fixture_worker
+      TenantScope.as_system(reason: "Spec fixture") { create(:employee, company: company) }
+    end
+
+    it "fails when an open item is claimed by two paying paths" do
+      worker = fixture_worker
+      in_company do
+        period = create(:pay_period, company: company, start_date: Date.new(2027, 1, 1), end_date: Date.new(2027, 1, 15),
+          pay_date: Date.new(2027, 1, 25))
+        create(:payroll_item, pay_period: period, employee: worker, company: company)
+        source = create(:time_tracking_source, company: company, source_type: "aire_services")
+        create(:time_tracking_import, :finalized_aire_batch, pay_period: period, time_tracking_source: source,
+          company_id: company.id, status: "applied", applied_at: Time.current, source_processing_status: "payment_issued")
+      end
+
+      report = rehearse
+
+      expect(report["passed"]).to be(false)
+      expect(check(report, "open_items_keep_single_owner")).to include("passed" => false)
+      expect(check(report, "open_items_keep_single_owner")["detail"]).to match(/conflicting=1.*uncommitted_payroll_run#/)
+      expect(report["steps"].pluck("item_ownership_ok").uniq).to eq([ false ])
+    end
+
+    it "fails when an open item has no owner or no executable paying path" do
+      worker = fixture_worker
+      in_company do
+        boundary = create(:pay_period, company: company, start_date: Date.new(2026, 12, 24), end_date: Date.new(2027, 1, 7),
+          pay_date: Date.new(2027, 1, 12))
+        create(:payroll_item, pay_period: boundary, employee: worker, company: company)
+      end
+
+      report = rehearse
+
+      expect(report["passed"]).to be(false)
+      expect(check(report, "open_items_keep_single_owner")["detail"]).to include("ownerless=1")
+    end
+
+    it "fails when a driver closes last-legacy actions during a handoff step" do
+      strict = lambda do |effective|
+        model_class.new(native_effective_on: effective).tap do |model|
+          model.define_singleton_method(:legacy_action_permitted?) { |_start| state == "legacy_only" }
+        end
+      end
+
+      report = rehearse(driver_factory: strict)
+
+      expect(check(report, "last_legacy_actions_remain_permitted")["passed"]).to be(false)
+      expect(report["steps"].reject { |s| s["legacy_actions_permitted"] }).not_to be_empty
+    end
+
     it "closes new-period actions while a handoff step is in flight but never last-legacy ones" do
       model = fresh_model
       model.begin_activation(expected_generation: 0)
@@ -219,6 +272,7 @@ RSpec.describe Timekeeping::Cutover::RecoveryVerifier do
 
       report = rehearse(driver_factory: sloppy)
 
+      expect(report["rehearsal_mode"]).to eq("live_fence_driver")
       expect(report["passed"]).to be(false)
       expect(check(report, "never_two_clocks_open")["passed"]).to be(false)
     end
@@ -243,23 +297,43 @@ RSpec.describe Timekeeping::Cutover::RecoveryVerifier do
 
     before { stub_const("TimekeepingPeriodOwnershipFence", fence_class) }
 
-    it "checks the model against the deployed states and recovers every recorded state" do
+    it "keeps live fence evidence apart and verifies every recorded state when nothing is in flight" do
       model_class::STATES.each do |state|
         fence_class.row = row_class.new(state, 3, effective_on, nil)
 
         report = rehearse
 
-        expect(report["fence_seam"]).to eq("deployed")
-        expect(check(report, "fence_state_machine_parity")).to include("passed" => true)
-        expect(check(report, "live_fence_recoverable")).to include("passed" => true, "detail" => "recorded_state=#{state}")
+        expect(report).to include("fence_seam" => "deployed", "rehearsal_mode" => "in_memory_contract", "contract_passed" => true)
+        expect(check(report, "fence_state_machine_parity")).to include("passed" => true, "evidence" => "live_fence")
+        expect(check(report, "live_fence_recoverable")).to include("passed" => true, "evidence" => "live_fence")
+        expect(check(report, "live_fence_recoverable")["detail"]).to eq("recorded_state=#{state} unhandled_native_writes=0")
+        expect(report["live_fence"]).to include("status" => "deployed_recorded", "verified" => true, "recorded_state" => state)
         expect(report["passed"]).to be(true)
       end
     end
 
-    it "treats a company with no recorded fence as recoverable" do
+    it "never calls the live fence recoverable when no fence is recorded" do
       fence_class.row = nil
 
-      expect(check(rehearse, "live_fence_recoverable")["detail"]).to eq("no recorded fence for this company")
+      report = rehearse
+
+      expect(check(report, "live_fence_recoverable")).to include("passed" => false, "detail" => "no recorded fence for this company")
+      expect(report["live_fence"]).to eq("status" => "deployed_no_recorded_fence", "verified" => false)
+      expect(report["contract_passed"]).to be(true)
+      expect(report["passed"]).to be(false)
+    end
+
+    it "never calls the live fence recoverable while native writes are in flight" do
+      fence_class.row = row_class.new("native_active", 2, effective_on, nil)
+      allow(Timekeeping::Cutover::HandoffInventory).to receive(:native_in_flight)
+        .and_return("open_shifts" => 1, "unclosed_native_periods" => 1, "uncovered_native_shifts" => 0, "unhandled" => 2)
+
+      report = rehearse
+
+      expect(check(report, "live_fence_recoverable")).to include("passed" => false,
+        "detail" => "recorded_state=native_active unhandled_native_writes=2")
+      expect(report["live_fence"]).to include("verified" => false, "unhandled_native_writes" => 2)
+      expect(report["passed"]).to be(false)
     end
 
     it "fails when the deployed fence has drifted from the rehearsed state machine" do
@@ -269,6 +343,7 @@ RSpec.describe Timekeeping::Cutover::RecoveryVerifier do
       report = rehearse
 
       expect(check(report, "fence_state_machine_parity")["passed"]).to be(false)
+      expect(report["live_fence"]["verified"]).to be(false)
       expect(report["passed"]).to be(false)
     end
 

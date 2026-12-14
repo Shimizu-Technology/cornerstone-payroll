@@ -9,11 +9,14 @@ module Timekeeping
     #
     # The two-sided period ownership fence (p3.16, #889) may not be deployed
     # yet. The state machine is therefore rehearsed on FenceModel, an
-    # in-memory mirror of the fence's rules. When the real fence is deployed
-    # the verifier also checks that the mirror still matches it and that the
-    # company's recorded fence can be rolled back; a different driver (for
-    # example one backed by the real transitions) can be passed as
-    # `driver_factory:` and is held to the same checks.
+    # in-memory mirror of the fence's rules, and the report says so:
+    # `rehearsal_mode` is "in_memory_contract" and those checks are simulated.
+    # Evidence about the real fence is kept apart under `live_fence`: whether
+    # the deployed states still match the mirror and whether the company's
+    # recorded fence can really be rolled back (it cannot while native writes
+    # are in flight, or when no fence is recorded). A driver backed by the
+    # real transitions can be passed as `driver_factory:`; the mode then reads
+    # "live_fence_driver" and the same checks apply.
     #
     # Rehearsed:
     #   a) an interrupted activation with zero observed native punches stays
@@ -30,7 +33,7 @@ module Timekeeping
       NATIVE_OWNER = HandoffInventory::NATIVE_OWNER
 
       Step = Data.define(:scenario, :step, :outcome, :code, :state, :generation, :external_clock_open, :native_clock_open,
-        :owner_regime)
+        :owner_regime, :legacy_actions_permitted, :item_ownership_ok)
 
       # In-memory mirror of TimekeepingPeriodOwnershipFence's state machine.
       # Generation rises on begin_activation and begin_rollback; every request
@@ -191,12 +194,14 @@ module Timekeeping
 
         @company = company
         @native_effective_on = coerce_date!(native_effective_on)
+        @rehearsal_mode = driver_factory ? "live_fence_driver" : "in_memory_contract"
         @driver_factory = driver_factory || ->(effective_on) { FenceModel.new(native_effective_on: effective_on) }
         @steps = []
         @checks = []
+        @live_fence = { "status" => HandoffInventory::FENCE_NOT_YET_DEPLOYED, "verified" => false }
       end
 
-      attr_reader :company, :native_effective_on
+      attr_reader :company, :native_effective_on, :rehearsal_mode
 
       def call
         before = Fingerprint.capture(company)
@@ -207,20 +212,22 @@ module Timekeeping
           raise ActiveRecord::Rollback
         end
         changed = Fingerprint.diff(before, Fingerprint.capture(company))
-        record("zero_persisted_changes", changed.empty?, changed.empty? ? "No rows changed." : "Changed tables: #{changed.join(', ')}")
+        record("zero_persisted_changes", changed.empty?, changed.empty? ? "No rows changed." : "Changed tables: #{changed.join(', ')}",
+          evidence: "persistence")
         finalize(report, changed)
       end
 
       private
 
       def run
-        items = ownership_probes
+        @items = ownership_probes
+        @legacy_starts = @items.select { |i| i[:owner] == LEGACY_OWNER }.map { |i| i[:period_start] }.uniq
         interrupted_activation
         stale_activation_retry
         rollback_from_native_active
-        check_across_steps(items)
-        check_fence_seam
-        { "items" => items.size }
+        check_across_steps
+        check_live_fence
+        { "items" => @items.size }
       end
 
       # -- scenarios ---------------------------------------------------------
@@ -305,7 +312,7 @@ module Timekeeping
 
       # -- invariants over every recorded step -------------------------------
 
-      def check_across_steps(items)
+      def check_across_steps
         worst = @steps.map { |s| [ s.external_clock_open, s.native_clock_open ].count(true) }.max.to_i
         record("never_two_clocks_open", worst <= 1, "max_active_clocks=#{worst}")
 
@@ -317,26 +324,31 @@ module Timekeeping
         record("ownership_changes_only_when_a_handoff_completes", ownership_changes_only_at_completion?,
           "steps=#{@steps.size}")
 
-        legacy_ok = items.select { |i| i[:owner] == LEGACY_OWNER }.all? do |item|
-          models_for_every_state.all? { |model| model.legacy_action_permitted?(item[:period_start]) }
-        end
-        record("last_legacy_actions_remain_permitted", legacy_ok,
-          "legacy_items=#{items.count { |i| i[:owner] == LEGACY_OWNER }}")
+        legacy_failures = @steps.reject(&:legacy_actions_permitted)
+        record("last_legacy_actions_remain_permitted", legacy_failures.empty?,
+          "legacy_period_starts=#{@legacy_starts.size} steps_closing_them=#{legacy_failures.size}")
 
-        owners_ok = items.all? do |item|
-          models_for_every_state.all? do |model|
-            expected = item[:owner]
-            regime = model.owner_regime(item[:period_start])
-            regime.in?(HandoffInventory::OWNERS) && (item[:owner] == LEGACY_OWNER ? regime == expected : true)
-          end
-        end
-        record("open_items_keep_single_owner", owners_ok, "items=#{items.size}")
+        check_single_owner
+      end
 
-        instruments = items.select { |i| i[:kind].to_s.match?(/check/) }
+      # Every open item must have exactly one owner and one paying path, and
+      # keep it, as seen through the driver that was actually exercised. An
+      # item with no owner or several is a failure, never skipped.
+      def check_single_owner
+        real = @items.reject { |i| i[:synthetic] }
+        unowned = real.select { |i| i[:owner].nil? || i[:paying_path_count] != 1 }
+        ownerless = unowned.count { |i| i[:paying_path_count].zero? }
+        conflicting = unowned.size - ownerless
+        refs = unowned.first(5).map { |i| "#{i[:kind]}##{i[:id]}" }
+        bad_steps = @steps.reject(&:item_ownership_ok)
+        record("open_items_keep_single_owner", unowned.empty? && bad_steps.empty?,
+          "items=#{real.size} ownerless=#{ownerless} conflicting=#{conflicting} steps_losing_ownership=#{bad_steps.size}" \
+          "#{refs.any? ? " first=#{refs.join(',')}" : ''}")
+
+        kinds = @items.select { |i| i[:kind].to_s.match?(/check/) }.map { |i| i[:kind] }.uniq
+        needed = %w[prepared_payroll_check printed_payroll_check replacement_payroll_check voided_check_awaiting_replacement]
         record("prepared_and_replacement_instruments_keep_owner",
-          %w[prepared_payroll_check replacement_payroll_check voided_check_awaiting_replacement].all? { |kind| instruments.any? { |i| i[:kind] == kind } } &&
-            instruments.all? { |i| models_for_every_state.all? { |m| m.owner_regime(i[:period_start]).in?(HandoffInventory::OWNERS) } },
-          "instrument_items=#{instruments.size}")
+          (needed - kinds).empty? && bad_steps.empty?, "instrument_kinds=#{kinds.size} steps_losing_ownership=#{bad_steps.size}")
       end
 
       def ownership_changes_only_at_completion?
@@ -347,53 +359,55 @@ module Timekeeping
         end
       end
 
-      def models_for_every_state
-        @models_for_every_state ||= FenceModel::STATES.map do |state|
-          FenceModel.new(native_effective_on: @native_effective_on, state: state)
-        end
-      end
-
       # -- ownership probes --------------------------------------------------
 
-      # Real open items from the company's own inventory, plus one synthetic
-      # item per kind so the checks mean something for a company with none.
+      # Real open items from the company's own inventory, ownerless and
+      # conflicting ones included, plus one synthetic item per kind and owner
+      # so the checks mean something for a company with none.
       def ownership_probes
         packet = HandoffInventory.new(company: company, native_effective_on: @native_effective_on).call
         real = packet.dig("open_payable_items", "items")
         starts = PayPeriod.where(id: real.filter_map { |i| i["pay_period_id"] }).pluck(:id, :start_date).to_h
-        probes = real.filter_map do |item|
+        probes = real.map do |item|
           owner = item["owner_system"]
-          next unless owner
-
-          { kind: item["kind"], owner: owner, synthetic: false,
-            period_start: starts[item["pay_period_id"]] || (owner == LEGACY_OWNER ? @native_effective_on - 1 : @native_effective_on) }
+          { kind: item["kind"], id: item["id"], owner: owner, paying_path_count: item["paying_path_count"], synthetic: false,
+            period_start: starts[item["pay_period_id"]] || (owner == NATIVE_OWNER ? @native_effective_on : @native_effective_on - 1) }
         end
         synthetic = HandoffInventory::PERMITTED_ACTIONS.keys.flat_map do |kind|
-          [ { kind: kind, owner: LEGACY_OWNER, synthetic: true, period_start: @native_effective_on - 15 },
-            { kind: kind, owner: NATIVE_OWNER, synthetic: true, period_start: @native_effective_on } ]
+          [ { kind: kind, id: 0, owner: LEGACY_OWNER, paying_path_count: 1, synthetic: true, period_start: @native_effective_on - 15 },
+            { kind: kind, id: 0, owner: NATIVE_OWNER, paying_path_count: 1, synthetic: true, period_start: @native_effective_on } ]
         end
         probes + synthetic
       end
 
-      # -- fence seam --------------------------------------------------------
+      # -- live fence evidence -----------------------------------------------
 
-      def check_fence_seam
-        unless HandoffInventory::FenceSeam.deployed?
-          record("fence_state_machine_parity", true, HandoffInventory::FENCE_NOT_YET_DEPLOYED)
-          return
-        end
+      # Kept apart from the simulated checks. Without a deployed fence there is
+      # no live evidence and `live_fence.verified` stays false. With one, a
+      # missing record or in-flight native writes mean it is not recoverable.
+      def check_live_fence
+        return unless HandoffInventory::FenceSeam.deployed?
 
         real = ::TimekeepingPeriodOwnershipFence
         states = real.const_defined?(:STATES) ? real::STATES : nil
         enforcing = real.const_defined?(:ENFORCING_STATES) ? real::ENFORCING_STATES : nil
-        record("fence_state_machine_parity",
-          states == FenceModel::STATES && enforcing == FenceModel::ENFORCING_STATES,
-          "deployed fence states #{states == FenceModel::STATES ? 'match' : 'differ from'} the rehearsal model")
+        parity = states == FenceModel::STATES && enforcing == FenceModel::ENFORCING_STATES
+        record("fence_state_machine_parity", parity,
+          "deployed fence states #{states == FenceModel::STATES ? 'match' : 'differ from'} the rehearsal model", evidence: "live_fence")
 
         recorded = HandoffInventory::FenceSeam.recorded_for(company)
-        return record("live_fence_recoverable", true, "no recorded fence for this company") unless recorded
+        if recorded.nil?
+          record("live_fence_recoverable", false, "no recorded fence for this company", evidence: "live_fence")
+          @live_fence = { "status" => "deployed_no_recorded_fence", "verified" => false }
+          return
+        end
 
-        record("live_fence_recoverable", recorded_recoverable?(recorded), "recorded_state=#{recorded['state']}")
+        in_flight = HandoffInventory.native_in_flight(company: company, native_effective_on: @native_effective_on)
+        recoverable = recorded_recoverable?(recorded) && in_flight["unhandled"].zero?
+        record("live_fence_recoverable", recoverable,
+          "recorded_state=#{recorded['state']} unhandled_native_writes=#{in_flight['unhandled']}", evidence: "live_fence")
+        @live_fence = { "status" => "deployed_recorded", "verified" => parity && recoverable, "recorded_state" => recorded["state"],
+                        "recorded_generation" => recorded["activation_generation"], "unhandled_native_writes" => in_flight["unhandled"] }
       end
 
       # Replays only the recorded state and generation into the model and walks
@@ -423,25 +437,38 @@ module Timekeeping
         outcome = yield
         row = Step.new(scenario: scenario, step: name, outcome: outcome.applied ? "applied" : "refused", code: outcome.code,
           state: fence.state, generation: fence.generation, external_clock_open: fence.external_clock_open?,
-          native_clock_open: fence.native_clock_open?, owner_regime: fence.owner_regime(@native_effective_on))
+          native_clock_open: fence.native_clock_open?, owner_regime: fence.owner_regime(@native_effective_on),
+          legacy_actions_permitted: @legacy_starts.all? { |start| fence.legacy_action_permitted?(start) },
+          item_ownership_ok: @items.all? { |item| item_ownership_ok?(fence, item) })
         @steps << row
         row
       end
 
-      def record(code, passed, detail)
-        @checks << { "code" => code, "passed" => passed == true, "detail" => detail }
+      def item_ownership_ok?(fence, item)
+        return false unless item[:owner] && item[:paying_path_count] == 1
+
+        regime = fence.owner_regime(item[:period_start])
+        regime.in?(HandoffInventory::OWNERS) && (item[:owner] != LEGACY_OWNER || regime == LEGACY_OWNER)
+      end
+
+      def record(code, passed, detail, evidence: "in_memory_contract")
+        @checks << { "code" => code, "passed" => passed == true, "detail" => detail, "evidence" => evidence }
       end
 
       def finalize(summary, changed)
+        simulated = @checks.select { |c| c["evidence"] == "in_memory_contract" }
         packet = {
           "report_version" => REPORT_VERSION,
           "company_id" => company.id,
           "native_effective_on" => @native_effective_on.iso8601,
           "rehearsal_only" => true,
+          "rehearsal_mode" => @rehearsal_mode,
           "fence_seam" => HandoffInventory::FenceSeam.deployed? ? "deployed" : HandoffInventory::FENCE_NOT_YET_DEPLOYED,
           "items_rehearsed" => summary.fetch("items"),
           "steps" => @steps.map { |s| s.to_h.transform_keys(&:to_s) },
           "checks" => @checks.sort_by { |c| c["code"] },
+          "contract_passed" => simulated.all? { |c| c["passed"] },
+          "live_fence" => @live_fence,
           "persisted_changes" => changed,
           "passed" => @checks.all? { |c| c["passed"] }
         }

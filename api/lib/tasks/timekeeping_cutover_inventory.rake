@@ -23,7 +23,9 @@ module TimekeepingCutoverRake
     config = ActiveRecord::Base.connection_db_config.configuration_hash
     target = [ config[:database], config[:host].presence || ENV["PGHOST"].presence || "local socket",
                config[:port] || ENV["PGPORT"] ].compact.join(" ")
-    warn "Database target: #{target} (env=#{Rails.env}); read-only, rolled back."
+    # Not Kernel#warn: RUBYOPT=-W0 silences it, and this line must always print.
+    $stderr.puts "Database target: #{target} (env=#{Rails.env}); read-only, rolled back."
+    $stderr.flush
   end
 
   def external_snapshot
