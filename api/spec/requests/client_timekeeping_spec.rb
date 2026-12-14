@@ -16,7 +16,7 @@ RSpec.describe "Client portal Time workspace", type: :request do
 
   around do |example|
     saved = ENV[DemoOutbound::ENV_KEY]
-    ENV[DemoOutbound::ENV_KEY] = "manager@client-time.example,viewer@client-time.example,supervisor@client-time.example"
+    ENV[DemoOutbound::ENV_KEY] = "manager@client-time.example,viewer@client-time.example,supervisor@client-time.example,stranger@client-time.example"
     travel_to(Time.find_zone!("Pacific/Guam").local(2026, 12, 7, 14)) { example.run }
   ensure
     ENV[DemoOutbound::ENV_KEY] = saved
@@ -175,6 +175,92 @@ RSpec.describe "Client portal Time workspace", type: :request do
     call_time(:get, "schedule_board")
     call_time(:post, "schedule_board/shifts/#{shift}/clear", { reason: "Swap" })
     call_time(:post, "schedule_board/presets/#{preset}/archive")
+  end
+
+  # p3.05 (#878): the shared schedule board actions reach the client namespace.
+  def pay_fields = /pay_rate|pay_type|pay_frequency|hourly_rate|salary/
+
+  def seed_week!
+    presets = call_time(:post, "schedule_board/presets/suggested", {}, status: 201).fetch("presets")
+    expect(presets.map { |preset| preset["name"] }).to match_array(%w[Morning Mid Closing])
+    ids = presets.to_h { |preset| [ preset["name"], preset["id"] ] }
+    shifts = call_time(:post, "schedule_board/shifts",
+      { employee_ids: [ worker.id ], work_dates: %w[2026-12-08 2026-12-09], preset_id: ids["Morning"] }, status: 201).fetch("scheduled_shifts")
+    [ ids, shifts ]
+  end
+
+  def schedule_counts
+    TenantScope.with_company(company.id) { [ TimekeepingScheduledShift.count, TimekeepingSchedulePreset.count ] }
+  end
+
+  it "lets a client manager add suggested presets, copy a week, edit a shift and clear one day" do
+    ids, shifts = seed_week!
+    expect(call_time(:post, "schedule_board/presets/suggested", {}, status: 201)).to include("presets" => [], "skipped_names" => %w[Morning Mid Closing])
+
+    copied = call_time(:post, "schedule_board/copy_week",
+      { source_week_start: "2026-12-06", target_week_start: "2026-12-13", expected_count: 2 }, status: 201)
+    expect(copied).to include("created_count" => 2, "skipped" => [])
+    expect(call_time(:get, "schedule_board", { week_start: "2026-12-13" }).fetch("workers").flat_map { |row| row["shifts"] }.size).to eq(2)
+
+    edited = call_time(:post, "schedule_board/shifts/#{shifts.first['id']}/replace", { preset_id: ids["Closing"], reason: "Swapped to close" })
+    expect(edited.dig("scheduled_shift", "preset_id")).to eq(ids["Closing"])
+    expect(edited.dig("cleared_scheduled_shift", "status")).to eq("cleared")
+
+    board = call_time(:get, "schedule_board", { week_start: "2026-12-06" })
+    day_ids = board.fetch("workers").flat_map { |row| row["shifts"] }
+      .select { |shift| shift["work_date"] == "2026-12-09" && shift["status"] == "scheduled" && !shift["worked"] }.map { |shift| shift["id"] }.sort
+    expect(day_ids.size).to eq(1)
+    cleared = call_time(:post, "schedule_board/clear_week",
+      { week_start: "2026-12-06", work_date: "2026-12-09", reason: "Closed", expected_count: 1, expected_clearable_shift_ids: day_ids })
+    expect(cleared).to include("cleared_count" => 1)
+    call_time(:post, "schedule_board/clear_week",
+      { week_start: "2026-12-06", work_date: "2026-12-09", reason: "Closed", expected_count: 1 }, status: 422)
+    expect(response.body).not_to match(pay_fields)
+  end
+
+  it "refuses every new schedule write for a client viewer with no writes" do
+    ids, shifts = seed_week!
+    before = schedule_counts
+    headers = headers_for(viewer)
+    {
+      "schedule_board/presets/suggested" => {},
+      "schedule_board/copy_week" => { source_week_start: "2026-12-06", target_week_start: "2026-12-13", expected_count: 2 },
+      "schedule_board/shifts/#{shifts.first['id']}/replace" => { preset_id: ids["Closing"], reason: "Swap" },
+      "schedule_board/clear_week" => { week_start: "2026-12-06", work_date: "2026-12-08", reason: "Closed", expected_count: 1,
+                                       expected_clearable_shift_ids: [ shifts.first["id"] ] }
+    }.each do |path, body|
+      process(:post, "/api/v1/client/timekeeping_#{path}", params: body, headers: headers, as: :json)
+      expect(response.status).to eq(403), path
+      expect(response.parsed_body["code"]).to eq("client_view_only")
+      expect(response.body).not_to match(pay_fields)
+    end
+    expect(schedule_counts).to eq(before)
+  end
+
+  it "keeps the new schedule writes closed to another company and to a company with the phone clock off" do
+    ids, shifts = seed_week!
+    before = schedule_counts
+    off = create_live_demo_company(organization: organization, name: "Phone clock off", fixture_key: "phone-clock-off")
+    stranger = create(:user, organization: organization, company: off, role: :client, client_access_level: "manager",
+      email: "stranger@client-time.example", clerk_id: "user_time_stranger")
+    CompanyAssignment.create!(user: stranger, company: off)
+    bodies = {
+      "schedule_board/presets/suggested" => {},
+      "schedule_board/copy_week" => { source_week_start: "2026-12-06", target_week_start: "2026-12-13", expected_count: 2 },
+      "schedule_board/shifts/#{shifts.first['id']}/replace" => { preset_id: ids["Closing"], reason: "Swap" },
+      "schedule_board/clear_week" => { week_start: "2026-12-06", work_date: "2026-12-08", reason: "Closed", expected_count: 1,
+                                       expected_clearable_shift_ids: [ shifts.first["id"] ] }
+    }
+    bodies.each do |path, body|
+      url = "/api/v1/client/timekeeping_#{path}"
+      process(:post, url, params: body, headers: headers_for(stranger, target: company), as: :json)
+      expect(response.status).to eq(403), "#{path} across companies"
+      process(:post, url, params: body, headers: headers_for(stranger, target: off), as: :json)
+      expect(response.status).to eq(404), "#{path} with the phone clock off"
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+      expect(response.body).not_to match(pay_fields)
+    end
+    expect(schedule_counts).to eq(before)
   end
 
   it "records live time and sees the whole team without any reviewer grants" do

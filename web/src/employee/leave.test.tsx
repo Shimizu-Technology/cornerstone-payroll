@@ -56,7 +56,10 @@ function makeState(requests: WorkerLeaveRequest[]): WorkerLeaveState {
   };
 }
 
-function makeSession(api: EmployeeApi, { phoneClock = true, isViewOnly = false } = {}): EmployeeSessionValue {
+function makeSession(
+  api: EmployeeApi,
+  { phoneClock = true, leaveRequests, isViewOnly = false }: { phoneClock?: boolean; leaveRequests?: boolean; isViewOnly?: boolean } = {},
+): EmployeeSessionValue {
   return {
     api,
     state: {
@@ -70,7 +73,7 @@ function makeSession(api: EmployeeApi, { phoneClock = true, isViewOnly = false }
         nextPayday: null,
         w2Delivery: null,
         demo: true,
-        features: { stubs: true, taxForms: true, profileRequests: true, deliveryConsent: true, withholding: false, w4Drafts: false, phoneClock },
+        features: { stubs: true, taxForms: true, profileRequests: true, deliveryConsent: true, withholding: false, w4Drafts: false, phoneClock, leaveRequests: leaveRequests ?? phoneClock },
       },
     },
     isFormer: false,
@@ -83,7 +86,7 @@ function makeSession(api: EmployeeApi, { phoneClock = true, isViewOnly = false }
   };
 }
 
-function renderLeave(api: Partial<EmployeeApi>, options?: { phoneClock?: boolean; isViewOnly?: boolean }) {
+function renderLeave(api: Partial<EmployeeApi>, options?: { phoneClock?: boolean; leaveRequests?: boolean; isViewOnly?: boolean }) {
   return render(
     <MemoryRouter>
       <EmployeeSessionContext.Provider value={makeSession(api as EmployeeApi, options)}>
@@ -94,6 +97,13 @@ function renderLeave(api: Partial<EmployeeApi>, options?: { phoneClock?: boolean
 }
 
 describe('Time off', () => {
+  it('shows a not-enabled screen and never loads requests for a real company whose phone clock is on', () => {
+    const leaveRequests = vi.fn();
+    renderLeave({ leaveRequests }, { phoneClock: true, leaveRequests: false });
+    expect(screen.getByText('Time off not enabled')).toBeTruthy();
+    expect(leaveRequests).not.toHaveBeenCalled();
+  });
+
   it('asks for Other leave only with a description and shows the new request waiting', async () => {
     const user = userEvent.setup();
     const created = makeRequest({ id: '72', leaveType: 'other', leaveTypeLabel: 'Other', otherDescription: 'Jury duty', startDate: '2026-12-28', endDate: '2026-12-28', dayCount: 1 });

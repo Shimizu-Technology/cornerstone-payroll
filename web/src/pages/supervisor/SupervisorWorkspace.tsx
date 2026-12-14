@@ -158,6 +158,8 @@ export default function SupervisorWorkspace(): ReactElement {
 
   const hasCompanies = context !== null && context.companies.length > 0;
   const company = context?.companies.find((item) => item.id === companyId) ?? null;
+  // Leave requests (#878) are demo-only, even where the phone clock is open for a real company.
+  const leaveOpen = company?.leave_requests_available === true;
   // The auth payload's URL only stands in until the context loads; after that
   // the context is the answer, including "none".
   const employeeViews: EmployeeViewLink[] = context
@@ -192,7 +194,7 @@ export default function SupervisorWorkspace(): ReactElement {
             <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 pb-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
               <nav aria-label="Supervisor" data-scroll-row className="-mx-1 flex min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap px-1">
                 <NavLink to="/supervisor" end className={navLinkClass}>Review shifts</NavLink>
-                <NavLink to="/supervisor/leave" className={navLinkClass}>Leave requests</NavLink>
+                {leaveOpen && <NavLink to="/supervisor/leave" className={navLinkClass}>Leave requests</NavLink>}
                 <NavLink to="/supervisor/hours" className={navLinkClass}>Team hours</NavLink>
                 <NavLink to="/supervisor/activity" className={navLinkClass}>Activity</NavLink>
                 <NavLink to={KIOSK_PINS_PATH} className={navLinkClass}>Time clock PINs</NavLink>
@@ -233,10 +235,12 @@ export default function SupervisorWorkspace(): ReactElement {
                 path="/supervisor"
                 element={<TimekeepingShiftReview key={companyId} audience="supervisor" reviewsApi={supervisorTimekeepingReviewsApi} />}
               />
-              <Route
-                path="/supervisor/leave"
-                element={<TimekeepingLeave key={companyId} audience="supervisor" leaveApi={supervisorTimekeepingLeaveApi} />}
-              />
+              {leaveOpen && (
+                <Route
+                  path="/supervisor/leave"
+                  element={<TimekeepingLeave key={companyId} audience="supervisor" leaveApi={supervisorTimekeepingLeaveApi} />}
+                />
+              )}
               <Route
                 path="/supervisor/hours"
                 element={<TimekeepingWorkforceExports key={companyId} audience="supervisor" exportsApi={supervisorWorkforceExportsApi} />}

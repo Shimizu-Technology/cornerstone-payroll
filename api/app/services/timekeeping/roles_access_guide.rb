@@ -108,15 +108,40 @@ module Timekeeping
       }
     ].freeze
 
+    # Leave requests (#878) are demo-only, so a real company's guide never
+    # describes them, even where the phone clock is open.
+    LEAVE_ONLY_ITEM = /\A(?:Ask for time off|Approve or decline leave requests)/
+    LEAVE_CLAUSE = ", or decide their own leave requests"
+    LEAVE_AND_SCHEDULE_ITEM = "Decide leave requests for any worker at companies they configure, and build the weekly schedule " \
+      "where they administer the company"
+
     module_function
 
     def payload(company:, viewer:)
       {
         company: { id: company.id, name: company.name },
-        self_review: SELF_REVIEW_RULE,
-        roles: ROLES,
+        self_review: company.demo? ? SELF_REVIEW_RULE : without_leave_rule(SELF_REVIEW_RULE),
+        roles: company.demo? ? ROLES : ROLES.map { |role| without_leave_role(role) },
         viewer: viewer_payload(company: company, viewer: viewer)
       }
+    end
+
+    def without_leave_rule(rule)
+      rule.merge(description: rule.fetch(:description).sub(LEAVE_CLAUSE, ""))
+    end
+
+    def without_leave_role(role)
+      role.merge(
+        can: role.fetch(:can).filter_map { |item| without_leave_item(item) },
+        cannot: role.fetch(:cannot).filter_map { |item| without_leave_item(item) }
+      )
+    end
+
+    def without_leave_item(item)
+      return if item.match?(LEAVE_ONLY_ITEM)
+      return "Build the weekly schedule where they administer the company" if item == LEAVE_AND_SCHEDULE_ITEM
+
+      item.sub(LEAVE_CLAUSE, "")
     end
 
     def viewer_role_key(viewer)

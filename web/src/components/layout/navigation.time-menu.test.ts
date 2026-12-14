@@ -52,6 +52,13 @@ describe('Time & shifts for staff', () => {
     expect(timeLabels({ id: 8, demo: false, timekeeping_used: false, aire_source_active: true })).toEqual(['Review time history']);
   });
 
+  it('offers Leave requests on a demo company only, even where a real company has used the phone clock', () => {
+    expect(timeLabels({ id: 7, demo: true, timekeeping_used: true, phone_clock_on: true })).toContain('Leave requests');
+    const real = { id: 9, demo: false, timekeeping_used: true, phone_clock_on: true, aire_source_active: false };
+    expect(timeLabels(real)).not.toContain('Leave requests');
+    expect(getVisibleNavigationGroups(staffContext(real)).flatMap(({ entries }) => entries.map((entry) => entry.id))).not.toContain('timekeeping-leave');
+  });
+
   it('leaves the section as it was when the server sends no hint', () => {
     expect(timeLabels({ id: 7, demo: true })).toEqual(expect.arrayContaining(['Review shifts', 'Time-clock kiosks', 'Review time history']));
   });

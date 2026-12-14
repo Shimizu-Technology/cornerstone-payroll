@@ -71,7 +71,7 @@ module TimekeepingLeaveReviewActions
   end
 
   def require_leave_module_enabled!
-    return if ModuleSwitch.on?(current_company, Timekeeping::LeaveRequests::SWITCH_KEY)
+    return if Timekeeping::LeaveRequests.available?(current_company)
 
     render_leave_module_switched_off
   end

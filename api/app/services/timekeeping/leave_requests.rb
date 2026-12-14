@@ -59,6 +59,14 @@ module Timekeeping
     }.freeze
     LEAVE_CONFLICT_MESSAGE = "Approved leave conflicts"
 
+    # Dark gate (#878): leave requests are for demo companies only, even where
+    # the phone clock itself is open for a real company. The company must be a
+    # live demo company, not a practice copy, with the phone clock switch open.
+    def self.available?(company)
+      company.is_a?(Company) && company.demo? && company.active? && company.operating? &&
+        !company.practice_copy? && ModuleSwitch.on?(company, SWITCH_KEY)
+    end
+
     # ---------------------------------------------------------------- worker
 
     def worker_payload(company:, employee:)
@@ -86,7 +94,7 @@ module Timekeeping
 
     def submit!(phone_clock:, params:)
       input = normalize_request_input!(params)
-      phone_clock.with_worker_write_locks(create_subject: true) do |locked_company, _activation, fresh_employee, _link, fresh_user, subject|
+      with_worker_locks(phone_clock) do |locked_company, _activation, fresh_employee, _link, fresh_user, subject|
         if fresh_employee.termination_date && fresh_employee.termination_date <= input[:end_date]
           raise ValidationError.new("employee_terminated", "Leave can only be requested for days you are still employed.")
         end
@@ -128,7 +136,7 @@ module Timekeeping
     def cancel!(phone_clock:, id:, expected_version:)
       request_id = parse_id!(id)
       version = parse_version!(expected_version)
-      phone_clock.with_worker_write_locks(create_subject: true) do |locked_company, _activation, _employee, _link, fresh_user, subject|
+      with_worker_locks(phone_clock) do |locked_company, _activation, _employee, _link, fresh_user, subject|
         request = find_worker_request!(locked_company, subject, request_id)
         require_version!(request, version)
         unless request.pending?
@@ -150,7 +158,7 @@ module Timekeeping
     def undo_cancel!(phone_clock:, id:, expected_version:)
       request_id = parse_id!(id)
       version = parse_version!(expected_version)
-      phone_clock.with_worker_write_locks(create_subject: true) do |locked_company, _activation, _employee, _link, fresh_user, subject|
+      with_worker_locks(phone_clock) do |locked_company, _activation, _employee, _link, fresh_user, subject|
         request = find_worker_request!(locked_company, subject, request_id)
         require_version!(request, version)
         now = Time.current.floor(6)
@@ -338,7 +346,17 @@ module Timekeeping
     private
 
     def require_module_on!(company)
-      raise ModuleSwitch::Off, "Phone clock is off for this company" unless company && ModuleSwitch.on?(company, SWITCH_KEY)
+      raise ModuleSwitch::Off, "Leave requests are off for this company" unless self.class.available?(company)
+    end
+
+    # PhoneClock's fenced worker write path, plus the demo-only gate on the
+    # company row it locked.
+    def with_worker_locks(phone_clock, &block)
+      phone_clock.with_worker_write_locks(create_subject: true) do |locked_company, *rest|
+        raise ModuleSwitch::Off, "Leave requests are off for this company" unless locked_company.demo? && !locked_company.practice_copy?
+
+        block.call(locked_company, *rest)
+      end
     end
 
     def leave_type_options
@@ -555,6 +573,7 @@ module Timekeeping
             raise ForbiddenError unless locked_company.organization_id == locked_organization.id
             raise ForbiddenError unless locked_organization.active? && locked_company.active? &&
               locked_company.operating? && !locked_company.practice_copy?
+            raise ModuleSwitch::Off, "Leave requests are off for this company" unless locked_company.demo?
 
             locked_company.association(:organization).target = locked_organization
 

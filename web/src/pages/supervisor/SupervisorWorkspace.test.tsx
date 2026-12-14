@@ -85,7 +85,7 @@ describe('SupervisorWorkspace', () => {
   it('opens team review for the first company and links to the same identity’s employee view', async () => {
     vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
       user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
-      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true }, { id: 15, name: 'Second Kitchen', demo: true }],
+      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true, leave_requests_available: true }, { id: 15, name: 'Second Kitchen', demo: true, leave_requests_available: true }],
       employee_app_url: 'https://harbor.example.test',
     });
     renderAt('/supervisor');
@@ -107,6 +107,19 @@ describe('SupervisorWorkspace', () => {
 
     cleanup();
     expect(api.getActiveCompanyId()).toBeNull();
+  });
+
+  it('hides Leave requests, and sends its path back to review, for a real company with the phone clock on', async () => {
+    vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
+      user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
+      companies: [{ id: 21, name: 'Real Kitchen', demo: false, leave_requests_available: false }],
+      employee_app_url: null,
+    });
+    renderAt('/supervisor/leave');
+    expect(await screen.findByText('Review page for supervisor')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Leave requests' })).toBeNull();
+    expect(screen.queryByText(/Leave page for/)).toBeNull();
+    expect(screen.getByRole('link', { name: 'Review shifts' })).toBeTruthy();
   });
 
   it('opens team hours and activity through the supervisor API (#883)', async () => {

@@ -7,7 +7,7 @@ import { EmployeeApiError, type EmployeeApi } from './api';
 import { ClockScreen } from './clock';
 import type { PhoneClockActionResult, PhoneClockState } from './contracts';
 import { EmployeeSessionContext, type EmployeeSessionValue } from './contexts';
-import { ScheduleScreen } from './schedule';
+import { ScheduleHomeCard, ScheduleScreen } from './schedule';
 import { ScheduleWindowNote } from './schedule-shifts';
 import { parseScheduleWindow, parseWorkerScheduleState, type WorkerScheduledShift, type WorkerScheduleState } from './schedule-contracts';
 
@@ -102,7 +102,7 @@ function makeClockState(overrides: Partial<PhoneClockState> = {}): PhoneClockSta
   };
 }
 
-function makeSession(api: EmployeeApi, phoneClock = true): EmployeeSessionValue {
+function makeSession(api: EmployeeApi, phoneClock = true, leaveRequests = true): EmployeeSessionValue {
   return {
     api,
     state: {
@@ -132,6 +132,7 @@ function makeSession(api: EmployeeApi, phoneClock = true): EmployeeSessionValue 
           withholding: false,
           w4Drafts: false,
           phoneClock,
+          leaveRequests,
         },
       },
     },
@@ -376,6 +377,25 @@ describe('ScheduleScreen', () => {
     await user.click(screen.getByRole('button', { name: 'Next' }));
     expect(await screen.findByText('Older Wharf · Archive Maintenance')).toBeTruthy();
     expect(screen.getByText('Page 2 of 2 (55 total)')).toBeTruthy();
+  });
+
+  it('offers Time off only where leave requests are available, never on a real company with the phone clock on', async () => {
+    const api = { schedule: vi.fn().mockResolvedValue(makeScheduleState()) } as unknown as EmployeeApi;
+    const open = (leaveRequests: boolean) => render(
+      <MemoryRouter initialEntries={['/schedule']}>
+        <EmployeeSessionContext.Provider value={makeSession(api, true, leaveRequests)}>
+          <ScheduleScreen />
+          <ScheduleHomeCard />
+        </EmployeeSessionContext.Provider>
+      </MemoryRouter>,
+    );
+    const demo = open(true);
+    expect((await screen.findAllByRole('link', { name: /Time off/ })).length).toBe(2);
+    demo.unmount();
+    open(false);
+    await screen.findAllByRole('link', { name: 'Open schedule' });
+    expect(screen.queryByRole('link', { name: /Time off/ })).toBeNull();
+    expect(screen.queryByText(/ask for time off/)).toBeNull();
   });
 
   it('renders disabled placeholder when phoneClock is switched off', () => {

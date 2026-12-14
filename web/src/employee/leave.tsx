@@ -111,7 +111,7 @@ function formProblem(form: FormState): string | null {
  */
 export function LeaveScreen(): ReactElement {
   const { api, state: session, reportError, isViewOnly } = useReadySession();
-  const enabled = session.info.features.phoneClock === true;
+  const enabled = session.info.features.phoneClock === true && session.info.features.leaveRequests === true;
   const linkId = session.link.id;
   const { state, reload, update } = useEmployeeData<WorkerLeaveState>(
     enabled ? 'leave-requests' : null,

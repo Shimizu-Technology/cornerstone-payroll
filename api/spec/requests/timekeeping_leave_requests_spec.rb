@@ -675,6 +675,72 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
   end
 
   describe "dark merge" do
+    # Phone clock general availability lifts the demo-only rule on the switch
+    # itself. Leave requests stay demo-only on their own.
+    def open_phone_clock_for_real_company!
+      allow(ModuleSwitch).to receive(:demo_only_key?).and_call_original
+      allow(ModuleSwitch).to receive(:demo_only_key?).with(Timekeeping::PhoneClock::SWITCH_KEY).and_return(false)
+      TenantScope.with_company(real_company.id) do
+        CompanyModuleSwitch.create!(company: real_company, key: Timekeeping::PhoneClock::SWITCH_KEY,
+          turned_on_at: Time.current, turned_on_by: org_admin)
+      end
+      expect(ModuleSwitch.on?(real_company, Timekeeping::PhoneClock::SWITCH_KEY)).to be(true)
+    end
+
+    it "stays 404 for a real company whose phone clock is open, and says so in the context payloads and the guide" do
+      open_phone_clock_for_real_company!
+      real_employee = create(:employee, company: real_company, department: nil, first_name: "Ria", last_name: "Real")
+      real_worker = create(:user, role: :portal_employee, organization: organization, company: real_company, clerk_id: "user_lv_real_ga")
+      real_link = EmployeeAccountLink.create!(user: real_worker, company: real_company, employee: real_employee, status: "active")
+      enable_employee_app!(real_company)
+      real_sup = create(:user, role: :time_supervisor, organization: organization, company: real_company,
+        email: "real-ga-sup-#{SecureRandom.hex(4)}@example.com", clerk_id: "user_lv_real_ga_sup")
+      CompanyAssignment.new(user: real_sup, company: real_company, granted_by: org_admin).save!(validate: false)
+
+      expect(Timekeeping::LeaveRequests.available?(real_company)).to be(false)
+      expect(Timekeeping::LeaveRequests.available?(company)).to be(true)
+
+      get "/api/v1/employee/leave_requests", headers: worker_headers(real_worker, real_link)
+      expect(response).to have_http_status(:not_found)
+      post "/api/v1/employee/leave_requests", params: { leave_type: "sick", start_date: "2026-12-18" }.to_json, headers: worker_headers(real_worker, real_link)
+      expect(response).to have_http_status(:not_found)
+      post "/api/v1/employee/leave_requests/cancel", params: { id: 1, expected_version: 0 }.to_json, headers: worker_headers(real_worker, real_link)
+      expect(response).to have_http_status(:not_found)
+
+      get "/api/v1/admin/timekeeping_leave_requests", headers: headers_for(org_admin, target_company: real_company)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+      post staff_path(1, "approve"), params: { expected_version: 0 }.to_json, headers: headers_for(org_admin, target_company: real_company)
+      expect(response).to have_http_status(:not_found)
+
+      get "/api/v1/supervisor/timekeeping_leave_requests", headers: headers_for(real_sup, target_company: real_company)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+      post supervisor_path(1, "approve"), params: { expected_version: 0 }.to_json, headers: headers_for(real_sup, target_company: real_company)
+      expect(response).to have_http_status(:not_found)
+
+      # The apps get a clean flag, so nothing shows a dead Time off link or Leave requests tab.
+      get "/api/v1/employee/context", headers: worker_headers(real_worker, real_link)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["features"]).not_to include("leave_requests")
+      get "/api/v1/employee/context", headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["features"]).to include("phone_clock" => true, "leave_requests" => true)
+
+      get "/api/v1/supervisor/context", headers: headers_for(real_sup, target_company: real_company)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["companies"]).to include(a_hash_including("id" => real_company.id, "leave_requests_available" => false))
+      get "/api/v1/supervisor/context", headers: headers_for(supervisor)
+      expect(response.parsed_body["companies"]).to include(a_hash_including("id" => company.id, "leave_requests_available" => true))
+
+      # The Roles & access guide never describes leave for a real company.
+      real_guide = Timekeeping::RolesAccessGuide.payload(company: real_company, viewer: org_admin).slice(:self_review, :roles).to_json
+      expect(real_guide).not_to match(/leave|time off/i)
+      expect(Timekeeping::RolesAccessGuide.payload(company: company, viewer: org_admin).slice(:self_review, :roles).to_json).to match(/leave requests/i)
+
+      expect(TenantScope.as_system(reason: "spec") { TimekeepingLeaveRequest.count }).to eq(0)
+    end
+
     it "supervisor leave endpoints return 404 when timekeeping.phone_clock is off" do
       real_sup = create(:user, role: :time_supervisor, organization: organization, company: real_company,
         email: "real-sup-#{SecureRandom.hex(4)}@example.com", clerk_id: "user_lv_real_sup_#{SecureRandom.hex(4)}")
