@@ -16,6 +16,7 @@ import {
 } from './time-only-contracts';
 import { parseWorkLinesState, parseWorkLog, type SavedWorkLog, type WorkLinesState } from './work-lines-contracts';
 import { parseWorkSummary, type WorkSummaryState } from './work-summary-contracts';
+import { parseClockCategorySwitchResult, type ClockCategorySwitchResult } from './clock-rules-contracts';
 import type { WorkLineInput } from '@/lib/work-lines';
 import {
   parseWorkerScheduleState,
@@ -67,7 +68,8 @@ export type EmployeeApiErrorKind =
   | 'invalid_minutes' | 'invalid_description' | 'time_entry_key_reused'
   | 'work_details_required' | 'invalid_service_period' | 'invalid_lines' | 'split_total_mismatch' | 'session_too_old'
   | 'session_too_short' | 'work_lines_unavailable' | 'shift_already_split' | 'shift_not_completed' | 'work_log_key_reused'
-  | 'location_outside_site' | 'location_refused' | 'location_unavailable' | 'invalid_location' | 'location_rules_off';
+  | 'location_outside_site' | 'location_refused' | 'location_unavailable' | 'invalid_location' | 'location_rules_off'
+  | 'schedule_required' | 'on_break' | 'segment_too_short' | 'same_work_category' | 'too_many_switches' | 'period_locked';
 
 /** Work line refusals whose body says which line and what it needs (p2.03). */
 const WORK_LINE_DETAIL_CODES = new Set(['work_details_required', 'invalid_service_period', 'invalid_minutes', 'invalid_description',
@@ -235,6 +237,9 @@ export function errorForStatus(
     || code === 'session_too_short'
     || code === 'invalid_location'
     || code === 'location_rules_off'
+    || code === 'segment_too_short'
+    || code === 'same_work_category'
+    || code === 'too_many_switches'
   )) {
     return new EmployeeApiError(code, status, null, null, WORK_LINE_DETAIL_CODES.has(code) ? record(body) : null);
   }
@@ -283,6 +288,9 @@ export function errorForStatus(
     || code === 'location_outside_site'
     || code === 'location_refused'
     || code === 'location_unavailable'
+    || code === 'schedule_required'
+    || code === 'on_break'
+    || code === 'period_locked'
   )) {
     return new EmployeeApiError(code, status, null, code === 'work_choice_merged' ? replacementName(body) : null,
       WORK_LINE_DETAIL_CODES.has(code) ? record(body) : null);
@@ -724,6 +732,17 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       );
       const replayed = response.headers.get('X-Idempotent-Replay') === 'true';
       const parsed = parseClockActionResult(await readJson<unknown>(response), replayed);
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    /** Switch work category without clocking out (p3.02); replaying the same key answers with the first result. */
+    async switchWorkCategory(linkId: string, actionKey: string, workCategoryId: string): Promise<ClockCategorySwitchResult> {
+      const response = await send(
+        employeeUrl(base, '/employee/clock/category_switches'),
+        { linkId, method: 'POST', body: { action_key: actionKey, work_category_id: workCategoryId } },
+        'application/json',
+      );
+      const parsed = parseClockCategorySwitchResult(await readJson<unknown>(response));
       if (!parsed) throw new EmployeeApiError('server');
       return parsed;
     },

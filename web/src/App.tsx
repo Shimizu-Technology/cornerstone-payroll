@@ -45,6 +45,7 @@ const TimekeepingSchedule = lazyPage(() => import('@/pages/TimekeepingSchedule')
 const TimekeepingTeam = lazyPage(() => import('@/pages/TimekeepingTeam'));
 const TimekeepingLeave = lazyPage(() => import('@/pages/TimekeepingLeave'));
 const TimekeepingWorkDetails = lazyPage(() => import('@/pages/TimekeepingWorkDetails'));
+const TimekeepingClockRules = lazyPage(() => import('@/pages/TimekeepingClockRules'));
 const TimekeepingHoursReport = lazyPage(() => import('@/pages/TimekeepingHoursReport'));
 const TimekeepingRolesAccess = lazyPage(() => import('@/pages/TimekeepingRolesAccess'));
 const TimekeepingPayStubs = lazyPage(() => import('@/pages/TimekeepingPayStubs'));
@@ -491,6 +492,7 @@ function AppRoutes() {
           <Route path="timekeeping-team" element={<CompanyTimeRoute page={TimekeepingTeam} capability="manage_client_configuration" />} />
           <Route path="timekeeping-leave" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingLeave /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-work-details" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingWorkDetails /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-clock-rules" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingClockRules /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-hours-report" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingHoursReport /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-roles-access" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration"><TimekeepingRolesAccess /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-pay-stubs" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingPayStubs /></CapabilityRoute></StaffOnlyRoute>} />

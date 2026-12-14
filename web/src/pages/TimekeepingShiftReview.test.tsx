@@ -767,6 +767,62 @@ describe('TimekeepingShiftReview', () => {
     expect(within(joDetail).queryByText('Unscheduled – needs review')).toBeNull();
   });
 
+  it('shows hours alerts and work category segments where the server sends them (p3.02, demo only)', async () => {
+    const shift = buildShift({
+      hours_alert: {
+        work_date: '2026-12-05', workweek_started_on: '2026-11-29', workweek_ends_on: '2026-12-05', triggered: true,
+        daily: { threshold_minutes: 480, worked_seconds: 30_600, exceeded: true, scope: 'review_group_scoped' },
+        weekly: { threshold_minutes: 2400, worked_seconds: 100_000, exceeded: false, scope: 'complete' },
+      },
+      work_category: {
+        current_work_category: { id: '2', name: 'Prep' },
+        switches: [{
+          id: '1', sequence_number: 1, from_work_category_name: 'Kitchen', to_work_category_name: 'Prep', switched_at: '2026-12-05T10:00:00+10:00',
+          capture_channel: 'manual_recovery', actor_name: 'Rita Reviewer', reason: 'Moved to prep',
+        }],
+        segments: [
+          { work_category_id: '1', work_category_name: 'Kitchen', started_at: '2026-12-05T06:00:00+10:00', ended_at: '2026-12-05T10:00:00+10:00', worked_seconds: 14_400 },
+          { work_category_id: '2', work_category_name: 'Prep', started_at: '2026-12-05T10:00:00+10:00', ended_at: '2026-12-05T14:00:00+10:00', worked_seconds: 14_400 },
+        ],
+        by_category: [],
+      },
+    });
+    const workspace = buildWorkspace([shift]);
+    workspace.summary.hours_alert_count = 1;
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(workspace);
+    vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift });
+
+    render(<TimekeepingShiftReview />);
+    const row = await screen.findByTestId('shift-row-101');
+    expect(within(row).getByText('Hours alert')).toBeTruthy();
+    expect(within(row).getByText('Switched work')).toBeTruthy();
+
+    const dialog = await openDrawerFor('Ana Cruz');
+    expect(within(dialog).getByText('Hours alert', { selector: 'p' })).toBeTruthy();
+    expect(within(dialog).getByText(/Day \(2026-12-05\): 8\.50 h of 8\.00 h alert — passed/)).toBeTruthy();
+    expect(within(dialog).getByText(/doesn't change pay, overtime or the decision/)).toBeTruthy();
+    expect(within(dialog).getByText(/Hours shown count only the review groups you are assigned to/)).toBeTruthy();
+    expect(within(dialog).getByText('Work categories')).toBeTruthy();
+    expect(within(dialog).getByText(/Rita Reviewer recorded the switch to Prep: Moved to prep/)).toBeTruthy();
+  });
+
+  it('offers no hours alert filter or panels where the server sends none (a real company, p3.02 dark gate)', async () => {
+    const shift = buildShift();
+    vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+    vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift });
+
+    render(<TimekeepingShiftReview />);
+    const row = await screen.findByTestId('shift-row-101');
+    expect(within(row).queryByText('Hours alert')).toBeNull();
+    expect(within(row).queryByText('Switched work')).toBeNull();
+    const flagSelect = screen.getByLabelText('Filter by flag') as HTMLSelectElement;
+    expect(Array.from(flagSelect.options).map((option) => option.value)).not.toContain('hours_alert');
+
+    const dialog = await openDrawerFor('Ana Cruz');
+    expect(within(dialog).queryByText(/Hours against the alerts|doesn't change pay, overtime/)).toBeNull();
+    expect(within(dialog).queryByText('Work categories')).toBeNull();
+  });
+
   it('shows scheduled attendance as text in the drawer detail', async () => {
     const late = buildShift({
       attendance: {

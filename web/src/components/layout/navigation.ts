@@ -22,6 +22,7 @@ import {
   CalendarCheck,
   CalendarClock,
   CalendarDays,
+  AlarmClockCheck,
   CalendarOff,
   CalendarPlus,
   CalendarRange,
@@ -1136,6 +1137,21 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientConfiguration,
     icon: MapPin,
     keywords: ['timekeeping', 'location', 'location rules', 'site location rules', 'geofence', 'pins', 'phone'],
+  },
+  {
+    id: 'timekeeping-clock-rules',
+    label: 'Clock rules',
+    hint: 'Early window, required schedule, hours alerts',
+    description: 'Set the early clock-in window, whether a scheduled shift is required, and daily and weekly hours alerts.',
+    group: 'client_setup',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-clock-rules` : '/timekeeping-clock-rules',
+    // Demo companies only, even where the phone clock is open for a real company (#875).
+    visible: (ctx) =>
+      isDemoCompanyStaff(ctx) && usesTimekeeping(ctx) && ctx.activeCompany?.phone_clock_on === true && ctx.canManageClientConfiguration,
+    icon: AlarmClockCheck,
+    keywords: ['timekeeping', 'clock rules', 'early clock-in', 'schedule required', 'hours alerts', 'overtime warning'],
   },
   {
     id: 'data-migration',

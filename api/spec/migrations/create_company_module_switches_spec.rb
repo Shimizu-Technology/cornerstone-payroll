@@ -64,6 +64,7 @@ require Rails.root.join("db/migrate/20261213034339_configure_timekeeping_break_l
 require Rails.root.join("db/migrate/20261213232847_create_timekeeping_cutoff_tables")
 require Rails.root.join("db/migrate/20261213232849_add_timekeeping_cutoff_controls_module_switch_key")
 require Rails.root.join("db/migrate/20261214180500_create_timekeeping_leave_requests")
+require Rails.root.join("db/migrate/20261214212113_create_timekeeping_clock_rules_and_category_switches")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
@@ -129,10 +130,13 @@ RSpec.describe CreateCompanyModuleSwitches do
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
         cutoff_tables = CreateTimekeepingCutoffTables.new
         cutoff_key = AddTimekeepingCutoffControlsModuleSwitchKey.new
-        # The leave requests migration is the newest, so it comes off first and goes back last.
+        # The clock rules migration is the newest, so it comes off first and goes back last.
+        clock_rules = CreateTimekeepingClockRulesAndCategorySwitches.new
+        clock_rules.suppress_messages { clock_rules.down }
+        # The leave requests migration comes off next and goes back before it.
         leave_requests = CreateTimekeepingLeaveRequests.new
         leave_requests.suppress_messages { leave_requests.down }
-        # The cutoff migrations come off next and go back before it.
+        # The cutoff migrations come off next and go back before those.
         cutoff_key.suppress_messages { cutoff_key.down }
         cutoff_tables.suppress_messages { cutoff_tables.down }
         CertifiedPayrollRollbackLocks.acquire!(connection, CreateCertifiedPayrollProjectsAndClassifications)
@@ -282,6 +286,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         cutoff_tables.suppress_messages { cutoff_tables.up }
         cutoff_key.suppress_messages { cutoff_key.up }
         leave_requests.suppress_messages { leave_requests.up }
+        clock_rules.suppress_messages { clock_rules.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         cutoff_status = RlsDatabase.table_status(connection).select { |row| CreateTimekeepingCutoffTables::TABLES.map(&:to_s).include?(row.fetch("table")) }
@@ -322,6 +327,7 @@ RSpec.describe CreateCompanyModuleSwitches do
       migration = CreateTimekeepingPhoneClockTables.new
       CertifiedPayrollRollbackLocks.acquire!(connection, CreateCertifiedPayrollProjectsAndClassifications)
       dependent_migrations = [
+        CreateTimekeepingClockRulesAndCategorySwitches.new,
         CreateTimekeepingLeaveRequests.new,
         CreatePayrollItemCertifiedLines.new,
         CreateCertifiedPayrollTimeEntries.new,
@@ -347,6 +353,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         CreateTimekeepingPeriodLocksAndAutoClosures::TABLES +
         CreateTimekeepingScheduleBoard::TABLES + CreateTimekeepingLeaveRequests::TABLES +
         CreateTimekeepingWorkLines::TABLES +
+        CreateTimekeepingClockRulesAndCategorySwitches::TABLES +
         CreateTimekeepingPracticeChoices::TABLES +
         CreateCertifiedPayrollProjectsAndClassifications::TABLES.map(&:to_s) +
         CreateCertifiedPayrollWageDeterminationsAndRates::TABLES.map(&:to_s) +

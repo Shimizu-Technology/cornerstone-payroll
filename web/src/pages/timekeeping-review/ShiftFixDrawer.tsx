@@ -2,6 +2,7 @@ import { useId, type FormEvent, type RefObject } from 'react';
 import { ChevronDown, Clock, ShieldAlert, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
+import { HoursAlertSummary, WorkCategorySegments } from '@/components/timekeeping/ClockRulesReview';
 import { ShiftHistory } from '@/components/timekeeping/ShiftReviewExtras';
 import { formatGuamInstant } from '@/lib/guam-instant';
 import { Badge } from '@/components/ui/badge';
@@ -372,6 +373,8 @@ export function ShiftFixDrawer({
                   {shift.stuck && <Badge variant="danger">Stuck (12+ hrs)</Badge>}
                   {shift.auto_closure && <Badge variant="warning">Closed automatically</Badge>}
                   {shift.period_lock && <Badge variant="outline">Locked period</Badge>}
+                  {shift.hours_alert?.triggered && <Badge variant="warning">Hours alert</Badge>}
+                  {(shift.work_category?.switches.length ?? 0) > 0 && <Badge variant="outline">Switched work</Badge>}
                   {shift.effective.corrected && (
                     <Badge variant="outline">
                       Edited (revision {shift.source_revision.correction_revision})
@@ -479,6 +482,11 @@ export function ShiftFixDrawer({
                     </p>
                   )}
                 </Alert>
+              )}
+
+              {shift.hours_alert && <HoursAlertSummary alert={shift.hours_alert} />}
+              {shift.work_category && shift.work_category.switches.length > 0 && (
+                <WorkCategorySegments workCategory={shift.work_category} />
               )}
 
               {shift.period_lock && (

@@ -182,7 +182,7 @@ module Timekeeping
           recent_ids = shifts.recent_first.limit(RECENT_SHIFTS_LIMIT).select(:id)
           snapshot = shifts.where(id: recent_ids).or(shifts.active).recent_first
             .eager_load(:punches)
-            .preload(:breaks, :attendance, shift_exceptions: %i[actor_user kiosk_device], recovery_events: :actor_user,
+            .preload(:breaks, :attendance, :corrections, :work_category_switches, shift_exceptions: %i[actor_user kiosk_device], recovery_events: :actor_user,
               work_choice_record: %i[site work_category schedule review_group],
               work_attribution: %i[client_choice category_choice task_choice])
             .to_a
@@ -191,6 +191,8 @@ module Timekeeping
 
         active_shift = snapshot.find(&:active?)
         recent_shifts = snapshot.first(RECENT_SHIFTS_LIMIT)
+        rules_open = Timekeeping::ClockRules.available?(company)
+        rules = rules_open ? Timekeeping::ClockRules.for(company) : Timekeeping::ClockRules::DEFAULT
         {
           **PolicySettings.for(company).break_configuration(PolicySettings.break_types_for(company)),
           "status" => active_shift ? active_shift.status : "clocked_out",
@@ -210,9 +212,12 @@ module Timekeeping
           "active_shift" => active_shift ? serialize_shift(active_shift, related_shifts: related_context, now: now) : nil,
           "recent_shifts" => recent_shifts.map { |shift| serialize_shift(shift, related_shifts: related_context, now: now) },
           "work_choices" => Timekeeping::Assignments.available_choices_payload(company: company, clock_subject: subject),
-          "schedule_window" => Timekeeping::Attendance.window_payload(company: company, clock_subject: subject, now: now),
+          "schedule_window" => Timekeeping::Attendance.window_payload(company: company, clock_subject: subject, now: now, rules: rules),
           "practice_choices" => Timekeeping::PracticeChoices.staff_payload(company: company),
-          "location_rules" => Timekeeping::SiteLocationRules.clock_payload(company, subject: subject)
+          "location_rules" => Timekeeping::SiteLocationRules.clock_payload(company, subject: subject),
+          # Clock rules, hours alerts and category switches stay demo-only
+          # (p3.02) even where the phone clock is open for a real company.
+          **(rules_open ? clock_rules_payload(company, subject, active_shift, rules, now) : {})
         }
       end
     end
@@ -361,6 +366,45 @@ module Timekeeping
           validated_practice: validated_practice,
           location_check: location_evaluation&.evidence(evaluated_at: occurred_at)
         )
+      end
+    end
+
+    # The worker changes what they're working on without clocking out (p3.02,
+    # #875). The shift stays one shift; the switch is recorded under the same
+    # subject and shift locks as a clock-out, so it can't race one. Replaying
+    # the same action key answers with the first result.
+    def switch_work_category!(action_key:, work_category_id:)
+      key = normalize_action_key!(action_key)
+      requested_category = work_category_id.to_s.strip
+
+      with_fenced_write_locks(create_subject: false) do |locked_company, _activation, fresh_employee, fresh_link, fresh_user, subject|
+        # Demo-only (p3.02) even where the phone clock is open for a real company.
+        raise ModuleSwitch::Off, "Work category switches are off for this company" unless Timekeeping::ClockRules.available?(locked_company)
+        raise ConflictError.new("not_clocked_in", "You are not currently clocked in.") unless subject
+
+        fingerprint = build_extended_fingerprint(
+          channel: "phone", action_type: "switch_work_category", company_id: locked_company.id, clock_subject_id: subject.id,
+          params: { work_category_id: requested_category }
+        )
+        existing = TimekeepingWorkCategorySwitch.find_by(company_id: locked_company.id, clock_subject_id: subject.id, client_action_key: key)
+        if existing
+          unless existing.capture_channel == "phone" && ActiveSupport::SecurityUtils.secure_compare(existing.request_fingerprint, fingerprint)
+            raise ConflictError.new("clock_action_key_reused", "This action key was already used for another clock action.")
+          end
+
+          next Result.new(status_code: 201, payload: switch_payload(existing.shift, existing), replayed: true)
+        end
+
+        shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id).active.lock("FOR UPDATE").first
+        raise ConflictError.new("not_clocked_in", "You are not currently clocked in.") unless shift
+
+        switched_at = capture_punch_at!(fresh_employee)
+        row = Timekeeping::CategorySwitches.record!(
+          company: locked_company, subject: subject, shift: shift, employee: fresh_employee, work_category_id: requested_category,
+          at: switched_at, channel: "phone", actor: fresh_user, link: fresh_link, key: key, fingerprint: fingerprint,
+          errors: self.class
+        )
+        Result.new(status_code: 201, payload: switch_payload(shift, row), replayed: false)
       end
     end
 
@@ -2035,6 +2079,23 @@ module Timekeeping
           capture_channel: "manual_recovery",
           code: "invalid_clock_out_time",
           message: "Recovered clock-out time cannot be earlier than clock-in time.",
+          company: locked_company,
+          subject: subject,
+          employee: fresh_employee,
+          user: fresh_user,
+          link: fresh_link,
+          action_key: action_key,
+          fingerprint: fingerprint
+        )
+      end
+
+      # A recorded work category switch (p3.02) must stay inside the shift.
+      if (switched_at = Timekeeping::ShiftClosure.latest_switch_at(shift)) && clocked_out_at < switched_at
+        return record_rejected_outcome!(
+          action_type: "manual_recovery",
+          capture_channel: "manual_recovery",
+          code: "invalid_clock_out_time",
+          message: "Recovered clock-out time cannot be earlier than your last work category switch.",
           company: locked_company,
           subject: subject,
           employee: fresh_employee,
@@ -3886,6 +3947,24 @@ module Timekeeping
         "timezone" => shift.timezone,
         "punch" => serialize_punch(punch),
         "shift" => serialize_shift(shift, punches: punches, related_shifts: related_shifts, now: now, work_choice: work_choice)
+      }
+    end
+
+    def clock_rules_payload(company, subject, active_shift, rules, now)
+      {
+        "clock_rules" => Timekeeping::ClockRules.worker_payload(rules),
+        "hours_alerts" => Timekeeping::HoursAlerts.worker_payload(company: company, clock_subject: subject, now: now, rules: rules),
+        "work_category" => active_shift ? Timekeeping::CategorySwitches.payload(active_shift, now: now) : nil
+      }
+    end
+
+    def switch_payload(shift, row)
+      fresh = TimekeepingShift.where(company_id: shift.company_id, id: shift.id)
+        .includes(:breaks, :corrections, :work_category_switches, :work_choice_record).first
+      {
+        "action" => "switch_work_category",
+        "switch" => Timekeeping::CategorySwitches.serialize_switch(row, fresh.timezone),
+        "work_category" => Timekeeping::CategorySwitches.payload(fresh, now: Time.current)
       }
     end
 

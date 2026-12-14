@@ -106,8 +106,13 @@ module Timekeeping
       return nil if mark > now
 
       prior_status = shift.status
-      closed_at = [ mark, Timekeeping::ShiftClosure.earliest_close_at(shift) ].max
-      closed_at = now if closed_at > now
+      # A break or work category switch committed after this sweep's `now`
+      # (before the shift lock) waits for the next sweep, so the close never
+      # lands before something recorded on the shift.
+      earliest = Timekeeping::ShiftClosure.earliest_close_at(shift)
+      return nil if earliest > now
+
+      closed_at = [ mark, earliest ].max
       # Left open and listed as stuck in review; closing it would overlap.
       if (overlapping = Timekeeping::ShiftClosure.overlapping_shift(shift, closed_at))
         Rails.logger.warn("[StuckShifts] company=#{company.id} shift=#{shift.id} overlaps shift=#{overlapping.id}; left open")

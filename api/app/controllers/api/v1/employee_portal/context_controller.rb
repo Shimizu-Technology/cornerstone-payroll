@@ -27,6 +27,7 @@ module Api
           end
           open_features[:statement_email] = true if statement_email_open?
           open_features[:leave_requests] = true if open_features[:phone_clock] && leave_requests_open?
+          open_features[:clock_rules] = true if open_features[:phone_clock] && clock_rules_open?
           task = W4HrTasks.current(@employee_link.employee) if open_features[:w4_drafts] && Current.view_as_grant.nil?
           render json: {
             first_name: employee_access_context.employee.first_name.to_s.squish.presence,
@@ -79,6 +80,14 @@ module Api
           return false if impersonated_session? || Current.view_as_grant.present? || @employee_link.nil?
 
           Timekeeping::LeaveRequests.available?(@employee_link.company)
+        end
+
+        # Clock rules, hours alerts and category switches (p3.02, #875) are
+        # demo-only, like leave requests. Never offered in a support view.
+        def clock_rules_open?
+          return false if impersonated_session? || Current.view_as_grant.present? || @employee_link.nil?
+
+          Timekeeping::ClockRules.available?(@employee_link.company)
         end
 
         # Email-to-self (#880): the worker's own link, never a support view.

@@ -110,6 +110,7 @@ const FLAG_FILTER_OPTIONS: ReadonlyArray<{ value: ReviewQueueFlag; label: string
   { value: 'staff_assisted', label: 'Staff-assisted punches' },
   { value: 'exceptions', label: 'Has alerts' },
   { value: 'overtime', label: 'Overtime' },
+  { value: 'hours_alert', label: 'Hours alert' },
 ];
 
 export default function TimekeepingShiftReview(props: TimekeepingShiftReviewProps = {}) {
@@ -1466,7 +1467,8 @@ function TimekeepingShiftReviewContent({
                       setFlagFilter(e.target.value as ReviewQueueFlag);
                     }}
                   >
-                    {FLAG_FILTER_OPTIONS.map((option) => (
+                    {/* Hours alerts are demo-only (p3.02): the server sends their count only where they apply. */}
+                    {FLAG_FILTER_OPTIONS.filter((option) => option.value !== 'hours_alert' || workspace?.summary.hours_alert_count !== undefined).map((option) => (
                       <option key={option.value} value={option.value}>
                         {option.label}
                       </option>
@@ -1766,6 +1768,8 @@ function TimekeepingShiftReviewContent({
                                 {shift.stuck && <Badge variant="danger">Stuck (12+ hrs)</Badge>}
                                 {shift.auto_closure && <Badge variant="warning">Closed automatically</Badge>}
                                 {shift.period_lock && <Badge variant="outline">Locked period</Badge>}
+                                {shift.hours_alert?.triggered && <Badge variant="warning">Hours alert</Badge>}
+                                {(shift.work_category?.switches.length ?? 0) > 0 && <Badge variant="outline">Switched work</Badge>}
                                 {shift.effective.corrected && <Badge variant="outline">Edited</Badge>}
                                 {shift.self_review_blocked && <Badge variant="outline">Own shift</Badge>}
                                 {shift.location_flagged && <Badge variant="warning">Location check</Badge>}

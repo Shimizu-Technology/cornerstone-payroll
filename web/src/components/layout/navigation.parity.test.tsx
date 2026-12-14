@@ -365,6 +365,8 @@ interface StaffScenario {
   payStubRequests?: boolean;
   /** Leave requests show on a demo client whose phone clock is on right now, like Pay stub requests. */
   leaveRequests?: boolean;
+  /** Clock rules show on a demo client whose phone clock is on right now, like Leave requests (p3.02). */
+  clockRules?: boolean;
 }
 
 /** The sidebar groups a staff member sees, top to bottom: all clients, the selected client's frame, then the firm. */
@@ -387,6 +389,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
     workforceHistory = true,
     payStubRequests = true,
     leaveRequests = true,
+    clockRules = true,
     overridesReport = scenario.role !== 'accountant',
   } = scenario;
   const superAdmin = role === 'super_admin';
@@ -494,6 +497,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
         ? [
             item('Timekeeping access', '/companies/7/timekeeping-roles-access', 'lucide-key-round'),
             item('Site location rules', '/companies/7/timekeeping-location-rules', 'lucide-map-pin'),
+            ...(clockRules ? [item('Clock rules', '/companies/7/timekeeping-clock-rules', 'lucide-alarm-clock-check')] : []),
           ]
         : []),
       ...(historical
@@ -622,7 +626,7 @@ const BEFORE_PRIMARY_CLIENT = (portals: boolean): string[] => [
 const BEFORE_TOOLS_ADMIN = ['/tools/timecard-ocr', '/tools/transmittals', '/tools/finance', '/reports/client-profitability', '/tools/invoices', '/tools/expenses'];
 const BEFORE_TOOLS_NON_ADMIN = ['/tools/timecard-ocr', '/tools/transmittals'];
 const BEFORE_TIMEKEEPING_DEMO = [
-  '/companies/7/timekeeping-assignments', '/companies/7/timekeeping-practice-choices', '/companies/7/timekeeping-staff-time-history', '/companies/7/timekeeping-kiosks', '/companies/7/timekeeping-review', '/companies/7/timekeeping-schedule', '/companies/7/timekeeping-team', '/companies/7/timekeeping-leave', '/companies/7/timekeeping-work-details', '/companies/7/timekeeping-hours-report', '/companies/7/timekeeping-roles-access',
+  '/companies/7/timekeeping-assignments', '/companies/7/timekeeping-practice-choices', '/companies/7/timekeeping-staff-time-history', '/companies/7/timekeeping-kiosks', '/companies/7/timekeeping-review', '/companies/7/timekeeping-schedule', '/companies/7/timekeeping-team', '/companies/7/timekeeping-leave', '/companies/7/timekeeping-clock-rules', '/companies/7/timekeeping-work-details', '/companies/7/timekeeping-hours-report', '/companies/7/timekeeping-roles-access',
   '/companies/7/timekeeping-location-rules', '/companies/7/timekeeping-workforce-exports', '/companies/7/timekeeping-activity-history',
 ];
 const BEFORE_SETTINGS = (role: TestRole, demo: boolean, portals: boolean): string[] => {
@@ -1298,7 +1302,7 @@ describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Fi
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, workforceHistory: false, payStubRequests: false, leaveRequests: false }));
+    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, workforceHistory: false, payStubRequests: false, leaveRequests: false, clockRules: false }));
     expect(screen.queryByRole('link', { name: 'Workforce history' })).toBeNull();
     expect(screen.getByRole('link', { name: 'Review shifts' })).toBeTruthy();
   });
@@ -1324,7 +1328,7 @@ describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Fi
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, workforceHistory: false, payStubRequests: false, leaveRequests: false }));
+    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, workforceHistory: false, payStubRequests: false, leaveRequests: false, clockRules: false }));
     expect(screen.queryByRole('link', { name: 'Pay stub requests' })).toBeNull();
     expect(screen.getByRole('link', { name: 'Review shifts' })).toBeTruthy();
   });
