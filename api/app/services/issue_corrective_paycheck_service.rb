@@ -263,6 +263,12 @@ class IssueCorrectivePaycheckService
         original_item: original_item
       )
 
+      # docs/certified-payroll/CALCULATION_DESIGN.md §5.4: G5 and G6 on the
+      # corrected balance, and G7 lineage and minimum wage on the corrected
+      # paycheck, before the supplemental is committed.
+      gate = CertifiedPayroll::FinalGate.new(pay_period: @original_pay_period, error_class: InvalidStateError)
+      gate.check_overtime!(employee_ids: [ @employee.id ])
+      gate.check_corrected_paycheck!(original_item)
       commit_supplemental!(supplemental)
       CloseoutChecklists::RunGenerator.generate!(pay_period: supplemental, company: locked.fetch(:company), actor: @actor || Current.user)
       FulfillmentSteps::Generator.generate!(pay_period: supplemental, company: locked.fetch(:company),
@@ -319,12 +325,17 @@ class IssueCorrectivePaycheckService
         @corrected_inputs.key?(:overtime_hours) && @corrected_inputs[:overtime_hours].to_d != original_item.overtime_hours.to_d
       raise UnsupportedEmployeeError, "Nonexempt salary overtime hour changes require a reviewed daily salary-coverage correction"
     end
+    # docs/certified-payroll/CALCULATION_DESIGN.md §3.5: a certified
+    # original's frozen lines are its verified evidence. Its certified inputs
+    # can't change here, an unchanged bucket echo passes, and the
+    # single-rate bucket checks and rewrites below don't apply to it.
+    CertifiedPayroll::CorrectionInputs.refuse_changed!(original_item, @corrected_inputs, UnsupportedEmployeeError)
     columns = @corrected_inputs[:custom_columns_data]
     categorized_target = columns.is_a?(Hash) && (columns["wage_rate_hours"].present? || columns[:wage_rate_hours].present?)
-    if categorized_target
+    if categorized_target && !certified_original?
       raise UnsupportedEmployeeError, "Categorized or multi-rate payroll corrections require a category-level review; this corrective paycheck cannot safely recompute them"
     end
-    verified_single_rate_row if original_item.wage_rate_hours.present?
+    verified_single_rate_row if original_item.wage_rate_hours.present? && !certified_original?
     if @corrected_inputs.key?(:custom_columns_data) && @corrected_inputs[:custom_columns_data] != effective_inputs[:custom_columns_data]
       raise UnsupportedEmployeeError, "Custom column changes require a component-level review before issuing a corrective paycheck"
     end
@@ -435,6 +446,12 @@ class IssueCorrectivePaycheckService
   # ---------------------------------------------------------------------
   # Item lookup
   # ---------------------------------------------------------------------
+  def certified_original?
+    return @certified_original if defined?(@certified_original)
+
+    @certified_original = CertifiedPayroll::CorrectionInputs.certified?(original_item)
+  end
+
   def original_item
     @original_item ||= @original_pay_period.payroll_items.find_by(employee_id: @employee.id)
   end
@@ -576,7 +593,7 @@ class IssueCorrectivePaycheckService
         end
       end
     end.tap do |inputs|
-      if original_item.wage_rate_hours.present?
+      if original_item.wage_rate_hours.present? && !certified_original?
         # A void can leave the remaining signed deltas below zero. This is
         # recorded accounting history, not the absolute target to calculate.
         inputs[:custom_columns_data] = single_rate_columns(inputs[:custom_columns_data], inputs, recorded: true)
@@ -704,7 +721,7 @@ class IssueCorrectivePaycheckService
       hours = temp.public_send(field).to_d
       raise UnsupportedEmployeeError, "The corrected absolute hours must be nonnegative" if hours.negative? || !hours.finite?
     end
-    if original_item.wage_rate_hours.present?
+    if original_item.wage_rate_hours.present? && !certified_original?
       target_inputs = SINGLE_RATE_HOUR_FIELDS.values.index_with { |field| temp.public_send(field) }.merge(pay_rate: temp.pay_rate)
       temp.custom_columns_data = single_rate_columns(temp.custom_columns_data, target_inputs)
     end

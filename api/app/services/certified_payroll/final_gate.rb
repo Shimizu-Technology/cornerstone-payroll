@@ -69,9 +69,11 @@ module CertifiedPayroll
 
     # E for void and reversal: certified pay moves only with the switch open
     # and the company entitled (§3.6 step 0, §5.4).
+    # Certified pay here is frozen lines, the marker, a certified record or
+    # lineage; entries alone aren't, since with the switch off they pay nothing.
     def require_switch_for_certified_pay!(employee_ids: run_employee_ids, message:)
       return unless self.class.company_has_certified_data?(@run.company_id)
-      return unless employee_ids.any? { |employee_id| certified_pay_on_run?(employee_id) }
+      return unless employee_ids.any? { |employee_id| certified_pay_on_item?(item_for(employee_id)) || lineage_ids.include?(employee_id) }
       return if switch_on?
 
       raise @error_class, message
