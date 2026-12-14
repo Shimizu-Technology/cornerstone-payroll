@@ -246,6 +246,28 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       expect(denied.map(&:user_agent)).to all(be_present)
     end
 
+    it "gives a download use back when anything after reserving it fails, the audit write included" do
+      email_own(stub_a.id.to_s)
+      link = links.last
+      access = WorkerStatements::LinkAccess.new(link_id: link.id)
+      uses = -> { TenantScope.with_company(company.id) { WorkerStatementLink.find(link.id).use_count } }
+      expect(uses.call).to eq(0)
+
+      allow(AuditLog).to receive(:record!).and_wrap_original do |original, **args|
+        raise ActiveRecord::StatementInvalid, "audit store down" if args[:action] == WorkerStatements::LinkAccess::DOWNLOAD_ACTION
+
+        original.call(**args)
+      end
+      2.times do
+        expect { TenantScope.with_company(company.id) { access.download! } }.to raise_error(ActiveRecord::StatementInvalid, /audit store down/)
+      end
+      expect(uses.call).to eq(0)
+
+      allow(AuditLog).to receive(:record!).and_call_original
+      expect(TenantScope.with_company(company.id) { access.download! }.fetch(:body)).to start_with("%PDF")
+      expect(uses.call).to eq(1)
+    end
+
     it "never sends a coworker's stub, an unknown one, or to an unverified address" do
       expect(email_own(stub_b.id.to_s)).to have_http_status(:not_found)
       expect(response.parsed_body.fetch("code")).to eq("statement_not_found")
@@ -440,12 +462,43 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       expect(response).to have_http_status(:conflict)
     end
 
+    it "refuses to dismiss a request while its pay stub email is in flight" do
+      request_row = open_kiosk_request!
+      in_flight = TenantScope.with_company(company.id) do
+        WorkerStatementLink.create!(
+          company_id: company.id, employee_id: employee_k.id, request_id: request_row.id, origin: "staff", sent_by_user_id: admin.id,
+          statement_ref: stub_k.id.to_s, pay_date: Date.new(2026, 11, 27), recipient_digest: "c" * 64, token_digest: "d" * 64,
+          expires_at: 1.day.from_now, max_uses: 3, email_status: "pending"
+        )
+      end
+
+      post "/api/v1/admin/timekeeping_statements/requests/#{request_row.id}/dismiss", params: { reason: "Gave a printed copy" }.to_json,
+        headers: staff_headers
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("request_in_progress")
+      expect(TenantScope.with_company(company.id) { request_row.reload.status }).to eq("open")
+      expect(audits("worker_statement#request_dismissed")).to be_empty
+
+      # Once the email failed, nothing is on its way and the request can be closed.
+      TenantScope.with_company(company.id) { in_flight.update_columns(email_status: "failed") }
+      post "/api/v1/admin/timekeeping_statements/requests/#{request_row.id}/dismiss", params: { reason: "Gave a printed copy" }.to_json,
+        headers: staff_headers
+      expect(response).to have_http_status(:ok), response.body
+    end
+
     it "refuse roles without client configuration access and Clerk sign-in-as writes" do
       request_row = open_kiosk_request!
       get "/api/v1/admin/timekeeping_statements", headers: staff_headers(accountant)
       expect(response).to have_http_status(:forbidden)
 
       impersonated = staff_headers(act: { sub: "user_support" })
+      # Sign in as can neither read the lists nor send.
+      get "/api/v1/admin/timekeeping_statements", headers: impersonated
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to eq("code" => "impersonated", "error" => "Exit Sign in as before using pay stub requests.")
+      get "/api/v1/admin/timekeeping_statements/workers/#{employee_k.id}", headers: impersonated
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("impersonated")
       expect(deliver("/api/v1/admin/timekeeping_statements", employee_k, headers: impersonated)).to have_http_status(:forbidden)
       expect(response.parsed_body.fetch("code")).to eq("impersonated")
       post "/api/v1/admin/timekeeping_statements/requests/#{request_row.id}/dismiss", params: { reason: "x" }.to_json, headers: impersonated
@@ -534,6 +587,15 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       post "#{base}/requests/#{kai_request.id}/dismiss", params: { reason: "Gave a paper copy" }.to_json,
         headers: supervisor_headers(act: { sub: "user_support" })
       expect(response).to have_http_status(:forbidden)
+      # Sign in as is refused on reads too (the supervisor base or this concern answers first).
+      get base, headers: supervisor_headers(act: { sub: "user_support" })
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to be_in(%w[impersonated view_as_forbidden])
+      expect(response.parsed_body).not_to have_key("workers")
+      get "#{base}/workers/#{employee_k.id}", headers: supervisor_headers(act: { sub: "user_support" })
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to be_in(%w[impersonated view_as_forbidden])
+      expect(response.parsed_body).not_to have_key("statements")
       # Support view-as fails closed (ViewAsEnforcement answers first for an unusable grant).
       get base, headers: supervisor_headers.merge(ViewAsGrant::HEADER => "grant-token")
       expect(response.status).to be_in([ 403, 404 ])

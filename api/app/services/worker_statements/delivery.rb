@@ -120,6 +120,9 @@ module WorkerStatements
         request = WorkerStatementRequest.where(company_id: locked_company.id, id: parsed).lock("FOR UPDATE").first
         raise ConflictError.new("request_closed", "That request was already handled.") unless request.open?
 
+        # A send saves its link as pending before the email goes out; closing
+        # the request now would leave an active link on a dismissed request.
+        assert_no_delivery_in_flight!(locked_company, request)
         request.update!(status: "dismissed", resolved_by_user: actor, resolved_at: Time.current, resolution_reason: text)
         AuditLog.record!(
           user: actor, organization_id: locked_company.organization_id, company_id: locked_company.id,
@@ -211,12 +214,15 @@ module WorkerStatements
       raise NotFoundError.new("request_not_found", "That request isn't for this worker.") unless request
       raise ConflictError.new("request_closed", "That request was already handled.") unless request.open?
 
-      if WorkerStatementLink.where(company_id: locked_company.id, request_id: request.id, revoked_at: nil)
-          .where(email_status: %w[pending sent captured]).exists?
-        raise ConflictError.new("request_in_progress", "A pay stub for this request is already on its way.")
-      end
-
+      assert_no_delivery_in_flight!(locked_company, request)
       request
+    end
+
+    def assert_no_delivery_in_flight!(locked_company, request)
+      return unless WorkerStatementLink.where(company_id: locked_company.id, request_id: request.id, revoked_at: nil)
+        .where(email_status: %w[pending sent captured]).exists?
+
+      raise ConflictError.new("request_in_progress", "A pay stub for this request is already on its way.")
     end
 
     def recipient_for!(locked_company, employee, origin)

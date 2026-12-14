@@ -5,7 +5,8 @@
 # sendable statements, a send to the address on file and an audited
 # dismissal. WorkerStatements::Delivery decides who each actor may reach,
 # under the same locks as the change. Nothing here carries pay, a PDF, a
-# link token or an email address.
+# link token or an email address. A Clerk "Sign in as" or support view-as
+# session is refused on every action, reads included.
 module WorkerStatementActions
   extend ActiveSupport::Concern
 
@@ -20,7 +21,7 @@ module WorkerStatementActions
       response.headers["Cache-Control"] = "private, no-store"
       response.headers["Pragma"] = "no-cache"
     end
-    before_action :refuse_impersonated_write!, only: %i[deliver dismiss]
+    before_action :refuse_impersonated_session!
   end
 
   def index
@@ -56,11 +57,12 @@ module WorkerStatementActions
     @statement_delivery ||= WorkerStatements::Delivery.new
   end
 
-  # Clerk "act" impersonation and support view-as can read, never send.
-  def refuse_impersonated_write!
+  # Clerk "act" impersonation and support view-as can neither read nor send:
+  # the lists name workers and pay dates, and a send mails a real person.
+  def refuse_impersonated_session!
     return unless impersonated_session?
 
-    render json: { code: "impersonated", error: "Exit Sign in as before sending pay stubs or closing requests." },
+    render json: { code: "impersonated", error: "Exit Sign in as before using pay stub requests." },
       status: :forbidden
   end
 

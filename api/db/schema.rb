@@ -10703,11 +10703,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_064901) do
     t.index [ "company_id", "employee_id", "created_at" ], name: "idx_worker_statement_requests_employee"
     t.index [ "company_id", "employee_id" ], name: "idx_worker_statement_requests_one_open", unique: true, where: "((status)::text = 'open'::text)"
     t.index [ "company_id", "status", "created_at" ], name: "idx_worker_statement_requests_status"
-    t.index [ "id", "company_id" ], name: "idx_worker_statement_requests_tenant_key", unique: true
+    t.index [ "id", "company_id", "employee_id" ], name: "idx_worker_statement_requests_tenant_key", unique: true
     t.index [ "resolved_by_user_id" ], name: "idx_worker_statement_requests_resolver", where: "(resolved_by_user_id IS NOT NULL)"
     t.check_constraint "scope::text = 'latest'::text", name: "worker_statement_requests_scope_check"
     t.check_constraint "source::text = 'kiosk'::text", name: "worker_statement_requests_source_check"
-    t.check_constraint "status::text = 'open'::text AND resolved_by_user_id IS NULL AND resolved_at IS NULL AND resolution_reason IS NULL OR status::text = 'fulfilled'::text AND resolved_by_user_id IS NOT NULL AND resolved_at IS NOT NULL OR status::text = 'dismissed'::text AND resolved_by_user_id IS NOT NULL AND resolved_at IS NOT NULL AND length(btrim(resolution_reason::text)) > 0", name: "worker_statement_requests_resolution_check"
+    t.check_constraint "status::text = 'open'::text AND resolved_by_user_id IS NULL AND resolved_at IS NULL AND resolution_reason IS NULL OR status::text = 'fulfilled'::text AND resolved_by_user_id IS NOT NULL AND resolved_at IS NOT NULL OR status::text = 'dismissed'::text AND resolved_by_user_id IS NOT NULL AND resolved_at IS NOT NULL AND resolution_reason IS NOT NULL AND length(btrim(resolution_reason::text)) > 0", name: "worker_statement_requests_resolution_check"
     t.check_constraint "status::text = ANY (ARRAY['open'::character varying, 'fulfilled'::character varying, 'dismissed'::character varying]::text[])", name: "worker_statement_requests_status_check"
   end
 
@@ -12190,7 +12190,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_064901) do
   add_foreign_key "worker_statement_links", "companies", on_delete: :restrict
   add_foreign_key "worker_statement_links", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_worker_statement_links_employee", on_delete: :restrict
   add_foreign_key "worker_statement_links", "users", column: "sent_by_user_id", on_delete: :restrict
-  add_foreign_key "worker_statement_links", "worker_statement_requests", column: ["request_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_worker_statement_links_request", on_delete: :restrict
+  add_foreign_key "worker_statement_links", "worker_statement_requests", column: ["request_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_worker_statement_links_request", on_delete: :restrict
   add_foreign_key "worker_statement_requests", "companies", on_delete: :restrict
   add_foreign_key "worker_statement_requests", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_worker_statement_requests_employee", on_delete: :restrict
   add_foreign_key "worker_statement_requests", "users", column: "resolved_by_user_id", on_delete: :restrict

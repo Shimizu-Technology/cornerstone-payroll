@@ -467,6 +467,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
           item('Timekeeping activity', '/companies/7/timekeeping-activity-history', 'lucide-history'),
         ]
       : []),
+    ...(timekeeping && clientGrants && payStubRequests ? [item('Pay stub requests', '/companies/7/timekeeping-pay-stubs', 'lucide-file-text')] : []),
     ...(timekeeping && admin && workforceHistory ? [item('Workforce history', '/companies/7/workforce-history', 'lucide-database-backup')] : []),
     ...((admin || accountant) && payrollOperations ? [item('Review time history', '/app/aire-history-approval', 'lucide-file-clock')] : []),
   ];
@@ -490,9 +491,6 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
             item('Timekeeping access', '/companies/7/timekeeping-roles-access', 'lucide-key-round'),
             item('Site location rules', '/companies/7/timekeeping-location-rules', 'lucide-map-pin'),
           ]
-        : []),
-      ...(timekeeping && clientGrants && payStubRequests
-        ? [item('Pay stub requests', '/companies/7/timekeeping-pay-stubs', 'lucide-file-text')]
         : []),
       ...(historical
         ? [
@@ -1308,7 +1306,12 @@ describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Fi
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, payStubRequests: true }));
+    const onSections = readSidebarSections();
+    expect(onSections).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, payStubRequests: true }));
+    // It sits under Time & shifts, not Client setup.
+    const sectionOf = (sections: RenderedSidebarSection[], label: string): string | undefined =>
+      sections.find((entry) => entry.items.some((link) => link.label === label))?.section;
+    expect(sectionOf(onSections, 'Pay stub requests')).toBe('Time & shifts');
     on.unmount();
 
     configureScenario('org_admin', 'demo', { timekeepingUsed: true, phoneClockOn: false });

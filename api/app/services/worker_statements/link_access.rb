@@ -55,7 +55,9 @@ module WorkerStatements
     end
 
     # Reserves one use under a row lock before reading storage, and gives it
-    # back if the file can't be read, so concurrent taps can't pass the cap.
+    # back if anything after that fails (the file can't be read, or the audit
+    # row can't be written), so concurrent taps can't pass the cap and a
+    # failed download never costs a use.
     def download!
       denial = nil
       reserved = WorkerStatementLink.transaction do
@@ -75,15 +77,19 @@ module WorkerStatements
       end
 
       link, document = reserved
-      bytes = stored_bytes(document)
-      unless bytes
-        refund!(link)
-        raise UnavailableError.new("statement_unavailable", "Your pay stub can't be opened right now. Try again in a few minutes.")
-      end
+      begin
+        bytes = stored_bytes(document)
+        unless bytes
+          raise UnavailableError.new("statement_unavailable", "Your pay stub can't be opened right now. Try again in a few minutes.")
+        end
 
-      audit!(link, DOWNLOAD_ACTION, statement_id: link.statement_ref, document_id: document.id,
-        uses_left: link.uses_left, revision: document.revision, sha256: document.sha256)
-      { body: bytes, filename: "pay-stub-#{link.pay_date.iso8601}.pdf" }
+        audit!(link, DOWNLOAD_ACTION, statement_id: link.statement_ref, document_id: document.id,
+          uses_left: link.uses_left, revision: document.revision, sha256: document.sha256)
+        { body: bytes, filename: "pay-stub-#{link.pay_date.iso8601}.pdf" }
+      rescue StandardError
+        refund!(link)
+        raise
+      end
     end
 
     private

@@ -26,7 +26,8 @@ class CreateWorkerStatementDelivery < ActiveRecord::Migration[8.1]
       t.string :resolution_reason, limit: 500
       t.timestamps
 
-      t.index %i[id company_id], unique: true, name: :idx_worker_statement_requests_tenant_key
+      # Carries the worker too, so a link can only name a request for its own worker.
+      t.index %i[id company_id employee_id], unique: true, name: :idx_worker_statement_requests_tenant_key
       t.index %i[company_id status created_at], name: :idx_worker_statement_requests_status
       t.index %i[company_id employee_id created_at], name: :idx_worker_statement_requests_employee
       # Duplicate protection: one open request per worker at a time.
@@ -40,7 +41,7 @@ class CreateWorkerStatementDelivery < ActiveRecord::Migration[8.1]
         (status = 'open' AND resolved_by_user_id IS NULL AND resolved_at IS NULL AND resolution_reason IS NULL)
         OR (status = 'fulfilled' AND resolved_by_user_id IS NOT NULL AND resolved_at IS NOT NULL)
         OR (status = 'dismissed' AND resolved_by_user_id IS NOT NULL AND resolved_at IS NOT NULL
-          AND length(btrim(resolution_reason)) > 0)
+          AND resolution_reason IS NOT NULL AND length(btrim(resolution_reason)) > 0)
       SQL
     end
 
@@ -93,7 +94,7 @@ class CreateWorkerStatementDelivery < ActiveRecord::Migration[8.1]
     add_foreign_key LINKS, :employees, column: %i[employee_id company_id], primary_key: %i[id company_id],
       name: :fk_worker_statement_links_employee, on_delete: :restrict
     # MATCH SIMPLE: a link without a request has no request row.
-    add_foreign_key LINKS, REQUESTS, column: %i[request_id company_id], primary_key: %i[id company_id],
+    add_foreign_key LINKS, REQUESTS, column: %i[request_id company_id employee_id], primary_key: %i[id company_id employee_id],
       name: :fk_worker_statement_links_request, on_delete: :restrict
     add_foreign_key LINKS, :users, column: :sent_by_user_id, on_delete: :restrict
 

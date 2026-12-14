@@ -69,6 +69,7 @@ RSpec.describe CreateWorkerStatementDelivery do
   it "holds one open request per worker, a reason on every dismissal and only token digests" do
     company = create(:company)
     employee = TenantScope.as_system(reason: "Fixture") { create(:employee, company: company) }
+    other = TenantScope.as_system(reason: "Fixture") { create(:employee, company: company) }
     staff = create(:user, role: :admin, company: company, organization: company.organization)
 
     TenantScope.with_company(company.id) do
@@ -78,6 +79,12 @@ RSpec.describe CreateWorkerStatementDelivery do
       expect do
         savepoint do
           request.update_columns(status: "dismissed", resolved_by_user_id: staff.id, resolved_at: Time.current, resolution_reason: "  ")
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /worker_statement_requests_resolution_check/)
+      # A missing reason must not slip through SQL's three-valued logic.
+      expect do
+        savepoint do
+          request.update_columns(status: "dismissed", resolved_by_user_id: staff.id, resolved_at: Time.current, resolution_reason: nil)
         end
       end.to raise_error(ActiveRecord::StatementInvalid, /worker_statement_requests_resolution_check/)
 
@@ -93,6 +100,14 @@ RSpec.describe CreateWorkerStatementDelivery do
         .to raise_error(ActiveRecord::StatementInvalid, /worker_statement_links_uses_check/)
       expect { savepoint { WorkerStatementLink.create!(attributes.merge(token_digest: "f" * 64, origin: "self", request_id: request.id)) } }
         .to raise_error(ActiveRecord::StatementInvalid, /worker_statement_links_self_request_check/)
+
+      # A link can only name a request for its own worker.
+      others_request = WorkerStatementRequest.create!(company: company, employee: other)
+      expect { savepoint { WorkerStatementLink.create!(attributes.merge(token_digest: "a" * 64, request_id: others_request.id)) } }
+        .to raise_error(ActiveRecord::InvalidForeignKey, /fk_worker_statement_links_request/)
+      expect { savepoint { WorkerStatementLink.create!(attributes.merge(token_digest: "b" * 64, request_id: request.id)) } }
+        .not_to raise_error
+      expect { savepoint { WorkerStatementLink.create!(attributes.merge(token_digest: "9" * 64)) } }.not_to raise_error
     end
   end
 end
