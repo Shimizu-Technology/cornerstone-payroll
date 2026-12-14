@@ -49,6 +49,14 @@ RSpec.shared_context "pay period readiness fixture" do
       committed_at: (Time.current if status == "committed"))
   end
 
+  # Retired history: the run's status as staff see it after a history import
+  # replaced it (pay_periods_history_retirement needs the batch).
+  def retire!(pay_period)
+    batch = create(:historical_import_batch, company: pay_period.company, status: "locked", locked_at: Time.current)
+    pay_period.update_columns(status: "retired_history", retired_to_historical_import_batch_id: batch.id)
+    pay_period
+  end
+
   def second_half_run(client = company, status: "draft", pay_date: Date.new(2026, 12, 15))
     run_for(client, client.company_pay_schedules.sole, CompanyWorkweek.find_by!(company: client),
       Date.new(2026, 11, 16), Date.new(2026, 11, 30), pay_date, status: status)

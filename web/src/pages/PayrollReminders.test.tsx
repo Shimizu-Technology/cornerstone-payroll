@@ -92,6 +92,20 @@ describe('payroll reminder log', () => {
     expect(row.textContent).not.toMatch(/pay_period_not_ready/);
   });
 
+  // Round 4 item 5: an unanswered send past the retry window is shown, not resent.
+  it('shows recipients whose delivery is unknown', async () => {
+    mocks.getLogs.mockResolvedValue({ logs: [{
+      id: 5, reminder_type: 'pay_period_not_ready', sent_at: '2026-12-02T22:00:00Z', recipients_snapshot: [],
+      delivery_unknown_recipients: ['payroll@example.test'],
+      expected_pay_date: null, scheduled_pay_date: '2026-12-15', cycle_start_date: '2026-11-16', cycle_end_date: '2026-11-30',
+    }] });
+    await openLog();
+    const [, row] = within(screen.getByRole('table')).getAllByRole('row');
+
+    expect(within(row).getByText('Delivery unknown: payroll@example.test')).toBeTruthy();
+    expect(within(row).getByText(/No one yet/)).toBeTruthy();
+  });
+
   it('explains that the window counts back from each firm deadline', async () => {
     render(<PayrollReminders />);
     expect(await screen.findByText('day(s) before Files due and Approve by')).toBeTruthy();

@@ -28,6 +28,7 @@ const alert = (overrides: Partial<PayPeriodReadinessAlert> = {}): PayPeriodReadi
   pay_period_id: null,
   dates_provisional: false,
   create_blocked: false,
+  create_prerequisite: null,
   schedule_blocker: null,
   publish_blocker: null,
   publication_error: null,
@@ -65,8 +66,8 @@ describe('NextPayPeriodReadiness', () => {
 
   it.each([
     ['delivered', { delivery_status: 'delivered', last_response_status: 200 }, 'success', 'AIRE time tracking confirmed the cutoff for Nov 16 – 30, 2026.'],
-    ['pending', { delivery_status: 'pending' }, 'info', "Cutoff sent to AIRE time tracking for Nov 16 – 30, 2026, but AIRE time tracking hasn't confirmed it yet. If it doesn't confirm soon, open the pay run and retry delivery."],
-    ['retryable 503', { delivery_status: 'failed', last_response_status: 503, last_error: 'TimeTracking::Client::Error: Service Unavailable' }, 'info', "Cutoff sent to AIRE time tracking for Nov 16 – 30, 2026, but AIRE time tracking hasn't confirmed it yet. If it doesn't confirm soon, open the pay run and retry delivery."],
+    ['pending', { delivery_status: 'pending' }, 'info', "Cutoff sent to AIRE time tracking for Nov 16 – 30, 2026, but AIRE time tracking hasn't confirmed it yet. If it doesn't confirm soon, retry delivery from the pay run; if AIRE time tracking still doesn't confirm, contact Shimizu Technology before the cutoff."],
+    ['retryable 503', { delivery_status: 'failed', last_response_status: 503, last_error: 'TimeTracking::Client::Error: Service Unavailable' }, 'info', "Cutoff sent to AIRE time tracking for Nov 16 – 30, 2026, but AIRE time tracking hasn't confirmed it yet. If it doesn't confirm soon, retry delivery from the pay run; if AIRE time tracking still doesn't confirm, contact Shimizu Technology before the cutoff."],
     ['refused 422', { delivery_status: 'failed', last_response_status: 422, last_error: "TimeTracking::Client::Error: AIRE time tracking: The pay date does not match AIRE's payroll calendar" }, 'error', "AIRE time tracking refused the cutoff for Nov 16 – 30, 2026: The pay date does not match AIRE's payroll calendar Open the pay run to fix it and send it again."],
   ] as const)('publishes in one click and reports a %s delivery honestly', async (label, publication, tone, message) => {
     mocks.readiness
@@ -96,7 +97,7 @@ describe('NextPayPeriodReadiness', () => {
     render(<NextPayPeriodReadiness companyId={7} onNavigate={vi.fn()} />);
 
     expect(await screen.findByText("AIRE time tracking didn't accept the cutoff. AIRE time tracking said: The pay date does not match AIRE's payroll calendar Open the pay run, fix the problem and send it again by Dec 7, 5:00 PM ChST.")).toBeTruthy();
-    expect(screen.getByText(/hasn't confirmed it yet\. If it isn't confirmed soon, open the pay run to check the connection and retry/)).toBeTruthy();
+    expect(screen.getByText(/hasn't confirmed it yet\. Retry delivery from the pay run; if AIRE time tracking still doesn't confirm, contact Shimizu Technology before the cutoff/)).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'Open pay run' })).toHaveLength(2);
     expect(screen.queryByRole('button', { name: 'Publish cutoff' })).toBeNull();
   });
@@ -157,8 +158,18 @@ describe('NextPayPeriodReadiness', () => {
 
     const detail = await screen.findByText(/hasn't confirmed it\. It may already have it\./);
     expect(detail.textContent).toContain('AIRE time tracking said: Net::ReadTimeout');
-    expect(detail.textContent).toContain('Open the pay run and retry delivery first. If the retry can\'t confirm it, use “Lock without a published period”');
-    expect(detail.textContent?.indexOf('retry delivery first')).toBeLessThan(detail.textContent?.indexOf('Lock without') ?? 0);
+    expect(detail.textContent).toContain("Retry delivery from the pay run; if AIRE time tracking still doesn't confirm, contact Shimizu Technology.");
+    expect(detail.textContent).not.toMatch(/Lock without a published period|Retrieve Finalized Batch/);
+  });
+
+  // Round 4 item 4: an unconfirmed delivery never gets manual-lock steps.
+  it.each(['pending', 'unconfirmed'] as const)('keeps manual-lock steps out of a %s delivery before the cutoff', async (status) => {
+    mocks.readiness.mockResolvedValue({ data: [alert({ state: 'publication_pending', publication_status: status, pay_period_id: 41 })], meta: { lead_days: 5 } });
+    render(<NextPayPeriodReadiness companyId={7} onNavigate={vi.fn()} />);
+
+    const detail = await screen.findByText(/Retry delivery from the pay run/);
+    expect(detail.textContent).toContain("if AIRE time tracking still doesn't confirm, contact Shimizu Technology before the cutoff (Dec 7, 5:00 PM ChST).");
+    expect(detail.textContent).not.toMatch(/Lock without a published period/);
   });
 
   it('withdraws Create pay run as soon as the run is created, before the refresh returns', async () => {
@@ -173,8 +184,21 @@ describe('NextPayPeriodReadiness', () => {
 
     expect(screen.queryByRole('button', { name: 'Create pay run' })).toBeNull();
     expect((screen.getByRole('button', { name: 'Pay run created' }) as HTMLButtonElement).disabled).toBe(true);
-    await act(async () => { resolveRefresh({ data: [alert()], meta: { lead_days: 5 } }); });
-    expect(screen.queryByRole('button', { name: 'Create pay run' })).toBeNull();
+    await act(async () => { resolveRefresh({ data: [alert({ state: 'needs_publication', pay_period_id: 41, can_publish: true })], meta: { lead_days: 5 } }); });
+    expect(screen.getByRole('button', { name: 'Publish cutoff' })).toBeTruthy();
+  });
+
+  // Round 4 item 1: the marker yields to the server once a later refresh returns.
+  it('offers Create again when a refresh after the create still finds no run (the draft was deleted)', async () => {
+    mocks.readiness.mockResolvedValue({ data: [alert()], meta: { lead_days: 5 } });
+    render(<NextPayPeriodReadiness companyId={7} onNavigate={vi.fn()} />);
+    expect(await screen.findByRole('button', { name: 'Create pay run' })).toBeTruthy();
+
+    act(() => notifyPayPeriodReadinessChanged({ companyId: 7, startDate: '2026-11-16', endDate: '2026-11-30' }));
+    expect(screen.getByRole('button', { name: 'Pay run created' })).toBeTruthy();
+
+    expect(await screen.findByRole('button', { name: 'Create pay run' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Pay run created' })).toBeNull();
   });
 
   it('offers Fix pay schedule instead of Create when the schedule can\'t set the payday', async () => {
@@ -190,11 +214,15 @@ describe('NextPayPeriodReadiness', () => {
     expect(screen.queryByRole('button', { name: 'Create pay run' })).toBeNull();
   });
 
-  it('shows a page prerequisite in place of Create pay run', async () => {
-    mocks.readiness.mockResolvedValue({ data: [alert()], meta: { lead_days: 5 } });
+  // Round 4 item 6: the prerequisite comes with the alert from the server, so
+  // Inbox and Client overview show it too.
+  it('shows the server prerequisite in place of Create pay run', async () => {
+    mocks.readiness.mockResolvedValue({ data: [alert({ create_prerequisite: {
+      message: 'Turn on year-to-date for the recorded previous-provider history before creating this pay run.',
+      link_label: 'Turn on YTD', path: '/companies/7/prior-provider-history',
+    } })], meta: { lead_days: 5 } });
     const onNavigate = vi.fn();
-    render(<NextPayPeriodReadiness companyId={7} onNavigate={onNavigate}
-      createBlocked={{ message: 'Turn on YTD first.', linkLabel: 'Turn on YTD', path: '/companies/7/prior-provider-history' }} />);
+    render(<NextPayPeriodReadiness showCompany onNavigate={onNavigate} />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Turn on YTD' }));
     expect(onNavigate).toHaveBeenCalledWith(expect.anything(), '/companies/7/prior-provider-history');

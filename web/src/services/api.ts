@@ -7145,6 +7145,8 @@ export interface PayrollReminderLog {
   reminder_type: string;
   sent_at: string;
   recipients_snapshot: string[];
+  /** Sends whose answer was lost after the retry window; never resent. */
+  delivery_unknown_recipients?: string[];
   expected_pay_date: string | null;
   /** Payday a files_due / approval_due reminder was sent for; kept if the pay period's payday changes later. */
   scheduled_pay_date?: string | null;

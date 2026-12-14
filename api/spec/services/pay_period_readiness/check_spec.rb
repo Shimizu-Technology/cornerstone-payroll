@@ -131,6 +131,41 @@ RSpec.describe PayPeriodReadiness::Check do
     expect(alert[:pay_date]).not_to eq("2027-01-15")
   end
 
+  # Round 4 item 3: retired history is never the period's run.
+  it "ignores a retired history run for the period" do
+    retire!(second_half_run)
+
+    expect(alerts_at(guam.local(2026, 12, 3, 9)).sole).to include(state: "needs_pay_run", pay_period_id: nil)
+  end
+
+  # Round 4 item 6: the prerequisite comes from the server with the same
+  # pay-date-year rule PayPeriod validates.
+  describe "recorded prior-provider history" do
+    def record_history!(year:, bound:)
+      batch = HistoricalImportBatch.create!(company: company, created_by: owner, applied_by: owner, applied_at: Time.current,
+        status: "applied", source_system: "prior_provider", source_label: "Previous Payroll Provider",
+        bundle_digest: SecureRandom.hex(32), importer_version: PriorProviderHistory::SourceAdapter::VERSION)
+      PriorProviderHistoryOnboarding.create!(company: company, historical_import_batch: batch, created_by: owner, tax_year: year,
+        takeover_on: Date.new(year, 1, 21), preview_digest: SecureRandom.hex(32), requires_admin_activation: bound,
+        idempotency_key: "history-#{year}-#{SecureRandom.hex(6)}", evidence: { "payload" => {}, "source_run_ids" => [] })
+    end
+
+    it "asks to turn on year-to-date before creating the pay run" do
+      record_history!(year: 2026, bound: false)
+
+      expect(alerts_at(guam.local(2026, 12, 3, 9)).sole[:create_prerequisite]).to eq(
+        message: "Turn on year-to-date for the recorded previous-provider history before creating this pay run.",
+        link_label: "Turn on YTD", path: "/companies/#{company.id}/prior-provider-history"
+      )
+    end
+
+    it "doesn't block a pay date before bound history's tax year" do
+      record_history!(year: 2027, bound: true)
+
+      expect(alerts_at(guam.local(2026, 12, 3, 9)).sole[:create_prerequisite]).to be_nil
+    end
+  end
+
   # CodeRabbit: weekly schedules saved without an anchor date.
   it "derives weekly periods from the start weekday when the schedule has no anchor date" do
     client = demo_company_for(org, "weekly-no-anchor")
@@ -358,6 +393,25 @@ RSpec.describe PayPeriodReadiness::Check do
       one = [ connected_client("Soon 1") ]
       five = one + (2..5).map { |n| connected_client("Soon #{n}") }
       travel_to(guam.local(2026, 12, 1, 9))
+      expect(described_class.for_companies(five.map(&:reload))).to be_empty
+
+      expect(queries_for(five.map(&:reload))).to eq(queries_for(one.map(&:reload)))
+    end
+
+    # Round 4 item 7: a Sunday payday made every client an exact-read
+    # candidate. Nov 16-30 pays Sun Dec 6, so its cutoff (three days before)
+    # is Dec 1 at the earliest; on Nov 25 it is outside the window.
+    it "stays flat for weekend paydays without a warning due" do
+      weekend_client = lambda do |name|
+        create(:company, organization: org, pay_frequency: "semimonthly", name: name).tap do |client|
+          create(:time_tracking_source, company: client, source_type: "aire_services", cutoff_enforcement_starts_on: Date.new(2026, 10, 16))
+          confirmed_schedule(client, pay_date_rule: "days_after_period_end", pay_date_offset_days: 6,
+            time_tracking_cutoff_rule: "before_pay_date", time_tracking_cutoff_days: 3)
+        end
+      end
+      one = [ weekend_client.call("Weekend 1") ]
+      five = one + (2..5).map { |n| weekend_client.call("Weekend #{n}") }
+      travel_to(guam.local(2026, 11, 25, 9))
       expect(described_class.for_companies(five.map(&:reload))).to be_empty
 
       expect(queries_for(five.map(&:reload))).to eq(queries_for(one.map(&:reload)))

@@ -35,6 +35,12 @@ export function cutoffBadge(alert: PayPeriodReadinessAlert, now = Date.now()): s
   return `Cutoff in ${days} day${days === 1 ? '' : 's'}`;
 }
 
+// Manual-lock steps are only for a period known to be unpublished: nothing
+// sent, or a definitive refusal. Anything unconfirmed may already be there.
+function retryAdvice(source: string): string {
+  return `Retry delivery from the pay run; if ${source} still doesn't confirm, contact Shimizu Technology`;
+}
+
 function reason(alert: PayPeriodReadinessAlert): string {
   return alert.publication_error ? ` ${alert.source_name} said: ${alert.publication_error}` : '';
 }
@@ -56,9 +62,7 @@ export function readinessDetail(alert: PayPeriodReadinessAlert): string {
     case 'needs_publication':
       return `The pay run exists, but its cutoff isn't published to ${source} yet. Publish it by ${cutoff}.`;
     case 'publication_pending':
-      return alert.publication_status === 'unconfirmed'
-        ? `The cutoff was sent to ${source}, but ${source} never confirmed it.${reason(alert)} Open the pay run and retry delivery by ${cutoff}.`
-        : `The cutoff was sent to ${source}, but ${source} hasn't confirmed it yet. If it isn't confirmed soon, open the pay run to check the connection and retry. Cutoff: ${cutoff}.`;
+      return `The cutoff was sent to ${source}, but ${source} hasn't confirmed it${alert.publication_status === 'unconfirmed' ? '' : ' yet'}.${reason(alert)} ${retryAdvice(source)} before the cutoff (${cutoff}).`;
     case 'publication_failed':
       return `${source} didn't accept the cutoff.${reason(alert)} Open the pay run, fix the problem and send it again by ${cutoff}.`;
     default:
@@ -66,7 +70,7 @@ export function readinessDetail(alert: PayPeriodReadinessAlert): string {
         return `The cutoff passed on ${cutoff} with no pay run. Create the pay run now and check that time for the period is reviewed before you run payroll.`;
       }
       if (alert.recovery === 'retry_delivery') {
-        return `The cutoff passed on ${cutoff}, and ${source} hasn't confirmed it. It may already have it.${reason(alert)} Open the pay run and retry delivery first. If the retry can't confirm it, use “Lock without a published period” in ${source}, then choose “Retrieve Finalized Batch” on the pay run.`;
+        return `The cutoff passed on ${cutoff}, and ${source} hasn't confirmed it. It may already have it.${reason(alert)} ${retryAdvice(source)}.`;
       }
       return `The cutoff passed on ${cutoff} before ${source} had this period, so Payroll can't publish it now.${reason(alert)} In ${source}, use “Lock without a published period”. Then open the pay run and choose “Retrieve Finalized Batch”.`;
   }
@@ -93,5 +97,5 @@ export function publishOutcome(
     const why = publication?.last_error?.replace(/^[\w:]+: /, '').replace(`${sourceName}: `, '');
     return { tone: 'error', message: `${sourceName} refused the cutoff for ${period}${why ? `: ${why}` : '.'} Open the pay run to fix it and send it again.` };
   }
-  return { tone: 'info', message: `Cutoff sent to ${sourceName} for ${period}, but ${sourceName} hasn't confirmed it yet. If it doesn't confirm soon, open the pay run and retry delivery.` };
+  return { tone: 'info', message: `Cutoff sent to ${sourceName} for ${period}, but ${sourceName} hasn't confirmed it yet. If it doesn't confirm soon, retry delivery from the pay run; if ${sourceName} still doesn't confirm, contact Shimizu Technology before the cutoff.` };
 }

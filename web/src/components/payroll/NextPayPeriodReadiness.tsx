@@ -27,8 +27,6 @@ interface NextPayPeriodReadinessProps {
   companyId?: number | null;
   /** Opens a path for that alert's client. The Inbox switches client first. */
   onNavigate: (alert: PayPeriodReadinessAlert, path: string) => void;
-  /** Why this page can't create pay runs yet, shown in place of Create pay run. */
-  createBlocked?: { message: string; linkLabel: string; path: string } | null;
   showCompany?: boolean;
   className?: string;
 }
@@ -39,14 +37,15 @@ interface NextPayPeriodReadinessProps {
  * whose cutoff the source hasn't confirmed. Renders nothing while every
  * period is ready.
  */
-export function NextPayPeriodReadiness({ companyId, onNavigate, createBlocked = null, showCompany = false, className }: NextPayPeriodReadinessProps): ReactElement | null {
+export function NextPayPeriodReadiness({ companyId, onNavigate, showCompany = false, className }: NextPayPeriodReadinessProps): ReactElement | null {
   const { notify } = useFeedback();
   const [alerts, setAlerts] = useState<PayPeriodReadinessAlert[]>([]);
   const [error, setError] = useState(false);
   const [publishing, setPublishing] = useState<string | null>(null);
-  // Periods whose pay run was just created here; their Create stays withdrawn
-  // even if a refresh still lists them.
-  const [created, setCreated] = useState<Set<string>>(() => new Set());
+  // Periods whose regular run was just created, by the refresh that will
+  // report it. Create stays withdrawn until that refresh returns; from then
+  // the server's answer decides (a deleted draft offers Create again).
+  const [created, setCreated] = useState<Map<string, number>>(() => new Map());
   const request = useRef(0);
 
   const load = useCallback(async (): Promise<void> => {
@@ -55,6 +54,7 @@ export function NextPayPeriodReadiness({ companyId, onNavigate, createBlocked = 
       const response = await clientInboxApi.payPeriodReadiness(companyId ? { company_id: companyId } : {});
       if (current !== request.current) return;
       setAlerts(response.data);
+      setCreated(marks => (marks.size ? new Map([...marks].filter(([, refresh]) => refresh > current)) : marks));
       setError(false);
     } catch {
       if (current !== request.current) return;
@@ -68,7 +68,10 @@ export function NextPayPeriodReadiness({ companyId, onNavigate, createBlocked = 
     void load();
     const changed = (event: Event): void => {
       const detail = (event as CustomEvent<CreatedPayRun | undefined>).detail;
-      if (detail) setCreated(keys => new Set(keys).add(readinessKey(detail.companyId, detail.startDate, detail.endDate)));
+      if (detail) {
+        const refresh = request.current + 1;
+        setCreated(marks => new Map(marks).set(readinessKey(detail.companyId, detail.startDate, detail.endDate), refresh));
+      }
       void load();
     };
     const refreshIfVisible = (): void => {
@@ -129,12 +132,13 @@ export function NextPayPeriodReadiness({ companyId, onNavigate, createBlocked = 
     if (alert.create_blocked) {
       return <Button variant="outline" onClick={() => onNavigate(alert, payScheduleSettingsPath(alert.company_id))}>Fix pay schedule</Button>;
     }
-    if (createBlocked) {
+    const prerequisite = alert.create_prerequisite;
+    if (prerequisite) {
       return (
         <p className="max-w-xs text-sm leading-6 text-neutral-700">
-          {createBlocked.message}{' '}
-          <button type="button" className="min-h-11 font-semibold text-primary-800 underline" onClick={() => onNavigate(alert, createBlocked.path)}>
-            {createBlocked.linkLabel}
+          {prerequisite.message}{' '}
+          <button type="button" className="min-h-11 font-semibold text-primary-800 underline" onClick={() => onNavigate(alert, prerequisite.path)}>
+            {prerequisite.link_label}
           </button>
         </p>
       );

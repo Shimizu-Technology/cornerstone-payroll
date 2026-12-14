@@ -198,7 +198,6 @@ module Api
 
           ActiveRecord::Base.transaction do
             locked_company = Company.lock.find(current_company_id)
-            refuse_duplicate_regular_run!(@pay_period)
             if starting_check_number.present?
               apply_starting_check_number!(starting_check_number, company: locked_company)
             end
@@ -213,8 +212,6 @@ module Api
           end
         rescue PaydayRule::PayPeriodGuard::ConfirmationRequired => e
           render json: { error: e.message, errors: [ e.message ], payday_decision: e.decision.as_json }, status: :unprocessable_entity
-        rescue DuplicateRegularRun => e
-          render json: { error: e.message, errors: [ e.message ], existing_pay_period_id: e.existing_id }, status: :conflict
         rescue ActiveRecord::RecordInvalid => e
           errors = e.record&.errors&.full_messages.presence || [ e.message ]
           Rails.logger.warn("[PayPeriods#create] Rejected for company=#{current_company_id} user=#{current_user_id}: #{errors.join('; ')}")
@@ -381,6 +378,10 @@ module Api
           @pay_period.with_lock(requires_new: true) do
             @pay_period.ensure_deletable!
             PayrollImportRecord.where(pay_period_id: @pay_period.id).delete_all
+            # A "next pay period not ready" reminder is keyed by its cycle
+            # dates, so it keeps its delivery history without the draft.
+            PayrollReminderLog.where(pay_period_id: @pay_period.id, reminder_type: PayrollReminderService::PAY_PERIOD_NOT_READY_TYPE)
+              .update_all(pay_period_id: nil, updated_at: Time.current)
             @pay_period.destroy!
           end
           head :no_content
@@ -1444,30 +1445,6 @@ module Api
           unless @pay_period.company_id == current_company_id
             render json: { error: "Pay period not found" }, status: :not_found
           end
-        end
-
-        class DuplicateRegularRun < StandardError
-          attr_reader :existing_id
-
-          def initialize(existing_id)
-            @existing_id = existing_id
-            super("A regular pay run for these dates already exists. Open it instead of creating another.")
-          end
-        end
-
-        # Called under the company lock, so two quick submissions (a slow
-        # "next pay period not ready" refresh, a double click) can't both
-        # create the period's regular run. Off-cycle, supplemental,
-        # comparison and correction runs keep their own flows.
-        def refuse_duplicate_regular_run!(pay_period)
-          return unless pay_period.cycle == "regular" && pay_period.run_purpose == "regular" && !pay_period.parallel_run?
-          return unless pay_period.start_date && pay_period.end_date
-
-          existing = PayPeriod.where(company_id: pay_period.company_id, start_date: pay_period.start_date, end_date: pay_period.end_date,
-            cycle: "regular", run_purpose: "regular", parallel_run: false, test_workspace_role: nil)
-            .where("correction_status IS NULL OR correction_status <> 'voided'")
-            .where.not(status: "retired_history").order(:id).pick(:id)
-          raise DuplicateRegularRun, existing if existing
         end
 
         def pay_period_params

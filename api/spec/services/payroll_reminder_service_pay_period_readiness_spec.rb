@@ -82,30 +82,58 @@ RSpec.describe PayrollReminderService do
       .to eq([ [ "2026-11-23", "2026-12-15" ], [ "2026-11-30", "2026-12-15" ] ])
   end
 
-  # Round 3 item 3: a transport timeout used up the only reminder.
+  # A failed or timed-out send is retried with the payload and idempotency key
+  # of the first attempt, only while Resend keeps the key.
   describe "failed deliveries" do
     let(:attempts) { [] }
 
-    it "retries a timed-out reminder on the next run with the same idempotency key" do
+    def fail_first_send
       calls = 0
       allow(Resend::Emails).to receive(:send) do |payload, **options|
         calls += 1
-        attempts << options
+        attempts << payload.merge(options)
         raise Net::ReadTimeout if calls == 1
 
         sent << payload.merge(options)
       end
-      run_at(guam.local(2026, 12, 3, 8))
+    end
+
+    it "replays a timed-out reminder from the replay job with the same payload and key" do
+      fail_first_send
+      expect { run_at(guam.local(2026, 12, 3, 8)) }.to have_enqueued_job(PayrollReminderReplayJob).with(kind_of(Integer))
       expect(cutoff_emails).to be_empty
-      expect(logs).to be_empty
+      expect(logs.sole).to have_attributes(delivered_recipients: [], pending_recipients: [ "payroll-team@example.com" ])
+
+      travel_to(guam.local(2026, 12, 3, 9, 30)) { PayrollReminderReplayJob.perform_now(logs.sole.id) }
+      expect(cutoff_emails.size).to eq(1)
+      expect(attempts.map { |attempt| attempt.slice(:subject, :html, :options) }.uniq.size).to eq(1)
+      expect(logs.sole).to have_attributes(delivered_recipients: [ "payroll-team@example.com" ], pending_recipients: [])
 
       run_at(guam.local(2026, 12, 4, 8))
       expect(cutoff_emails.size).to eq(1)
-      expect(attempts.map { |options| options.dig(:options, :idempotency_key) }.uniq.size).to eq(1)
-      expect(logs.sole.recipients_snapshot).to eq([ "payroll-team@example.com" ])
+    end
 
+    # Round 4 item 5: a retry after the cutoff used to render a new email.
+    it "replays the frozen email even after the period's state changes" do
+      fail_first_send
+      run_at(guam.local(2026, 12, 7, 8))
+      second_half_run
+      run_at(guam.local(2026, 12, 8, 7, 30))
+
+      expect(attempts.size).to eq(2)
+      expect(attempts.last.slice(:subject, :html, :options)).to eq(attempts.first.slice(:subject, :html, :options))
+      expect(cutoff_emails.sole[:subject]).to eq("Next pay period not ready for Coral Reef Cleaning: cutoff Dec 7 (estimated)")
+    end
+
+    it "marks an unanswered send delivery unknown after 24 hours instead of resending it" do
+      allow(Resend::Emails).to receive(:send) { raise Net::ReadTimeout }
+      run_at(guam.local(2026, 12, 3, 8))
+      run_at(guam.local(2026, 12, 4, 8, 30))
+
+      expect(Resend::Emails).to have_received(:send).once
+      expect(logs.sole).to have_attributes(pending_recipients: [], delivery_unknown_recipients: [ "payroll-team@example.com" ])
       run_at(guam.local(2026, 12, 5, 8))
-      expect(cutoff_emails.size).to eq(1)
+      expect(Resend::Emails).to have_received(:send).once
     end
 
     it "sends only to the recipients a partial failure missed" do
@@ -118,18 +146,20 @@ RSpec.describe PayrollReminderService do
       end
       run_at(guam.local(2026, 12, 3, 8))
       expect(cutoff_emails.map { |email| email[:to] }).to eq([ "payroll-team@example.com" ])
-      expect(logs.sole.recipients_snapshot).to eq([ "payroll-team@example.com" ])
+      expect(logs.sole).to have_attributes(delivered_recipients: [ "payroll-team@example.com" ], pending_recipients: [ "backup@example.com" ])
 
       fail_backup = false
-      run_at(guam.local(2026, 12, 4, 8))
+      travel_to(guam.local(2026, 12, 3, 9, 30)) { PayrollReminderReplayJob.perform_now(logs.sole.id) }
       expect(cutoff_emails.map { |email| email[:to] }).to eq([ "payroll-team@example.com", "backup@example.com" ])
-      expect(logs.sole.recipients_snapshot).to contain_exactly("payroll-team@example.com", "backup@example.com")
+      expect(logs.sole.delivered_recipients).to contain_exactly("payroll-team@example.com", "backup@example.com")
     end
 
     it "leaves a claim another run is still sending alone" do
       travel_to(guam.local(2026, 12, 3, 8)) do
         PayrollReminderLog.create!(company: company, reminder_type: "pay_period_not_ready", cycle_start_date: Date.new(2026, 11, 16),
-          cycle_end_date: Date.new(2026, 11, 30), scheduled_pay_date: Date.new(2026, 12, 15), recipients_snapshot: [], sent_at: Time.current)
+          cycle_end_date: Date.new(2026, 11, 30), scheduled_pay_date: Date.new(2026, 12, 15), sent_at: Time.current,
+          recipients_snapshot: { "subject" => "s", "html" => "h", "reminder_date" => "2026-11-16_2026-11-30", "first_attempt_at" => Time.current.iso8601,
+            "attempts" => 0, "delivered" => [], "pending" => [ "payroll-team@example.com" ], "unknown" => [] })
         described_class.run_all!
       end
 

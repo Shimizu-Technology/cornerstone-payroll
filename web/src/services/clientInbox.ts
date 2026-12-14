@@ -223,6 +223,8 @@ export type PayPeriodReadinessAlert = {
   dates_provisional: boolean;
   /** The pay schedule can't produce this period's payday, so it must be fixed before a pay run can be created. */
   create_blocked: boolean;
+  /** Why a pay run can't be created yet (recorded prior-provider history not turned on), with where to fix it. */
+  create_prerequisite: { message: string; link_label: string; path: string } | null;
   /** The pay schedule doesn't match the adjacent pay run, so the cutoff is an estimate. */
   schedule_blocker: string | null;
   publish_blocker: string | null;

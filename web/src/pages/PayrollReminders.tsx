@@ -432,7 +432,8 @@ export default function PayrollReminders() {
                         <p className="mt-3 text-sm text-neutral-700">Pay date: {payday.sent ? formatDate(payday.sent) : '—'}</p>
                         {payday.current && <p className="mt-1 text-xs text-neutral-500">Pay date is now {formatDate(payday.current)}</p>}
                         <p className="mt-1 text-sm text-neutral-700">Period: {period ?? 'Not yet created'}{!log.pay_period && period ? ' (pay period not created when sent)' : ''}</p>
-                        <p className="mt-3 break-all text-xs text-neutral-500">Sent to {log.recipients_snapshot.join(', ')}</p>
+                        <p className="mt-3 break-all text-xs text-neutral-500">Sent to {log.recipients_snapshot.join(', ') || 'no one yet'}</p>
+                        {!!log.delivery_unknown_recipients?.length && <p className="mt-1 break-all text-xs text-warning-800">Delivery unknown: {log.delivery_unknown_recipients.join(', ')}</p>}
                       </div>
                     );
                   })}
@@ -477,7 +478,8 @@ export default function PayrollReminders() {
                               {formatGuamDateTime(log.sent_at)}
                             </TableCell>
                             <TableCell className="text-sm text-neutral-500">
-                              {log.recipients_snapshot.join(', ')}
+                              {log.recipients_snapshot.join(', ') || 'No one yet'}
+                              {!!log.delivery_unknown_recipients?.length && <span className="block text-xs text-warning-800">Delivery unknown: {log.delivery_unknown_recipients.join(', ')}</span>}
                             </TableCell>
                           </TableRow>
                         );
