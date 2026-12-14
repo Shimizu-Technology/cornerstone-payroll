@@ -336,6 +336,7 @@ class IssueCorrectivePaycheckService
       raise UnsupportedEmployeeError, "Categorized or multi-rate payroll corrections require a category-level review; this corrective paycheck cannot safely recompute them"
     end
     verified_single_rate_row if original_item.wage_rate_hours.present? && !certified_original?
+    accept_certified_bucket_echo! if certified_original?
     if @corrected_inputs.key?(:custom_columns_data) && @corrected_inputs[:custom_columns_data] != effective_inputs[:custom_columns_data]
       raise UnsupportedEmployeeError, "Custom column changes require a component-level review before issuing a corrective paycheck"
     end
@@ -446,6 +447,21 @@ class IssueCorrectivePaycheckService
   # ---------------------------------------------------------------------
   # Item lookup
   # ---------------------------------------------------------------------
+  # A certified original's buckets were already compared by value above
+  # (refuse_changed!), so an echo of them is unchanged input however it is
+  # formatted. Other custom columns still have to match exactly; the
+  # temporary item then keeps the original's columns as copied (§3.5 step 3).
+  def accept_certified_bucket_echo!
+    columns = @corrected_inputs[:custom_columns_data]
+    return unless columns.is_a?(Hash)
+
+    submitted = columns.stringify_keys.except("wage_rate_hours")
+    original = original_item.custom_columns_data.to_h.stringify_keys
+    return unless submitted.all? { |key, value| original[key] == value }
+
+    @corrected_inputs = @corrected_inputs.except(:custom_columns_data)
+  end
+
   def certified_original?
     return @certified_original if defined?(@certified_original)
 

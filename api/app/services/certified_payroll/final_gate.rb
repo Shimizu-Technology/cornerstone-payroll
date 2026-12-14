@@ -230,10 +230,12 @@ module CertifiedPayroll
       return unless lineage_ids.include?(employee_id)
 
       item = item_for(employee_id)
-      return unless item && included_item?(item) && item.gross_pay.to_d.nonzero?
+      return unless item && included_item?(item) && corrected(item, :gross_pay).nonzero?
       return if lines_for(item).any?
 
-      ordinary = worked_hours(item).positive? || item.employment_type == "salary"
+      # A supplemental correction holds deltas, so the corrected paycheck is the
+      # original plus its active supplementals (BUILD_PLAN §1.4).
+      ordinary = corrected_worked_hours(item).positive? || item.employment_type == "salary"
       return if switch_on? && !ordinary
 
       "#{name(employee_id)}'s pay on this correction replaces certified pay. Turn certified payroll back on and recalculate #{name(employee_id)}."
@@ -317,6 +319,20 @@ module CertifiedPayroll
 
     def included_item?(item)
       item.payroll_reversed_at.nil? && self.class.included_runs(@run.company_id).where(id: item.pay_period_id).exists?
+    end
+
+    def active_supplementals(item)
+      @supplementals ||= {}
+      @supplementals[item.id] ||= PayrollItem.where(correction_for_payroll_item_id: item.id, payroll_reversed_at: nil,
+        pay_period_id: self.class.included_runs(@run.company_id).select(:id)).to_a
+    end
+
+    def corrected(item, field)
+      ([ item ] + active_supplementals(item)).sum(ZERO) { |row| BigDecimal(row.public_send(field).to_s) }
+    end
+
+    def corrected_worked_hours(item)
+      worked_hours(item) + active_supplementals(item).sum(ZERO) { |row| BigDecimal(row.hours_worked.to_s) + BigDecimal(row.overtime_hours.to_s) }
     end
 
     def worked_hours(item)

@@ -26,7 +26,7 @@ module Api
           :correct_pay_date, :void, :create_correction_run, :reopen_unpaid, :refresh_setup, :correction_preflight, :correction_history, :generate_fit_check, :complete_rollback_review,
           :corrective_paycheck_preview, :corrective_paychecks, :supplemental_pay_periods,
           :comparison, :payroll_field_inputs, :client_review, :record_client_approval, :override_client_approval, :corrected_hours, :connect_corrected_hours,
-          :supplemental_withholding_method, :save_worksheet_draft, :discard_worksheet_draft
+          :supplemental_withholding_method, :save_worksheet_draft, :discard_worksheet_draft, :discard_certified_hours
         ]
         around_action :with_financial_pay_period_lock, only: [
           :review_wage_warning, :update, :destroy, :run_payroll, :refresh_setup, :generate_fit_check,
@@ -276,6 +276,22 @@ module Api
           rescue ::CertifiedPayroll::CalculationError => e
             render json: { error: e.message, errors: [ e.message ] }, status: :unprocessable_entity
           end
+        end
+
+        # POST /api/v1/admin/pay_periods/:id/discard_certified_hours
+        # Removes the named workers' certified hours from a draft or calculated
+        # run, with the certified switch on or off, so the run can be paid
+        # ordinarily or deleted (docs/certified-payroll/CALCULATION_DESIGN.md
+        # §1.4 step 8). Paychecks stay; a certified paycheck still needs Reset.
+        def discard_certified_hours
+          employee_ids = Array(params[:employee_ids]).map(&:to_i).uniq
+          return render json: { error: "Choose the workers whose certified hours to remove." }, status: :unprocessable_entity if employee_ids.empty?
+
+          removed = ::CertifiedPayroll::TimeEntries.discard!(pay_period: @pay_period, employee_ids: employee_ids, actor: current_user,
+            reason: params[:reason])
+          render json: { removed: removed, pay_period: pay_period_json(@pay_period.reload) }
+        rescue ::CertifiedPayroll::Setup::Invalid => e
+          render json: { error: e.message }, status: :unprocessable_entity
         end
 
         # DELETE /api/v1/admin/pay_periods/:id
@@ -1858,6 +1874,8 @@ module Api
           {
             id: item.id,
             payroll_included: item.payroll_included?,
+            # Regular and overtime hours came from certified hours (CALCULATION_DESIGN.md §1.4).
+            certified_hours: item.certified_calculated_at.present?,
             employee_id: item.employee_id,
             employee_first_name: item.employee&.first_name,
             employee_last_name: item.employee&.last_name,

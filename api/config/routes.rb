@@ -1298,6 +1298,7 @@ Rails.application.routes.draw do
             post :record_client_approval
             post :override_client_approval
             post :run_payroll
+            post :discard_certified_hours
             post :refresh_setup
             get :correction_preflight
             post :reopen_unpaid
@@ -1359,6 +1360,7 @@ Rails.application.routes.draw do
           resources :payroll_items, only: [ :index, :show, :create, :update, :destroy ] do
             member do
               post :recalculate
+              post :reset_certified_pay
               patch :payment_method, action: :update_payment_method
             end
           end

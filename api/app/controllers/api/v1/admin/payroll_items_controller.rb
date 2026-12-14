@@ -5,7 +5,7 @@ module Api
     module Admin
       class PayrollItemsController < BaseController
         before_action :set_pay_period
-        before_action :set_payroll_item, only: [ :show, :update, :destroy, :recalculate, :update_payment_method ]
+        before_action :set_payroll_item, only: [ :show, :update, :destroy, :recalculate, :update_payment_method, :reset_certified_pay ]
         around_action :with_financial_pay_period_lock, only: [ :create, :update, :destroy, :recalculate ]
         # Runs inside the pay period lock, before anything is written.
         before_action :reject_stale_import_review_pay, only: [ :create, :update ]
@@ -258,6 +258,18 @@ module Api
           head :no_content
         rescue ActiveRecord::DeleteRestrictionError, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotDestroyed => e
           render json: { errors: [ @payroll_item.status_removal_resolution || e.message ] }, status: :unprocessable_entity
+        end
+
+        # POST /api/v1/admin/pay_periods/:pay_period_id/payroll_items/:id/reset_certified_pay
+        # The only way to clear certified pay from a paycheck
+        # (docs/certified-payroll/CALCULATION_DESIGN.md §1.4 step 3): zeros its
+        # hours and pay, removes its certified lines and invalidates the run.
+        # Works with the certified switch on or off; ResetPay writes the audit row.
+        def reset_certified_pay
+          item = ::CertifiedPayroll::ResetPay.call!(payroll_item: @payroll_item, actor: current_user, reason: params[:reason])
+          render json: { payroll_item: payroll_item_json(item) }
+        rescue ::CertifiedPayroll::ResetPay::Invalid => e
+          render json: { errors: [ e.message ] }, status: :unprocessable_entity
         end
 
         # POST /api/v1/admin/pay_periods/:pay_period_id/payroll_items/:id/recalculate
@@ -692,6 +704,8 @@ module Api
           json = {
             id: item.id,
             payroll_included: item.payroll_included?,
+            # Regular and overtime hours came from certified hours (CALCULATION_DESIGN.md §1.4).
+            certified_hours: item.certified_calculated_at.present?,
             employee_id: item.employee_id,
             employee_name: item.employee_full_name,
             contractor_pay_type: item.employee&.contractor_pay_type,
@@ -765,6 +779,7 @@ module Api
           }
 
           if detailed
+            json[:certified_hours_entered] = CertifiedPayrollTimeEntry.where(pay_period_id: item.pay_period_id, employee_id: item.employee_id).exists?
             json[:pay_rate_explanation] = PayrollCompensationImpact.explanation(item, period: @pay_period)
             json[:check_status] = item.check_status
             confirmation = item.direct_deposit_payment_confirmation

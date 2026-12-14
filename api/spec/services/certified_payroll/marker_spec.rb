@@ -227,6 +227,37 @@ RSpec.describe "Certified payroll marker and Reset (CP-1.3a §10 B)" do
     end
   end
 
+  describe "B6a: an audit row from another, committed transaction" do
+    it "doesn't authorize clearing the marker" do
+      certified_entries!(run, worker, admin, carpenter_week)
+      item = certified_calculate!(run, worker)
+      # Written and committed on a separate raw connection (transactional tests pin
+      # the pool's connection), so its xid is neither this transaction nor in progress.
+      config = ApplicationRecord.connection_db_config.configuration_hash
+      other = PG.connect(host: config[:host], port: config[:port], dbname: config[:database], user: config[:username], password: config[:password])
+      begin
+        other.exec("SET app.rls_mode = 'system'")
+        audit_id = other.exec(<<~SQL).getvalue(0, 0)
+          INSERT INTO audit_logs (action, record_type, record_id, metadata, event_category, created_at)
+          VALUES ('#{CertifiedPayroll::ResetPay::ACTION}', 'PayrollItem', #{item.id}, '{}'::jsonb, 'activity', now()) RETURNING id
+        SQL
+        PayrollItemEarning.where(payroll_item_id: item.id).delete_all
+        PayrollItemCertifiedLine.where(payroll_item_id: item.id).delete_all
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            PayrollItem.where(id: item.id).update_all(CertifiedPayroll::ResetPay::ZEROED_COLUMNS.index_with(0)
+              .merge("certified_calculated_at" => nil, "certified_calculated_switch_id" => nil, "calculation_context_snapshot" => {}))
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /only with an audit record in the same transaction/)
+      ensure
+        if audit_id
+          other.exec("BEGIN; SET LOCAL app.audit_log_owner_escape_hatch = 'allow_owner_mutation'; DELETE FROM audit_logs WHERE id = #{audit_id.to_i}; COMMIT")
+        end
+        other.close
+      end
+    end
+  end
+
   describe "B7: Reset with the switch off or unentitled" do
     it "works with an audit row and invalidates the run, whatever the switch" do
       certified_entries!(run, worker, admin, carpenter_week)
