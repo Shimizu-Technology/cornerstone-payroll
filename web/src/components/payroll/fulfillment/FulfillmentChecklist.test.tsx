@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within, type RenderOptions } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within, type RenderOptions } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
@@ -78,17 +78,21 @@ it('holds a dependent step until its prerequisite is done and blocks reopening a
 });
 
 it('requires proof or a receipt reference before a proof-required step can be marked done', async () => {
-  const next = fulfillmentView();
-  mocks.update.mockResolvedValue(next);
+  mocks.update.mockResolvedValue(fulfillmentView());
+  const initialLoad = Promise.resolve(fulfillmentView());
+  mocks.get.mockReturnValue(initialLoad);
   const { onChanged } = renderChecklist();
 
-  const drop = await card('drop_tax_checks');
+  // Flush the initial load and mount effects before interacting with the receipt field.
+  await act(async () => { await initialLoad; });
+  const drop = screen.getByTestId('fulfillment-step-drop_tax_checks');
   const markDone = within(drop).getByRole('button', { name: /Mark done/ }) as HTMLButtonElement;
   expect(markDone.disabled).toBe(true);
   expect(within(drop).getByText('Attach proof or enter a receipt reference to mark this step done.')).toBeTruthy();
 
   fireEvent.change(within(drop).getByLabelText('Receipt reference'), { target: { value: 'Treasurer receipt 4410' } });
-  fireEvent.click(await enabledButton(() => card('drop_tax_checks'), /Mark done/));
+  expect(markDone.disabled).toBe(false);
+  fireEvent.click(markDone);
 
   await waitFor(() => expect(mocks.update).toHaveBeenCalledWith(7, 41, expect.objectContaining({ id: 2, lock_version: 0 }),
     { status: 'done', proof_note: 'Treasurer receipt 4410' }));

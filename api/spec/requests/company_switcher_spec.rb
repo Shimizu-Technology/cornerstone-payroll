@@ -64,6 +64,16 @@ RSpec.describe "Company switcher context", type: :request do
     expect(clock).to include(clock_demo.id => true, paused_demo.id => false, restaurant_demo.id => false, home_company.id => false,
       live_on.id => true)
 
+    # Only the organization's practice company is told it can use Client & task choices and Tax time history.
+    practice = response.parsed_body.fetch("companies").to_h { |company| [ company.fetch("id"), company.fetch("timekeeping_practice_company") ] }
+    expect(practice).to include(live_on.id => false, home_company.id => false)
+    TenantScope.as_system(reason: "Spec: designate the practice company") do
+      ClientProfitabilitySetting.for(organization).tap { |setting| setting.practice_company = live_on }.save!
+    end
+    get "/api/v1/companies"
+    practice = response.parsed_body.fetch("companies").to_h { |company| [ company.fetch("id"), company.fetch("timekeeping_practice_company") ] }
+    expect(practice).to include(live_on.id => true, home_company.id => false)
+
     flags = response.parsed_body.fetch("companies").to_h { |company| [ company.fetch("id"), company.values_at("timekeeping_used", "aire_source_active") ] }
     # A live client counts once its phone clock went through the go-live gates (live_on). A stray row without
     # readiness results (home_company) or no row at all (shimizu_company) doesn't.

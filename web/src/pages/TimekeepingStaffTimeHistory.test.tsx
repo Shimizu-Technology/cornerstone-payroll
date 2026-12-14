@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, type NavigateFunction } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import {
@@ -376,5 +376,302 @@ describe('TimekeepingStaffTimeHistory', () => {
     expect(link.getAttribute('rel')).toBe('noopener noreferrer');
     expect(screen.queryByRole('link', { name: /Operations task 5/ })).toBeNull();
     expect(screen.getByText(/Operations task 5/).textContent).toContain('/admin/clients/2');
+  });
+
+  it('hides bulk accept when no open unassigned_time items exist, and bulk accepts open unassigned_time items with a reason', async () => {
+    const unassignedItem: HistoryItem = {
+      id: '21', kind: 'unassigned_time', subject_key: 'entry:50', status: 'open', source_entry_id: 50,
+      detail: { work_date: '2026-03-04', minutes: 90, tax_user_id: 501 }, allowed_dispositions: ['accept_as_is', 'exclude'],
+      disposition: null, disposition_reason: null, disposed_by: null, disposed_at: null, updated_at: '2026-12-07T00:00:00Z',
+    };
+    // First render with zero open unassigned_time items: button must not appear.
+    vi.spyOn(historyApi, 'getWorkspace').mockResolvedValueOnce(workspace());
+    const first = renderPage();
+    await screen.findByRole('heading', { name: 'Tax time history' });
+    expect(screen.queryByRole('button', { name: /Time with no client/ })).toBeNull();
+    first.unmount();
+
+    // Render with 3 open unassigned_time items alongside other open kinds.
+    const withUnassigned = workspace({
+      summary: {
+        ...workspace().summary,
+        items: { by_status: { open: 5, resolved: 1 }, open_by_kind: { unassigned_time: 3, unmapped_client: 1, unauthorized_correction: 1 } },
+      },
+      items: [unassignedItem, unmappedClient, heldCorrection],
+      items_total: 5,
+    });
+    const afterBulk = workspace({
+      summary: {
+        ...workspace().summary,
+        items: { by_status: { open: 2, resolved: 4 }, open_by_kind: { unmapped_client: 1, unauthorized_correction: 1 } },
+      },
+      items: [unmappedClient, heldCorrection],
+      items_total: 2,
+    });
+    vi.spyOn(historyApi, 'getWorkspace').mockResolvedValue(withUnassigned);
+    let resolveBulk: ((value: {
+      resolved_count: number;
+      disposition: 'accept_as_is';
+      kind: 'unassigned_time';
+      item_ids_sha256: string;
+      workspace: HistoryWorkspace;
+    }) => void) | undefined;
+    const bulkSpy = vi.spyOn(historyApi, 'bulkAcceptUnassigned').mockImplementation(
+      () => new Promise((done) => { resolveBulk = done; }),
+    );
+    renderPage();
+
+    const trigger = await screen.findByRole('button', { name: "Accept all 3 'Time with no client' items as recorded" });
+    expect(trigger.className).toContain('min-h-[44px]');
+    await userEvent.click(trigger);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/Other reconciliation items stay open/)).toBeTruthy();
+    const confirmButton = within(dialog).getByRole('button', { name: 'Accept 3 items as recorded' }) as HTMLButtonElement;
+    expect(confirmButton.disabled).toBe(true);
+    expect(confirmButton.className).toContain('min-h-[44px]');
+
+    await userEvent.type(within(dialog).getByLabelText('Why'), 'Legacy internal admin entries before client tracking');
+    expect(confirmButton.disabled).toBe(false);
+    await userEvent.click(confirmButton);
+
+    expect(bulkSpy).toHaveBeenCalledWith(3, 'Legacy internal admin entries before client tracking', 'open');
+    expect(confirmButton.disabled).toBe(true);
+    expect(within(dialog).getByText('Accepting…')).toBeTruthy();
+
+    resolveBulk!({
+      resolved_count: 3,
+      disposition: 'accept_as_is',
+      kind: 'unassigned_time',
+      item_ids_sha256: 'a'.repeat(64),
+      workspace: afterBulk,
+    });
+
+    expect(await screen.findByText("Accepted 3 'Time with no client' items as recorded.")).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Time with no client/ })).toBeNull();
+    expect(screen.getByText("Client isn't in Payroll's copy of Tax's clients")).toBeTruthy();
+  });
+
+  it('prompts the operator to reload when the open unassigned_time count changed before saving', async () => {
+    const initial = workspace({
+      summary: {
+        ...workspace().summary,
+        items: { by_status: { open: 4 }, open_by_kind: { unassigned_time: 4 } },
+      },
+    });
+    const refreshed = workspace({
+      summary: {
+        ...workspace().summary,
+        items: { by_status: { open: 2 }, open_by_kind: { unassigned_time: 2 } },
+      },
+    });
+    const getSpy = vi.spyOn(historyApi, 'getWorkspace')
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(refreshed);
+    vi.spyOn(historyApi, 'bulkAcceptUnassigned').mockRejectedValueOnce(
+      new ApiError('Count changed', 409, undefined, { code: 'unassigned_count_changed', details: { expected_count: 4, actual_count: 2 } }),
+    );
+    renderPage();
+
+    await userEvent.click(await screen.findByRole('button', { name: "Accept all 4 'Time with no client' items as recorded" }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Why'), 'Legacy internal entries');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Accept 4 items as recorded' }));
+
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert.textContent).toContain('now 2');
+    expect(alert.textContent).toContain('Reload the list');
+    expect((within(dialog).getByRole('button', { name: 'Accept 4 items as recorded' }) as HTMLButtonElement).disabled).toBe(true);
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Reload list' }));
+    await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
+    expect(await within(dialog).findByRole('button', { name: 'Accept 2 items as recorded' })).toBeTruthy();
+  });
+
+  it('keeps bulk confirmation disabled and surfaces the error when reloading after unassigned_count_changed fails', async () => {
+    const initial = workspace({
+      summary: {
+        ...workspace().summary,
+        items: { by_status: { open: 4 }, open_by_kind: { unassigned_time: 4 } },
+      },
+    });
+    const refreshed = workspace({
+      summary: {
+        ...workspace().summary,
+        items: { by_status: { open: 3 }, open_by_kind: { unassigned_time: 3 } },
+      },
+    });
+    const getSpy = vi.spyOn(historyApi, 'getWorkspace')
+      .mockResolvedValueOnce(initial)
+      .mockRejectedValueOnce(new ApiError('Temporary server outage', 503))
+      .mockResolvedValueOnce(refreshed);
+    vi.spyOn(historyApi, 'bulkAcceptUnassigned').mockRejectedValueOnce(
+      new ApiError('Count changed', 409, undefined, { code: 'unassigned_count_changed', details: { expected_count: 4, actual_count: 3 } }),
+    );
+    renderPage();
+
+    await userEvent.click(await screen.findByRole('button', { name: "Accept all 4 'Time with no client' items as recorded" }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Why'), 'Legacy internal entries');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Accept 4 items as recorded' }));
+
+    expect(await within(dialog).findByRole('alert')).toBeTruthy();
+
+    // First reload fails: confirm stays disabled and the reload error is surfaced inside the dialog.
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Reload list' }));
+    await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('Temporary server outage');
+    expect((within(dialog).getByRole('button', { name: 'Accept 4 items as recorded' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(dialog).getByRole('button', { name: 'Reload list' })).toBeTruthy();
+
+    // Second reload succeeds: count updates and confirm is re-enabled.
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Reload list' }));
+    await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(3));
+    const updatedConfirm = (await within(dialog).findByRole('button', { name: 'Accept 3 items as recorded' })) as HTMLButtonElement;
+    expect(updatedConfirm.disabled).toBe(false);
+    expect(within(dialog).queryByRole('button', { name: 'Reload list' })).toBeNull();
+  });
+
+  it('keeps bulk confirmation disabled across Cancel and reopen after unassigned_count_changed and a failed reload until a reload succeeds', async () => {
+    const initial = workspace({
+      summary: {
+        ...workspace().summary,
+        items: { by_status: { open: 4 }, open_by_kind: { unassigned_time: 4 } },
+      },
+    });
+    const refreshed = workspace({
+      summary: {
+        ...workspace().summary,
+        items: { by_status: { open: 2 }, open_by_kind: { unassigned_time: 2 } },
+      },
+    });
+    const getSpy = vi.spyOn(historyApi, 'getWorkspace')
+      .mockResolvedValueOnce(initial)
+      .mockRejectedValueOnce(new ApiError('Temporary server outage', 503))
+      .mockResolvedValueOnce(refreshed);
+    vi.spyOn(historyApi, 'bulkAcceptUnassigned').mockRejectedValueOnce(
+      new ApiError('Count changed', 409, undefined, { code: 'unassigned_count_changed', details: { expected_count: 4, actual_count: 2 } }),
+    );
+    renderPage();
+
+    const trigger = await screen.findByRole('button', { name: "Accept all 4 'Time with no client' items as recorded" });
+    await userEvent.click(trigger);
+    let dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Why'), 'Legacy internal entries');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Accept 4 items as recorded' }));
+
+    expect(await within(dialog).findByRole('alert')).toBeTruthy();
+
+    // Reload fails.
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Reload list' }));
+    await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(2));
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('Temporary server outage');
+
+    // Cancel closes the dialog; reopening it must keep confirm disabled and still show "Reload list".
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await userEvent.click(screen.getByRole('button', { name: "Accept all 4 'Time with no client' items as recorded" }));
+    dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Why'), 'Legacy internal entries');
+    expect((within(dialog).getByRole('button', { name: 'Accept 4 items as recorded' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(dialog).getByRole('button', { name: 'Reload list' })).toBeTruthy();
+    expect((within(dialog).getByRole('alert')).textContent).toContain('Temporary server outage');
+
+    // A fresh reload succeeds, clearing the stale lock and updating the count.
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Reload list' }));
+    await waitFor(() => expect(getSpy).toHaveBeenCalledTimes(3));
+    const updatedConfirm = (await within(dialog).findByRole('button', { name: 'Accept 2 items as recorded' })) as HTMLButtonElement;
+    expect(updatedConfirm.disabled).toBe(false);
+    expect(within(dialog).queryByRole('button', { name: 'Reload list' })).toBeNull();
+  });
+
+  it('reloads the active filter instead of installing the earlier filter workspace when navigation changes filter mid-submit', async () => {
+    const resolvedUnassigned: HistoryItem = {
+      id: '31', kind: 'unassigned_time', subject_key: 'entry:90', status: 'resolved', source_entry_id: 90,
+      detail: { work_date: '2026-03-08', minutes: 120, tax_user_id: 501 }, allowed_dispositions: ['accept_as_is', 'exclude'],
+      disposition: 'accept_as_is', disposition_reason: 'Legacy internal entries', disposed_by: 'Leon',
+      disposed_at: '2026-12-08T00:00:00Z', updated_at: '2026-12-08T00:00:00Z',
+    };
+    const openWorkspace = workspace({
+      summary: {
+        ...workspace().summary,
+        items: { by_status: { open: 3, resolved: 0 }, open_by_kind: { unassigned_time: 2, unmapped_client: 1 } },
+      },
+      items: [unmappedClient],
+      items_total: 3,
+    });
+    const resolvedWorkspace = workspace({
+      summary: {
+        ...workspace().summary,
+        items: { by_status: { open: 1, resolved: 2 }, open_by_kind: { unmapped_client: 1 } },
+      },
+      items: [resolvedUnassigned],
+      items_total: 2,
+    });
+    const staleOpenResponseWorkspace = workspace({
+      summary: {
+        ...workspace().summary,
+        items: { by_status: { open: 1, resolved: 2 }, open_by_kind: { unmapped_client: 1 } },
+      },
+      items: [heldCorrection],
+      items_total: 1,
+    });
+
+    const getSpy = vi.spyOn(historyApi, 'getWorkspace').mockImplementation((status) => (
+      Promise.resolve(status === 'resolved' ? resolvedWorkspace : openWorkspace)
+    ));
+    let resolveBulk: ((value: {
+      resolved_count: number;
+      disposition: 'accept_as_is';
+      kind: 'unassigned_time';
+      item_ids_sha256: string;
+      workspace: HistoryWorkspace;
+    }) => void) | undefined;
+    vi.spyOn(historyApi, 'bulkAcceptUnassigned').mockImplementation(
+      () => new Promise((done) => { resolveBulk = done; }),
+    );
+
+    let navigateTo: NavigateFunction | undefined;
+    function NavigatorCapture() {
+      navigateTo = useNavigate();
+      return null;
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/companies/7/timekeeping-staff-time-history']}>
+        <Routes>
+          <Route path="/companies/:id/timekeeping-staff-time-history" element={<><TimekeepingStaffTimeHistory /><LocationProbe /><NavigatorCapture /></>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await userEvent.click(await screen.findByRole('button', { name: "Accept all 2 'Time with no client' items as recorded" }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Why'), 'Legacy internal entries');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Accept 2 items as recorded' }));
+
+    // Simulate browser Back/Forward changing the filter to ?status=resolved while bulk accept is still pending.
+    await act(async () => {
+      navigateTo!('/companies/7/timekeeping-staff-time-history?status=resolved');
+    });
+    await waitFor(() => expect(getSpy).toHaveBeenLastCalledWith('resolved'));
+    const callsBeforeResolve = getSpy.mock.calls.length;
+
+    // Resolve the earlier 'open' bulk submit; it must reload 'resolved' instead of installing staleOpenResponseWorkspace.
+    await act(async () => {
+      resolveBulk!({
+        resolved_count: 2,
+        disposition: 'accept_as_is',
+        kind: 'unassigned_time',
+        item_ids_sha256: 'b'.repeat(64),
+        workspace: staleOpenResponseWorkspace,
+      });
+    });
+
+    await waitFor(() => expect(getSpy.mock.calls.length).toBeGreaterThan(callsBeforeResolve));
+    expect(getSpy.mock.calls.at(-1)).toEqual(['resolved']);
+    expect(await screen.findByText(/Accept as recorded · “Legacy internal entries” · Leon/)).toBeTruthy();
+    expect(screen.queryByText('Change to locked or exported time without an authorized correction')).toBeNull();
   });
 });

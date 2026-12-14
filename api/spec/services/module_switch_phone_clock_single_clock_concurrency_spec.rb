@@ -218,4 +218,143 @@ RSpec.describe "Phone clock single-clock lock ordering", :postgres_concurrency, 
     release << true
     expect(outcome(holder)).to eq(:released)
   end
+
+  # The model itself holds the same lock around an activating save, so a direct create!/update!
+  # (no SourceConfigurationService) can't slip past a concurrent turn-on either.
+  describe "a source saved straight through the model" do
+    def create_source_directly(active: true)
+      TimeTrackingSource.create!(source_attributes.merge(company: @company, active: active))
+    end
+
+    it "is refused when it waits behind a Phone clock turn-on" do
+      holding, release, source_pid = Array.new(3) { Queue.new }
+      turning_on = worker do
+        ModuleSwitch.with_phone_clock_family_lock(@company) do
+          turn_on_phone_clock
+          holding << pg_pid
+          pop(release)
+        end
+        :turned_on
+      end
+      holder_pid = pop(holding)
+
+      creating = worker do
+        source_pid << pg_pid
+        create_source_directly
+        :created
+      rescue ActiveRecord::RecordInvalid => error
+        error.record.errors.full_messages
+      end
+      wait_until_blocked(pop(source_pid), holder_pid)
+
+      release << true
+      expect(outcome(turning_on)).to eq(:turned_on)
+      expect(outcome(creating)).to eq([ ModuleSwitch::PHONE_CLOCK_SOURCE_BLOCKER ])
+      TenantScope.with_company(@company.id) { expect(TimeTrackingSource.where(company_id: @company.id, active: true)).to be_empty }
+    end
+
+    it "is refused on reactivation when it waits behind a Phone clock turn-on" do
+      TenantScope.with_company(@company.id) { @source = create_source_directly(active: false) }
+      holding, release, source_pid = Array.new(3) { Queue.new }
+      turning_on = worker do
+        ModuleSwitch.with_phone_clock_family_lock(@company) do
+          turn_on_phone_clock
+          holding << pg_pid
+          pop(release)
+        end
+        :turned_on
+      end
+      holder_pid = pop(holding)
+
+      reactivating = worker do
+        source_pid << pg_pid
+        TimeTrackingSource.find(@source.id).update!(active: true)
+        :reactivated
+      rescue ActiveRecord::RecordInvalid => error
+        error.record.errors.full_messages
+      end
+      wait_until_blocked(pop(source_pid), holder_pid)
+
+      release << true
+      expect(outcome(turning_on)).to eq(:turned_on)
+      expect(outcome(reactivating)).to eq([ ModuleSwitch::PHONE_CLOCK_SOURCE_BLOCKER ])
+      TenantScope.with_company(@company.id) { expect(TimeTrackingSource.find(@source.id).active).to be(false) }
+    end
+
+    it "makes a Phone clock turn-on wait for a direct create and then refuse" do
+      holding, release, turn_on_pid = Array.new(3) { Queue.new }
+      creating = worker do
+        TimeTrackingSource.transaction do
+          create_source_directly
+          holding << pg_pid
+          pop(release)
+        end
+        :created
+      end
+      holder_pid = pop(holding)
+
+      turning_on = worker do
+        turn_on_pid << pg_pid
+        turn_on_phone_clock
+        :turned_on
+      rescue ModuleSwitch::Invalid => error
+        error.message
+      end
+      wait_until_blocked(pop(turn_on_pid), holder_pid)
+
+      release << true
+      expect(outcome(creating)).to eq(:created)
+      expect(outcome(turning_on)).to eq(ModuleSwitch::PHONE_CLOCK_SINGLE_CLOCK_BLOCKER)
+      TenantScope.with_company(@company.id) do
+        expect(ModuleSwitch.on?(@company, key)).to be(false)
+        expect(TimeTrackingSource.where(company_id: @company.id, active: true).count).to eq(1)
+      end
+    end
+
+    it "makes a Phone clock turn-on wait for a direct reactivation and then refuse, without a deadlock" do
+      TenantScope.with_company(@company.id) { @source = create_source_directly(active: false) }
+      holding, release, turn_on_pid = Array.new(3) { Queue.new }
+      reactivating = worker do
+        TimeTrackingSource.transaction do
+          TimeTrackingSource.find(@source.id).update!(active: true)
+          holding << pg_pid
+          pop(release)
+        end
+        :reactivated
+      end
+      holder_pid = pop(holding)
+
+      turning_on = worker do
+        turn_on_pid << pg_pid
+        turn_on_phone_clock
+        :turned_on
+      rescue ModuleSwitch::Invalid => error
+        error.message
+      end
+      wait_until_blocked(pop(turn_on_pid), holder_pid)
+
+      release << true
+      expect(outcome(reactivating)).to eq(:reactivated)
+      expect(outcome(turning_on)).to eq(ModuleSwitch::PHONE_CLOCK_SINGLE_CLOCK_BLOCKER)
+      TenantScope.with_company(@company.id) { expect(ModuleSwitch.on?(@company, key)).to be(false) }
+    end
+
+    it "does not take the lock for an inactive save" do
+      holding, release = Array.new(2) { Queue.new }
+      holder = worker do
+        ModuleSwitch.with_phone_clock_family_lock(@company) do
+          holding << pg_pid
+          pop(release)
+        end
+        :released
+      end
+      pop(holding)
+
+      saved = worker { create_source_directly(active: false).persisted? }
+      expect(outcome(saved)).to be(true)
+
+      release << true
+      expect(outcome(holder)).to eq(:released)
+    end
+  end
 end

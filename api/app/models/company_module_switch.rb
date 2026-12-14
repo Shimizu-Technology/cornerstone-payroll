@@ -19,16 +19,33 @@ class CompanyModuleSwitch < ApplicationRecord
   # Rows whose checks hold a non-blank result for every Phone clock go-live
   # readiness check (ModuleSwitch::PHONE_CLOCK_GO_LIVE_CHECK_KEYS). Apply it
   # only to Phone clock rows of real companies.
+  # A result must be a JSON string with something other than whitespace in it (the same
+  # characters Ruby's ModuleSwitch.readiness_result_present? treats as blank); numbers,
+  # booleans, arrays, objects and null never count.
   scope :phone_clock_go_live_ready, lambda {
     keys = ModuleSwitch::PHONE_CLOCK_GO_LIVE_CHECK_KEYS
-    where(<<~SQL.squish, keys, keys.size)
+    where(<<~SQL.squish, keys, ModuleSwitch::READINESS_BLANK_CHARACTERS, keys.size)
       CASE WHEN jsonb_typeof(company_module_switches.checks) = 'array' THEN (
         SELECT COUNT(DISTINCT readiness.value ->> 'key')
         FROM jsonb_array_elements(company_module_switches.checks) AS readiness(value)
         WHERE jsonb_typeof(readiness.value) = 'object'
+          AND jsonb_typeof(readiness.value -> 'key') = 'string'
           AND readiness.value ->> 'key' IN (?)
-          AND btrim(COALESCE(readiness.value ->> 'result', '')) <> ''
+          AND jsonb_typeof(readiness.value -> 'result') = 'string'
+          AND btrim(readiness.value ->> 'result', ?) <> ''
       ) ELSE 0 END = ?
+    SQL
+  }
+
+  # Rows made by ModuleSwitch.turn_on_for_rehearsal! (the second factor was waived for the
+  # isolated rehearsal). Whether such a row still counts depends on the company: see
+  # ModuleSwitch.inert_activation?.
+  scope :second_factor_waived_for_rehearsal, lambda {
+    where(<<~SQL.squish, ModuleSwitch::REHEARSAL_WAIVER_CHECK_KEY)
+      CASE WHEN jsonb_typeof(company_module_switches.checks) = 'array' THEN EXISTS (
+        SELECT 1 FROM jsonb_array_elements(company_module_switches.checks) AS waiver(value)
+        WHERE jsonb_typeof(waiver.value) = 'object' AND waiver.value ->> 'key' = ?
+      ) ELSE FALSE END
     SQL
   }
 

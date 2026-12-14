@@ -74,7 +74,7 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
       connect_aire!
 
       expect(described_class::PHONE_CLOCK_SINGLE_CLOCK_BLOCKER).to eq(
-        "Disconnect or fence the active external timekeeping source before turning on Phone clock so workers cannot clock in two systems."
+        "Disconnect or deactivate the active external timekeeping source before turning on Phone clock so workers cannot clock in two systems."
       )
       expect(described_class.phone_clock_single_clock_blocker(company)).to eq(described_class::PHONE_CLOCK_SINGLE_CLOCK_BLOCKER)
       expect { turn_on(session_claims: nil) }.to raise_error(described_class::Invalid, described_class::PHONE_CLOCK_SINGLE_CLOCK_BLOCKER)
@@ -238,6 +238,119 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
 
     def turn_on_with_expected(expected_id)
       described_class.turn_on!(company, key, actor: actor, expected_id: expected_id, checks: readiness, session_claims: claims)
+    end
+  end
+
+  describe "the readiness results rule, in SQL and in Ruby" do
+    let(:valid) { "Confirmed with the client" }
+    # Activation rows are immutable once written (a database trigger), so each case gets its own company.
+    def row_with(checks)
+      target = create(:company, organization: organization, payroll_environment: "live")
+      [ target, CompanyModuleSwitch.create!(company: target, key: key, turned_on_at: 1.day.ago, turned_on_by: actor, checks: checks) ]
+    end
+
+    def checks_with(result, key_name: "walkthrough")
+      described_class::CHECKS.fetch(key).keys.map do |check_key|
+        { "key" => check_key, "label" => "Label", "result" => check_key == key_name ? result : valid }
+      end
+    end
+
+    def verdicts(checks)
+      _target, row = row_with(checks)
+      [ CompanyModuleSwitch.phone_clock_go_live_ready.exists?(id: row.id), described_class.send(:go_live_checks_recorded?, checks) ]
+    end
+
+    {
+      "a normal string" => [ "Confirmed", true ],
+      "a string with padding" => [ "  ok \n", true ],
+      "a non-breaking space only" => [ "\u00a0", true ],
+      "an empty string" => [ "", false ],
+      "spaces" => [ "   ", false ],
+      "tabs and newlines" => [ "\t\n", false ],
+      "every blank character" => [ " \t\n\r\f\v ", false ],
+      "a number" => [ 123, false ],
+      "true" => [ true, false ],
+      "false" => [ false, false ],
+      "an empty array" => [ [], false ],
+      "an array with text" => [ [ "Confirmed" ], false ],
+      "an empty object" => [ {}, false ],
+      "an object with text" => [ { "result" => "Confirmed" }, false ],
+      "null" => [ nil, false ]
+    }.each do |label, (result, expected)|
+      it "treats #{label} the same in SQL and in Ruby (#{expected ? 'counts' : 'does not count'})" do
+        expect(verdicts(checks_with(result))).to eq([ expected, expected ])
+        expect(verdicts(checks_with(result, key_name: "workweek_and_breaks"))).to eq([ expected, expected ])
+      end
+    end
+
+    it "treats a missing result, a result that isn't a key, a non-hash entry and a non-array the same in SQL and in Ruby" do
+      [
+        [ [ { "key" => "workweek_and_breaks" }, { "key" => "walkthrough", "result" => valid } ], false ],
+        [ [ { "key" => 123, "result" => valid }, { "key" => "walkthrough", "result" => valid } ], false ],
+        [ [ { "key" => [ "walkthrough" ], "result" => valid }, { "key" => "workweek_and_breaks", "result" => valid } ], false ],
+        [ [ "walkthrough", "workweek_and_breaks" ], false ],
+        [ [ { "key" => "walkthrough", "result" => valid }, { "key" => "walkthrough", "result" => valid } ], false ],
+        [ [ { "key" => "walkthrough", "result" => " " }, { "key" => "walkthrough", "result" => valid },
+            { "key" => "workweek_and_breaks", "result" => valid } ], true ],
+        [ [], false ]
+      ].each do |checks, expected|
+        expect(verdicts(checks)).to eq([ expected, expected ]), checks.inspect
+      end
+      # The column only holds arrays, so a non-array is Ruby-only.
+      expect(described_class.send(:go_live_checks_recorded?, { "walkthrough" => valid })).to be(false)
+      expect(described_class.send(:go_live_checks_recorded?, nil)).to be(false)
+    end
+
+    it "keeps a row inert in both when the result is whitespace or the wrong type, so on? stays off" do
+      [ "\t\n", 123, true, [], {}, nil ].each do |result|
+        target, = row_with(checks_with(result))
+        expect(described_class.on?(target, key)).to be(false), result.inspect
+      end
+      target, = row_with(checks_with(valid))
+      expect(described_class.on?(target, key)).to be(true)
+    end
+  end
+
+  describe "other readers of the switch ignore a pre-GA row too" do
+    let(:full_checks) do
+      described_class::CHECKS.fetch(key).map { |check_key, label| { "key" => check_key, "label" => label, "result" => "Confirmed" } }
+    end
+
+    def activation_for(target, checks)
+      CompanyModuleSwitch.create!(company: target, key: key, turned_on_at: 1.day.ago, turned_on_by: actor, checks: checks)
+    end
+
+    it "reports no open activation id, no open row anywhere, and no kiosk workspace for a pre-GA row" do
+      activation_for(company, [])
+      expect(described_class.open_activation_id(company, key)).to be_nil
+      expect(described_class.any_open?(key)).to be(false)
+      expect(Timekeeping::KioskLookupKey.required_versions).to eq([])
+      expect { Timekeeping::Kiosk.new.workspace_payload(company: company) }.to raise_error(described_class::Off)
+    end
+
+    it "counts the row once it carries the readiness results" do
+      activation = activation_for(company, full_checks)
+      expect(described_class.open_activation_id(company, key)).to eq(activation.id)
+      expect(described_class.any_open?(key)).to be(true)
+      expect(Timekeeping::KioskLookupKey.required_versions).not_to be_empty
+      expect(Timekeeping::Kiosk.new.workspace_payload(company: company)).to include(module_open: true)
+    end
+
+    it "keeps a pre-GA row from blocking a plan change, and counts a real one" do
+      organization_view = PlatformEntitlements::OrganizationView.new(organization,
+        OrganizationEntitlement.new(organization: organization, enforcement_mode: "enforced", enabled_module_keys: []))
+      conflicts = lambda do |target|
+        entitlement = CompanyEntitlement.new(company: target, organization: organization, plan_key: "base", addon_module_keys: [],
+          enforcement_mode: "enforced")
+        view = PlatformEntitlements::CompanyView.new(target, entitlement, organization_view)
+        skip "the base plan already includes timekeeping" if view.switch_entitled?(key)
+        PlatformEntitlements::ConflictChecker.for_company(company: target, proposed_view: view)[:company_switches]
+      end
+
+      expect(conflicts.call(company.tap { |target| activation_for(target, []) })).to be_empty
+      real = create(:company, organization: organization, payroll_environment: "live")
+      activation_for(real, full_checks)
+      expect(conflicts.call(real)).to contain_exactly(include(key: key, blocking: true))
     end
   end
 

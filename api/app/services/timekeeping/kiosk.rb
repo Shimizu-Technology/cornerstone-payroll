@@ -171,7 +171,7 @@ module Timekeeping
       raise ModuleSwitch::Off, "This module is off" unless self.class.manageable_while_paused?(company)
 
       # Devices paired or issued under any other activation never work again.
-      open_activation_id = CompanyModuleSwitch.open.where(company_id: company.id, key: SWITCH_KEY).pick(:id)
+      open_activation_id = ModuleSwitch.open_activation_id(company, SWITCH_KEY)
       module_open = open_activation_id.present?
 
       sites = TimekeepingSite.where(company_id: company.id).ordered.to_a
@@ -1092,7 +1092,7 @@ module Timekeeping
           metadata: { kiosk_device_id: device.id, site_id: device.site_id, name: device.name, lock_event_id: event.id }
         )
 
-        open_activation_id = CompanyModuleSwitch.open.where(company_id: locked_company.id, key: SWITCH_KEY).pick(:id)
+        open_activation_id = ModuleSwitch.open_activation_id(locked_company, SWITCH_KEY)
         active_session = TimekeepingKioskSession.where(company_id: locked_company.id, kiosk_device_id: device.id)
           .active
           .where("expires_at > ?", Time.current)

@@ -88,8 +88,9 @@ RSpec.describe ModuleSwitch do
 
     activation = turn_on_for_rehearsal
     expect(activation).to be_open
-    expect(activation.checks.map { |check| check["key"] }).to eq(%w[workweek_and_breaks walkthrough])
-    expect(activation.checks.map { |check| check["result"] }).to all(start_with("Rehearsal-only readiness override"))
+    expect(activation.checks.map { |check| check["key"] })
+      .to eq(%w[workweek_and_breaks walkthrough second_factor_waived_for_rehearsal])
+    expect(activation.checks.first(2).map { |check| check["result"] }).to all(start_with("Rehearsal-only readiness override"))
     expect(described_class.on?(company, phone_clock)).to be(true)
     expect(AuditLog.find_by!(action: "module_switch#turned_on", record_id: activation.id).metadata)
       .to include("rehearsal_setup" => true, "second_factor_waived_for_rehearsal" => true)
@@ -144,7 +145,7 @@ RSpec.describe ModuleSwitch do
     expect { turn_on_for_rehearsal(company, outsider) }.to raise_error(described_class::Forbidden)
   end
 
-  it "replaces a pre-GA row the same way and reads off again once the rehearsal conditions stop holding" do
+  it "replaces a pre-GA row the same way" do
     with_env(rehearsal)
     stray = CompanyModuleSwitch.create!(company: company, key: phone_clock, turned_on_at: 1.day.ago, turned_on_by: actor)
     expect(described_class.on?(company, phone_clock)).to be(false)
@@ -152,9 +153,59 @@ RSpec.describe ModuleSwitch do
     activation = described_class.turn_on_for_rehearsal!(company, actor: actor, expected_id: stray.id)
     expect(activation).to be_open
     expect(stray.reload).not_to be_open
-
-    # The row has readiness results, so it is an ordinary activation: it stays on wherever it is read.
-    with_env(rehearsal.merge("DEPLOYMENT_ENV" => "production"))
     expect(described_class.on?(company, phone_clock)).to be(true)
+  end
+
+  describe "a row made by the rehearsal activation" do
+    let(:other_practice) { create(:company, organization: organization, payroll_environment: "live") }
+
+    before do
+      with_env(rehearsal)
+      @activation = turn_on_for_rehearsal
+    end
+
+    it "carries the waiver in its checks and counts only while the rehearsal conditions hold" do
+      expect(@activation.checks.map { |check| check["key"] }).to include(described_class::REHEARSAL_WAIVER_CHECK_KEY)
+      expect(CompanyModuleSwitch.second_factor_waived_for_rehearsal.pluck(:id)).to eq([ @activation.id ])
+      expect(described_class.on?(company, phone_clock)).to be(true)
+      expect(described_class.open_activation_id(company, phone_clock)).to eq(@activation.id)
+      expect(described_class.enabled_company_ids([ company ], phone_clock)).to eq([ company.id ])
+      expect(described_class.ever_activated?(company, phone_clock)).to be(true)
+
+      refusing_envs.each do |name, env|
+        with_env(env)
+        expect(described_class.on?(company, phone_clock)).to be(false), name
+        expect(described_class.open_activation_id(company, phone_clock)).to be_nil, name
+        expect(described_class.enabled_company_ids([ company ], phone_clock)).to be_empty, name
+        expect(described_class.ever_activated?(company, phone_clock)).to be(false), name
+        expect(described_class.ever_activated_company_ids([ company ], phone_clock)).to be_empty, name
+        expect { described_class.with_open!(company, phone_clock) { raise "unexpected write" } }.to raise_error(described_class::Off), name
+      end
+
+      with_env(rehearsal)
+      expect(described_class.on?(company, phone_clock)).to be(true)
+    end
+
+    it "stops counting when the company stops being the practice company, goes inactive or its organization does" do
+      ClientProfitabilitySetting.for(organization).tap { |setting| setting.practice_company = other_practice }.save!
+      expect(described_class.on?(company, phone_clock)).to be(false)
+
+      ClientProfitabilitySetting.for(organization).tap { |setting| setting.practice_company = company }.save!
+      expect(described_class.on?(company, phone_clock)).to be(true)
+      organization.update_columns(status: "suspended")
+      expect(described_class.on?(company, phone_clock)).to be(false)
+    end
+
+    it "is replaced cleanly by an ordinary turn-on once the rehearsal conditions stop holding" do
+      with_env(rehearsal.merge("DEPLOYMENT_ENV" => "production"))
+      expect(described_class.on?(company, phone_clock)).to be(false)
+
+      replacement = described_class.turn_on!(company, phone_clock, actor: actor, expected_id: @activation.id,
+        checks: phone_clock_checks, session_claims: session_claims)
+      expect(replacement).to be_open
+      expect(@activation.reload).not_to be_open
+      expect(replacement.checks.map { |check| check["key"] }).not_to include(described_class::REHEARSAL_WAIVER_CHECK_KEY)
+      expect(described_class.on?(company, phone_clock)).to be(true)
+    end
   end
 end

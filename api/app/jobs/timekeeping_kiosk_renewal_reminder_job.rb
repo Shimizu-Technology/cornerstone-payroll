@@ -42,7 +42,7 @@ class TimekeepingKioskRenewalReminderJob < ApplicationJob
 
     # A tablet paired under an earlier activation, or at an archived site,
     # can't be renewed, so it isn't reminded.
-    open_activation_id = CompanyModuleSwitch.open.where(company_id: company_id, key: Timekeeping::Kiosk::SWITCH_KEY).pick(:id)
+    open_activation_id = ModuleSwitch.open_activation_id(company, Timekeeping::Kiosk::SWITCH_KEY)
     return unless open_activation_id
 
     device_ids = due_devices(TimekeepingKioskDevice.where(company_id: company_id, module_switch_id: open_activation_id), now)

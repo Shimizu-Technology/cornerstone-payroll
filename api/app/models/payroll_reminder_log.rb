@@ -59,8 +59,6 @@ class PayrollReminderLog < ApplicationRecord
   # Not sent because the period became ready, or the address was removed,
   # before its turn.
   def skipped_recipients
-    return {} unless delivery
-
-    { "not_needed" => Array(delivery["skipped_not_needed"]), "removed" => Array(delivery["skipped_removed"]) }
+    { "not_needed" => Array(delivery&.dig("skipped_not_needed")), "removed" => Array(delivery&.dig("skipped_removed")) }
   end
 end

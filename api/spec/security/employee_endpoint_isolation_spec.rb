@@ -1979,7 +1979,9 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       get "/api/v1/employee/clock", headers: link_headers(link_b)
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body).to include("status" => "clocked_out")
-      expect(response.body).not_to include(shift_id.to_s) if shift_id.to_s.length > 3
+      # Compare ids in the parsed payload: the raw body always holds a date like "2026-12-15", which an id can collide with.
+      expect(response.parsed_body["active_shift"]).to be_nil
+      expect(response.parsed_body.fetch("recent_shifts").pluck("id").map(&:to_s)).not_to include(shift_id.to_s)
       post "/api/v1/employee/clock/out", params: { action_key: "iso-live-b-out", shift_id: shift_id }.to_json,
         headers: link_headers(link_b).merge("CONTENT_TYPE" => "application/json")
       expect(response.status).to be >= 400
