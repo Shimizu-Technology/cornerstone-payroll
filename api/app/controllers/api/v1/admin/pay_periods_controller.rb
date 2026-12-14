@@ -284,16 +284,10 @@ module Api
         # ordinarily or deleted (docs/certified-payroll/CALCULATION_DESIGN.md
         # §1.4 step 8). Paychecks stay; a certified paycheck still needs Reset.
         def discard_certified_hours
-          # Exact positive whole-number ids only: "123-invalid" must not become 123. One bad id refuses the
-          # whole request before anything is deleted (review round 2, GPT 2).
-          raw_ids = params[:employee_ids]
-          raw_ids = [] unless raw_ids.is_a?(Array)
-          employee_ids = raw_ids.map { |value| strict_employee_id(value) }
-          if employee_ids.empty? || employee_ids.any?(&:nil?)
-            return render json: { error: "Choose the workers whose certified hours to remove." }, status: :unprocessable_entity
+          employee_ids = requested_employee_ids
+          unless employee_ids
+            return render json: { error: "Choose the workers whose certified hours to remove, each once." }, status: :unprocessable_entity
           end
-
-          employee_ids = employee_ids.uniq
 
           removed = ::CertifiedPayroll::TimeEntries.discard!(pay_period: @pay_period, employee_ids: employee_ids, actor: current_user,
             reason: params[:reason])
@@ -2088,13 +2082,34 @@ module Api
           end
         end
 
-        # A positive whole-number id from JSON (an integer, or digits only), else nil.
+        BIGINT_MAX = (2**63) - 1
+
+        # discard_certified_hours' worker ids, read from the original JSON body:
+        # Rails drops null list elements from params before the action sees them,
+        # so [123, null] would otherwise reach the delete as [123]. Every element
+        # must be a positive id in bigint range (an integer, or digits only), each
+        # once; anything else returns nil so nothing is deleted (review rounds 2
+        # and 3, GPT).
+        def requested_employee_ids
+          return unless request.media_type == "application/json"
+
+          body = JSON.parse(request.raw_post.presence || "{}")
+          raw = body.is_a?(Hash) ? body["employee_ids"] : nil
+          return unless raw.is_a?(Array) && raw.any?
+
+          ids = raw.map { |value| strict_employee_id(value) }
+          ids if ids.none?(&:nil?) && ids.uniq.size == ids.size
+        rescue JSON::ParserError
+          nil
+        end
+
+        # A positive whole-number id in bigint range (an integer, or digits only), else nil.
         def strict_employee_id(value)
           id = case value
           when Integer then value
           when String then Integer(value, 10) if value.match?(/\A[1-9][0-9]*\z/)
           end
-          id if id&.positive?
+          id if id&.between?(1, BIGINT_MAX)
         end
 
         # An early refusal (docs/certified-payroll/CALCULATION_DESIGN.md §5.6):

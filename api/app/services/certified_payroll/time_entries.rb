@@ -110,19 +110,28 @@ module CertifiedPayroll
       reason = reason.is_a?(String) ? reason.strip : ""
       raise Setup::Invalid, "Give a reason for removing these certified hours." if reason.empty?
 
+      employee_ids = Array(employee_ids)
+      raise Setup::Invalid, "Choose the workers whose certified hours to remove, each once." if employee_ids.empty? || employee_ids.uniq != employee_ids
+
       PayPeriodWorksheetDrafts.with_lock(pay_period, actor: actor) do
         raise Setup::Invalid, locked_message(pay_period) unless open?(pay_period)
 
+        # All or nothing: every requested worker must have certified hours on
+        # this payroll, or nothing is removed and nothing is recorded (review
+        # round 3, GPT).
         entries = CertifiedPayrollTimeEntry.where(company_id: pay_period.company_id, pay_period_id: pay_period.id,
-          employee_id: Array(employee_ids))
-        removed = entries.in_day_order.map { |entry| summary(entry) }
-        next 0 if removed.empty?
+          employee_id: employee_ids).in_day_order.lock.to_a
+        missing = employee_ids - entries.map(&:employee_id).uniq
+        if missing.any?
+          raise Setup::Invalid, "No certified hours on this payroll for worker #{missing.sort.join(', ')}. Nothing was removed."
+        end
 
-        entries.delete_all
+        removed = entries.map { |entry| summary(entry) }
+        CertifiedPayrollTimeEntry.where(id: entries.map(&:id)).delete_all
         AuditLog.record!(user: actor, company_id: pay_period.company_id, action: "certified_payroll_time_entries#discard",
           record_type: "PayPeriod", record_id: pay_period.id,
           subject_name: "Certified hours #{pay_period.start_date.iso8601} to #{pay_period.end_date.iso8601}",
-          metadata: { reason: reason, pay_period_id: pay_period.id, employee_ids: Array(employee_ids).map(&:to_i).sort,
+          metadata: { reason: reason, pay_period_id: pay_period.id, employee_ids: employee_ids.sort,
             changed_fields: %w[certified_payroll_time_entries], before_values: { entries: removed }, after_values: { entries: [] } })
         pay_period.invalidate_calculation!(reason: "Certified hours were removed after this payroll was calculated.") if pay_period.calculated?
         removed.size

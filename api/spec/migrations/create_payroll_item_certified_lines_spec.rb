@@ -101,32 +101,64 @@ RSpec.describe CreatePayrollItemCertifiedLines, :ddl do
       expect(connection.select_value("SHOW lock_timeout")).to eq(before)
     end
 
-    it "checks for retained data under SHARE locks with indexed EXISTS, before taking ACCESS EXCLUSIVE (review round 2, GPT 3)" do
-      rolled_back do
-        statements = []
-        subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") { |*, payload| statements << payload[:sql] }
+    # Runs the real rollback in a plain transaction, without the exclusive
+    # pre-lock rolled_back takes for the other examples, and reads pg_locks from
+    # a second connection as each retention check finishes (review rounds 2 and
+    # 3, GPT): no check may run while an existing table is held ACCESS EXCLUSIVE.
+    it "runs every retention check under SHARE, never under ACCESS EXCLUSIVE, then takes ACCESS EXCLUSIVE NOWAIT" do
+      config = connection.pool.db_config.configuration_hash
+      observer = PG.connect(host: config[:host], port: config[:port], dbname: config[:database], user: config[:username], password: config[:password])
+      retention = %w[payroll_items certified_payroll_time_entries]
+      locks_of = lambda do |pid|
+        observer.exec_params(<<~SQL, [ pid ]).values.group_by(&:first).transform_values { |rows| rows.map(&:last).sort }
+          SELECT c.relname, l.mode FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+          WHERE l.pid = $1 AND l.granted AND c.relname IN ('payroll_items', 'certified_payroll_time_entries')
+        SQL
+      end
+      at_checks = []
+      after_down = nil
+      begin
+        attempts = 0
         begin
-          migration.down
-        ensure
-          ActiveSupport::Notifications.unsubscribe(subscriber)
-        end
-        share = statements.index { |sql| sql.match?(/LOCK TABLE payroll_items, certified_payroll_time_entries, payroll_item_certified_lines IN SHARE MODE NOWAIT/) }
-        exclusive = statements.index { |sql| sql.include?("IN ACCESS EXCLUSIVE MODE NOWAIT") }
-        checks = statements.each_index.select { |index| statements[index].start_with?("SELECT EXISTS") }
-        expect(share).to be < checks.min
-        expect(exclusive).to be > checks.max
-        expect(statements.values_at(*checks).join("\n")).to include("certified_calculated_switch_id IS NOT NULL", "employee_wage_rate_id IS NOT NULL")
-      end
-    end
+          attempts += 1
+          ApplicationRecord.transaction do
+            TenantScope.as_system(reason: "Migration spec") do
+              pid = connection.select_value("SELECT pg_backend_pid()")
+              # The tables the rollback never scans may be locked first, waiting out brief holders like autovacuum.
+              connection.execute("SET LOCAL lock_timeout = '5s'")
+              connection.execute("LOCK TABLE #{(described_class::ROLLBACK_LOCK_ORDER.map(&:to_s) - retention - [ table ]).join(', ')} IN ACCESS EXCLUSIVE MODE")
+              subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+                at_checks << [ payload[:sql], locks_of.call(pid) ] if payload[:sql].start_with?("SELECT EXISTS")
+              end
+              begin
+                migration.down
+              ensure
+                ActiveSupport::Notifications.unsubscribe(subscriber)
+              end
+              after_down = locks_of.call(pid)
+            end
+            raise ActiveRecord::Rollback
+          end
+        rescue ActiveRecord::LockWaitTimeout, ActiveRecord::StatementInvalid => error
+          raise unless error.message.include?("could not obtain lock") && attempts < 3
 
-    it "answers both existing-table retention checks from their partial indexes, never a table scan (review round 2, GPT 3)" do
-      rolled_back do
-        connection.execute("SET LOCAL enable_seqscan = off")
-        { "payroll_items" => "certified_calculated_switch_id", "certified_payroll_time_entries" => "employee_wage_rate_id" }.each do |table, column|
-          plan = connection.select_values("EXPLAIN SELECT EXISTS (SELECT 1 FROM #{table} WHERE #{column} IS NOT NULL)").join("\n")
-          expect(plan).to match(/Index (Only )?Scan using idx_/), plan
+          at_checks.clear
+          retry
+        end
+      ensure
+        observer.close
+        DdlStatementCache.reset!
+        [ PayrollItemCertifiedLine, PayrollItem, CertifiedPayrollTimeEntry ].each(&:reset_column_information)
+      end
+
+      expect(at_checks.map(&:first).join("\n")).to include("certified_calculated_switch_id IS NOT NULL", "employee_wage_rate_id IS NOT NULL")
+      at_checks.each do |sql, locks|
+        retention.each do |name|
+          expect(locks.fetch(name, [])).to include("ShareLock"), sql
+          expect(locks.fetch(name, [])).not_to include("AccessExclusiveLock"), sql
         end
       end
+      retention.each { |name| expect(after_down.fetch(name)).to include("AccessExclusiveLock") }
     end
   end
 

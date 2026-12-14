@@ -200,6 +200,33 @@ RSpec.describe "Certified payroll early refusals (CP-1.3a §5.6)", type: :reques
       expect(response.parsed_body["removed"]).to eq(6)
     end
 
+    it "removes nothing unless every listed worker id is valid, listed once and has certified hours here (review round 3, GPT)" do
+      other = create(:employee, company: company, first_name: "Ana", last_name: "Reyes")
+      certified_entries!(run, other, admin, [ [ "2026-06-08", 8, j2.fetch(:project), j2.fetch(:carpenter) ] ])
+      foreign_company = create_live_demo_company(organization: company.organization, name: "Other Demo", fixture_key: "other-demo")
+      foreign = create(:employee, company: foreign_company, first_name: "Lee", last_name: "Santos")
+      no_hours = create(:employee, company: company, first_name: "Mia", last_name: "Flores")
+      reason = "Certified payroll is off for this client"
+      audits = -> { AuditLog.where(action: "certified_payroll_time_entries#discard", record_id: run.id).count }
+      {
+        [ worker.id, nil ] => "each once", [ nil, worker.id ] => "each once", [ worker.id, worker.id ] => "each once",
+        [ worker.id, 2**64 ] => "each once", [ worker.id, 999_999_999 ] => "worker 999999999",
+        [ worker.id, foreign.id ] => "worker #{foreign.id}", [ worker.id, no_hours.id ] => "worker #{no_hours.id}"
+      }.each do |ids, message|
+        post discard_path, params: { employee_ids: ids, reason: reason }, headers: headers, as: :json
+        expect(response).to have_http_status(:unprocessable_content), ids.inspect
+        expect(response.parsed_body["error"]).to include(message), ids.inspect
+        expect(CertifiedPayrollTimeEntry.where(pay_period: run).count).to eq(6), ids.inspect
+      end
+      expect(audits.call).to eq(0)
+
+      post discard_path, params: { employee_ids: [ other.id ], reason: reason }, headers: headers, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["removed"]).to eq(1)
+      expect(CertifiedPayrollTimeEntry.where(pay_period: run).pluck(:employee_id).uniq).to eq([ worker.id ])
+      expect(AuditLog.where(action: "certified_payroll_time_entries#discard", record_id: run.id).sole.metadata["employee_ids"]).to eq([ other.id ])
+    end
+
     it "lists certified hours on open payrolls for recovery with the switch off, staff only (§5.6)" do
       other = create(:employee, company: company, first_name: "Ana", last_name: "Reyes")
       certified_entries!(run, other, admin, [ [ "2026-06-08", 8, j2.fetch(:project), j2.fetch(:carpenter) ] ])
