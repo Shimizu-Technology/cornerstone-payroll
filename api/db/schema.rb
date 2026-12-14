@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_13_232849) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_14_034500) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -3577,6 +3577,33 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_232849) do
     t.index ["updated_by_id"], name: "index_general_transmittals_on_updated_by_id"
     t.check_constraint "source_kind::text = ANY (ARRAY['standalone'::character varying::text, 'pay_period'::character varying::text])", name: "general_transmittals_source_kind_check"
     t.check_constraint "status::text = ANY (ARRAY['draft'::character varying::text, 'generated'::character varying::text])", name: "general_transmittals_status_check"
+  end
+
+  create_table "guam_ccpwr_schedules", force: :cascade do |t|
+    t.string "occupation_key", limit: 80, null: false
+    t.string "occupation_name", limit: 160, null: false
+    t.integer "version", null: false
+    t.decimal "hourly_rate", precision: 12, scale: 4, null: false
+    t.date "effective_from", null: false
+    t.date "effective_to"
+    t.string "source_url", limit: 500, null: false
+    t.date "source_document_date", null: false
+    t.string "source_sha256", limit: 64, null: false
+    t.string "source_reference", limit: 500, null: false
+    t.bigint "approved_by_id"
+    t.datetime "approved_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["occupation_key", "version"], name: "idx_guam_ccpwr_schedules_occupation_version", unique: true
+    t.check_constraint "effective_to IS NULL OR effective_to >= effective_from", name: "guam_ccpwr_schedules_effective_range"
+    t.check_constraint "hourly_rate > 0::numeric", name: "guam_ccpwr_schedules_hourly_rate_positive"
+    t.check_constraint "occupation_key::text ~ '^[a-z0-9]+(_[a-z0-9]+)*$'::text", name: "guam_ccpwr_schedules_occupation_key_format"
+    t.check_constraint "occupation_name::text = btrim(occupation_name::text) AND char_length(occupation_name::text) >= 1 AND occupation_name::text !~ '[[:cntrl:]]'::text", name: "guam_ccpwr_schedules_occupation_name_shape"
+    t.check_constraint "source_reference::text = btrim(source_reference::text) AND char_length(source_reference::text) >= 1", name: "guam_ccpwr_schedules_source_reference_present"
+    t.check_constraint "source_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "guam_ccpwr_schedules_source_sha256_hex"
+    t.check_constraint "source_url::text ~ '^https://[^[:space:]]+$'::text", name: "guam_ccpwr_schedules_source_url_https"
+    t.check_constraint "version > 0", name: "guam_ccpwr_schedules_version_positive"
+    t.exclusion_constraint "occupation_key WITH =, daterange(effective_from, effective_to, '[]'::text) WITH &&", using: :gist, name: "guam_ccpwr_schedules_no_overlap"
   end
 
   create_table "historical_client_bootstrap_dispatches", force: :cascade do |t|
@@ -11026,6 +11053,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_232849) do
   add_foreign_key "general_transmittals", "pay_periods"
   add_foreign_key "general_transmittals", "users", column: "created_by_id"
   add_foreign_key "general_transmittals", "users", column: "updated_by_id"
+  add_foreign_key "guam_ccpwr_schedules", "users", column: "approved_by_id", on_delete: :restrict
   add_foreign_key "historical_client_bootstrap_dispatches", "historical_client_bootstraps"
   add_foreign_key "historical_client_bootstrap_dispatches", "users", column: "requested_by_id", on_delete: :nullify
   add_foreign_key "historical_client_bootstraps", "companies"
