@@ -124,7 +124,7 @@ module Timekeeping
       recorded = PayrollCalculationContext.employee_value(item.calculation_context_snapshot, :employment_type)
       item.employment_type == "salary" && item.employee.employment_type == "salary" &&
         item.employee.payroll_compensation_on(@period.end_date).employment_type == "salary" &&
-        (recorded.nil? || recorded == "salary")
+        (recorded == "salary" || item.calculation_context_snapshot.blank?)
     end
 
     def no_billed_worked_time?(item)

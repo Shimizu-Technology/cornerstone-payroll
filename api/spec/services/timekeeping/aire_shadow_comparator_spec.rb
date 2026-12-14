@@ -403,6 +403,28 @@ RSpec.describe Timekeeping::AireShadowComparator do
         expect_payroll_only(other)
       end
 
+      it "rejects a present calculation snapshot without a recorded employment type" do
+        other, item = add_payroll_only_item
+        snapshot = item.calculation_context_snapshot
+        item.update_columns(calculation_context_snapshot: snapshot.merge("employee" => snapshot["employee"].except("employment_type")))
+        expect(item.reload.calculation_context_snapshot).to be_present
+        expect_payroll_only(other)
+      end
+
+      it "rejects a present calculation snapshot with a nil employment type" do
+        other, item = add_payroll_only_item
+        snapshot = item.calculation_context_snapshot
+        item.update_columns(calculation_context_snapshot: snapshot.merge("employee" => snapshot["employee"].merge("employment_type" => nil)))
+        expect_payroll_only(other)
+      end
+
+      it "qualifies with a present calculation snapshot recording salary" do
+        _other, item = add_payroll_only_item
+        expect(item.calculation_context_snapshot).to be_present
+        expect(item.calculation_context_snapshot.dig("employee", "employment_type")).to eq("salary")
+        expect(finding(compare, "salaried_non_clocked_worker")).to be_present
+      end
+
       %w[import manual correction_reference production_backfill native_time].each do |origin|
         it "rejects a #{origin} timekeeping source" do
           other, item = add_payroll_only_item
