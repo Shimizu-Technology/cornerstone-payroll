@@ -29,6 +29,8 @@ interface TestCompany {
   client_capabilities: string[];
   active_employees?: number;
   pay_frequency?: string;
+  timekeeping_used?: boolean;
+  phone_clock_on?: boolean;
 }
 
 const ROLE_CAPABILITIES: Record<TestRole, string[]> = {
@@ -227,6 +229,10 @@ interface ScenarioOptions {
   taxPracticeModule?: boolean;
   remittanceAvailable?: boolean;
   practiceCopy?: boolean;
+  /** The phone clock's current switch state; a demo client defaults to on. `undefined` leaves the hint off the payload. */
+  phoneClockOn?: boolean | null;
+  /** The phone clock was on at some point. */
+  timekeepingUsed?: boolean;
 }
 
 function configureScenario(role: TestRole, clientKind: ClientKind, options: ScenarioOptions = {}) {
@@ -270,6 +276,8 @@ function configureScenario(role: TestRole, clientKind: ClientKind, options: Scen
       client_capabilities: ROLE_CLIENT_CAPABILITIES[role],
       active_employees: 12,
       pay_frequency: 'biweekly',
+      ...(options.timekeepingUsed === undefined ? {} : { timekeeping_used: options.timekeepingUsed }),
+      ...(options.phoneClockOn === null ? {} : { phone_clock_on: options.phoneClockOn ?? clientKind === 'demo' }),
     };
     state.company = company;
     state.companies = [company, ...(options.extraCompanies ?? [])];
@@ -351,6 +359,8 @@ interface StaffScenario {
   remittance?: boolean;
   /** The overrides report capability; super admins, org admins and managers hold it. */
   overridesReport?: boolean;
+  /** Workforce history shows for firm admins on a demo client whose phone clock is on right now. */
+  workforceHistory?: boolean;
 }
 
 /** The sidebar groups a staff member sees, top to bottom: all clients, the selected client's frame, then the firm. */
@@ -370,6 +380,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
     verifyElsewhereHref = null,
     accountingHandoff = false,
     remittance = false,
+    workforceHistory = true,
     overridesReport = scenario.role !== 'accountant',
   } = scenario;
   const superAdmin = role === 'super_admin';
@@ -453,7 +464,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
           item('Timekeeping activity', '/companies/7/timekeeping-activity-history', 'lucide-history'),
         ]
       : []),
-    ...(timekeeping && admin ? [item('Workforce history', '/companies/7/workforce-history', 'lucide-database-backup')] : []),
+    ...(timekeeping && admin && workforceHistory ? [item('Workforce history', '/companies/7/workforce-history', 'lucide-database-backup')] : []),
     ...((admin || accountant) && payrollOperations ? [item('Review time history', '/app/aire-history-approval', 'lucide-file-clock')] : []),
   ];
   if (time.length) sections.push({ section: 'Time & shifts', items: time });
@@ -1268,6 +1279,28 @@ describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Fi
       </MemoryRouter>,
     );
     expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'accountant', entitlements: false }));
+  });
+
+  it('hides Workforce history once the phone clock is switched back off, though other time pages stay', () => {
+    configureScenario('org_admin', 'demo', { timekeepingUsed: true, phoneClockOn: false });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, workforceHistory: false }));
+    expect(screen.queryByRole('link', { name: 'Workforce history' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Review shifts' })).toBeTruthy();
+  });
+
+  it('hides Workforce history when the server sends no current phone clock state', () => {
+    configureScenario('org_admin', 'demo', { phoneClockOn: null });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole('link', { name: 'Workforce history' })).toBeNull();
   });
 
   it('hides payroll_operations-gated entries when staff lacks payroll_operations capability', () => {

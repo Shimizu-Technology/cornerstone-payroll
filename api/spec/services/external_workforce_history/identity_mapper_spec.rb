@@ -255,6 +255,47 @@ RSpec.describe ExternalWorkforceHistory::IdentityMapper do
     end
   end
 
+  describe "freshness is judged per worker" do
+    let(:old_dir) { Dir.mktmpdir("ewh-mapper-old") }
+    let(:new_dir) { Dir.mktmpdir("ewh-mapper-new") }
+
+    after do
+      FileUtils.remove_entry(old_dir)
+      FileUtils.remove_entry(new_dir)
+    end
+
+    it "lets an older snapshot apply a worker a newer snapshot omits, but not one the newer snapshot contains" do
+      # The older snapshot starts first and finishes last.
+      write_bundle(old_dir, snapshot_key: "aire-old-2026-12-08", records: [
+        bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Stale", email: "ana@harborfinch.test")),
+        bundle_record("worker", aire_worker(14, first_name: "Toby", last_name: "Mesa", is_active: false, terminated_at: "2026-12-01T17:00:00.000Z"))
+      ])
+      old_reader = ExternalWorkforceHistory::BundleReader.new(old_dir)
+      old_manifest = ExternalWorkforceHistory::Contract.validate_manifest!(old_reader.manifest)
+      old_snapshot, = in_company { ExternalWorkforceHistory::SnapshotImporter.new.begin!(company: company, manifest: old_manifest, authorize: authorize) }
+      old_manifest.chunks.each_with_index do |declared, index|
+        chunk = ExternalWorkforceHistory::Contract.validate_chunk!(old_reader.chunk(declared["path"]), old_manifest, index)
+        in_company { ExternalWorkforceHistory::SnapshotImporter.new.ingest_chunk!(company: company, snapshot: old_snapshot, records: chunk, authorize: authorize) }
+      end
+
+      # The newer snapshot finishes first and names worker 11 only; it omits worker 14.
+      write_bundle(new_dir, snapshot_key: "aire-new-2026-12-09", records: [
+        bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz-Lopez", email: "ana@harborfinch.test"))
+      ])
+      in_company do
+        ExternalWorkforceHistory::SnapshotImporter.new.import!(company: company,
+          reader: ExternalWorkforceHistory::BundleReader.new(new_dir), authorize: authorize)
+      end
+      expect(mapping(11).source_display_name).to eq("Ana Cruz-Lopez")
+      expect(mapping(14).worker_status).to eq("current")
+
+      in_company { ExternalWorkforceHistory::SnapshotImporter.new.finalize!(company: company, snapshot: old_snapshot, authorize: authorize) }
+
+      expect(mapping(14).worker_status).to eq("former")
+      expect(mapping(11).source_display_name).to eq("Ana Cruz-Lopez")
+    end
+  end
+
   describe "sign-in eligibility" do
     let(:login) { create(:user, role: :portal_employee, company: company, organization: company.organization, email: "ana.login@harborfinch.test") }
 

@@ -154,6 +154,8 @@ export interface NavigationCompany {
   firm_ops_enabled?: boolean;
   /** Staff only: the phone clock has been on for this client at some point. */
   timekeeping_used?: boolean;
+  /** Staff only: the phone clock is switched on for this client right now. */
+  phone_clock_on?: boolean;
   manage_client_timekeeping?: boolean;
   /** Staff only: this client has an active AIRE connection. */
   aire_source_active?: boolean;
@@ -900,7 +902,10 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'client',
     href: (ctx) =>
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/workforce-history` : '/workforce-history',
-    visible: (ctx) => usesTimekeeping(ctx) && ctx.hasCapability('manage_external_workforce_history'),
+    // The page and API are dark unless the phone clock is on right now, so a missing hint hides the link.
+    visible: (ctx) =>
+      permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.activeCompany?.phone_clock_on === true &&
+      ctx.hasCapability('manage_external_workforce_history'),
     icon: DatabaseBackup,
     keywords: ['workforce history', 'snapshot', 'identity', 'worker mapping', 'external', 'import'],
   },

@@ -55,14 +55,23 @@ module ExternalWorkforceHistory
       "audit_log" => "audit_logs"
     }.freeze
 
-    # Credential material never becomes evidence: a bundle carrying it, at any
-    # depth of any record, is refused. This matches key names only (never
-    # values), and deliberately not every "_digest": request_digest and
-    # variation_digest are integrity checksums, not credentials.
+    # Credential material and payroll PII never become evidence: a bundle
+    # carrying either, at any depth of any record, is refused. This matches key
+    # names only (never values), and deliberately not every "_digest":
+    # request_digest and variation_digest are integrity checksums, not
+    # credentials. Names are compared case-insensitively, camelCase included
+    # (socialSecurityNumber matches social_security_number).
     SECRET_KEY_FORMAT = /
       \Aencrypted_ |
       (?:\A|_)(?:password|passwd|secret|credentials?|api_key|private_key|token_digest|pin_digest|pin_lookup_hash|
         access_token|refresh_token|auth_token|session_token|bearer_token)(?:_|\z)
+    /x
+
+    # Social Security numbers and bank details: Payroll holds these for
+    # employees; a workforce snapshot must never copy them.
+    SENSITIVE_PII_KEY_FORMAT = /
+      (?:\A|_)(?:ssn|social_security(?:_number|_no)?|bank_account(?:_number|_no)?|bank_routing(?:_number|_no)?|
+        routing_number|routing_no|account_number|account_no|iban|aba(?:_number)?)(?:_|\z)
     /x
 
     SNAPSHOT_KEY_FORMAT = /\A[A-Za-z0-9][A-Za-z0-9._:-]{2,119}\z/
@@ -183,7 +192,7 @@ module ExternalWorkforceHistory
       invalid!("payload_invalid", "#{where} payload must be a JSON object.") unless payload.is_a?(Hash)
       invalid!("payload_invalid", "#{where} payload id must equal its source_id.") unless payload["id"].to_s == source_id
       secrets = secret_key_paths(payload)
-      invalid!("payload_secret_field", "#{where} (#{type} #{source_id}) includes #{secrets.first(5).join(', ')}. Leave credential fields out of the export.") if
+      invalid!("payload_secret_field", "#{where} (#{type} #{source_id}) includes #{secrets.first(5).join(', ')}. Leave credential, Social Security number and bank account fields out of the export.") if
         secrets.any?
 
       canonical = canonical_json(payload)
@@ -210,13 +219,27 @@ module ExternalWorkforceHistory
         value.each do |key, item|
           name = key.to_s
           child = path ? "#{path}.#{name}" : name
-          found << child if name.downcase.match?(SECRET_KEY_FORMAT)
+          found << child if forbidden_key?(name)
           secret_key_paths(item, child, depth + 1, found)
         end
       when Array
         value.each_with_index { |item, index| secret_key_paths(item, "#{path}[#{index}]", depth + 1, found) }
       end
       found
+    end
+
+    def forbidden_key?(name)
+      lowered = name.gsub(/([a-z\d])([A-Z])/, '\1_\2').downcase
+      lowered.match?(SECRET_KEY_FORMAT) || lowered.match?(SENSITIVE_PII_KEY_FORMAT)
+    end
+
+    # Digest of one chunk: its records' types, source IDs and payload
+    # checksums in file order. Derived from checksums already verified against
+    # the bundle checksum, so it can pin a chunk between preview and storage.
+    def chunk_digest(records)
+      digest = Digest::SHA256.new
+      records.each { |record| digest << "#{record.record_type}\t#{record.source_id}\t#{record.payload_sha256}\n" }
+      digest.hexdigest
     end
 
     def normalize(value, depth)

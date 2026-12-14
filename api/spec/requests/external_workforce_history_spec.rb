@@ -160,10 +160,42 @@ RSpec.describe "Admin external workforce history (p3.12 / #885)", type: :request
     expect(mapping("11").disposition).to eq("proposed")
   end
 
-  it "refuses support view sessions" do
-    allow(Current).to receive(:view_as_grant).and_return(instance_double(ViewAsGrant, company_id: company.id, company: company))
-    get base, headers: headers_for(org_admin)
-    expect(response).to have_http_status(:forbidden)
-    expect(response.parsed_body.fetch("code")).to eq("view_as_forbidden")
+  describe "support sessions" do
+    def record
+      TenantScope.with_company(company.id) { ExternalWorkforceSnapshotRecord.where(company_id: company.id).first! }
+    end
+
+    def every_endpoint(headers)
+      [
+        [ :get, base ],
+        [ :get, "#{base}/snapshots/#{snapshot.id}" ],
+        [ :post, "#{base}/snapshots/#{snapshot.id}/verify" ],
+        [ :get, "#{base}/snapshots/#{snapshot.id}/records" ],
+        [ :get, "#{base}/records/#{record.id}" ],
+        [ :get, "#{base}/identity_mappings" ],
+        [ :post, "#{base}/identity_mappings/#{mapping('11').id}/disposition", { disposition: "unmatched", reason: "Support attempt" } ],
+        [ :post, "#{base}/identity_mappings/#{mapping('11').id}/login_link", { status: "verified" } ]
+      ].each do |verb, path, params|
+        public_send(verb, path, headers: headers, params: (params || {}).to_json)
+        expect([ path, response.status, response.parsed_body["code"] ]).to eq([ path, 403, "view_as_forbidden" ])
+        expect(response.headers["Cache-Control"]).to include("no-store")
+      end
+      expect(mapping("11").disposition).to eq("proposed")
+    end
+
+    it "refuses View As sessions on every endpoint" do
+      allow(Current).to receive(:view_as_grant).and_return(instance_double(ViewAsGrant, company_id: company.id, company: company))
+      every_endpoint(headers_for(org_admin))
+    end
+
+    it "refuses Sign in as (Clerk act) sessions on every endpoint" do
+      every_endpoint(bearer(org_admin.clerk_id, act: { "sub" => "user_support" })
+        .merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json"))
+    end
+
+    it "still serves the same person's direct session" do
+      get base, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:ok)
+    end
   end
 end

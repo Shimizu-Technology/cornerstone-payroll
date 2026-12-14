@@ -180,6 +180,47 @@ describe('ExternalWorkforceHistory', () => {
     expect(screen.getByRole('button', { name: 'Former' }).getAttribute('aria-pressed')).toBe('true');
   });
 
+  it('leaves the employee blank for an ambiguous worker until the operator chooses one', async () => {
+    const cruz: WorkforceMapping = {
+      ...ana,
+      id: 42,
+      source_worker_id: '13',
+      source_display_name: 'Chris Cruz',
+      disposition: 'ambiguous',
+      proposal_basis: null,
+      proposed_employee: null,
+      candidates: [
+        { id: 21, name: 'Ana Cruz', status: 'active' },
+        { id: 22, name: 'Ben Santos', status: 'terminated' },
+      ],
+    };
+    vi.spyOn(externalWorkforceHistoryApi, 'getMappings').mockResolvedValue(page([cruz]));
+    const decisionSpy = vi.spyOn(externalWorkforceHistoryApi, 'recordDisposition').mockResolvedValue({
+      mapping: { ...cruz, lock_version: 1, disposition: 'matched', disposition_source: 'operator', employee: { id: 22, name: 'Ben Santos', status: 'terminated' } },
+    });
+
+    render(<ExternalWorkforceHistory />);
+
+    const card = (await screen.findByText('Chris Cruz', { selector: 'p' })).closest('li') as HTMLElement;
+    expect(within(card).getByText(/Possible employees: Ana Cruz, Ben Santos/)).toBeTruthy();
+    const employee = within(card).getByLabelText('Payroll employee') as HTMLSelectElement;
+    expect(employee.value).toBe('');
+    // A reason alone is not enough: matching needs an explicit employee.
+    fireEvent.change(within(card).getByLabelText('Why'), { target: { value: 'Checked hire records' } });
+    const save = within(card).getByRole('button', { name: 'Save decision' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+
+    fireEvent.change(employee, { target: { value: '22' } });
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(decisionSpy).toHaveBeenCalledWith(42, {
+      disposition: 'matched',
+      employee_id: 22,
+      reason: 'Checked hire records',
+      lock_version: 0,
+    }));
+  });
+
   it('explains a refused save without moving the form', async () => {
     vi.spyOn(externalWorkforceHistoryApi, 'getMappings').mockResolvedValue(page([ben]));
     vi.spyOn(externalWorkforceHistoryApi, 'recordLoginLink').mockRejectedValue(new Error('Describe the mismatch in at least 3 characters.'));

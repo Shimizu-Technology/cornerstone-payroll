@@ -330,6 +330,65 @@ RSpec.describe ExternalWorkforceHistory::SnapshotImporter do
       expect(ExternalWorkforceHistory::Contract.validate_record!(benign, 0, 0)).to be_a(ExternalWorkforceHistory::Contract::Record)
     end
 
+    it "refuses Social Security number and bank account fields in any record type, at any depth and in any letter case" do
+      %w[ssn SSN ssn_encrypted social_security_number socialSecurityNumber bank_account_number bankAccountNumber
+         bank_routing_number routing_number account_number iban].each do |key|
+        record = bundle_record("worker", aire_worker(31, first_name: "Kai", last_name: "Ada").merge(key => "x"))
+        expect { ExternalWorkforceHistory::Contract.validate_record!(record, 0, 0) }
+          .to raise_error(ExternalWorkforceHistory::Error, /#{Regexp.escape(key)}/) { |error| expect(error.code).to eq("payload_secret_field") }
+      end
+
+      nested = bundle_record("setting", { "id" => 8, "value" => { "payees" => [ { "name" => "Kai", "bank" => { "routing_number" => "1" } } ] } })
+      expect { ExternalWorkforceHistory::Contract.validate_record!(nested, 0, 0) }
+        .to raise_error(ExternalWorkforceHistory::Error, /value\.payees\[0\]\.bank\.routing_number/)
+
+      # Nothing is stored: a bundle carrying either is refused before the first write.
+      leaky = bundle_record("worker", aire_worker(32, first_name: "Kai", last_name: "Ada").merge("ssn" => "123-45-6789"))
+      write_bundle(bundle_dir, records: records + [ leaky ])
+      expect { import! }.to raise_error(ExternalWorkforceHistory::Error) { |error| expect(error.code).to eq("payload_secret_field") }
+      expect(in_company { [ ExternalWorkforceSnapshot.count, ExternalWorkforceSnapshotRecord.count ] }).to eq([ 0, 0 ])
+
+      benign = bundle_record("worker", aire_worker(33, first_name: "Kai", last_name: "Ada").merge("accounting_notes" => "x", "transit_count" => 1))
+      expect(ExternalWorkforceHistory::Contract.validate_record!(benign, 0, 0)).to be_a(ExternalWorkforceHistory::Contract::Record)
+    end
+
+    it "refuses a chunk that changed after the bundle was checked, before any of its records are stored" do
+      write_bundle(bundle_dir, records: records, chunk_size: 2)
+      reader = ExternalWorkforceHistory::BundleReader.new(bundle_dir)
+      original_second = File.read(File.join(bundle_dir, "chunk-0001.json"))
+      tampered_records = records[2, 2].dup
+      tampered_records[0] = bundle_record("worker", aire_worker(11, first_name: "Anna", last_name: "Cruz", email: "ana@harborfinch.test"))
+
+      # Chunk 1 is swapped on disk between the preview and its ingestion.
+      swapping = Class.new(SimpleDelegator) do
+        def chunk(path)
+          @reads = (@reads || Hash.new(0)).tap { |reads| reads[path] += 1 }
+          if path == "chunk-0001.json" && @reads[path] == 2
+            File.write(File.join(directory, path), JSON.generate({ "chunk_index" => 1, "records" => @tampered }))
+          end
+          super
+        end
+
+        def tamper_with(records) = (@tampered = records; self)
+      end.new(reader).tamper_with(tampered_records)
+
+      expect { in_company { importer.import!(company: company, reader: swapping, authorize: authorize) } }
+        .to raise_error(ExternalWorkforceHistory::Error) { |error|
+          expect(error.code).to eq("chunk_changed")
+          expect(error.status).to eq(:conflict)
+        }
+      # Only the untouched first chunk was stored; none of the swapped chunk's records.
+      expect(in_company { ExternalWorkforceSnapshotRecord.order(:id).pluck(:source_id, :chunk_index) }.map(&:last).uniq).to eq([ 0 ])
+      expect(in_company { ExternalWorkforceSnapshotRecord.count }).to eq(2)
+      expect(in_company { ExternalWorkforceSnapshot.sole }).to have_attributes(status: "failed", failure_code: "chunk_changed")
+
+      # The original bundle restored: the same import resumes and completes.
+      File.write(File.join(bundle_dir, "chunk-0001.json"), original_second)
+      result = import!
+      expect(result[:status]).to eq("completed")
+      expect(in_company { ExternalWorkforceSnapshotRecord.count }).to eq(records.size)
+    end
+
     it "accepts every AIRE history table, including downloads, report exports, lock rollouts and integration commands" do
       %w[pay_document_download report_export payroll_lock_rollout payroll_integration_command].each do |type|
         expect(ExternalWorkforceHistory::Contract::RECORD_TYPES).to have_key(type)

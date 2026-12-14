@@ -5096,6 +5096,8 @@ export interface CompanyListItem {
   firm_ops_enabled?: boolean;
   /** Staff only: the phone clock has been on for this client at some point. */
   timekeeping_used?: boolean;
+  /** Staff only: the phone clock is switched on for this client right now. */
+  phone_clock_on?: boolean;
   manage_client_timekeeping?: boolean;
   /** Staff only: this client has an active AIRE connection. */
   aire_source_active?: boolean;

@@ -7,6 +7,8 @@ module Api
       # checksums, retrieve original source records and decide worker
       # mappings. Firm admins only; a company without the phone clock gets 404.
       class ExternalWorkforceHistoryController < BaseController
+        include RecentVerification
+
         # Every response, including 401/403/404, carries no-store.
         prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
 
@@ -18,7 +20,7 @@ module Api
         end
 
         before_action :require_module_enabled!
-        before_action :forbid_view_as!
+        before_action :forbid_impersonated_sessions!
 
         def index
           render json: workspace.index(company: current_company)
@@ -96,13 +98,14 @@ module Api
           render_module_switched_off unless ExternalWorkforceHistory::Gate.enabled?(current_company)
         end
 
-        # Support view sessions never see or change original pay evidence.
-        def forbid_view_as!
-          return unless Current.view_as_grant
+        # Support sessions never see or change original pay evidence: neither
+        # View As (a grant) nor Sign in as (a Clerk `act` token).
+        def forbid_impersonated_sessions!
+          return unless impersonated_session?
 
           render json: {
             code: "view_as_forbidden",
-            error: "External workforce history is not available while viewing as another user."
+            error: "External workforce history is not available while viewing as or signed in as another user."
           }, status: :forbidden
         end
 

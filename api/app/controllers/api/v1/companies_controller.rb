@@ -135,6 +135,7 @@ module Api
         end
         if @time_menu_company_ids
           summary[:timekeeping_used] = @time_menu_company_ids[:timekeeping].include?(company.id)
+          summary[:phone_clock_on] = @time_menu_company_ids[:phone_clock_on].include?(company.id)
           summary[:aire_source_active] = @time_menu_company_ids[:aire].include?(company.id)
         end
         if @active_employee_lifecycle_company_ids
@@ -281,7 +282,8 @@ module Api
 
       # Display hint for the staff Time & shifts menu: the timekeeping pages
       # once the phone clock has ever been on (its history stays reviewable),
-      # and time history review while an AIRE connection is active.
+      # pages that need the clock on right now (phone_clock_on), and time
+      # history review while an AIRE connection is active.
       def time_menu_company_ids(companies)
         return nil if current_user.client? || Current.view_as_grant
 
@@ -289,6 +291,7 @@ module Api
         eligible_ids = companies.filter_map { |company| company.id if ModuleSwitch.key_allowed_for_company?(company, key) }
         {
           timekeeping: CompanyModuleSwitch.where(company_id: eligible_ids, key: key).distinct.pluck(:company_id).to_set,
+          phone_clock_on: ModuleSwitch.enabled_company_ids(companies, key).to_set,
           aire: TimeTrackingSource.active.where(company_id: companies.map(&:id), source_type: "aire_services").distinct.pluck(:company_id).to_set
         }
       end
