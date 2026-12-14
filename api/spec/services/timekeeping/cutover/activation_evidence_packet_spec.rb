@@ -308,12 +308,70 @@ RSpec.describe Timekeeping::Cutover::ActivationEvidencePacket do
       expect { described_class.verify!(with_free_text) }
         .to raise_error(described_class::InvalidPacketError, /closed-vocabulary/)
 
+      # Snake-case worker name ("maria_santos") rejected by closed enums & closed ID prefixes
+      with_snake_name = packet.deep_dup
+      with_snake_name["readiness_checks"]["no_open_native_shifts"]["code"] = "maria_santos"
+      with_snake_name["packet_sha256"] = described_class.compute_sha256(with_snake_name.except("packet_sha256"))
+      expect { described_class.verify!(with_snake_name) }
+        .to raise_error(described_class::InvalidPacketError, /closed-vocabulary/)
+
+      with_snake_path_id = packet.deep_dup
+      with_snake_path_id["payment_owners"].first["paying_paths"].first["path_id"] = "maria_santos"
+      with_snake_path_id["packet_sha256"] = described_class.compute_sha256(with_snake_path_id.except("packet_sha256"))
+      expect { described_class.verify!(with_snake_path_id) }
+        .to raise_error(described_class::InvalidPacketError, /invalid format/)
+
       # Synthetic token key even with valid checksum
       with_token = packet.deep_dup
       with_token["rehearsal_proof"]["scenarios"]["retired_external_path_refusal"]["token"] = "raw-secret"
       with_token["packet_sha256"] = described_class.compute_sha256(with_token.except("packet_sha256"))
       expect { described_class.verify!(with_token) }
         .to raise_error(described_class::PiiViolationError)
+    end
+
+    it "enforces nested scenario outcomes and shadow unexplained_diff == 0 for live_activation_ready: true" do
+      packet = build_packet
+
+      # Nested phone failed while outer scenario header still says passed: true
+      bad_phone = packet.deep_dup
+      bad_phone["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]["phone"]["passed"] = false
+      bad_phone["packet_sha256"] = described_class.compute_sha256(bad_phone.except("packet_sha256"))
+      expect { described_class.verify!(bad_phone) }
+        .to raise_error(described_class::InvalidPacketError, /live_activation_ready cannot be true/)
+
+      # Nested kiosk failed while outer scenario header still says passed: true
+      bad_kiosk = packet.deep_dup
+      bad_kiosk["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]["kiosk"]["passed"] = false
+      bad_kiosk["packet_sha256"] = described_class.compute_sha256(bad_kiosk.except("packet_sha256"))
+      expect { described_class.verify!(bad_kiosk) }
+        .to raise_error(described_class::InvalidPacketError, /live_activation_ready cannot be true/)
+
+      # Nested native delayed event blocked/unverified while outer delayed_external_event_recovery says passed: true
+      bad_native_event = packet.deep_dup
+      bad_native_event["rehearsal_proof"]["scenarios"]["delayed_external_event_recovery"]["native_period_delayed_event"]["passed"] = false
+      bad_native_event["rehearsal_proof"]["scenarios"]["delayed_external_event_recovery"]["native_period_delayed_event"]["status"] = "blocked_pending_p3_16_fence"
+      bad_native_event["packet_sha256"] = described_class.compute_sha256(bad_native_event.except("packet_sha256"))
+      expect { described_class.verify!(bad_native_event) }
+        .to raise_error(described_class::InvalidPacketError, /live_activation_ready cannot be true/)
+
+      # Nonzero shadow unexplained_diff while release_and_date_pinning header says passed: true
+      bad_shadow = packet.deep_dup
+      bad_shadow["readiness_checks"]["release_and_date_pinning"]["shadow_unexplained_diff_count"] = 1
+      bad_shadow["packet_sha256"] = described_class.compute_sha256(bad_shadow.except("packet_sha256"))
+      expect { described_class.verify!(bad_shadow) }
+        .to raise_error(described_class::InvalidPacketError, /live_activation_ready cannot be true/)
+    end
+
+    it "reconciles payment_owners against declared obligation counts and path owners" do
+      # Contradictory paying_path owner vs obligation owner
+      contradictory = payment_owners.deep_dup
+      contradictory.first["paying_paths"].first["owner"] = "legacy_last_payroll"
+      expect { build_packet(payment_owners: contradictory) }
+        .to raise_error(described_class::InvalidPacketError, /contradicts/)
+
+      # Empty payment_owners when unique_payment_owners declares total_obligations: 2
+      expect { build_packet(payment_owners: [], live_activation_ready: false) }
+        .to raise_error(described_class::InvalidPacketError, /does not match uniquely_owned_count/)
     end
 
     it "refuses leaked email or SSN values inside string fields" do

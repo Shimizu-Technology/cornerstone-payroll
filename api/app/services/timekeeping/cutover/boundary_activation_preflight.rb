@@ -35,6 +35,7 @@ module Timekeeping
       RELEASE_SHA_PATTERN = ActivationEvidencePacket::RELEASE_SHA_PATTERN
       SHA256_PATTERN = ActivationEvidencePacket::SHA256_PATTERN
       ISO_DATE_PATTERN = ActivationEvidencePacket::ISO_DATE_PATTERN
+      SHADOW_CLASSIFICATIONS = %w[exact_match explained_diff unexplained_diff].freeze
       TRUTHY = RehearsalDeployment::TRUTHY
 
       WATCHED_TABLES = [
@@ -367,10 +368,12 @@ module Timekeeping
         end
 
         adapter = ActiveJob::Base.queue_adapter
-        unless adapter.respond_to?(:enqueued_jobs) && adapter.enqueued_jobs.respond_to?(:size)
+        unless adapter.is_a?(ActiveJob::QueueAdapters::TestAdapter) &&
+            !adapter.perform_enqueued_jobs &&
+            !adapter.perform_enqueued_at_jobs
           raise UnsafeEnvironmentError.new(
             "unsupported_queue_adapter",
-            "Boundary rehearsal requires an observable test ActiveJob queue adapter."
+            "Boundary rehearsal requires ActiveJob::QueueAdapters::TestAdapter with perform_enqueued_jobs and perform_enqueued_at_jobs disabled."
           )
         end
       end
@@ -490,15 +493,8 @@ module Timekeeping
 
         counts = report["counts"]
         unless counts.is_a?(Hash) &&
-            %w[exact_match explained_diff unexplained_diff].all? { |k| counts[k].is_a?(Integer) && counts[k] >= 0 }
+            SHADOW_CLASSIFICATIONS.all? { |k| counts[k].is_a?(Integer) && counts[k] >= 0 }
           raise InvalidInputError.new("shadow_report_counts_invalid", "shadow_report counts must include exact_match, explained_diff, and unexplained_diff integers.")
-        end
-
-        unless counts["unexplained_diff"].zero?
-          raise InvalidInputError.new(
-            "shadow_unexplained_diff_nonzero",
-            "p3.18 shadow report must have counts.unexplained_diff == 0."
-          )
         end
 
         comparisons = report["comparisons"]
@@ -506,10 +502,28 @@ module Timekeeping
           raise InvalidInputError.new("shadow_report_comparisons_invalid", "shadow_report comparisons must be an array.")
         end
 
-        if comparisons.any? { |row| row.is_a?(Hash) && row["classification"] == "unexplained_diff" }
+        tallies = SHADOW_CLASSIFICATIONS.index_with(0)
+        comparisons.each do |row|
+          unless row.is_a?(Hash) && SHADOW_CLASSIFICATIONS.include?(row["classification"])
+            raise InvalidInputError.new(
+              "shadow_report_comparisons_invalid",
+              "Every shadow_report comparison row must be an object with a valid classification."
+            )
+          end
+          tallies[row["classification"]] += 1
+        end
+
+        unless SHADOW_CLASSIFICATIONS.all? { |k| counts[k] == tallies[k] }
+          raise InvalidInputError.new(
+            "shadow_report_counts_mismatch",
+            "shadow_report counts do not match comparison row tallies."
+          )
+        end
+
+        unless tallies["unexplained_diff"].zero?
           raise InvalidInputError.new(
             "shadow_unexplained_diff_nonzero",
-            "p3.18 shadow report contains unexplained_diff comparison rows."
+            "p3.18 shadow report must have counts.unexplained_diff == 0."
           )
         end
 
@@ -519,9 +533,9 @@ module Timekeeping
 
         {
           "pay_period_id" => pay_period_id,
-          "exact_match" => counts["exact_match"],
-          "explained_diff" => counts["explained_diff"],
-          "unexplained_diff" => counts["unexplained_diff"]
+          "exact_match" => tallies["exact_match"],
+          "explained_diff" => tallies["explained_diff"],
+          "unexplained_diff" => tallies["unexplained_diff"]
         }
       end
 
@@ -1251,7 +1265,8 @@ module Timekeeping
           "kiosk" => kiosk_outcome
         }
       rescue Timekeeping::PhoneClock::Error, Timekeeping::Kiosk::Error, ModuleSwitch::Off => error
-        code = error.respond_to?(:code) && error.code.to_s.match?(ActivationEvidencePacket::SLUG_PATTERN) ? error.code.to_s : "clock_service_refused"
+        raw_code = error.respond_to?(:code) ? error.code.to_s : nil
+        code = ActivationEvidencePacket::PHONE_KIOSK_SCENARIO_CODES.include?(raw_code) ? raw_code : "clock_service_refused"
         failed_scenario(code)
       end
 
@@ -1676,7 +1691,8 @@ module Timekeeping
           )
         rescue ::Timekeeping::PeriodOwnershipFence::Error => error
           stale_status = Rack::Utils.status_code(error.status)
-          stale_code = error.code.to_s
+          raw_stale_code = error.code.to_s
+          stale_code = ActivationEvidencePacket::TRANSITION_CONFLICT_CODES.include?(raw_stale_code) ? raw_stale_code : "transition_not_allowed"
           raise ActiveRecord::Rollback
         end
 
@@ -1706,7 +1722,8 @@ module Timekeeping
             )
           rescue ::Timekeeping::PeriodOwnershipFence::Error => error
             conflict_status = Rack::Utils.status_code(error.status)
-            conflict_code = error.code.to_s
+            raw_conflict_code = error.code.to_s
+            conflict_code = ActivationEvidencePacket::TRANSITION_CONFLICT_CODES.include?(raw_conflict_code) ? raw_conflict_code : "transition_not_allowed"
           end
 
           raise ActiveRecord::Rollback
@@ -1714,7 +1731,8 @@ module Timekeeping
 
         passed = stale_status == 409 && stale_code == "stale_fence_generation" &&
           duplicate_replayed && conflict_status == 409 &&
-          conflict_code.match?(ActivationEvidencePacket::SLUG_PATTERN)
+          ActivationEvidencePacket::TRANSITION_CONFLICT_CODES.include?(conflict_code) &&
+          conflict_code != "not_refused"
 
         {
           "passed" => passed,

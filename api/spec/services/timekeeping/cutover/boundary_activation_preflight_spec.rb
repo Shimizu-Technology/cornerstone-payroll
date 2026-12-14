@@ -359,6 +359,29 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
       post_boundary_report, post_boundary_sha = build_p318_shadow_report(demo_company, end_date: "2027-01-01")
       expect { build_preflight(demo_company, shadow_report: post_boundary_report, shadow_report_sha256: post_boundary_sha) }
         .to raise_error(described_class::InvalidInputError, /ending before native_effective_on/)
+
+      # Comparisons containing nil must be refused even with a valid digest
+      nil_row_body = {
+        "version" => 1, "company_id" => demo_company.id, "pay_period_id" => 101,
+        "start_date" => "2026-12-16", "end_date" => "2026-12-31", "batch_sha256" => "a" * 64,
+        "counts" => { "exact_match" => 0, "explained_diff" => 0, "unexplained_diff" => 0 },
+        "workers" => {}, "delivery" => { "paper_checks" => 0, "direct_deposits" => 0, "issued_net" => "0.00" },
+        "comparisons" => [ nil ]
+      }
+      nil_row_sha = TimeTracking::CanonicalPayload.checksum(nil_row_body)
+      nil_row_report = nil_row_body.merge("report_sha256" => nil_row_sha)
+      expect { build_preflight(demo_company, shadow_report: nil_row_report, shadow_report_sha256: nil_row_sha) }
+        .to raise_error(described_class::InvalidInputError, /valid classification/)
+
+      # Mismatched counts vs comparison tallies must be refused even with a valid digest
+      mismatched_body = nil_row_body.merge(
+        "counts" => { "exact_match" => 5, "explained_diff" => 0, "unexplained_diff" => 0 },
+        "comparisons" => [ { "worker" => "w1", "code" => "hours", "classification" => "exact_match" } ]
+      )
+      mismatched_sha = TimeTracking::CanonicalPayload.checksum(mismatched_body)
+      mismatched_report = mismatched_body.merge("report_sha256" => mismatched_sha)
+      expect { build_preflight(demo_company, shadow_report: mismatched_report, shadow_report_sha256: mismatched_sha) }
+        .to raise_error(described_class::InvalidInputError, /do not match comparison row tallies/)
     end
   end
 
@@ -510,9 +533,22 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
       expect { build_preflight(demo_company, env: { "CONNECTED_PAYROLL_MODE" => "enabled" }).rehearse_boundary! }
         .to raise_error(described_class::UnsafeEnvironmentError, /CONNECTED_PAYROLL_MODE/)
 
-      allow(ActiveJob::Base).to receive(:queue_adapter).and_return(Object.new)
+      duck_typed_adapter = Struct.new(:enqueued_jobs).new([])
+      allow(ActiveJob::Base).to receive(:queue_adapter).and_return(duck_typed_adapter)
       expect { build_preflight(demo_company).rehearse_boundary! }
-        .to raise_error(described_class::UnsafeEnvironmentError, /ActiveJob queue adapter/)
+        .to raise_error(described_class::UnsafeEnvironmentError, /TestAdapter/)
+
+      performing_adapter = ActiveJob::QueueAdapters::TestAdapter.new
+      performing_adapter.perform_enqueued_jobs = true
+      allow(ActiveJob::Base).to receive(:queue_adapter).and_return(performing_adapter)
+      expect { build_preflight(demo_company).rehearse_boundary! }
+        .to raise_error(described_class::UnsafeEnvironmentError, /perform_enqueued_jobs/)
+
+      performing_at_adapter = ActiveJob::QueueAdapters::TestAdapter.new
+      performing_at_adapter.perform_enqueued_at_jobs = true
+      allow(ActiveJob::Base).to receive(:queue_adapter).and_return(performing_at_adapter)
+      expect { build_preflight(demo_company).rehearse_boundary! }
+        .to raise_error(described_class::UnsafeEnvironmentError, /perform_enqueued_at_jobs/)
     end
 
     it "Finding 2: exercises genuine Timekeeping::PhoneClock and Timekeeping::Kiosk on an eligible demo company and rolls back cleanly" do

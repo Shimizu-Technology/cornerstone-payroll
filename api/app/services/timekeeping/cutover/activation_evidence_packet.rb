@@ -16,13 +16,16 @@ module Timekeeping
     # - Object keys are strings sorted by UTF-8 byte order.
     # - No insignificant whitespace; valid UTF-8 strings only.
     # - Floats are refused so decimal amounts stay exact BigDecimal strings.
-    # - Strict nested allowlist schema: unknown keys (including arbitrary
-    #   `token` fields) and free-text strings are refused in both `build` and
-    #   `verify!`.
-    # - `live_activation_ready: true` is refused unless every readiness check
-    #   passed, the p3.16 fence is installed in `native_active`, rehearsal ran
-    #   in `live_p3_16_fence` mode, savepoint rolled back with zero diffs, and
-    #   every rehearsal scenario passed.
+    # - Strict nested allowlist schema with closed vocabularies for every code,
+    #   status, blocker, path kind, and identifier prefix (blocking arbitrary
+    #   identifiers such as snake_case worker names like "maria_santos").
+    # - Reconciles `payment_owners` against `unique_payment_owners` counts and
+    #   reconciles every obligation's owner against its `paying_paths` owner.
+    # - Refuses `live_activation_ready: true` unless EVERY readiness check and
+    #   EVERY nested rehearsal outcome (phone, kiosk, retired external path,
+    #   native/legacy delayed events, duplicate/stale fencing, obligations,
+    #   shadow unexplained_diff == 0, live p3.16 native_active fence, and
+    #   clean savepoint rollback) passed.
     class ActivationEvidencePacket
       CONTRACT = "cornerstone.timekeeping.boundary_activation_evidence"
       CONTRACT_VERSION = 1
@@ -34,14 +37,115 @@ module Timekeeping
       OBLIGATION_TYPES = %w[
         pay_period payroll_item_check non_employee_check late_correction_disposition late_hours_run
       ].freeze
+      CAPTURE_CHANNELS = %w[phone kiosk].freeze
+      KIOSK_IDENTIFICATION_MODES = TimekeepingKioskSetting::IDENTIFICATION_MODES
+
+      PINNING_CODES = %w[ok company_not_active_or_operating].freeze
+      BOUNDARY_SPANNING_CODES = %w[ok boundary_spanning_pay_periods_present].freeze
+      OPEN_SHIFTS_CODES = %w[ok open_native_shifts_blocking_switch].freeze
+      PHONE_KIOSK_BLOCKERS = %w[
+        phone_clock_not_enabled_for_company
+        phone_clock_switch_off
+        employee_portal_disabled
+        no_eligible_phone_clock_workers
+        no_active_timekeeping_sites
+        no_usable_paired_kiosk_devices
+        no_active_kiosk_workers
+        boundary_date_locked
+      ].freeze
+      PHONE_KIOSK_CODES = ([ "ok" ] + PHONE_KIOSK_BLOCKERS).freeze
+      FENCE_CHECK_CODES = %w[
+        ok
+        period_ownership_fence_missing
+        period_ownership_fence_not_configured
+        period_ownership_fence_state_invalid
+        period_ownership_fence_generation_missing
+        period_ownership_fence_date_mismatch
+        period_ownership_fence_not_active
+        period_ownership_fence_activation_incomplete
+        period_ownership_fence_rolling_back
+        period_ownership_fence_generation_invalid
+      ].freeze
+      PAYMENT_OWNER_CHECK_CODES = %w[ok unowned_obligations_present doubly_owned_obligations_present].freeze
+      PHONE_KIOSK_SCENARIO_CODES = %w[
+        ok
+        phone_clock_not_enabled_for_company
+        phone_clock_switch_off
+        employee_portal_disabled
+        boundary_date_not_yet_reached
+        boundary_date_locked
+        no_eligible_phone_clock_workers
+        no_usable_paired_kiosk_devices
+        no_active_kiosk_workers_for_device_site
+        phone_clock_rehearsal_failed
+        boundary_punch_rehearsal_failed
+        clock_service_refused
+        already_clocked_in
+        overlapping_shift
+        period_locked
+        clock_unavailable
+        kiosk_unauthorized
+        kiosk_forbidden
+        worker_ineligible
+        site_archived
+      ].freeze
+      RETIRED_PATH_CODES = %w[ok blocked_pending_p3_16_fence retired_external_path_not_fenced].freeze
+      EXTERNAL_REFUSAL_CODES = %w[period_owned_by_native_timekeeping blocked_pending_p3_16_fence not_refused].freeze
+      DELAYED_EVENT_CODES = %w[ok blocked_pending_p3_16_fence blocked_no_active_aire_source failed].freeze
+      LEGACY_EVENT_CODES = %w[ok no_active_aire_source legacy_receiver_rehearsal_failed].freeze
+      DUPLICATE_STALE_SCENARIO_CODES = %w[
+        ok
+        blocked_pending_p3_16_fence
+        no_eligible_fence_transition_actor
+        duplicate_or_stale_request_fencing_failed
+      ].freeze
+      TRANSITION_CONFLICT_CODES = %w[
+        not_refused
+        request_id_reused
+        action_key_conflict
+        idempotency_key_conflict
+        stale_fence_generation
+        transition_not_allowed
+      ].freeze
+      OBLIGATIONS_SCENARIO_CODES = %w[ok pending_obligations_ownership_violation].freeze
+      SIDE_EFFECTS_CODES = %w[ok persisted_side_effects_detected].freeze
+      PAYING_PATH_KINDS = %w[
+        pay_period_boundary
+        target_pay_period
+        item_timekeeping_source
+        corrective_payroll_item
+        conflicting_native_source
+        conflicting_external_source
+        explicit_owner_assignment
+        conflicting_explicit_assignment
+      ].freeze
+      WATCHED_TABLE_NAMES = %w[
+        timekeeping_shifts
+        timekeeping_punches
+        timekeeping_clock_actions
+        timekeeping_clock_subjects
+        timekeeping_kiosk_devices
+        timekeeping_kiosk_sessions
+        timekeeping_kiosk_action_intents
+        time_tracking_sources
+        aire_payroll_events
+        aire_payroll_calendar_periods
+        aire_payroll_calendar_publications
+        pay_periods
+        payroll_items
+        non_employee_checks
+        payroll_late_correction_dispositions
+        time_tracking_late_hours_runs
+        company_module_switches
+        audit_logs
+      ].freeze
 
       RELEASE_SHA_PATTERN = /\A[0-9a-f]{40}\z/
       SHA256_PATTERN = /\A[0-9a-f]{64}\z/
       ISO_DATE_PATTERN = /\A\d{4}-\d{2}-\d{2}\z/
       UTC_TIMESTAMP_PATTERN = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\z/
-      SLUG_PATTERN = /\A[a-z][a-z0-9_]{0,63}\z/
-      OBLIGATION_ID_PATTERN = /\A[a-z_]+:[1-9]\d{0,18}\z/
-      PATH_ID_PATTERN = /\A[a-z0-9_:-]{1,96}\z/
+      OBLIGATION_ID_PATTERN = /\A(?:pay_period|payroll_item_check|non_employee_check|late_correction_disposition|late_hours_run):[1-9]\d{0,18}\z/
+      PATH_ID_PATTERN = /\A(?:pay_period|payroll_item|payroll_item_check|non_employee_check|late_correction_disposition|late_hours_run):[1-9]\d{0,18}\z/
       DECIMAL_STRING_PATTERN = /\A-?\d+(?:\.\d+)?\z/
       MD5_OR_EMPTY_PATTERN = /\A(?:empty|[0-9a-f]{32})\z/
       MAX_DEPTH = ExternalWorkforceHistory::Contract::MAX_DEPTH
@@ -163,10 +267,9 @@ module Timekeeping
 
         alias seal build
 
-        # Verifies structure, strict nested allowlist schema, pinned fields,
-        # zero-PII invariants, unique payment owners, live_activation_ready
-        # consistency, and canonical SHA-256 seal. Raises on tampering or any
-        # contract violation; returns true when intact.
+        # Verifies structure, strict nested allowlist schema, closed enums,
+        # pinned fields, zero-PII invariants, payment ownership reconciliation,
+        # nested live_activation_ready consistency, and canonical SHA-256 seal.
         def verify!(packet)
           parsed = parse_packet!(packet)
           unless parsed.is_a?(Hash)
@@ -181,7 +284,14 @@ module Timekeeping
           end
 
           body = parsed.except("packet_sha256")
-          validate_body!(body)
+          violations = scan_pii_paths(body)
+          if violations.any?
+            raise PiiViolationError.new(
+              "pii_detected",
+              "Activation evidence packet must contain zero PII or credentials.",
+              details: { paths: violations.first(10) }
+            )
+          end
 
           expected_sha = compute_sha256(body)
           unless ActiveSupport::SecurityUtils.secure_compare(expected_sha, declared_sha)
@@ -191,6 +301,8 @@ module Timekeeping
               details: { expected_sha256: expected_sha, declared_sha256: declared_sha }
             )
           end
+
+          validate_body!(body)
 
           true
         end
@@ -260,8 +372,6 @@ module Timekeeping
         def validate_body!(body)
           require_exact_keys!(body, REQUIRED_BODY_KEYS, path: "$")
 
-          # Check PII/secret keys and leaked patterns first so PII violations
-          # always surface cleanly as PiiViolationError.
           violations = scan_pii_paths(body)
           if violations.any?
             raise PiiViolationError.new(
@@ -291,6 +401,7 @@ module Timekeeping
           validate_readiness_checks!(body["readiness_checks"])
           validate_rehearsal_proof!(body["rehearsal_proof"])
           validate_payment_owners!(body["payment_owners"])
+          reconcile_payment_owners!(body["payment_owners"], body["readiness_checks"]["unique_payment_owners"])
           validate_live_activation_ready_consistency!(body)
 
           normalize_strict(body, 0)
@@ -324,7 +435,7 @@ module Timekeeping
             path: path
           )
           require_boolean!(check["passed"], "#{path}.passed")
-          require_slug!(check["code"], "#{path}.code")
+          require_enum!(check["code"], PINNING_CODES, "#{path}.code")
           require_boolean!(check["company_active"], "#{path}.company_active")
           require_boolean!(check["company_operating"], "#{path}.company_operating")
           require_boolean!(check["company_practice_copy"], "#{path}.company_practice_copy")
@@ -345,18 +456,24 @@ module Timekeeping
           path = "readiness_checks.no_boundary_spanning_pay_periods"
           require_exact_keys!(check, %w[passed code spanning_pay_period_count spanning_pay_period_ids], path: path)
           require_boolean!(check["passed"], "#{path}.passed")
-          require_slug!(check["code"], "#{path}.code")
+          require_enum!(check["code"], BOUNDARY_SPANNING_CODES, "#{path}.code")
           require_non_neg_int!(check["spanning_pay_period_count"], "#{path}.spanning_pay_period_count")
           require_int_array!(check["spanning_pay_period_ids"], "#{path}.spanning_pay_period_ids")
+          unless check["spanning_pay_period_ids"].size == check["spanning_pay_period_count"]
+            raise InvalidPacketError.new("count_mismatch", "#{path}.spanning_pay_period_count must equal spanning_pay_period_ids length.")
+          end
         end
 
         def validate_open_shifts_check!(check)
           path = "readiness_checks.no_open_native_shifts"
           require_exact_keys!(check, %w[passed code open_shift_count open_shift_ids], path: path)
           require_boolean!(check["passed"], "#{path}.passed")
-          require_slug!(check["code"], "#{path}.code")
+          require_enum!(check["code"], OPEN_SHIFTS_CODES, "#{path}.code")
           require_non_neg_int!(check["open_shift_count"], "#{path}.open_shift_count")
           require_int_array!(check["open_shift_ids"], "#{path}.open_shift_ids")
+          unless check["open_shift_ids"].size == check["open_shift_count"]
+            raise InvalidPacketError.new("count_mismatch", "#{path}.open_shift_count must equal open_shift_ids length.")
+          end
         end
 
         def validate_phone_kiosk_check!(check)
@@ -374,8 +491,8 @@ module Timekeeping
             path: path
           )
           require_boolean!(check["passed"], "#{path}.passed")
-          require_slug!(check["code"], "#{path}.code")
-          require_slug_array!(check["blockers"], "#{path}.blockers")
+          require_enum!(check["code"], PHONE_KIOSK_CODES, "#{path}.code")
+          require_enum_array!(check["blockers"], PHONE_KIOSK_BLOCKERS, "#{path}.blockers")
           require_boolean!(check["phone_clock_allowed_for_company"], "#{path}.phone_clock_allowed_for_company")
           require_boolean!(check["phone_clock_switch_open"], "#{path}.phone_clock_switch_open")
           require_optional_positive_int!(check["phone_clock_module_switch_id"], "#{path}.phone_clock_module_switch_id")
@@ -384,8 +501,11 @@ module Timekeeping
           require_non_neg_int!(check["active_site_count"], "#{path}.active_site_count")
           require_non_neg_int!(check["usable_kiosk_device_count"], "#{path}.usable_kiosk_device_count")
           require_int_array!(check["usable_kiosk_device_ids"], "#{path}.usable_kiosk_device_ids")
+          unless check["usable_kiosk_device_ids"].size == check["usable_kiosk_device_count"]
+            raise InvalidPacketError.new("count_mismatch", "#{path}.usable_kiosk_device_count must equal usable_kiosk_device_ids length.")
+          end
           require_non_neg_int!(check["active_kiosk_worker_count"], "#{path}.active_kiosk_worker_count")
-          require_slug!(check["kiosk_identification_mode"], "#{path}.kiosk_identification_mode")
+          require_enum!(check["kiosk_identification_mode"], KIOSK_IDENTIFICATION_MODES, "#{path}.kiosk_identification_mode")
           require_boolean!(check["boundary_date_unlocked"], "#{path}.boundary_date_unlocked")
           require_optional_positive_int!(check["blocking_period_lock_id"], "#{path}.blocking_period_lock_id")
           require_boolean!(check["cutoff_controls_switch_open"], "#{path}.cutoff_controls_switch_open")
@@ -401,12 +521,10 @@ module Timekeeping
             path: path
           )
           require_boolean!(check["passed"], "#{path}.passed")
-          require_slug!(check["code"], "#{path}.code")
+          require_enum!(check["code"], FENCE_CHECK_CODES, "#{path}.code")
           require_boolean!(check["fence_installed"], "#{path}.fence_installed")
           require_optional_positive_int!(check["fence_id"], "#{path}.fence_id")
-          unless check["fence_state"].nil? || FENCE_STATES.include?(check["fence_state"])
-            raise InvalidPacketError.new("fence_state_invalid", "#{path}.fence_state is invalid.")
-          end
+          require_enum!(check["fence_state"], FENCE_STATES, "#{path}.fence_state") unless check["fence_state"].nil?
           unless check["activation_generation"].nil? || (check["activation_generation"].is_a?(Integer) && check["activation_generation"] >= 0)
             raise InvalidPacketError.new("activation_generation_invalid", "#{path}.activation_generation must be a non-negative integer or null.")
           end
@@ -425,7 +543,7 @@ module Timekeeping
             path: path
           )
           require_boolean!(check["passed"], "#{path}.passed")
-          require_slug!(check["code"], "#{path}.code")
+          require_enum!(check["code"], PAYMENT_OWNER_CHECK_CODES, "#{path}.code")
           %w[total_obligations uniquely_owned_count legacy_last_payroll_count native_payroll_count unowned_count doubly_owned_count].each do |field|
             require_non_neg_int!(check[field], "#{path}.#{field}")
           end
@@ -441,9 +559,7 @@ module Timekeeping
           require_exact_keys!(proof, REQUIRED_REHEARSAL_PROOF_KEYS, path: "rehearsal_proof")
           require_boolean!(proof["passed"], "rehearsal_proof.passed")
           require_boolean!(proof["savepoint_rolled_back"], "rehearsal_proof.savepoint_rolled_back")
-          unless FENCE_MODES.include?(proof["fence_mode"])
-            raise InvalidPacketError.new("fence_mode_invalid", "rehearsal_proof.fence_mode is unsupported.")
-          end
+          require_enum!(proof["fence_mode"], FENCE_MODES, "rehearsal_proof.fence_mode")
 
           scenarios = proof["scenarios"]
           unless scenarios.is_a?(Hash)
@@ -467,7 +583,7 @@ module Timekeeping
             optional: %w[work_date phone kiosk],
             path: path
           )
-          validate_scenario_header!(scenario, path)
+          validate_scenario_header!(scenario, path, allowed_codes: PHONE_KIOSK_SCENARIO_CODES)
           validate_iso_date!(scenario["work_date"], "#{path}.work_date") unless scenario["work_date"].nil?
 
           if scenario.key?("phone") && !scenario["phone"].nil?
@@ -479,7 +595,7 @@ module Timekeeping
             )
             require_boolean!(phone["passed"], "#{path}.phone.passed")
             require_non_neg_int!(phone["status_code"], "#{path}.phone.status_code")
-            require_slug!(phone["capture_channel"], "#{path}.phone.capture_channel")
+            require_enum!(phone["capture_channel"], [ "phone" ], "#{path}.phone.capture_channel")
             require_positive_int!(phone["employee_id"], "#{path}.phone.employee_id")
             validate_iso_date!(phone["work_date"], "#{path}.phone.work_date")
             require_non_neg_int!(phone["duplicate_replay_status"], "#{path}.phone.duplicate_replay_status")
@@ -496,7 +612,7 @@ module Timekeeping
             )
             require_boolean!(kiosk["passed"], "#{path}.kiosk.passed")
             require_non_neg_int!(kiosk["status_code"], "#{path}.kiosk.status_code")
-            require_slug!(kiosk["capture_channel"], "#{path}.kiosk.capture_channel")
+            require_enum!(kiosk["capture_channel"], [ "kiosk" ], "#{path}.kiosk.capture_channel")
             require_positive_int!(kiosk["kiosk_device_id"], "#{path}.kiosk.kiosk_device_id")
             require_positive_int!(kiosk["site_id"], "#{path}.kiosk.site_id")
             require_positive_int!(kiosk["employee_id"], "#{path}.kiosk.employee_id")
@@ -518,8 +634,10 @@ module Timekeeping
             ],
             path: path
           )
-          validate_scenario_header!(scenario, path)
-          require_slug!(scenario["expected_refusal_code"], "#{path}.expected_refusal_code") unless scenario["expected_refusal_code"].nil?
+          validate_scenario_header!(scenario, path, allowed_codes: RETIRED_PATH_CODES)
+          if scenario.key?("expected_refusal_code")
+            require_enum!(scenario["expected_refusal_code"], EXTERNAL_REFUSAL_CODES, "#{path}.expected_refusal_code")
+          end
           %w[new_period_write_refused spanning_write_refused legacy_period_allowed zero_external_writes].each do |field|
             require_boolean!(scenario[field], "#{path}.#{field}") if scenario.key?(field)
           end
@@ -536,7 +654,7 @@ module Timekeeping
             optional: %w[native_period_delayed_event legacy_period_delayed_event],
             path: path
           )
-          validate_scenario_header!(scenario, path)
+          validate_scenario_header!(scenario, path, allowed_codes: DELAYED_EVENT_CODES)
 
           if scenario.key?("native_period_delayed_event") && !scenario["native_period_delayed_event"].nil?
             native = scenario["native_period_delayed_event"]
@@ -546,12 +664,12 @@ module Timekeeping
               path: "#{path}.native_period_delayed_event"
             )
             require_boolean!(native["passed"], "#{path}.native_period_delayed_event.passed")
-            require_scenario_status!(native["status"], "#{path}.native_period_delayed_event.status")
+            require_enum!(native["status"], SCENARIO_STATUSES, "#{path}.native_period_delayed_event.status")
             validate_iso_date!(native["start_date"], "#{path}.native_period_delayed_event.start_date")
             validate_iso_date!(native["end_date"], "#{path}.native_period_delayed_event.end_date")
             require_boolean!(native["rejected_fail_closed"], "#{path}.native_period_delayed_event.rejected_fail_closed")
             require_non_neg_int!(native["status_code"], "#{path}.native_period_delayed_event.status_code")
-            require_slug!(native["refusal_code"], "#{path}.native_period_delayed_event.refusal_code")
+            require_enum!(native["refusal_code"], EXTERNAL_REFUSAL_CODES, "#{path}.native_period_delayed_event.refusal_code")
             require_boolean!(native["zero_payroll_mutation"], "#{path}.native_period_delayed_event.zero_payroll_mutation")
           end
 
@@ -566,7 +684,7 @@ module Timekeeping
               ],
               path: "#{path}.legacy_period_delayed_event"
             )
-            validate_scenario_header!(legacy, "#{path}.legacy_period_delayed_event")
+            validate_scenario_header!(legacy, "#{path}.legacy_period_delayed_event", allowed_codes: LEGACY_EVENT_CODES)
             %w[receiver_exercised first_delivery_created duplicate_delivery_replayed_idempotently].each do |field|
               require_boolean!(legacy[field], "#{path}.legacy_period_delayed_event.#{field}") if legacy.key?(field)
             end
@@ -587,13 +705,17 @@ module Timekeeping
             ],
             path: path
           )
-          validate_scenario_header!(scenario, path)
+          validate_scenario_header!(scenario, path, allowed_codes: DUPLICATE_STALE_SCENARIO_CODES)
           require_non_neg_int!(scenario["activation_generation"], "#{path}.activation_generation") if scenario.key?("activation_generation")
           require_boolean!(scenario["duplicate_replay_replayed"], "#{path}.duplicate_replay_replayed") if scenario.key?("duplicate_replay_replayed")
           require_non_neg_int!(scenario["conflicting_payload_status"], "#{path}.conflicting_payload_status") if scenario.key?("conflicting_payload_status")
-          require_slug!(scenario["conflicting_payload_code"], "#{path}.conflicting_payload_code") if scenario.key?("conflicting_payload_code")
+          if scenario.key?("conflicting_payload_code")
+            require_enum!(scenario["conflicting_payload_code"], TRANSITION_CONFLICT_CODES, "#{path}.conflicting_payload_code")
+          end
           require_non_neg_int!(scenario["stale_generation_status"], "#{path}.stale_generation_status") if scenario.key?("stale_generation_status")
-          require_slug!(scenario["stale_generation_code"], "#{path}.stale_generation_code") if scenario.key?("stale_generation_code")
+          if scenario.key?("stale_generation_code")
+            require_enum!(scenario["stale_generation_code"], TRANSITION_CONFLICT_CODES, "#{path}.stale_generation_code")
+          end
         end
 
         def validate_obligations_scenario!(scenario)
@@ -603,7 +725,7 @@ module Timekeeping
             %w[passed status code uniquely_owned_count unowned_count doubly_owned_count preexisting_owners_preserved],
             path: path
           )
-          validate_scenario_header!(scenario, path)
+          validate_scenario_header!(scenario, path, allowed_codes: OBLIGATIONS_SCENARIO_CODES)
           %w[uniquely_owned_count unowned_count doubly_owned_count].each do |field|
             require_non_neg_int!(scenario[field], "#{path}.#{field}")
           end
@@ -620,7 +742,7 @@ module Timekeeping
             ],
             path: path
           )
-          validate_scenario_header!(scenario, path)
+          validate_scenario_header!(scenario, path, allowed_codes: SIDE_EFFECTS_CODES)
           %w[watched_table_count table_diff_count outbound_mail_delta enqueued_job_delta].each do |field|
             require_non_neg_int!(scenario[field], "#{path}.#{field}")
           end
@@ -630,8 +752,11 @@ module Timekeeping
           unless diffs.is_a?(Hash)
             raise InvalidPacketError.new("table_diffs_invalid", "#{path}.table_diffs must be an object.")
           end
+          unless diffs.size == scenario["table_diff_count"]
+            raise InvalidPacketError.new("count_mismatch", "#{path}.table_diff_count must equal table_diffs length.")
+          end
           diffs.each do |table_name, diff|
-            require_slug!(table_name, "#{path}.table_diffs")
+            require_enum!(table_name, WATCHED_TABLE_NAMES, "#{path}.table_diffs")
             require_exact_keys!(diff, %w[before after], path: "#{path}.table_diffs.#{table_name}")
             %w[before after].each do |side|
               require_exact_keys!(diff[side], %w[count max_id row_digest], path: "#{path}.table_diffs.#{table_name}.#{side}")
@@ -642,40 +767,10 @@ module Timekeeping
           end
         end
 
-        def validate_scenario_header!(scenario, path)
+        def validate_scenario_header!(scenario, path, allowed_codes:)
           require_boolean!(scenario["passed"], "#{path}.passed")
-          require_scenario_status!(scenario["status"], "#{path}.status")
-          require_slug!(scenario["code"], "#{path}.code")
-        end
-
-        def validate_live_activation_ready_consistency!(body)
-          return unless body["live_activation_ready"] == true
-
-          checks = body["readiness_checks"]
-          proof = body["rehearsal_proof"]
-          scenarios = proof["scenarios"]
-          fence_check = checks["period_ownership_fence_ready"]
-          side_effects = scenarios["zero_persisted_side_effects"]
-
-          checks_ok = checks.values.all? { |check| check["passed"] == true }
-          fence_live = fence_check["fence_installed"] == true &&
-            fence_check["fence_state"] == "native_active" &&
-            fence_check["activation_generation"].is_a?(Integer) &&
-            fence_check["activation_generation"].positive?
-          scenarios_ok = scenarios.values.all? { |sc| sc["passed"] == true && sc["status"] == "passed" }
-          rollback_ok = proof["savepoint_rolled_back"] == true &&
-            side_effects["table_diff_count"] == 0 &&
-            side_effects["outbound_mail_delta"] == 0 &&
-            side_effects["enqueued_job_delta"] == 0 &&
-            side_effects["transaction_depth_restored"] == true
-
-          unless checks_ok && fence_live && proof["fence_mode"] == "live_p3_16_fence" &&
-              proof["passed"] == true && scenarios_ok && rollback_ok
-            raise InvalidPacketError.new(
-              "live_activation_ready_inconsistent",
-              "live_activation_ready cannot be true unless all readiness gates, live p3.16 native_active fence, all rehearsal scenarios, and clean savepoint rollback passed."
-            )
-          end
+          require_enum!(scenario["status"], SCENARIO_STATUSES, "#{path}.status")
+          require_enum!(scenario["code"], allowed_codes, "#{path}.code")
         end
 
         def validate_payment_owners!(owners)
@@ -693,13 +788,12 @@ module Timekeeping
               path: path
             )
             require_pattern!(entry["obligation_id"], OBLIGATION_ID_PATTERN, "#{path}.obligation_id")
-            unless OBLIGATION_TYPES.include?(entry["obligation_type"])
-              raise InvalidPacketError.new("payment_owners_invalid", "#{path}.obligation_type is unsupported.")
-            end
+            require_enum!(entry["obligation_type"], OBLIGATION_TYPES, "#{path}.obligation_type")
             require_positive_int!(entry["record_id"], "#{path}.record_id")
-            unless PAYMENT_OWNERS.include?(entry["owner"])
-              raise InvalidPacketError.new("payment_owner_invalid", "#{path}.owner must record a single valid payment owner.")
+            unless entry["obligation_id"] == "#{entry['obligation_type']}:#{entry['record_id']}"
+              raise InvalidPacketError.new("payment_owners_invalid", "#{path}.obligation_id must match obligation_type and record_id.")
             end
+            require_enum!(entry["owner"], PAYMENT_OWNERS, "#{path}.owner")
             unless entry["paying_path_count"] == 1
               raise InvalidPacketError.new("payment_owner_invalid", "#{path}.paying_path_count must equal 1.")
             end
@@ -710,10 +804,11 @@ module Timekeeping
             paths.each_with_index do |paying_path, path_idx|
               p_path = "#{path}.paying_paths[#{path_idx}]"
               require_exact_keys!(paying_path, %w[owner path_kind path_id], path: p_path)
-              unless PAYMENT_OWNERS.include?(paying_path["owner"])
-                raise InvalidPacketError.new("payment_owner_invalid", "#{p_path}.owner is invalid.")
+              require_enum!(paying_path["owner"], PAYMENT_OWNERS, "#{p_path}.owner")
+              unless paying_path["owner"] == entry["owner"]
+                raise InvalidPacketError.new("payment_owner_contradiction", "#{p_path}.owner contradicts #{path}.owner.")
               end
-              require_slug!(paying_path["path_kind"], "#{p_path}.path_kind")
+              require_enum!(paying_path["path_kind"], PAYING_PATH_KINDS, "#{p_path}.path_kind")
               require_pattern!(paying_path["path_id"], PATH_ID_PATTERN, "#{p_path}.path_id")
             end
             require_optional_positive_int!(entry["pay_period_id"], "#{path}.pay_period_id") if entry.key?("pay_period_id")
@@ -723,6 +818,146 @@ module Timekeeping
               raise InvalidPacketError.new("duplicate_payment_owner_entry", "payment_owners contains a duplicate obligation_id.")
             end
             seen_ids << entry["obligation_id"]
+          end
+        end
+
+        def reconcile_payment_owners!(owners, unique_check)
+          unless unique_check["unowned_obligation_ids"].size == unique_check["unowned_count"] &&
+              unique_check["doubly_owned_obligation_ids"].size == unique_check["doubly_owned_count"]
+            raise InvalidPacketError.new("payment_owners_count_mismatch", "unique_payment_owners ID lists do not match declared counts.")
+          end
+
+          declared_sum = unique_check["uniquely_owned_count"] + unique_check["unowned_count"] + unique_check["doubly_owned_count"]
+          unless declared_sum == unique_check["total_obligations"]
+            raise InvalidPacketError.new("payment_owners_count_mismatch", "unique_payment_owners counts do not sum to total_obligations.")
+          end
+
+          unless owners.size == unique_check["uniquely_owned_count"]
+            raise InvalidPacketError.new("payment_owners_count_mismatch", "payment_owners length does not match uniquely_owned_count.")
+          end
+
+          actual_legacy = owners.count { |entry| entry["owner"] == "legacy_last_payroll" }
+          actual_native = owners.count { |entry| entry["owner"] == "native_payroll" }
+          unless actual_legacy == unique_check["legacy_last_payroll_count"] &&
+              actual_native == unique_check["native_payroll_count"]
+            raise InvalidPacketError.new("payment_owners_count_mismatch", "payment_owners split does not match declared legacy/native counts.")
+          end
+
+          if unique_check["passed"] == true &&
+              (unique_check["unowned_count"] != 0 || unique_check["doubly_owned_count"] != 0 || owners.size != unique_check["total_obligations"])
+            raise InvalidPacketError.new("payment_owners_count_mismatch", "unique_payment_owners cannot pass with unowned, doubly-owned, or missing payment_owners entries.")
+          end
+        end
+
+        def validate_live_activation_ready_consistency!(body)
+          return unless body["live_activation_ready"] == true
+
+          checks = body["readiness_checks"]
+          proof = body["rehearsal_proof"]
+          scenarios = proof["scenarios"]
+          effective_date = Date.iso8601(body["native_effective_on"])
+
+          pinning = checks["release_and_date_pinning"]
+          spanning = checks["no_boundary_spanning_pay_periods"]
+          shifts = checks["no_open_native_shifts"]
+          clock_ready = checks["phone_clock_and_kiosk_readiness"]
+          fence_check = checks["period_ownership_fence_ready"]
+          owners_check = checks["unique_payment_owners"]
+
+          pinning_ok = pinning["passed"] == true &&
+            pinning["code"] == "ok" &&
+            pinning["company_active"] == true &&
+            pinning["company_operating"] == true &&
+            pinning["company_practice_copy"] == false &&
+            pinning["payroll_release_sha"] == body["payroll_release_sha"] &&
+            pinning["external_release_sha"] == body["external_release_sha"] &&
+            pinning["native_effective_on"] == body["native_effective_on"] &&
+            pinning["shadow_report_sha256"] == body["shadow_report_sha256"] &&
+            pinning["shadow_unexplained_diff_count"] == 0
+
+          boundary_ok = spanning["passed"] == true && spanning["spanning_pay_period_count"] == 0 &&
+            shifts["passed"] == true && shifts["open_shift_count"] == 0
+
+          clock_ready_ok = clock_ready["passed"] == true &&
+            clock_ready["blockers"].empty? &&
+            clock_ready["phone_clock_allowed_for_company"] == true &&
+            clock_ready["phone_clock_switch_open"] == true &&
+            clock_ready["employee_portal_enabled"] == true &&
+            clock_ready["boundary_date_unlocked"] == true &&
+            clock_ready["eligible_phone_clock_worker_count"].positive? &&
+            clock_ready["active_site_count"].positive? &&
+            clock_ready["usable_kiosk_device_count"].positive? &&
+            clock_ready["active_kiosk_worker_count"].positive?
+
+          fence_ok = fence_check["passed"] == true &&
+            fence_check["fence_installed"] == true &&
+            fence_check["fence_state"] == "native_active" &&
+            fence_check["activation_generation"].is_a?(Integer) &&
+            fence_check["activation_generation"].positive? &&
+            fence_check["fence_native_effective_on"] == body["native_effective_on"]
+
+          owners_ok = owners_check["passed"] == true &&
+            owners_check["unowned_count"] == 0 &&
+            owners_check["doubly_owned_count"] == 0
+
+          phone_kiosk = scenarios["phone_and_kiosk_boundary_acceptance"]
+          phone = phone_kiosk["phone"]
+          kiosk = phone_kiosk["kiosk"]
+          phone_kiosk_ok = phone_kiosk["passed"] == true && phone_kiosk["status"] == "passed" &&
+            phone.is_a?(Hash) && phone["passed"] == true && phone["status_code"] == 201 &&
+            phone["duplicate_replayed"] == true && phone["conflicting_payload_status"] == 409 &&
+            Date.iso8601(phone["work_date"]) >= effective_date &&
+            kiosk.is_a?(Hash) && kiosk["passed"] == true && kiosk["status_code"] == 201 &&
+            kiosk["duplicate_replayed"] == true && kiosk["conflicting_payload_status"] == 409 &&
+            Date.iso8601(kiosk["work_date"]) >= effective_date
+
+          retired = scenarios["retired_external_path_refusal"]
+          retired_ok = retired["passed"] == true && retired["status"] == "passed" &&
+            retired["expected_refusal_code"] == "period_owned_by_native_timekeeping" &&
+            retired["new_period_write_refused"] == true && retired["new_period_write_status"] == 409 &&
+            retired["spanning_write_refused"] == true && retired["spanning_write_status"] == 409 &&
+            retired["legacy_period_allowed"] == true && retired["zero_external_writes"] == true
+
+          delayed = scenarios["delayed_external_event_recovery"]
+          native_ev = delayed["native_period_delayed_event"]
+          legacy_ev = delayed["legacy_period_delayed_event"]
+          delayed_ok = delayed["passed"] == true && delayed["status"] == "passed" &&
+            native_ev.is_a?(Hash) && native_ev["passed"] == true && native_ev["status"] == "passed" &&
+            native_ev["rejected_fail_closed"] == true && native_ev["status_code"] == 409 &&
+            native_ev["refusal_code"] == "period_owned_by_native_timekeeping" &&
+            native_ev["zero_payroll_mutation"] == true &&
+            legacy_ev.is_a?(Hash) && legacy_ev["passed"] == true && legacy_ev["status"] == "passed" &&
+            legacy_ev["receiver_exercised"] == true && legacy_ev["first_delivery_created"] == true &&
+            legacy_ev["duplicate_delivery_replayed_idempotently"] == true &&
+            legacy_ev["conflicting_replay_status"] == 409
+
+          dup_stale = scenarios["duplicate_and_stale_request_fencing"]
+          dup_stale_ok = dup_stale["passed"] == true && dup_stale["status"] == "passed" &&
+            dup_stale["activation_generation"].is_a?(Integer) && dup_stale["activation_generation"].positive? &&
+            dup_stale["duplicate_replay_replayed"] == true &&
+            dup_stale["conflicting_payload_status"] == 409 &&
+            dup_stale["stale_generation_status"] == 409 &&
+            dup_stale["stale_generation_code"] == "stale_fence_generation"
+
+          obligations_sc = scenarios["pending_obligations_invariant"]
+          obligations_ok = obligations_sc["passed"] == true && obligations_sc["status"] == "passed" &&
+            obligations_sc["unowned_count"] == 0 && obligations_sc["doubly_owned_count"] == 0 &&
+            obligations_sc["preexisting_owners_preserved"] == true
+
+          side_effects = scenarios["zero_persisted_side_effects"]
+          rollback_ok = proof["savepoint_rolled_back"] == true &&
+            side_effects["passed"] == true && side_effects["status"] == "passed" &&
+            side_effects["table_diff_count"] == 0 && side_effects["table_diffs"].empty? &&
+            side_effects["outbound_mail_delta"] == 0 && side_effects["enqueued_job_delta"] == 0 &&
+            side_effects["transaction_depth_restored"] == true
+
+          unless pinning_ok && boundary_ok && clock_ready_ok && fence_ok && owners_ok &&
+              proof["fence_mode"] == "live_p3_16_fence" && proof["passed"] == true &&
+              phone_kiosk_ok && retired_ok && delayed_ok && dup_stale_ok && obligations_ok && rollback_ok
+            raise InvalidPacketError.new(
+              "live_activation_ready_inconsistent",
+              "live_activation_ready cannot be true unless all readiness gates, live p3.16 native_active fence, all nested rehearsal outcomes, shadow unexplained_diff == 0, and clean savepoint rollback passed."
+            )
           end
         end
 
@@ -788,28 +1023,22 @@ module Timekeeping
           raise InvalidPacketError.new("field_invalid", "#{field} must be an array of positive integers.")
         end
 
-        def require_slug!(value, field)
-          return if value.is_a?(String) && value.match?(SLUG_PATTERN)
+        def require_enum!(value, allowlist, field)
+          return if value.is_a?(String) && allowlist.include?(value)
 
-          raise InvalidPacketError.new("field_invalid", "#{field} must be a closed-vocabulary snake_case code.")
+          raise InvalidPacketError.new("field_enum_invalid", "#{field} must be one of the closed-vocabulary allowlisted values.")
         end
 
-        def require_slug_array!(value, field)
-          return if value.is_a?(Array) && value.all? { |item| item.is_a?(String) && item.match?(SLUG_PATTERN) }
+        def require_enum_array!(value, allowlist, field)
+          return if value.is_a?(Array) && value.all? { |item| item.is_a?(String) && allowlist.include?(item) }
 
-          raise InvalidPacketError.new("field_invalid", "#{field} must be an array of snake_case codes.")
+          raise InvalidPacketError.new("field_enum_invalid", "#{field} must be an array of allowlisted codes.")
         end
 
         def require_obligation_id_array!(value, field)
           return if value.is_a?(Array) && value.all? { |item| item.is_a?(String) && item.match?(OBLIGATION_ID_PATTERN) }
 
           raise InvalidPacketError.new("field_invalid", "#{field} must be an array of obligation IDs.")
-        end
-
-        def require_scenario_status!(value, field)
-          return if SCENARIO_STATUSES.include?(value)
-
-          raise InvalidPacketError.new("field_invalid", "#{field} must be a supported scenario status.")
         end
 
         def require_pattern!(value, pattern, field)
