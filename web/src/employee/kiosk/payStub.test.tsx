@@ -4,7 +4,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KioskScreen } from '../kiosk';
-import { KIOSK_DEVICE_TOKEN_STORAGE_KEY, kioskApi, KioskApiError, type KioskSessionResponse, type KioskWorker } from '../kiosk-api';
+import { KIOSK_DEVICE_TOKEN_STORAGE_KEY, kioskApi, KioskApiError, KioskNetworkError, type KioskSessionResponse, type KioskWorker } from '../kiosk-api';
 import { INPUT_LOCK_MS } from './tapGuard';
 
 const FAKE_TIMERS: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] };
@@ -97,12 +97,29 @@ describe('pay stub request (#880)', () => {
     expect(document.querySelector('[data-kiosk-notice]')?.textContent).toContain('You already asked.');
   });
 
+  it('does not claim the request failed when the connection dropped before an answer', async () => {
+    await boot(session());
+    vi.spyOn(kioskApi, 'requestStatement').mockRejectedValue(new KioskNetworkError('Network request failed', false));
+    fireEvent.click(payStubButton()!);
+    await flush();
+    const notice = document.querySelector('[data-kiosk-notice]')?.textContent ?? '';
+    expect(notice).toContain("We aren't sure your request went through.");
+    expect(notice).toContain('Try again, or ask the office.');
+    expect(notice).not.toContain('did not go through');
+    // Retry stays available.
+    expect(payStubButton()?.hasAttribute('disabled')).toBe(false);
+  });
+
   it('says so when the daily limit is reached, and is absent where the company has it off', async () => {
     await boot(session());
     vi.spyOn(kioskApi, 'requestStatement').mockRejectedValue(new KioskApiError('Limited', 429, 'statement_send_limited'));
     fireEvent.click(payStubButton()!);
     await flush();
-    expect(document.querySelector('[data-kiosk-notice]')?.textContent).toContain('You asked a lot today.');
+    const limited = document.querySelector('[data-kiosk-notice]')?.textContent ?? '';
+    expect(limited).toContain('You asked a lot today.');
+    // A refused request is not followed up by the office.
+    expect(limited).not.toMatch(/follow up/i);
+    expect(limited).toContain('Ask the office');
     cleanup();
     vi.useRealTimers();
     vi.restoreAllMocks();

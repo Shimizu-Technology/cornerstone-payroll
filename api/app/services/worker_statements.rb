@@ -17,6 +17,13 @@ module WorkerStatements
   USES_PER_LINK = 3
   # Offered to senders: the newest statements with a posted PDF.
   SENDABLE_LIMIT = 12
+  # Newest-first pages read while collecting that many; stops a worker with a
+  # very long history of PDF-less checks from scanning forever.
+  SENDABLE_MAX_PAGES = 25
+  # A send saves its link as pending, then emails it after the commit. If the
+  # process dies in between, the next send or dismissal for that worker marks
+  # a pending link older than this failed and carries on.
+  PENDING_RESERVATION_TTL = 5.minutes
   STATEMENT_ID = /\A(?:qb-)?[1-9]\d{0,18}\z/
   POSITIVE_ID = /\A[1-9]\d{0,18}\z/
   REASON_MAX = 500
@@ -140,11 +147,25 @@ module WorkerStatements
     EmployeeStatements.new(context: Context.new(company_id: company_id, employee_id: employee_id))
   end
 
-  # The newest statements with a PDF that can be sent, newest first.
+  # The newest statements with a PDF that can be sent, newest first. The
+  # limit applies after the PDF check, so a run of older PDF-less checks on
+  # the first page can't hide a sendable stub on the next one.
   def sendable(company_id, employee_id, limit: SENDABLE_LIMIT)
     statements = statements_for(company_id, employee_id)
-    statements.page(page: 1).statements.lazy.reject(&:withdrawn?)
-      .filter_map { |statement| entry_for(statements, statement) }.first(limit)
+    entries = []
+    page_number = 1
+    while page_number && page_number <= SENDABLE_MAX_PAGES && entries.size < limit
+      page = statements.page(page: page_number)
+      page.statements.each do |statement|
+        next if statement.withdrawn?
+
+        entry = entry_for(statements, statement)
+        entries << entry if entry
+        break if entries.size >= limit
+      end
+      page_number = page.next_page
+    end
+    entries
   end
 
   # nil unless the id is one of this worker's statements with a current PDF.

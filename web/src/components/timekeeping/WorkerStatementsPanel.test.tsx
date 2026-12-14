@@ -83,6 +83,27 @@ describe('WorkerStatementsPanel (#880)', () => {
     expect(await within(chooser).findByText('This pay stub has already been emailed 3 times today. Try again tomorrow.')).toBeTruthy();
   });
 
+  it("never shows one worker's late error in another worker's chooser", async () => {
+    let failAna: (error: Error) => void = () => undefined;
+    statementsApi.getWorker.mockImplementation((id: string) => (
+      id === '5' ? new Promise((_resolve, reject) => { failAna = reject; }) : Promise.resolve(KAI)
+    ));
+    renderPanel(statementsApi);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose a pay stub for Ana Cruz' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Choose a pay stub for Kai Reyes' }));
+    const chooser = await screen.findByRole('dialog');
+    expect(await within(chooser).findByRole('button', { name: 'Send the Nov 27, 2026 pay stub' })).toBeTruthy();
+
+    failAna(new ApiError("Ana Cruz's pay stubs did not load.", 500));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(within(chooser).queryByText(/Ana Cruz/)).toBeNull();
+    expect(within(chooser).queryByRole('alert')).toBeNull();
+  });
+
   it('says pay stub sending is unavailable where pay stub links are switched off', async () => {
     statementsApi.getHelp.mockRejectedValue(new ApiError('off', 404));
     renderPanel(statementsApi);

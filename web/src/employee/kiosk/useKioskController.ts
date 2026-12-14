@@ -772,12 +772,13 @@ export function useKioskController({
           timeOut(false);
           return;
         }
-        send({
-          type: 'NOTICE',
-          notice: code === 'statement_send_limited'
-            ? { tone: 'info', titleKey: 'notice.payStubLimited.t', bodyKey: 'notice.payStubLimited.b' }
-            : { tone: 'err', titleKey: 'notice.payStubFailed.t', bodyKey: 'notice.generic.b' },
-        });
+        // A dropped connection is not a refusal: the office may or may not have the request.
+        const notice = code === 'statement_send_limited'
+          ? { tone: 'info' as const, titleKey: 'notice.payStubLimited.t' as const, bodyKey: 'notice.payStubLimited.b' as const }
+          : err instanceof KioskNetworkError
+            ? { tone: 'info' as const, titleKey: 'notice.payStubUnconfirmed.t' as const, bodyKey: 'notice.payStubUnconfirmed.b' as const }
+            : { tone: 'err' as const, titleKey: 'notice.payStubFailed.t' as const, bodyKey: 'notice.generic.b' as const };
+        send({ type: 'NOTICE', notice });
       })
       .finally(() => {
         payStubInFlightRef.current = false;
