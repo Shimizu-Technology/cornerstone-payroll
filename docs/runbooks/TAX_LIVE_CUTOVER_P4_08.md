@@ -123,9 +123,18 @@ Add `org.tax_practice` to the existing `OrganizationEntitlement` list
 **Include `org.firm_ops` alongside `org.tax_practice`.** This applies when you
 assign `OrganizationEntitlement` for the first time and whenever you update
 `enabled_module_keys` for a firm already using Firm Operations (open invoices,
-draft transmittals, Client profitability settings). Omitting it turns Firm
-Operations off for work in use. Read the `dry_run: true` preview first and
-confirm nothing in use will be turned off before you apply.
+draft transmittals, Client profitability settings). First-time assignments
+default to `advisory` mode, which still permits access, while enforced
+entitlements block or turn off omitted modules; in either mode, read the
+`dry_run: true` preview first and confirm nothing in use will be turned off
+before you apply.
+
+**Check for pre-existing clearance first.** Before staging Step 2 entitlements
+and the Step 6 portal host label, check
+`OrganizationComplianceClearance.active_for?(organization, "tax_practice_counsel")`.
+If a valid clearance already exists, the clearance-only activation lock below
+will not be in effect once Steps 2 and 6 are staged: confirm `#1313` and all
+access holds are verified before proceeding.
 
 **Undo** after closing dependent switches by restoring the previous list.
 
@@ -212,7 +221,9 @@ clearance is still held, read the readiness for all three Tax switches
 `org.tax_practice.public_intake`). Each must report `on: false`,
 `entitled: true`, `permitted: true` and `ready: false`, blocked **only** by
 `tax_practice_counsel_clearance`. Any other failing check means staging is
-incomplete: fix it before the window.
+incomplete: fix it before the window. (If a valid clearance already existed
+before staging, confirm `on: false` and all other checks pass, and verify the
+access holds and `#1313` are enforced before leaving the switches reachable.)
 
 ## Before the window · timekeeping and #841, no downtime
 
@@ -295,12 +306,15 @@ or the staff holds are in place. Holding clearance until now keeps a hard
 staging. If a valid clearance already exists, that lock is not in effect:
 confirm the holds before leaving the switches reachable.
 
-Verify the firm's approval reference. An active `super_admin` with
-`:manage_platform` records the `OrganizationComplianceClearance` through
+Verify the firm's approval reference. If a valid active
+`tax_practice_counsel` clearance already exists, preserve it, record its ID and
+skip `grant!` (the service rejects duplicate active grants for the same kind).
+Otherwise, an active `super_admin` with `:manage_platform` records the
+`OrganizationComplianceClearance` through
 `OrganizationComplianceClearanceService.grant!(organization, kind: "tax_practice_counsel", actor: actor, reason: reason, session_claims: claims)`.
 Both grant and revoke require the admin's own fresh MFA, with no Clerk `act`
 or View-As. Let the admin controller supply the verified claims. Confirm an
-active record and save its ID. Preserve any valid existing clearance.
+active record and save its ID.
 
 **Undo** only the new grant after closing the Tax switches, using
 `OrganizationComplianceClearanceService.revoke!(organization, clearance_id: clearance_id, actor: actor, reason: reason, session_claims: claims)`.
