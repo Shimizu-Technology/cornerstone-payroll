@@ -145,6 +145,34 @@ RSpec.describe PayrollReminderService do
       expect(logs.sole.skipped_recipients).to eq("not_needed" => [], "removed" => [ "backup@example.com" ])
     end
 
+    # Round 7: reminders turned off mid-sweep stop the remaining sends.
+    it "skips later recipients once reminders are turned off mid-sweep" do
+      config.update!(recipients: [ "payroll-team@example.com", "backup@example.com" ])
+      allow(Resend::Emails).to receive(:send) do |payload, **options|
+        sent << payload.merge(options)
+        config.update_columns(enabled: false)
+      end
+      run_at(guam.local(2026, 12, 3, 8))
+
+      expect(cutoff_emails.map { |email| email[:to] }).to eq([ "payroll-team@example.com" ])
+      expect(logs.sole.skipped_recipients).to eq("not_needed" => [], "removed" => [ "backup@example.com" ])
+    end
+
+    # Round 7: each email is rendered from the period's alert at send time.
+    it "renders each email from the period's current alert" do
+      run = second_half_run
+      config.update!(recipients: [ "payroll-team@example.com", "backup@example.com" ])
+      allow(Resend::Emails).to receive(:send) do |payload, **options|
+        sent << payload.merge(options)
+        publish!(run, delivery: "rejected") if sent.size == 1
+      end
+      run_at(guam.local(2026, 12, 3, 8))
+
+      first, second = cutoff_emails
+      expect(first[:html]).not_to include("didn't accept")
+      expect(second[:html]).to include("didn't accept")
+    end
+
     # Round 6 item 2: one address is sent once, whatever its case or spacing.
     it "sends once to an address listed twice" do
       config.update_columns(recipients: [ "payroll-team@example.com", "Payroll-Team@Example.com ", "PAYROLL-TEAM@example.com" ])

@@ -397,20 +397,23 @@ class PayrollReminderService
       end
       return unless log
 
-      cutoff = Time.iso8601(alert[:cutoff_at]).in_time_zone(PayrollBusinessClock::TIME_ZONE)
-      subject = pay_period_not_ready_subject(company, alert, cutoff)
-      html = pay_period_not_ready_html(company: company, alert: alert, cutoff: cutoff)
       recipients.each do |email|
-        # Readiness and recipients can change while earlier sends are in flight.
-        unless period_still_warns?(company, cycle)
+        # Readiness, recipients and the reminder switch can change while
+        # earlier sends are in flight, so each send uses a fresh alert.
+        current = current_alert(company, cycle)
+        unless current
           record_outcome(log, "skipped_not_needed", email)
           next
         end
-        unless normalized_recipients(config.reload).include?(email)
+        config.reload
+        unless config.enabled? && normalized_recipients(config).include?(email)
           record_outcome(log, "skipped_removed", email)
           next
         end
 
+        cutoff = Time.iso8601(current[:cutoff_at]).in_time_zone(PayrollBusinessClock::TIME_ZONE)
+        subject = pay_period_not_ready_subject(company, current, cutoff)
+        html = pay_period_not_ready_html(company: company, alert: current, cutoff: cutoff)
         _email, response = deliver_to_recipients(config, subject, html, log: log, recipients: [ email ],
           reminder_date: "#{cycle[:start_date].iso8601}_#{cycle[:end_date].iso8601}").first
         # Staging capture or suppression sends nothing, so it isn't delivered.
@@ -437,8 +440,9 @@ class PayrollReminderService
       allowed_recipients(config).map { |email| email.to_s.strip.downcase }.uniq
     end
 
-    def period_still_warns?(company, cycle)
-      PayPeriodReadiness::Check.new(company.reload).alerts.any? do |alert|
+    # The period's alert as of now, or nil once the period no longer warns.
+    def current_alert(company, cycle)
+      PayPeriodReadiness::Check.new(company.reload).alerts.find do |alert|
         alert[:start_date] == cycle[:start_date].iso8601 && alert[:end_date] == cycle[:end_date].iso8601
       end
     end
