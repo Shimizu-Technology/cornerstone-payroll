@@ -539,6 +539,7 @@ RSpec.describe OrganizationCompanyTransfer, "concurrent transfers between existi
         email: "lock-admin-#{token}@example.test")
     end
     @workers = []
+    @gates = []
 
     allow(OrganizationLock).to receive(:acquire!).and_wrap_original do |original, organization, **options|
       result = original.call(organization, **options)
@@ -553,7 +554,14 @@ RSpec.describe OrganizationCompanyTransfer, "concurrent transfers between existi
   end
 
   after do
+    @gates.each { |gate| gate[:release] << true }
     @workers.each { |thread| thread.join(10) }
+    @workers.each do |thread|
+      next unless thread.alive?
+
+      thread.kill
+      thread.join(5)
+    end
     TenantScope.as_system(reason: "Remove demo transfer concurrency fixtures") do
       org_ids = [ @first_org, @second_org ].compact.map(&:id)
       company_ids = Array(@companies).map(&:id)
@@ -570,7 +578,7 @@ RSpec.describe OrganizationCompanyTransfer, "concurrent transfers between existi
   end
 
   def new_gate
-    { held: Queue.new, release: Queue.new, paused: false }
+    { held: Queue.new, release: Queue.new, paused: false }.tap { |gate| @gates << gate }
   end
 
   # Starts a transfer on its own connection and returns [thread, backend pid].
@@ -607,11 +615,14 @@ RSpec.describe OrganizationCompanyTransfer, "concurrent transfers between existi
   it "queues opposite-direction transfers instead of deadlocking" do
     gate = new_gate
     forward, = start_transfer(@companies[1], from: @first_org, to: @second_org, gate: gate)
-    Timeout.timeout(10) { gate[:held].pop }
-    backward, backward_pid = start_transfer(@companies[3], from: @second_org, to: @first_org)
+    begin
+      Timeout.timeout(10) { gate[:held].pop }
+      backward, backward_pid = start_transfer(@companies[3], from: @second_org, to: @first_org)
 
-    wait_for_lock_wait(backward_pid)
-    gate[:release] << true
+      wait_for_lock_wait(backward_pid)
+    ensure
+      gate[:release] << true
+    end
     results = [ forward, backward ].map { |thread| Timeout.timeout(20) { thread.value } }
 
     expect(results).to eq([ :ok, :ok ])
@@ -623,11 +634,14 @@ RSpec.describe OrganizationCompanyTransfer, "concurrent transfers between existi
     mover = @companies[1]
     gate = new_gate
     first, = start_transfer(mover, from: @first_org, to: @second_org, gate: gate, commit: true)
-    Timeout.timeout(10) { gate[:held].pop }
-    second, second_pid = start_transfer(mover, from: @first_org, to: @second_org)
+    begin
+      Timeout.timeout(10) { gate[:held].pop }
+      second, second_pid = start_transfer(mover, from: @first_org, to: @second_org)
 
-    wait_for_lock_wait(second_pid)
-    gate[:release] << true
+      wait_for_lock_wait(second_pid)
+    ensure
+      gate[:release] << true
+    end
 
     expect(Timeout.timeout(20) { first.value }).to eq(:ok)
     stale = Timeout.timeout(20) { second.value }
