@@ -221,16 +221,19 @@ module ModuleSwitch
     end
 
     # Whether any company has the key open and effective (display and readiness
-    # checks only). A real company's Phone clock rows count only with go-live
-    # results, so a pre-GA row doesn't; whether a rehearsal row still counts is
-    # per company and left to the readers that know the company.
+    # checks only). A real company's Phone clock rows count under the same rules as
+    # #on?: with go-live results, and for a rehearsal row only while the rehearsal
+    # conditions hold for its company (see #inert_activation?).
     def any_open?(key)
       raise Invalid, "Unknown module key" unless KEYS.include?(key)
       return CompanyModuleSwitch.open.where(key: key).exists? unless key == PHONE_CLOCK_KEY
 
       open_rows = CompanyModuleSwitch.open.where(key: key).joins(:company)
-      open_rows.where(companies: { demo: true }).exists? ||
-        open_rows.where(companies: { demo: false }).phone_clock_go_live_ready.exists?
+      return true if open_rows.where(companies: { demo: true }).exists?
+
+      open_rows.where(companies: { demo: false }).phone_clock_go_live_ready.includes(:company).any? do |activation|
+        !inert_activation?(activation.company, activation)
+      end
     end
 
     # A real company's open Phone clock row counts only if it carries the

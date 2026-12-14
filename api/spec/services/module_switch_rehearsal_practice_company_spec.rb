@@ -186,14 +186,41 @@ RSpec.describe ModuleSwitch do
       expect(described_class.on?(company, phone_clock)).to be(true)
     end
 
-    it "stops counting when the company stops being the practice company, goes inactive or its organization does" do
+    # Every reader answers the same: the row counts only while all the rehearsal conditions hold.
+    def counting?
+      [ described_class.on?(company, phone_clock), described_class.any_open?(phone_clock),
+        Timekeeping::KioskLookupKey.required_versions.any? ]
+    end
+
+    it "counts for every reader while the rehearsal conditions hold" do
+      expect(counting?).to eq([ true, true, true ])
+    end
+
+    it "stops counting for every reader when the rehearsal conditions no longer hold" do
+      refusing_envs.each do |name, env|
+        with_env(env)
+        expect(counting?).to eq([ false, false, false ]), name
+      end
+      with_env(rehearsal)
+      expect(counting?).to eq([ true, true, true ])
+    end
+
+    it "stops counting for every reader when the company stops being the practice company" do
       ClientProfitabilitySetting.for(organization).tap { |setting| setting.practice_company = other_practice }.save!
-      expect(described_class.on?(company, phone_clock)).to be(false)
+      expect(counting?).to eq([ false, false, false ])
 
       ClientProfitabilitySetting.for(organization).tap { |setting| setting.practice_company = company }.save!
-      expect(described_class.on?(company, phone_clock)).to be(true)
+      expect(counting?).to eq([ true, true, true ])
+    end
+
+    it "stops counting for every reader when the organization is suspended" do
       organization.update_columns(status: "suspended")
-      expect(described_class.on?(company, phone_clock)).to be(false)
+      expect(counting?).to eq([ false, false, false ])
+    end
+
+    it "stops counting for every reader when the company is deactivated" do
+      TenantScope.as_system(reason: "Spec: deactivate the practice company") { company.update_columns(active: false) }
+      expect(counting?).to eq([ false, false, false ])
     end
 
     it "is replaced cleanly by an ordinary turn-on once the rehearsal conditions stop holding" do
