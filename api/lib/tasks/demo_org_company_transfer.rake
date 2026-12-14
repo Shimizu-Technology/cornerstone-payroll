@@ -67,45 +67,49 @@ namespace :operations do
     task transfer_company: :environment do
       task_helper = DemoOrgCompanyTransferTask
       begin
-        dry_run = task_helper.dry_run!
-        company_id = task_helper.id!("COMPANY_ID")
-        destination_id = task_helper.id!("DESTINATION_ORGANIZATION_ID")
-        actor_id = task_helper.id!("ACTOR_ID")
-        expected_source_id = task_helper.id!("EXPECTED_SOURCE_ORGANIZATION_ID", required: !dry_run)
-      rescue task_helper::InvalidInput => e
-        task_helper.fail!("invalid_input", input: e.message)
-      end
-
-      result = TenantScope.as_system(reason: "Demo organization company transfer") do
-        actor = User.find_by(id: actor_id)
-        next [ :fail, "actor_not_active_super_admin" ] unless actor&.super_admin? && actor.active?
-
-        company = Company.find_by(id: company_id)
-        destination = Organization.find_by(id: destination_id)
-        next [ :fail, "not_found" ] unless company && destination
-
-        transfer = OrganizationCompanyTransfer.new(company: company, destination_organization: destination)
-        preview = transfer.preview
-        next [ :blocked, task_helper.summary(preview, status: "blocked") ] if preview.fetch(:blockers).any?
-        next [ :ok, task_helper.summary(preview, status: "ready") ] if dry_run
-
-        Current.set(user: actor) do
-          transfer.transfer!(expected_source_organization_id: expected_source_id, actor: actor)
+        begin
+          dry_run = task_helper.dry_run!
+          company_id = task_helper.id!("COMPANY_ID")
+          destination_id = task_helper.id!("DESTINATION_ORGANIZATION_ID")
+          actor_id = task_helper.id!("ACTOR_ID")
+          expected_source_id = task_helper.id!("EXPECTED_SOURCE_ORGANIZATION_ID", required: !dry_run)
+        rescue task_helper::InvalidInput => e
+          task_helper.fail!("invalid_input", input: e.message)
         end
-        [ :ok, task_helper.summary(preview, status: "transferred") ]
-      rescue OrganizationCompanyTransfer::Conflict => e
-        [ :fail, "conflict", { issue_codes: OrganizationCompanyTransfer.issue_codes(e.message) } ]
-      rescue ActiveRecord::RecordInvalid
-        [ :fail, "record_invalid" ]
-      end
 
-      outcome, payload, detail = result
-      case outcome
-      when :ok then puts JSON.generate(payload)
-      when :blocked
-        puts JSON.generate(payload)
-        task_helper.fail!("blocked", blocker_codes: payload.fetch(:blocker_codes))
-      else task_helper.fail!(payload, detail || {})
+        result = TenantScope.as_system(reason: "Demo organization company transfer") do
+          actor = User.find_by(id: actor_id)
+          next [ :fail, "actor_not_active_super_admin" ] unless actor&.super_admin? && actor.active?
+
+          company = Company.find_by(id: company_id)
+          destination = Organization.find_by(id: destination_id)
+          next [ :fail, "not_found" ] unless company && destination
+
+          transfer = OrganizationCompanyTransfer.new(company: company, destination_organization: destination)
+          preview = transfer.preview
+          next [ :blocked, task_helper.summary(preview, status: "blocked") ] if preview.fetch(:blockers).any?
+          next [ :ok, task_helper.summary(preview, status: "ready") ] if dry_run
+
+          Current.set(user: actor) do
+            transfer.transfer!(expected_source_organization_id: expected_source_id, actor: actor)
+          end
+          [ :ok, task_helper.summary(preview, status: "transferred") ]
+        rescue OrganizationCompanyTransfer::Conflict => e
+          [ :fail, "conflict", { issue_codes: OrganizationCompanyTransfer.issue_codes(e.message) } ]
+        rescue ActiveRecord::RecordInvalid
+          [ :fail, "record_invalid" ]
+        end
+
+        outcome, payload, detail = result
+        case outcome
+        when :ok then puts JSON.generate(payload)
+        when :blocked
+          puts JSON.generate(payload)
+          task_helper.fail!("blocked", blocker_codes: payload.fetch(:blocker_codes))
+        else task_helper.fail!(payload, detail || {})
+        end
+      rescue StandardError => e
+        task_helper.fail!("unexpected_error", error_class: e.class.name)
       end
     end
   end

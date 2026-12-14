@@ -157,4 +157,22 @@ RSpec.describe "operations:demo_org:transfer_company" do
     end
     expect(company.reload.organization_id).to eq(source.id)
   end
+
+  it "sanitizes unexpected database errors without leaking exception messages" do
+    allow_any_instance_of(OrganizationCompanyTransfer)
+      .to receive(:preview)
+      .and_raise(ActiveRecord::StatementInvalid.new("PG::Error referencing #{invoice.invoice_number} and #{company.name}"))
+
+    out, err, status = run_task(base_env)
+
+    expect(status).not_to eq(0)
+    expect(out).to be_empty
+    expect(JSON.parse(err)).to eq(
+      "task" => "operations:demo_org:transfer_company",
+      "status" => "failed",
+      "error" => "unexpected_error",
+      "error_class" => "ActiveRecord::StatementInvalid"
+    )
+    expect_no_sensitive_text(out, err)
+  end
 end
