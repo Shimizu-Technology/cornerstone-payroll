@@ -57,7 +57,8 @@ module Timekeeping
       @batch.workers.each { |id, source| compare_worker(id, source) }
       @items.each do |item|
         worker = "P#{item.employee_id}"
-        @report.record(worker, "payroll_only_worker", false, item_id: item.id)
+        @report.record(worker, salaried_non_clocked?(item) ? "salaried_non_clocked_worker" : "payroll_only_worker", false,
+          item_id: item.id)
         @delivery.add(worker, item, nil)
       end
       @allocations.values.flatten.each { |row| @report.record(nil, "extra_allocation", false, allocation_id: row.id) }
@@ -100,6 +101,16 @@ module Timekeeping
         facts: @facts).call(source, allocations)
       allocations.each_value { |row| @report.record(worker, "extra_allocation", false, allocation_id: row.id) }
       @delivery.add(worker, item, net)
+    end
+
+    # Fail closed: any mapping on the batch source, any allocation for the period or any overtime keeps the
+    # worker in the non-explainable payroll_only_worker bucket.
+    def salaried_non_clocked?(item)
+      item.employee.employment_type == "salary" && item.overtime_hours.to_d.zero? &&
+        !TimeTrackingEmployeeMapping.exists?(company_id: @company_id, time_tracking_source_id: @batch.source.id,
+          employee_id: item.employee_id) &&
+        !TimeTrackingEntryAllocation.exists?(pay_period_id: @period.id, employee_id: item.employee_id) &&
+        @allocations.values.flatten.none? { |row| row.employee_id == item.employee_id }
     end
 
     def unmatched_lines(source)

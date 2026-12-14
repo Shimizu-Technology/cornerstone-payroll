@@ -245,6 +245,107 @@ RSpec.describe Timekeeping::AireShadowComparator do
     expect(row["classification"]).to eq("unexplained_diff")
   end
 
+  describe "an unmatched payroll worker" do
+    def add_payroll_only_item(trait: :salary, overtime_hours: 0, delivered: true)
+      prepare_run
+      other = build(:employee, trait, company: company, department: employee.department, ssn_encrypted: nil, address_line1: nil,
+        city: nil, state: nil, zip: nil)
+      other.save!(validate: false)
+      item = build(:payroll_item, employee: other, pay_period: period, employment_type: other.employment_type,
+        pay_rate: other.pay_rate, hours_worked: 0, overtime_hours: overtime_hours, check_number: "C-2",
+        check_printed_at: period.pay_date)
+      period.update_columns(status: "draft")
+      item.calculate!
+      period.update_columns(status: "committed", committed_at: period.pay_date)
+      CheckEvent.create!(payroll_item: item, event_type: "delivered", check_number: "C-2", effective_on: period.pay_date) if delivered
+      [ other, item ]
+    end
+
+    def finding(report, code)
+      report.data["comparisons"].find { |row| row["code"] == code }
+    end
+
+    def exception_for(report, row, reason: "salaried_non_clocked_worker")
+      { "worker" => row.fetch("worker"), "reason" => reason, "batch_sha256" => report.data.fetch("batch_sha256"), "audit_id" => 91 }
+    end
+
+    it "fails closed for an unmapped salaried worker without clocked time until an audit is declared" do
+      other, item = add_payroll_only_item
+      report = compare
+      row = finding(report, "salaried_non_clocked_worker")
+      expect(row).to include("worker" => "P#{other.id}", "item_id" => item.id, "classification" => "unexplained_diff")
+      expect(finding(report, "payroll_only_worker")).to be_nil
+      expect(report).not_to be_ok
+      expect(report.json + report.markdown).not_to include("SENSITIVE")
+
+      reviewed = compare(exceptions: [ exception_for(report, row) ])
+      expect(finding(reviewed, "salaried_non_clocked_worker")).to include("classification" => "explained_diff", "audit_id" => 91)
+      expect(reviewed.data["counts"]["unexplained_diff"]).to eq(0)
+      expect(reviewed).to be_ok
+      expect(reviewed.data["workers"]["P#{other.id}"]).to eq("explained_diff")
+    end
+
+    it "still verifies delivery for the salaried worker" do
+      add_payroll_only_item(delivered: false)
+      report = compare
+      expect(report.data["delivery"]["paper_checks"]).to eq(1)
+      reviewed = compare(exceptions: [ exception_for(report, finding(report, "salaried_non_clocked_worker")) ])
+      expect(reviewed).not_to be_ok
+      deliveries = reviewed.data["comparisons"].select { |row| row["code"] == "delivery" }
+      expect(deliveries.pluck("classification")).to include("unexplained_diff")
+    end
+
+    it "keeps an hourly worker payroll-only and refuses an exception" do
+      add_payroll_only_item(trait: :hourly)
+      report = compare
+      row = finding(report, "payroll_only_worker")
+      expect(row["classification"]).to eq("unexplained_diff")
+      expect(finding(report, "salaried_non_clocked_worker")).to be_nil
+      expect { compare(exceptions: [ exception_for(report, row, reason: "payroll_only_worker") ]) }.to raise_error(described_class::Refused)
+      expect { compare(exceptions: [ exception_for(report, row) ]) }.to raise_error(described_class::Refused)
+    end
+
+    it "keeps a contractor payroll-only and refuses an exception" do
+      add_payroll_only_item(trait: :contractor)
+      report = compare
+      row = finding(report, "payroll_only_worker")
+      expect(row["classification"]).to eq("unexplained_diff")
+      expect { compare(exceptions: [ exception_for(report, row) ]) }.to raise_error(described_class::Refused)
+    end
+
+    it "keeps a salaried worker with an AIRE mapping payroll-only and refuses an exception" do
+      other, = add_payroll_only_item
+      TimeTrackingEmployeeMapping.create!(time_tracking_source: source, company: company, employee: other, source_user_id: "98")
+      report = compare
+      row = finding(report, "payroll_only_worker")
+      expect(row).to include("worker" => "P#{other.id}", "classification" => "unexplained_diff")
+      expect(finding(report, "salaried_non_clocked_worker")).to be_nil
+      expect { compare(exceptions: [ exception_for(report, row) ]) }.to raise_error(described_class::Refused)
+    end
+
+    it "keeps a salaried worker with an allocation payroll-only and refuses an exception" do
+      other, item = add_payroll_only_item
+      seed = TimeTrackingEntryAllocation.first
+      TimeTrackingEntryAllocation.create!(company: company, time_tracking_source: source, time_tracking_import: seed.time_tracking_import,
+        pay_period: period, payroll_item: item, employee: other, source_user_id: "98", source_time_entry_id: "99", line_key: "L1",
+        source_kind: "current", original_work_date: Date.new(2024, 1, 2), total_hours: 8, regular_hours: 8, overtime_hours: 0)
+      report = compare
+      row = finding(report, "payroll_only_worker")
+      expect(row).to include("worker" => "P#{other.id}", "classification" => "unexplained_diff")
+      expect(finding(report, "salaried_non_clocked_worker")).to be_nil
+      expect { compare(exceptions: [ exception_for(report, row) ]) }.to raise_error(described_class::Refused)
+    end
+
+    it "keeps a salaried worker with overtime hours payroll-only and refuses an exception" do
+      other, = add_payroll_only_item(overtime_hours: 2)
+      report = compare
+      row = finding(report, "payroll_only_worker")
+      expect(row).to include("worker" => "P#{other.id}", "classification" => "unexplained_diff")
+      expect(finding(report, "salaried_non_clocked_worker")).to be_nil
+      expect { compare(exceptions: [ exception_for(report, row) ]) }.to raise_error(described_class::Refused)
+    end
+  end
+
   describe "the compare task" do
     let(:task) { Rake::Task["aire_shadow:compare"] }
     let(:settings) do
