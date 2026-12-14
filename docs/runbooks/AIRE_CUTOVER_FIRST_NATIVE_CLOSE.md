@@ -13,7 +13,7 @@ Never paste employee names, emails, SSNs, check numbers, or bank references into
 Confirm all of the following before verifying the first native close:
 
 1. **Exact boundary date (`NATIVE_EFFECTIVE_ON`):** Confirm the Guam date (`YYYY-MM-DD`) on which Cornerstone native timekeeping became authoritative for the company. The first native pay period must satisfy `pay_period.start_date >= NATIVE_EFFECTIVE_ON`.
-2. **Ownership fence (when `TimekeepingPeriodOwnershipFence` is deployed):** The company's `TimekeepingPeriodOwnershipFence` row must be in state `native_active` with `native_effective_on == NATIVE_EFFECTIVE_ON`. Any other state (`legacy_only`, `activating_native`, `rolling_back_to_legacy`) or a missing row fails closed (`period_ownership_fence_conflict`). The report records `fence_checked: true|false` inside the hashed payload.
+2. **Ownership fence (`TimekeepingPeriodOwnershipFence`):** `TimekeepingPeriodOwnershipFence` must be deployed (`fence_checked: true`; if not deployed, the verifier fails closed with `fence_not_deployed`). The company's fence row must have `state == "native_active"`, `native_effective_on == NATIVE_EFFECTIVE_ON`, positive integer `activation_generation`, and a non-nil `time_tracking_source_id` matching the company's external source when present. Any violation fails closed (`period_ownership_fence_conflict`).
 3. **Last legacy close completed:** If `NATIVE_EFFECTIVE_ON` falls mid-workweek, the final legacy AIRE regular batch covering the prior days of that workweek must be finalized and committed (or exported into an authoritative zero-PII JSON evidence file).
 4. **Native hours applied and calculated:** Native shifts are approved, projected, applied through a genuine `NativeTimePayApplication` with an active covering `NativeTimePayAuthorization`, and calculated. Bare allocations without a `NativeTimePayApplication` fail closed (`missing_native_time_application`).
 5. **Database target check:** The rake task unconditionally writes `db_target=<db> <host> <port>` to `stderr` (never suppressed by `ruby -W0`, zero credentials) **before** reading ENV or querying the database. Confirm it matches the intended environment before trusting the output.
@@ -61,7 +61,7 @@ If `NATIVE_EFFECTIVE_ON` is not the workweek start day (not Sunday for a Sundayâ
 ```
 
 - `"authoritative": true` must be an exact JSON boolean `true` (missing flag or strings fail closed).
-- `"days"` must be a JSON array (`"days": null` fails closed). Use `"days": []` explicitly for an employee who worked `0.00` prior-week hours.
+- `"days"` is **strictly required** to be a JSON array (`"days": null` or omitted `"days"` with aggregate fields like `prior_regular_hours` fails closed with `invalid_spanning_workweek_evidence`). Use `"days": []` explicitly for an employee who worked `0.00` prior-week hours.
 - Pass hours as quoted decimal strings (`"9.00"`) or integers (`9`); binary floats are rejected to preserve exact `BigDecimal` arithmetic.
 - Every `work_date` must fall strictly inside `spanning_workweek_start .. (NATIVE_EFFECTIVE_ON - 1 day)` (e.g., `2026-12-27..2026-12-31`). Dates `>= NATIVE_EFFECTIVE_ON` are rejected with `invalid_spanning_workweek_evidence`.
 
@@ -84,7 +84,7 @@ Only explicitly bounded pre-boundary legacy adjustments (`original_work_date < N
 
 - `amount` must be a quoted decimal string (`"45.50"`) or integer (binary floats are rejected).
 - `kind` must be one of the closed allowlist values: `any`, `carryover_hours`, `taxable_addition`, `non_taxable_addition`, `pre_tax_deduction`, `post_tax_deduction`.
-- Each adjustment entry consumes its matching paycheck slot 1:1; two distinct references cannot double-claim the same underlying dollar amount.
+- Each adjustment entry must match a single unclaimed paycheck slot 1:1 with exact amount equality (one slot can never be split across multiple references or combined across slots).
 
 ### Optional late-delivery remediation JSON format (`DELIVERY_EVIDENCE_PATH`)
 
@@ -150,7 +150,7 @@ If a payable item's money/hours (`payable_revision_digest`) changed after approv
 
 Before running final close verification, record dated method-appropriate evidence in the database for every payable `PayrollItem` (`net_pay > 0.00`):
 
-- **Paper checks (`paper_check`):** Record check print and `delivered` `CheckEvent` with `effective_on <= pay_date` and `evidence_type` (`hand_delivery`, `mail`, `courier`, `other`). If a check was voided and replaced or reprinted, verify the full chain: the prior check number must be voided, the replacement/reprint event must link the successor check number, and the current active `check_number` must have a `delivered` event with reconciliation status `issued` or `cleared`.
+- **Paper checks (`paper_check`):** Record check print and `delivered` `CheckEvent` with `effective_on <= pay_date` and `evidence_type` (`hand_delivery`, `mail`, `courier`, `other`). If a check was voided and replaced or reprinted, verify the strict event ordering: every `voided` event must have a subsequent `replaced`/`reprinted` event, every `replaced`/`reprinted` event must follow a prior `voided` event, and the governing `delivered` event must apply to the final active `check_number` strictly **after** the last reprint/replacement, with reconciliation status `issued` or `cleared`.
 - **Direct deposit (`direct_deposit`):** Record `DirectDepositPaymentConfirmation` with `settled_on <= pay_date` and bank reference (the verifier never prints the bank reference).
 
 `AS_OF` is capped at the Guam business date (`PayrollBusinessClock.today`); future `AS_OF` values fail closed with `future_as_of_date`, and future-dated delivery/settlement records fail closed with `future_dated_delivery_evidence`.
@@ -193,7 +193,8 @@ Save the zero-PII JSON output and its `report_sha256` to the cutover log.
 | `external_allocation_on_or_after_native_boundary` | Boundary | An external entry or manual allocation on any live company period has `original_work_date >= NATIVE_EFFECTIVE_ON`. |
 | `external_regular_allocation_in_native_period` | Boundary | External allocation has `source_kind: "current"` instead of bounded `"carryover"` / `"correction"`. |
 | `duplicate_legacy_paying_path` | Boundary | Carried legacy entry is also paid on another live pay period. Enforce a unique paying path. |
-| `period_ownership_fence_conflict` | Fence | `TimekeepingPeriodOwnershipFence` is missing, not in state `native_active`, or has a mismatched `native_effective_on`. |
+| `fence_not_deployed` | Fence | `TimekeepingPeriodOwnershipFence` model/table is not deployed (`fence_checked: false`). Deploy `p3.16` before live close sign-off. |
+| `period_ownership_fence_conflict` | Fence | `TimekeepingPeriodOwnershipFence` is missing, not in state `native_active`, has a mismatched `native_effective_on`, has nil/non-positive `activation_generation`, or has a nil/mismatched `time_tracking_source_id`. |
 | `missing_spanning_workweek_evidence` | Spanning WW | Mid-week cutover lacks authoritative prior-week legacy hours (e.g., Sun Dec 27â€“Thu Dec 31 for Fri Jan 1, 2027), lacks affirmative `"authoritative": true`, or omits a nonexempt hourly worker with spanning native hours. |
 | `invalid_spanning_workweek_evidence` | Spanning WW | Supplied prior-week evidence has out-of-range dates (`>= NATIVE_EFFECTIVE_ON`), non-array `days`, float/invalid hours, or lacks day-level breakdown under daily OT rules. |
 | `spanning_workweek_overtime_mismatch` | Spanning WW | Paycheck regular/OT hours do not reconcile to `0.00h` variance against combined prior-week legacy + native hours across the spanning workweek. |

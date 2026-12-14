@@ -104,9 +104,7 @@ module Timekeeping
 
       def call
         ApplicationRecord.uncached do
-          read_snapshot do
-            ActiveRecord::Base.while_preventing_writes { run_verification }
-          end
+          read_snapshot { run_verification }
         end
       end
 
@@ -114,14 +112,18 @@ module Timekeeping
 
       private
 
-      # A caller already inside a transaction owns its isolation level.
-      # Outside a transaction, enforce REPEATABLE READ + READ ONLY at the DB layer.
+      # Always enforce ActiveRecord::Base.while_preventing_writes — even when a
+      # caller already owns an outer transaction. When no outer transaction is
+      # open, also enforce REPEATABLE READ + SET TRANSACTION READ ONLY at the
+      # PostgreSQL layer so every read sees a single immutable snapshot.
       def read_snapshot
-        return yield if ApplicationRecord.connection.transaction_open?
-
-        ApplicationRecord.transaction(isolation: :repeatable_read) do
-          ApplicationRecord.connection.execute("SET TRANSACTION READ ONLY")
-          yield
+        if ApplicationRecord.connection.open_transactions.zero?
+          ApplicationRecord.transaction(isolation: :repeatable_read) do
+            ApplicationRecord.connection.execute("SET TRANSACTION READ ONLY")
+            ActiveRecord::Base.while_preventing_writes { yield }
+          end
+        else
+          ActiveRecord::Base.while_preventing_writes { yield }
         end
       end
 
@@ -243,11 +245,12 @@ module Timekeeping
         decimal&.finite? ? decimal : nil
       end
 
-      # Internal helper for DB JSONB values (where Rails JSON deserialization may yield
-      # Integer, String, BigDecimal, or Float for already-stored numeric fields).
+      # Internal helper for DB JSONB values: converts persisted numeric/string
+      # JSONB values via exact decimal string conversion without float arithmetic.
       def parse_stored_decimal(value)
         return ZERO if value.nil?
         return value if value.is_a?(BigDecimal) && value.finite?
+        return BigDecimal(value) if value.is_a?(Integer)
 
         decimal = BigDecimal(value.to_s, exception: false)
         decimal&.finite? ? decimal : ZERO
@@ -264,8 +267,26 @@ module Timekeeping
         parse_stored_decimal(value).round(2, :half_up)
       end
 
+      # Pure-string BigDecimal formatting to exact hundredths (rejects binary
+      # Float inputs and never formats through printf float conversion).
       def fmt_dec(value)
-        format("%.2f", (value || ZERO).to_d.round(2))
+        raise ArgumentError, "float value not permitted in decimal formatting" if value.is_a?(Float)
+
+        bd = case value
+        when nil then ZERO
+        when BigDecimal then value
+        when Integer then BigDecimal(value)
+        when String
+          parsed = parse_strict_decimal(value)
+          raise ArgumentError, "invalid decimal string" if parsed.nil?
+          parsed
+        else
+          raise ArgumentError, "expected exact decimal value"
+        end
+        rounded = bd.round(2, :half_up)
+        str = rounded.to_s("F")
+        integer_part, fractional_part = str.split(".", 2)
+        "#{integer_part}.#{(fractional_part || '').ljust(2, '0')[0, 2]}"
       end
 
       def add_blocker(check:, code:, employee_id: nil, payroll_item_id: nil, details: {})
@@ -361,9 +382,19 @@ module Timekeeping
       # Exact p3.16 (#889 / PR #1116) TimekeepingPeriodOwnershipFence contract:
       # one row per company with `company_id`, `state`, `native_effective_on`,
       # `activation_generation`, `time_tracking_source_id`.
-      # Only `state == "native_active"` AND `native_effective_on == @native_effective_on` passes.
+      #
+      # Fails closed (`fence_not_deployed`) when the model/table is absent so
+      # live close sign-off never silently skips fence verification (matches p4.01).
+      # When deployed, requires `state == "native_active"`, exact `native_effective_on`,
+      # positive integer `activation_generation`, and non-nil `time_tracking_source_id`
+      # matching the company's external source when present.
       def check_period_ownership_fence
         unless defined?(::TimekeepingPeriodOwnershipFence)
+          add_blocker(
+            check: "period_ownership_fence",
+            code: "fence_not_deployed",
+            details: { "status" => "not_present" }
+          )
           return {
             "available" => false,
             "fence_checked" => false,
@@ -378,6 +409,11 @@ module Timekeeping
 
         fence_class = ::TimekeepingPeriodOwnershipFence
         unless fence_class.respond_to?(:table_exists?) && fence_class.table_exists?
+          add_blocker(
+            check: "period_ownership_fence",
+            code: "fence_not_deployed",
+            details: { "status" => "table_absent" }
+          )
           return {
             "available" => true,
             "fence_checked" => false,
@@ -412,15 +448,33 @@ module Timekeeping
         raw_state = fence.state.to_s
         safe_state = ALLOWED_FENCE_STATES.include?(raw_state) ? raw_state : "unknown"
         fence_effective_on = fence.native_effective_on&.to_date
+        generation = fence.activation_generation
+        source_id = fence.time_tracking_source_id
+        company_source_ids = TimeTrackingSource.where(company_id: @company.id).order(:id).pluck(:id)
+        active_source_id = TimeTrackingSource.active.where(company_id: @company.id).pick(:id)
+
         state_ok = safe_state == "native_active"
         date_ok = fence_effective_on == @native_effective_on
+        generation_ok = generation.is_a?(Integer) && generation.positive?
+        source_present_ok = source_id.is_a?(Integer) && source_id.positive?
+        source_match_ok = if !source_present_ok
+          false
+        elsif active_source_id.present?
+          source_id == active_source_id
+        elsif company_source_ids.any?
+          company_source_ids.include?(source_id)
+        else
+          true
+        end
 
-        unless state_ok && date_ok
-          reason = if !state_ok
-            "fence_not_native_active"
-          else
-            "fence_native_effective_on_mismatch"
-          end
+        reasons = []
+        reasons << "fence_not_native_active" unless state_ok
+        reasons << "fence_native_effective_on_mismatch" unless date_ok
+        reasons << "invalid_activation_generation" unless generation_ok
+        reasons << "missing_time_tracking_source_binding" unless source_present_ok
+        reasons << "time_tracking_source_mismatch" if source_present_ok && !source_match_ok
+
+        if reasons.any?
           add_blocker(
             check: "period_ownership_fence",
             code: "period_ownership_fence_conflict",
@@ -429,9 +483,10 @@ module Timekeeping
               "state" => safe_state,
               "fence_native_effective_on" => fence_effective_on&.iso8601,
               "expected_native_effective_on" => @native_effective_on.iso8601,
-              "activation_generation" => fence.activation_generation,
-              "time_tracking_source_id" => fence.time_tracking_source_id,
-              "reason" => reason
+              "activation_generation" => generation,
+              "time_tracking_source_id" => source_id,
+              "reason" => reasons.first,
+              "reasons" => reasons
             }
           )
         end
@@ -439,12 +494,12 @@ module Timekeeping
         {
           "available" => true,
           "fence_checked" => true,
-          "status" => (state_ok && date_ok) ? "passed" : "conflict",
+          "status" => reasons.empty? ? "passed" : "conflict",
           "fence_id" => fence.id,
           "state" => safe_state,
           "native_effective_on" => fence_effective_on&.iso8601,
-          "activation_generation" => fence.activation_generation,
-          "time_tracking_source_id" => fence.time_tracking_source_id
+          "activation_generation" => generation,
+          "time_tracking_source_id" => source_id
         }
       end
 
@@ -1010,6 +1065,7 @@ module Timekeeping
       end
 
       def parse_spanning_employee_entry(employee_id:, payload:, spanning_ww_start:, prior_week_end:, daily_threshold:)
+        _unused = daily_threshold
         unless payload.is_a?(Hash)
           add_blocker(
             check: "spanning_workweek",
@@ -1022,101 +1078,69 @@ module Timekeeping
 
         data = payload.deep_stringify_keys
 
-        if data.key?("days")
-          unless data["days"].is_a?(Array)
+        # Strictly require `days` to be a present Array; no aggregate fallback.
+        unless data.key?("days") && data["days"].is_a?(Array)
+          add_blocker(
+            check: "spanning_workweek",
+            code: "invalid_spanning_workweek_evidence",
+            employee_id: employee_id,
+            details: { "reason" => "days_array_required" }
+          )
+          return nil
+        end
+
+        day_hours = Hash.new(ZERO)
+        data["days"].each do |day_entry|
+          unless day_entry.is_a?(Hash)
             add_blocker(
               check: "spanning_workweek",
               code: "invalid_spanning_workweek_evidence",
               employee_id: employee_id,
-              details: { "reason" => "days_must_be_array" }
+              details: { "reason" => "day_entry_must_be_object" }
             )
             return nil
           end
 
-          day_hours = Hash.new(ZERO)
-          data["days"].each do |day_entry|
-            unless day_entry.is_a?(Hash)
-              add_blocker(
-                check: "spanning_workweek",
-                code: "invalid_spanning_workweek_evidence",
-                employee_id: employee_id,
-                details: { "reason" => "day_entry_must_be_object" }
-              )
-              return nil
-            end
-
-            day_h = day_entry.deep_stringify_keys
-            work_date = parse_date!(day_h["work_date"] || day_h["date"], "spanning_workweek.work_date")
-            unless work_date.between?(spanning_ww_start, prior_week_end)
-              add_blocker(
-                check: "spanning_workweek",
-                code: "invalid_spanning_workweek_evidence",
-                employee_id: employee_id,
-                details: {
-                  "work_date" => work_date.iso8601,
-                  "allowed_start" => spanning_ww_start.iso8601,
-                  "allowed_end" => prior_week_end.iso8601,
-                  "reason" => "work_date_outside_prior_legacy_span"
-                }
-              )
-              return nil
-            end
-
-            hours = if day_h.key?("hours") || day_h.key?("worked_hours")
-              raw_val = day_h.key?("hours") ? day_h["hours"] : day_h["worked_hours"]
-              parse_strict_decimal(raw_val)
-            elsif day_h.key?("regular_hours") || day_h.key?("overtime_hours")
-              reg = day_h.key?("regular_hours") ? parse_strict_decimal(day_h["regular_hours"]) : ZERO
-              ot = day_h.key?("overtime_hours") ? parse_strict_decimal(day_h["overtime_hours"]) : ZERO
-              (reg && ot) ? (reg + ot) : nil
-            end
-
-            if hours.nil? || hours.negative? || hours > BigDecimal("24")
-              add_blocker(
-                check: "spanning_workweek",
-                code: "invalid_spanning_workweek_evidence",
-                employee_id: employee_id,
-                details: { "work_date" => work_date.iso8601, "reason" => "invalid_daily_hours" }
-              )
-              return nil
-            end
-
-            day_hours[work_date] += hours
+          day_h = day_entry.deep_stringify_keys
+          work_date = parse_date!(day_h["work_date"] || day_h["date"], "spanning_workweek.work_date")
+          unless work_date.between?(spanning_ww_start, prior_week_end)
+            add_blocker(
+              check: "spanning_workweek",
+              code: "invalid_spanning_workweek_evidence",
+              employee_id: employee_id,
+              details: {
+                "work_date" => work_date.iso8601,
+                "allowed_start" => spanning_ww_start.iso8601,
+                "allowed_end" => prior_week_end.iso8601,
+                "reason" => "work_date_outside_prior_legacy_span"
+              }
+            )
+            return nil
           end
 
-          return { mode: :days, days: day_hours, total_hours: day_hours.values.sum(ZERO).round(2) }
+          hours = if day_h.key?("hours") || day_h.key?("worked_hours")
+            raw_val = day_h.key?("hours") ? day_h["hours"] : day_h["worked_hours"]
+            parse_strict_decimal(raw_val)
+          elsif day_h.key?("regular_hours") || day_h.key?("overtime_hours")
+            reg = day_h.key?("regular_hours") ? parse_strict_decimal(day_h["regular_hours"]) : ZERO
+            ot = day_h.key?("overtime_hours") ? parse_strict_decimal(day_h["overtime_hours"]) : ZERO
+            (reg && ot) ? (reg + ot) : nil
+          end
+
+          if hours.nil? || hours.negative? || hours > BigDecimal("24")
+            add_blocker(
+              check: "spanning_workweek",
+              code: "invalid_spanning_workweek_evidence",
+              employee_id: employee_id,
+              details: { "work_date" => work_date.iso8601, "reason" => "invalid_daily_hours" }
+            )
+            return nil
+          end
+
+          day_hours[work_date] += hours
         end
 
-        if daily_threshold.present?
-          add_blocker(
-            check: "spanning_workweek",
-            code: "invalid_spanning_workweek_evidence",
-            employee_id: employee_id,
-            details: { "reason" => "daily_breakdown_required_for_daily_overtime_threshold" }
-          )
-          return nil
-        end
-
-        raw_hours = if data.key?("prior_regular_hours")
-          data["prior_regular_hours"]
-        elsif data.key?("prior_worked_hours")
-          data["prior_worked_hours"]
-        elsif data.key?("legacy_hours")
-          data["legacy_hours"]
-        end
-
-        hours = parse_strict_decimal(raw_hours)
-        if hours.nil? || hours.negative? || hours > BigDecimal("168")
-          add_blocker(
-            check: "spanning_workweek",
-            code: "invalid_spanning_workweek_evidence",
-            employee_id: employee_id,
-            details: { "reason" => "invalid_aggregate_hours" }
-          )
-          return nil
-        end
-
-        { mode: :aggregate, prior_regular_hours: hours.round(2), total_hours: hours.round(2) }
+        { mode: :days, days: day_hours, total_hours: day_hours.values.sum(ZERO).round(2) }
       rescue ArgumentError
         add_blocker(
           check: "spanning_workweek",
@@ -1275,19 +1299,15 @@ module Timekeeping
           cumulative_reg = ZERO
 
           if spans_workweek && ww_start == spanning_ww_start && prior_entry
-            if prior_entry[:mode] == :days
-              prior_entry[:days].keys.sort.each do |d|
-                reg, = allocate_day_hours(
-                  worked: prior_entry[:days].fetch(d),
-                  cumulative_reg: cumulative_reg,
-                  weekly_threshold: weekly_threshold,
-                  daily_threshold: daily_threshold,
-                  exempt: exempt
-                )
-                cumulative_reg += reg
-              end
-            else
-              cumulative_reg = [ prior_entry[:prior_regular_hours].to_d, weekly_threshold ].min
+            prior_entry[:days].keys.sort.each do |d|
+              reg, = allocate_day_hours(
+                worked: prior_entry[:days].fetch(d),
+                cumulative_reg: cumulative_reg,
+                weekly_threshold: weekly_threshold,
+                daily_threshold: daily_threshold,
+                exempt: exempt
+              )
+              cumulative_reg += reg
             end
           end
 
@@ -1827,14 +1847,15 @@ module Timekeeping
         ).round(2)
       end
 
-      # Builds a consumable 1:1 list of adjustment slots on a PayrollItem so two
-      # distinct references can never reuse the same underlying dollar slot.
+      # Builds a strict 1:1 consumable list of adjustment slots on a PayrollItem:
+      # each slot can be matched by at most ONE adjustment claim of exact equal amount
+      # (never split across multiple references or combined across slots).
       def build_consumable_adjustment_pool(item, allowed_carryover_by_item)
         slots = []
         carryover = allowed_carryover_by_item.fetch(item.id, { regular_hours: ZERO, overtime_hours: ZERO })
         carryover_pay = carryover_hours_dollars(item, carryover)
         if carryover_pay.nonzero?
-          slots << { kind: "carryover_hours", label: nil, remaining: carryover_pay }
+          slots << { kind: "carryover_hours", label: nil, amount: carryover_pay, consumed: false }
         end
 
         item.active_payroll_adjustments.each do |row|
@@ -1844,7 +1865,8 @@ module Timekeeping
           slots << {
             kind: row["treatment"].to_s,
             label: row["label"].to_s.strip.presence,
-            remaining: amt
+            amount: amt,
+            consumed: false
           }
         end
 
@@ -1857,7 +1879,8 @@ module Timekeeping
           slots << {
             kind: entry.tax_treatment.to_s,
             label: entry.label.to_s.strip.presence,
-            remaining: amt
+            amount: amt,
+            consumed: false
           }
         end
 
@@ -1865,58 +1888,43 @@ module Timekeeping
           amt = line_amount(row["amount"])
           next if amt.zero?
 
-          slots << { kind: "taxable_addition", label: row["label"].to_s.strip.presence, remaining: amt }
+          slots << { kind: "taxable_addition", label: row["label"].to_s.strip.presence, amount: amt, consumed: false }
         end
 
         Array(item.custom_deductions).each do |row|
           amt = line_amount(row["amount"])
           next if amt.zero?
 
-          slots << { kind: "post_tax_deduction", label: row["label"].to_s.strip.presence, remaining: amt }
+          slots << { kind: "post_tax_deduction", label: row["label"].to_s.strip.presence, amount: amt, consumed: false }
         end
 
         if item.bonus.to_d.nonzero?
-          slots << { kind: "taxable_addition", label: nil, remaining: item.bonus.to_d.round(2) }
+          slots << { kind: "taxable_addition", label: nil, amount: item.bonus.to_d.round(2), consumed: false }
         end
 
         if item.non_taxable_pay.to_d.nonzero?
-          slots << { kind: "non_taxable_addition", label: nil, remaining: item.non_taxable_pay.to_d.round(2) }
+          slots << { kind: "non_taxable_addition", label: nil, amount: item.non_taxable_pay.to_d.round(2), consumed: false }
         end
 
         slots
       end
 
+      # Strict 1:1 exact-amount slot matching: never splits or combines slots.
       def consume_legacy_adjustment_from_pool!(pool:, expected_amount:, kind:, label:)
         return ZERO if expected_amount.zero?
 
-        eligible = pool.select do |slot|
-          next false unless slot[:remaining].positive?
+        exact = pool.find do |slot|
+          next false if slot[:consumed]
+          next false unless slot[:amount] == expected_amount
           next false unless kind == "any" || slot[:kind] == kind
           next false if label.present? && slot[:label] != label
 
           true
         end
-        return ZERO if eligible.empty?
+        return ZERO unless exact
 
-        # Prefer an exact 1:1 slot match first so a single adjustment entry maps cleanly.
-        exact = eligible.find { |slot| slot[:remaining] == expected_amount }
-        if exact
-          exact[:remaining] = ZERO
-          return expected_amount
-        end
-
-        # Otherwise consume up to expected_amount across unclaimed eligible slots.
-        consumed = ZERO
-        remaining_needed = expected_amount
-        eligible.each do |slot|
-          break unless remaining_needed.positive?
-
-          take = [ slot[:remaining], remaining_needed ].min
-          slot[:remaining] = (slot[:remaining] - take).round(2)
-          consumed = (consumed + take).round(2)
-          remaining_needed = (remaining_needed - take).round(2)
-        end
-        consumed
+        exact[:consumed] = true
+        expected_amount
       end
 
       # Gate (d): Fresh approval on final payable revision & stale-commit/release hold.
@@ -2670,7 +2678,7 @@ module Timekeeping
         end
 
         current_events = events.select { |e| e.check_number == item.check_number }
-        head = current_events.reverse.find { |e| e.event_type.in?(%w[delivered voided replaced]) }
+        head = current_events.reverse.find { |e| e.event_type.in?(%w[delivered voided replaced reprinted]) }
         reconciliation_status = CheckReconciliationStatus.for(item)
 
         if head&.event_type == "delivered" && head.historical_delivery_evidence_valid? &&
@@ -2697,51 +2705,86 @@ module Timekeeping
         { source: nil, date: nil, replacement_chain: chain_info }
       end
 
-      # Validates paper-check replacement and reprint chains end-to-end:
-      # - replaced_check_number must differ from current check_number, be voided,
-      #   and have a replacement/delivery sequence ending on current check_number.
-      # - reprint_of_check_number must differ from current check_number, be voided
-      #   or superseded by a reprint event, and deliver on the successor check_number.
-      # - No earlier check_number may remain delivered without a subsequent void.
+      # Validates paper-check void/replacement/reprint/delivery ordering end-to-end:
+      # (a) Every `voided` event must be paired with a matching subsequent `replaced`
+      #     or `reprinted` event (no orphaned void).
+      # (b) Every `reprinted` / `replaced` event must follow a prior `voided` event
+      #     (no reprint/replacement without voiding the superseded check first).
+      # (c) The governing `delivered` event must be on the final/current check number
+      #     and occur strictly AFTER the last `reprinted` / `replaced` event by order
+      #     and timestamp.
+      # (d) No earlier check number may remain delivered without a subsequent void.
       def validate_check_replacement_chain(item, events)
         current_number = item.check_number
         events_by_check = events.group_by(&:check_number)
+        indexed = events.each_with_index.to_a
 
+        void_indices = indexed.select { |e, _| e.event_type == "voided" }.map(&:last)
+        reissue_entries = indexed.select { |e, _| e.event_type.in?(%w[replaced reprinted]) }
+        reissue_indices = reissue_entries.map(&:last)
+
+        # (a) Any voided event requires a matching subsequent replaced/reprinted event.
+        if void_indices.any?
+          void_indices.each do |void_idx|
+            void_evt = events[void_idx]
+            return "voided_current_check_number" if void_evt.check_number == current_number
+            return "void_without_replacement_or_reprint" unless reissue_indices.any? { |idx| idx > void_idx }
+          end
+        end
+
+        # (b) Any replaced/reprinted event requires a prior voided event.
+        reissue_entries.each do |reissue_evt, reissue_idx|
+          has_prior_void = void_indices.any? do |v_idx|
+            v_evt = events[v_idx]
+            v_idx < reissue_idx &&
+              (v_evt.created_at.nil? || reissue_evt.created_at.nil? || v_evt.created_at <= reissue_evt.created_at)
+          end
+          return "reprint_or_replacement_without_prior_void" unless has_prior_void
+        end
+
+        # Validate explicit replaced_check_number linkage.
         if item.replaced_check_number.present?
           return "replaced_check_matches_current" if item.replaced_check_number == current_number
 
-          old_events = events_by_check[item.replaced_check_number] || []
-          return "replaced_check_not_voided" unless old_events.any? { |e| e.event_type == "voided" }
+          old_void_idx = indexed.find { |e, _| e.check_number == item.replaced_check_number && e.event_type == "voided" }&.last
+          return "replaced_check_not_voided" if old_void_idx.nil?
 
-          replacement_event = events.find { |e| e.event_type == "replaced" && e.check_number == current_number }
-          return "missing_replacement_event_on_successor" unless replacement_event
-
-          delivered_after = events.any? do |e|
-            e.check_number == current_number && e.event_type == "delivered" &&
-              (e.created_at.nil? || replacement_event.created_at.nil? || e.created_at >= replacement_event.created_at)
-          end
-          return "replacement_successor_not_delivered" unless delivered_after
+          rep_idx = indexed.find { |e, _| e.check_number == current_number && e.event_type == "replaced" }&.last
+          return "missing_replacement_event_on_successor" if rep_idx.nil? || rep_idx <= old_void_idx
         end
 
+        # Validate explicit reprint_of_check_number linkage.
         if item.reprint_of_check_number.present?
           return "reprint_check_matches_current" if item.reprint_of_check_number == current_number
 
-          old_events = events_by_check[item.reprint_of_check_number] || []
-          reprint_event = events.find do |e|
+          old_void_idx = indexed.find { |e, _| e.check_number == item.reprint_of_check_number && e.event_type == "voided" }&.last
+          return "reprint_origin_not_voided" if old_void_idx.nil?
+
+          reprint_idx = indexed.find do |e, _|
             e.event_type == "reprinted" &&
               (e.check_number == current_number || e.check_number == item.reprint_of_check_number)
-          end
-          unless old_events.any? { |e| e.event_type == "voided" } || reprint_event
-            return "reprint_origin_not_voided_or_reprinted"
-          end
-
-          delivered_after = events.any? do |e|
-            e.check_number == current_number && e.event_type == "delivered" &&
-              (reprint_event.nil? || e.created_at.nil? || reprint_event.created_at.nil? || e.created_at >= reprint_event.created_at)
-          end
-          return "reprint_successor_not_delivered" unless delivered_after
+          end&.last
+          return "missing_reprint_event" if reprint_idx.nil? || reprint_idx <= old_void_idx
         end
 
+        # (c) Delivery must apply to final/current check_number AFTER the last reprint/replacement.
+        if reissue_entries.any?
+          last_reissue_evt, last_reissue_idx = reissue_entries.last
+          current_delivered = indexed.select { |e, _| e.check_number == current_number && e.event_type == "delivered" }
+          if current_delivered.empty?
+            any_delivered = indexed.any? { |e, _| e.event_type == "delivered" }
+            return any_delivered ? "delivery_precedes_subsequent_reprint" : "replacement_successor_not_delivered"
+          end
+
+          delivered_evt, delivered_idx = current_delivered.last
+          if delivered_idx <= last_reissue_idx ||
+              (delivered_evt.created_at.present? && last_reissue_evt.created_at.present? &&
+                delivered_evt.created_at < last_reissue_evt.created_at)
+            return "delivery_precedes_subsequent_reprint"
+          end
+        end
+
+        # (d) No earlier check number may remain delivered without a subsequent void.
         events_by_check.each do |check_num, check_evts|
           next if check_num == current_number
 

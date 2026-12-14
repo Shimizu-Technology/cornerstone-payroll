@@ -80,7 +80,9 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       end
     end
 
-    authorize_native_pay!(company, admin, starts_on: start_date)
+    unless TenantScope.with_company(company.id) { NativeTimePayAuthorization.covering(company.id, start_date, end_date) }
+      authorize_native_pay!(company, admin, starts_on: start_date)
+    end
     period = native_pay_period!(company, start_date: start_date, end_date: end_date, pay_date: pay_date)
     apply_native_time!(period, admin)
     calculate_native_period!(period, admin)
@@ -340,6 +342,16 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
     period.reload
   end
 
+  def stub_active_fence!(target_company: company, effective_on: Date.new(2026, 12, 6), source_id: 901, generation: 1, state: "native_active")
+    fence_struct = Struct.new(:id, :company_id, :state, :native_effective_on, :activation_generation, :time_tracking_source_id)
+    row = fence_struct.new(77, target_company.id, state, effective_on, generation, source_id)
+    fake_fence_class = class_double("TimekeepingPeriodOwnershipFence")
+    allow(fake_fence_class).to receive(:table_exists?).and_return(true)
+    allow(fake_fence_class).to receive(:find_by).with(company_id: target_company.id).and_return(row)
+    stub_const("TimekeepingPeriodOwnershipFence", fake_fence_class)
+    row
+  end
+
   describe "clean first-native payroll close (Sunday-aligned boundary)" do
     let(:ana) { create_worker!(first_name: "Ana", last_name: "Confidential", pay_rate: 20, delivery_method: "paper_check") }
     let(:ben) { create_worker!(first_name: "Ben", last_name: "PrivateName", pay_rate: 25, delivery_method: "direct_deposit") }
@@ -373,6 +385,7 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
     end
 
     it "passes all five gates, enforces while_preventing_writes, emits deterministic SHA-256 zero-PII report, and performs zero DB writes" do
+      stub_active_fence!(effective_on: Date.new(2026, 12, 6))
       expect(ActiveRecord::Base).to receive(:while_preventing_writes).twice.and_call_original
 
       report_one = TenantScope.with_company(company.id) do
@@ -394,7 +407,7 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       expect(report_one["passed"]).to be(true)
       expect(report_one["on_time_delivery_verified"]).to be(true)
       expect(report_one["read_only"]).to be(true)
-      expect(report_one["fence_checked"]).to be(false)
+      expect(report_one["fence_checked"]).to be(true)
       expect(report_one["blockers"]).to eq([])
       expect(report_one["report_sha256"]).to match(/\A[0-9a-f]{64}\z/)
       expect(report_one).to eq(report_two)
@@ -405,7 +418,7 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       expect(report_one.dig("checks", "money_reconciliation", "totals", "unexplained_gross_diff")).to eq("0.00")
       expect(report_one.dig("checks", "money_reconciliation", "totals", "unexplained_deductions_diff")).to eq("0.00")
       expect(report_one.dig("checks", "money_reconciliation", "totals", "unexplained_net_diff")).to eq("0.00")
-      expect(report_one.dig("checks", "period_ownership_fence")).to include("available" => false, "fence_checked" => false, "status" => "not_present")
+      expect(report_one.dig("checks", "period_ownership_fence")).to include("available" => true, "fence_checked" => true, "status" => "passed")
 
       # Strictly zero PII in serialized output.
       serialized = JSON.generate(report_one)
@@ -428,7 +441,8 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
     end
 
     it "uses REPEATABLE READ + SET TRANSACTION READ ONLY when called outside an open transaction" do
-      allow(ApplicationRecord.connection).to receive(:transaction_open?).and_return(false)
+      stub_active_fence!(effective_on: Date.new(2026, 12, 6))
+      allow(ApplicationRecord.connection).to receive(:open_transactions).and_return(0)
       expect(ApplicationRecord).to receive(:transaction).with(isolation: :repeatable_read).and_yield
       expect(ApplicationRecord.connection).to receive(:execute).with("SET TRANSACTION READ ONLY")
 
@@ -501,14 +515,16 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       expect(report.dig("summary", "blocker_codes")).to include("missing_spanning_workweek_evidence")
     end
 
-    it "requires affirmative boolean authoritative == true and rejects missing flag, string 'false', or days: nil" do
+    it "requires affirmative boolean authoritative == true and strictly requires a days Array (no aggregate prior_regular_hours fallback)" do
+      stub_active_fence!(effective_on: native_effective_on)
       period = build_jan_2027_period!(reconcile_spanning_ot: true)
 
       [
         { "employees" => [ { "employee_id" => ana.id, "days" => [] } ] }, # missing authoritative
         { "authoritative" => "false", "employees" => [ { "employee_id" => ana.id, "days" => [] } ] }, # string false
         { "authoritative" => "true", "employees" => [ { "employee_id" => ana.id, "days" => [] } ] }, # string true (non-boolean)
-        { "authoritative" => true, "employees" => [ { "employee_id" => ana.id, "days" => nil } ] } # days: nil must NOT become 0h
+        { "authoritative" => true, "employees" => [ { "employee_id" => ana.id, "days" => nil } ] }, # days: nil must NOT become 0h
+        { "authoritative" => true, "employees" => [ { "employee_id" => ana.id, "prior_regular_hours" => "0" } ] } # omitted days with aggregate fallback MUST block
       ].each do |bad_evidence|
         report = TenantScope.with_company(company.id) do
           described_class.call(
@@ -521,6 +537,19 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
         expect(report["passed"]).to be(false)
         expect(report.dig("summary", "blocker_codes")).to include("missing_spanning_workweek_evidence")
       end
+
+      omitted_days_report = TenantScope.with_company(company.id) do
+        described_class.call(
+          company: company,
+          pay_period: period,
+          native_effective_on: native_effective_on,
+          spanning_workweek_evidence: {
+            "authoritative" => true,
+            "employees" => [ { "employee_id" => ana.id, "prior_regular_hours" => "0" } ]
+          }
+        )
+      end
+      expect(omitted_days_report.dig("summary", "blocker_codes")).to include("invalid_spanning_workweek_evidence")
     end
 
     it "fails closed with spanning_workweek_overtime_mismatch when native-only split ignored legacy Sun-Thu hours" do
@@ -558,6 +587,7 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
     end
 
     it "passes with 0.00h variance when reconciled against authoritative Sun Dec 27..Thu Dec 31 legacy hours" do
+      stub_active_fence!(effective_on: native_effective_on)
       period = build_jan_2027_period!(reconcile_spanning_ot: true)
 
       report = TenantScope.with_company(company.id) do
@@ -598,6 +628,7 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       live_emp = ctx[:employee]
       second_emp = create_live_employee!(live_company, ctx[:admin], first_name: "Marco", last_name: "AbsentLegacy")
       source = ctx[:source]
+      stub_active_fence!(target_company: live_company, effective_on: native_effective_on, source_id: source.id)
 
       period = create_live_native_period!(
         ctx: ctx,
@@ -870,6 +901,7 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       live_company = ctx[:company]
       live_emp = ctx[:employee]
       source = ctx[:source]
+      stub_active_fence!(target_company: live_company, effective_on: Date.new(2026, 12, 6), source_id: source.id)
       live_period = create_live_native_period!(
         ctx: ctx,
         start_date: Date.new(2026, 12, 6),
@@ -1021,7 +1053,8 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       expect(gross_report.dig("checks", "money_reconciliation", "totals", "unexplained_gross_diff")).to eq("0.01")
     end
 
-    it "enforces 1:1 unique legacy adjustment matching, rejects Float amounts, and rejects non-allowlisted kinds without echoing PII" do
+    it "enforces strict 1:1 exact-amount legacy adjustment slot matching (no split/double-claim), rejects Float inputs, and uses pure string BigDecimal formatting" do
+      stub_active_fence!(effective_on: Date.new(2026, 12, 6))
       p = build_committed_native_period!(
         workers_shifts: { ana => { Date.new(2026, 12, 7) => 8 } },
         start_date: Date.new(2026, 12, 6),
@@ -1098,6 +1131,42 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       expect(double_claim.dig("summary", "blocker_codes")).to include("legacy_adjustment_money_mismatch")
       expect(double_claim.dig("checks", "money_reconciliation", "totals", "unexplained_legacy_adjustment_diff")).to eq("45.50")
 
+      # Two distinct claims ($20.00 + $25.50 = $45.50) CANNOT split one $45.50 slot!
+      split_claim = TenantScope.with_company(company.id) do
+        described_class.call(
+          company: company,
+          pay_period: p.reload,
+          native_effective_on: Date.new(2026, 12, 6),
+          legacy_adjustments: [
+            {
+              "employee_id" => ana.id,
+              "original_work_date" => "2026-12-04",
+              "kind" => "non_taxable_addition",
+              "label" => "Legacy Dec 4 Meal Reimbursement",
+              "reference_id" => "legacy-adj-split-1",
+              "amount" => "20.00"
+            },
+            {
+              "employee_id" => ana.id,
+              "original_work_date" => "2026-12-04",
+              "kind" => "non_taxable_addition",
+              "label" => "Legacy Dec 4 Meal Reimbursement",
+              "reference_id" => "legacy-adj-split-2",
+              "amount" => "25.50"
+            }
+          ]
+        )
+      end
+      expect(split_claim["passed"]).to be(false)
+      expect(split_claim.dig("summary", "blocker_codes")).to include("legacy_adjustment_money_mismatch")
+      expect(split_claim.dig("checks", "money_reconciliation", "totals", "legacy_adjustments_applied")).to eq("0.00")
+      expect(split_claim.dig("checks", "money_reconciliation", "totals", "unexplained_legacy_adjustment_diff")).to eq("45.50")
+
+      # Pure string BigDecimal formatter preserves precision beyond IEEE-754 float64 and rejects Float inputs.
+      verifier_instance = described_class.new(company: company, pay_period: p, native_effective_on: Date.new(2026, 12, 6))
+      expect(verifier_instance.send(:fmt_dec, BigDecimal("12345678901234567890.12"))).to eq("12345678901234567890.12")
+      expect { verifier_instance.send(:fmt_dec, 12.34) }.to raise_error(ArgumentError, /float/i)
+
       # Binary Float amount is rejected.
       float_rejected = TenantScope.with_company(company.id) do
         described_class.call(
@@ -1170,6 +1239,7 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
     end
 
     it "passes via approved timely PayrollLateCorrectionDisposition and enforces target payday deadline even when committed" do
+      stub_active_fence!(effective_on: Date.new(2026, 12, 6))
       period = build_committed_native_period!(
         workers_shifts: { ana => { Date.new(2026, 12, 7) => 8 } },
         start_date: Date.new(2026, 12, 6),
@@ -1294,36 +1364,76 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       expect(report.dig("summary", "blocker_codes")).to include("future_as_of_date")
     end
 
-    it "validates paper-check void/replacement and reprint chains end-to-end and fails on broken chains" do
+    it "rejects an orphaned check void without a matching replacement or reprint event" do
+      stub_active_fence!(effective_on: Date.new(2026, 12, 6))
       ana_item = period.payroll_items.find_by!(employee_id: ana.id)
       ben_item = period.payroll_items.find_by!(employee_id: ben.id)
       confirm_direct_deposit!(ben_item, settled_on: Date.new(2026, 12, 24))
 
-      # Broken chain: replaced_check_number 5001 was NEVER voided.
       TenantScope.with_company(company.id) do
-        ana_item.update_columns(check_number: "5002", replaced_check_number: "5001", check_date: Date.new(2026, 12, 24), voided: false)
-        ana_item.check_events.create!(user: admin, event_type: "replaced", check_number: "5002", effective_on: Date.new(2026, 12, 24))
+        ana_item.update_columns(check_number: "5002", check_date: Date.new(2026, 12, 24), voided: false)
+        ana_item.check_events.create!(user: admin, event_type: "voided", check_number: "5001", effective_on: Date.new(2026, 12, 24), reason: "Damaged stock before reprint")
         ana_item.check_events.create!(user: admin, event_type: "delivered", check_number: "5002", effective_on: Date.new(2026, 12, 24), evidence_type: "hand_delivery")
       end
 
-      broken_report = TenantScope.with_company(company.id) do
+      orphan_void = TenantScope.with_company(company.id) do
         described_class.call(company: company, pay_period: period.reload, native_effective_on: Date.new(2026, 12, 6))
       end
-      expect(broken_report["passed"]).to be(false)
-      expect(broken_report.dig("summary", "blocker_codes")).to include("invalid_check_replacement_chain")
+      expect(orphan_void["passed"]).to be(false)
+      expect(orphan_void.dig("summary", "blocker_codes")).to include("invalid_check_replacement_chain")
+    end
 
-      # Complete chain: void original 5001 -> valid replacement chain ending in delivered 5002 passes!
+    it "rejects a check reprint event without a prior void event" do
+      stub_active_fence!(effective_on: Date.new(2026, 12, 6))
+      ana_item = period.payroll_items.find_by!(employee_id: ana.id)
+      ben_item = period.payroll_items.find_by!(employee_id: ben.id)
+      confirm_direct_deposit!(ben_item, settled_on: Date.new(2026, 12, 24))
+
       TenantScope.with_company(company.id) do
-        ana_item.check_events.create!(user: admin, event_type: "voided", check_number: "5001", effective_on: Date.new(2026, 12, 24), reason: "Damaged check stock during printing")
+        ana_item.update_columns(check_number: "5102", reprint_of_check_number: "5101", check_date: Date.new(2026, 12, 24), voided: false)
+        ana_item.check_events.create!(user: admin, event_type: "reprinted", check_number: "5102", effective_on: Date.new(2026, 12, 24))
+        ana_item.check_events.create!(user: admin, event_type: "delivered", check_number: "5102", effective_on: Date.new(2026, 12, 24), evidence_type: "hand_delivery")
       end
-      valid_report = TenantScope.with_company(company.id) do
+
+      reprint_no_void = TenantScope.with_company(company.id) do
         described_class.call(company: company, pay_period: period.reload, native_effective_on: Date.new(2026, 12, 6))
       end
-      expect(valid_report["passed"]).to be(true)
-      expect(valid_report["on_time_delivery_verified"]).to be(true)
+      expect(reprint_no_void["passed"]).to be(false)
+      expect(reprint_no_void.dig("summary", "blocker_codes")).to include("invalid_check_replacement_chain")
+    end
+
+    it "rejects a delivered event preceding a subsequent reprint and passes once delivered after the final reprint" do
+      stub_active_fence!(effective_on: Date.new(2026, 12, 6))
+      ana_item = period.payroll_items.find_by!(employee_id: ana.id)
+      ben_item = period.payroll_items.find_by!(employee_id: ben.id)
+      confirm_direct_deposit!(ben_item, settled_on: Date.new(2026, 12, 24))
+
+      TenantScope.with_company(company.id) do
+        ana_item.update_columns(check_number: "5202", reprint_of_check_number: "5201", check_date: Date.new(2026, 12, 24), voided: false)
+        ana_item.check_events.create!(user: admin, event_type: "voided", check_number: "5201", effective_on: Date.new(2026, 12, 24), reason: "Damaged original check")
+        ana_item.check_events.create!(user: admin, event_type: "delivered", check_number: "5202", effective_on: Date.new(2026, 12, 24), evidence_type: "hand_delivery")
+        ana_item.check_events.create!(user: admin, event_type: "reprinted", check_number: "5202", effective_on: Date.new(2026, 12, 24))
+      end
+
+      delivered_before_reprint = TenantScope.with_company(company.id) do
+        described_class.call(company: company, pay_period: period.reload, native_effective_on: Date.new(2026, 12, 6))
+      end
+      expect(delivered_before_reprint["passed"]).to be(false)
+      expect(delivered_before_reprint.dig("summary", "blocker_codes")).to include("invalid_check_replacement_chain")
+
+      TenantScope.with_company(company.id) do
+        ana_item.check_events.create!(user: admin, event_type: "delivered", check_number: "5202", effective_on: Date.new(2026, 12, 24), evidence_type: "hand_delivery")
+      end
+
+      valid_chain = TenantScope.with_company(company.id) do
+        described_class.call(company: company, pay_period: period.reload, native_effective_on: Date.new(2026, 12, 6))
+      end
+      expect(valid_chain["passed"]).to be(true)
+      expect(valid_chain["on_time_delivery_verified"]).to be(true)
     end
 
     it "rejects arbitrary non-allowlisted remediation codes (preventing PII leak) and accepts allowlisted remediation codes" do
+      stub_active_fence!(effective_on: Date.new(2026, 12, 6))
       travel_to Time.find_zone!(NativeTimePayFixture::GUAM).local(2026, 12, 26, 12, 0)
       ana_item = period.payroll_items.find_by!(employee_id: ana.id)
       ben_item = period.payroll_items.find_by!(employee_id: ben.id)
@@ -1397,25 +1507,74 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       stub_const("TimekeepingPeriodOwnershipFence", fake_fence_class)
     end
 
-    it "fails closed when fence is legacy_only or missing, and passes when native_active matches native_effective_on" do
+    it "fails closed with fence_not_deployed when TimekeepingPeriodOwnershipFence is undefined, and rejects invalid state, nil/zero generation, or nil/mismatched source_id" do
+      # Undefined TimekeepingPeriodOwnershipFence MUST fail closed with fence_not_deployed.
+      undeployed_report = TenantScope.with_company(company.id) do
+        described_class.call(company: company, pay_period: period, native_effective_on: Date.new(2026, 12, 6))
+      end
+      expect(undeployed_report["passed"]).to be(false)
+      expect(undeployed_report["fence_checked"]).to be(false)
+      expect(undeployed_report.dig("summary", "blocker_codes")).to include("fence_not_deployed")
+
       fence_struct = Struct.new(:id, :company_id, :state, :native_effective_on, :activation_generation, :time_tracking_source_id)
 
       # legacy_only MUST fail closed!
-      stub_fence!(fence_struct.new(77, company.id, "legacy_only", Date.new(2026, 12, 6), 0, 12))
+      stub_fence!(fence_struct.new(77, company.id, "legacy_only", Date.new(2026, 12, 6), 1, 12))
       legacy_report = TenantScope.with_company(company.id) do
         described_class.call(company: company, pay_period: period, native_effective_on: Date.new(2026, 12, 6))
       end
       expect(legacy_report["passed"]).to be(false)
       expect(legacy_report["fence_checked"]).to be(true)
-      expect(legacy_report.dig("checks", "period_ownership_fence")).to include(
-        "available" => true,
-        "fence_checked" => true,
-        "status" => "conflict",
-        "state" => "legacy_only"
-      )
       expect(legacy_report.dig("summary", "blocker_codes")).to include("period_ownership_fence_conflict")
 
-      # native_active with matching native_effective_on passes cleanly!
+      # nil or zero activation_generation MUST fail closed!
+      [ nil, 0 ].each do |bad_gen|
+        stub_fence!(fence_struct.new(77, company.id, "native_active", Date.new(2026, 12, 6), bad_gen, 12))
+        gen_report = TenantScope.with_company(company.id) do
+          described_class.call(company: company, pay_period: period, native_effective_on: Date.new(2026, 12, 6))
+        end
+        expect(gen_report["passed"]).to be(false)
+        expect(gen_report.dig("summary", "blocker_codes")).to include("period_ownership_fence_conflict")
+      end
+
+      # nil time_tracking_source_id MUST fail closed!
+      stub_fence!(fence_struct.new(77, company.id, "native_active", Date.new(2026, 12, 6), 1, nil))
+      nil_source_report = TenantScope.with_company(company.id) do
+        described_class.call(company: company, pay_period: period, native_effective_on: Date.new(2026, 12, 6))
+      end
+      expect(nil_source_report["passed"]).to be(false)
+      expect(nil_source_report.dig("summary", "blocker_codes")).to include("period_ownership_fence_conflict")
+
+      # Mismatched time_tracking_source_id against company's external TimeTrackingSource MUST fail closed!
+      ctx = create_live_aire_company!
+      live_company = ctx[:company]
+      live_period = create_live_native_period!(
+        ctx: ctx,
+        start_date: Date.new(2026, 12, 6),
+        end_date: Date.new(2026, 12, 19),
+        pay_date: Date.new(2026, 12, 24),
+        worker_configs: [
+          {
+            employee: ctx[:employee],
+            native_days: { Date.new(2026, 12, 7) => 8 },
+            item_regular: BigDecimal("8.00"),
+            item_overtime: BigDecimal("0.00")
+          }
+        ]
+      )
+      stub_active_fence!(
+        target_company: live_company,
+        effective_on: Date.new(2026, 12, 6),
+        source_id: ctx[:source].id + 999,
+        generation: 1
+      )
+      mismatch_source_report = TenantScope.with_company(live_company.id) do
+        described_class.call(company: live_company, pay_period: live_period, native_effective_on: Date.new(2026, 12, 6))
+      end
+      expect(mismatch_source_report["passed"]).to be(false)
+      expect(mismatch_source_report.dig("summary", "blocker_codes")).to include("period_ownership_fence_conflict")
+
+      # native_active with matching native_effective_on, positive generation, and valid source_id passes!
       stub_fence!(fence_struct.new(77, company.id, "native_active", Date.new(2026, 12, 6), 1, 12))
       active_report = TenantScope.with_company(company.id) do
         described_class.call(company: company, pay_period: period, native_effective_on: Date.new(2026, 12, 6))
@@ -1515,6 +1674,7 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       expect(failed_run[:stdout]).not_to include(ana.last_name)
 
       # After recording on-time ACH settlement -> exits 0 with passed: true.
+      stub_active_fence!(effective_on: Date.new(2026, 12, 6))
       confirm_direct_deposit!(period.payroll_items.find_by!(employee_id: ana.id), settled_on: Date.new(2026, 12, 24))
       passed_run = invoke_verify_task(env_vars, verbose: nil)
       expect(passed_run[:exit_status]).to be(false)
@@ -1524,6 +1684,70 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       expect(parsed_pass["on_time_delivery_verified"]).to be(true)
       expect(parsed_pass["report_sha256"]).to match(/\A[0-9a-f]{64}\z/)
       expect(parsed_pass[:stdout].to_s).not_to include(company.name)
+    end
+  end
+end
+
+RSpec.describe "Timekeeping::Cutover::FirstNativeCloseVerifier non-transactional Postgres read-only enforcement" do
+  self.use_transactional_tests = false
+
+  let!(:organization) { create(:organization, name: "RO Probe Org #{SecureRandom.hex(4)}") }
+  let!(:company) do
+    create(
+      :company,
+      organization: organization,
+      name: "RO Probe Co #{SecureRandom.hex(4)}",
+      payroll_environment: "live",
+      demo: false,
+      subdomain_slug: "ro-probe-#{SecureRandom.hex(3)}",
+      auto_create_fit_check: false
+    )
+  end
+  let!(:pay_period) do
+    TenantScope.with_company(company.id) do
+      create(
+        :pay_period,
+        company: company,
+        start_date: Date.new(2026, 12, 6),
+        end_date: Date.new(2026, 12, 19),
+        pay_date: Date.new(2026, 12, 24),
+        status: "draft"
+      )
+    end
+  end
+
+  after do
+    TenantScope.as_system(reason: "Cleanup non-transactional read-only probe") do
+      PayPeriod.where(id: pay_period.id).delete_all
+      Company.where(id: company.id).delete_all
+      Organization.where(id: organization.id).delete_all
+    end
+  end
+
+  it "enforces PostgreSQL SET TRANSACTION READ ONLY so Postgres itself rejects writes inside read_snapshot" do
+    expect(ApplicationRecord.connection.open_transactions).to eq(0)
+    verifier = Timekeeping::Cutover::FirstNativeCloseVerifier.new(
+      company: company,
+      pay_period: pay_period,
+      native_effective_on: Date.new(2026, 12, 6)
+    )
+
+    TenantScope.with_company(company.id) do
+      # 1. Rails while_preventing_writes raises ActiveRecord::ReadOnlyError.
+      expect do
+        verifier.send(:read_snapshot) do
+          ApplicationRecord.connection.execute("UPDATE pay_periods SET notes = 'blocked' WHERE id = #{pay_period.id}")
+        end
+      end.to raise_error(ActiveRecord::ReadOnlyError)
+
+      # 2. Even executing directly on the raw PG connection (bypassing Rails while_preventing_writes),
+      #    PostgreSQL itself rejects the write with PG::ReadOnlySqlTransaction because
+      #    SET TRANSACTION READ ONLY is active on the transaction.
+      expect do
+        verifier.send(:read_snapshot) do
+          ApplicationRecord.connection.raw_connection.exec("UPDATE pay_periods SET notes = 'blocked' WHERE id = #{pay_period.id}")
+        end
+      end.to raise_error(PG::ReadOnlySqlTransaction)
     end
   end
 end

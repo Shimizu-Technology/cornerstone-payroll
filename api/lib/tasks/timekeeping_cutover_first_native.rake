@@ -9,13 +9,14 @@ namespace :timekeeping_cutover do
        "Optional: STAGE=close|pre_commit, AS_OF=YYYY-MM-DD, DELIVERY_DEADLINE=YYYY-MM-DD, " \
        "SPANNING_WORKWEEK_EVIDENCE_PATH, LEGACY_ADJUSTMENTS_PATH, DELIVERY_EVIDENCE_PATH"
   task verify_first_native_close: :environment do |task|
-    # Print exact DB target unconditionally to stderr BEFORE any ENV read or DB access
-    # (never use `warn`, which `ruby -W0` suppresses; zero credentials, zero PII).
+    # Print exact DB target unconditionally to stderr solely from ActiveRecord DB config
+    # BEFORE any ENV read or DB access (never use `warn`, which `ruby -W0` suppresses;
+    # zero credentials, zero PII).
     db_config = ActiveRecord::Base.connection_db_config.configuration_hash
     db_target = [
       db_config[:database],
-      db_config[:host].presence || ENV["PGHOST"].presence || "local socket",
-      db_config[:port] || ENV["PGPORT"]
+      db_config[:host].presence || "local socket",
+      db_config[:port]
     ].compact.join(" ")
     $stderr.puts "[#{task.name}] db_target=#{db_target} rails_env=#{Rails.env} read_only=true"
     $stderr.flush
