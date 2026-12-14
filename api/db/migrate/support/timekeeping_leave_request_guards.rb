@@ -127,7 +127,7 @@ module TimekeepingLeaveRequestGuards
              AND company_id = NEW.company_id
              AND version = NEW.version - 1;
 
-          IF previous_status IS NULL OR previous_status <> NEW.from_status THEN
+          IF previous_status IS NULL OR previous_status IS DISTINCT FROM NEW.from_status THEN
             RAISE EXCEPTION 'A leave request event must continue from the previous recorded status'
               USING ERRCODE = 'check_violation';
           END IF;

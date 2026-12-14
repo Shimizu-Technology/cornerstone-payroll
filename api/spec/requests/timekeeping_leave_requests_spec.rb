@@ -279,11 +279,14 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.dig("leave_request", "status")).to eq("pending")
 
+      # Only the first decision is reason-free to undo: approving again after an undo is not.
       staff_decide(org_admin, first, "approve", { expected_version: 2 })
       expect(response).to have_http_status(:ok)
-      travel 16.minutes
+      expect(response.parsed_body.dig("leave_request", "can_undo_decision")).to be(false)
       staff_decide(org_admin, first, "undo_decision", { expected_version: 3 })
+      expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("undo_unavailable")
+      travel 16.minutes
 
       # Change decision needs a reason and a different decision, from anyone authorized.
       staff_decide(second_admin, first, "change_decision", { expected_version: 3, to_status: "declined" })
@@ -321,6 +324,40 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
       events = TenantScope.with_company(company.id) { TimekeepingLeaveRequestEvent.where(leave_request_id: first).order(:version).to_a }
       expect(events.map(&:version)).to eq([ 0, 1, 2, 3, 4, 5 ])
       expect(events.first).to be_readonly
+    end
+
+    it "still allows the reason-free undo on a first decision after the worker cancelled and restored the request" do
+      id = request_leave(worker_a, link_a, { leave_type: "vacation", start_date: "2026-12-21" }).dig("leave_request", "id")
+      post "/api/v1/employee/leave_requests/cancel", params: { id: id, expected_version: 0 }.to_json, headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:ok), response.body
+      post "/api/v1/employee/leave_requests/undo_cancel", params: { id: id, expected_version: 1 }.to_json, headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:ok), response.body
+
+      staff_decide(org_admin, id, "approve", { expected_version: 2 })
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("leave_request", "can_undo_decision")).to be(true)
+      staff_decide(org_admin, id, "undo_decision", { expected_version: 3 })
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "refuses a NUL byte in a note, an Other description or a reviewer reason with a validation error" do
+      body = { leave_type: "vacation", start_date: "2026-12-21" }
+      post "/api/v1/employee/leave_requests", params: body.merge(note: "Back\u0000soon").to_json, headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("invalid_note")
+      post "/api/v1/employee/leave_requests", params: { leave_type: "other", other_description: "Jury\u0000duty", start_date: "2026-12-21" }.to_json,
+        headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("other_description_required")
+
+      id = request_leave(worker_a, link_a, body).dig("leave_request", "id")
+      staff_decide(org_admin, id, "decline", { expected_version: 0, reason: "No\u0000way" })
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("reason_required")
+      staff_decide(org_admin, id, "approve", { expected_version: 0, reason: "Fi\u0000ne" })
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("invalid_reason")
+      expect(TenantScope.with_company(company.id) { TimekeepingLeaveRequest.where(id: id).pick(:status) }).to eq("pending")
     end
 
     it "never lets a worker decide their own request, by service or by database" do

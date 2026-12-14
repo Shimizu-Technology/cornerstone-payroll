@@ -348,6 +348,32 @@ describe('TimekeepingSchedule weekly board', () => {
     await waitFor(() => expect(replaceShift).toHaveBeenCalledWith(902, { preset_id: 3, reason: 'Swapped with closing' }));
   });
 
+  it('starts a custom shift change from the shift own times and keeps its early clock-in window', async () => {
+    const user = userEvent.setup();
+    const base = boardFixture();
+    const overnight = {
+      ...base.workers[0].shifts[1],
+      preset_id: null, preset_name: null, early_clock_in_minutes: 15,
+      starts_at: '2026-12-08T20:00:00+10:00', ends_at: '2026-12-09T04:30:00+10:00',
+    };
+    vi.spyOn(timekeepingScheduleApi, 'getBoard').mockResolvedValue({
+      ...base, workers: [{ ...base.workers[0], shifts: [base.workers[0].shifts[0], overnight] }, base.workers[1]],
+    });
+    const replaceShift = vi.spyOn(timekeepingScheduleApi, 'replaceShift').mockResolvedValue({ cleared_scheduled_shift: overnight, scheduled_shift: overnight });
+
+    render(<TimekeepingSchedule />);
+    await user.click(await screen.findByRole('button', { name: "Change Ana Cruz's shift on Tue, Dec 8" }));
+    const dialog = await screen.findByRole('dialog');
+    expect((within(dialog).getByLabelText('Starts') as HTMLInputElement).value).toBe('20:00');
+    expect((within(dialog).getByLabelText('Ends') as HTMLInputElement).value).toBe('04:30');
+    expect((within(dialog).getByLabelText('Ends after midnight') as HTMLInputElement).checked).toBe(true);
+    await user.type(within(dialog).getByLabelText('Reason'), 'Start later');
+    await user.click(within(dialog).getByRole('button', { name: 'Save change' }));
+    await waitFor(() => expect(replaceShift).toHaveBeenCalledWith(902, {
+      start_time_minutes: 1200, end_time_minutes: 270, crosses_midnight: true, early_clock_in_minutes: 15, reason: 'Start later',
+    }));
+  });
+
   it('clears one day of the week', async () => {
     const user = userEvent.setup();
     vi.spyOn(timekeepingScheduleApi, 'getBoard').mockResolvedValue(boardFixture());

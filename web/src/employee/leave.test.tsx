@@ -58,7 +58,7 @@ function makeState(requests: WorkerLeaveRequest[]): WorkerLeaveState {
 
 function makeSession(
   api: EmployeeApi,
-  { phoneClock = true, leaveRequests, isViewOnly = false }: { phoneClock?: boolean; leaveRequests?: boolean; isViewOnly?: boolean } = {},
+  { phoneClock = true, leaveRequests, isViewOnly = false, isFormer = false }: { phoneClock?: boolean; leaveRequests?: boolean; isViewOnly?: boolean; isFormer?: boolean } = {},
 ): EmployeeSessionValue {
   return {
     api,
@@ -76,9 +76,9 @@ function makeSession(
         features: { stubs: true, taxForms: true, profileRequests: true, deliveryConsent: true, withholding: false, w4Drafts: false, phoneClock, leaveRequests: leaveRequests ?? phoneClock },
       },
     },
-    isFormer: false,
+    isFormer,
     isViewOnly,
-    readOnly: false,
+    readOnly: isFormer || isViewOnly,
     memory: new Map<string, unknown>(),
     retry: vi.fn(),
     chooseLink: vi.fn(),
@@ -86,7 +86,7 @@ function makeSession(
   };
 }
 
-function renderLeave(api: Partial<EmployeeApi>, options?: { phoneClock?: boolean; leaveRequests?: boolean; isViewOnly?: boolean }) {
+function renderLeave(api: Partial<EmployeeApi>, options?: { phoneClock?: boolean; leaveRequests?: boolean; isViewOnly?: boolean; isFormer?: boolean }) {
   return render(
     <MemoryRouter>
       <EmployeeSessionContext.Provider value={makeSession(api as EmployeeApi, options)}>
@@ -196,6 +196,13 @@ describe('Time off', () => {
 
   it('hides every write control in a view-only session', async () => {
     renderLeave({ leaveRequests: vi.fn().mockResolvedValue(makeState([makeRequest()])) }, { isViewOnly: true });
+    await screen.findByRole('region', { name: 'My requests' });
+    expect(screen.queryByRole('button', { name: 'Send request' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel request' })).toBeNull();
+  });
+
+  it('keeps history but hides every write control for a former worker', async () => {
+    renderLeave({ leaveRequests: vi.fn().mockResolvedValue(makeState([makeRequest()])) }, { isFormer: true });
     await screen.findByRole('region', { name: 'My requests' });
     expect(screen.queryByRole('button', { name: 'Send request' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Cancel request' })).toBeNull();

@@ -61,6 +61,21 @@ function addDays(date: string, days: number): string {
   return value.toISOString().slice(0, 10);
 }
 
+// Wall-clock minutes and calendar date of an instant in the board's time zone.
+function zonedClock(iso: string, timeZone: string): { minutes: number; date: string } | null {
+  const instant = new Date(iso);
+  if (Number.isNaN(instant.getTime())) return null;
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(instant);
+    const part = (type: string) => parts.find((item) => item.type === type)?.value ?? '';
+    return { minutes: Number(part('hour')) * 60 + Number(part('minute')), date: `${part('year')}-${part('month')}-${part('day')}` };
+  } catch {
+    return null;
+  }
+}
+
 function minutesToTime(minutes: number): string {
   return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
 }
@@ -261,9 +276,12 @@ export default function TimekeepingSchedule({ audience = 'staff' }: { audience?:
     rememberOpener();
     setEditTarget({ shift, workerName });
     setEditPresetId(shift.preset_id && activePresets.some((preset) => preset.id === shift.preset_id) ? String(shift.preset_id) : '');
-    setEditStart('09:00');
-    setEditEnd('17:00');
-    setEditCrossesMidnight(false);
+    // Start the custom times from the shift being changed, in the board's time zone.
+    const start = zonedClock(shift.starts_at, board?.timezone ?? 'Pacific/Guam');
+    const end = zonedClock(shift.ends_at, board?.timezone ?? 'Pacific/Guam');
+    setEditStart(start ? minutesToTime(start.minutes) : '09:00');
+    setEditEnd(end ? minutesToTime(end.minutes) : '17:00');
+    setEditCrossesMidnight(start && end ? end.date > start.date : false);
     setEditReason('');
     setEditError('');
   }
@@ -862,7 +880,12 @@ export default function TimekeepingSchedule({ audience = 'staff' }: { audience?:
                 if (!target) return;
                 const template = editPresetId !== ''
                   ? { preset_id: Number(editPresetId) }
-                  : { start_time_minutes: editStartMinutes ?? 0, end_time_minutes: editEndMinutes ?? 0, crosses_midnight: editCrossesMidnight };
+                  : {
+                    start_time_minutes: editStartMinutes ?? 0,
+                    end_time_minutes: editEndMinutes ?? 0,
+                    crosses_midnight: editCrossesMidnight,
+                    early_clock_in_minutes: target.shift.early_clock_in_minutes,
+                  };
                 setEditError('');
                 void runAction(async () => {
                   await workspaceApi.replaceShift(target.shift.id, { ...template, reason: editReason.trim() });

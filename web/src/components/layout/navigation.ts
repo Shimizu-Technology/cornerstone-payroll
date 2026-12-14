@@ -775,7 +775,8 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     href: (ctx) =>
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-leave` : '/timekeeping-leave',
     // Demo companies only, even where the phone clock is open for a real company (#878).
-    visible: (ctx) => isDemoCompanyStaff(ctx) && usesTimekeeping(ctx) && ctx.canManageClientConfiguration,
+    visible: (ctx) =>
+      isDemoCompanyStaff(ctx) && usesTimekeeping(ctx) && ctx.activeCompany?.phone_clock_on === true && ctx.canManageClientConfiguration,
     icon: CalendarOff,
     keywords: ['timekeeping', 'leave', 'time off', 'vacation', 'sick', 'requests', 'approve', 'decline'],
   },

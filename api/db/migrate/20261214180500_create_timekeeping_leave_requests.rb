@@ -82,7 +82,9 @@ class CreateTimekeepingLeaveRequests < ActiveRecord::Migration[8.1]
       t.check_constraint "end_date >= start_date AND end_date - start_date <= 30", name: :tk_leave_requests_dates_check
       t.check_constraint <<~SQL.squish, name: :tk_leave_requests_partial_check
         (partial_day = FALSE AND start_time_minutes IS NULL AND end_time_minutes IS NULL)
-        OR (partial_day = TRUE AND start_date = end_date AND start_time_minutes BETWEEN 0 AND 1439
+        OR (partial_day = TRUE AND start_date = end_date
+            AND start_time_minutes IS NOT NULL AND end_time_minutes IS NOT NULL
+            AND start_time_minutes BETWEEN 0 AND 1439
             AND end_time_minutes BETWEEN 1 AND 1440 AND end_time_minutes > start_time_minutes)
       SQL
       t.check_constraint "char_length(btrim(timezone)) BETWEEN 1 AND 64", name: :tk_leave_requests_timezone_check
@@ -139,16 +141,18 @@ class CreateTimekeepingLeaveRequests < ActiveRecord::Migration[8.1]
       t.check_constraint "reason IS NULL OR char_length(btrim(reason)) BETWEEN 1 AND 500", name: :tk_leave_request_events_reason_check
       t.check_constraint <<~SQL.squish, name: :tk_leave_request_events_transition_check
         (event_type = 'submitted' AND from_status IS NULL AND to_status = 'pending' AND version = 0 AND actor_role = 'worker')
-        OR (event_type = 'cancelled' AND from_status = 'pending' AND to_status = 'cancelled' AND actor_role = 'worker')
-        OR (event_type = 'cancellation_undone' AND from_status = 'cancelled' AND to_status = 'pending' AND actor_role = 'worker')
-        OR (event_type = 'approved' AND from_status = 'pending' AND to_status = 'approved' AND actor_role = 'reviewer')
-        OR (event_type = 'declined' AND from_status = 'pending' AND to_status = 'declined' AND actor_role = 'reviewer'
-            AND reason IS NOT NULL)
-        OR (event_type = 'decision_undone' AND from_status IN ('approved', 'declined') AND to_status = 'pending'
-            AND actor_role = 'reviewer')
-        OR (event_type = 'decision_changed' AND from_status IN ('approved', 'declined')
-            AND to_status IN ('approved', 'declined', 'pending') AND to_status <> from_status
-            AND actor_role = 'reviewer' AND reason IS NOT NULL)
+        OR (from_status IS NOT NULL AND (
+          (event_type = 'cancelled' AND from_status = 'pending' AND to_status = 'cancelled' AND actor_role = 'worker')
+          OR (event_type = 'cancellation_undone' AND from_status = 'cancelled' AND to_status = 'pending' AND actor_role = 'worker')
+          OR (event_type = 'approved' AND from_status = 'pending' AND to_status = 'approved' AND actor_role = 'reviewer')
+          OR (event_type = 'declined' AND from_status = 'pending' AND to_status = 'declined' AND actor_role = 'reviewer'
+              AND reason IS NOT NULL)
+          OR (event_type = 'decision_undone' AND from_status IN ('approved', 'declined') AND to_status = 'pending'
+              AND actor_role = 'reviewer')
+          OR (event_type = 'decision_changed' AND from_status IN ('approved', 'declined')
+              AND to_status IN ('approved', 'declined', 'pending') AND to_status <> from_status
+              AND actor_role = 'reviewer' AND reason IS NOT NULL)
+        ))
       SQL
       t.check_constraint "cardinality(cleared_scheduled_shift_ids) = 0 OR to_status = 'approved'",
         name: :tk_leave_request_events_cleared_check

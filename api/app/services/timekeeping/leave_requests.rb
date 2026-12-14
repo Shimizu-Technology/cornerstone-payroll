@@ -379,6 +379,7 @@ module Timekeeping
 
       other_description = params[:other_description].to_s.strip
       if leave_type == "other"
+        reject_null_byte!(other_description, code: "other_description_required", message: "Describe the leave in a few words.")
         if other_description.empty? || other_description.length > MAX_OTHER_DESCRIPTION_LENGTH
           raise ValidationError.new("other_description_required", "Describe the leave in a few words (up to #{MAX_OTHER_DESCRIPTION_LENGTH} characters).")
         end
@@ -387,6 +388,7 @@ module Timekeeping
       end
 
       note = params[:note].to_s.strip.presence
+      reject_null_byte!(note, code: "invalid_note", message: "The note can't contain that character.")
       raise ValidationError.new("invalid_note", "Keep the note to #{MAX_NOTE_LENGTH} characters.") if note && note.length > MAX_NOTE_LENGTH
 
       start_date = parse_date!(params[:start_date], code: "invalid_start_date", message: "Choose the first day of leave.")
@@ -484,8 +486,14 @@ module Timekeeping
       end.uniq.sort
     end
 
+    # PostgreSQL text cannot hold a NUL byte; refuse it before it reaches the driver.
+    def reject_null_byte!(text, code:, message:)
+      raise ValidationError.new(code, message) if text.to_s.include?("\0")
+    end
+
     def normalize_optional_reason!(raw)
       text = raw.to_s.strip
+      reject_null_byte!(text, code: "invalid_reason", message: "The note can't contain that character.")
       return nil if text.empty?
       raise ValidationError.new("invalid_reason", "Keep the note to #{MAX_REASON_LENGTH} characters.") if text.length > MAX_REASON_LENGTH
 
@@ -494,6 +502,7 @@ module Timekeeping
 
     def normalize_required_reason!(raw, message:)
       text = raw.to_s.strip
+      reject_null_byte!(text, code: "reason_required", message: message)
       raise ValidationError.new("reason_required", message) if text.empty? || text.length > MAX_REASON_LENGTH
 
       text
@@ -631,9 +640,21 @@ module Timekeeping
     def decision_undoable?(request, actor_id:, now:)
       return false unless request.approved? || request.declined?
 
-      last = TimekeepingLeaveRequestEvent.where(company_id: request.company_id, leave_request_id: request.id).order(version: :desc).first
-      last.present? && %w[approved declined].include?(last.event_type) && last.actor_user_id == actor_id &&
-        now < last.created_at + DECISION_UNDO_WINDOW
+      events = TimekeepingLeaveRequestEvent.where(company_id: request.company_id, leave_request_id: request.id).order(:version).to_a
+      first_decision_undoable?(events, actor_id: actor_id, now: now)
+    end
+
+    # The reason-free undo covers a reviewer's FIRST decision only: the latest
+    # event is that reviewer's approve or decline, and no earlier event is a
+    # reviewer's (so approve, undo, approve again needs Change decision with a
+    # reason). Worker submit, cancel and restore events before it don't count.
+    # One predicate for the write guard and the serialized can_undo flag.
+    def first_decision_undoable?(events, actor_id:, now:)
+      last = events.last
+      return false unless last && %w[approved declined].include?(last.event_type) && last.actor_user_id == actor_id
+      return false unless events[0...-1].all? { |event| event.actor_role == "worker" }
+
+      now < last.created_at + DECISION_UNDO_WINDOW
     end
 
     def conflicting_scheduled_shifts(company, request, lock: nil)
@@ -834,8 +855,7 @@ module Timekeeping
     def serialize_for_reviewer(request, actor:, now:, self_review:, conflicts:)
       events = request.events.sort_by(&:version)
       last = events.last
-      undo_until = if last && %w[approved declined].include?(last.event_type) && last.actor_user_id == actor.id &&
-          (request.approved? || request.declined?) && now < last.created_at + DECISION_UNDO_WINDOW
+      undo_until = if (request.approved? || request.declined?) && first_decision_undoable?(events, actor_id: actor.id, now: now)
         (last.created_at + DECISION_UNDO_WINDOW).iso8601
       end
       base_fields(request).merge(

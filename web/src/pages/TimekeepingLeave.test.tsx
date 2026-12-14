@@ -114,6 +114,28 @@ describe('TimekeepingLeave review', () => {
     expect(approve).not.toHaveBeenCalled();
   });
 
+  it('closes a stale dialog when the request changed and reloads the filter that is selected now', async () => {
+    const user = userEvent.setup();
+    const getWorkspace = vi.spyOn(timekeepingLeaveApi, 'getWorkspace').mockResolvedValue(workspace([request()]));
+    vi.spyOn(timekeepingLeaveApi, 'decline').mockRejectedValue(new ApiError(
+      'This request changed since you opened it. Refresh to see its current status.', 409, undefined, { code: 'leave_request_changed' },
+    ));
+
+    render(<TimekeepingLeave />);
+    await screen.findByText('Ana Cruz');
+    await user.click(screen.getByRole('button', { name: 'Waiting' }));
+    await waitFor(() => expect(getWorkspace).toHaveBeenLastCalledWith('pending'));
+    await user.click(await screen.findByRole('button', { name: 'Decline' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Inventory count');
+    await user.click(within(dialog).getByRole('button', { name: 'Decline request' }));
+
+    expect(await screen.findByText(/This request changed since you opened it/)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(getWorkspace).toHaveBeenLastCalledWith('pending'));
+    expect(getWorkspace.mock.calls.filter(([status]) => status === 'open')).toHaveLength(1);
+  });
+
   it('requires a reason to decline and to change a decision', async () => {
     const user = userEvent.setup();
     const approved = request({ id: 42, status: 'approved', status_label: 'Approved', version: 3, can_decide: false, can_change_decision: true });

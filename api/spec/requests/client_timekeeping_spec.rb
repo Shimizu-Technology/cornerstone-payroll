@@ -225,6 +225,30 @@ RSpec.describe "Client portal Time workspace", type: :request do
     expect(response.body).not_to match(pay_fields)
   end
 
+  it "keeps staff-only leave summaries off the client schedule board" do
+    seed_week!
+    TenantScope.with_company(company.id) do
+      subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: worker.id)
+      guam = Time.find_zone!("Pacific/Guam")
+      request = TimekeepingLeaveRequest.create!(
+        company: company, clock_subject: subject, employee: worker, requested_by_user: admin, leave_type: "sick",
+        start_date: Date.new(2026, 12, 10), end_date: Date.new(2026, 12, 10), starts_at: guam.local(2026, 12, 10), ends_at: guam.local(2026, 12, 11)
+      )
+      TimekeepingLeaveRequestEvent.create!(company: company, leave_request: request, version: 0, event_type: "submitted",
+        to_status: "pending", actor_user: admin, actor_role: "worker", created_at: Time.current)
+    end
+
+    board = call_schedule(:get, "schedule_board", { week_start: "2026-12-06" })
+    expect(board.fetch("workers").map { |row| row["employee_id"] }).to include(worker.id)
+    expect(board.fetch("workers").flat_map(&:keys)).not_to include("leave")
+    expect(response.body).not_to match(/leave_type|Sick/)
+
+    # The staff board still shows it.
+    get "/api/v1/admin/timekeeping_schedule_board", params: { week_start: "2026-12-06" }, headers: headers_for(admin)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("workers").flat_map { |row| row["leave"] || [] }.map { |row| row["leave_type"] }).to eq([ "sick" ])
+  end
+
   it "refuses every new schedule write for a client viewer with no writes" do
     ids, shifts = seed_week!
     before = schedule_counts

@@ -53,9 +53,15 @@ module Timekeeping
         .order(Arel.sql("lower(last_name) ASC, lower(first_name) ASC, id ASC"))
         .to_a
       shifts_by_employee = shifts.group_by(&:employee_id)
-      leave_by_employee = Timekeeping::LeaveRequests.board_leave_by_employee(
-        company: company, from_date: week[:days].first, to_date: week[:days].last
-      )
+      # Worker leave summaries (type, dates, waiting or approved) are staff-only:
+      # the client portal's board omits them.
+      leave_by_employee = if client_manager_company_scope?
+        nil
+      else
+        Timekeeping::LeaveRequests.board_leave_by_employee(
+          company: company, from_date: week[:days].first, to_date: week[:days].last
+        )
+      end
 
       {
         company_id: company.id,
@@ -76,7 +82,7 @@ module Timekeeping
             status: employee.status,
             flexible_hours: flexible_by_employee[employee.id] == true,
             shifts: (shifts_by_employee[employee.id] || []).map { |shift| serialize_board_shift(shift, worked: worked_ids.include?(shift.id)) },
-            leave: leave_by_employee[employee.id] || []
+            **(leave_by_employee ? { leave: leave_by_employee[employee.id] || [] } : {})
           }
         end,
         summary: {

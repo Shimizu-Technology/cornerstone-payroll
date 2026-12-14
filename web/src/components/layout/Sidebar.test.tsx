@@ -62,6 +62,7 @@ vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
     id: 7,
     active: true,
     demo: actor.demo,
+    phone_clock_on: actor.demo,
     client_managed_employee_lifecycle: actor.queue,
     name: 'Assigned client',
     brand_display_name: actor.displayName,
