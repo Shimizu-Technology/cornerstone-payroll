@@ -12,11 +12,16 @@ namespace :timekeeping_cutover do
   #   PAYROLL_SHA           40-char lowercase hex git SHA for cornerstone-payroll
   #   EXTERNAL_SHA          40-char lowercase hex git SHA for aire-services
   #   SHADOW_SHA256         64-char lowercase hex SHA-256 of p3.18 shadow report
+  #   SHADOW_REPORT_PATH    path to the p3.18 AireShadowComparator JSON report
   #
   # Optional ENV:
-  #   SHADOW_UNEXPLAINED_DIFF  exact decimal string (default "0"; non-zero fails closed)
-  #   PAYMENT_OWNERS_JSON      JSON object mapping standalone obligation IDs to
-  #                            "legacy_last_payroll" or "native_payroll"
+  #   PAYMENT_OWNERS_JSON   JSON object mapping standalone obligation IDs to
+  #                         "legacy_last_payroll" or "native_payroll"
+  #
+  # Rehearsal safety ENV (`rehearse_boundary`):
+  #   CONNECTED_PAYROLL_MODE=paused, PORTAL_EMAIL_NOTIFICATIONS_ENABLED off,
+  #   RESEND_API_KEY unset, and never live production (only non-production or a
+  #   validated isolated RehearsalDeployment).
   #
   # Logs and database target go to stderr so stdout carries only zero-PII JSON.
 
@@ -31,12 +36,18 @@ namespace :timekeeping_cutover do
   end
 
   def timekeeping_cutover_build_preflight!
-    required = %w[COMPANY_ID NATIVE_EFFECTIVE_ON PAYROLL_SHA EXTERNAL_SHA SHADOW_SHA256]
+    required = %w[COMPANY_ID NATIVE_EFFECTIVE_ON PAYROLL_SHA EXTERNAL_SHA SHADOW_SHA256 SHADOW_REPORT_PATH]
     missing = required.reject { |name| ENV[name].to_s.strip.present? }
     abort "timekeeping_cutover requires #{missing.join(', ')}" if missing.any?
 
     company_id = Integer(ENV.fetch("COMPANY_ID").strip, 10, exception: false)
     abort "timekeeping_cutover requires a positive integer COMPANY_ID" unless company_id&.positive?
+
+    report_path = ENV.fetch("SHADOW_REPORT_PATH").strip
+    abort "timekeeping_cutover could not read SHADOW_REPORT_PATH" unless File.file?(report_path) && File.readable?(report_path)
+
+    shadow_report = JSON.parse(File.read(report_path))
+    abort "SHADOW_REPORT_PATH must contain a JSON object" unless shadow_report.is_a?(Hash)
 
     company = TenantScope.as_system(reason: "Timekeeping cutover boundary activation preflight") do
       Company.find_by(id: company_id)
@@ -58,11 +69,14 @@ namespace :timekeeping_cutover do
       payroll_release_sha: ENV.fetch("PAYROLL_SHA").strip,
       external_release_sha: ENV.fetch("EXTERNAL_SHA").strip,
       shadow_report_sha256: ENV.fetch("SHADOW_SHA256").strip,
-      shadow_unexplained_diff: ENV.fetch("SHADOW_UNEXPLAINED_DIFF", "0").strip,
-      payment_owner_assignments: owner_assignments
+      shadow_report: shadow_report,
+      payment_owner_assignments: owner_assignments,
+      env: ENV
     )
   rescue JSON::ParserError
-    abort "PAYMENT_OWNERS_JSON could not be parsed as JSON"
+    abort "timekeeping_cutover could not parse JSON input"
+  rescue SystemCallError
+    abort "timekeeping_cutover could not read SHADOW_REPORT_PATH"
   end
 
   def timekeeping_cutover_with_stderr_logging

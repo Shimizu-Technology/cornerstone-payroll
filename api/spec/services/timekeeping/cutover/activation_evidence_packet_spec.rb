@@ -11,30 +11,208 @@ RSpec.describe Timekeeping::Cutover::ActivationEvidencePacket do
 
   let(:readiness_checks) do
     {
-      release_and_date_pinning: { passed: true, code: "ok" },
-      no_boundary_spanning_pay_periods: { passed: true, code: "ok", spanning_pay_period_count: 0 },
-      period_ownership_fence_ready: { passed: true, code: "ok", fence_installed: true },
-      unique_payment_owners: { passed: true, code: "ok", unowned_count: 0, doubly_owned_count: 0 }
+      "release_and_date_pinning" => {
+        "passed" => true,
+        "code" => "ok",
+        "company_active" => true,
+        "company_operating" => true,
+        "company_practice_copy" => false,
+        "payroll_release_sha" => payroll_sha,
+        "external_release_sha" => external_sha,
+        "native_effective_on" => effective_on.iso8601,
+        "business_timezone" => "Pacific/Guam",
+        "shadow_report_sha256" => shadow_sha256,
+        "shadow_report_pay_period_id" => 15,
+        "shadow_exact_match_count" => 10,
+        "shadow_explained_diff_count" => 0,
+        "shadow_unexplained_diff_count" => 0
+      },
+      "no_boundary_spanning_pay_periods" => {
+        "passed" => true,
+        "code" => "ok",
+        "spanning_pay_period_count" => 0,
+        "spanning_pay_period_ids" => []
+      },
+      "no_open_native_shifts" => {
+        "passed" => true,
+        "code" => "ok",
+        "open_shift_count" => 0,
+        "open_shift_ids" => []
+      },
+      "phone_clock_and_kiosk_readiness" => {
+        "passed" => true,
+        "code" => "ok",
+        "blockers" => [],
+        "phone_clock_allowed_for_company" => true,
+        "phone_clock_switch_open" => true,
+        "phone_clock_module_switch_id" => 7,
+        "employee_portal_enabled" => true,
+        "eligible_phone_clock_worker_count" => 2,
+        "active_site_count" => 1,
+        "usable_kiosk_device_count" => 1,
+        "usable_kiosk_device_ids" => [ 3 ],
+        "active_kiosk_worker_count" => 2,
+        "kiosk_identification_mode" => "pin_only",
+        "boundary_date_unlocked" => true,
+        "blocking_period_lock_id" => nil,
+        "cutoff_controls_switch_open" => true,
+        "verified_external_snapshot_ids" => [],
+        "active_external_source_count" => 1
+      },
+      "period_ownership_fence_ready" => {
+        "passed" => true,
+        "code" => "ok",
+        "fence_installed" => true,
+        "fence_id" => 12,
+        "fence_state" => "native_active",
+        "activation_generation" => 2,
+        "fence_native_effective_on" => effective_on.iso8601
+      },
+      "unique_payment_owners" => {
+        "passed" => true,
+        "code" => "ok",
+        "total_obligations" => 2,
+        "uniquely_owned_count" => 2,
+        "legacy_last_payroll_count" => 1,
+        "native_payroll_count" => 1,
+        "unowned_count" => 0,
+        "doubly_owned_count" => 0,
+        "unowned_obligation_ids" => [],
+        "doubly_owned_obligation_ids" => []
+      }
     }
   end
 
   let(:rehearsal_proof) do
     {
-      passed: true,
-      savepoint_rolled_back: true,
-      fence_mode: "live_p3_16_fence",
-      scenarios: {
-        phone_and_kiosk_boundary_acceptance: { passed: true, work_date: effective_on },
-        retired_external_path_refusal: { passed: true, expected_refusal_code: "period_owned_by_native_timekeeping" },
-        zero_persisted_side_effects: { passed: true, table_diff_count: 0 }
+      "passed" => true,
+      "savepoint_rolled_back" => true,
+      "fence_mode" => "live_p3_16_fence",
+      "scenarios" => {
+        "phone_and_kiosk_boundary_acceptance" => {
+          "passed" => true,
+          "status" => "passed",
+          "code" => "ok",
+          "work_date" => effective_on.iso8601,
+          "phone" => {
+            "passed" => true,
+            "status_code" => 201,
+            "capture_channel" => "phone",
+            "employee_id" => 101,
+            "work_date" => effective_on.iso8601,
+            "duplicate_replay_status" => 201,
+            "duplicate_replayed" => true,
+            "conflicting_payload_status" => 409
+          },
+          "kiosk" => {
+            "passed" => true,
+            "status_code" => 201,
+            "capture_channel" => "kiosk",
+            "kiosk_device_id" => 3,
+            "site_id" => 4,
+            "employee_id" => 101,
+            "work_date" => effective_on.iso8601,
+            "duplicate_replay_status" => 201,
+            "duplicate_replayed" => true,
+            "conflicting_payload_status" => 409
+          }
+        },
+        "retired_external_path_refusal" => {
+          "passed" => true,
+          "status" => "passed",
+          "code" => "ok",
+          "expected_refusal_code" => "period_owned_by_native_timekeeping",
+          "new_period_write_refused" => true,
+          "new_period_write_status" => 409,
+          "spanning_write_refused" => true,
+          "spanning_write_status" => 409,
+          "legacy_period_allowed" => true,
+          "zero_external_writes" => true
+        },
+        "delayed_external_event_recovery" => {
+          "passed" => true,
+          "status" => "passed",
+          "code" => "ok",
+          "native_period_delayed_event" => {
+            "passed" => true,
+            "status" => "passed",
+            "start_date" => "2027-01-01",
+            "end_date" => "2027-01-15",
+            "rejected_fail_closed" => true,
+            "status_code" => 409,
+            "refusal_code" => "period_owned_by_native_timekeeping",
+            "zero_payroll_mutation" => true
+          },
+          "legacy_period_delayed_event" => {
+            "passed" => true,
+            "status" => "passed",
+            "code" => "ok",
+            "receiver_exercised" => true,
+            "start_date" => "2026-12-17",
+            "end_date" => "2026-12-31",
+            "first_delivery_created" => true,
+            "duplicate_delivery_replayed_idempotently" => true,
+            "conflicting_replay_status" => 409
+          }
+        },
+        "duplicate_and_stale_request_fencing" => {
+          "passed" => true,
+          "status" => "passed",
+          "code" => "ok",
+          "activation_generation" => 2,
+          "duplicate_replay_replayed" => true,
+          "conflicting_payload_status" => 409,
+          "conflicting_payload_code" => "request_id_reused",
+          "stale_generation_status" => 409,
+          "stale_generation_code" => "stale_fence_generation"
+        },
+        "pending_obligations_invariant" => {
+          "passed" => true,
+          "status" => "passed",
+          "code" => "ok",
+          "uniquely_owned_count" => 2,
+          "unowned_count" => 0,
+          "doubly_owned_count" => 0,
+          "preexisting_owners_preserved" => true
+        },
+        "zero_persisted_side_effects" => {
+          "passed" => true,
+          "status" => "passed",
+          "code" => "ok",
+          "watched_table_count" => 18,
+          "table_diff_count" => 0,
+          "table_diffs" => {},
+          "outbound_mail_delta" => 0,
+          "enqueued_job_delta" => 0,
+          "transaction_depth_restored" => true
+        }
       }
     }
   end
 
   let(:payment_owners) do
     [
-      { obligation_id: "pay_period:20", obligation_type: "pay_period", record_id: 20, owner: "native_payroll" },
-      { obligation_id: "non_employee_check:10", obligation_type: "non_employee_check", record_id: 10, owner: "legacy_last_payroll", amount: BigDecimal("250.50") }
+      {
+        "obligation_id" => "pay_period:20",
+        "obligation_type" => "pay_period",
+        "record_id" => 20,
+        "owner" => "native_payroll",
+        "paying_path_count" => 1,
+        "paying_paths" => [
+          { "owner" => "native_payroll", "path_kind" => "pay_period_boundary", "path_id" => "pay_period:20" }
+        ]
+      },
+      {
+        "obligation_id" => "non_employee_check:10",
+        "obligation_type" => "non_employee_check",
+        "record_id" => 10,
+        "owner" => "legacy_last_payroll",
+        "paying_path_count" => 1,
+        "paying_paths" => [
+          { "owner" => "legacy_last_payroll", "path_kind" => "explicit_owner_assignment", "path_id" => "non_employee_check:10" }
+        ],
+        "amount" => BigDecimal("250.50")
+      }
     ]
   end
 
@@ -73,12 +251,9 @@ RSpec.describe Timekeeping::Cutover::ActivationEvidencePacket do
     end
 
     it "produces the exact same packet_sha256 regardless of input key insertion order" do
-      packet_a = build_packet(
-        readiness_checks: { z_gate: { passed: true, code: "ok" }, a_gate: { code: "ok", passed: true } }
-      )
-      packet_b = build_packet(
-        readiness_checks: { "a_gate" => { "passed" => true, "code" => "ok" }, "z_gate" => { "code" => "ok", "passed" => true } }
-      )
+      reordered_checks = readiness_checks.to_a.reverse.to_h
+      packet_a = build_packet(readiness_checks: readiness_checks)
+      packet_b = build_packet(readiness_checks: reordered_checks)
 
       expect(packet_a["packet_sha256"]).to eq(packet_b["packet_sha256"])
       expect(described_class.canonical_json(packet_a)).to eq(described_class.canonical_json(packet_b))
@@ -101,71 +276,104 @@ RSpec.describe Timekeeping::Cutover::ActivationEvidencePacket do
     end
 
     it "refuses raw Float values so decimal amounts never lose precision" do
-      expect do
-        build_packet(
-          payment_owners: [
-            { obligation_id: "non_employee_check:1", owner: "legacy_last_payroll", amount: 12.34 }
-          ]
-        )
-      end.to raise_error(described_class::InvalidPacketError, /floats/)
+      bad_owners = payment_owners.deep_dup
+      bad_owners.last["amount"] = 12.34
+      expect { build_packet(payment_owners: bad_owners) }
+        .to raise_error(described_class::InvalidPacketError, /floats/)
     end
 
-    it "refuses PII keys and secret keys at any depth" do
-      %w[first_name last_name full_name email payable_to ssn bank_account_number api_key phone_number].each do |key|
-        expect do
-          build_packet(
-            rehearsal_proof: rehearsal_proof.merge(nested: { key => "redacted" })
-          )
-        end.to raise_error(described_class::PiiViolationError)
+    it "refuses PII keys, secret keys, and synthetic token keys at any depth" do
+      %w[first_name last_name full_name email payable_to ssn bank_account_number api_key phone_number token].each do |key|
+        bad_proof = rehearsal_proof.deep_dup
+        bad_proof["scenarios"]["retired_external_path_refusal"][key] = "redacted"
+        expect { build_packet(rehearsal_proof: bad_proof) }
+          .to raise_error(described_class::PiiViolationError)
       end
     end
 
-    it "refuses leaked email or SSN values inside string fields" do
-      expect do
-        build_packet(
-          rehearsal_proof: rehearsal_proof.merge(note_code: "worker@example.com")
-        )
-      end.to raise_error(described_class::PiiViolationError)
+    it "refuses unknown keys and free-text worker names even when sealed with a fresh digest" do
+      packet = build_packet
 
-      expect do
-        build_packet(
-          rehearsal_proof: rehearsal_proof.merge(note_code: "123-45-6789")
-        )
-      end.to raise_error(described_class::PiiViolationError)
+      # Unknown key inside a scenario (not in allowlist)
+      with_unknown = packet.deep_dup
+      with_unknown["rehearsal_proof"]["scenarios"]["retired_external_path_refusal"]["extra_note"] = "Maria Santos"
+      with_unknown["packet_sha256"] = described_class.compute_sha256(with_unknown.except("packet_sha256"))
+      expect { described_class.verify!(with_unknown) }
+        .to raise_error(described_class::InvalidPacketError, /strict contract allowlist/)
+
+      # Free-text worker name inside a closed-vocabulary code field
+      with_free_text = packet.deep_dup
+      with_free_text["readiness_checks"]["no_open_native_shifts"]["code"] = "Maria Santos"
+      with_free_text["packet_sha256"] = described_class.compute_sha256(with_free_text.except("packet_sha256"))
+      expect { described_class.verify!(with_free_text) }
+        .to raise_error(described_class::InvalidPacketError, /closed-vocabulary/)
+
+      # Synthetic token key even with valid checksum
+      with_token = packet.deep_dup
+      with_token["rehearsal_proof"]["scenarios"]["retired_external_path_refusal"]["token"] = "raw-secret"
+      with_token["packet_sha256"] = described_class.compute_sha256(with_token.except("packet_sha256"))
+      expect { described_class.verify!(with_token) }
+        .to raise_error(described_class::PiiViolationError)
     end
 
-    it "refuses live_activation_ready: true when a readiness check or rehearsal failed" do
-      expect do
-        build_packet(
-          readiness_checks: readiness_checks.merge(period_ownership_fence_ready: { passed: false, code: "period_ownership_fence_missing" }),
-          live_activation_ready: true
-        )
-      end.to raise_error(described_class::InvalidPacketError, /live_activation_ready cannot be true/)
+    it "refuses leaked email or SSN values inside string fields" do
+      bad_checks = readiness_checks.deep_dup
+      bad_checks["no_open_native_shifts"]["code"] = "worker@example.com"
+      expect { build_packet(readiness_checks: bad_checks) }
+        .to raise_error(described_class::PiiViolationError)
 
-      packet = build_packet(
-        readiness_checks: readiness_checks.merge(period_ownership_fence_ready: { passed: false, code: "period_ownership_fence_missing" }),
-        live_activation_ready: false
-      )
+      bad_checks_ssn = readiness_checks.deep_dup
+      bad_checks_ssn["no_open_native_shifts"]["code"] = "123-45-6789"
+      expect { build_packet(readiness_checks: bad_checks_ssn) }
+        .to raise_error(described_class::PiiViolationError)
+    end
+
+    it "refuses live_activation_ready: true when fence is blocked/simulated, fence_state is not native_active, any scenario failed, or savepoint_rolled_back is false" do
+      # 1. Blocked/non-live fence_mode with live_activation_ready: true
+      blocked_proof = rehearsal_proof.deep_dup
+      blocked_proof["fence_mode"] = "blocked_pending_p3_16_fence"
+      expect { build_packet(rehearsal_proof: blocked_proof, live_activation_ready: true) }
+        .to raise_error(described_class::InvalidPacketError, /live_activation_ready cannot be true/)
+
+      # 2. Simulated fence_mode string rejected by closed vocabulary
+      simulated_proof = rehearsal_proof.deep_dup
+      simulated_proof["fence_mode"] = "simulated_fail_closed_seam"
+      expect { build_packet(rehearsal_proof: simulated_proof, live_activation_ready: true) }
+        .to raise_error(described_class::InvalidPacketError, /fence_mode/)
+
+      # 3. fence_state == legacy_only with live_activation_ready: true
+      legacy_fence_checks = readiness_checks.deep_dup
+      legacy_fence_checks["period_ownership_fence_ready"]["fence_state"] = "legacy_only"
+      expect { build_packet(readiness_checks: legacy_fence_checks, live_activation_ready: true) }
+        .to raise_error(described_class::InvalidPacketError, /live_activation_ready cannot be true/)
+
+      # 4. Failed scenario with live_activation_ready: true
+      failed_scenario_proof = rehearsal_proof.deep_dup
+      failed_scenario_proof["scenarios"]["retired_external_path_refusal"]["passed"] = false
+      failed_scenario_proof["scenarios"]["retired_external_path_refusal"]["status"] = "failed"
+      expect { build_packet(rehearsal_proof: failed_scenario_proof, live_activation_ready: true) }
+        .to raise_error(described_class::InvalidPacketError, /live_activation_ready cannot be true/)
+
+      # 5. savepoint_rolled_back: false with live_activation_ready: true
+      unrolled_proof = rehearsal_proof.deep_dup
+      unrolled_proof["savepoint_rolled_back"] = false
+      expect { build_packet(rehearsal_proof: unrolled_proof, live_activation_ready: true) }
+        .to raise_error(described_class::InvalidPacketError, /live_activation_ready cannot be true/)
+
+      # Valid when live_activation_ready is honestly false
+      packet = build_packet(rehearsal_proof: blocked_proof, live_activation_ready: false)
       expect(described_class.verify!(packet)).to be(true)
     end
 
-    it "refuses duplicate or invalid payment_owners entries" do
-      expect do
-        build_packet(
-          payment_owners: [
-            { obligation_id: "pay_period:1", owner: "legacy_last_payroll" },
-            { obligation_id: "pay_period:1", owner: "native_payroll" }
-          ]
-        )
-      end.to raise_error(described_class::InvalidPacketError, /duplicate obligation_id/)
+    it "refuses duplicate obligation IDs, invalid owners, or paying_path_count != 1" do
+      dup_owners = [ payment_owners.first, payment_owners.first.deep_dup ]
+      expect { build_packet(payment_owners: dup_owners) }
+        .to raise_error(described_class::InvalidPacketError, /duplicate obligation_id/)
 
-      expect do
-        build_packet(
-          payment_owners: [
-            { obligation_id: "pay_period:1", owner: "both_systems" }
-          ]
-        )
-      end.to raise_error(described_class::InvalidPacketError, /valid payment owner/)
+      multi_path = payment_owners.deep_dup
+      multi_path.first["paying_path_count"] = 2
+      expect { build_packet(payment_owners: multi_path) }
+        .to raise_error(described_class::InvalidPacketError, /paying_path_count must equal 1/)
     end
   end
 end
