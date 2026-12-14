@@ -13,6 +13,8 @@ module CertifiedPayrollRollbackLocks
     end
     # CP-1.1's hours entries reference the CP-0.3 tables too, and its own spec rolls it back.
     tables |= CreateCertifiedPayrollTimeEntries::ROLLBACK_LOCK_ORDER if defined?(CreateCertifiedPayrollTimeEntries)
+    # CP-1.3a's certified lines reference those tables and payroll items; their specs roll it back first.
+    tables |= CreatePayrollItemCertifiedLines::ROLLBACK_LOCK_ORDER if defined?(CreatePayrollItemCertifiedLines)
     connection.execute("SET LOCAL lock_timeout = '5s'")
     connection.execute("LOCK TABLE #{tables.join(', ')} IN ACCESS EXCLUSIVE MODE")
   end
@@ -27,5 +29,5 @@ end
 
 RSpec.configure do |config|
   config.prepend CertifiedPayrollRollbackLocks,
-    file_path: %r{/spec/migrations/create_certified_payroll_(projects_and_classifications|wage_determinations_and_rates|time_entries)_spec\.rb\z}
+    file_path: %r{/spec/migrations/create_(certified_payroll_(projects_and_classifications|wage_determinations_and_rates|time_entries)|payroll_item_certified_lines)_spec\.rb\z}
 end

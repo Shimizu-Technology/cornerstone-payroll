@@ -273,7 +273,7 @@ module Api
             render json: { error: e.message, errors: [ e.message ], payday_decision: e.decision.as_json }, status: :unprocessable_entity
           rescue ActiveRecord::RecordInvalid
             render json: { errors: @pay_period.errors.full_messages }, status: :unprocessable_entity
-          rescue CertifiedPayroll::CalculationError => e
+          rescue ::CertifiedPayroll::CalculationError => e
             render json: { error: e.message, errors: [ e.message ] }, status: :unprocessable_entity
           end
         end
@@ -2063,8 +2063,8 @@ module Api
         # layer's weekly-pay rule. FinalGate F2 blocks approval anyway.
         def refuse_stranded_certified_hours!
           entries = CertifiedPayrollTimeEntry.where(company_id: @pay_period.company_id, pay_period_id: @pay_period.id).in_day_order.includes(:project).to_a
-          problem = CertifiedPayroll::FinalGate.period_problem(entries, start_date: @pay_period.start_date, end_date: @pay_period.end_date)
-          raise CertifiedPayroll::CalculationError, problem if problem
+          problem = ::CertifiedPayroll::FinalGate.period_problem(entries, start_date: @pay_period.start_date, end_date: @pay_period.end_date)
+          raise ::CertifiedPayroll::CalculationError, problem if problem
         end
 
         def apply_wage_rate_hours(payroll_item, wage_rate_hours, employee)

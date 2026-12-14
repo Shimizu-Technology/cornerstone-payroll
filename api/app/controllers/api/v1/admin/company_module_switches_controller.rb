@@ -181,7 +181,7 @@ module Api
         def activation_warnings_for(key, practice:)
           return [] if practice || key != ModuleSwitch::CERTIFIED_PAYROLL_KEY
 
-          [ CertifiedPayroll::ScheduleAlignment.warning(@module_company) ].compact
+          [ ::CertifiedPayroll::ScheduleAlignment.warning(@module_company) ].compact
         end
 
         def activation_blocker_for(key, practice:, w4_readiness:)

@@ -69,7 +69,9 @@ RSpec.describe CertifiedPayrollTimeEntry, type: :model do
     described_class.create!(entry_attrs)
     guarded { described_class.create!(entry_attrs(hours_worked: 2)) }.to raise_error(ActiveRecord::RecordNotUnique)
     described_class.create!(entry_attrs(sequence_in_day: 2, hours_worked: 2))
-    guarded { described_class.connection.execute("TRUNCATE certified_payroll_time_entries") }.to refused(/cannot be truncated/)
+    # The CP-1.3a lines' foreign key refuses it before the table's own guard can.
+    guarded { described_class.connection.execute("TRUNCATE certified_payroll_time_entries") }
+      .to refused(/cannot be truncated|cannot truncate a table referenced in a foreign key constraint/)
   end
 
   it "lets a correction run re-enter the days of the period it replaces" do

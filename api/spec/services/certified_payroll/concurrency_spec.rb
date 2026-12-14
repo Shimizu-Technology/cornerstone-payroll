@@ -16,7 +16,8 @@ RSpec.describe "Certified payroll lock order (CP-1.3a §2.4)", :postgres_concurr
     @workers = []
     @releases = []
     # The employee factory adds its own department, company and organization, so cleanup removes everything newer than these.
-    @baseline = { "organizations" => Organization.maximum(:id).to_i, "companies" => Company.maximum(:id).to_i }
+    # certified_setup! also adds global rows (the 2026 tax table, the cash fringe rule) when they're missing.
+    @baseline = %w[organizations companies tax_tables pay_component_tax_rules].to_h { |table| [ table, ActiveRecord::Base.connection.select_value("SELECT coalesce(max(id), 0) FROM #{table}").to_i ] }
     TenantScope.as_system(reason: "Certified concurrency fixture") do
       setup = certified_setup!(name: "Certified Race #{SecureRandom.hex(3)}", fixture_key: "certified-race-#{SecureRandom.hex(3)}")
       @organization, @company, @admin = setup.values_at(:organization, :company, :admin)
@@ -45,6 +46,7 @@ RSpec.describe "Certified payroll lock order (CP-1.3a §2.4)", :postgres_concurr
         connection.execute("DELETE FROM users WHERE company_id IN (#{company_ids.join(',')})")
         connection.execute("DELETE FROM companies WHERE id IN (#{company_ids.join(',')})")
       end
+      %w[tax_tables pay_component_tax_rules].each { |table| connection.execute("DELETE FROM #{table} WHERE id > #{@baseline.fetch(table)}") }
       if organization_ids.any?
         connection.execute("DELETE FROM users WHERE organization_id IN (#{organization_ids.join(',')})")
         connection.execute("DELETE FROM organizations WHERE id IN (#{organization_ids.join(',')})")

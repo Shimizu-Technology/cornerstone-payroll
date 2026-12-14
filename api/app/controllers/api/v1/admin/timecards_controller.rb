@@ -246,7 +246,7 @@ module Api
             return render json: { error: e.message.presence || "Could not apply timecard to payroll" }, status: :unprocessable_entity
           rescue HoursSources::Write::Conflict, PayPeriod::OrganizationChanged, PayPeriodWorksheetDrafts::Error
             raise
-          rescue CertifiedPayroll::CalculationError, CertifiedPayroll::RateResolver::Error => e
+          rescue ::CertifiedPayroll::CalculationError, ::CertifiedPayroll::RateResolver::Error => e
             # A certified paycheck's refusal names the worker and the fix (CALCULATION_DESIGN.md §5.6).
             return render json: { error: e.message }, status: :unprocessable_entity
           rescue StandardError => e

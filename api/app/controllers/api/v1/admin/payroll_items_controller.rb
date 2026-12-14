@@ -116,7 +116,7 @@ module Api
             render json: { errors: @payroll_item.errors.full_messages }, status: :unprocessable_entity
           end
         rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotDestroyed, ActiveRecord::RecordNotUnique, ActiveRecord::RecordNotFound, ArgumentError,
-          CertifiedPayroll::RateResolver::Error, CertifiedPayroll::CalculationError => e
+          ::CertifiedPayroll::RateResolver::Error, ::CertifiedPayroll::CalculationError => e
           render json: { errors: [ e.message ] }, status: :unprocessable_entity
         end
 
@@ -224,7 +224,7 @@ module Api
             render json: { errors: @payroll_item.errors.full_messages }, status: :unprocessable_entity
           end
         rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique, ArgumentError,
-          CertifiedPayroll::RateResolver::Error, CertifiedPayroll::CalculationError => e
+          ::CertifiedPayroll::RateResolver::Error, ::CertifiedPayroll::CalculationError => e
           render json: { errors: [ e.message ] }, status: :unprocessable_entity
         end
 
@@ -276,7 +276,7 @@ module Api
           invalidate_prior_calculation!("A payroll employee row was recalculated outside the full payroll calculation.")
           render json: { payroll_item: payroll_item_json(@payroll_item) }
         rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique, ArgumentError,
-          CertifiedPayroll::RateResolver::Error, CertifiedPayroll::CalculationError => e
+          ::CertifiedPayroll::RateResolver::Error, ::CertifiedPayroll::CalculationError => e
           render json: { errors: [ e.message ] }, status: :unprocessable_entity
         end
 
