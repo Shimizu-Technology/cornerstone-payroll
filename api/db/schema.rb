@@ -3596,7 +3596,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_034500) do
     t.datetime "updated_at", null: false
     t.index ["occupation_key", "version"], name: "idx_guam_ccpwr_schedules_occupation_version", unique: true
     t.check_constraint "effective_to IS NULL OR effective_to >= effective_from", name: "guam_ccpwr_schedules_effective_range"
-    t.check_constraint "hourly_rate > 0::numeric", name: "guam_ccpwr_schedules_hourly_rate_positive"
+    t.check_constraint "hourly_rate > 0::numeric AND hourly_rate <= 10000::numeric AND hourly_rate <> 'NaN'::numeric", name: "guam_ccpwr_schedules_hourly_rate_positive"
     t.check_constraint "occupation_key::text ~ '^[a-z0-9]+(_[a-z0-9]+)*$'::text", name: "guam_ccpwr_schedules_occupation_key_format"
     t.check_constraint "occupation_name::text = btrim(occupation_name::text) AND char_length(occupation_name::text) >= 1 AND occupation_name::text !~ '[[:cntrl:]]'::text", name: "guam_ccpwr_schedules_occupation_name_shape"
     t.check_constraint "source_reference::text = btrim(source_reference::text) AND char_length(source_reference::text) >= 1", name: "guam_ccpwr_schedules_source_reference_present"

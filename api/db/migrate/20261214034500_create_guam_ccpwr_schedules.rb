@@ -35,7 +35,9 @@ class CreateGuamCcpwrSchedules < ActiveRecord::Migration[8.1]
       t.check_constraint "occupation_name = btrim(occupation_name) AND char_length(occupation_name) >= 1 AND occupation_name !~ '[[:cntrl:]]'",
         name: "guam_ccpwr_schedules_occupation_name_shape"
       t.check_constraint "version > 0", name: "guam_ccpwr_schedules_version_positive"
-      t.check_constraint "hourly_rate > 0", name: "guam_ccpwr_schedules_hourly_rate_positive"
+      # numeric NaN compares greater than every number, so "> 0" alone admits it.
+      t.check_constraint "hourly_rate > 0 AND hourly_rate <= 10000 AND hourly_rate <> 'NaN'::numeric",
+        name: "guam_ccpwr_schedules_hourly_rate_positive"
       t.check_constraint "effective_to IS NULL OR effective_to >= effective_from",
         name: "guam_ccpwr_schedules_effective_range"
       t.check_constraint "source_url ~ '^https://[^[:space:]]+$'",

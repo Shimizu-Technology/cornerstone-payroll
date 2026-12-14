@@ -4,6 +4,12 @@
 # Prevailing Wage Rate (CCPWR) row for an H-2B construction occupation
 # (docs/certified-payroll/BUILD_PLAN.md CP-4.1, SPEC.md §4.3 item 11).
 #
+# GDOL's notice applies a schedule to H-2B temporary labor certifications
+# FILED on or after its effective date; certifications approved earlier keep
+# their prior rates for their duration. Lookups here are by date only, so
+# CP-4.3 must pass the certification's filing date (and honour a worker's
+# existing certification), not the work date, before wiring rates into pay.
+#
 # Global reference data (RlsTables::RLS_GLOBAL_TABLES), not company data.
 # Read-only in application code (#readonly? on persisted records, plus
 # payroll_app SELECT-only grants) and append-only in PostgreSQL

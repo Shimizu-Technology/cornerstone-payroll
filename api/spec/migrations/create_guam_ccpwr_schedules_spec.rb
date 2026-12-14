@@ -42,6 +42,24 @@ RSpec.describe CreateGuamCcpwrSchedules, :ddl do
     end
   end
 
+  it "rejects a NaN hourly rate in the database" do
+    rolled_back do
+      migration.down
+      migration.up
+      expect do
+        connection.transaction(requires_new: true) do
+          connection.execute(<<~SQL)
+            INSERT INTO guam_ccpwr_schedules (occupation_key, occupation_name, hourly_rate, version, effective_from,
+              source_url, source_document_date, source_sha256, source_reference, approved_at, created_at, updated_at)
+            SELECT 'nan_probe', 'NaN probe', 'NaN'::numeric, 1, effective_from, source_url, source_document_date,
+              source_sha256, source_reference, approved_at, now(), now()
+            FROM guam_ccpwr_schedules WHERE occupation_key = 'carpenters' AND version = 1
+          SQL
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /guam_ccpwr_schedules_hourly_rate_positive/)
+    end
+  end
+
   it "refuses to roll back once a later schedule version exists" do
     rolled_back do
       migration.down

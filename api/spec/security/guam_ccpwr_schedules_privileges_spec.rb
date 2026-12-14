@@ -25,8 +25,8 @@ RSpec.describe "guam_ccpwr_schedules privileges" do
     %w[INSERT UPDATE DELETE TRUNCATE].each { |privilege| expect(privilege?("payroll_app", privilege)).to be(false), privilege }
     expect(connection.select_value(<<~SQL)).to be(false)
       SELECT EXISTS (
-        SELECT FROM information_schema.role_table_grants
-        WHERE table_name = 'guam_ccpwr_schedules' AND grantee = 'PUBLIC'
+        SELECT FROM pg_class c, aclexplode(c.relacl) acl
+        WHERE c.oid = 'guam_ccpwr_schedules'::regclass AND acl.grantee = 0
       )
     SQL
   end
