@@ -28,6 +28,59 @@ class OrganizationCompanyTransfer
   EXISTING_DEMO_HOME_ROLES = %w[client employee portal_employee time_supervisor].freeze
   STAFF_HOME_ROLES = %w[super_admin org_admin admin manager accountant].freeze
 
+  # Stable codes for every blocker and refusal message, so operator output can
+  # name a problem without repeating free text. Unknown text maps to
+  # "unclassified".
+  ISSUE_CODES = {
+    "Source organization changed" => "source_changed",
+    "Company moved" => "company_moved",
+    "Name, slug, issuer and enforcement mode" => "new_organization_options_given",
+    "Company is the source organization's primary company" => "company_is_source_primary",
+    "Source organization needs a different primary company" => "source_needs_other_primary",
+    "Selected billing profile does not belong" => "billing_profile_wrong_organization",
+    "Resolve the company's existing financial book" => "company_finance_book",
+    "Company has an invoice in another organization" => "invoice_in_other_organization",
+    "Company has an invoice assistant session in another organization" => "assistant_session_in_other_organization",
+    "Selected billing profile has invoices assigned" => "billing_profile_other_company_invoices",
+    "A linked test workspace" => "linked_test_workspace",
+    "Client user has assignments to other companies" => "login_assigned_elsewhere",
+    "Unlinked invoice assistant sessions" => "unlinked_assistant_sessions",
+    "Selected invoice assistant uses another recipient" => "assistant_other_recipient",
+    "Selected invoice assistant belongs to another company" => "assistant_other_company",
+    "Recurring invoices" => "recurring_invoices",
+    "Scheduled invoice email" => "scheduled_invoice_email",
+    "Agent-created invoice drafts" => "agent_invoice_drafts",
+    "Selected billing profile has Tax Practice invoices" => "tax_practice_invoices",
+    "Selected invoices bill a Tax Practice recipient" => "tax_practice_recipient",
+    "Company is linked from Tax Practice clients or a Website site" => "tax_or_website_links",
+    "Turn off switches" => "organization_module_switches_open",
+    "Only a demo company" => "company_not_demo",
+    "Destination must be an active demo organization" => "destination_not_active_demo",
+    "Destination is the company's current organization" => "destination_is_source",
+    "Invoices don't move into an existing organization" => "billing_profile_given",
+    "Destination organization is at its client limit" => "destination_client_limit",
+    "Reassign " => "other_home_login_roles",
+    "Employee app links belong to logins that stay" => "employee_links_staying_logins",
+    "Moving logins have employee app links" => "employee_links_other_companies",
+    "Time-only grants for the company belong" => "time_only_grants_staying_logins",
+    "Moving logins have time-only grants" => "time_only_grants_other_companies",
+    "Wait for pending employee app sign-in revocations" => "pending_clerk_revocations",
+    "Work-hour links" => "work_hour_links",
+    "Demo shape conversion" => "demo_shape_conversion_not_revertible",
+    "The company's unpinned operating profiles" => "destination_firm_defaults_apply",
+    "Destination admins, managers and accountants" => "destination_staff_need_assignment",
+    "This transfer can't be reversed" => "not_reversible"
+  }.freeze
+
+  # Conflict joins messages with "; ", and some messages carry a lowercase
+  # "; preview again"-style tail of their own; every message starts with a
+  # capital letter, so lowercase parts are tails.
+  def self.issue_codes(message)
+    message.to_s.split("; ").grep(/\A[^[:lower:]]/).map do |part|
+      ISSUE_CODES.find { |prefix, _code| part.start_with?(prefix) }&.last || "unclassified"
+    end.uniq
+  end
+
   def initialize(company:, billing_profile: nil, destination_organization: nil)
     @company = company
     @source = company.organization
@@ -42,6 +95,10 @@ class OrganizationCompanyTransfer
     summary.merge(existing_destination_preview)
   end
 
+  # A new organization needs name: and slug:; a missing or blank one raises
+  # Conflict (not ArgumentError), as a blank one always has. An existing
+  # destination refuses them, and the issuer and enforcement mode, with
+  # Conflict too.
   def transfer!(expected_source_organization_id:, actor:, name: nil, slug: nil, issuer_legal_name: nil, enforcement_mode: nil)
     raise Conflict, "Source organization changed; preview again" unless source.id == expected_source_organization_id.to_i
     if into_existing?
@@ -182,6 +239,9 @@ class OrganizationCompanyTransfer
       # company, so the destination's default book is left as it is.
       destination.update!(primary_company: company) if becomes_primary
       User.where(id: moving_user_ids).update_all(organization_id: destination.id)
+      # Today's activity rollups follow the logins; earlier days stay.
+      moved_activity_rows = UserDailyActivity.move_current_day!(user_ids: moving_user_ids, from_organization_id: source.id,
+                                                                to_organization_id: destination.id)
       # The destination's own entitlement row stays as assigned; only the
       # company's history moves, as on the new-organization path.
       CompanyEntitlement.where(company_id: company.id).update_all(organization_id: destination.id, updated_at: Time.current)
@@ -200,7 +260,8 @@ class OrganizationCompanyTransfer
                    invoice_count: 0, copied_firm_default_versions: copied_firm_default_versions,
                    firm_defaults: plan.to_s, became_primary_company: becomes_primary,
                    removed_checklist_overrides: removed_checklist_overrides,
-                   moved_portal_notification_events: moved_notification_events }
+                   moved_portal_notification_events: moved_notification_events,
+                   moved_daily_activity_rows: moved_activity_rows }
       record_transfer_audit!(destination, actor: actor, metadata: metadata)
       destination
     end
@@ -259,6 +320,7 @@ class OrganizationCompanyTransfer
       destination_enforcement_mode: view.enforcement_mode,
       destination_module_keys: view.module_keys,
       destination_primary_company: destination_organization.primary_company_id.present? ? "kept" : "set_to_company",
+      reverse_transfer_possible: reverse_transfer_possible?,
       destination_client_capacity: PlatformEntitlements::Capacity.summary(view).fetch(:live_payroll_clients),
       firm_defaults: firm_default_plan.to_s,
       switches_kept_open: switches_kept_open_by_destination,
@@ -356,16 +418,40 @@ class OrganizationCompanyTransfer
     issues << "Destination organization is at its client limit" if destination_at_client_limit?
     other_roles = home_users.where.not(role: moving_home_roles + STAFF_HOME_ROLES).distinct.pluck(:role)
     issues << "Reassign #{other_roles.sort.to_sentence} home logins before transfer" if other_roles.any?
-    if EmployeeAccountLink.where(company_id: company.id).where.not(status: "revoked").where.not(user_id: nil)
-                          .where.not(user_id: home_users.where(role: moving_home_roles).select(:id)).exists?
-      issues << "Employee app links belong to logins that stay in the source organization"
-    end
+    issues.concat(cross_organization_access_blockers)
     if EmployeeAppClerkRevocation.pending.where(company_id: company.id).exists?
       issues << "Wait for pending employee app sign-in revocations to finish"
     end
     if WorkHourClientLink.where(company_id: company.id).exists? ||
         WorkHourStaffLink.where(employee_id: Employee.where(company_id: company.id).select(:id)).exists?
       issues << "Work-hour links in the source organization point to the company; unlink them first"
+    end
+    issues
+  end
+
+  # Employee app links and time-only grants work only while the login and the
+  # company share an organization (EmployeeLinks::Claim, Timekeeping::TimeOnly),
+  # so none may span the move in either direction. Revoked links and grants
+  # are history and grant nothing; a former link still opens past pay stubs.
+  def cross_organization_access_blockers
+    moving = home_users.where(role: moving_home_roles).select(:id)
+    other_source_companies = Company.where(organization_id: source.id).where.not(id: company.id).select(:id)
+    open_links = EmployeeAccountLink.where(status: %w[invited active former])
+    issues = []
+    on_company = open_links.where(company_id: company.id)
+    staying_on_company = on_company.where.not(user_id: nil).where.not(user_id: moving)
+      .or(on_company.where.not(claim_user_id: nil).where.not(claim_user_id: moving))
+    issues << "Employee app links belong to logins that stay in the source organization" if staying_on_company.exists?
+    on_other_companies = open_links.where(company_id: other_source_companies)
+    if on_other_companies.where(user_id: moving).or(on_other_companies.where(claim_user_id: moving)).exists?
+      issues << "Moving logins have employee app links to other companies in the source organization"
+    end
+    grants = TimekeepingTimeOnlyGrant.active
+    if grants.where(company_id: company.id).where.not(user_id: moving).exists?
+      issues << "Time-only grants for the company belong to logins that stay in the source organization"
+    end
+    if grants.where(user_id: moving).where.not(company_id: company.id).exists?
+      issues << "Moving logins have time-only grants for other companies in the source organization"
     end
     issues
   end
@@ -379,8 +465,15 @@ class OrganizationCompanyTransfer
     !limit.nil? && PlatformEntitlements::Capacity.active_live_payroll_client_count(destination_organization) >= limit
   end
 
+  # Moving back runs this same path, which needs a demo destination (the
+  # source) and refuses the destination's primary company.
+  def reverse_transfer_possible?
+    source.demo? && destination_organization.primary_company_id.present?
+  end
+
   def existing_destination_warnings
     warnings = []
+    warnings << "This transfer can't be reversed with this tool; confirm a recovery plan first" unless reverse_transfer_possible?
     DemoShapeConversion.where(company_id: company.id, organization_id: source.id, reverted_at: nil).order(:id).pluck(:id).each do |id|
       warnings << "Demo shape conversion ##{id} stays recorded under the source organization and can't be reverted after the move"
     end

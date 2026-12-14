@@ -348,6 +348,140 @@ RSpec.describe OrganizationCompanyTransfer do
     end
   end
 
+  describe "employee app links and time-only grants across the move" do
+    let!(:worker_login) { demo_login!(bakery, :portal_employee, "Bakery Linked Worker") }
+
+    def link!(company, status:, user: nil, claim_user: nil)
+      attributes = { company: company, employee: create(:employee, company: company, department: nil), user: user,
+                     claim_user: claim_user, status: status }
+      attributes[:former_access_until] = 30.days.from_now if status == "former"
+      EmployeeAccountLink.create!(attributes)
+    end
+
+    def grant!(company, user, status: "active")
+      revoked = status == "revoked" ? { revoked_at: Time.current, revoked_by_user: super_admin, revocation_reason: "Done" } : {}
+      TenantScope.with_company(company.id) do
+        TimekeepingTimeOnlyGrant.create!(company: company, user: user, status: status, grant_reason: "Costing",
+          granted_by_user: super_admin, granted_at: Time.current, **revoked)
+      end
+    end
+
+    def expect_refused(company, pattern)
+      expect(preview(company).fetch(:blockers)).to include(a_string_matching(pattern))
+      expect { transfer!(company) }.to raise_error(described_class::Conflict, pattern)
+      expect(company.reload.organization_id).to eq(source.id)
+    end
+
+    %w[invited active former].each do |status|
+      it "refuses a #{status} link on the company for a login that stays (#{status == 'invited' ? 'claim_user_id' : 'user_id'})" do
+        if status == "invited"
+          link!(bakery, status: status, claim_user: source_staff)
+        else
+          link!(bakery, status: status, user: source_staff)
+        end
+        expect_refused(bakery, /Employee app links belong to logins that stay/)
+      end
+
+      it "refuses a moving login's #{status} link to another source company" do
+        if status == "invited"
+          link!(garage, status: status, claim_user: worker_login)
+        else
+          link!(garage, status: status, user: worker_login)
+        end
+        expect_refused(bakery, /Moving logins have employee app links to other companies/)
+      end
+    end
+
+    it "refuses a pending invitation on another source company routed by user_id to a moving login" do
+      link!(garage, status: "invited", user: worker_login)
+      expect_refused(bakery, /Moving logins have employee app links to other companies/)
+    end
+
+    it "ignores revoked links either way and moves the company's own links with their logins" do
+      revoked_staying = link!(bakery, status: "active", user: source_staff)
+      revoked_staying.update_columns(status: "revoked")
+      revoked_elsewhere = link!(garage, status: "active", user: worker_login)
+      revoked_elsewhere.update_columns(status: "revoked")
+      own_active = link!(bakery, status: "active", user: worker_login)
+      own_pending = link!(bakery, status: "invited", claim_user: worker_login)
+      expect(preview(bakery).fetch(:blockers)).to be_empty
+
+      transfer!(bakery)
+
+      expect(worker_login.reload.organization_id).to eq(destination.id)
+      expect(own_active.reload).to have_attributes(user_id: worker_login.id, status: "active")
+      expect(own_pending.reload).to have_attributes(claim_user_id: worker_login.id, status: "invited")
+      expect(revoked_staying.reload).to have_attributes(user_id: source_staff.id, status: "revoked")
+      expect(revoked_elsewhere.reload).to have_attributes(company_id: garage.id, status: "revoked")
+    end
+
+    it "refuses an active time-only grant on the company for a login that stays" do
+      grant!(bakery, source_staff)
+      expect_refused(bakery, /Time-only grants for the company belong to logins that stay/)
+    end
+
+    it "refuses a moving login's active time-only grant for another source company" do
+      grant!(garage, worker_login)
+      expect_refused(bakery, /Moving logins have time-only grants for other companies/)
+    end
+
+    it "moves a moving login's own grant and ignores revoked grants" do
+      own = grant!(bakery, worker_login)
+      grant!(bakery, source_staff, status: "revoked")
+      grant!(garage, worker_login, status: "revoked")
+      expect(preview(bakery).fetch(:blockers)).to be_empty
+
+      transfer!(bakery)
+
+      expect(own.reload).to have_attributes(company_id: bakery.id, user_id: worker_login.id, status: "active")
+      expect(worker_login.reload.organization_id).to eq(bakery.reload.organization_id)
+    end
+  end
+
+  it "moves today's activity rollups for moving logins and keeps earlier days and staff with the source" do
+    UserDailyActivity.record_hit!(user: client_user, area: "client_portal")
+    UserDailyActivity.record_hit!(user: client_user, area: "client_portal", occurred_at: 2.days.ago)
+    UserDailyActivity.record_hit!(user: source_staff, area: "payroll")
+
+    transfer!(bakery)
+    UserDailyActivity.record_hit!(user: client_user.reload, area: "client_portal")
+
+    today = PayrollBusinessClock.today
+    rows = UserDailyActivity.where(user_id: client_user.id).order(:activity_date)
+    expect(rows.map { |row| [ row.activity_date, row.organization_id, row.hit_count ] })
+      .to eq([ [ today - 2, source.id, 1 ], [ today, destination.id, 2 ] ])
+    expect(UserDailyActivity.find_by!(user_id: source_staff.id).organization_id).to eq(source.id)
+    expect(AuditLog.find_by!(organization_id: destination.id, action: "organizations#company_transferred_in").metadata)
+      .to include("moved_daily_activity_rows" => 1)
+  end
+
+  it "reports whether the move can be reversed with this tool" do
+    expect(preview(bakery)).to include(reverse_transfer_possible: true)
+
+    empty_destination = create(:organization, demo: true, name: "Primaryless Demo Firm", slug: "primaryless-demo-firm")
+    summary = preview(bakery, into: empty_destination)
+    expect(summary).to include(reverse_transfer_possible: false)
+    expect(summary.fetch(:warnings)).to include(a_string_matching(/can't be reversed/))
+
+    live_source_company = create_live_demo_company(organization: create(:organization, name: "Live Host Firm"),
+      name: "Hosted Demo", fixture_key: "hosted-demo")
+    expect(preview(live_source_company)).to include(reverse_transfer_possible: false)
+  end
+
+  it "maps every blocker and warning it can raise to a stable issue code" do
+    messages = [
+      "Only a demo company (not a practice copy) can move into an existing organization",
+      "Employee app links belong to logins that stay in the source organization",
+      "Moving logins have employee app links to other companies in the source organization",
+      "Time-only grants for the company belong to logins that stay in the source organization",
+      "Moving logins have time-only grants for other companies in the source organization",
+      "Turn off switches that need Firm Operations before transfer (the destination organization doesn't include it): X",
+      "This transfer can't be reversed with this tool; confirm a recovery plan first"
+    ]
+    expect(described_class.issue_codes(messages.join("; "))).not_to include("unclassified")
+    expect(described_class.issue_codes("Something new")).to eq([ "unclassified" ])
+  end
+
   describe "lock order" do
     def lock_order_for
       ids = []
@@ -380,11 +514,11 @@ RSpec.describe OrganizationCompanyTransfer do
   end
 end
 
-# Two transfers in opposite directions on separate connections. Each pauses
-# after taking its first organization lock, the interleaving that deadlocks
-# when each locks its own source first. Both lock the lower id first, so the
-# second waits for the first and neither deadlocks. Each transfer rolls back.
-RSpec.describe OrganizationCompanyTransfer, "opposite transfers between existing demo organizations", :postgres_concurrency do
+# Transfers on separate connections. A gated thread pauses right after its
+# first organization lock; the test then waits until the other backend is
+# blocked on a lock in PostgreSQL before releasing it, so the contention is
+# real on every run.
+RSpec.describe OrganizationCompanyTransfer, "concurrent transfers between existing demo organizations", :postgres_concurrency do
   self.use_transactional_tests = false
 
   let(:pool) { ActiveRecord::Base.connection_pool }
@@ -404,9 +538,22 @@ RSpec.describe OrganizationCompanyTransfer, "opposite transfers between existing
       @actor = create(:user, organization: @first_org, company: @companies.first, role: :super_admin, name: "Lock Admin",
         email: "lock-admin-#{token}@example.test")
     end
+    @workers = []
+
+    allow(OrganizationLock).to receive(:acquire!).and_wrap_original do |original, organization, **options|
+      result = original.call(organization, **options)
+      gate = Thread.current[:organization_lock_gate]
+      if gate && !gate[:paused]
+        gate[:paused] = true
+        gate[:held] << true
+        gate[:release].pop
+      end
+      result
+    end
   end
 
   after do
+    @workers.each { |thread| thread.join(10) }
     TenantScope.as_system(reason: "Remove demo transfer concurrency fixtures") do
       org_ids = [ @first_org, @second_org ].compact.map(&:id)
       company_ids = Array(@companies).map(&:id)
@@ -422,47 +569,71 @@ RSpec.describe OrganizationCompanyTransfer, "opposite transfers between existing
     end
   end
 
-  it "queues instead of deadlocking" do
-    first_mover = @companies[1]
-    second_mover = @companies[3]
-    started = Queue.new
-    locks_taken = Hash.new(0)
-    mutex = Mutex.new
-    allow(OrganizationLock).to receive(:acquire!).and_wrap_original do |original, organization, **options|
-      result = original.call(organization, **options)
-      first = mutex.synchronize { (locks_taken[Thread.current.object_id] += 1) == 1 }
-      if first
-        started << Thread.current.object_id
-        sleep 0.4
-      end
-      result
-    end
+  def new_gate
+    { held: Queue.new, release: Queue.new, paused: false }
+  end
 
-    run = lambda do |company, from, to|
-      Thread.new do
-        pool.with_connection do
-          TenantScope.as_system(reason: "Spec: concurrent demo transfer") do
-            ActiveRecord::Base.transaction do
-              described_class.new(company: Company.find(company.id), destination_organization: Organization.find(to.id))
-                .transfer!(expected_source_organization_id: from.id, actor: User.find(@actor.id))
-              raise ActiveRecord::Rollback
-            end
+  # Starts a transfer on its own connection and returns [thread, backend pid].
+  def start_transfer(company, from:, to:, gate: nil, commit: false)
+    pids = Queue.new
+    thread = Thread.new do
+      Thread.current[:organization_lock_gate] = gate
+      pool.with_connection do |connection|
+        pids << connection.select_value("SELECT pg_backend_pid()").to_i
+        TenantScope.as_system(reason: "Spec: concurrent demo transfer") do
+          ActiveRecord::Base.transaction do
+            described_class.new(company: Company.find(company.id), destination_organization: Organization.find(to.id))
+              .transfer!(expected_source_organization_id: from.id, actor: User.find(@actor.id))
+            raise ActiveRecord::Rollback unless commit
           end
-          :ok
-        rescue StandardError => e
-          e
         end
+        :ok
+      rescue StandardError => e
+        e
       end
     end
+    @workers << thread
+    [ thread, Timeout.timeout(10) { pids.pop } ]
+  end
 
-    forward = run.call(first_mover, @first_org, @second_org)
-    Timeout.timeout(10) { started.pop }
-    backward = run.call(second_mover, @second_org, @first_org)
+  def wait_for_lock_wait(pid)
+    Timeout.timeout(10) do
+      until pool.with_connection { |connection| connection.select_value("SELECT wait_event_type FROM pg_stat_activity WHERE pid = #{Integer(pid)}") } == "Lock"
+        Thread.pass
+      end
+    end
+  end
+
+  it "queues opposite-direction transfers instead of deadlocking" do
+    gate = new_gate
+    forward, = start_transfer(@companies[1], from: @first_org, to: @second_org, gate: gate)
+    Timeout.timeout(10) { gate[:held].pop }
+    backward, backward_pid = start_transfer(@companies[3], from: @second_org, to: @first_org)
+
+    wait_for_lock_wait(backward_pid)
+    gate[:release] << true
     results = [ forward, backward ].map { |thread| Timeout.timeout(20) { thread.value } }
 
     expect(results).to eq([ :ok, :ok ])
-    expect(Company.where(id: [ first_mover.id, second_mover.id ]).pluck(:organization_id))
+    expect(Company.where(id: [ @companies[1].id, @companies[3].id ]).pluck(:organization_id))
       .to contain_exactly(@first_org.id, @second_org.id)
-    expect(AuditLog.where(action: "organizations#company_transferred_in", record_id: [ first_mover.id, second_mover.id ])).to be_empty
+  end
+
+  it "refuses a transfer that waited on the locks while another moved the same company" do
+    mover = @companies[1]
+    gate = new_gate
+    first, = start_transfer(mover, from: @first_org, to: @second_org, gate: gate, commit: true)
+    Timeout.timeout(10) { gate[:held].pop }
+    second, second_pid = start_transfer(mover, from: @first_org, to: @second_org)
+
+    wait_for_lock_wait(second_pid)
+    gate[:release] << true
+
+    expect(Timeout.timeout(20) { first.value }).to eq(:ok)
+    stale = Timeout.timeout(20) { second.value }
+    expect(stale).to be_a(described_class::Conflict)
+    expect(stale.message).to eq("Company moved; preview again")
+    expect(mover.reload.organization_id).to eq(@second_org.id)
+    expect(AuditLog.where(action: "organizations#company_transferred_in", record_id: mover.id).count).to eq(1)
   end
 end
