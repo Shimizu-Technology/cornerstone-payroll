@@ -372,6 +372,12 @@ class PayPeriodCorrectionService
     seen.to_a
   end
 
+  # The run a correction of this payroll copies its paychecks from. Certified
+  # payroll reads it to find the employees a correction replaces certified pay for.
+  def self.copy_source_for(source)
+    correction_copy_source(source)
+  end
+
   # The last voided correction run of this payroll, or the payroll itself.
   private_class_method def self.correction_copy_source(source)
     previous = PayPeriodCorrectionEvent.where(pay_period: source, action_type: "correction_run_committed")

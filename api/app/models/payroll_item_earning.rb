@@ -3,7 +3,13 @@
 class PayrollItemEarning < ApplicationRecord
   include CompanyFromParent
   include TrainingBaselineImmutable
-  CATEGORIES = %w[regular overtime holiday pto salary bonus tips service_charge reimbursement non_taxable contract_fee other].freeze
+  # prevailing_wage_cash_fringe: cash paid in lieu of prevailing-wage fringe
+  # benefits on certified lines (docs/certified-payroll/CALCULATION_DESIGN.md
+  # §4.2). Taxable wages, so it stays out of PayrollEarningsRounding::NON_TAXABLE_CATEGORIES.
+  CATEGORIES = %w[
+    regular overtime holiday pto salary bonus tips service_charge reimbursement non_taxable contract_fee other
+    prevailing_wage_cash_fringe
+  ].freeze
 
   belongs_to :payroll_item
   inherit_company_from :payroll_item

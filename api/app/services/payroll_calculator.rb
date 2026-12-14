@@ -54,6 +54,21 @@ class PayrollCalculator
     raise NotImplementedError, "Subclasses must implement #calculate"
   end
 
+  # Certified lines worked out by this calculation, saved by
+  # PayrollItem#calculate! (docs/certified-payroll/CALCULATION_DESIGN.md §1.7):
+  # empty on a live calculation that didn't delegate, so old lines go; nil for
+  # a historical recalculation, which never touches lines.
+  def certified_lines
+    return @certified_lines if defined?(@certified_lines)
+
+    historical_calculation? ? nil : []
+  end
+
+  def certified_payroll
+    @certified_payroll ||= CertifiedPayroll::PaycheckCalculation.new(calculator: self, payroll_item: payroll_item, employee: employee,
+      historical: historical_calculation?)
+  end
+
   # schedule_lines: { loan_id => saved line } that commit step 1 checked for
   # this paycheck (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §5.5 steps 3-4).
   def apply_loan_payments!(actor: nil, schedule_lines: nil)
@@ -1357,6 +1372,11 @@ class PayrollCalculator
     ).merge(built_in_employer_match_identity)
     if line_rounded_earnings?
       payroll_item.calculation_context_snapshot = payroll_item.calculation_context_snapshot.merge("earnings_rounding" => PayrollEarningsRounding::POLICY)
+    end
+    if certified_lines.present?
+      payroll_item.calculation_context_snapshot = payroll_item.calculation_context_snapshot.merge(
+        CertifiedPayroll::PaycheckCalculation::CONTEXT_KEY => certified_payroll.context(certified_lines)
+      )
     end
   end
 
