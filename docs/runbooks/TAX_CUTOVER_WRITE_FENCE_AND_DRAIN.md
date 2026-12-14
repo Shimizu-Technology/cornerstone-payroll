@@ -1,6 +1,6 @@
 # Tax cutover: write fence, upload drain, and legacy URL switch
 
-> **Going live?** Follow the [p4.08 live cutover runbook](TAX_LIVE_CUTOVER_P4_08.md) for production order and rollback. Keep portal email off until Step 12. Use this page for the p4.07 rehearsal and fence details.
+> **Going live?** Follow the [p4.08 live cutover runbook](TAX_LIVE_CUTOVER_P4_08.md) for production order and rollback. Keep Tax portal email held (the Tax-specific hold, not the deployment-wide flag) until Step 12. Use this page for the p4.07 rehearsal and fence details.
 
 This runbook moves one accounting/tax firm from cornerstone-tax to Payroll Tax Practice (Phase 4, p4.06). It covers the two-step write fence on cornerstone-tax, the final data delta, the static site and legacy redirects, and the client portal invitations.
 
@@ -13,10 +13,10 @@ Have all of these ready before Step A. Any missing item means the window doesn't
 - **Software.** cornerstone-tax is running the build with `TAX_WRITE_FENCE_STAGE` support (the companion cornerstone-tax PR). Payroll is running a build that includes p4.02 through p4.06, with every migration applied and `DatabaseIntegrity.verify!` passing.
 - **Rehearsal.** A rehearsal against a copy of production finished with parity green on all 23 tables. Use the timing from that run to plan this window.
 - **Isolation.** `RlsDatabase.verify_isolated_runtime!` passes in the Payroll production console. Read the expected table and function counts from the release's PR, not from memory. Don't set `EXPECT_RLS` or other count variables by hand.
-- **Organization.** The firm's Payroll organization is active and not a demo. `org.tax_practice.workspace` is on. An active `tax_practice_counsel` compliance clearance exists. The firm has a `portal_host_label`.
+- **Organization.** The firm's Payroll organization is active and not a demo. `org.tax_practice.workspace` is on. An active `tax_practice_counsel` compliance clearance exists (the p4.08 runbook records it as Step 5, immediately before Step 9, not days ahead). The firm has a `portal_host_label`.
 - **People.** At least one firm admin holds an active Tax admin grant (`tax_role: "admin"`). This is the `actor` for the campaign below.
 - **Website.** Website publishing is on for the organization. `WEBSITE_PUBLISHER`, `TENANT_SITES_BASE_DOMAIN`, `WEBSITE_PUBLIC_API_ORIGIN` and `FRONTEND_URL` are set on the Payroll web service. Each origin is a plain `https://` origin.
-- **Email.** Verify the sender configuration in advance. Keep `PORTAL_EMAIL_NOTIFICATIONS_ENABLED=false` through Step 11. Enable delivery only in Step 12 after the staff and portal smoke checks pass.
+- **Email.** Verify the sender configuration in advance. `PORTAL_EMAIL_NOTIFICATIONS_ENABLED` is deployment-wide: on a production deployment shared with other firms, do not set it to `false` for this cutover, because that skips their live notifications. Hold Tax onboarding email with the Tax-specific email hold (`#1313`, deployed before Step 10 in the p4.08 runbook) through Step 11. Release the hold only in Step 12 after the staff and portal smoke checks pass.
 - **Notice.** The firm's staff know when the window starts and that the old app becomes read-only.
 
 ## Isolated rehearsal
@@ -135,7 +135,7 @@ report = TaxMigration::PortalOnboardingCampaign.new(organization: organization, 
 report.counts   # e.g. { "ready" => N, "no_email" => N, "staged" => N }
 ```
 
-Only in Step 12, after smoke checks pass, set `PORTAL_EMAIL_NOTIFICATIONS_ENABLED=true`, repeat the dry run and verify the counts before sending.
+Only in Step 12, after smoke checks pass, release the Tax email hold (deployment-wide `PORTAL_EMAIL_NOTIFICATIONS_ENABLED` must already be `true`), repeat the dry run and verify the counts before sending.
 
 ```ruby
 report = TaxMigration::PortalOnboardingCampaign.new(
