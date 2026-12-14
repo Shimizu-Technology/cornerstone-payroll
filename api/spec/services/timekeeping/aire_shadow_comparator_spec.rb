@@ -246,103 +246,218 @@ RSpec.describe Timekeeping::AireShadowComparator do
   end
 
   describe "an unmatched payroll worker" do
-    def add_payroll_only_item(trait: :salary, overtime_hours: 0, delivered: true)
+    # Defaults mirror a real salaried, non-clocked paycheck: a schedule item with nominal hours, explicit zero
+    # overtime, holiday and PTO hours, no wage-rate buckets and a single salary earning without hours.
+    def add_payroll_only_item(trait: :salary, delivered: true, **attributes)
       prepare_run
-      other = build(:employee, trait, company: company, department: employee.department, ssn_encrypted: nil, address_line1: nil,
-        city: nil, state: nil, zip: nil)
+      other = build(:employee, trait, company: company, department: employee.department, first_name: "SENSITIVE_FIRST",
+        last_name: "SENSITIVE_LAST", ssn_encrypted: nil, address_line1: "SENSITIVE_ADDRESS", city: nil, state: nil, zip: nil)
       other.save!(validate: false)
-      item = build(:payroll_item, employee: other, pay_period: period, employment_type: other.employment_type,
-        pay_rate: other.pay_rate, hours_worked: 0, overtime_hours: overtime_hours, check_number: "C-2",
-        check_printed_at: period.pay_date)
+      item = build(:payroll_item, { employee: other, pay_period: period, employment_type: other.employment_type,
+        pay_rate: other.pay_rate, hours_worked: 88.0, overtime_hours: 0.0, holiday_hours: 0.0, pto_hours: 0.0,
+        timekeeping_source: "schedule", check_number: "C-2", check_printed_at: period.pay_date }.merge(attributes))
       period.update_columns(status: "draft")
       item.calculate!
       period.update_columns(status: "committed", committed_at: period.pay_date)
-      CheckEvent.create!(payroll_item: item, event_type: "delivered", check_number: "C-2", effective_on: period.pay_date) if delivered
-      [ other, item ]
+      if delivered
+        CheckEvent.create!(payroll_item: item, event_type: "delivered", check_number: "C-2",
+          effective_on: delivered == :late ? period.pay_date + 1 : period.pay_date)
+      end
+      [ other, item.reload ]
     end
 
     def finding(report, code)
       report.data["comparisons"].find { |row| row["code"] == code }
     end
 
-    def exception_for(report, row, reason: "salaried_non_clocked_worker")
-      { "worker" => row.fetch("worker"), "reason" => reason, "batch_sha256" => report.data.fetch("batch_sha256"), "audit_id" => 91 }
+    def exception_for(report, row, reason: "salaried_non_clocked_worker", **overrides)
+      { "worker" => row.fetch("worker"), "reason" => reason, "batch_sha256" => report.data.fetch("batch_sha256"),
+        "audit_id" => 91 }.merge(overrides.transform_keys(&:to_s))
     end
 
-    it "fails closed for an unmapped salaried worker without clocked time until an audit is declared" do
+    def expect_payroll_only(other)
+      report = compare
+      row = finding(report, "payroll_only_worker")
+      expect(row).to include("worker" => "P#{other.id}", "classification" => "unexplained_diff")
+      expect(finding(report, "salaried_non_clocked_worker")).to be_nil
+      expect { compare(exceptions: [ exception_for(report, row) ]) }.to raise_error(described_class::Refused)
+      expect { compare(exceptions: [ exception_for(report, row, reason: "payroll_only_worker") ]) }
+        .to raise_error(described_class::Refused)
+    end
+
+    it "fails closed for the real salaried schedule shape until an audit is declared, without exposing identity" do
       other, item = add_payroll_only_item
+      expect(item.hours_worked).to eq(88)
+      expect(item.payroll_item_earnings.map { |row| [ row.category, row.hours ] }).to eq([ [ "salary", nil ] ])
       report = compare
       row = finding(report, "salaried_non_clocked_worker")
       expect(row).to include("worker" => "P#{other.id}", "item_id" => item.id, "classification" => "unexplained_diff")
       expect(finding(report, "payroll_only_worker")).to be_nil
       expect(report).not_to be_ok
-      expect(report.json + report.markdown).not_to include("SENSITIVE")
 
       reviewed = compare(exceptions: [ exception_for(report, row) ])
       expect(finding(reviewed, "salaried_non_clocked_worker")).to include("classification" => "explained_diff", "audit_id" => 91)
       expect(reviewed.data["counts"]["unexplained_diff"]).to eq(0)
       expect(reviewed).to be_ok
       expect(reviewed.data["workers"]["P#{other.id}"]).to eq("explained_diff")
+      [ report, reviewed ].each { |result| expect(result.json + result.markdown).not_to include("SENSITIVE") }
     end
 
-    it "still verifies delivery for the salaried worker" do
-      add_payroll_only_item(delivered: false)
+    it "accepts a blank timekeeping source and a salary calculation snapshot" do
+      _other, item = add_payroll_only_item(timekeeping_source: nil)
+      expect(item.calculation_context_snapshot.dig("employee", "employment_type")).to eq("salary")
+      expect(finding(compare, "salaried_non_clocked_worker")).to be_present
+    end
+
+    { "missing" => false, "late" => :late }.each do |label, delivered|
+      it "still verifies delivery for the salaried worker when delivery is #{label}" do
+        add_payroll_only_item(delivered: delivered)
+        report = compare
+        reviewed = compare(exceptions: [ exception_for(report, finding(report, "salaried_non_clocked_worker")) ])
+        expect(reviewed).not_to be_ok
+        expect(reviewed.data["comparisons"].select { |row| row["code"] == "delivery" }.pluck("classification"))
+          .to include("unexplained_diff")
+      end
+    end
+
+    it "rejects invalid audit ids and exceptions for another worker or batch" do
+      other, = add_payroll_only_item
       report = compare
-      expect(report.data["delivery"]["paper_checks"]).to eq(1)
-      reviewed = compare(exceptions: [ exception_for(report, finding(report, "salaried_non_clocked_worker")) ])
-      expect(reviewed).not_to be_ok
-      deliveries = reviewed.data["comparisons"].select { |row| row["code"] == "delivery" }
-      expect(deliveries.pluck("classification")).to include("unexplained_diff")
+      row = finding(report, "salaried_non_clocked_worker")
+      [ 0, -1, 1.5, "91", nil ].each do |audit|
+        expect { compare(exceptions: [ exception_for(report, row, audit_id: audit) ]) }.to raise_error(described_class::Refused)
+      end
+      expect { compare(exceptions: [ exception_for(report, row, worker: "P#{other.id + 1}") ]) }.to raise_error(described_class::Refused)
+      expect { compare(exceptions: [ exception_for(report, row, batch_sha256: "0" * 64) ]) }.to raise_error(described_class::Refused)
+      expect { compare(exceptions: [ exception_for(report, row), exception_for(report, row) ]) }.to raise_error(described_class::Refused)
     end
 
     it "keeps an hourly worker payroll-only and refuses an exception" do
-      add_payroll_only_item(trait: :hourly)
-      report = compare
-      row = finding(report, "payroll_only_worker")
-      expect(row["classification"]).to eq("unexplained_diff")
-      expect(finding(report, "salaried_non_clocked_worker")).to be_nil
-      expect { compare(exceptions: [ exception_for(report, row, reason: "payroll_only_worker") ]) }.to raise_error(described_class::Refused)
-      expect { compare(exceptions: [ exception_for(report, row) ]) }.to raise_error(described_class::Refused)
+      other, = add_payroll_only_item(trait: :hourly)
+      expect_payroll_only(other)
     end
 
     it "keeps a contractor payroll-only and refuses an exception" do
-      add_payroll_only_item(trait: :contractor)
-      report = compare
-      row = finding(report, "payroll_only_worker")
-      expect(row["classification"]).to eq("unexplained_diff")
-      expect { compare(exceptions: [ exception_for(report, row) ]) }.to raise_error(described_class::Refused)
+      other, = add_payroll_only_item(trait: :contractor)
+      expect_payroll_only(other)
     end
 
-    it "keeps a salaried worker with an AIRE mapping payroll-only and refuses an exception" do
+    it "keeps a salaried worker with an AIRE mapping payroll-only" do
       other, = add_payroll_only_item
       TimeTrackingEmployeeMapping.create!(time_tracking_source: source, company: company, employee: other, source_user_id: "98")
-      report = compare
-      row = finding(report, "payroll_only_worker")
-      expect(row).to include("worker" => "P#{other.id}", "classification" => "unexplained_diff")
-      expect(finding(report, "salaried_non_clocked_worker")).to be_nil
-      expect { compare(exceptions: [ exception_for(report, row) ]) }.to raise_error(described_class::Refused)
+      expect_payroll_only(other)
     end
 
-    it "keeps a salaried worker with an allocation payroll-only and refuses an exception" do
-      other, item = add_payroll_only_item
-      seed = TimeTrackingEntryAllocation.first
-      TimeTrackingEntryAllocation.create!(company: company, time_tracking_source: source, time_tracking_import: seed.time_tracking_import,
-        pay_period: period, payroll_item: item, employee: other, source_user_id: "98", source_time_entry_id: "99", line_key: "L1",
-        source_kind: "current", original_work_date: Date.new(2024, 1, 2), total_hours: 8, regular_hours: 8, overtime_hours: 0)
-      report = compare
-      row = finding(report, "payroll_only_worker")
-      expect(row).to include("worker" => "P#{other.id}", "classification" => "unexplained_diff")
-      expect(finding(report, "salaried_non_clocked_worker")).to be_nil
-      expect { compare(exceptions: [ exception_for(report, row) ]) }.to raise_error(described_class::Refused)
+    context "with an allocation for the worker" do
+      def allocate(item, other, source_user_id)
+        TimeTrackingEntryAllocation.create!(company: company, time_tracking_source: source,
+          time_tracking_import: TimeTrackingEntryAllocation.first.time_tracking_import, pay_period: period, payroll_item: item,
+          employee: other, source_user_id: source_user_id, source_time_entry_id: "99", line_key: "L1", source_kind: "current",
+          original_work_date: Date.new(2024, 1, 2), total_hours: 8, regular_hours: 8, overtime_hours: 0)
+      end
+
+      it "keeps the worker payroll-only through the period allocation guard" do
+        other, item = add_payroll_only_item
+        allocate(item, other, "98")
+        allow(TimeTrackingEntryAllocation).to receive(:exists?).and_call_original
+        expect_payroll_only(other)
+      end
+
+      it "is caught by the in-memory guard when the database lookup is blind" do
+        other, item = add_payroll_only_item
+        allocate(item, other, "98")
+        allow(TimeTrackingEntryAllocation).to receive(:exists?).and_return(false)
+        expect_payroll_only(other)
+      end
+
+      it "is caught by the database guard when a matched worker already consumed the allocation" do
+        other, item = add_payroll_only_item
+        allocate(item, other, "71")
+        expect_payroll_only(other)
+      end
     end
 
-    it "keeps a salaried worker with overtime hours payroll-only and refuses an exception" do
-      other, = add_payroll_only_item(overtime_hours: 2)
-      report = compare
-      row = finding(report, "payroll_only_worker")
-      expect(row).to include("worker" => "P#{other.id}", "classification" => "unexplained_diff")
-      expect(finding(report, "salaried_non_clocked_worker")).to be_nil
-      expect { compare(exceptions: [ exception_for(report, row) ]) }.to raise_error(described_class::Refused)
+    describe "contradictory evidence" do
+      it "rejects an item that was hourly when committed although the employee is now salaried" do
+        other, item = add_payroll_only_item
+        item.update_columns(employment_type: "hourly")
+        expect_payroll_only(other)
+      end
+
+      it "rejects an employee who is no longer salaried" do
+        other, = add_payroll_only_item
+        other.update_columns(employment_type: "hourly")
+        expect_payroll_only(other)
+      end
+
+      it "rejects compensation in force at period end that is not salary" do
+        other, = add_payroll_only_item
+        allow_any_instance_of(Employee).to receive(:payroll_compensation_on).and_return(double(employment_type: "hourly"))
+        expect_payroll_only(other)
+      end
+
+      it "rejects a conflicting calculation snapshot" do
+        other, item = add_payroll_only_item
+        snapshot = item.calculation_context_snapshot.deep_merge("employee" => { "employment_type" => "hourly" })
+        item.update_columns(calculation_context_snapshot: snapshot)
+        expect_payroll_only(other)
+      end
+
+      %w[import manual correction_reference production_backfill native_time].each do |origin|
+        it "rejects a #{origin} timekeeping source" do
+          other, item = add_payroll_only_item
+          item.update_columns(timekeeping_source: origin)
+          expect_payroll_only(other)
+        end
+      end
+
+      { "overtime_hours" => 2, "holiday_hours" => 1, "pto_hours" => 1 }.each do |field, value|
+        it "rejects nonzero #{field}" do
+          other, item = add_payroll_only_item
+          item.update_columns(field => value)
+          expect_payroll_only(other)
+        end
+      end
+
+      %w[overtime_hours holiday_hours pto_hours].each do |field|
+        it "rejects missing #{field} instead of treating nil as zero" do
+          other, item = add_payroll_only_item
+          item.update_columns(field => nil)
+          expect_payroll_only(other)
+        end
+      end
+
+      it "rejects salary overtime pay" do
+        other, item = add_payroll_only_item
+        item.update_columns(overtime_hours: 0)
+        allow_any_instance_of(PayrollItem).to receive(:salary_overtime_pay).and_return(10.to_d)
+        expect_payroll_only(other)
+      end
+
+      it "rejects wage-rate buckets" do
+        other, item = add_payroll_only_item
+        bucket = { "label" => "Flight Hours", "rate" => 20, "regular_hours" => 8, "active" => true }
+        item.update_columns(custom_columns_data: { "wage_rate_hours" => [ bucket ] })
+        expect_payroll_only(other)
+      end
+
+      it "rejects an hourly earning category" do
+        other, item = add_payroll_only_item
+        item.payroll_item_earnings.first.update_columns(category: "regular")
+        expect_payroll_only(other)
+      end
+
+      it "rejects an earning that carries hours" do
+        other, item = add_payroll_only_item
+        item.payroll_item_earnings.first.update_columns(hours: 8)
+        expect_payroll_only(other)
+      end
+
+      it "rejects an item with no earnings" do
+        other, item = add_payroll_only_item
+        item.payroll_item_earnings.delete_all
+        expect_payroll_only(other)
+      end
     end
   end
 
