@@ -9,8 +9,8 @@ require "rails_helper"
 # A route-completeness check fails automatically whenever a new employee route
 # is added without isolation coverage here.
 RSpec.describe "Employee endpoint isolation matrix", type: :request do
-  # Every employee response is no-store. The cutoff notice (#879) is also private, so no shared cache keeps it either.
-  PRIVATE_NO_STORE_ROUTES = %r{/employee/clock/cutoff_notice}
+  # Every employee response is no-store. The cutoff notice (#879) and the emailed pay stub link (#880) are also private, so no shared cache keeps them either.
+  PRIVATE_NO_STORE_ROUTES = %r{/employee/(?:clock/cutoff_notice|statement_email)}
 
   def expected_cache_control(route_text)
     route_text.match?(PRIVATE_NO_STORE_ROUTES) ? "private, no-store" : "no-store"

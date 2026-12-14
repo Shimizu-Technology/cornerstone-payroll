@@ -492,7 +492,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
           ]
         : []),
       ...(timekeeping && clientGrants && payStubRequests
-        ? [item('Pay stub requests', '/companies/7/timekeeping-pay-stubs', 'lucide-receipt-text')]
+        ? [item('Pay stub requests', '/companies/7/timekeeping-pay-stubs', 'lucide-file-text')]
         : []),
       ...(historical
         ? [
@@ -1308,7 +1308,6 @@ describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Fi
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(screen.getByRole('link', { name: 'Pay stub requests' }).getAttribute('href')).toBe('/companies/7/timekeeping-pay-stubs');
     expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, payStubRequests: true }));
     on.unmount();
 

@@ -71,7 +71,7 @@ describe('WorkerStatementsPanel (#880)', () => {
     fireEvent.click(await screen.findByRole('button', { name: "Close Kai Reyes's request" }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close request' }));
-    expect(within(dialog).getByText('Say why you’re closing this request.')).toBeTruthy();
+    expect(within(dialog).getByText("Say why you're closing this request.")).toBeTruthy();
     expect(statementsApi.dismiss).not.toHaveBeenCalled();
     fireEvent.change(within(dialog).getByLabelText('Reason'), { target: { value: 'Gave a printed copy' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close request' }));
@@ -83,10 +83,10 @@ describe('WorkerStatementsPanel (#880)', () => {
     expect(await within(chooser).findByText('This pay stub has already been emailed 3 times today. Try again tomorrow.')).toBeTruthy();
   });
 
-  it('hides itself where pay stub links are switched off', async () => {
+  it('says pay stub sending is unavailable where pay stub links are switched off', async () => {
     statementsApi.getHelp.mockRejectedValue(new ApiError('off', 404));
-    const { container } = renderPanel(statementsApi);
+    renderPanel(statementsApi);
     await waitFor(() => expect(statementsApi.getHelp).toHaveBeenCalled());
-    await waitFor(() => expect(container.textContent).toBe(''));
+    expect(await screen.findByText('Pay stub sending is not available for this company right now.')).toBeTruthy();
   });
 });

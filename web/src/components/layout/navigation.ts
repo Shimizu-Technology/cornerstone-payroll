@@ -35,6 +35,7 @@ import {
   FileBarChart2,
   FileClock,
   FileDown,
+  FileText,
   FilePenLine,
   FileSpreadsheet,
   FileWarning,
@@ -1103,7 +1104,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) =>
       permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.activeCompany?.phone_clock_on === true &&
       ctx.canManageClientConfiguration,
-    icon: ReceiptText,
+    icon: FileText,
     keywords: ['timekeeping', 'pay stub', 'pay stubs', 'statement', 'time clock', 'email', 'request'],
   },
   {

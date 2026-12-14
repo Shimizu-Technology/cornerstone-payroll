@@ -30,6 +30,13 @@ module Api
 
         private
 
+        # The base controller's no-store runs before every other check, so
+        # this one setter keeps the answer private to the worker's browser on
+        # every response, errors included.
+        def set_employee_portal_no_store
+          response.headers["Cache-Control"] = "private, no-store"
+        end
+
         def service
           @service ||= WorkerStatements::Delivery.new
         end

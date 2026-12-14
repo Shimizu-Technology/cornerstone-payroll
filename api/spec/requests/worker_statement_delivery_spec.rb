@@ -205,7 +205,7 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       expect(response.parsed_body.dig("features", "statement_email")).to be(true)
 
       expect(email_own(stub_a.id.to_s)).to have_http_status(:created), response.body
-      expect(response.headers["Cache-Control"]).to eq("no-store")
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
       expect(response.parsed_body.fetch("link")).to include("statement_id" => stub_a.id.to_s, "pay_date" => "2026-11-27",
         "origin" => "self", "email_status" => "captured", "state" => "active", "max_uses" => 3, "uses_left" => 3)
       expect(response.body).not_to include("ana.stub@", "1234.56")
@@ -450,6 +450,12 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       expect(response.parsed_body.fetch("code")).to eq("impersonated")
       post "/api/v1/admin/timekeeping_statements/requests/#{request_row.id}/dismiss", params: { reason: "x" }.to_json, headers: impersonated
       expect(response).to have_http_status(:forbidden)
+      # Support view-as fails closed, for a read and a send alike.
+      viewing = staff_headers.merge(ViewAsGrant::HEADER => "grant-token")
+      get "/api/v1/admin/timekeeping_statements", headers: viewing
+      expect(response.status).to be_in([ 403, 404 ])
+      expect(response.parsed_body).not_to have_key("workers")
+      expect(deliver("/api/v1/admin/timekeeping_statements", employee_k, headers: viewing).status).to be_in([ 403, 404 ])
       expect(links).to be_empty
     end
   end
