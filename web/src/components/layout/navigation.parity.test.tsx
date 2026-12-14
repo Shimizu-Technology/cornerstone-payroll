@@ -361,6 +361,8 @@ interface StaffScenario {
   overridesReport?: boolean;
   /** Workforce history shows for firm admins on a demo client whose phone clock is on right now. */
   workforceHistory?: boolean;
+  /** Pay stub requests show for staff who manage the client's configuration while the phone clock is on right now. */
+  payStubRequests?: boolean;
 }
 
 /** The sidebar groups a staff member sees, top to bottom: all clients, the selected client's frame, then the firm. */
@@ -381,6 +383,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
     accountingHandoff = false,
     remittance = false,
     workforceHistory = true,
+    payStubRequests = true,
     overridesReport = scenario.role !== 'accountant',
   } = scenario;
   const superAdmin = role === 'super_admin';
@@ -464,6 +467,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
           item('Timekeeping activity', '/companies/7/timekeeping-activity-history', 'lucide-history'),
         ]
       : []),
+    ...(timekeeping && clientGrants && payStubRequests ? [item('Pay stub requests', '/companies/7/timekeeping-pay-stubs', 'lucide-file-text')] : []),
     ...(timekeeping && admin && workforceHistory ? [item('Workforce history', '/companies/7/workforce-history', 'lucide-database-backup')] : []),
     ...((admin || accountant) && payrollOperations ? [item('Review time history', '/app/aire-history-approval', 'lucide-file-clock')] : []),
   ];
@@ -669,6 +673,8 @@ function surfacedHrefs(role: TestRole, clientKind: ClientKind): string[] {
     ...(role === 'super_admin' || role === 'org_admin' ? ['/settings/employee-legal-text'] : []),
     // Workforce history (p3.12): firm admins on a demo client with Time & shifts.
     ...((role === 'super_admin' || role === 'org_admin') && clientKind === 'demo' ? ['/companies/7/workforce-history'] : []),
+    // Pay stub requests (p3.07): staff who manage the client's configuration, on a demo client whose phone clock is on.
+    ...(role !== 'accountant' && clientKind === 'demo' ? ['/companies/7/timekeeping-pay-stubs'] : []),
   ];
 }
 
@@ -1288,9 +1294,45 @@ describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Fi
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, workforceHistory: false }));
+    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, workforceHistory: false, payStubRequests: false }));
     expect(screen.queryByRole('link', { name: 'Workforce history' })).toBeNull();
     expect(screen.getByRole('link', { name: 'Review shifts' })).toBeTruthy();
+  });
+
+  it('hides Pay stub requests once the phone clock is switched back off (on, then off), though other time pages stay', () => {
+    configureScenario('org_admin', 'demo', { timekeepingUsed: true, phoneClockOn: true });
+    const on = render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    const onSections = readSidebarSections();
+    expect(onSections).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, payStubRequests: true }));
+    // It sits under Time & shifts, not Client setup.
+    const sectionOf = (sections: RenderedSidebarSection[], label: string): string | undefined =>
+      sections.find((entry) => entry.items.some((link) => link.label === label))?.section;
+    expect(sectionOf(onSections, 'Pay stub requests')).toBe('Time & shifts');
+    on.unmount();
+
+    configureScenario('org_admin', 'demo', { timekeepingUsed: true, phoneClockOn: false });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, workforceHistory: false, payStubRequests: false }));
+    expect(screen.queryByRole('link', { name: 'Pay stub requests' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Review shifts' })).toBeTruthy();
+  });
+
+  it('hides Pay stub requests when the server sends no current phone clock state', () => {
+    configureScenario('org_admin', 'demo', { phoneClockOn: null });
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole('link', { name: 'Pay stub requests' })).toBeNull();
   });
 
   it('hides Workforce history when the server sends no current phone clock state', () => {

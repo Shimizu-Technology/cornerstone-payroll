@@ -9,8 +9,8 @@ require "rails_helper"
 # A route-completeness check fails automatically whenever a new employee route
 # is added without isolation coverage here.
 RSpec.describe "Employee endpoint isolation matrix", type: :request do
-  # Every employee response is no-store. The cutoff notice (#879) is also private, so no shared cache keeps it either.
-  PRIVATE_NO_STORE_ROUTES = %r{/employee/clock/cutoff_notice}
+  # Every employee response is no-store. The cutoff notice (#879) and the emailed pay stub link (#880) are also private, so no shared cache keeps them either.
+  PRIVATE_NO_STORE_ROUTES = %r{/employee/(?:clock/cutoff_notice|statement_email)}
 
   def expected_cache_control(route_text)
     route_text.match?(PRIVATE_NO_STORE_ROUTES) ? "private, no-store" : "no-store"
@@ -138,6 +138,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     [ "PATCH",  "/api/v1/employee/kiosk_pin" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/kiosk_pin/generate" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/statement_email" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/links" ] =>
       { kind: :account, access: :read, feature: :portal },
@@ -443,6 +445,15 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     TenantScope.with_company(clock_demo_alpha.id) do
       Timekeeping::Kiosk.new.configure_worker_credential!(company: clock_demo_alpha, employee_id: clock_emp_a.id,
         worker_code: "7101", pin: "2468", authorize: ->(_locked) { staff })
+      # Worker A's own posted stub and verified address for email-to-self (#880).
+      clock_emp_a.update_columns(email_verified_at: 1.day.ago)
+      period = create(:pay_period, :committed, company: clock_demo_alpha, start_date: Date.new(2026, 6, 2),
+        end_date: Date.new(2026, 6, 14), pay_date: Date.new(2026, 6, 15))
+      @clock_stub_id = EmployeeDocument.create!(
+        company: clock_demo_alpha, payroll_item: create(:payroll_item, pay_period: period, employee: clock_emp_a),
+        revision: 1, status: "posted", storage_key: "employee_documents/iso/clock-stub-#{clock_emp_a.id}.pdf",
+        sha256: Digest::SHA256.hexdigest(stub_pdf_bytes), posted_at: Time.current
+      ).id
     end
     allow(R2StorageService).to receive(:new).and_return(storage)
     allow(storage).to receive(:download) do |key|
@@ -455,6 +466,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     allow(PortalNotifications::Transport).to receive(:configured?).and_return(true)
     allow(PortalNotifications::Transport).to receive(:from_email).and_return("noreply@example.test")
     allow(PortalNotifications::Transport).to receive(:deliver).and_return("id" => "msg_iso_1")
+    allow(PortalNotifications).to receive(:delivery_enabled?).and_return(true)
     CompanyHelpContact.create!(company: alpha, position: 1, name: "Alpha Manager", phone: "671-555-0101")
     CompanyHelpContact.create!(company: bravo, position: 1, name: "Bravo Manager", phone: "671-555-0102")
   end
@@ -595,6 +607,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { pin: "5821", pin_confirmation: "5821" }
     when "/api/v1/employee/kiosk_pin/generate"
       {}
+    when "/api/v1/employee/statement_email"
+      { statement_id: @clock_stub_id.to_s }
     when "/api/v1/employee/clock/in"
       { action_key: "ck-iso-in-#{SecureRandom.hex(6)}" }
     when "/api/v1/employee/clock/out"
@@ -1224,6 +1238,14 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
           expect(TimekeepingWorkLog.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id, kind: "shift_split").count).to eq(1)
           expect(TimekeepingWorkLog.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
         end
+      },
+      [ "POST", "/api/v1/employee/statement_email" ] => lambda {
+        TenantScope.with_company(clock_demo_alpha.id) do
+          expect(WorkerStatementLink.where(company_id: clock_demo_alpha.id).pluck(:employee_id, :origin, :statement_ref))
+            .to eq([ [ clock_emp_a.id, "self", @clock_stub_id.to_s ] ])
+        end
+        expect(PortalNotifications::Transport).to have_received(:deliver)
+          .with(hash_including(to: "demo.clock.a@demo-iso.example"), idempotency_key: /\Aworker-statement-link-/)
       },
       [ "PATCH", "/api/v1/employee/kiosk_pin" ] => lambda {
         TenantScope.with_company(clock_demo_alpha.id) do

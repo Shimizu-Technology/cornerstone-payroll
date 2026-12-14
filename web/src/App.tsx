@@ -46,6 +46,7 @@ const TimekeepingTeam = lazyPage(() => import('@/pages/TimekeepingTeam'));
 const TimekeepingWorkDetails = lazyPage(() => import('@/pages/TimekeepingWorkDetails'));
 const TimekeepingHoursReport = lazyPage(() => import('@/pages/TimekeepingHoursReport'));
 const TimekeepingRolesAccess = lazyPage(() => import('@/pages/TimekeepingRolesAccess'));
+const TimekeepingPayStubs = lazyPage(() => import('@/pages/TimekeepingPayStubs'));
 const TimekeepingLocationRules = lazyPage(() => import('@/pages/TimekeepingLocationRules'));
 const TimekeepingWorkforceExports = lazyPage(() => import('@/pages/TimekeepingWorkforceExports'));
 const TimekeepingActivityHistory = lazyPage(() => import('@/pages/TimekeepingActivityHistory'));
@@ -490,6 +491,7 @@ function AppRoutes() {
           <Route path="timekeeping-work-details" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingWorkDetails /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-hours-report" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingHoursReport /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-roles-access" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration"><TimekeepingRolesAccess /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-pay-stubs" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingPayStubs /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-location-rules" element={<CompanyTimeRoute page={TimekeepingLocationRules} capability="manage_client_configuration" />} />
           <Route path="timekeeping-workforce-exports" element={<CompanyTimeRoute page={TimekeepingWorkforceExports} capability="manage_client_configuration" />} />
           <Route path="workforce-history" element={<StaffOnlyRoute><CapabilityRoute capability="manage_external_workforce_history"><ExternalWorkforceHistory /></CapabilityRoute></StaffOnlyRoute>} />

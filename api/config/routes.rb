@@ -19,6 +19,9 @@ Rails.application.routes.draw do
         get :employee_terms, to: "employee_terms#show", format: false if employee_routes
         get "employee_terms/:kind/:version_number", to: "employee_terms#document", format: false,
             constraints: { kind: /terms|privacy/, version_number: /[1-9]\d{0,5}/ } if employee_routes
+        # An emailed pay stub link's page (#880): the token is in the body.
+        post "statement_links/lookup", to: "statement_links#lookup", format: false if employee_routes
+        post "statement_links/download", to: "statement_links#download", format: false if employee_routes
         get :tenant_branding, to: "tenant_branding#show", format: false
         get "tenant_branding/logo/:slug/:file", to: "tenant_branding#logo", format: false,
             constraints: { slug: /[a-z0-9-]+/, file: /[0-9a-f]{16}\.(?:png|webp)/ }
@@ -309,6 +312,7 @@ Rails.application.routes.draw do
         get :kiosk_pin, to: "kiosk_pin#show", format: false
         patch :kiosk_pin, to: "kiosk_pin#update", format: false
         post "kiosk_pin/generate", to: "kiosk_pin#generate", format: false
+        post :statement_email, to: "statement_emails#create", format: false
         resources :statements, only: [ :index, :show ], format: false do
           get :pdf, on: :member
         end
@@ -352,6 +356,7 @@ Rails.application.routes.draw do
         post "actions/:action_key/failed", to: "kiosks#report_failed", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
         post "actions/:action_key/undo", to: "kiosks#undo_action", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
         post "cutoff_notice/acknowledge", to: "cutoff_notices#acknowledge"
+        post :statement_requests, to: "kiosks#request_statement"
       end if employee_routes
 
       # Company-scoped time supervisor workspace (#874): team review, the
@@ -372,6 +377,10 @@ Rails.application.routes.draw do
         get :kiosk_pins, to: "kiosk_pins#index"
         post "kiosk_pins/workers/:employee_id/unlock", to: "kiosk_pins#unlock"
         post "kiosk_pins/workers/:employee_id/reset", to: "kiosk_pins#reset"
+        get :statements, to: "statements#index"
+        get "statements/workers/:employee_id", to: "statements#worker"
+        post "statements/workers/:employee_id/deliver", to: "statements#deliver"
+        post "statements/requests/:request_id/dismiss", to: "statements#dismiss"
         get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"
         post "timekeeping_cutoff/acknowledge", to: "timekeeping_cutoffs#acknowledge"
       end if payroll_routes
@@ -1158,6 +1167,7 @@ Rails.application.routes.draw do
         post "timekeeping_staff_time_history/imports/:import_id/chunks", to: "timekeeping_staff_time_history#apply_chunk"
         post "timekeeping_staff_time_history/imports/:import_id/stop", to: "timekeeping_staff_time_history#stop_import"
         post "timekeeping_staff_time_history/items/:item_id/disposition", to: "timekeeping_staff_time_history#dispose_item"
+        post "timekeeping_staff_time_history/items/bulk_accept_unassigned", to: "timekeeping_staff_time_history#bulk_accept_unassigned"
         concerns :company_timekeeping
         post "timekeeping_assignments/review_groups/:id/reviewers", to: "timekeeping_assignments#assign_reviewer"
         post "timekeeping_assignments/review_groups/:id/reviewers/:user_id/revoke", to: "timekeeping_assignments#revoke_reviewer"
@@ -1175,6 +1185,10 @@ Rails.application.routes.draw do
         get "external_workforce_history/identity_mappings", to: "external_workforce_history#identity_mappings"
         post "external_workforce_history/identity_mappings/:id/disposition", to: "external_workforce_history#record_disposition"
         post "external_workforce_history/identity_mappings/:id/login_link", to: "external_workforce_history#record_login_link"
+        get "timekeeping_statements", to: "timekeeping_statements#index"
+        get "timekeeping_statements/workers/:employee_id", to: "timekeeping_statements#worker"
+        post "timekeeping_statements/workers/:employee_id/deliver", to: "timekeeping_statements#deliver"
+        post "timekeeping_statements/requests/:request_id/dismiss", to: "timekeeping_statements#dismiss"
 
         get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
         get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"

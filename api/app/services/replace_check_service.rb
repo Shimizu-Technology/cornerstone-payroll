@@ -174,7 +174,7 @@ class ReplaceCheckService
 
       # Step 3 — apply corrected inputs to the item and recompute everything.
       apply_corrected_inputs_to(@payroll_item)
-      recompute_with_ytd_excluding_self(@payroll_item)
+      recompute_with_ytd_excluding_self(@payroll_item, excluding_item_id: @payroll_item.id)
 
       # Step 4 — persist the replacement on the same row.
       update_attrs = {
@@ -300,18 +300,17 @@ class ReplaceCheckService
     @payroll_item.check_prepared_at.present? || @payroll_item.check_printed_at.present? ? :void_and_reissue : :in_place
   end
 
-  # Build a duck-typed clone of the item with corrected inputs *and* run
-  # the calculator on it (using YTD context that excludes the original).
-  # Memoized — the modal calls this twice for snapshot vs delta.
+  # The duplicate starts with empty child associations and no primary key.
+  # Keeping it unkeyed prevents the calculator from clearing the original's rows.
   def simulated_corrected_item
     @simulated_corrected_item ||= begin
       temp = @payroll_item.dup
-      temp.id          = @payroll_item.id    # keep ID so YTD-excludes-self matches
-      temp.pay_period  = @payroll_item.pay_period
-      temp.employee    = @payroll_item.employee
-      clone_payroll_field_entries!(@payroll_item, temp)
-      apply_corrected_inputs_to(temp)
-      recompute_with_ytd_excluding_self(temp)
+      PayrollItem.transaction(requires_new: true) do
+        clone_payroll_field_entries!(@payroll_item, temp)
+        apply_corrected_inputs_to(temp)
+        recompute_with_ytd_excluding_self(temp, excluding_item_id: @payroll_item.id)
+        raise ActiveRecord::Rollback
+      end
       temp
     end
   end
@@ -326,7 +325,7 @@ class ReplaceCheckService
   # Override the employee's cached pre-period YTD totals with figures that
   # exclude this item, so PayrollCalculator uses the corrected baseline
   # instead of re-reading aggregates that still include the old row.
-  def recompute_with_ytd_excluding_self(item)
+  def recompute_with_ytd_excluding_self(item, excluding_item_id:)
     employee = item.employee
     previous_snapshot = employee.cached_ytd_snapshot
 
@@ -334,7 +333,7 @@ class ReplaceCheckService
       year: item.pay_period.pay_date.year,
       as_of_pay_date: item.pay_period.pay_date,
       before_pay_period_id: item.pay_period_id,
-      totals: cached_ytd_totals_excluding_self
+      totals: cached_ytd_totals_excluding_self(excluding_item_id: excluding_item_id)
     )
 
     PayrollCalculator.for(
@@ -379,25 +378,7 @@ class ReplaceCheckService
   # employee past the SS wage base (zeroing SS on the replacement) or
   # bump them into a higher FIT bracket than was correct at the time
   # of the original period.
-  def ytd_excluding_self(column)
-    pay_date = @payroll_item.pay_period.pay_date
-    pay_period_id = @payroll_item.pay_period_id
-    @payroll_item.employee.payroll_items
-      .joins(:pay_period)
-      .financially_reportable
-      .where(pay_periods: {
-        id: PayPeriod.reportable_committed
-                     .where(company_id: @payroll_item.company_id,
-                            pay_date: Date.new(pay_date.year, 1, 1)..Date.new(pay_date.year, 12, 31))
-                     .select(:id)
-      })
-      .where("(pay_periods.pay_date < ?) OR (pay_periods.pay_date = ? AND pay_periods.id < ?)",
-             pay_date, pay_date, pay_period_id)
-      .where.not(id: @payroll_item.id)
-      .sum(column)
-  end
-
-  def cached_ytd_totals_excluding_self
+  def cached_ytd_totals_excluding_self(excluding_item_id:)
     pay_date = @payroll_item.pay_period.pay_date
     pay_period_id = @payroll_item.pay_period_id
     scope = @payroll_item.employee.payroll_items
@@ -411,7 +392,7 @@ class ReplaceCheckService
       })
       .where("(pay_periods.pay_date < ?) OR (pay_periods.pay_date = ? AND pay_periods.id < ?)",
              pay_date, pay_date, pay_period_id)
-      .where.not(id: @payroll_item.id)
+      .where.not(id: excluding_item_id)
 
     @payroll_item.employee.ytd_totals_for_scope(scope, tax_year: pay_date.year)
   end

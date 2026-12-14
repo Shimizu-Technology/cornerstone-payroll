@@ -35,6 +35,7 @@ import {
   FileBarChart2,
   FileClock,
   FileDown,
+  FileText,
   FilePenLine,
   FileSpreadsheet,
   FileWarning,
@@ -893,6 +894,21 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => managesClientTime(ctx) || (usesTimekeeping(ctx) && ctx.canManageClientConfiguration),
     icon: History,
     keywords: ['timekeeping', 'activity', 'history', 'audit'],
+  },
+  {
+    id: 'timekeeping-pay-stubs',
+    label: 'Pay stub requests',
+    description: 'Answer pay stub requests from the time clock and email a worker a link to their own pay stub.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-pay-stubs` : '/timekeeping-pay-stubs',
+    // The page and API are dark unless the phone clock is on right now, so a missing hint hides the link.
+    visible: (ctx) =>
+      permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.activeCompany?.phone_clock_on === true &&
+      ctx.canManageClientConfiguration,
+    icon: FileText,
+    keywords: ['timekeeping', 'pay stub', 'pay stubs', 'statement', 'time clock', 'email', 'request'],
   },
   {
     id: 'external-workforce-history',
