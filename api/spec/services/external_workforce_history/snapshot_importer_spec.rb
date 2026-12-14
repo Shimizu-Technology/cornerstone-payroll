@@ -331,8 +331,9 @@ RSpec.describe ExternalWorkforceHistory::SnapshotImporter do
     end
 
     it "refuses Social Security number and bank account fields in any record type, at any depth and in any letter case" do
-      %w[ssn SSN ssn_encrypted social_security_number socialSecurityNumber bank_account_number bankAccountNumber
-         bank_routing_number routing_number account_number iban].each do |key|
+      %w[ssn SSN ssn_encrypted ssn4 SSNLast4 sSn SsN employeeSSN social_security_number socialSecurityNumber
+         bank_account_number bankAccountNumber bankRouting bank_routing_number routing_number routingNumber
+         account_number accountNumber IBAN iban].each do |key|
         record = bundle_record("worker", aire_worker(31, first_name: "Kai", last_name: "Ada").merge(key => "x"))
         expect { ExternalWorkforceHistory::Contract.validate_record!(record, 0, 0) }
           .to raise_error(ExternalWorkforceHistory::Error, /#{Regexp.escape(key)}/) { |error| expect(error.code).to eq("payload_secret_field") }
@@ -348,7 +349,17 @@ RSpec.describe ExternalWorkforceHistory::SnapshotImporter do
       expect { import! }.to raise_error(ExternalWorkforceHistory::Error) { |error| expect(error.code).to eq("payload_secret_field") }
       expect(in_company { [ ExternalWorkforceSnapshot.count, ExternalWorkforceSnapshotRecord.count ] }).to eq([ 0, 0 ])
 
-      benign = bundle_record("worker", aire_worker(33, first_name: "Kai", last_name: "Ada").merge("accounting_notes" => "x", "transit_count" => 1))
+      # The odd spellings are caught in a whole bundle too, with no snapshot or row left behind.
+      %w[ssn4 SSNLast4 sSn].each do |key|
+        write_bundle(bundle_dir, records: records + [ bundle_record("worker", aire_worker(34, first_name: "Kai", last_name: "Ada").merge(key => "9")) ])
+        expect { import! }.to raise_error(ExternalWorkforceHistory::Error) { |error| expect(error.code).to eq("payload_secret_field") }
+        expect(in_company { [ ExternalWorkforceSnapshot.count, ExternalWorkforceSnapshotRecord.count ] }).to eq([ 0, 0 ])
+      end
+
+      # Ordinary AIRE-style keys, including ones that merely contain the letters, stay fine.
+      ordinary = %w[employee_id source_id business_name assigned_to assigned_user_id session_id sessions accounting_notes transit_count
+                    classification mission_statement user_id account_status bank_holiday]
+      benign = bundle_record("worker", aire_worker(33, first_name: "Kai", last_name: "Ada").merge(ordinary.to_h { |key| [ key, "x" ] }))
       expect(ExternalWorkforceHistory::Contract.validate_record!(benign, 0, 0)).to be_a(ExternalWorkforceHistory::Contract::Record)
     end
 

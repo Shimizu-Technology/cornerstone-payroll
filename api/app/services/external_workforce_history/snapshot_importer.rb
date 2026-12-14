@@ -30,7 +30,7 @@ module ExternalWorkforceHistory
           if (previous = seen[record.key])
             next if previous == record.payload_sha256
 
-            raise duplicate_conflict(record)
+            raise duplicate_conflict(record, previous)
           end
           seen[record.key] = record.payload_sha256
           triples << [ record.record_type, record.source_id, record.payload_sha256 ]
@@ -274,7 +274,7 @@ module ExternalWorkforceHistory
       by_key = {}
       records.each do |record|
         if (previous = by_key[record.key])
-          raise duplicate_conflict(record) unless previous.payload_sha256 == record.payload_sha256
+          raise duplicate_conflict(record, previous.payload_sha256) unless previous.payload_sha256 == record.payload_sha256
 
           next
         end
@@ -283,9 +283,13 @@ module ExternalWorkforceHistory
       by_key.values
     end
 
-    def duplicate_conflict(record)
+    # The same (record_type, source_id) twice in one bundle with different
+    # bytes: both checksums are reported, like a conflict with stored evidence.
+    def duplicate_conflict(record, first_payload_sha256)
       Error.new("payload_conflict", "#{record.record_type} #{record.source_id} appears twice in the bundle with different bytes.",
-        status: :conflict, details: { conflicts: [ { record_type: record.record_type, source_id: record.source_id } ] })
+        status: :conflict,
+        details: { conflicts: [ { record_type: record.record_type, source_id: record.source_id,
+                                  stored_payload_sha256: first_payload_sha256, offered_payload_sha256: record.payload_sha256 } ] })
     end
 
     def existing_checksums(snapshot, records)

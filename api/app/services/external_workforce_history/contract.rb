@@ -70,9 +70,16 @@ module ExternalWorkforceHistory
     # Social Security numbers and bank details: Payroll holds these for
     # employees; a workforce snapshot must never copy them.
     SENSITIVE_PII_KEY_FORMAT = /
-      (?:\A|_)(?:ssn|social_security(?:_number|_no)?|bank_account(?:_number|_no)?|bank_routing(?:_number|_no)?|
+      (?:\A|_)(?:ssn\d*|social_security(?:_number|_no)?|bank_account(?:_number|_no)?|bank_routing(?:_number|_no)?|
         routing_number|routing_no|account_number|account_no|iban|aba(?:_number)?)(?:_|\z)
     /x
+
+    # The same names with every separator and letter case removed, for keys the
+    # snake_case reading misses (sSn, SsN). Short names must match whole, so
+    # ordinary keys such as business_name ("...ssn...") or accounting_notes are
+    # never caught by a substring.
+    SENSITIVE_PII_COLLAPSED_EXACT = /\A(?:ssn\d*|ssnlast\d+|ssnencrypted|encryptedssn|iban|aba|abanumber|accountno|routingno)\z/
+    SENSITIVE_PII_COLLAPSED_CONTAINS = /socialsecurity|bankaccount|bankrouting|routingnumber|accountnumber/
 
     SNAPSHOT_KEY_FORMAT = /\A[A-Za-z0-9][A-Za-z0-9._:-]{2,119}\z/
     SOURCE_ID_FORMAT = /\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\z/
@@ -228,9 +235,14 @@ module ExternalWorkforceHistory
       found
     end
 
+    # camelCase and acronyms are read as snake_case (employeeSSN, SSNLast4,
+    # bankAccountNumber), and a separator-free form catches odd casing (sSn).
     def forbidden_key?(name)
-      lowered = name.gsub(/([a-z\d])([A-Z])/, '\1_\2').downcase
-      lowered.match?(SECRET_KEY_FORMAT) || lowered.match?(SENSITIVE_PII_KEY_FORMAT)
+      snake = name.gsub(/([A-Z]+)([A-Z][a-z])/, '\1_\2').gsub(/([a-z\d])([A-Z])/, '\1_\2').downcase
+      return true if snake.match?(SECRET_KEY_FORMAT) || snake.match?(SENSITIVE_PII_KEY_FORMAT)
+
+      collapsed = name.downcase.gsub(/[^a-z0-9]/, "")
+      collapsed.match?(SENSITIVE_PII_COLLAPSED_EXACT) || collapsed.match?(SENSITIVE_PII_COLLAPSED_CONTAINS)
     end
 
     # Digest of one chunk: its records' types, source IDs and payload
