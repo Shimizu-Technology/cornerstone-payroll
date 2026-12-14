@@ -1166,6 +1166,7 @@ Rails.application.routes.draw do
         post "timekeeping_staff_time_history/imports/:import_id/chunks", to: "timekeeping_staff_time_history#apply_chunk"
         post "timekeeping_staff_time_history/imports/:import_id/stop", to: "timekeeping_staff_time_history#stop_import"
         post "timekeeping_staff_time_history/items/:item_id/disposition", to: "timekeeping_staff_time_history#dispose_item"
+        post "timekeeping_staff_time_history/items/bulk_accept_unassigned", to: "timekeeping_staff_time_history#bulk_accept_unassigned"
         concerns :company_timekeeping
         post "timekeeping_assignments/review_groups/:id/reviewers", to: "timekeeping_assignments#assign_reviewer"
         post "timekeeping_assignments/review_groups/:id/reviewers/:user_id/revoke", to: "timekeeping_assignments#revoke_reviewer"

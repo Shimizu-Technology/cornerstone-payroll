@@ -103,6 +103,14 @@ export interface HistoryExportFile {
   chunks: Array<Record<string, unknown>>;
 }
 
+export interface BulkAcceptUnassignedResponse {
+  resolved_count: number;
+  disposition: 'accept_as_is';
+  kind: 'unassigned_time';
+  item_ids_sha256: string;
+  workspace: HistoryWorkspace;
+}
+
 const BASE = '/admin/timekeeping_staff_time_history';
 
 export const timekeepingStaffTimeHistoryApi = {
@@ -114,4 +122,11 @@ export const timekeepingStaffTimeHistoryApi = {
   stopImport: (importId: string, reason: string) => api.post<{ import: HistoryImport }>(`${BASE}/imports/${importId}/stop`, { reason }),
   disposeItem: (itemId: string, disposition: string, reason: string) =>
     api.post<{ item: HistoryItem }>(`${BASE}/items/${itemId}/disposition`, { disposition, reason }),
+  bulkAcceptUnassigned: (expectedCount: number, reason: string, status: HistoryItemFilter = 'open', itemIds?: string[]) =>
+    api.post<BulkAcceptUnassignedResponse>(`${BASE}/items/bulk_accept_unassigned`, {
+      expected_count: expectedCount,
+      reason,
+      status,
+      ...(itemIds ? { item_ids: itemIds } : {}),
+    }),
 };
