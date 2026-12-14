@@ -55,6 +55,13 @@ describe('ApplyPayrollTime', () => {
     vi.clearAllMocks();
   });
 
+  it('uses the standard touch target for Apply Payroll time', async () => {
+    renderPanel();
+    const button = await screen.findByRole('button', { name: 'Apply Payroll time' });
+    expect(button.classList.contains('min-h-11')).toBe(true);
+    expect(button.classList.contains('sm:pointer-coarse:min-h-11')).toBe(true);
+  });
+
   it('applies the reviewed manifest once, shows the evidence and refreshes the run', async () => {
     const onApplied = vi.fn();
     const freshness = vi.fn();

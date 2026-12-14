@@ -18,6 +18,31 @@ async function loaded() { await waitFor(() => expect(screen.queryByText(/Loading
 beforeEach(() => { vi.resetAllMocks(); api.get.mockResolvedValue({ pay_period: period }); });
 afterEach(cleanup);
 describe('Payroll commit confirmation', () => {
+  it.each(['payroll_source_changed', 'payroll_time_stale', 'payroll_time_not_authorized'])('shows recovery without an unavailable plan for a %s time conflict', async code => {
+    const state = props();
+    state.onConfirm.mockRejectedValue(new ApiError('Record a late-correction plan.', 409, undefined, { code, disposition_allowed: false }));
+    render(<PayrollCommitDialog {...state} />);
+    await loaded();
+    const confirm = screen.getByRole('button', { name: 'Confirm commit' });
+    fireEvent.click(confirm);
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(/More payroll actions → Roll Back Approval.*Apply Payroll time.*recalculate/i);
+    if (code === 'payroll_time_not_authorized') expect(alert.textContent).toMatch(/restore the authorization first/i);
+    expect(screen.getByRole('dialog').textContent).not.toMatch(/late-correction plan/i);
+    expect(confirm).toHaveProperty('disabled', true);
+  });
+  it('uses the refreshed time check when a time conflict omits plan eligibility', async () => {
+    const state = props();
+    state.onConfirm.mockRejectedValue(new ApiError('Record a late-correction plan.', 409, undefined, { code: 'payroll_source_changed' }));
+    const view = render(<PayrollCommitDialog {...state} />);
+    await loaded();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm commit' }));
+    expect((await screen.findByRole('alert')).textContent).not.toMatch(/late-correction plan/i);
+    view.rerender(<PayrollCommitDialog {...state} sourceFreshness={{
+      applies: true, state: 'stale', code: 'payroll_time_stale', commit_allowed: false, disposition_allowed: false,
+    }} />);
+    expect(screen.getByRole('alert').textContent).toContain('More payroll actions → Roll Back Approval');
+  });
   it('loads current details on every opening and submits exactly what staff saw', async () => {
     const state = props({ ...period, check_number_summary: { ...period.check_number_summary!, next_check_number: 800 } });
     const view = render(<PayrollCommitDialog {...state} />);
