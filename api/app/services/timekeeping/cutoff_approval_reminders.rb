@@ -13,9 +13,10 @@ module Timekeeping
   # retried or overlapping job claims nothing new. Delivery then leases each
   # claimed row in a short transaction (FOR UPDATE SKIP LOCKED), calls the
   # provider with no transaction open, and records the outcome in a second
-  # short one. The idempotency key is derived from the row, so a send that
-  # succeeded before its status was saved is deduplicated by the provider on
-  # retry. A moved cutoff is a new cutoff time and gets its own reminders; a
+  # short one. The idempotency key is derived from the row and the exact email,
+  # so a send that succeeded before its status was saved is deduplicated by the
+  # provider on retry, and an email that changed between attempts never reuses
+  # a key it was not sent under. A moved cutoff is a new cutoff time and gets its own reminders; a
   # row for the old time is skipped, never sent. An approver is never asked to
   # approve their own shifts.
   #
@@ -251,11 +252,9 @@ module Timekeeping
     # [status, error class]
     def send_email(delivery)
       user = delivery.recipient_user
+      payload = { from: from_email, to: user.email, subject: subject(delivery), html: html(delivery, user) }
       response = DemoOutbound.scoped(@company) do
-        StagingMailTransport.deliver(
-          { from: from_email, to: user.email, subject: subject(delivery), html: html(delivery, user) },
-          options: { idempotency_key: "#{IDEMPOTENCY_PREFIX}#{delivery.id}" }
-        )
+        StagingMailTransport.deliver(payload, options: { idempotency_key: idempotency_key(delivery, payload) })
       end
       return [ "refused" ] if response["suppressed"]
       return [ "captured" ] if response["staging_captured"] || response["local_captured"]
@@ -264,6 +263,16 @@ module Timekeeping
     rescue StandardError => e
       Rails.logger.error("[TimekeepingCutoffReminder] delivery=#{delivery.id} failed: #{e.class}")
       [ "failed", e.class.name.to_s.first(200) ]
+    end
+
+    # One key per delivery and exact email. A retry of an unchanged email reuses
+    # its key, so the provider deduplicates a send that succeeded before its
+    # status was saved. If anything in the email moved between attempts (a
+    # renamed company, a changed address or link), the key moves with it: the
+    # provider rejects a reused key with different content, and the table has
+    # no column to freeze the first rendering in.
+    def idempotency_key(delivery, payload)
+      "#{IDEMPOTENCY_PREFIX}#{delivery.id}-#{Digest::SHA256.hexdigest(JSON.generate(payload))[0, 16]}"
     end
 
     def from_email

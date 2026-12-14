@@ -393,7 +393,7 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       expect(sent.first[:subject]).to include("Cutoff Demo Kitchen", "Thursday, Dec 17 at 5:00 PM", "1 shift")
       expect(sent.first[:html]).to include("/supervisor")
       expect(sent.first.to_s).not_to match(/\$|rate|wage|gross|hours/i)
-      expect(Resend::Emails).to have_received(:send).with(anything, options: { idempotency_key: "tk-cutoff-reminder-v1-#{delivery.id}" })
+      expect(Resend::Emails).to have_received(:send).with(anything, options: { idempotency_key: a_string_matching(/\Atk-cutoff-reminder-v1-#{delivery.id}-\h{16}\z/) })
 
       3.times { run! }
       travel_to(guam.local(2026, 12, 15, 21, 0)) { run! }
@@ -445,7 +445,7 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       expect(delivery).to have_attributes(status: "sent", attempts: 2)
       run!
       expect(calls).to eq(2)
-      expect(Resend::Emails).to have_received(:send).with(anything, options: { idempotency_key: "tk-cutoff-reminder-v1-#{delivery.id}" }).twice
+      expect(Resend::Emails).to have_received(:send).with(anything, options: { idempotency_key: a_string_matching(/\Atk-cutoff-reminder-v1-#{delivery.id}-\h{16}\z/) }).twice
     end
 
     it "refuses addresses outside the demo allow-list" do
@@ -521,8 +521,32 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       expect(attempts.size).to eq(2)
       expect(attempts.last).to eq(attempts.first)
       delivery_id = scoped { TimekeepingCutoffReminderDelivery.sole.id }
-      expect(attempts.map(&:last)).to all(eq(options: { idempotency_key: "tk-cutoff-reminder-v1-#{delivery_id}" }))
+      keys = attempts.map { |_payload, options| options.dig(:options, :idempotency_key) }
+      expect(keys.uniq.size).to eq(1)
+      expect(keys.first).to match(/\Atk-cutoff-reminder-v1-#{delivery_id}-\h{16}\z/)
       expect(attempts.first.first[:subject]).to include("2 shifts waiting")
+    end
+
+    it "gives a retry a new idempotency key when the email changed, instead of reusing one the provider has seen" do
+      attempts = []
+      allow(Resend::Emails).to receive(:send) do |payload, **options|
+        attempts << [ payload, options.dig(:options, :idempotency_key) ]
+        raise Net::ReadTimeout if attempts.size == 1
+
+        { "id" => "re_late" }
+      end
+      run!
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(status: "failed", attempts: 1)
+
+      # A rename between attempts changes the email's content.
+      company.update_columns(name: "Renamed Cutoff Kitchen")
+      run!
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(status: "sent", attempts: 2)
+      (first_payload, first_key), (second_payload, second_key) = attempts
+      expect(first_payload[:subject]).to include("Cutoff Demo Kitchen")
+      expect(second_payload[:subject]).to include("Renamed Cutoff Kitchen")
+      expect(second_key).not_to eq(first_key)
+      expect(second_key).to start_with("tk-cutoff-reminder-v1-#{scoped { TimekeepingCutoffReminderDelivery.sole.id }}-")
     end
 
     it "sends the count still waiting when no attempt has been made yet" do
@@ -651,7 +675,7 @@ RSpec.describe "Timekeeping cutoff", type: :model do
 
       travel_to(Time.current + TimekeepingCutoffReminderDelivery::LEASE + 1.minute) { run! }
       expect(scoped { delivery.reload }).to have_attributes(status: "sent", attempts: 2)
-      expect(Resend::Emails).to have_received(:send).with(anything, options: { idempotency_key: "tk-cutoff-reminder-v1-#{delivery.id}" }).twice
+      expect(Resend::Emails).to have_received(:send).with(anything, options: { idempotency_key: a_string_matching(/\Atk-cutoff-reminder-v1-#{delivery.id}-\h{16}\z/) }).twice
     end
 
     it "never asks an approver to approve their own shifts" do
