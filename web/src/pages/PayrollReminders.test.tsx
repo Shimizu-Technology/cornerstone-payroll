@@ -110,6 +110,22 @@ describe('payroll reminder log', () => {
     expect(within(row).getByText(/No one yet/)).toBeTruthy();
   });
 
+  it.each([
+    ['an empty skipped_recipients object', {}],
+    ['empty skipped lists', { not_needed: [], removed: [] }],
+    ['a partial skipped_recipients object', { removed: [] }],
+  ])('opens the sent log without crashing when a standard log has %s', async (_label, skipped) => {
+    mocks.getLogs.mockResolvedValue({ logs: [{
+      id: 6, reminder_type: 'upcoming', sent_at: '2026-12-02T22:00:00Z', recipients_snapshot: ['payroll@example.test'],
+      skipped_recipients: skipped, expected_pay_date: '2026-12-15',
+    }] });
+    await openLog();
+    const [, row] = within(screen.getByRole('table')).getAllByRole('row');
+
+    expect(within(row).getByText('payroll@example.test')).toBeTruthy();
+    expect(row.textContent).not.toMatch(/Skipped/);
+  });
+
   it('explains that the window counts back from each firm deadline', async () => {
     render(<PayrollReminders />);
     expect(await screen.findByText('day(s) before Files due and Approve by')).toBeTruthy();
