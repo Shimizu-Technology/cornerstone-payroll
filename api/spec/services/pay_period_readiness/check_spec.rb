@@ -81,6 +81,82 @@ RSpec.describe PayPeriodReadiness::Check do
     end
   end
 
+  # Round 3 item 1: delivery status is reported apart from cutoff timing.
+  describe "after a missed cutoff" do
+    it "asks for a delivery retry when AIRE may have the cutoff (lost response)" do
+      publish!(second_half_run, delivery: "unconfirmed")
+
+      expect(alerts_at(guam.local(2026, 12, 3, 9)).sole).to include(state: "publication_pending", publication_status: "unconfirmed")
+      expect(alerts_at(guam.local(2026, 12, 8, 9)).sole).to include(
+        state: "cutoff_missed", publication_status: "unconfirmed", recovery: "retry_delivery",
+        publication_error: "Net::ReadTimeout with #<TCPSocket:(closed)>"
+      )
+    end
+
+    it "asks for a delivery retry while a retry is still scheduled" do
+      publish!(second_half_run, delivery: "retrying")
+
+      expect(alerts_at(guam.local(2026, 12, 8, 9)).sole).to include(recovery: "retry_delivery", publication_status: "pending")
+    end
+
+    it "gives the manual-lock recovery, with AIRE's reason, only when the period is known unpublished" do
+      publish!(second_half_run, delivery: "rejected")
+      expect(alerts_at(guam.local(2026, 12, 8, 9)).sole).to include(
+        recovery: "lock_without_published_period", publication_status: "rejected",
+        publication_error: "The pay date does not match AIRE's payroll calendar"
+      )
+
+      AirePayrollCalendarPublication.delete_all
+      AirePayrollCalendarPeriod.delete_all
+      expect(alerts_at(guam.local(2026, 12, 8, 9)).sole).to include(recovery: "lock_without_published_period", publication_status: "none")
+    end
+  end
+
+  # Round 3 item 5: an ended payday exception can't produce a valid run.
+  it "asks to fix the pay schedule when its payday exception has ended" do
+    client = create(:company, organization: org, pay_frequency: "semimonthly", name: "Atoll Bakery")
+    create(:time_tracking_source, company: client, source_type: "aire_services", cutoff_enforcement_starts_on: Date.new(2026, 10, 16))
+    schedule = confirmed_schedule(client, pay_date_rule: "days_after_period_end", pay_date_offset_days: 31,
+      payday_exception_reason: "Client pays a month in arrears until December", payday_exception_ends_on: Date.new(2026, 11, 30),
+      time_tracking_cutoff_rule: "before_pay_date", time_tracking_cutoff_days: 5)
+    [ [ Date.new(2026, 11, 1), Date.new(2026, 11, 15), Date.new(2026, 12, 16) ], [ Date.new(2026, 11, 16), Date.new(2026, 11, 30), Date.new(2026, 12, 31) ] ].each do |start_date, end_date, pay_date|
+      create(:pay_period, company: client, company_pay_schedule: schedule, start_date: start_date, end_date: end_date, pay_date: pay_date,
+        status: "committed", committed_at: Time.current)
+    end
+
+    alert = alerts_at(guam.local(2026, 12, 13, 9), [ client ]).sole
+    expect(alert).to include(state: "needs_schedule_fix", start_date: "2026-12-01", create_blocked: true, dates_provisional: true,
+      schedule_blocker: "This pay schedule's payday exception ended on November 30, 2026, so it can't set this period's payday. " \
+        "Update the pay schedule, then create the pay run.")
+    expect(alert[:pay_date]).not_to eq("2027-01-15")
+  end
+
+  # CodeRabbit: weekly schedules saved without an anchor date.
+  it "derives weekly periods from the start weekday when the schedule has no anchor date" do
+    client = demo_company_for(org, "weekly-no-anchor")
+    enable_phone_clock!(client)
+    confirmed_schedule(client, frequency: "weekly", period_rule: "weekly", period_start_weekday: 0, period_anchor_date: nil,
+      pay_date_rule: "days_after_period_end", pay_date_offset_days: 7, time_tracking_cutoff_rule: "before_pay_date", time_tracking_cutoff_days: 2)
+
+    expect(alerts_at(guam.local(2026, 12, 13, 9), [ client ]).sole).to include(state: "needs_pay_run", start_date: "2026-12-06", end_date: "2026-12-12")
+  end
+
+  # CodeRabbit: a custom calendar source follows the schedule's timezone.
+  it "prices a custom calendar source's cutoff in the schedule's timezone" do
+    client = create(:company, organization: org, pay_frequency: "semimonthly", name: "Kona Coffee")
+    create(:time_tracking_source, company: client, source_type: "custom", remote_source_identifier: "kona_time",
+      expected_source_instance_id: SecureRandom.uuid, source_protocol: "shimizu_time_payroll", source_protocol_version: "1.0",
+      identity_verified_at: Time.current, source_capabilities: %w[time_summary_v1 payroll_calendar_v2])
+    schedule = confirmed_schedule(client, pay_date_rule: "days_after_period_end", pay_date_offset_days: 7, timezone: "Pacific/Honolulu",
+      time_tracking_cutoff_rule: "before_pay_date", time_tracking_cutoff_days: 5)
+    create(:pay_period, company: client, company_pay_schedule: schedule, start_date: Date.new(2026, 11, 16), end_date: Date.new(2026, 11, 30),
+      pay_date: Date.new(2026, 12, 7), status: "committed", committed_at: Time.current)
+
+    alert = alerts_at(guam.local(2026, 12, 14, 9), [ client ]).sole
+    expect(alert).to include(source_kind: "calendar_source", state: "needs_pay_run", start_date: "2026-12-01")
+    expect(Time.iso8601(alert[:cutoff_at])).to eq(Time.find_zone!("Pacific/Honolulu").local(2026, 12, 17, 17))
+  end
+
   it "reports a missed cutoff, with or without a run, until payday" do
     expect(alerts_at(guam.local(2026, 12, 7, 17)).sole).to include(state: "cutoff_missed", pay_period_id: nil)
 
@@ -272,6 +348,17 @@ RSpec.describe PayPeriodReadiness::Check do
       five = one + (2..5).map { |n| ready_client("Ready #{n}") }
       travel_to(guam.local(2026, 12, 3, 9))
       described_class.for_companies(one.map(&:reload))
+
+      expect(queries_for(five.map(&:reload))).to eq(queries_for(one.map(&:reload)))
+    end
+
+    # Round 3 item 4: on Dec 1 every client's Nov 16-30 cutoff (Dec 7) is
+    # close to, but outside, the lead window.
+    it "stays flat as clients approach the lead window without a warning due" do
+      one = [ connected_client("Soon 1") ]
+      five = one + (2..5).map { |n| connected_client("Soon #{n}") }
+      travel_to(guam.local(2026, 12, 1, 9))
+      expect(described_class.for_companies(five.map(&:reload))).to be_empty
 
       expect(queries_for(five.map(&:reload))).to eq(queries_for(one.map(&:reload)))
     end

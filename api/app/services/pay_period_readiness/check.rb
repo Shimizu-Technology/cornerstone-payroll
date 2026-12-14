@@ -4,8 +4,8 @@ module PayPeriodReadiness
   # Warns when a client's next regular pay period is not ready before its time
   # cutoff. Each time source decides what "ready" means through an adapter:
   #
-  # - CalendarSource (AIRE today): the pay run exists and AIRE confirmed the
-  #   published cutoff. Publisher refuses a first publication after the
+  # - CalendarSource (AIRE today): the pay run exists and the source confirmed
+  #   the published cutoff. Publisher refuses a first publication after the
   #   cutoff, and nothing creates or publishes the next period on its own.
   # - NativeTimekeeping: the pay period exists. Native cutoffs and notices
   #   resolve from existing pay periods.
@@ -16,12 +16,17 @@ module PayPeriodReadiness
   #
   # One pass loads every client's sources, schedules, runs and calendar
   # delivery state for a bounded range of period ends, then screens every
-  # cycle in it without assuming cutoffs follow period order. Only cycles that
-  # can warn are priced exactly, through AirePayrollCalendar::Contract, so the
-  # query count grows with warnings shown, not with clients.
+  # cycle in it without assuming cutoffs follow period order. The screen knows
+  # a cutoff to the day whenever the scheduled paydays are business days, so
+  # exact reads (Contract, PaydayRule) run only for cycles that can warn.
+  #
+  # Delivery state is reported apart from cutoff timing: after a missed
+  # cutoff, staff are told to lock without a published period only when the
+  # period is known to be unpublished (nothing sent, or the source refused or
+  # never received it); an unconfirmed delivery points to retrying it first.
   class Check
     LEAD_TIME = 5.days
-    STATES = %w[needs_pay_run needs_publication publication_pending publication_failed cutoff_missed].freeze
+    STATES = %w[needs_pay_run needs_schedule_fix needs_publication publication_pending publication_failed cutoff_missed].freeze
     STATE_ORDER = { "cutoff_missed" => 0, "publication_failed" => 1 }.freeze
     # A weekend or bank holiday moves a scheduled payday by a few days.
     PAYDAY_SHIFT_DAYS = 7
@@ -35,8 +40,10 @@ module PayPeriodReadiness
     LOOKBACK_DAYS = MAX_PAYDAY_OFFSET_DAYS + PAYDAY_SHIFT_DAYS + MAX_CUTOFF_DAYS + 1
     LOOKAHEAD_DAYS = LEAD_TIME.in_days.to_i + PAYDAY_SHIFT_DAYS + MAX_CUTOFF_DAYS + 1
     PREDECESSOR_CODES = %w[previous_regular_payday_required previous_regular_payday_invalid].freeze
+    # The source has, or may have, the cutoff: retry delivery before locking.
+    UNCONFIRMED_DELIVERY = %w[pending unconfirmed].freeze
 
-    Cycle = Struct.new(:company, :adapter, :schedule, :start_date, :end_date, :run, keyword_init: true)
+    Cycle = Struct.new(:company, :adapter, :schedule, :start_date, :end_date, :run, :expired_exception, keyword_init: true)
 
     def self.for_companies(companies, now: Time.current)
       new(companies, now: now).alerts
@@ -74,7 +81,7 @@ module PayPeriodReadiness
       @companies.each_with_object({}) do |company, adapters|
         source = calendar[company.id]
         adapter = if source
-          CalendarSource.new(company, source, history_complete: complete.include?(source.id))
+          CalendarSource.new(company, source, history_complete: complete.include?(source.id), now: @now)
         elsif native.include?(company.id)
           NativeTimekeeping.new(company)
         end
@@ -99,15 +106,36 @@ module PayPeriodReadiness
 
         catalog = PayrollSubmissions::Catalog.new(company: company, today: @today)
         @schedules.fetch(company.id, []).select(&:confirmed?).flat_map do |schedule|
-          catalog.scheduled_cycles(schedule, from: @ends.begin, through: @ends.end).filter_map do |entry|
-            next unless @ends.cover?(entry.end_date)
-            next if adapter.first_period_start && entry.start_date < adapter.first_period_start
+          schedule_ranges(catalog, schedule).filter_map do |start_date, end_date|
+            next unless @ends.cover?(end_date)
+            next if adapter.first_period_start && start_date < adapter.first_period_start
 
-            Cycle.new(company: company, adapter: adapter, schedule: schedule, start_date: entry.start_date, end_date: entry.end_date,
-              run: @runs_by_dates[[ company.id, entry.start_date, entry.end_date ]]&.first)
+            Cycle.new(company: company, adapter: adapter, schedule: schedule, start_date: start_date, end_date: end_date,
+              run: @runs_by_dates[[ company.id, start_date, end_date ]]&.first,
+              expired_exception: schedule.payday_exception_expired_for?(end_date))
           end
         end.uniq { |cycle| [ cycle.start_date, cycle.end_date ] }
       end
+    end
+
+    # Catalog derives weekly periods only from an anchor date, but a weekly
+    # schedule is valid with just its start weekday, which fixes every weekly
+    # period. Readiness derives those here and leaves Catalog's other callers
+    # unchanged.
+    def schedule_ranges(catalog, schedule)
+      if schedule.period_rule == "weekly" && schedule.period_anchor_date.nil? && schedule.period_start_weekday
+        first = @ends.begin - 6
+        start = first + ((schedule.period_start_weekday - first.wday) % 7)
+        ranges = []
+        while start <= @ends.end
+          finish = start + 6
+          ranges << [ start, finish ] if start >= schedule.effective_on && (schedule.ends_on.nil? || finish <= schedule.ends_on)
+          start += 7
+        end
+        return ranges
+      end
+
+      catalog.scheduled_cycles(schedule, from: @ends.begin, through: @ends.end).map { |entry| [ entry.start_date, entry.end_date ] }
     end
 
     # Screens a cycle from the loaded rows alone: ready and settled cycles
@@ -117,27 +145,50 @@ module PayPeriodReadiness
       run = cycle.run
       return false if run&.committed? || cycle.adapter.ready?(run)
 
-      latest_payday = run&.pay_date || nominal_pay_date(cycle.schedule, cycle.end_date)&.+(PAYDAY_SHIFT_DAYS)
-      return false if latest_payday.nil? || latest_payday < @today
+      payday, uncertain = run ? [ run.pay_date, false ] : scheduled_payday(cycle.schedule, cycle.end_date, cycle.expired_exception)
+      return false if payday.nil? || payday + (uncertain ? PAYDAY_SHIFT_DAYS : 0) < @today
       # A sent cutoff can carry an admin lock time anywhere in its window.
       return true if cycle.adapter.sent?(run)
 
-      earliest = earliest_cutoff_date(cycle)
-      earliest.nil? || earliest <= PayrollBusinessClock.date_for(@now + LEAD_TIME)
+      earliest = earliest_cutoff_date(cycle, payday, uncertain)
+      earliest.nil? || earliest <= (@now + LEAD_TIME).in_time_zone(cycle.schedule.timezone).to_date
     end
 
-    def earliest_cutoff_date(cycle)
+    def earliest_cutoff_date(cycle, payday, uncertain)
       schedule = cycle.schedule
       if schedule.time_tracking_cutoff_rule == "after_previous_regular_payday"
         previous_end = cycle.start_date - 1
-        paydays = Array(@runs_by_end[[ cycle.company.id, previous_end ]]).map(&:pay_date)
-        paydays << nominal_pay_date(schedule_for(cycle.company, previous_end), previous_end)&.-(PAYDAY_SHIFT_DAYS)
+        previous_schedule = schedule_for(cycle.company, previous_end)
+        scheduled, previous_uncertain = scheduled_payday(previous_schedule, previous_end,
+          previous_schedule&.payday_exception_expired_for?(previous_end))
+        recorded = Array(@runs_by_end[[ cycle.company.id, previous_end ]]).map(&:pay_date)
+        # One adjacent run on its scheduled payday is exactly what the contract
+        # uses; otherwise the cutoff may come from the scheduled payday.
+        paydays = recorded.dup
+        if scheduled && !(recorded.one? && recorded.first == scheduled)
+          paydays << (previous_uncertain ? scheduled - PAYDAY_SHIFT_DAYS : scheduled)
+        end
         earliest = paydays.compact.min
         earliest && earliest + schedule.time_tracking_cutoff_days
       else
-        pay_date = cycle.run&.pay_date || nominal_pay_date(schedule, cycle.end_date)&.-(PAYDAY_SHIFT_DAYS)
-        pay_date && pay_date - schedule.time_tracking_cutoff_days
+        payday && (uncertain ? payday - PAYDAY_SHIFT_DAYS : payday) - schedule.time_tracking_cutoff_days
       end
+    end
+
+    # The schedule's payday for a period end and whether a weekend or holiday
+    # rule might move it. A payday exception that has ended falls back to the
+    # standard maximum offset, since the schedule needs fixing anyway.
+    def scheduled_payday(schedule, period_end, expired_exception)
+      return [ nil, false ] unless schedule
+
+      payday = expired_exception ? period_end + CompanyPaySchedule::MAX_PAY_DATE_OFFSET_DAYS : schedule.scheduled_pay_date_for(period_end)
+      [ payday, payday.present? && !business_day_everywhere?(payday) ]
+    end
+
+    def business_day_everywhere?(date)
+      BankingCalendar::CALENDARS.all? { |calendar| BankingCalendar.business_day?(date, calendar: calendar) }
+    rescue BusinessCalendar::UnsupportedYearError
+      false
     end
 
     def alert_for(cycle)
@@ -149,6 +200,9 @@ module PayPeriodReadiness
       return unless cutoff_at
 
       adapter = cycle.adapter
+      needs_schedule_fix = run.nil? && cycle.expired_exception
+      schedule_blocker ||= expired_exception_message(cycle.schedule) if needs_schedule_fix
+      delivery = run ? adapter.publication_status(run) : "none"
       if cutoff_at <= @now
         return if period.pay_date < @today || (run && adapter.recovered?(run))
 
@@ -156,7 +210,11 @@ module PayPeriodReadiness
       else
         return if cutoff_at - LEAD_TIME > @now
 
-        state = run ? adapter.unready_state(run) : "needs_pay_run"
+        state = if run
+          adapter.unready_state(run)
+        else
+          needs_schedule_fix ? "needs_schedule_fix" : "needs_pay_run"
+        end
       end
 
       {
@@ -166,6 +224,8 @@ module PayPeriodReadiness
         source_kind: adapter.kind,
         source_name: adapter.source_name,
         state: state,
+        publication_status: delivery,
+        recovery: recovery(adapter, state, delivery),
         start_date: cycle.start_date.iso8601,
         end_date: cycle.end_date.iso8601,
         pay_date: period.pay_date.iso8601,
@@ -174,24 +234,34 @@ module PayPeriodReadiness
         lead_days: LEAD_TIME.in_days.to_i,
         pay_period_id: run&.id,
         dates_provisional: run.nil? || estimated,
+        create_blocked: needs_schedule_fix,
         schedule_blocker: schedule_blocker,
         publish_blocker: state == "needs_publication" ? adapter.publish_blocker(run) : nil,
-        publication_error: run && %w[publication_failed cutoff_missed].include?(state) ? adapter.publication_error(run) : nil,
+        publication_error: run ? adapter.publication_error(run) : nil,
         connected_payroll_enabled: ConnectedPayrollMode.enabled?
       }
     end
 
+    # What a missed cutoff needs: retry an unconfirmed delivery first, or lock
+    # in the source without a published period when it is known unpublished.
+    def recovery(adapter, state, delivery)
+      return unless state == "cutoff_missed" && adapter.kind == "calendar_source"
+
+      UNCONFIRMED_DELIVERY.include?(delivery) ? "retry_delivery" : "lock_without_published_period"
+    end
+
     # The run's own contract cutoff when it has one (an admin lock time
-    # counts), else the schedule's policy cutoff from Contract. When Contract
-    # can't use the adjacent run (missing, or off its schedule), the cutoff is
-    # an estimate from the scheduled previous payday, and an off-schedule
-    # payday is reported as a blocker.
+    # counts), else the source's policy cutoff from its contract. When the
+    # contract can't use the adjacent run (missing, or off its schedule), the
+    # cutoff is an estimate from the scheduled previous payday, and an
+    # off-schedule payday is reported as a blocker.
     def cutoff_for(cycle, period)
-      if cycle.run && (contract_cutoff = cycle.adapter.contract_cutoff_at(cycle.run))
+      adapter = cycle.adapter
+      if cycle.run && (contract_cutoff = adapter.contract_cutoff_at(cycle.run))
         return [ contract_cutoff, false, nil ]
       end
 
-      [ AirePayrollCalendar::Contract.new(period, source: cycle.adapter.source).policy_cutoff_at, false, nil ]
+      [ adapter.policy_cutoff_at(period), cycle.expired_exception, nil ]
     rescue AirePayrollCalendar::Contract::Error => e
       raise unless PREDECESSOR_CODES.include?(e.code)
 
@@ -199,22 +269,27 @@ module PayPeriodReadiness
       scheduled = PaydayRule.proposed_pay_date(schedule_for(cycle.company, previous_end), previous_end)
       return [ nil, true, nil ] unless scheduled
 
-      estimate = AirePayrollCalendar::Contract.new(period, source: cycle.adapter.source, previous_pay_date: scheduled).policy_cutoff_at
-      [ estimate, true, e.code == "previous_regular_payday_invalid" ? e.message : nil ]
+      off_schedule = e.code == "previous_regular_payday_invalid" || Array(@runs_by_end[[ cycle.company.id, previous_end ]]).one?
+      [ adapter.policy_cutoff_at(period, previous_pay_date: scheduled), true, off_schedule ? e.message : nil ]
     end
 
     def provisional_period(cycle)
+      pay_date = if cycle.expired_exception
+        cycle.end_date + CompanyPaySchedule::MAX_PAY_DATE_OFFSET_DAYS
+      else
+        PaydayRule.proposed_pay_date(cycle.schedule, cycle.end_date)
+      end
       PayPeriod.new(company: cycle.company, company_pay_schedule: cycle.schedule, start_date: cycle.start_date,
-        end_date: cycle.end_date, pay_date: PaydayRule.proposed_pay_date(cycle.schedule, cycle.end_date),
-        cycle: "regular", run_purpose: "regular", correction_status: nil, parallel_run: false)
+        end_date: cycle.end_date, pay_date: pay_date, cycle: "regular", run_purpose: "regular", correction_status: nil, parallel_run: false)
+    end
+
+    def expired_exception_message(schedule)
+      "This pay schedule's payday exception ended on #{schedule.payday_exception_ends_on.strftime('%B %-d, %Y')}, " \
+        "so it can't set this period's payday. Update the pay schedule, then create the pay run."
     end
 
     def schedule_for(company, date)
       @schedules.fetch(company.id, []).find { |schedule| schedule.effective_on <= date && (schedule.ends_on.nil? || schedule.ends_on >= date) }
-    end
-
-    def nominal_pay_date(schedule, period_end)
-      schedule&.scheduled_pay_date_for(period_end)
     end
   end
 end

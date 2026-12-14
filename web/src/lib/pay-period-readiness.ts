@@ -4,10 +4,22 @@ import type { PayPeriodReadinessAlert } from '@/services/clientInbox';
 
 const HOUR = 60 * 60 * 1000;
 export const PAY_PERIOD_READINESS_CHANGED = 'pay-period-readiness-changed';
+/** AIRE refused the cutoff; anything else that failed may still reach it. */
+export const REFUSED_RESPONSE_STATUSES = [409, 422];
 
-/** Tell every "Next pay period not ready" warning on screen to check again. */
-export function notifyPayPeriodReadinessChanged(): void {
-  window.dispatchEvent(new Event(PAY_PERIOD_READINESS_CHANGED));
+export type CreatedPayRun = { companyId: number; startDate: string; endDate: string };
+
+/**
+ * Tell every "Next pay period not ready" warning on screen to check again.
+ * With the pay run just created, its Create button is withdrawn at once,
+ * before the refreshed warning arrives.
+ */
+export function notifyPayPeriodReadinessChanged(created?: CreatedPayRun): void {
+  window.dispatchEvent(new CustomEvent<CreatedPayRun | undefined>(PAY_PERIOD_READINESS_CHANGED, { detail: created }));
+}
+
+export function readinessKey(companyId: number, startDate: string, endDate: string): string {
+  return `${companyId}:${startDate}:${endDate}`;
 }
 
 export function formatReadinessCutoff(cutoffAt: string): string {
@@ -15,11 +27,16 @@ export function formatReadinessCutoff(cutoffAt: string): string {
 }
 
 export function cutoffBadge(alert: PayPeriodReadinessAlert, now = Date.now()): string {
-  if (alert.state === 'cutoff_missed') return 'Cutoff missed';
-  const hours = Math.max(1, Math.floor((new Date(alert.cutoff_at).getTime() - now) / HOUR));
+  const remaining = new Date(alert.cutoff_at).getTime() - now;
+  if (alert.state === 'cutoff_missed' || remaining <= 0) return 'Cutoff missed';
+  const hours = Math.max(1, Math.floor(remaining / HOUR));
   if (hours < 24) return `Cutoff in ${hours} hour${hours === 1 ? '' : 's'}`;
   const days = Math.floor(hours / 24);
   return `Cutoff in ${days} day${days === 1 ? '' : 's'}`;
+}
+
+function reason(alert: PayPeriodReadinessAlert): string {
+  return alert.publication_error ? ` ${alert.source_name} said: ${alert.publication_error}` : '';
 }
 
 // What is wrong and what to do, in the source's own terms. Native timekeeping
@@ -34,20 +51,47 @@ export function readinessDetail(alert: PayPeriodReadinessAlert): string {
       return calendar
         ? `No pay run yet. Create it and publish its cutoff to ${source} by ${cutoff}.`
         : `No pay run yet. Create it by ${cutoff}.`;
+    case 'needs_schedule_fix':
+      return `No pay run yet, and the pay schedule can't set this period's payday. Fix the pay schedule, then create the pay run by ${cutoff}.`;
     case 'needs_publication':
       return `The pay run exists, but its cutoff isn't published to ${source} yet. Publish it by ${cutoff}.`;
     case 'publication_pending':
-      return `The cutoff was sent to ${source}, but ${source} hasn't confirmed it yet. If it isn't confirmed soon, open the pay run to check the connection and retry. Cutoff: ${cutoff}.`;
+      return alert.publication_status === 'unconfirmed'
+        ? `The cutoff was sent to ${source}, but ${source} never confirmed it.${reason(alert)} Open the pay run and retry delivery by ${cutoff}.`
+        : `The cutoff was sent to ${source}, but ${source} hasn't confirmed it yet. If it isn't confirmed soon, open the pay run to check the connection and retry. Cutoff: ${cutoff}.`;
     case 'publication_failed':
-      return `${source} didn't accept the cutoff${alert.publication_error ? `: ${alert.publication_error}` : '.'} Open the pay run, fix the problem and send it again by ${cutoff}.`;
+      return `${source} didn't accept the cutoff.${reason(alert)} Open the pay run, fix the problem and send it again by ${cutoff}.`;
     default:
-      return calendar
-        ? `The cutoff passed on ${cutoff} before ${source} confirmed this period, so Payroll can't publish it now. In ${source}, use “Lock without a published period”. Then open the pay run and choose “Retrieve Finalized Batch”.`
-        : `The cutoff passed on ${cutoff} with no pay run. Create the pay run now and check that time for the period is reviewed before you run payroll.`;
+      if (!calendar) {
+        return `The cutoff passed on ${cutoff} with no pay run. Create the pay run now and check that time for the period is reviewed before you run payroll.`;
+      }
+      if (alert.recovery === 'retry_delivery') {
+        return `The cutoff passed on ${cutoff}, and ${source} hasn't confirmed it. It may already have it.${reason(alert)} Open the pay run and retry delivery first. If the retry can't confirm it, use “Lock without a published period” in ${source}, then choose “Retrieve Finalized Batch” on the pay run.`;
+      }
+      return `The cutoff passed on ${cutoff} before ${source} had this period, so Payroll can't publish it now.${reason(alert)} In ${source}, use “Lock without a published period”. Then open the pay run and choose “Retrieve Finalized Batch”.`;
   }
 }
 
 export function createPayRunPath(alert: PayPeriodReadinessAlert): string {
   const dates = [alert.start_date, alert.end_date, alert.pay_date].filter(Boolean).join('_');
   return payRunsPath(alert.company_id, `?new_regular=${dates}`);
+}
+
+export function payScheduleSettingsPath(companyId: number): string {
+  return `/companies/${companyId}/pay-schedule-settings`;
+}
+
+/** The toast after one-click publish: confirmed, refused (with the reason), or not confirmed yet. */
+export function publishOutcome(
+  sourceName: string,
+  period: string,
+  publication: { delivery_status?: string; last_response_status?: number | null; last_error?: string | null } | null | undefined,
+): { tone: 'success' | 'error' | 'info'; message: string } {
+  if (publication?.delivery_status === 'delivered') return { tone: 'success', message: `${sourceName} confirmed the cutoff for ${period}.` };
+  const refused = publication?.delivery_status === 'failed' && REFUSED_RESPONSE_STATUSES.includes(publication.last_response_status ?? 0);
+  if (refused) {
+    const why = publication?.last_error?.replace(/^[\w:]+: /, '').replace(`${sourceName}: `, '');
+    return { tone: 'error', message: `${sourceName} refused the cutoff for ${period}${why ? `: ${why}` : '.'} Open the pay run to fix it and send it again.` };
+  }
+  return { tone: 'info', message: `Cutoff sent to ${sourceName} for ${period}, but ${sourceName} hasn't confirmed it yet. If it doesn't confirm soon, open the pay run and retry delivery.` };
 }

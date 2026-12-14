@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NextPayPeriodReadiness } from './NextPayPeriodReadiness';
-import { cutoffBadge, notifyPayPeriodReadinessChanged, readinessDetail } from '@/lib/pay-period-readiness';
+import { NextPayPeriodReadiness, READINESS_REFRESH_MS } from './NextPayPeriodReadiness';
+import { cutoffBadge, notifyPayPeriodReadinessChanged, publishOutcome, readinessDetail } from '@/lib/pay-period-readiness';
 import type { PayPeriodReadinessAlert } from '@/services/clientInbox';
 
 const mocks = vi.hoisted(() => ({ readiness: vi.fn(), publish: vi.fn(), notify: vi.fn() }));
@@ -17,6 +17,8 @@ const alert = (overrides: Partial<PayPeriodReadinessAlert> = {}): PayPeriodReadi
   source_kind: 'calendar_source',
   source_name: 'AIRE time tracking',
   state: 'needs_pay_run',
+  publication_status: 'none',
+  recovery: null,
   start_date: '2026-11-16',
   end_date: '2026-11-30',
   pay_date: '2026-12-15',
@@ -25,6 +27,7 @@ const alert = (overrides: Partial<PayPeriodReadinessAlert> = {}): PayPeriodReadi
   lead_days: 5,
   pay_period_id: null,
   dates_provisional: false,
+  create_blocked: false,
   schedule_blocker: null,
   publish_blocker: null,
   publication_error: null,
@@ -61,14 +64,15 @@ describe('NextPayPeriodReadiness', () => {
   });
 
   it.each([
-    ['delivered', 'success', 'AIRE time tracking confirmed the cutoff for Nov 16 – 30, 2026.'],
-    ['pending', 'info', 'Cutoff sent to AIRE time tracking for Nov 16 – 30, 2026. Waiting for AIRE time tracking to confirm it.'],
-    ['failed', 'error', "AIRE time tracking didn't accept the cutoff for Nov 16 – 30, 2026. Open the pay run to see why and send it again."],
-  ] as const)('publishes in one click and reports a %s delivery honestly', async (delivery, tone, message) => {
+    ['delivered', { delivery_status: 'delivered', last_response_status: 200 }, 'success', 'AIRE time tracking confirmed the cutoff for Nov 16 – 30, 2026.'],
+    ['pending', { delivery_status: 'pending' }, 'info', "Cutoff sent to AIRE time tracking for Nov 16 – 30, 2026, but AIRE time tracking hasn't confirmed it yet. If it doesn't confirm soon, open the pay run and retry delivery."],
+    ['retryable 503', { delivery_status: 'failed', last_response_status: 503, last_error: 'TimeTracking::Client::Error: Service Unavailable' }, 'info', "Cutoff sent to AIRE time tracking for Nov 16 – 30, 2026, but AIRE time tracking hasn't confirmed it yet. If it doesn't confirm soon, open the pay run and retry delivery."],
+    ['refused 422', { delivery_status: 'failed', last_response_status: 422, last_error: "TimeTracking::Client::Error: AIRE time tracking: The pay date does not match AIRE's payroll calendar" }, 'error', "AIRE time tracking refused the cutoff for Nov 16 – 30, 2026: The pay date does not match AIRE's payroll calendar Open the pay run to fix it and send it again."],
+  ] as const)('publishes in one click and reports a %s delivery honestly', async (label, publication, tone, message) => {
     mocks.readiness
       .mockResolvedValueOnce({ data: [alert({ state: 'needs_publication', pay_period_id: 41, can_publish: true })], meta: { lead_days: 5 } })
-      .mockResolvedValueOnce({ data: delivery === 'delivered' ? [] : [alert({ state: delivery === 'pending' ? 'publication_pending' : 'publication_failed', pay_period_id: 41 })], meta: { lead_days: 5 } });
-    mocks.publish.mockResolvedValue({ created: true, aire_payroll_calendar: { publication: { delivery_status: delivery } } });
+      .mockResolvedValueOnce({ data: label === 'delivered' ? [] : [alert({ state: label === 'refused 422' ? 'publication_failed' : 'publication_pending', pay_period_id: 41 })], meta: { lead_days: 5 } });
+    mocks.publish.mockResolvedValue({ created: true, aire_payroll_calendar: { publication } });
     render(<NextPayPeriodReadiness companyId={7} onNavigate={vi.fn()} />);
 
     expect(await screen.findByText("The pay run exists, but its cutoff isn't published to AIRE time tracking yet. Publish it by Dec 7, 5:00 PM ChST.")).toBeTruthy();
@@ -77,7 +81,7 @@ describe('NextPayPeriodReadiness', () => {
     await waitFor(() => expect(mocks.publish).toHaveBeenCalledWith(41, 7));
     expect(mocks.notify).toHaveBeenCalledWith({ tone, message });
     await waitFor(() => expect(mocks.readiness).toHaveBeenCalledTimes(2));
-    if (delivery === 'delivered') await waitFor(() => expect(screen.queryByRole('heading')).toBeNull());
+    if (label === 'delivered') await waitFor(() => expect(screen.queryByRole('heading')).toBeNull());
     else expect(screen.queryByRole('button', { name: 'Publish cutoff' })).toBeNull();
   });
 
@@ -85,13 +89,13 @@ describe('NextPayPeriodReadiness', () => {
     mocks.readiness.mockResolvedValue({
       data: [
         alert({ key: 'a', state: 'publication_failed', pay_period_id: 41, publication_error: "The pay date does not match AIRE's payroll calendar" }),
-        alert({ key: 'b', state: 'publication_pending', pay_period_id: 42 }),
+        alert({ key: 'b', state: 'publication_pending', publication_status: 'pending', pay_period_id: 42 }),
       ],
       meta: { lead_days: 5 },
     });
     render(<NextPayPeriodReadiness companyId={7} onNavigate={vi.fn()} />);
 
-    expect(await screen.findByText("AIRE time tracking didn't accept the cutoff: The pay date does not match AIRE's payroll calendar Open the pay run, fix the problem and send it again by Dec 7, 5:00 PM ChST.")).toBeTruthy();
+    expect(await screen.findByText("AIRE time tracking didn't accept the cutoff. AIRE time tracking said: The pay date does not match AIRE's payroll calendar Open the pay run, fix the problem and send it again by Dec 7, 5:00 PM ChST.")).toBeTruthy();
     expect(screen.getByText(/hasn't confirmed it yet\. If it isn't confirmed soon, open the pay run to check the connection and retry/)).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'Open pay run' })).toHaveLength(2);
     expect(screen.queryByRole('button', { name: 'Publish cutoff' })).toBeNull();
@@ -132,13 +136,99 @@ describe('NextPayPeriodReadiness', () => {
     expect(onNavigate).toHaveBeenCalledWith(expect.anything(), '/companies/7/pay-runs/41/work');
   });
 
-  it('says plainly when the cutoff was missed and names the recovery', async () => {
-    mocks.readiness.mockResolvedValue({ data: [alert({ state: 'cutoff_missed', pay_period_id: 41 })], meta: { lead_days: 5 } });
+  it('gives the manual-lock recovery, with AIRE\'s reason, only when the period is known unpublished', async () => {
+    mocks.readiness.mockResolvedValue({ data: [alert({
+      state: 'cutoff_missed', pay_period_id: 41, publication_status: 'rejected', recovery: 'lock_without_published_period',
+      publication_error: "The pay date does not match AIRE's payroll calendar",
+    })], meta: { lead_days: 5 } });
     render(<NextPayPeriodReadiness companyId={7} onNavigate={vi.fn()} />);
 
     expect(await screen.findByText('Cutoff missed')).toBeTruthy();
-    expect(screen.getByText("The cutoff passed on Dec 7, 5:00 PM ChST before AIRE time tracking confirmed this period, so Payroll can't publish it now. In AIRE time tracking, use “Lock without a published period”. Then open the pay run and choose “Retrieve Finalized Batch”.")).toBeTruthy();
+    expect(screen.getByText("The cutoff passed on Dec 7, 5:00 PM ChST before AIRE time tracking had this period, so Payroll can't publish it now. AIRE time tracking said: The pay date does not match AIRE's payroll calendar In AIRE time tracking, use “Lock without a published period”. Then open the pay run and choose “Retrieve Finalized Batch”.")).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Open pay run' })).toBeTruthy();
+  });
+
+  it('asks for a delivery retry first when AIRE may already have the cutoff', async () => {
+    mocks.readiness.mockResolvedValue({ data: [alert({
+      state: 'cutoff_missed', pay_period_id: 41, publication_status: 'unconfirmed', recovery: 'retry_delivery',
+      publication_error: 'Net::ReadTimeout with #<TCPSocket:(closed)>',
+    })], meta: { lead_days: 5 } });
+    render(<NextPayPeriodReadiness companyId={7} onNavigate={vi.fn()} />);
+
+    const detail = await screen.findByText(/hasn't confirmed it\. It may already have it\./);
+    expect(detail.textContent).toContain('AIRE time tracking said: Net::ReadTimeout');
+    expect(detail.textContent).toContain('Open the pay run and retry delivery first. If the retry can\'t confirm it, use “Lock without a published period”');
+    expect(detail.textContent?.indexOf('retry delivery first')).toBeLessThan(detail.textContent?.indexOf('Lock without') ?? 0);
+  });
+
+  it('withdraws Create pay run as soon as the run is created, before the refresh returns', async () => {
+    let resolveRefresh!: (value: unknown) => void;
+    mocks.readiness
+      .mockResolvedValueOnce({ data: [alert()], meta: { lead_days: 5 } })
+      .mockImplementationOnce(() => new Promise(resolve => { resolveRefresh = resolve; }));
+    render(<NextPayPeriodReadiness companyId={7} onNavigate={vi.fn()} />);
+    expect(await screen.findByRole('button', { name: 'Create pay run' })).toBeTruthy();
+
+    act(() => notifyPayPeriodReadinessChanged({ companyId: 7, startDate: '2026-11-16', endDate: '2026-11-30' }));
+
+    expect(screen.queryByRole('button', { name: 'Create pay run' })).toBeNull();
+    expect((screen.getByRole('button', { name: 'Pay run created' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { resolveRefresh({ data: [alert()], meta: { lead_days: 5 } }); });
+    expect(screen.queryByRole('button', { name: 'Create pay run' })).toBeNull();
+  });
+
+  it('offers Fix pay schedule instead of Create when the schedule can\'t set the payday', async () => {
+    mocks.readiness.mockResolvedValue({ data: [alert({
+      state: 'needs_schedule_fix', create_blocked: true, dates_provisional: true,
+      schedule_blocker: "This pay schedule's payday exception ended on November 30, 2026, so it can't set this period's payday. Update the pay schedule, then create the pay run.",
+    })], meta: { lead_days: 5 } });
+    const onNavigate = vi.fn();
+    render(<NextPayPeriodReadiness companyId={7} onNavigate={onNavigate} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Fix pay schedule' }));
+    expect(onNavigate).toHaveBeenCalledWith(expect.anything(), '/companies/7/pay-schedule-settings');
+    expect(screen.queryByRole('button', { name: 'Create pay run' })).toBeNull();
+  });
+
+  it('shows a page prerequisite in place of Create pay run', async () => {
+    mocks.readiness.mockResolvedValue({ data: [alert()], meta: { lead_days: 5 } });
+    const onNavigate = vi.fn();
+    render(<NextPayPeriodReadiness companyId={7} onNavigate={onNavigate}
+      createBlocked={{ message: 'Turn on YTD first.', linkLabel: 'Turn on YTD', path: '/companies/7/prior-provider-history' }} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn on YTD' }));
+    expect(onNavigate).toHaveBeenCalledWith(expect.anything(), '/companies/7/prior-provider-history');
+    expect(screen.queryByRole('button', { name: 'Create pay run' })).toBeNull();
+  });
+
+  it('checks again on an interval while visible, and on focus or return to the tab', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.readiness.mockResolvedValue({ data: [], meta: { lead_days: 5 } });
+      const { unmount } = render(<NextPayPeriodReadiness companyId={7} onNavigate={vi.fn()} />);
+      await act(async () => { await Promise.resolve(); });
+      expect(mocks.readiness).toHaveBeenCalledTimes(1);
+
+      await act(async () => { vi.advanceTimersByTime(READINESS_REFRESH_MS); });
+      expect(mocks.readiness).toHaveBeenCalledTimes(2);
+
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      await act(async () => { vi.advanceTimersByTime(READINESS_REFRESH_MS); });
+      expect(mocks.readiness).toHaveBeenCalledTimes(2);
+
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      act(() => { window.dispatchEvent(new Event('focus')); });
+      expect(mocks.readiness).toHaveBeenCalledTimes(4);
+
+      unmount();
+      await act(async () => { vi.advanceTimersByTime(READINESS_REFRESH_MS * 3); });
+      window.dispatchEvent(new Event('focus'));
+      expect(mocks.readiness).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    }
   });
 
   it('uses native timekeeping wording when Payroll tracks time itself', async () => {
@@ -165,9 +255,18 @@ describe('NextPayPeriodReadiness', () => {
 });
 
 describe('readiness copy', () => {
-  it('counts down to the cutoff', () => {
+  it('tells a refusal from a delivery that may still arrive', () => {
+    expect(publishOutcome('AIRE', 'Nov 16 – 30', { delivery_status: 'failed', last_response_status: 409, last_error: 'X::Error: AIRE: Conflict' }).tone).toBe('error');
+    expect(publishOutcome('AIRE', 'Nov 16 – 30', { delivery_status: 'failed', last_response_status: null, last_error: 'Net::ReadTimeout' }).tone).toBe('info');
+    expect(publishOutcome('AIRE', 'Nov 16 – 30', { delivery_status: 'failed', last_response_status: 502 }).message).not.toMatch(/refused/);
+  });
+
+  it('counts down to the cutoff and says missed once it has passed', () => {
     const cutoff = new Date('2026-12-07T17:00:00+10:00').getTime();
     expect(cutoffBadge(alert(), cutoff - 3 * 60 * 60 * 1000)).toBe('Cutoff in 3 hours');
+    expect(cutoffBadge(alert(), cutoff - 10 * 60 * 1000)).toBe('Cutoff in 1 hour');
+    expect(cutoffBadge(alert({ state: 'publication_pending' }), cutoff)).toBe('Cutoff missed');
+    expect(cutoffBadge(alert(), cutoff + 60 * 1000)).toBe('Cutoff missed');
     expect(cutoffBadge(alert(), cutoff - 49 * 60 * 60 * 1000)).toBe('Cutoff in 2 days');
     expect(cutoffBadge(alert({ state: 'cutoff_missed' }))).toBe('Cutoff missed');
   });

@@ -12,6 +12,8 @@ class PayrollReminderService
   CYCLE_LOOKAHEAD_DAYS = PayrollOperationalDeadlines::MAX_DAYS_BEFORE_PAYDAY + 21
   CYCLE_REMINDER_LABELS = { "files_due" => "Files due", "approval_due" => "Approve by" }.freeze
   PAY_PERIOD_NOT_READY_TYPE = "pay_period_not_ready"
+  # How long a "next pay period not ready" claim belongs to the run sending it.
+  CLAIM_LEASE = 1.hour
 
   class << self
     # Main entry point: called daily by SendPayrollRemindersJob.
@@ -363,27 +365,41 @@ class PayrollReminderService
       Rails.logger.error("[PayrollReminder] Failed #{reminder_type} for company=#{company.id}: #{e.class}#{" #{e.message}" unless StagingOutboundPolicy.staging?}")
     end
 
+    # One claim per period and company, keyed by the period's dates. The claim
+    # records only recipients whose delivery succeeded, so a timeout or a
+    # partial send is retried on the next run for the rest, with the same
+    # per-recipient idempotency key. A claim touched within CLAIM_LEASE is
+    # another run still sending, so it is left alone.
     def send_pay_period_not_ready_reminder(config, company, alert)
       recipients = allowed_recipients(config)
       return if recipients.empty?
 
       cycle = { start_date: Date.iso8601(alert[:start_date]), end_date: Date.iso8601(alert[:end_date]) }
       # No unique index covers this type, so the company row lock serializes
-      # the lookup and the insert across overlapping reminder runs.
-      log = company.with_lock do
-        next if already_sent_for_cycle?(company.id, PAY_PERIOD_NOT_READY_TYPE, cycle)
+      # the lookup and the claim across overlapping reminder runs.
+      log, pending = company.with_lock do
+        claim = PayrollReminderLog.find_by(company_id: company.id, reminder_type: PAY_PERIOD_NOT_READY_TYPE,
+          cycle_start_date: cycle[:start_date], cycle_end_date: cycle[:end_date])
+        if claim
+          remaining = recipients - claim.recipients_snapshot
+          next if remaining.empty? || claim.updated_at > CLAIM_LEASE.ago
 
-        PayrollReminderLog.create!(
+          claim.update!(pay_period_id: alert[:pay_period_id] || claim.pay_period_id, updated_at: Time.current)
+          next [ claim, remaining ]
+        end
+
+        claim = PayrollReminderLog.create!(
           company_id: company.id,
-          pay_period_id: nil,
+          pay_period_id: alert[:pay_period_id],
           reminder_type: PAY_PERIOD_NOT_READY_TYPE,
           expected_pay_date: nil,
           cycle_start_date: cycle[:start_date],
           cycle_end_date: cycle[:end_date],
           scheduled_pay_date: Date.iso8601(alert[:pay_date]),
-          recipients_snapshot: recipients,
+          recipients_snapshot: [],
           sent_at: Time.current
         )
+        [ claim, recipients ]
       end
       return unless log
 
@@ -391,17 +407,34 @@ class PayrollReminderService
       subject = if alert[:state] == "cutoff_missed"
         "Next pay period missed its time cutoff for #{company.name}"
       else
-        "Next pay period not ready for #{company.name}: cutoff #{cutoff.strftime('%b %-d')}"
+        "Next pay period not ready for #{company.name}: cutoff #{cutoff.strftime('%b %-d')}#{' (estimated)' if alert[:dates_provisional]}"
+      end
+      html = pay_period_not_ready_html(company: company, alert: alert, cutoff: cutoff)
+      reminder_date = "#{cycle[:start_date].iso8601}_#{cycle[:end_date].iso8601}"
+
+      delivered = []
+      outcomes = pending.filter_map do |email|
+        outcome = deliver_to_recipients(config, subject, html, log: log, recipients: [ email ], reminder_date: reminder_date).first
+        delivered << email unless outcome.last.is_a?(Hash) && outcome.last["staging_failed"]
+        outcome
+      rescue StandardError => e
+        Rails.logger.error("[PayrollReminder] Failed #{PAY_PERIOD_NOT_READY_TYPE} for company=#{company.id}; will retry: #{e.class}#{" #{e.message}" unless StagingOutboundPolicy.staging?}")
+        nil
       end
 
-      record_delivery_outcome(log, deliver_to_recipients(config, subject, pay_period_not_ready_html(company: company, alert: alert, cutoff: cutoff),
-        log: log, recipients: recipients, reminder_date: "#{cycle[:start_date].iso8601}_#{cycle[:end_date].iso8601}"))
+      if StagingOutboundPolicy.staging?
+        record_delivery_outcome(log, outcomes)
+      elsif delivered.empty? && log.recipients_snapshot.empty?
+        log.destroy!
+      else
+        # Ends the lease so the next run retries anything that failed.
+        log.update!(recipients_snapshot: log.recipients_snapshot | delivered, updated_at: (CLAIM_LEASE + 1.minute).ago)
+      end
 
-      Rails.logger.info("[PayrollReminder] Sent #{PAY_PERIOD_NOT_READY_TYPE} for company=#{company.id} cycle=#{cycle[:start_date]}..#{cycle[:end_date]}") unless StagingOutboundPolicy.staging?
+      Rails.logger.info("[PayrollReminder] Sent #{PAY_PERIOD_NOT_READY_TYPE} for company=#{company.id} cycle=#{cycle[:start_date]}..#{cycle[:end_date]} delivered=#{delivered.size}/#{pending.size}") unless StagingOutboundPolicy.staging?
     rescue ActiveRecord::RecordNotUnique
       Rails.logger.info("[PayrollReminder] Duplicate #{PAY_PERIOD_NOT_READY_TYPE} skipped for company=#{company.id}") unless StagingOutboundPolicy.staging?
     rescue StandardError => e
-      log&.destroy! if StagingOutboundPolicy.staging?
       Rails.logger.error("[PayrollReminder] Failed #{PAY_PERIOD_NOT_READY_TYPE} for company=#{company.id}: #{e.class}#{" #{e.message}" unless StagingOutboundPolicy.staging?}")
     end
 
@@ -823,26 +856,29 @@ class PayrollReminderService
       end
       missed = alert[:state] == "cutoff_missed"
       intro = "#{h(company.name)}'s next pay period (#{h(period)})"
+      source = h(alert[:source_name])
+      reason = alert[:publication_error] ? " #{source} said: #{h(alert[:publication_error])}" : ""
+      deadline = "<strong style=\"color: #111827;\">#{h(cutoff_label)}</strong>#{' (estimated from the pay schedule)' if alert[:dates_provisional]}"
       body = case alert[:state]
       when "needs_pay_run"
-        "#{intro} has no pay run yet. #{pay_period_not_ready_detail(alert)} Do this before " \
-          "<strong style=\"color: #111827;\">#{h(cutoff_label)}</strong>."
+        "#{intro} has no pay run yet. #{pay_period_not_ready_detail(alert)} Do this before #{deadline}."
+      when "needs_schedule_fix"
+        "#{intro} can't be created until its pay schedule is fixed. Update the pay schedule, then create the pay run before #{deadline}."
       when "needs_publication"
-        "#{intro} has a pay run, but its cutoff is not published to #{h(alert[:source_name])} yet. " \
-          "Publish it before <strong style=\"color: #111827;\">#{h(cutoff_label)}</strong>."
+        "#{intro} has a pay run, but its cutoff is not published to #{source} yet. Publish it before #{deadline}."
       when "publication_pending"
-        "#{intro}'s cutoff was sent to #{h(alert[:source_name])}, but #{h(alert[:source_name])} hasn't confirmed it yet. " \
-          "Open the pay run before <strong style=\"color: #111827;\">#{h(cutoff_label)}</strong> to check the connection and retry if needed."
+        "#{intro}'s cutoff was sent to #{source}, but #{source} hasn't confirmed it yet.#{reason} " \
+          "Open the pay run before #{deadline} and retry delivery if it still isn't confirmed."
       when "publication_failed"
-        "#{h(alert[:source_name])} didn't accept #{intro}'s cutoff#{alert[:publication_error] ? ": #{h(alert[:publication_error])}" : '.'} " \
-          "Open the pay run, fix the problem and send it again before <strong style=\"color: #111827;\">#{h(cutoff_label)}</strong>."
+        "#{source} didn't accept #{intro}'s cutoff.#{reason} Open the pay run, fix the problem and send it again before #{deadline}."
       else
-        "#{intro} was not ready before its time cutoff (#{h(cutoff_label)}). #{pay_period_not_ready_recovery(alert)}"
+        "#{intro} was not ready before its time cutoff (#{h(cutoff_label)}). #{pay_period_not_ready_recovery(alert)}#{reason}"
       end
+      body += "<br><br><strong style=\"color: #b91c1c;\">Check the pay schedule:</strong> #{h(alert[:schedule_blocker])}" if alert[:schedule_blocker]
       rows = [
         [ "Period:", period ],
-        [ missed ? "Cutoff was:" : "Cutoff:", cutoff_label ],
-        [ "Pay date:", Date.iso8601(alert[:pay_date]).strftime("%B %d, %Y") ]
+        [ missed ? "Cutoff was:" : "Cutoff:", "#{cutoff_label}#{' (estimated)' if alert[:dates_provisional]}" ],
+        [ "Pay date:", "#{Date.iso8601(alert[:pay_date]).strftime('%B %d, %Y')}#{' (from the pay schedule)' if alert[:dates_provisional] && !alert[:pay_period_id]}" ]
       ]
 
       email_wrapper do
@@ -917,7 +953,11 @@ class PayrollReminderService
     end
 
     def pay_period_not_ready_recovery(alert)
-      if alert[:source_kind] == "calendar_source"
+      case alert[:recovery]
+      when "retry_delivery"
+        "#{h(alert[:source_name])} hasn't confirmed this cutoff, and it may already have it. " \
+          "Open the pay run and retry delivery first."
+      when "lock_without_published_period"
         "Payroll can no longer publish it. In #{h(alert[:source_name])}, use " \
           "<strong style=\"color: #111827;\">Lock without a published period</strong>. Then open the pay run and choose " \
           "<strong style=\"color: #111827;\">Retrieve Finalized Batch</strong>."

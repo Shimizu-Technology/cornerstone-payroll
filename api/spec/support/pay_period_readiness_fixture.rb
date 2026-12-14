@@ -54,8 +54,9 @@ RSpec.shared_context "pay period readiness fixture" do
       Date.new(2026, 11, 16), Date.new(2026, 11, 30), pay_date, status: status)
   end
 
-  # delivery: pending, delivered, rejected (AIRE answered 422) or retrying
-  # (a lost response with a retry scheduled).
+  # delivery: pending, delivered, rejected (AIRE answered 422), retrying (a
+  # 503 with a retry scheduled) or unconfirmed (a lost response, no retry
+  # left before the cutoff, so AIRE may have applied it).
   def publish!(pay_period, delivery: "delivered")
     calendar = create(:aire_payroll_calendar_period, company: pay_period.company,
       time_tracking_source: pay_period.company.time_tracking_sources.sole, pay_period: pay_period)
@@ -65,8 +66,12 @@ RSpec.shared_context "pay period readiness fixture" do
       { delivery_status: "failed", last_response_status: 422, next_delivery_attempt_at: nil,
         last_error: "TimeTracking::Client::Error: AIRE time tracking: The pay date does not match AIRE's payroll calendar" }
     when "retrying" then { delivery_status: "failed", last_response_status: 503, next_delivery_attempt_at: 10.minutes.from_now, last_error: "Timeout" }
+    when "unconfirmed"
+      { delivery_status: "failed", last_response_status: nil, next_delivery_attempt_at: nil,
+        last_error: "Net::ReadTimeout: Net::ReadTimeout with #<TCPSocket:(closed)>" }
     else { delivery_status: "pending" }
     end
-    create(:aire_payroll_calendar_publication, aire_payroll_calendar_period: calendar, **attributes)
+    payload = attributes_for(:aire_payroll_calendar_publication)[:payload].merge("cutoff_at" => cutoff.iso8601)
+    create(:aire_payroll_calendar_publication, aire_payroll_calendar_period: calendar, payload: payload, **attributes)
   end
 end

@@ -42,7 +42,7 @@ RSpec.describe PayrollReminderService do
 
     run_at(guam.local(2026, 12, 3, 8))
     email = cutoff_emails.sole
-    expect(email[:subject]).to eq("Next pay period not ready for Coral Reef Cleaning: cutoff Dec 7")
+    expect(email[:subject]).to eq("Next pay period not ready for Coral Reef Cleaning: cutoff Dec 7 (estimated)")
     expect(email[:html]).to include("has no pay run yet", "publish its cutoff to AIRE time tracking", "December 7, 2026 at 5:00 PM Guam time",
       "https://app.test.com/companies/#{company.id}/pay-runs")
     expect(logs.sole).to have_attributes(
@@ -80,6 +80,79 @@ RSpec.describe PayrollReminderService do
     expect(cutoff_emails.size).to eq(2)
     expect(logs.map { |log| [ log.cycle_start_date.iso8601, log.scheduled_pay_date.iso8601 ] })
       .to eq([ [ "2026-11-23", "2026-12-15" ], [ "2026-11-30", "2026-12-15" ] ])
+  end
+
+  # Round 3 item 3: a transport timeout used up the only reminder.
+  describe "failed deliveries" do
+    let(:attempts) { [] }
+
+    it "retries a timed-out reminder on the next run with the same idempotency key" do
+      calls = 0
+      allow(Resend::Emails).to receive(:send) do |payload, **options|
+        calls += 1
+        attempts << options
+        raise Net::ReadTimeout if calls == 1
+
+        sent << payload.merge(options)
+      end
+      run_at(guam.local(2026, 12, 3, 8))
+      expect(cutoff_emails).to be_empty
+      expect(logs).to be_empty
+
+      run_at(guam.local(2026, 12, 4, 8))
+      expect(cutoff_emails.size).to eq(1)
+      expect(attempts.map { |options| options.dig(:options, :idempotency_key) }.uniq.size).to eq(1)
+      expect(logs.sole.recipients_snapshot).to eq([ "payroll-team@example.com" ])
+
+      run_at(guam.local(2026, 12, 5, 8))
+      expect(cutoff_emails.size).to eq(1)
+    end
+
+    it "sends only to the recipients a partial failure missed" do
+      config.update!(recipients: [ "payroll-team@example.com", "backup@example.com" ])
+      fail_backup = true
+      allow(Resend::Emails).to receive(:send) do |payload, **options|
+        raise Net::ReadTimeout if fail_backup && payload[:to] == "backup@example.com"
+
+        sent << payload.merge(options)
+      end
+      run_at(guam.local(2026, 12, 3, 8))
+      expect(cutoff_emails.map { |email| email[:to] }).to eq([ "payroll-team@example.com" ])
+      expect(logs.sole.recipients_snapshot).to eq([ "payroll-team@example.com" ])
+
+      fail_backup = false
+      run_at(guam.local(2026, 12, 4, 8))
+      expect(cutoff_emails.map { |email| email[:to] }).to eq([ "payroll-team@example.com", "backup@example.com" ])
+      expect(logs.sole.recipients_snapshot).to contain_exactly("payroll-team@example.com", "backup@example.com")
+    end
+
+    it "leaves a claim another run is still sending alone" do
+      travel_to(guam.local(2026, 12, 3, 8)) do
+        PayrollReminderLog.create!(company: company, reminder_type: "pay_period_not_ready", cycle_start_date: Date.new(2026, 11, 16),
+          cycle_end_date: Date.new(2026, 11, 30), scheduled_pay_date: Date.new(2026, 12, 15), recipients_snapshot: [], sent_at: Time.current)
+        described_class.run_all!
+      end
+
+      expect(cutoff_emails).to be_empty
+    end
+  end
+
+  # Round 3 item 6: estimated dates and schedule blockers reach the email.
+  it "labels estimated dates and carries a schedule blocker into the email" do
+    company.pay_periods.find_by!(start_date: Date.new(2026, 11, 1)).update_columns(pay_date: Date.new(2026, 12, 4))
+    run_at(guam.local(2026, 12, 3, 8))
+
+    html = cutoff_emails.sole[:html]
+    expect(html).to include("(estimated from the pay schedule)", "December 15, 2026 (from the pay schedule)",
+      "Check the pay schedule:", "The previous regular payday must use the fixed scheduled date.")
+  end
+
+  # CodeRabbit: the log links the pay run when one exists.
+  it "records the pay run on the reminder log when one exists" do
+    run = second_half_run
+    run_at(guam.local(2026, 12, 3, 8))
+
+    expect(logs.sole.pay_period_id).to eq(run.id)
   end
 
   it "says the cutoff was missed and names the recovery steps when that is the first notice" do

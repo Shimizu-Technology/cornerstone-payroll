@@ -233,6 +233,8 @@ export function PayPeriods() {
   const loadPayPeriodsRef = useRef<(silent?: boolean, options?: { background?: boolean; signal?: AbortSignal }) => Promise<void>>(async (): Promise<void> => undefined);
 
   const [createError, setCreateError, createErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  // The regular run that already covers the dates a create was refused for (409).
+  const [duplicateRunId, setDuplicateRunId] = useState<number | null>(null);
   const [editError, setEditError, editErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
 
   // A filter, sort or page change keeps this client's rows on screen, marked as
@@ -456,6 +458,7 @@ export function PayPeriods() {
     try {
       setIsSubmitting(true);
       setCreateError(null);
+      setDuplicateRunId(null);
       setError(null);
       const created = await payPeriodsApi.create({
         ...formData,
@@ -468,10 +471,15 @@ export function PayPeriods() {
       setFormData({ start_date: '', end_date: '', pay_date: '', starting_check_number: '', notes: '', run_purpose: 'regular', includes_base_salary: true, includes_recurring_items: true });
       setCreatePayDateConfirmed(false);
       notify({ tone: 'success', message: `Pay period created for ${formatDateRange(formData.start_date, formData.end_date)}.` });
-      notifyPayPeriodReadinessChanged();
+      if (activeCompanyId) notifyPayPeriodReadinessChanged({ companyId: activeCompanyId, startDate: formData.start_date, endDate: formData.end_date });
       void loadPayPeriodsRef.current(true);
     } catch (err) {
       if (!isCurrentMutation()) return;
+      const existing = err instanceof ApiError && err.status === 409
+        ? (err.data as { existing_pay_period_id?: number } | undefined)?.existing_pay_period_id ?? null
+        : null;
+      setDuplicateRunId(existing);
+      if (existing && activeCompanyId) notifyPayPeriodReadinessChanged({ companyId: activeCompanyId, startDate: formData.start_date, endDate: formData.end_date });
       setCreateError(err instanceof Error ? err.message : 'Failed to create pay period');
     } finally {
       if (isCurrentMutation()) setIsSubmitting(false);
@@ -1005,7 +1013,16 @@ export function PayPeriods() {
       <div className="p-4 sm:p-6 lg:p-8">
         <TaxYearWarning companyId={activeCompanyId} showSettingsLink={isAdmin} />
         {!readOnlyWorkspace && !trainingReplayWorkspace && activeCompanyId && (
-          <NextPayPeriodReadiness className="mb-4" companyId={activeCompanyId} onNavigate={(_alert, path) => navigate(path)} />
+          <NextPayPeriodReadiness
+            className="mb-4"
+            companyId={activeCompanyId}
+            onNavigate={(_alert, path) => navigate(path)}
+            createBlocked={recordedHistoryCount !== null ? {
+              message: 'Pay runs can be created after year-to-date is turned on for the recorded previous-provider history.',
+              linkLabel: 'Turn on YTD',
+              path: `/companies/${activeCompanyId}/prior-provider-history`,
+            } : null}
+          />
         )}
         {historyAvailable && recordedHistoryCount === null && activeCompanyId && !readOnlyWorkspace && <PriorProviderHistoryNotice companyId={activeCompanyId} />}
         {recordedHistoryCount !== null && activeCompanyId && !readOnlyWorkspace && <PriorProviderHistoryRecordedNotice companyId={activeCompanyId} periodCount={recordedHistoryCount} />}
@@ -1440,7 +1457,7 @@ export function PayPeriods() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={isCreateOpen && !readOnlyWorkspace} onOpenChange={handleCreateOpenChange}>
+      <Dialog open={isCreateOpen && !readOnlyWorkspace && recordedHistoryCount === null} onOpenChange={handleCreateOpenChange}>
         <DialogContent>
           <form onSubmit={handleCreate}>
             <DialogHeader>
@@ -1456,7 +1473,15 @@ export function PayPeriods() {
                 {contactChangeWarning(unconfirmedChanges)} You can still create this run.
               </p>
             )}
-            {createError && <ActionFeedback retryKey={createErrorFeedbackAttempt} tone="error" message={createError} />}
+            {createError && (
+              <ActionFeedback retryKey={createErrorFeedbackAttempt} tone="error" message={createError}>
+                {duplicateRunId && activeCompanyId ? (
+                  <Link className="inline-flex min-h-11 items-center font-semibold underline" to={payRunPath(activeCompanyId, duplicateRunId, 'work')}>
+                    Open the existing pay run
+                  </Link>
+                ) : null}
+              </ActionFeedback>
+            )}
             <div className="grid gap-4 py-4">
               <div className="rounded-lg border border-primary-100 bg-primary-50 px-3 py-2 text-xs font-medium leading-5 text-primary-800">{scheduleContext}</div>
               <div className="rounded-xl border border-neutral-200 bg-neutral-50/80 p-4">

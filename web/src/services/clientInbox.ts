@@ -196,7 +196,9 @@ export type RunBoardResponse = {
   meta: { as_of: string; enabled_company_count: number; live_company_count: number; demo_run_count: number };
 };
 
-export type PayPeriodReadinessState = 'needs_pay_run' | 'needs_publication' | 'publication_pending' | 'publication_failed' | 'cutoff_missed';
+export type PayPeriodReadinessState = 'needs_pay_run' | 'needs_schedule_fix' | 'needs_publication' | 'publication_pending' | 'publication_failed' | 'cutoff_missed';
+/** The latest published cutoff's delivery, apart from cutoff timing. unconfirmed: the source may have it but never answered. */
+export type PayPeriodPublicationStatus = 'none' | 'pending' | 'unconfirmed' | 'rejected';
 export type PayPeriodReadinessSourceKind = 'calendar_source' | 'native_timekeeping';
 
 // A client's next regular pay period that is not ready before its time cutoff.
@@ -207,6 +209,9 @@ export type PayPeriodReadinessAlert = {
   source_kind: PayPeriodReadinessSourceKind;
   source_name: string;
   state: PayPeriodReadinessState;
+  publication_status: PayPeriodPublicationStatus;
+  /** After a missed cutoff: retry an unconfirmed delivery first, or lock in the source when the period is known unpublished. */
+  recovery: 'retry_delivery' | 'lock_without_published_period' | null;
   start_date: string;
   end_date: string;
   pay_date: string | null;
@@ -216,6 +221,8 @@ export type PayPeriodReadinessAlert = {
   pay_period_id: number | null;
   /** The pay date or cutoff is estimated from the pay schedule. */
   dates_provisional: boolean;
+  /** The pay schedule can't produce this period's payday, so it must be fixed before a pay run can be created. */
+  create_blocked: boolean;
   /** The pay schedule doesn't match the adjacent pay run, so the cutoff is an estimate. */
   schedule_blocker: string | null;
   publish_blocker: string | null;
@@ -228,7 +235,7 @@ export type PayPeriodReadinessAlert = {
 export type PayPeriodReadinessResponse = { data: PayPeriodReadinessAlert[]; meta: { lead_days: number } };
 
 export const clientInboxApi = {
-  payPeriodReadiness: (params: { company_id?: number } = {}) =>
+  payPeriodReadiness: (params: { company_id?: number } = {}): Promise<PayPeriodReadinessResponse> =>
     api.get<PayPeriodReadinessResponse>('/admin/client_inbox/pay_period_readiness', params, { companyId: null }),
   list: (params: InboxFilters & { cursor?: string; per_page?: number } = {}) =>
     api.get<{ data: InboxRow[]; meta: { next_cursor: string | null; per_page: number } }>('/admin/client_inbox', params, { companyId: null }),

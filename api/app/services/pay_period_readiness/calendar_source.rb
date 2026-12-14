@@ -4,7 +4,7 @@ module PayPeriodReadiness
   # An external time source that takes a published payroll calendar
   # (payroll_calendar_v2; AIRE today). Ready means the pay run exists and the
   # source confirmed its published cutoff. A publication that is still being
-  # delivered, or that the source refused, is not ready.
+  # delivered, unconfirmed, or refused is not ready.
   class CalendarSource
     attr_reader :source
 
@@ -23,10 +23,11 @@ module PayPeriodReadiness
       adapters.each { |adapter| adapter.preloaded(calendars, finalized) }
     end
 
-    def initialize(company, source, history_complete:)
+    def initialize(company, source, history_complete:, now: Time.current)
       @company = company
       @source = source
       @history_complete = history_complete
+      @now = now
       @calendars = {}
       @finalized = Set.new
     end
@@ -55,48 +56,69 @@ module PayPeriodReadiness
     end
 
     def ready?(pay_period)
-      publication_state(pay_period) == "delivered"
+      publication_status(pay_period) == "delivered"
     end
 
     # A publication exists but the source hasn't confirmed it.
     def sent?(pay_period)
-      %w[pending failed].include?(publication_state(pay_period))
+      !%w[none delivered].include?(publication_status(pay_period))
     end
 
     def unready_state(pay_period)
-      case publication_state(pay_period)
-      when "pending" then "publication_pending"
-      when "failed" then "publication_failed"
-      else "needs_publication"
+      case publication_status(pay_period)
+      when "none" then "needs_publication"
+      when "pending", "unconfirmed" then "publication_pending"
+      else "publication_failed"
       end
     end
 
-    # none, pending (being delivered or retrying), failed (refused, or no
-    # retry left) or delivered (the source confirmed a version).
-    def publication_state(pay_period)
+    # The latest version's delivery, kept apart from cutoff timing:
+    # - none: nothing sent
+    # - delivered: the source confirmed a version
+    # - pending: being delivered, or a retry is scheduled
+    # - unconfirmed: delivery stopped without an answer (a lost response or an
+    #   outage), so the source may have applied it
+    # - rejected: the source refused it (409/422)
+    # A failed delivery that wasn't refused stays unconfirmed even after the
+    # cutoff: the source may have applied it and only the answer was lost.
+    def publication_status(pay_period)
       publications = pay_period ? Array(@calendars[pay_period.id]&.publications) : []
       return "none" if publications.empty?
       return "delivered" if publications.any?(&:delivered?)
 
       latest = publications.max_by(&:schedule_version)
-      retrying = latest.delivery_status == "failed" && !latest.rejected? && latest.next_delivery_attempt_at.present?
-      latest.delivery_status == "pending" || retrying ? "pending" : "failed"
+      return "rejected" if latest.rejected?
+      return "pending" if latest.delivery_status == "pending" || latest.next_delivery_attempt_at.present?
+
+      "unconfirmed"
     end
 
+    # Why the latest version isn't confirmed, without the client's exception
+    # class prefix: the source's refusal, or the last delivery error.
     def publication_error(pay_period)
       latest = Array(@calendars[pay_period.id]&.publications).max_by(&:schedule_version)
       return unless latest && latest.delivery_status == "failed"
 
-      latest.rejection_message
+      latest.rejection_message || latest.last_error.to_s.sub(/\A[\w:]+: /, "").delete_prefix("#{@source.name}: ").presence
     end
 
     # The run's contract cutoff, so an admin lock time counts. Nil when the
-    # contract is not valid yet; the check then uses the schedule's policy.
+    # contract is not valid yet; the check then uses the policy cutoff.
     def contract_cutoff_at(pay_period)
       value = @source.connector.calendar_contract(pay_period).payload["cutoff_at"]
       value && Time.iso8601(value)
     rescue AirePayrollCalendar::Contract::Error, ArgumentError
       nil
+    end
+
+    # AIRE's policy is Guam time; other calendar sources follow the schedule's
+    # own timezone (TimeTracking::PayrollCalendarContract).
+    def policy_cutoff_at(pay_period, previous_pay_date: nil)
+      if aire?
+        AirePayrollCalendar::Contract.new(pay_period, source: @source, previous_pay_date: previous_pay_date).policy_cutoff_at
+      else
+        TimeTracking::PayrollCalendarContract.new(pay_period, previous_pay_date: previous_pay_date).policy_cutoff_at
+      end
     end
 
     # After a missed cutoff the source locks without a published period and

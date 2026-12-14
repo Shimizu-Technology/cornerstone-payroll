@@ -689,9 +689,9 @@ describe('PayPeriods final paycheck query parameters', () => {
   ] as const)('after Create pay run succeeds, %s', async (_label, nextState, nextButton) => {
     const alert = {
       key: '11:2026-11-16:2026-11-30', company_id: 11, company_name: 'Coral Reef Cleaning', source_kind: nextState ? 'calendar_source' : 'native_timekeeping',
-      source_name: nextState ? 'AIRE time tracking' : 'Timekeeping', state: 'needs_pay_run', start_date: '2026-11-16', end_date: '2026-11-30',
+      source_name: nextState ? 'AIRE time tracking' : 'Timekeeping', state: 'needs_pay_run', publication_status: 'none', recovery: null, start_date: '2026-11-16', end_date: '2026-11-30',
       pay_date: '2026-12-15', cutoff_at: '2026-12-07T17:00:00+10:00', warn_from: '2026-12-02T17:00:00+10:00', lead_days: 5, pay_period_id: null,
-      dates_provisional: true, schedule_blocker: null, publish_blocker: null, publication_error: null, connected_payroll_enabled: true, can_publish: false,
+      dates_provisional: true, create_blocked: false, schedule_blocker: null, publish_blocker: null, publication_error: null, connected_payroll_enabled: true, can_publish: false,
     };
     apiMocks.readiness.mockReset();
     apiMocks.payPeriodCreate.mockReset();
@@ -715,6 +715,50 @@ describe('PayPeriods final paycheck query parameters', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Create pay run' })).toBeNull());
     if (nextButton) expect(screen.getByRole('button', { name: nextButton })).toBeTruthy();
     else expect(screen.queryByText(/not ready/)).toBeNull();
+  });
+
+  it('links to the existing regular run when the server refuses a duplicate', async () => {
+    apiMocks.readiness.mockReset();
+    apiMocks.readiness.mockResolvedValue({ data: [], meta: { lead_days: 5 } });
+    apiMocks.payPeriodCreate.mockReset();
+    apiMocks.paydayProposal.mockResolvedValue({ payday_decision: null });
+    const { ApiError } = await import('@/services/api');
+    // The module mock's ApiError ignores constructor arguments, so set the response fields.
+    apiMocks.payPeriodCreate.mockRejectedValue(Object.assign(new ApiError('A regular pay run for these dates already exists. Open it instead of creating another.', 409),
+      { status: 409, data: { existing_pay_period_id: 77 } }));
+    render(
+      <MemoryRouter initialEntries={['/companies/11/pay-runs?new_regular=2026-11-16_2026-11-30_2026-12-15']}>
+        <FeedbackProvider>
+          <PayPeriods />
+        </FeedbackProvider>
+      </MemoryRouter>,
+    );
+
+    const form = await screen.findByRole('dialog', { name: /New Pay Period|Create Pay Period/ });
+    fireEvent.submit(within(form).getByLabelText('Pay Date').closest('form') as HTMLFormElement);
+
+    const link = await screen.findByRole('link', { name: 'Open the existing pay run' });
+    expect(link.getAttribute('href')).toBe('/companies/11/pay-runs/77/work');
+  });
+
+  it('shows the history prerequisite instead of Create pay run while recorded history is not turned on', async () => {
+    apiMocks.readiness.mockReset();
+    apiMocks.readiness.mockResolvedValue({ data: [{
+      key: '11:2026-11-16:2026-11-30', company_id: 11, company_name: 'Coral Reef Cleaning', source_kind: 'calendar_source', source_name: 'AIRE time tracking',
+      state: 'needs_pay_run', publication_status: 'none', recovery: null, start_date: '2026-11-16', end_date: '2026-11-30', pay_date: '2026-12-15',
+      cutoff_at: '2026-12-07T17:00:00+10:00', warn_from: '2026-12-02T17:00:00+10:00', lead_days: 5, pay_period_id: null, dates_provisional: true,
+      create_blocked: false, schedule_blocker: null, publish_blocker: null, publication_error: null, connected_payroll_enabled: true, can_publish: false,
+    }], meta: { lead_days: 5 } });
+    apiMocks.payrollHistoryList.mockResolvedValue({ ...historyResponse([]), meta: { ...historyResponse([]).meta, prior_provider_history_recorded: { period_count: 3 } } });
+    render(
+      <MemoryRouter initialEntries={['/companies/11/pay-runs?new_regular=2026-11-16_2026-11-30_2026-12-15']}>
+        <PayPeriods />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('button', { name: 'Turn on YTD' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Create pay run' })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /New Pay Period|Create Pay Period/ })).toBeNull());
   });
 
   it('opens a regular pay run with the scheduled dates from a not-ready warning', async () => {
