@@ -167,14 +167,14 @@ RSpec.describe "Client portal Time workspace", type: :request do
   end
 
   it "schedules a worker, clears the shift and archives the preset" do
-    preset = call_time(:post, "schedule_board/presets", { name: "Day", start_time_minutes: 540, end_time_minutes: 1020,
+    preset = call_schedule(:post, "schedule_board/presets", { name: "Day", start_time_minutes: 540, end_time_minutes: 1020,
       early_clock_in_minutes: 5 }, status: 201).dig("preset", "id")
-    call_time(:patch, "schedule_board/presets/#{preset}", { name: "Weekday" })
-    shift = call_time(:post, "schedule_board/shifts", { employee_ids: [ worker.id ], work_dates: [ "2026-12-08" ],
+    call_schedule(:patch, "schedule_board/presets/#{preset}", { name: "Weekday" })
+    shift = call_schedule(:post, "schedule_board/shifts", { employee_ids: [ worker.id ], work_dates: [ "2026-12-08" ],
       preset_id: preset }, status: 201).dig("scheduled_shifts", 0, "id")
-    call_time(:get, "schedule_board")
-    call_time(:post, "schedule_board/shifts/#{shift}/clear", { reason: "Swap" })
-    call_time(:post, "schedule_board/presets/#{preset}/archive")
+    call_schedule(:get, "schedule_board")
+    call_schedule(:post, "schedule_board/shifts/#{shift}/clear", { reason: "Swap" })
+    call_schedule(:post, "schedule_board/presets/#{preset}/archive")
   end
 
   # p3.05 (#878): the shared schedule board actions reach the client namespace.
