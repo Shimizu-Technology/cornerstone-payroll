@@ -131,7 +131,9 @@ module PayPeriodReadiness
 
         catalog = PayrollSubmissions::Catalog.new(company: company, today: @today)
         @schedules.fetch(company.id, []).select(&:confirmed?).flat_map do |schedule|
-          schedule_ranges(catalog, schedule).filter_map do |start_date, end_date|
+          catalog.scheduled_cycles(schedule, from: @ends.begin, through: @ends.end).filter_map do |entry|
+            start_date = entry.start_date
+            end_date = entry.end_date
             next unless @ends.cover?(end_date)
             next if adapter.first_period_start && start_date < adapter.first_period_start
 
@@ -141,26 +143,6 @@ module PayPeriodReadiness
           end
         end.uniq { |cycle| [ cycle.start_date, cycle.end_date ] }
       end
-    end
-
-    # Catalog derives weekly periods only from an anchor date, but a weekly
-    # schedule is valid with just its start weekday, which fixes every weekly
-    # period. Readiness derives those here and leaves Catalog's other callers
-    # unchanged.
-    def schedule_ranges(catalog, schedule)
-      if schedule.period_rule == "weekly" && schedule.period_anchor_date.nil? && schedule.period_start_weekday
-        first = @ends.begin - 6
-        start = first + ((schedule.period_start_weekday - first.wday) % 7)
-        ranges = []
-        while start <= @ends.end
-          finish = start + 6
-          ranges << [ start, finish ] if start >= schedule.effective_on && (schedule.ends_on.nil? || finish <= schedule.ends_on)
-          start += 7
-        end
-        return ranges
-      end
-
-      catalog.scheduled_cycles(schedule, from: @ends.begin, through: @ends.end).map { |entry| [ entry.start_date, entry.end_date ] }
     end
 
     # The run to warn about when none is ready: one whose cutoff may already
