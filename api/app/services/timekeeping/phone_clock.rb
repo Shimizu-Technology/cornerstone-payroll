@@ -203,6 +203,7 @@ module Timekeeping
             check_switch: false,
             retire_windows: false
           ),
+          "cutoff_controls_enabled" => Timekeeping::Cutoff.enabled?(company),
           "timezone" => calendar[:timezone],
           "server_now" => format_instant(now, calendar[:timezone]),
           "local_date" => calendar[:work_date].iso8601,
