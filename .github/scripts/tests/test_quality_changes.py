@@ -1422,11 +1422,22 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
         self.assertIn("needs.changes.outputs.frontend != 'false'", prepare["if"])
         self.assertIn("vars.PAYROLL_CI_RUNNER != 'asus'", prepare["if"])
         lookup = next(step for step in prepare["steps"] if step.get("id") == "cache")
-        self.assertEqual(lookup["uses"], "actions/cache@v4")
+        self.assertEqual(lookup["uses"], "actions/cache/restore@v4")
         self.assertEqual(lookup["with"]["key"], cache_key)
         self.assertEqual(lookup["with"]["path"], "/tmp/playwright-image-cache")
         self.assertTrue(lookup["with"]["lookup-only"])
-        miss_steps = [step for step in prepare["steps"] if step is not lookup]
+        # A lookup-only restore never saves, so the warmer saves with its own step, after the
+        # archive exists and only on a miss.
+        saves = [step for step in prepare["steps"] if str(step.get("uses", "")).startswith("actions/cache/save@")]
+        self.assertEqual(len(saves), 1)
+        self.assertEqual(saves[0]["uses"], "actions/cache/save@v4")
+        self.assertEqual(saves[0]["with"]["key"], cache_key)
+        self.assertEqual(saves[0]["with"]["path"], "/tmp/playwright-image-cache")
+        self.assertEqual(saves[0]["if"], "steps.cache.outputs.cache-hit != 'true'")
+        self.assertEqual(prepare["steps"][-1], saves[0])
+        archive_step = next(s_ for s_ in prepare["steps"] if "save-playwright-image.sh" in s_.get("run", ""))
+        self.assertLess(prepare["steps"].index(archive_step), prepare["steps"].index(saves[0]))
+        miss_steps = [step for step in prepare["steps"] if step is not lookup and step is not saves[0]]
         for step in miss_steps:
             self.assertEqual(step["if"], "steps.cache.outputs.cache-hit != 'true'", step)
         self.assertEqual(

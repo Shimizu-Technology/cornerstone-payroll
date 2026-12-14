@@ -392,7 +392,8 @@ jobs:
   # the Actions cache, so the frontend and kiosk E2E shards (up to 8 jobs) restore it
   # instead of all pulling from MCR at the same moment, which stalled every attempt
   # (#1314). The key carries the Playwright version, so a version bump misses once and
-  # re-warms. A hit does no pull and no save (lookup-only downloads nothing). Not run on
+  # re-warms. A hit does no pull and no save (lookup-only downloads nothing; the save is an
+  # explicit step because a lookup-only restore never saves). Not run on
   # the self-hosted runner, which keeps the image locally. If this job fails the E2E jobs
   # are skipped and the `frontend` check fails, rather than 8 shards stalling on MCR too.
   prepare-playwright-image:
@@ -406,7 +407,7 @@ jobs:
     steps:
       - name: Look up the cached Playwright image
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: /tmp/playwright-image-cache
           key: playwright-docker-image-linux-x64-v1.61.1-noble-v1
@@ -426,6 +427,13 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         timeout-minutes: 2
         run: bash .github/scripts/save-playwright-image.sh "$PLAYWRIGHT_IMAGE" /tmp/playwright-image-cache
+      # Explicit save: a lookup-only restore never saves in its post step.
+      - name: Save Playwright image to the Actions cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/playwright-image-cache
+          key: playwright-docker-image-linux-x64-v1.61.1-noble-v1
 
   # Runs both public/employee Chromium E2E and employee iPhone WebKit E2E inside
   # the official Playwright image so browsers and system packages are preinstalled
