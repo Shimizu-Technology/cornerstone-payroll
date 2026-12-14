@@ -43,6 +43,7 @@ module EmployeeLinks
       raise Error, "Choose email or a printed sign-up code" unless %w[email code].include?(@delivery)
 
       EmployeeLinks.require_staff!(@actor, @link.company)
+      AppUrl.require_live_address!(@link.company)
       pending_id = close_old_sign_up!
       closed = remove_from_clerk!(pending_id)
       result = issue_new_invite!(closed)

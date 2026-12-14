@@ -29,7 +29,8 @@ const signedIn = (): void => sessionStorage.setItem('employee-dev-preview-signed
 
 const baseRoutes = {
   '/employee/links': () => Response.json({ links: [{ id: 11, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
-  '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+  // clock_rules: the demo-only flag for category switches (p3.02).
+  '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true, clock_rules: true } }),
 };
 
 const workingShift = {
@@ -199,5 +200,26 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
     periodLocked = true;
     await userEvent.click(within(clockCard).getByRole('button', { name: 'Switch work' }));
     expect(await within(clockCard).findByText(/pay period is locked/)).toBeTruthy();
+  });
+
+  it('offers no category switch where the server keeps clock rules closed (a real Phone clock company)', async () => {
+    signedIn();
+    const fetchMock = respond({
+      ...baseRoutes,
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: false, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'working', can_clock: true, timezone: 'Pacific/Guam', server_now: '2026-12-07T10:00:00+10:00', local_date: '2026-12-07',
+        active_shift: workingShift, recent_shifts: [workingShift], work_choices: workChoices,
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<EmployeeApp />);
+    const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+    expect(await within(clockCard).findByText('Harbor Yard · Kitchen')).toBeTruthy();
+    expect(within(clockCard).queryByRole('combobox', { name: 'Switch to work category' })).toBeNull();
+    expect(within(clockCard).queryByTestId('work-category-switch')).toBeNull();
+    expect(within(clockCard).queryByTestId('hours-alert')).toBeNull();
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/employee/clock/category_switches'))).toBe(false);
   });
 });

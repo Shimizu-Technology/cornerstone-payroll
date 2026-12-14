@@ -102,7 +102,7 @@ export function PrinterProfileManagerDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange} dismissOnEscape={!saving && busyProfileId === null}>
-      <DialogContent className="dialog-wide dialog-center-mobile flex w-full max-h-[calc(100dvh-2rem)] max-w-3xl flex-col overflow-hidden p-0 sm:max-h-[94vh]" style={{ marginInline: 'auto' }}>
+      <DialogContent className="dialog-wide dialog-center-mobile flex w-full max-h-[calc(100dvh-2rem)] max-w-3xl flex-col overflow-hidden p-0 sm:max-h-[94dvh]" style={{ marginInline: 'auto' }}>
         <DialogHeader className="shrink-0 border-b border-slate-200 bg-slate-950 px-4 py-4 text-white sm:px-6 sm:py-5">
           <DialogTitle className="text-xl text-white">Printer profiles</DialogTitle>
           <DialogDescription className="mt-1 text-slate-300">

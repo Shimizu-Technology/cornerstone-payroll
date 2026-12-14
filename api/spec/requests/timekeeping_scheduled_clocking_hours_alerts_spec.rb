@@ -800,7 +800,8 @@ RSpec.describe "Scheduled clocking rules, category switches and hours alerts", t
         post "/api/v1/supervisor/timekeeping_reviews/shifts/#{shift_ids[:a]}/corrections", params: correction.to_json,
           headers: impersonated_headers(supervisor)
         expect(response).to have_http_status(:forbidden)
-        expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+        # The supervisor workspace refuses Sign in as sessions before any write.
+        expect(response.parsed_body["code"]).to eq("view_as_forbidden")
 
         post "/api/v1/supervisor/timekeeping_reviews/shifts/#{shift_ids[:a]}/corrections", params: correction.to_json,
           headers: headers_for(supervisor, extra: { ViewAsGrant::HEADER => "1" })

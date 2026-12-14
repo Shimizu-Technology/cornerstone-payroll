@@ -19,7 +19,7 @@ const report = {
   enabled: true, delivery_consent_enabled: true, current_terms_version: 'terms-2026-11', opens_recorded_since: '2026-11-25',
   summary: {
     total: 3, signed_up: 1, opened: 1, not_signed_up: 2, signed_up_no_opens: 0,
-    invite_expired: 1, terms_not_accepted: 2, no_paperless_answer: 2, kept_paper: 1,
+    invite_expired: 1, terms_not_accepted: 1, no_paperless_answer: 2, kept_paper: 1,
   },
   departments: [{ id: 3, name: 'Kitchen' }], roles: ['Cook', 'Server'],
   employees: [
@@ -61,6 +61,9 @@ test('a client viewer reads the report as cards on a phone', async ({ page }) =>
   await expect(page.getByRole('table')).toBeHidden();
   await expect(page.getByLabel('Sort by')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Kept paper (needs paper copies) 1' })).toBeVisible();
+  // Cy was never invited: nobody asked him to accept the terms yet.
+  await expect(page.getByRole('button', { name: 'Hasn’t accepted terms 1' })).toBeVisible();
+  await expect(page.getByRole('list', { name: 'Employees' }).getByRole('listitem').filter({ hasText: 'Cy Placeholder' })).toContainText('Not asked yet');
   await expectNoSidewaysScroll(page);
   if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/390-app-status.png`, fullPage: true });
 });
@@ -72,6 +75,8 @@ test('the report is a sortable table on a desktop', async ({ page }) => {
 
   const table = page.getByRole('table');
   await expect(table.getByRole('row', { name: /Ana Sample/ })).toContainText('Paperless');
+  await expect(table.getByRole('row', { name: /Cy Placeholder/ })).toContainText('Not asked yet');
+  await expect(table.getByRole('row', { name: /Ben Example/ })).toContainText('Not accepted');
   await expect(page.getByRole('list', { name: 'Employees' })).toBeHidden();
   await expectNoSidewaysScroll(page);
   if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/1280-app-status.png`, fullPage: true });

@@ -11,7 +11,7 @@ module Timekeeping
   #
   # Invariants:
   # - Single atomic transaction holding canonical fences throughout:
-  #   Organization (FOR SHARE) -> Company (FOR SHARE, demo-only) ->
+  #   Organization (FOR SHARE) -> Company (FOR SHARE) ->
   #   ModuleSwitch.with_open! (FOR SHARE) -> Employees (FOR SHARE, ordered by id) ->
   #   User & CompanyAssignment & Reviewer grants (FOR SHARE) ->
   #   TimekeepingClockSubjects (FOR UPDATE when persist: true, FOR SHARE when read-only,
@@ -68,7 +68,7 @@ module Timekeeping
           .where.not(employee_id: nil)
         subjects_scope = subjects_scope.where(employee_id: parsed_employee_id) if parsed_employee_id.present?
 
-        probed_pairs = TimekeepingShift.where(
+        probed_pairs = TimekeepingShift.not_undone.where(
           company_id: locked_company.id,
           clock_subject_id: subjects_scope.select(:id)
         ).overlapping_raw_or_effective_interval(window_start, window_end)
@@ -201,13 +201,17 @@ module Timekeeping
           "preview_only" => true,
           "payable" => false,
           "authority_level" => "preview_only",
-          "demo_only" => true,
+          "demo_only" => locked_company.demo?,
           "persisted" => persist,
           "company_id" => locked_company.id,
           "pay_period_id" => pay_period.id,
           "pay_period_start_date" => pay_period.start_date.iso8601,
           "pay_period_end_date" => pay_period.end_date.iso8601,
           "timezone" => PayrollBusinessClock::TIME_ZONE,
+          # Presentation only (p1.08 B5, memo 4.3): how the worksheet labels
+          # paid meals. break_summary always keeps on_duty_meal_seconds and
+          # paid_meal_seconds apart, and it never changes pay or the manifest.
+          "meal_pay_reporting_mode" => Timekeeping::PolicySettings.for(locked_company).meal_pay_reporting_mode,
           "manifest" => {
             "manifest_version" => MANIFEST_VERSION,
             "manifest_digest" => manifest_digest,
@@ -237,7 +241,11 @@ module Timekeeping
       period_dates = (projected_days.keys + held_days.keys).select { |d| period_range.cover?(d) }.uniq.sort
       return nil if period_dates.empty?
 
-      period_workweek_starts = period_dates.map { |d| workweek_start_for(company.id, d) }.uniq.sort
+      # A period day the reviewer cannot see still makes its workweek part of the
+      # row, so a workweek holding no visible day cannot be dropped and left out
+      # of the paid hours as if it were complete.
+      hidden_period_dates = Array(inaccessible_dates).select { |d| period_range.cover?(d) }
+      period_workweek_starts = (period_dates + hidden_period_dates).map { |d| workweek_start_for(company.id, d) }.uniq.sort
 
       day_split_by_date = {}
       workweek_summaries = {}

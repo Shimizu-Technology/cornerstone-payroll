@@ -24,10 +24,13 @@ module Timekeeping
   #     -> CompanyAssignment + review group reviewer rows (FOR SHARE)
   #     -> TimekeepingClockSubject (FOR UPDATE) -> assignment history (FOR SHARE)
   class StaffAssistedEntry
+    include ManagementAudience
+
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     CHANNEL = "manual_recovery"
     ACTION_TYPE = "manual_recovery"
     MAX_LOOKBACK = 45.days
+    REFUSAL_MATCH_WINDOW = 24.hours
     WINDOW_REFUSAL_CODES = Timekeeping::TeamActivity::WINDOW_REFUSAL_CODES
 
     Error = Timekeeping::ShiftReview::Error
@@ -92,7 +95,7 @@ module Timekeeping
 
         Timekeeping::PeriodLocks.assert_unlocked!(company_id: ctx[:company].id, from: PayrollBusinessClock.date_for(parsed_in),
           to: PayrollBusinessClock.date_for(parsed_out), error_class: ConflictError)
-        refused_action = validate_refused_action!(ctx, refused_id)
+        refused_action = validate_refused_action!(ctx, refused_id, clocked_in_at: parsed_in)
 
         overlapping = ctx[:subject].shifts.where(company_id: ctx[:company].id)
           .overlapping_raw_or_effective_interval(parsed_in, parsed_out)
@@ -101,7 +104,7 @@ module Timekeeping
         if overlapping
           # Name the shift only when this reviewer could open it in review.
           accessible = Timekeeping::ShiftReview.shift_accessible_to_reviewer?(
-            shift: overlapping, assigned_group_ids: ctx[:assigned_group_ids]
+            shift: overlapping, assigned_group_ids: ctx[:assigned_group_ids], allow_unassigned: client_manager_company_scope?
           )
           raise ConflictError.new(
             "overlapping_shift",
@@ -187,7 +190,7 @@ module Timekeeping
           authorize_worker_group!(ctx[:company], ctx[:subject], ctx[:assigned_group_ids], Time.current)
           raise NotFoundError.new("shift_not_found", "That shift wasn't found for this worker.")
         end
-        unless Timekeeping::ShiftReview.shift_accessible_to_reviewer?(shift: shift, assigned_group_ids: ctx[:assigned_group_ids], lock: "FOR SHARE")
+        unless Timekeeping::ShiftReview.shift_accessible_to_reviewer?(shift: shift, assigned_group_ids: ctx[:assigned_group_ids], allow_unassigned: client_manager_company_scope?, lock: "FOR SHARE")
           raise ForbiddenError.new("review_group_unauthorized", "You are not assigned to this worker's review group for that time.")
         end
         ctx = ctx.merge(review_group_id: Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: shift, lock: "FOR SHARE"))
@@ -244,7 +247,14 @@ module Timekeeping
       normalized_reason = normalize_reason!(reason)
       requested_category = work_category_id.to_s.strip
 
+      if client_manager_company_scope? || !Timekeeping::ClockRules.available?(company)
+        raise ModuleSwitch::Off, "Work category switches are off for this company"
+      end
+
       with_locked_context(company: company, actor: actor, employee_id: parsed_employee_id, clocked_in_at: nil) do |ctx|
+        # Demo-only (p3.02), checked again on the locked company row.
+        raise ModuleSwitch::Off, "Work category switches are off for this company" unless Timekeeping::ClockRules.available?(ctx[:company])
+
         shift = ctx[:subject].shifts.where(company_id: ctx[:company].id).lock("FOR UPDATE").find_by(id: parsed_shift_id)
         unless shift
           authorize_worker_group!(ctx[:company], ctx[:subject], ctx[:assigned_group_ids], Time.current)
@@ -332,7 +342,7 @@ module Timekeeping
 
     # Name another shift only when this reviewer could open it in review.
     def accessible_shift_details(ctx, shift)
-      accessible = Timekeeping::ShiftReview.shift_accessible_to_reviewer?(shift: shift, assigned_group_ids: ctx[:assigned_group_ids])
+      accessible = Timekeeping::ShiftReview.shift_accessible_to_reviewer?(shift: shift, assigned_group_ids: ctx[:assigned_group_ids], allow_unassigned: client_manager_company_scope?)
       accessible ? { "conflicting_shift_id" => shift.id.to_s } : {}
     end
 
@@ -458,14 +468,15 @@ module Timekeeping
               fresh_actor.association(:company).target = locked_company if fresh_actor.company_id == locked_company.id
 
               unless Timekeeping::ShiftReview.can_review_company?(
+                audience: @audience,
                 user: fresh_actor, company: locked_company, request_method: "POST", action_name: "create_staff_assisted_entry",
                 controller_path: "api/v1/admin/timekeeping_team_views"
               )
                 raise ForbiddenError.new("review_unauthorized", "You are not authorized to record time for workers in this company.")
               end
 
-              assigned_group_ids = Timekeeping::ShiftReview.assigned_review_group_ids_for(company: locked_company, actor: fresh_actor, lock: "FOR SHARE")
-              if assigned_group_ids.empty?
+              assigned_group_ids = Timekeeping::ShiftReview.assigned_review_group_ids_for(audience: @audience, company: locked_company, actor: fresh_actor, lock: "FOR SHARE")
+              if assigned_group_ids.empty? && !client_manager_company_scope?
                 raise ForbiddenError.new("reviewer_scope_required", "You are not assigned to any timekeeping review group for this company.")
               end
 
@@ -502,7 +513,7 @@ module Timekeeping
         .order(version: :desc, assigned_at: :desc, id: :desc)
         .lock("FOR SHARE")
         .pick(:review_group_id)
-      unless group_id && assigned_group_ids.include?(group_id)
+      unless client_manager_company_scope? || (group_id && assigned_group_ids.include?(group_id))
         raise ForbiddenError.new("review_group_unauthorized", "You are not assigned to this worker's review group for that time.")
       end
 
@@ -525,7 +536,7 @@ module Timekeeping
 
     # Runs under the worker's TimekeepingClockSubject FOR UPDATE lock, so two
     # reviewers cannot both record work against the same refusal.
-    def validate_refused_action!(ctx, refused_id)
+    def validate_refused_action!(ctx, refused_id, clocked_in_at:)
       return nil unless refused_id
 
       action = TimekeepingClockAction.find_by(id: refused_id, company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id)
@@ -540,8 +551,15 @@ module Timekeeping
         .order(version: :desc, assigned_at: :desc, id: :desc)
         .lock("FOR SHARE")
         .pick(:review_group_id)
-      unless refusal_group_id && ctx[:assigned_group_ids].include?(refusal_group_id)
+      unless client_manager_company_scope? || (refusal_group_id && ctx[:assigned_group_ids].include?(refusal_group_id))
         raise ValidationError.new("invalid_refused_clock_action", "That refused clock-in does not belong to this worker.")
+      end
+
+      if (clocked_in_at - action.created_at).abs > REFUSAL_MATCH_WINDOW
+        raise ValidationError.new(
+          "refused_clock_action_date_mismatch",
+          "Recorded start time must be within 24 hours of the refused clock-in. Record unrelated work separately."
+        )
       end
 
       already = TimekeepingRecoveryEvent.where(company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id)
@@ -755,7 +773,20 @@ module Timekeeping
 
     def parse_instant!(raw, code:, message:)
       text = raw.to_s.strip
-      raise ValidationError.new(code, message) if text.empty? || !text.match?(/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})\z/)
+      match = text.match(/\A(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?(Z|([+-])(\d{2}):(\d{2}))\z/)
+      raise ValidationError.new(code, message) unless match
+
+      year, month, day, hour, minute = match[1..5].map(&:to_i)
+      second = match[6] ? match[6].to_i : 0
+      unless Date.valid_date?(year, month, day) && hour.between?(0, 23) && minute.between?(0, 59) && second.between?(0, 59)
+        raise ValidationError.new(code, message)
+      end
+
+      if match[8]
+        tz_hour = match[9].to_i
+        tz_minute = match[10].to_i
+        raise ValidationError.new(code, message) unless tz_hour.between?(0, 23) && tz_minute.between?(0, 59)
+      end
 
       ActiveSupport::TimeZone[PayrollBusinessClock::TIME_ZONE].iso8601(text).utc.floor(6)
     rescue ArgumentError

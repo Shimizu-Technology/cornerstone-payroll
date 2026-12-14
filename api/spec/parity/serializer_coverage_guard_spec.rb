@@ -144,7 +144,11 @@ module Parity
           payroll_field_inputs prepare_promoted_payment promoted_payment_preview
           record_client_approval refresh_setup reopen_unpaid retry_stuck_job
           review_wage_warning supplemental_pay_periods supplemental_withholding_method
-        ]
+          save_worksheet_draft discard_worksheet_draft
+        ],
+        # docs/certified-payroll/CALCULATION_DESIGN.md §1.4 step 8: removes certified hours input; returns a count and the
+        # pay period summary, no paycheck money figures.
+        "Certified hours removal (input only; figures covered via #show)" => %w[discard_certified_hours]
       }),
       exempt_actions("app/controllers/api/v1/admin/reports_controller.rb", {
         "Dashboard summary and saved-document index" => %w[dashboard saved_documents],

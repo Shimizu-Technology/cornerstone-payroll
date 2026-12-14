@@ -1217,7 +1217,7 @@ export function HistoricalPayroll(): ReactElement {
   return (
     <div className="min-h-full bg-neutral-50/70">
       <Header
-        title="Payroll Migration"
+        title="Import old payroll"
         description="Prepare, review, prove, and lock source payroll before it appears alongside native payroll runs."
         actions={<Button variant="outline" onClick={() => void refresh()} disabled={loading || batchListLoading}><RefreshCw className={`mr-2 h-4 w-4 ${batchListLoading ? 'animate-spin' : ''}`} />Refresh</Button>}
       />
@@ -2040,7 +2040,7 @@ export function HistoricalPayroll(): ReactElement {
       </div>
 
       <Dialog open={Boolean(paycheck)} onOpenChange={(open) => !open && setPaycheck(null)}>
-        <DialogContent className="max-h-[88vh] max-w-3xl overflow-y-auto">
+        <DialogContent className="max-h-[88dvh] max-w-3xl overflow-y-auto">
           <DialogHeader><DialogTitle>{paycheck?.source_employee_name}</DialogTitle><DialogDescription>{paycheck ? `${shortDate(paycheck.pay_date)} payday · ${formatDateRange(paycheck.period_start, paycheck.period_end)}` : ''}</DialogDescription></DialogHeader>
           {paycheck && <PaycheckDetail paycheck={paycheck} />}
           <DialogFooter><Button variant="outline" onClick={() => setPaycheck(null)}>Close</Button></DialogFooter>

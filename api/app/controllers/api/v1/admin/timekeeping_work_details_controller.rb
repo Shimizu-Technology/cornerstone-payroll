@@ -12,6 +12,7 @@ module Api
         rescue_from ModuleSwitch::Off, with: :render_module_switched_off
         rescue_from Timekeeping::WorkLines::Error, with: :render_error
         rescue_from Timekeeping::ShiftReview::Error, with: :render_error
+        rescue_from Timekeeping::HoursReport::Error, with: :render_error
         rescue_from Timekeeping::PhoneClock::Error, with: :render_error
 
         before_action :require_module_enabled!
@@ -35,7 +36,8 @@ module Api
           input = request.request_parameters
           render_result service.correct_shift!(
             company: current_company, actor: current_user, shift_id: params[:shift_id], lines: input["lines"],
-            reason: input["reason"], action_key: extract_action_key!, expected_version: input["expected_version"]
+            reason: input["reason"], action_key: extract_action_key!, expected_version: input["expected_version"],
+            export_acknowledged: input["export_acknowledged"] == true
           )
         end
 
@@ -43,7 +45,8 @@ module Api
           input = request.request_parameters
           render_result service.correct_day_log!(
             company: current_company, actor: current_user, work_log_id: params[:id], lines: input["lines"],
-            reason: input["reason"], action_key: extract_action_key!, expected_version: input["expected_version"]
+            reason: input["reason"], action_key: extract_action_key!, expected_version: input["expected_version"],
+            export_acknowledged: input["export_acknowledged"] == true
           )
         end
 
@@ -83,7 +86,7 @@ module Api
         end
 
         def render_error(error)
-          render json: { code: error.code, error: error.message }.merge(error.details), status: error.status
+          render json: { code: error.code, error: error.message }.merge(error.details || {}), status: error.status
         end
       end
     end

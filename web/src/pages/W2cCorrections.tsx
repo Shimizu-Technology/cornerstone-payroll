@@ -150,7 +150,7 @@ export function W2cCorrections() {
   if (!activeCompanyId) {
     return (
       <>
-        <Header contextLabel="Year-End Filing" title="W-2c Corrections" description="Prepare W-2c and W-3c corrections for a client." />
+        <Header contextLabel="Year-end filing" title="W-2c corrections" description="Prepare W-2c and W-3c corrections for a client." />
         <div className="p-4 sm:p-6 lg:p-8">
           <Alert tone="info">Choose a client to see its W-2c correction batches.</Alert>
         </div>
@@ -211,9 +211,9 @@ function W2cWorkspace({ companyId, companyName, initialBatchId }: {
   return (
     <>
       <Header
-        contextLabel="Year-End Filing"
+        contextLabel="Year-end filing"
         contextValue={companyName}
-        title="W-2c Corrections"
+        title="W-2c corrections"
         description="Record W-2c / W-3c corrections with verified Previously Reported values, SSA and Guam DRT originals, and employee copy tracking."
         actions={meta?.writable ? (
           <Button onClick={() => setCreating(true)}>

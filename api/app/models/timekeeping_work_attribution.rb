@@ -24,7 +24,7 @@ class TimekeepingWorkAttribution < ApplicationRecord
   private
 
   def choices_match_kinds_and_tenant
-    { client_choice => "client", category_choice => "category", task_choice => "task" }.each do |choice, kind|
+    [ [ client_choice, "client" ], [ category_choice, "category" ], [ task_choice, "task" ] ].each do |choice, kind|
       next unless choice
       errors.add(:base, "#{kind} choice must be a #{kind}") if choice.kind != kind
       errors.add(:base, "#{kind} choice must belong to the same company") if choice.company_id != company_id

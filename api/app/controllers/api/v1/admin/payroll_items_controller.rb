@@ -5,7 +5,7 @@ module Api
     module Admin
       class PayrollItemsController < BaseController
         before_action :set_pay_period
-        before_action :set_payroll_item, only: [ :show, :update, :destroy, :recalculate, :update_payment_method ]
+        before_action :set_payroll_item, only: [ :show, :update, :destroy, :recalculate, :update_payment_method, :reset_certified_pay ]
         around_action :with_financial_pay_period_lock, only: [ :create, :update, :destroy, :recalculate ]
         # Runs inside the pay period lock, before anything is written.
         before_action :reject_stale_import_review_pay, only: [ :create, :update ]
@@ -87,6 +87,7 @@ module Api
               missing_keys: readiness_blocker.missing_keys
             }, status: :unprocessable_entity
           end
+          preserve_worksheet_draft!(employee.id, worksheet_touched_fields)
 
           attrs = payroll_item_params
           fit_reason = fit_override_reason!(attrs)
@@ -114,7 +115,8 @@ module Api
           else
             render json: { errors: @payroll_item.errors.full_messages }, status: :unprocessable_entity
           end
-        rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotDestroyed, ActiveRecord::RecordNotUnique, ActiveRecord::RecordNotFound, ArgumentError => e
+        rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotDestroyed, ActiveRecord::RecordNotUnique, ActiveRecord::RecordNotFound, ArgumentError,
+          ::CertifiedPayroll::RateResolver::Error, ::CertifiedPayroll::CalculationError => e
           render json: { errors: [ e.message ] }, status: :unprocessable_entity
         end
 
@@ -138,12 +140,22 @@ module Api
           attrs.delete(:pay_rate)
           manual_change = HoursSources::Write.manual_change?(@payroll_item, regular: attrs[:hours_worked],
             overtime: attrs[:overtime_hours], allocations: wage_rate_hours)
+          kept_saved_hours = false
           if manual_change
             unless hours_source_write.accept?(@payroll_item, source: "manual")
+              kept_saved_hours = true
               attrs.except!(:hours_worked, :overtime_hours)
               wage_rate_hours = nil
             end
           end
+          touched_fields = worksheet_touched_fields
+          holiday_or_pto_changed = %w[holiday_hours pto_hours].any? do |field|
+            attrs.key?(field.to_sym) && attrs[field.to_sym].to_d != saved_hours[field].to_d
+          end
+          if kept_saved_hours && !holiday_or_pto_changed
+            touched_fields -= PayPeriodWorksheetDrafts::HOURS_FIELDS
+          end
+          preserve_worksheet_draft!(@payroll_item.employee_id, touched_fields)
           apply_wage_rate_hours(@payroll_item, wage_rate_hours, @payroll_item.employee) if wage_rate_hours.present?
           sync_pay_rate_from_employee(@payroll_item, @payroll_item.employee) unless wage_rate_hours.present?
           changed_hours = saved_hours.keys.select { |field| attrs.key?(field.to_sym) && attrs[field.to_sym].to_d != saved_hours[field].to_d }
@@ -211,7 +223,8 @@ module Api
           else
             render json: { errors: @payroll_item.errors.full_messages }, status: :unprocessable_entity
           end
-        rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique, ArgumentError => e
+        rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique, ArgumentError,
+          ::CertifiedPayroll::RateResolver::Error, ::CertifiedPayroll::CalculationError => e
           render json: { errors: [ e.message ] }, status: :unprocessable_entity
         end
 
@@ -225,6 +238,8 @@ module Api
           if (resolution = @payroll_item.status_removal_resolution)
             return render json: { errors: [ resolution ] }, status: :unprocessable_entity
           end
+          # Removing the row ends every saved draft edit for that employee.
+          preserve_worksheet_draft!(@payroll_item.employee_id, PayPeriodWorksheetDrafts::ALL_FIELDS)
 
           ActiveRecord::Base.transaction(requires_new: true) do
             PayPeriodExcludedEmployee.create_or_find_by!(
@@ -234,13 +249,27 @@ module Api
               exclusion.excluded_by = current_user
               exclusion.reason = "Removed from pay period"
             end
-            @payroll_item.destroy!
+            # Invalidate an approval before the paycheck (and its frozen loan
+            # schedule lines) is removed.
             invalidate_prior_calculation!("A payroll employee row was removed after calculation.")
+            @payroll_item.destroy!
           end
 
           head :no_content
         rescue ActiveRecord::DeleteRestrictionError, ActiveRecord::RecordInvalid, ActiveRecord::RecordNotDestroyed => e
           render json: { errors: [ @payroll_item.status_removal_resolution || e.message ] }, status: :unprocessable_entity
+        end
+
+        # POST /api/v1/admin/pay_periods/:pay_period_id/payroll_items/:id/reset_certified_pay
+        # The only way to clear certified pay from a paycheck
+        # (docs/certified-payroll/CALCULATION_DESIGN.md §1.4 step 3): zeros its
+        # hours and pay, removes its certified lines and invalidates the run.
+        # Works with the certified switch on or off; ResetPay writes the audit row.
+        def reset_certified_pay
+          item = ::CertifiedPayroll::ResetPay.call!(payroll_item: @payroll_item, actor: current_user, reason: params[:reason])
+          render json: { payroll_item: payroll_item_json(item) }
+        rescue ::CertifiedPayroll::ResetPay::Invalid => e
+          render json: { errors: [ e.message ] }, status: :unprocessable_entity
         end
 
         # POST /api/v1/admin/pay_periods/:pay_period_id/payroll_items/:id/recalculate
@@ -249,6 +278,7 @@ module Api
             return render json: { error: "Cannot modify a committed pay period" }, status: :unprocessable_entity
           end
           @payroll_item.reload
+          preserve_worksheet_draft!(@payroll_item.employee_id, [])
           PayrollCorrectionPayBasisGuard.validate!(@payroll_item)
 
           sync_pay_rate_from_employee(@payroll_item, @payroll_item.employee)
@@ -257,7 +287,8 @@ module Api
           calculate_with_timekeeping!(@payroll_item)
           invalidate_prior_calculation!("A payroll employee row was recalculated outside the full payroll calculation.")
           render json: { payroll_item: payroll_item_json(@payroll_item) }
-        rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique, ArgumentError => e
+        rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique, ArgumentError,
+          ::CertifiedPayroll::RateResolver::Error, ::CertifiedPayroll::CalculationError => e
           render json: { errors: [ e.message ] }, status: :unprocessable_entity
         end
 
@@ -385,8 +416,30 @@ module Api
           Current.domain_audit_recorded = previous_domain_audit
         end
 
+        # Draft fields each single-item edit writes, for the B-06 overlap check.
+        WORKSHEET_DRAFT_FIELD_INPUTS = {
+          "hours" => %w[hours_worked overtime_hours holiday_hours pto_hours wage_rate_hours],
+          "salary_override" => %w[salary_override],
+          "bonus" => %w[bonus],
+          "tips" => %w[reported_tips],
+          "tips_paid_out" => %w[tips_paid_out],
+          "payroll_field_inputs" => %w[payroll_field_entries]
+        }.freeze
+
+        def worksheet_touched_fields
+          submitted = params.fetch(:payroll_item, {}).keys.map(&:to_s)
+          WORKSHEET_DRAFT_FIELD_INPUTS.select { |_field, inputs| submitted.intersect?(inputs) }.keys
+        end
+
+        # Any later 4xx rolls this back with the edit (see the lock below).
+        def preserve_worksheet_draft!(employee_id, fields)
+          touched = fields == PayPeriodWorksheetDrafts::ALL_FIELDS || fields.any? ? { employee_id => fields } : {}
+          @worksheet_drafts.preserve_through_change!(touched: touched, expectation: PayPeriodWorksheetDrafts.expectation(params))
+        end
+
         def with_financial_pay_period_lock
-          @pay_period.with_financial_lock(requires_new: true) do
+          PayPeriodWorksheetDrafts.with_lock(@pay_period, actor: current_user, requires_new: true) do |drafts|
+            @worksheet_drafts = drafts
             yield
             # Actions render calculation errors locally. Roll back the input
             # save too, so failed recalculation cannot leave old totals behind.
@@ -408,6 +461,7 @@ module Api
         end
 
         def calculate_with_timekeeping!(payroll_item, prepared_timekeeping: nil)
+          PayrollFrozenLines.release!(@pay_period, reason: "A payroll employee row was recalculated after approval.")
           PayrollItem.transaction(requires_new: true) do
             PayrollWageRateInput.prepare_for_recalculation!(payroll_item, @pay_period)
             if prepared_timekeeping
@@ -650,6 +704,8 @@ module Api
           json = {
             id: item.id,
             payroll_included: item.payroll_included?,
+            # Regular and overtime hours came from certified hours (CALCULATION_DESIGN.md §1.4).
+            certified_hours: item.certified_calculated_at.present?,
             employee_id: item.employee_id,
             employee_name: item.employee_full_name,
             contractor_pay_type: item.employee&.contractor_pay_type,
@@ -723,6 +779,7 @@ module Api
           }
 
           if detailed
+            json[:certified_hours_entered] = CertifiedPayrollTimeEntry.where(pay_period_id: item.pay_period_id, employee_id: item.employee_id).exists?
             json[:pay_rate_explanation] = PayrollCompensationImpact.explanation(item, period: @pay_period)
             json[:check_status] = item.check_status
             confirmation = item.direct_deposit_payment_confirmation
@@ -756,8 +813,11 @@ module Api
           end
           payroll_item.wage_rate_hours = PayrollWageRateInput.normalize(payroll_item: payroll_item, entries: wage_rate_hours)
           entries = payroll_item.wage_rate_hours
-          payroll_item.hours_worked = entries.sum { |entry| entry["regular_hours"].to_f }
-          payroll_item.overtime_hours = entries.sum { |entry| entry["overtime_hours"].to_f }
+          # A certified paycheck's scalar hours come from certified lines (CALCULATION_DESIGN.md §1.4 step 2).
+          unless payroll_item.certified_calculated_at.present?
+            payroll_item.hours_worked = entries.sum { |entry| entry["regular_hours"].to_f }
+            payroll_item.overtime_hours = entries.sum { |entry| entry["overtime_hours"].to_f }
+          end
           payroll_item.holiday_hours = entries.sum { |entry| entry["holiday_hours"].to_f }
           payroll_item.pto_hours = entries.sum { |entry| entry["pto_hours"].to_f }
 

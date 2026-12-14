@@ -4,8 +4,9 @@ module Api
   module V1
     module Admin
       # A company's scheduled clocking rules and hours alert thresholds
-      # (p3.02, #875). Phone clock must be on, which only a demo company can
-      # switch on; otherwise both actions answer 404.
+      # (p3.02, #875). Demo-only (Timekeeping::ClockRules.available?) even
+      # where Phone clock is open for a real company; otherwise both actions
+      # answer 404.
       class TimekeepingClockRulesController < BaseController
         include RecentVerification
 
@@ -41,13 +42,13 @@ module Api
         end
 
         def require_module_enabled!
-          return if ModuleSwitch.on?(current_company, Timekeeping::PhoneClock::SWITCH_KEY)
+          return if Timekeeping::ClockRules.available?(current_company)
 
           render_module_switched_off
         end
 
         def render_module_switched_off
-          render json: { code: "module_switched_off", error: "Phone clock is switched off for this company." }, status: :not_found
+          render json: { code: "module_switched_off", error: "Clock rules are switched off for this company." }, status: :not_found
         end
 
         def render_error(error)

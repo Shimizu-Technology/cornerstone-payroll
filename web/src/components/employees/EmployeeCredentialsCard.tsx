@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -171,7 +172,7 @@ function CredentialForm({
   onCancel: () => void;
 }) {
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const { notify } = useFeedback();
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -179,7 +180,6 @@ function CredentialForm({
     const typeId = fixedTypeId ?? Number(form.get('company_credential_type_id'));
     const docRaw = String(form.get('client_document_id') ?? '').trim();
     setSaving(true);
-    setError('');
     try {
       await credentialsApi.createEmployeeCredential(audience, companyId, employeeId, {
         company_credential_type_id: typeId,
@@ -192,9 +192,10 @@ function CredentialForm({
         verify: form.get('verify') === 'on',
         note: String(form.get('note') ?? '').trim() || null,
       });
+      notify({ tone: 'success', message: replacesCredentialId ? 'Credential renewed.' : 'Credential saved.' });
       onSaved();
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : 'The credential could not be saved.');
+      notify({ tone: 'error', message: problem instanceof Error ? problem.message : 'The credential could not be saved.' });
     } finally {
       setSaving(false);
     }
@@ -267,7 +268,6 @@ function CredentialForm({
             className="mt-1 block w-full rounded-md border border-neutral-300 bg-white p-2 text-base"
           />
         </label>
-        {error && <Alert role="alert" tone="error">{error}</Alert>}
         <div className="flex flex-wrap gap-2">
           <Button type="submit" className="min-h-11">
             {saving ? 'Saving…' : replacesCredentialId ? 'Save renewal' : 'Save credential'}
@@ -291,9 +291,9 @@ function CredentialRow({ credential, audience, companyId, employeeId, guamToday,
   onSaved: () => void;
 }) {
   const [mode, setMode] = useState<'none' | 'renew' | 'state'>('none');
+  const { notify } = useFeedback();
   const [targetState, setTargetState] = useState<'waived' | 'inactive'>('inactive');
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
 
   const ownerLabel = credential.owner_party === 'cornerstone'
     ? 'Cornerstone'
@@ -301,12 +301,12 @@ function CredentialRow({ credential, audience, companyId, employeeId, guamToday,
 
   async function verifyNow() {
     setSaving(true);
-    setError('');
     try {
       await credentialsApi.updateEmployeeCredential(audience, companyId, employeeId, credential.id, { verify: true });
+      notify({ tone: 'success', message: 'Credential verified.' });
       onSaved();
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : 'Could not verify credential.');
+      notify({ tone: 'error', message: problem instanceof Error ? problem.message : 'Could not verify credential.' });
     } finally {
       setSaving(false);
     }
@@ -316,16 +316,16 @@ function CredentialRow({ credential, audience, companyId, employeeId, guamToday,
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     setSaving(true);
-    setError('');
     try {
       await credentialsApi.updateEmployeeCredential(audience, companyId, employeeId, credential.id, {
         state: targetState,
         state_reason: String(form.get('state_reason') ?? '').trim(),
       });
       setMode('none');
+      notify({ tone: 'success', message: 'Credential status updated.' });
       onSaved();
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : 'Could not update credential state.');
+      notify({ tone: 'error', message: problem instanceof Error ? problem.message : 'Could not update credential state.' });
     } finally {
       setSaving(false);
     }
@@ -426,8 +426,6 @@ function CredentialRow({ credential, audience, companyId, employeeId, guamToday,
         )}
       </div>
 
-      {error && mode === 'none' && <Alert role="alert" tone="error">{error}</Alert>}
-
       {credential.writable && mode === 'renew' && (
         <CredentialForm
           title={`Renew ${credential.credential_type_name}`}
@@ -457,7 +455,6 @@ function CredentialRow({ credential, audience, companyId, employeeId, guamToday,
               required
               maxLength={500}
             />
-            {error && <Alert role="alert" tone="error">{error}</Alert>}
             <div className="flex flex-wrap gap-2">
               <Button type="submit" className="min-h-11">
                 {saving ? 'Saving…' : targetState === 'waived' ? 'Confirm waiver' : 'Confirm inactive'}
@@ -466,7 +463,7 @@ function CredentialRow({ credential, audience, companyId, employeeId, guamToday,
                 type="button"
                 variant="outline"
                 className="min-h-11"
-                onClick={() => { setMode('none'); setError(''); }}
+                onClick={() => { setMode('none'); }}
               >
                 Cancel
               </Button>

@@ -14,6 +14,13 @@ module Timekeeping
     #   -> Phone clock switch (FOR SHARE) + practice-company check + authorize
     #   -> refresh ledger (FOR UPDATE) -> choices (FOR UPDATE, ascending id)
     # which is the order a clock-in takes, so the two never deadlock.
+    #
+    # source: which list this refresh mirrors, SOURCE (Cornerstone Tax's
+    # feed) or NATIVE_SOURCE (the organization's Tax Practice records, from
+    # NativeFeed, p4.05). Under the locks it must still be the list the
+    # company reads (PracticeChoices.source_for), so Cornerstone Tax's feed
+    # never writes over a company whose Tax Practice timekeeping master is
+    # on, and the reverse; otherwise SourceChanged and nothing is written.
     class Sync
       Result = Data.define(:changed, :catalog_revision, :counts)
 
@@ -21,11 +28,15 @@ module Timekeeping
 
       # authorize: called with the locked company once the chain is held, for an
       # operator-triggered refresh to re-check the operator's access under it.
-      def initialize(company:, actor: nil, client: TaxWorkHours::ChoicesClient.new, authorize: nil)
+      # after_write: called inside the reconciliation transaction with the sync
+      # result and locked ledger so an operator audit row commits atomically.
+      def initialize(company:, actor: nil, client: TaxWorkHours::ChoicesClient.new, authorize: nil, after_write: nil, source: SOURCE)
         @company = company
+        @source = source
         @actor = actor
         @client = client
         @authorize = authorize
+        @after_write = after_write
       end
 
       # payload: a feed already fetched (the scheduled job fetches once for every
@@ -41,7 +52,7 @@ module Timekeeping
 
       private
 
-      attr_reader :company, :actor, :client, :authorize
+      attr_reader :company, :actor, :client, :authorize, :after_write, :source
 
       def fetch_feed
         client.fetch
@@ -63,6 +74,9 @@ module Timekeeping
 
           ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do
             raise NotPracticeCompany unless PracticeChoices.practice_company?(locked_company)
+            # Turning the Tax Practice timekeeping master on or off takes the
+            # organization row lock this chain already holds.
+            raise SourceChanged unless PracticeChoices.source_for(locked_company) == source
 
             authorize&.call(locked_company)
             yield locked_company
@@ -75,16 +89,18 @@ module Timekeeping
         revision = payload.fetch("catalog_revision")
         with_company_locks do |locked_company|
           ledger = lock_ledger!(locked_company, now)
-          existing = TimekeepingPracticeChoice.where(company_id: locked_company.id, source_instance: SOURCE).order(:id).lock.to_a
-          if ledger.status == "succeeded" && ledger.catalog_revision == revision && existing.any?
+          existing = TimekeepingPracticeChoice.where(company_id: locked_company.id, source_instance: source).order(:id).lock.to_a
+          result = if ledger.status == "succeeded" && ledger.catalog_revision == revision && existing.any?
             ledger.update!(last_attempted_at: now, last_succeeded_at: now, last_error_code: nil, last_error_message: nil, requested_by_user: actor)
-            next Result.new(changed: false, catalog_revision: revision, counts: ledger.counts)
+            Result.new(changed: false, catalog_revision: revision, counts: ledger.counts)
+          else
+            counts = upsert_all!(locked_company, payload, existing, revision, now)
+            ledger.update!(status: "succeeded", catalog_revision: revision, last_attempted_at: now, last_succeeded_at: now,
+                           last_error_code: nil, last_error_message: nil, counts: counts, requested_by_user: actor)
+            Result.new(changed: true, catalog_revision: revision, counts: counts)
           end
-
-          counts = upsert_all!(locked_company, payload, existing, revision, now)
-          ledger.update!(status: "succeeded", catalog_revision: revision, last_attempted_at: now, last_succeeded_at: now,
-                         last_error_code: nil, last_error_message: nil, counts: counts, requested_by_user: actor)
-          Result.new(changed: true, catalog_revision: revision, counts: counts)
+          after_write&.call(result, ledger)
+          result
         end
       end
 
@@ -134,7 +150,7 @@ module Timekeeping
           row.update!(attributes.merge(status_effective_at: effective, last_seen_revision: context[:revision], last_synced_at: now))
         else
           TimekeepingPracticeChoice.create!(attributes.merge(
-            company_id: context[:company].id, source_instance: SOURCE, kind: kind, source_id: source_id,
+            company_id: context[:company].id, source_instance: source, kind: kind, source_id: source_id,
             first_seen_revision: context[:revision], last_seen_revision: context[:revision], last_synced_at: now
           ))
           counts["added"] += 1
@@ -154,10 +170,10 @@ module Timekeeping
       # Locks the company's ledger row, creating it first when this is the
       # first refresh. Called inside the lock chain.
       def lock_ledger!(locked_company, now)
-        existing = TimekeepingPracticeChoiceSync.where(company_id: locked_company.id, source_instance: SOURCE).lock.first
+        existing = TimekeepingPracticeChoiceSync.where(company_id: locked_company.id, source_instance: source).lock.first
         return existing if existing
 
-        TimekeepingPracticeChoiceSync.create_or_find_by!(company_id: locked_company.id, source_instance: SOURCE) do |ledger|
+        TimekeepingPracticeChoiceSync.create_or_find_by!(company_id: locked_company.id, source_instance: source) do |ledger|
           ledger.status = "failed"
           ledger.last_attempted_at = now
         end.tap(&:lock!)
@@ -173,7 +189,7 @@ module Timekeeping
           ledger.update!(status: "failed", last_attempted_at: now, last_error_code: error.code, last_error_message: error.message.truncate(500),
                          requested_by_user: actor)
         end
-      rescue ModuleSwitch::Off, NotPracticeCompany
+      rescue ModuleSwitch::Off, NotPracticeCompany, SourceChanged
         nil
       end
     end

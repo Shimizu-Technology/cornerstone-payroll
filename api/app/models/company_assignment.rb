@@ -78,9 +78,9 @@ class CompanyAssignment < ApplicationRecord
   end
 
   def user_cannot_be_tax_only
-    return unless user&.tax_only?
+    return unless user&.tax_only? || user&.tax_client?
 
-    errors.add(:user, "with tax_only role cannot be assigned to payroll companies")
+    errors.add(:user, "with #{user.role} role cannot be assigned to payroll companies")
   end
 
   # A time supervisor (#874) is granted only live or demo companies on its

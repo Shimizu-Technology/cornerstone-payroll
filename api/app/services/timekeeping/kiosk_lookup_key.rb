@@ -50,7 +50,7 @@ module Timekeeping
     # version an active credential's PIN lookup digest uses.
     def required_versions(now: Time.current)
       TenantScope.as_system(reason: "Check kiosk lookup key versions for production readiness") do
-        module_enabled = CompanyModuleSwitch.open.where(key: Timekeeping::Kiosk::SWITCH_KEY).exists?
+        module_enabled = ModuleSwitch.any_open?(Timekeeping::Kiosk::SWITCH_KEY)
         recent = TimekeepingKioskLockEvent.where(occurred_at: (now - 24.hours)..)
           .where.not(code_digest_key_version: nil)
           .distinct

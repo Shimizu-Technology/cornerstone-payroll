@@ -379,4 +379,21 @@ RSpec.describe StorageBackupService do
       expect(backup["docs/ten.pdf"][:data]).to eq("ten-bytes!")
     end
   end
+
+  describe "Tax Documents Vault keys (#973)" do
+    it "never copies quarantined or vault Tax files, even from a misconfigured shared bucket" do
+      primary_store = {
+        "paystubs/stub.pdf" => { data: "paystub", etag: %("#{Digest::MD5.hexdigest('paystub')}") },
+        "tax_quarantine/org/1/tax_returns/2/a/upload.pdf" => { data: "unscanned", etag: %("q") },
+        "tax_vault/org/1/tax_returns/2/b/w2.pdf" => { data: "clean", etag: %("v") }
+      }
+      backup_store = {}
+      primary_client, backup_client = make_in_memory_clients(primary_store: primary_store, backup_store: backup_store)
+
+      result = described_class.new(env: base_env, primary_client: primary_client, backup_client: backup_client).call
+
+      expect(result).to have_attributes(status: "succeeded", scanned_count: 1, copied_count: 1)
+      expect(backup_store.keys).to eq([ "paystubs/stub.pdf" ])
+    end
+  end
 end

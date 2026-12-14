@@ -120,13 +120,13 @@ export function TimecardImportModal({ open, onClose, payPeriodId, onImportComple
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
+    <div data-scroll-lock className="fixed inset-0 z-50 flex items-center justify-center">
       <div className="fixed inset-0 bg-black/50" onClick={handleClose} />
-      <div className="relative z-50 bg-white rounded-lg shadow-xl w-full max-w-4xl max-h-[90vh] overflow-hidden mx-4 flex flex-col">
+      <div role="dialog" aria-modal="true" aria-labelledby="timecard-import-title" className="relative z-50 bg-white rounded-lg shadow-xl w-full max-w-4xl max-h-[90dvh] overflow-hidden mx-4 flex flex-col">
         {/* Header */}
         <div className="border-b px-6 py-4 flex items-center justify-between shrink-0">
           <div>
-            <h3 className="text-lg font-semibold text-gray-900">Import from Timecard OCR</h3>
+            <h3 id="timecard-import-title" className="text-lg font-semibold text-gray-900">Import from Timecard OCR</h3>
             <p className="text-sm text-gray-500 mt-0.5">
               {step === 'upload' && 'Upload the CSV export from your Timecard OCR system'}
               {step === 'review' && 'Review and confirm employee mappings'}

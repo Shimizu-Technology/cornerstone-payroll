@@ -1,5 +1,6 @@
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
-import { useState, useEffect, useCallback } from 'react';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
+import { refreshWarning, useRunWithFeedback } from '@/components/ui/run-with-feedback';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { AlertCircle, ChevronDown, ChevronRight, CircleDollarSign, Link2, Plus, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -7,9 +8,10 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { controlClassName } from '@/components/ui/field-styles';
 import { Header } from '@/components/layout/Header';
+import { LoanScheduleDetailPanel } from '@/components/loans/LoanScheduleDetailPanel';
 import { employeeLoansApi, employeesApi } from '@/services/api';
 import { formatCurrency, formatDate } from '@/lib/utils';
-import type { EmployeeLoan, Employee, LoanSchedule, LoanTransaction } from '@/types';
+import type { EmployeeLoan, EmployeeLoanScheduleDetail, Employee, LoanDeductionSchedule, LoanSchedule, LoanTransaction } from '@/types';
 
 const guamToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Guam' }).format(new Date());
 
@@ -25,11 +27,14 @@ export default function EmployeeLoans() {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [loanSchedules, setLoanSchedules] = useState<LoanSchedule[]>([]);
   const [setupGaps, setSetupGaps] = useState<LoanSchedule[]>([]);
+  const [loanSchedulesEnabled, setLoanSchedulesEnabled] = useState(false);
+  const [canManageExceptions, setCanManageExceptions] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [expandedLoanId, setExpandedLoanId] = useState<number | null>(null);
   const [expandedLoan, setExpandedLoan] = useState<EmployeeLoan | null>(null);
+  const [expandedLoanSchedule, setExpandedLoanSchedule] = useState<EmployeeLoanScheduleDetail | null>(null);
   const [filterEmployee, setFilterEmployee] = useState<string>('');
   const [filterStatus, setFilterStatus] = useState<string>('active');
   const [formData, setFormData] = useState({
@@ -46,10 +51,13 @@ export default function EmployeeLoans() {
     balance_source: 'quickbooks' as EmployeeLoan['balance_source'],
     principal_amount_known: false,
     schedule_key: 'new',
+    deduction_schedule: 'every_payday' as LoanDeductionSchedule,
     notes: '',
   });
   const [formError, setFormError, formErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [paymentAmount, setPaymentAmount] = useState('');
+  const [applyPaymentToCarried, setApplyPaymentToCarried] = useState(true);
+  const [editDeductionSchedule, setEditDeductionSchedule] = useState<LoanDeductionSchedule>('every_payday');
   const [additionAmount, setAdditionAmount] = useState('');
   const [additionNotes, setAdditionNotes] = useState('');
   const [creatingLoan, setCreatingLoan] = useState(false);
@@ -58,20 +66,27 @@ export default function EmployeeLoans() {
   const [expandingId, setExpandingId] = useState<number | null>(null);
   const [loanActionId, setLoanActionId] = useState<number | null>(null);
   const [loanActionError, setLoanActionError, loanActionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
+  const run = useRunWithFeedback();
   const [stopReason, setStopReason] = useState('');
 
-  const loadLoans = useCallback(async () => {
+  // After a save, a failed reload rejects so the caller shows one "saved, reload"
+  // warning; the first page load keeps its own error and Try again.
+  const loadLoans = useCallback(async ({ afterSave = false, status = filterStatus }: { afterSave?: boolean; status?: string } = {}) => {
     setLoading(true);
     setLoadError(null);
     try {
       const params: Record<string, string | number> = {};
       if (filterEmployee) params.employee_id = parseInt(filterEmployee);
-      if (filterStatus) params.status = filterStatus;
+      if (status) params.status = status;
       const res = await employeeLoansApi.list(params);
       setLoans(res.loans);
       setLoanSchedules(res.loan_schedules || []);
       setSetupGaps(res.setup_gaps || []);
+      setLoanSchedulesEnabled(Boolean(res.loan_schedules_enabled));
+      setCanManageExceptions(Boolean(res.can_manage_loan_schedule_exceptions));
     } catch (error) {
+      if (afterSave) throw error;
       setLoadError(error instanceof Error ? error.message : 'Could not load employee loans');
     } finally {
       setLoading(false);
@@ -87,7 +102,15 @@ export default function EmployeeLoans() {
     }
   }, []);
 
-  useEffect(() => { loadLoans(); }, [loadLoans]);
+  // A save that moves the loan to another status filter loads that list itself.
+  const statusLoadedAfterSave = useRef<string | null>(null);
+  useEffect(() => {
+    if (statusLoadedAfterSave.current === filterStatus) {
+      statusLoadedAfterSave.current = null;
+      return;
+    }
+    loadLoans();
+  }, [filterStatus, loadLoans]);
   useEffect(() => { loadEmployees(); }, [loadEmployees]);
 
   const resetForm = () => setFormData({
@@ -104,16 +127,43 @@ export default function EmployeeLoans() {
     balance_source: 'quickbooks',
     principal_amount_known: false,
     schedule_key: 'new',
+    deduction_schedule: 'every_payday' as LoanDeductionSchedule,
     notes: '',
   });
 
-  const keepUpdatedLoanVisible = async (loan: EmployeeLoan) => {
-    setExpandedLoan(loan);
-    if (filterStatus && filterStatus !== loan.status) {
-      setFilterStatus(loan.status);
+  const loadLoanScheduleDetail = async (loan: EmployeeLoan, switchOnHint = loanSchedulesEnabled, afterSave = false) => {
+    const shouldLoad = switchOnHint || loan.deduction_schedule === 'second_payday_of_month' || Number(loan.carried_amount ?? 0) > 0;
+    if (!shouldLoad || typeof employeeLoansApi.getLoanSchedule !== 'function') {
+      setExpandedLoanSchedule(null);
       return;
     }
-    await loadLoans();
+    try {
+      const scheduleRes = await employeeLoansApi.getLoanSchedule(loan.id);
+      setExpandedLoanSchedule(scheduleRes.loan_schedule);
+      if (scheduleRes.loan_schedule.switch_on !== undefined) setLoanSchedulesEnabled(Boolean(scheduleRes.loan_schedule.switch_on));
+      if (scheduleRes.loan_schedule.can_manage !== undefined) setCanManageExceptions(Boolean(scheduleRes.loan_schedule.can_manage));
+    } catch (error) {
+      setExpandedLoanSchedule(null);
+      if (afterSave) throw error;
+    }
+  };
+
+  const keepUpdatedLoanVisible = async (loan: EmployeeLoan, scheduleDetail?: EmployeeLoanScheduleDetail | null) => {
+    setExpandedLoan(loan);
+    setEditDeductionSchedule(loan.deduction_schedule || 'every_payday');
+    setApplyPaymentToCarried(true);
+    if (scheduleDetail !== undefined) {
+      setExpandedLoanSchedule(scheduleDetail);
+    } else {
+      await loadLoanScheduleDetail(loan, loanSchedulesEnabled, true);
+    }
+    if (filterStatus && filterStatus !== loan.status) {
+      statusLoadedAfterSave.current = loan.status;
+      setFilterStatus(loan.status);
+      await loadLoans({ afterSave: true, status: loan.status });
+      return;
+    }
+    await loadLoans({ afterSave: true });
   };
 
   const beginGapSetup = (gap: LoanSchedule) => {
@@ -126,11 +176,12 @@ export default function EmployeeLoans() {
       opening_balance: '',
       payment_amount: gap.amount_type === 'fixed' && gap.amount ? String(gap.amount) : '',
       start_date: '',
-    first_deduction_date: '',
+      first_deduction_date: '',
       balance_as_of: guamToday(),
       balance_source: 'quickbooks',
       principal_amount_known: false,
       schedule_key: `${gap.kind}:${gap.id}`,
+      deduction_schedule: 'every_payday',
       notes: `Existing payroll deduction schedule: ${gap.label}.`,
     });
     setFormError(null);
@@ -143,16 +194,21 @@ export default function EmployeeLoans() {
     if (expandedLoanId === id) {
       setExpandedLoanId(null);
       setExpandedLoan(null);
+      setExpandedLoanSchedule(null);
       setStopReason('');
       return;
     }
     setExpandingId(id);
     setExpandedLoanId(id);
     setExpandedLoan(null);
+    setExpandedLoanSchedule(null);
     setStopReason('');
     try {
       const res = await employeeLoansApi.get(id);
       setExpandedLoan(res.loan);
+      setEditDeductionSchedule(res.loan.deduction_schedule || 'every_payday');
+      setApplyPaymentToCarried(true);
+      await loadLoanScheduleDetail(res.loan);
     } catch (error) {
       setExpandedLoanId(null);
       setLoadError(error instanceof Error ? error.message : 'Could not load loan details');
@@ -166,27 +222,29 @@ export default function EmployeeLoans() {
     const tracksBalance = formData.tracking_mode === 'balance_tracked';
     const isExistingBalance = formData.balance_setup_mode === 'existing_balance';
     if (!formData.employee_id || !formData.name.trim()) {
-      setFormError('Choose an employee and enter a deduction name.');
+      setFormError('Choose an Employee and enter a Deduction name.');
       return;
     }
     if (tracksBalance && isExistingBalance && (!formData.opening_balance || !formData.balance_as_of)) {
-      setFormError('Enter the confirmed balance and the date it was verified.');
+      setFormError('Enter the Confirmed opening balance and Balance verified as of date.');
       return;
     }
     if (tracksBalance && isExistingBalance && formData.principal_amount_known && !formData.original_amount) {
-      setFormError('Enter the original principal, or mark it as unknown.');
+      setFormError('Enter the Original principal, or turn off Original principal is known.');
       return;
     }
     if (tracksBalance && !isExistingBalance && !formData.original_amount) {
-      setFormError('Enter the original amount for the new loan.');
+      setFormError('Enter the Original loan amount.');
       return;
     }
     if (!tracksBalance && !formData.schedule_key) {
-      setFormError('Choose or create the payroll deduction schedule.');
+      setFormError('Choose an option under Payroll deduction schedule.');
       return;
     }
     if (formData.schedule_key && (!Number.isFinite(Number(formData.payment_amount)) || Number(formData.payment_amount) <= 0 || !formData.first_deduction_date)) {
-      setFormError('Enter the payment per payday and first deduction payday.');
+      setFormError(loanSchedulesEnabled
+        ? 'Enter the Amount taken each time and the First deduction on or after date.'
+        : 'Enter the Payment per payroll and the First deduction payday.');
       return;
     }
     const [scheduleKind, scheduleId] = formData.schedule_key.split(':');
@@ -208,8 +266,10 @@ export default function EmployeeLoans() {
         schedule_kind: scheduleKind ? scheduleKind as LoanSchedule['kind'] | 'new' : undefined,
         schedule_id: scheduleId ? parseInt(scheduleId, 10) : undefined,
         schedule_fingerprint: loanSchedules.find(schedule => schedule.employee_id === Number(formData.employee_id) && `${schedule.kind}:${schedule.id}` === formData.schedule_key)?.source_fingerprint,
+        ...(loanSchedulesEnabled && formData.schedule_key ? { deduction_schedule: formData.deduction_schedule } : {}),
         notes: formData.notes || undefined,
       });
+      notify({ tone: 'success', message: `${formData.name.trim() || (formData.tracking_mode === 'recurring_no_balance' ? 'Deduction' : 'Loan')} added.` });
       setShowForm(false);
       resetForm();
       await loadLoans();
@@ -220,18 +280,41 @@ export default function EmployeeLoans() {
     }
   };
 
-  const handleRecordPayment = async (loanId: number) => {
+  const handleRecordPayment = async (loan: EmployeeLoan) => {
     if (!paymentAmount) return;
     setRecordingPayment(true);
     setLoanActionError(null);
+    // The carry choice needs the switch; with it off the server applies the
+    // payment to the balance only, so send nothing (a true would be refused).
+    const offerCarry = loanSchedulesEnabled && Number(loan.carried_amount ?? 0) > 0;
     try {
-      const res = await employeeLoansApi.recordPayment(loanId, parseFloat(paymentAmount));
-      await keepUpdatedLoanVisible(res.loan);
+      const res = await employeeLoansApi.recordPayment(
+        loan.id,
+        parseFloat(paymentAmount),
+        undefined,
+        undefined,
+        offerCarry ? applyPaymentToCarried : undefined,
+      );
       setPaymentAmount('');
+      await keepUpdatedLoanVisible(res.loan).then(
+        () => notify({ tone: 'success', message: 'Payment recorded.' }),
+        () => notify({ tone: 'warning', message: refreshWarning('Payment recorded.') }),
+      );
     } catch (error) {
       setLoanActionError(error instanceof Error ? error.message : 'Could not record the payment');
     } finally {
       setRecordingPayment(false);
+    }
+  };
+
+  const handleWaiveCarry = async (loanId: number, amount: number, reason: string) => {
+    // Errors go back to the waiver form; a failed reload after the waiver is a warning.
+    const res = await employeeLoansApi.waiveScheduledCarry(loanId, amount, reason);
+    try {
+      await keepUpdatedLoanVisible(res.loan, res.loan_schedule);
+      notify({ tone: 'success', message: `Waived ${formatCurrency(amount)} of the carried amount.` });
+    } catch {
+      notify({ tone: 'warning', message: refreshWarning(`Waived ${formatCurrency(amount)} of the carried amount.`) });
     }
   };
 
@@ -244,6 +327,7 @@ export default function EmployeeLoans() {
       setExpandedLoan(res.loan);
       setAdditionAmount('');
       setAdditionNotes('');
+      notify({ tone: 'success', message: 'Added to the loan balance.' });
       loadLoans();
     } catch (error) {
       setLoanActionError(error instanceof Error ? error.message : 'Could not add to the loan balance');
@@ -267,7 +351,11 @@ export default function EmployeeLoans() {
     setLoanActionError(null);
     try {
       const res = await employeeLoansApi.markPaidOff(loan.id, undefined, 'Marked paid off from Employee Loans page');
-      await keepUpdatedLoanVisible(res.loan);
+      const paidOff = `${loan.name || 'Loan'} marked paid off.`;
+      await keepUpdatedLoanVisible(res.loan).then(
+        () => notify({ tone: 'success', message: paidOff }),
+        () => notify({ tone: 'warning', message: refreshWarning(paidOff) }),
+      );
     } catch (err) {
       setLoanActionError(err instanceof Error ? err.message : 'Failed to mark loan paid off');
     } finally {
@@ -283,32 +371,32 @@ export default function EmployeeLoans() {
 
     setLoanActionId(loan.id);
     setLoanActionError(null);
-    try {
-      const res = await employeeLoansApi.suspend(loan.id, 'Paused from Employee Loans page');
-      await keepUpdatedLoanVisible(res.loan);
-    } catch (err) {
-      setLoanActionError(err instanceof Error ? err.message : 'Failed to pause deduction');
-    } finally {
-      setLoanActionId(null);
-    }
+    const outcome = await run(() => employeeLoansApi.suspend(loan.id, 'Paused from Employee Loans page'), {
+      success: `${loan.name} paused. It won't be taken from paychecks until you resume it.`, error: 'Failed to pause deduction', silent: () => true,
+      refresh: res => keepUpdatedLoanVisible(res.loan),
+    });
+    if (!outcome.ok) setLoanActionError(outcome.message);
+    setLoanActionId(null);
   };
 
   const handleReactivate = async (loan: EmployeeLoan) => {
+    const carried = Number(loan.carried_amount ?? 0);
+    const carriedText = carried > 0
+      ? ` ${loan.name} has ${formatCurrency(carried)} carried from earlier paydays.${loanSchedulesEnabled ? ' It is added to the next scheduled deduction.' : ''}`
+      : '';
     const confirmed = window.confirm(
-      `Resume ${loan.employee_name}'s ${loan.name}? It may be deducted from future paychecks after recalculation.`
+      `Resume ${loan.employee_name}'s ${loan.name}? It may be deducted from future paychecks after recalculation.${carriedText}`
     );
     if (!confirmed) return;
 
     setLoanActionId(loan.id);
     setLoanActionError(null);
-    try {
-      const res = await employeeLoansApi.reactivate(loan.id, 'Resumed from Employee Loans page');
-      await keepUpdatedLoanVisible(res.loan);
-    } catch (err) {
-      setLoanActionError(err instanceof Error ? err.message : 'Failed to resume deduction');
-    } finally {
-      setLoanActionId(null);
-    }
+    const outcome = await run(() => employeeLoansApi.reactivate(loan.id, 'Resumed from Employee Loans page'), {
+      success: `${loan.name} resumed. It applies after the next recalculation.`, error: 'Failed to resume deduction', silent: () => true,
+      refresh: res => keepUpdatedLoanVisible(res.loan),
+    });
+    if (!outcome.ok) setLoanActionError(outcome.message);
+    setLoanActionId(null);
   };
 
   const handleStop = async (loan: EmployeeLoan) => {
@@ -320,15 +408,12 @@ export default function EmployeeLoans() {
 
     setLoanActionId(loan.id);
     setLoanActionError(null);
-    try {
-      const res = await employeeLoansApi.stop(loan.id, stopReason.trim());
-      await keepUpdatedLoanVisible(res.loan);
-      setStopReason('');
-    } catch (err) {
-      setLoanActionError(err instanceof Error ? err.message : 'Failed to stop deduction');
-    } finally {
-      setLoanActionId(null);
-    }
+    const outcome = await run(() => employeeLoansApi.stop(loan.id, stopReason.trim()), {
+      success: `${loan.name} stopped permanently. Its history is kept.`, error: 'Failed to stop deduction', silent: () => true,
+      refresh: async res => { setStopReason(''); await keepUpdatedLoanVisible(res.loan); },
+    });
+    if (!outcome.ok) setLoanActionError(outcome.message);
+    setLoanActionId(null);
   };
 
   const handleDeleteLoan = async (loan: EmployeeLoan) => {
@@ -342,6 +427,7 @@ export default function EmployeeLoans() {
     setLoanActionError(null);
     try {
       await employeeLoansApi.delete(loan.id);
+      notify({ tone: 'success', message: `${loan.name || (recordLabel === 'loan' ? 'Loan' : 'Deduction')} deleted.` });
       setExpandedLoanId(null);
       setExpandedLoan(null);
       await loadLoans();
@@ -360,7 +446,7 @@ export default function EmployeeLoans() {
   return (
     <>
       <Header
-        title="Loans & Recurring Deductions"
+        title="Loans & deductions"
         description="Track installment balances and open-ended payroll deductions"
         actions={
           <Button onClick={() => {
@@ -452,7 +538,7 @@ export default function EmployeeLoans() {
               </label>
               <label className="space-y-1.5 text-sm font-semibold text-neutral-800">
                 Payroll deduction schedule
-                <select className={controlClassName('font-normal')} value={formData.schedule_key} onChange={e => setFormData(p => ({ ...p, schedule_key: e.target.value }))} disabled={!formData.employee_id}>
+                <select className={controlClassName('font-normal')} value={formData.schedule_key} onChange={e => { const scheduleKey = e.target.value; setFormData(p => ({ ...p, schedule_key: scheduleKey, ...(scheduleKey ? {} : { deduction_schedule: 'every_payday' as LoanDeductionSchedule }) })); }} disabled={!formData.employee_id}>
                   <option value="new">Create a payroll repayment schedule</option>
                   {formData.tracking_mode === 'balance_tracked' && <option value="">Track balance only — no payroll deductions</option>}
                   {selectedEmployeeSchedules.map((schedule) => (
@@ -461,9 +547,41 @@ export default function EmployeeLoans() {
                 </select>
               </label>
               {formData.schedule_key.startsWith('recurring_adjustment:') && <p className="text-sm text-neutral-600 md:col-span-2">This replaces the old free-text deduction with a named ledger schedule, so it is not deducted twice.</p>}
+              {loanSchedulesEnabled && formData.schedule_key && (
+                <fieldset className="space-y-2 md:col-span-2">
+                  <legend className="text-sm font-semibold text-neutral-800">When to deduct</legend>
+                  <div className="flex flex-wrap gap-4">
+                    <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-neutral-800">
+                      <input
+                        type="radio"
+                        name="create_deduction_schedule"
+                        value="every_payday"
+                        checked={formData.deduction_schedule === 'every_payday'}
+                        onChange={() => setFormData(p => ({ ...p, deduction_schedule: 'every_payday' }))}
+                      />
+                      Every payday
+                    </label>
+                    <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-neutral-800">
+                      <input
+                        type="radio"
+                        name="create_deduction_schedule"
+                        value="second_payday_of_month"
+                        checked={formData.deduction_schedule === 'second_payday_of_month'}
+                        onChange={() => setFormData(p => ({ ...p, deduction_schedule: 'second_payday_of_month' }))}
+                      />
+                      Second payday of each month
+                    </label>
+                  </div>
+                </fieldset>
+              )}
               <label className="space-y-1.5 text-sm font-semibold text-neutral-800">
-                Payment per payroll
+                {loanSchedulesEnabled ? 'Amount taken each time' : 'Payment per payroll'}
                 <Input name="payment_amount" placeholder="$0.00" type="text" inputMode="decimal" value={formData.payment_amount} onChange={e => setFormData(p => ({ ...p, payment_amount: e.target.value }))} />
+                {loanSchedulesEnabled && formData.deduction_schedule === 'second_payday_of_month' && (
+                  <span className="block text-xs font-normal text-neutral-600">
+                    Taken once a month: on the second payday, or the only payday if a month has one.
+                  </span>
+                )}
               </label>
               {formData.tracking_mode === 'balance_tracked' && (formData.balance_setup_mode === 'existing_balance' ? (
                 <>
@@ -496,7 +614,7 @@ export default function EmployeeLoans() {
                   <label className="space-y-1.5 text-sm font-semibold text-neutral-800">Loan start date<Input type="date" value={formData.start_date} onChange={e => setFormData(p => ({ ...p, start_date: e.target.value }))} /></label>
                 </>
               ))}
-              {formData.schedule_key && <label className="space-y-1.5 text-sm font-semibold text-neutral-800">First deduction payday<Input type="date" value={formData.first_deduction_date} onChange={e => setFormData(p => ({ ...p, first_deduction_date: e.target.value }))} /><span className="block text-xs font-normal text-neutral-600">{formData.tracking_mode === 'balance_tracked' ? 'Deduct each payday, cap the final payment at the remaining balance, then stop automatically.' : 'Deduct each payday until an authorized person pauses or stops it.'}</span></label>}
+              {formData.schedule_key && <label className="space-y-1.5 text-sm font-semibold text-neutral-800">{loanSchedulesEnabled ? 'First deduction on or after' : 'First deduction payday'}<Input type="date" value={formData.first_deduction_date} onChange={e => setFormData(p => ({ ...p, first_deduction_date: e.target.value }))} /><span className="block text-xs font-normal text-neutral-600">{loanSchedulesEnabled && formData.deduction_schedule === 'second_payday_of_month' ? (formData.tracking_mode === 'balance_tracked' ? 'Deduct on the second payday of each month, cap the final payment at the remaining balance, then stop automatically.' : 'Deduct on the second payday of each month until an authorized person pauses or stops it.') : formData.tracking_mode === 'balance_tracked' ? 'Deduct each payday, cap the final payment at the remaining balance, then stop automatically.' : 'Deduct each payday until an authorized person pauses or stops it.'}</span></label>}
               <label className="space-y-1.5 text-sm font-semibold text-neutral-800 md:col-span-2">Notes or verification reference (does not change deductions)<Input placeholder="Optional source detail" value={formData.notes} onChange={e => setFormData(p => ({ ...p, notes: e.target.value }))} /></label>
             </div>
             <p className="mt-3 text-xs leading-5 text-neutral-500">Every linked deduction is recorded only when payroll is committed. Recalculating never changes a balance or creates payment history.</p>
@@ -547,6 +665,12 @@ export default function EmployeeLoans() {
                       <span className="text-gray-700">{loan.name}</span>
                       <Badge variant="outline">{loan.tracking_mode === 'balance_tracked' ? 'Balance tracked' : 'No balance'}</Badge>
                       <Badge className={STATUS_COLORS[loan.status]}>{loan.status === 'paid_off' ? 'Paid off' : `${loan.status.charAt(0).toUpperCase()}${loan.status.slice(1)}`}</Badge>
+                      {loanSchedulesEnabled && loan.deduction_schedule === 'second_payday_of_month' && (
+                        <Badge variant="outline" className="border-indigo-200 bg-indigo-50 text-indigo-800">Second payday</Badge>
+                      )}
+                      {Number(loan.carried_amount ?? 0) > 0 && (
+                        <Badge variant="outline" className="border-amber-200 bg-amber-50 text-amber-800">Carried {fmt(Number(loan.carried_amount))}</Badge>
+                      )}
                     </div>
                     <div className="mt-2 grid grid-cols-1 gap-1 text-sm text-gray-500 sm:flex sm:flex-wrap sm:gap-x-6 sm:gap-y-1">
                       {loan.tracking_mode === 'balance_tracked' ? (
@@ -556,7 +680,7 @@ export default function EmployeeLoans() {
                           <span>Verified as of: {loan.balance_as_of ? formatDate(loan.balance_as_of) : '—'}</span>
                         </>
                       ) : <span className="font-semibold text-gray-900">No balance tracked — continues until stopped</span>}
-                      {loan.scheduled ? <span>{loan.schedule_active ? `${fmt(loan.payment_amount || 0)} each payday${loan.effective_first_deduction_date ? ` from ${formatDate(loan.effective_first_deduction_date)}` : ''}${loan.last_deduction_date ? ` through ${formatDate(loan.last_deduction_date)}${loan.tracking_mode === 'balance_tracked' ? ', or until paid' : ''}` : loan.tracking_mode === 'balance_tracked' ? ', until paid' : ', until stopped'}` : 'Payroll deductions stopped'}</span> : <span>Balance tracking only</span>}
+                      {loan.scheduled ? <span>{loan.schedule_active ? `${fmt(loan.payment_amount || 0)} ${loan.deduction_schedule === 'second_payday_of_month' ? 'on the second payday of each month' : 'each payday'}${loan.effective_first_deduction_date ? ` from ${formatDate(loan.effective_first_deduction_date)}` : ''}${loan.last_deduction_date ? ` through ${formatDate(loan.last_deduction_date)}${loan.tracking_mode === 'balance_tracked' ? ', or until paid' : ''}` : loan.tracking_mode === 'balance_tracked' ? ', until paid' : ', until stopped'}` : 'Payroll deductions stopped'}</span> : <span>Balance tracking only</span>}
                     </div>
                   </div>
                   <span className="text-gray-400">{expandedLoanId === loan.id ? <ChevronDown className="h-5 w-5" /> : <ChevronRight className="h-5 w-5" />}</span>
@@ -594,6 +718,21 @@ export default function EmployeeLoans() {
                       </div>
                     </div>
 
+                    {expandedLoan.notes && (
+                      <div className="mb-4 rounded-xl border border-neutral-200 bg-white px-4 py-3 text-sm" aria-label="Loan notes">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Notes</p>
+                        <p className="mt-1 whitespace-pre-wrap break-words text-neutral-800">{expandedLoan.notes}</p>
+                      </div>
+                    )}
+
+                    <LoanScheduleDetailPanel
+                      loan={expandedLoan}
+                      scheduleDetail={expandedLoanSchedule}
+                      loanSchedulesEnabled={loanSchedulesEnabled}
+                      canManageExceptions={canManageExceptions}
+                      onWaiveCarry={handleWaiveCarry}
+                    />
+
                     {expandedLoan.scheduled && !['paid_off', 'stopped'].includes(expandedLoan.status) && (
                       <form className="mb-4 flex flex-wrap items-end gap-3" onSubmit={async (event) => {
                         event.preventDefault();
@@ -601,16 +740,59 @@ export default function EmployeeLoans() {
                         setLoanActionId(loan.id);
                         setLoanActionError(null);
                         try {
-                          const result = await employeeLoansApi.update(loan.id, { payment_amount: Number(values.get('scheduled_payment')), first_deduction_date: String(values.get('first_payday')) });
+                          const result = await employeeLoansApi.update(loan.id, {
+                            payment_amount: Number(values.get('scheduled_payment')),
+                            first_deduction_date: String(values.get('first_payday')),
+                            ...(loanSchedulesEnabled ? { deduction_schedule: editDeductionSchedule } : {}),
+                          });
                           setExpandedLoan(result.loan);
+                          setEditDeductionSchedule(result.loan.deduction_schedule || 'every_payday');
+                          notify({ tone: 'success', message: 'Repayment schedule saved.' });
+                          await loadLoanScheduleDetail(result.loan);
                           await loadLoans();
                         } catch (error) {
                           setLoanActionError(error instanceof Error ? error.message : 'Could not update repayment schedule');
                         } finally { setLoanActionId(null); }
                       }}>
-                        <label className="text-sm font-medium">Payment each payday<Input name="scheduled_payment" type="number" min="0.01" step="0.01" required defaultValue={expandedLoan.payment_amount} /></label>
-                        <label className="text-sm font-medium">First deduction payday<Input name="first_payday" type="date" required defaultValue={expandedLoan.first_deduction_date || ''} /></label>
+                        {loanSchedulesEnabled && (
+                          <fieldset className="w-full space-y-1.5">
+                            <legend className="text-sm font-medium text-neutral-800">When to deduct</legend>
+                            <div className="flex flex-wrap gap-4">
+                              <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-neutral-800">
+                                <input
+                                  type="radio"
+                                  name={`edit_deduction_schedule_${loan.id}`}
+                                  value="every_payday"
+                                  checked={editDeductionSchedule === 'every_payday'}
+                                  onChange={() => setEditDeductionSchedule('every_payday')}
+                                />
+                                Every payday
+                              </label>
+                              <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-neutral-800">
+                                <input
+                                  type="radio"
+                                  name={`edit_deduction_schedule_${loan.id}`}
+                                  value="second_payday_of_month"
+                                  checked={editDeductionSchedule === 'second_payday_of_month'}
+                                  onChange={() => setEditDeductionSchedule('second_payday_of_month')}
+                                />
+                                Second payday of each month
+                              </label>
+                            </div>
+                          </fieldset>
+                        )}
+                        <label className="text-sm font-medium">
+                          {loanSchedulesEnabled ? 'Amount taken each time' : 'Payment each payday'}
+                          <Input name="scheduled_payment" type="number" min="0.01" step="0.01" required defaultValue={expandedLoan.payment_amount} />
+                        </label>
+                        <label className="text-sm font-medium">
+                          {loanSchedulesEnabled ? 'First deduction on or after' : 'First deduction payday'}
+                          <Input name="first_payday" type="date" required defaultValue={expandedLoan.first_deduction_date || ''} />
+                        </label>
                         <Button type="submit" disabled={loanActionId === loan.id}>Save repayment schedule</Button>
+                        {loanSchedulesEnabled && editDeductionSchedule === 'second_payday_of_month' && (
+                          <p className="w-full text-xs text-neutral-600">Taken once a month: on the second payday, or the only payday if a month has one.</p>
+                        )}
                         <p className="w-full text-xs text-neutral-600">Changes apply when editable payroll is recalculated. {expandedLoan.tracking_mode === 'balance_tracked' ? 'The final deduction is capped at the balance.' : 'This continues until it is paused or permanently stopped.'}</p>
                       </form>
                     )}
@@ -651,11 +833,31 @@ export default function EmployeeLoans() {
                     {/* Quick Actions */}
                     {loan.status === 'active' && (
                       <div className="mb-4 grid grid-cols-1 gap-3 lg:flex lg:flex-wrap lg:gap-4">
-                        <div className="grid grid-cols-1 gap-2 sm:flex sm:items-center">
-                          <Input className="sm:w-32" type="text" inputMode="decimal" aria-label="Payment amount" placeholder="Payment $" value={paymentAmount} onChange={e => setPaymentAmount(e.target.value)} />
-                          <Button onClick={() => handleRecordPayment(loan.id)} disabled={!paymentAmount || recordingPayment}>
-                            {recordingPayment ? 'Recording...' : expandedLoan.tracking_mode === 'balance_tracked' ? 'Record Payment' : 'Record Manual Deduction'}
-                          </Button>
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-1 gap-2 sm:flex sm:items-center">
+                            <Input className="sm:w-32" type="text" inputMode="decimal" aria-label="Payment amount" placeholder="Payment $" value={paymentAmount} onChange={e => setPaymentAmount(e.target.value)} />
+                            <Button onClick={() => handleRecordPayment(expandedLoan)} disabled={!paymentAmount || recordingPayment}>
+                              {recordingPayment ? 'Recording...' : expandedLoan.tracking_mode === 'balance_tracked' ? 'Record Payment' : 'Record Manual Deduction'}
+                            </Button>
+                          </div>
+                          {loanSchedulesEnabled && Number(expandedLoan.carried_amount ?? 0) > 0 && (
+                            <div className="space-y-1">
+                              <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm font-medium text-neutral-800">
+                                <input
+                                  type="checkbox"
+                                  className="h-4 w-4 rounded border-neutral-300 text-primary-700"
+                                  checked={applyPaymentToCarried}
+                                  onChange={e => setApplyPaymentToCarried(e.target.checked)}
+                                />
+                                Apply to carried amount (up to {fmt(Number(expandedLoan.carried_amount))})
+                              </label>
+                              {!applyPaymentToCarried && expandedLoan.tracking_mode === 'balance_tracked' && (
+                                <p className="text-xs text-neutral-600">
+                                  If the new balance drops below the carried amount, the difference is still applied to the carry so carried never exceeds the remaining balance.
+                                </p>
+                              )}
+                            </div>
+                          )}
                         </div>
                         {expandedLoan.tracking_mode === 'balance_tracked' && <div className="grid grid-cols-1 gap-2 sm:flex sm:items-center">
                           <Input className="sm:w-32" type="text" inputMode="decimal" aria-label="Addition amount" placeholder="Addition $" value={additionAmount} onChange={e => setAdditionAmount(e.target.value)} />

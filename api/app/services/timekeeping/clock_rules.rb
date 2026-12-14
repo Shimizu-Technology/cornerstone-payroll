@@ -18,8 +18,9 @@ module Timekeeping
   #   informational. It never changes pay or overtime.
   #
   # The kiosk follows the scheduled clocking rules once either is set.
-  # Everything here sits behind Phone clock, which only a demo company can
-  # switch on.
+  # Everything here is demo-only (available?) until Phase 3 acceptance, even
+  # where Phone clock is open for a real company: there, no rule is enforced
+  # and no alert or category switch is shown, whatever rows exist.
   module ClockRules
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
 
@@ -45,7 +46,18 @@ module Timekeeping
 
     module_function
 
+    # Dark gate (#875), like Timekeeping::LeaveRequests.available?: a live
+    # demo company, not a practice copy, with the phone clock switch open.
+    def available?(company)
+      company.is_a?(Company) && company.demo? && company.active? && company.operating? &&
+        !company.practice_copy? && ModuleSwitch.on?(company, SWITCH_KEY)
+    end
+
+    # The rules in force. Off (DEFAULT) wherever the feature isn't available,
+    # so a saved row never changes how a real company clocks.
     def for(company)
+      return DEFAULT unless available?(company)
+
       row = TimekeepingClockRule.includes(:updated_by_user).find_by(company_id: company.id)
       row ? value_of(row) : DEFAULT
     end
@@ -148,7 +160,7 @@ module Timekeeping
     end
 
     def require_phone_clock!(company)
-      raise ModuleSwitch::Off, "This module is off" unless ModuleSwitch.on?(company, SWITCH_KEY)
+      raise ModuleSwitch::Off, "Clock rules are off for this company" unless available?(company)
     end
 
     def lock_row!(company)

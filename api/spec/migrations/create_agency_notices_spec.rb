@@ -6,6 +6,7 @@ require Rails.root.join("db/migrate/20261205170100_protect_agency_notice_retaine
 require Rails.root.join("db/migrate/20261206020100_protect_form_941x_retained_documents")
 require Rails.root.join("db/migrate/20261206030100_protect_w2c_retained_documents")
 require Rails.root.join("db/migrate/20261206120000_add_amendment_links_to_agency_notices")
+require Rails.root.join("db/migrate/20261207060100_protect_fulfillment_step_proof_documents")
 
 RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl do
   self.use_transactional_tests = false
@@ -15,6 +16,7 @@ RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl
   let(:form_941x_retention_migration) { ProtectForm941xRetainedDocuments.new }
   let(:w2c_protect_migration) { ProtectW2cRetainedDocuments.new }
   let(:amendment_links_migration) { AddAmendmentLinksToAgencyNotices.new }
+  let(:fulfillment_protect_migration) { ProtectFulfillmentStepProofDocuments.new }
 
   def run_transactional(migration, direction)
     ApplicationRecord.transaction do
@@ -28,6 +30,7 @@ RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl
     run_transactional(protect_migration, :up)
     restore_form_941x_retention!
     restore_w2c_retention!
+    restore_fulfillment_retention!
     restore_amendment_links!
     AgencyNotice.reset_column_information
   end
@@ -45,6 +48,12 @@ RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl
     return unless ApplicationRecord.connection.table_exists?(:w2c_correction_batches)
 
     run_transactional(w2c_protect_migration, :up)
+  end
+
+  def restore_fulfillment_retention!
+    return unless ApplicationRecord.connection.table_exists?(:pay_period_fulfillment_steps)
+
+    run_transactional(fulfillment_protect_migration, :up)
   end
 
   def restore_amendment_links!
@@ -97,6 +106,7 @@ RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl
 
     # Roll down 20261206120000, 20261206030100, and 20261206020100, then BOTH 20261205170100 and 20261205170000 so agency_notices is dropped
     run_transactional(amendment_links_migration, :down) if ApplicationRecord.connection.column_exists?(:agency_notices, :linked_w2c_batch_id)
+    run_transactional(fulfillment_protect_migration, :down) if ApplicationRecord.connection.table_exists?(:pay_period_fulfillment_steps)
     run_transactional(w2c_protect_migration, :down) if ApplicationRecord.connection.table_exists?(:w2c_correction_batches)
     run_transactional(form_941x_retention_migration, :down) if ApplicationRecord.connection.table_exists?(:form_941x_corrections)
     run_transactional(protect_migration, :down)
@@ -122,6 +132,7 @@ RSpec.describe "Agency notices migrations rollback and demo-revert safety", :ddl
     run_transactional(protect_migration, :up)
     restore_form_941x_retention!
     restore_w2c_retention!
+    restore_fulfillment_retention!
     restore_amendment_links!
     expect(DatabaseIntegrity.verify!).to be(true)
   ensure

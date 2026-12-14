@@ -82,23 +82,27 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
         assigned_by_user: org_admin,
         assigned_at: in_at - 1.hour
       )
-      TimekeepingShift.create!(
-        company: company,
-        clock_subject: subject,
-        module_switch: activation,
-        status: "completed",
-        entry_source: "phone",
-        clocked_in_at: in_at,
-        clocked_out_at: out_at,
-        clock_in_work_date: Date.new(2026, 12, 5),
-        clock_out_work_date: Date.new(2026, 12, 5),
-        workweek_started_on: Date.new(2026, 11, 29),
-        timezone: "Pacific/Guam",
-        worked_seconds: 28_800,
-        paid_break_seconds: 0,
-        unpaid_break_seconds: 0
-      )
+      completed_shift!(subject, activation, in_at, out_at)
     end
+  end
+
+  def completed_shift!(subject, activation, in_at, out_at)
+    TimekeepingShift.create!(
+      company: company,
+      clock_subject: subject,
+      module_switch: activation,
+      status: "completed",
+      entry_source: "phone",
+      clocked_in_at: in_at,
+      clocked_out_at: out_at,
+      clock_in_work_date: Date.new(2026, 12, 5),
+      clock_out_work_date: Date.new(2026, 12, 5),
+      workweek_started_on: Date.new(2026, 11, 29),
+      timezone: "Pacific/Guam",
+      worked_seconds: 28_800,
+      paid_break_seconds: 0,
+      unpaid_break_seconds: 0
+    )
   end
 
   def bounded_thread_value(thread, timeout: 15)
@@ -126,6 +130,61 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
       threads.size.times { barrier << true }
       threads.each { |t| t.join(2) }
     end
+  end
+
+  it "uses one archived audit group for concurrent first client decisions on distinct unassigned shifts" do
+    saved = ENV[DemoOutbound::ENV_KEY]
+    managers = [ reviewer_1, reviewer_2 ]
+    ENV[DemoOutbound::ENV_KEY] = managers.map(&:email).join(",")
+    managers.each { |user| user.update!(role: :client, client_access_level: "manager") }
+    ready = Queue.new
+    barrier = Queue.new
+    shifts = TenantScope.with_company(company.id) do
+      activation = ModuleSwitch.turn_on_for_demo!(company, Timekeeping::ShiftReview::SWITCH_KEY, actor: org_admin, expected_id: nil)
+      start = Time.zone.parse("2026-12-05 08:00:00 +10:00").utc
+      [ employee, create(:employee, company: company, department: nil) ].map do |worker|
+        subject = TimekeepingClockSubject.create!(company: company, employee: worker)
+        completed_shift!(subject, activation, start, start + 8.hours)
+      end
+    end
+    services = managers.map do
+      service = Timekeeping::ShiftReview.new(audience: :client)
+      allow(service).to receive(:unassigned_audit_group!).and_wrap_original do |original, *args|
+        ready << true
+        barrier.pop
+        original.call(*args)
+      end
+      service
+    end
+    threads = shifts.each_with_index.map do |shift, index|
+      Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          TenantScope.with_company(company.id) do
+            actor = managers.fetch(index)
+            service = services.fetch(index)
+            revision = service.shift_detail_payload(company: company, actor: actor, shift_id: shift.id).dig("shift", "source_revision")
+            service.decide_shift!(company: company, actor: actor, shift_id: shift.id, action_key: "client-#{shift.id}",
+              review_status: "approved", expected_correction_revision: 0, expected_decision_number: 0,
+              expected_revision_token: revision.fetch("revision_token"))
+          end
+        end
+      end
+    end
+    wait_for_ready!(ready: ready, threads: threads, barrier: barrier, count: 2)
+    2.times { barrier << true }
+    expect(threads.map { |thread| bounded_thread_value(thread).status_code }).to eq([ 201, 201 ])
+    TenantScope.with_company(company.id) do
+      group = TimekeepingReviewGroup.where(company: company).sole
+      expect(group).to be_archived
+      expect(group.code).to eq(TimekeepingReviewGroup::UNASSIGNED_AUDIT_CODE)
+      expect(TimekeepingShiftReviewDecision.where(company: company).pluck(:review_group_id)).to eq([ group.id, group.id ])
+      audit = AuditLog.where(company: company, action: "timekeeping_review_group#create_unassigned_audit_group").sole
+      expect(audit.actor_type).to eq("system_job")
+    end
+  ensure
+    2.times { barrier << true } if barrier
+    threads&.each { |thread| thread.join(2) }
+    ENV[DemoOutbound::ENV_KEY] = saved
   end
 
   it "serializes concurrent stale decisions so exactly one commits and the loser fails with stale_review_revision and zero mutation" do
@@ -199,8 +258,10 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
 
     # Thread 1 acquires the TimekeepingClockSubject FOR UPDATE fence (just as PhoneClock / ShiftReview writes do),
     # signals Thread 2 to enter decide_shift! (which blocks on the exact same subject row lock),
-    # inserts a same-workweek neighbor shift, and commits. Thread 2 then unblocks inside its locked
-    # transaction, sees the newly committed neighbor, and MUST fail with stale_review_revision.
+    # inserts a second same-day session that pushes the shared workday well past the 5-hour meal line
+    # (a neighbor that changes the shift's pay-relevant result), and commits. Thread 2 then unblocks
+    # inside its locked transaction, sees the newly committed neighbor, and MUST fail with
+    # stale_review_revision. (An ordinary session on another day no longer changes the token.)
     lock_acquired = Queue.new
     decision_started = Queue.new
     release_source = Queue.new
@@ -214,8 +275,8 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
             lock_acquired << true
             release_source.pop(timeout: 10)
 
-            in_at = Time.zone.parse("2026-12-03 08:00:00 +10:00").utc
-            out_at = Time.zone.parse("2026-12-03 16:00:00 +10:00").utc
+            in_at = Time.zone.parse("2026-12-05 17:00:00 +10:00").utc
+            out_at = Time.zone.parse("2026-12-05 19:00:00 +10:00").utc
             neighbor = TimekeepingShift.create!(
               company: company,
               clock_subject: locked_subject,
@@ -224,11 +285,11 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
               entry_source: "phone",
               clocked_in_at: in_at,
               clocked_out_at: out_at,
-              clock_in_work_date: Date.new(2026, 12, 3),
-              clock_out_work_date: Date.new(2026, 12, 3),
+              clock_in_work_date: Date.new(2026, 12, 5),
+              clock_out_work_date: Date.new(2026, 12, 5),
               workweek_started_on: Date.new(2026, 11, 29),
               timezone: "Pacific/Guam",
-              worked_seconds: 28_800,
+              worked_seconds: 7_200,
               paid_break_seconds: 0,
               unpaid_break_seconds: 0
             )

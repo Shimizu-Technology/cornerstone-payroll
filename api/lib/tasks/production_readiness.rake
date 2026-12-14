@@ -1,10 +1,12 @@
 # frozen_string_literal: true
 
-require_relative "../rls_task"
-
 namespace :production do
   desc "Fail unless production configuration and live durable dependencies are ready"
-  RlsTask.system readiness: :environment do
+  # No task-wide tenant scope: every check enters its own (ProductionReadiness
+  # scopes each one), and the encrypted data check reads Tax-isolated tables
+  # under TenantScope.as_tax_system, which can't nest inside Payroll's
+  # as_system (#971).
+  task readiness: :environment do
     report = ProductionReadiness.new.run(live: Rails.env.production?)
     report.checks.each do |check|
       puts "#{check.status}  #{check.name} (#{check.detail})"

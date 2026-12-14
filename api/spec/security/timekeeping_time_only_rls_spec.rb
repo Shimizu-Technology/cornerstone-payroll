@@ -46,7 +46,18 @@ RSpec.describe "Timekeeping time-only RLS isolation", :rls, type: :model do
         .to raise_error(ActiveRecord::StatementInvalid, /cannot be deleted/)
       expect { ActiveRecord::Base.transaction(requires_new: true) { grant.update_columns(user_id: admin_a.id) } }
         .to raise_error(ActiveRecord::StatementInvalid, /immutable/)
+      expect do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          grant.update_columns(status: "revoked", revoked_by_user_id: admin_a.id, revoked_at: Time.current, revocation_reason: nil)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /tk_time_only_grants_lifecycle_check/)
 
+      grant.reload
+      grant.assign_attributes(status: "revoked", revoked_by_user: admin_a, revoked_at: Time.current, revocation_reason: nil)
+      expect(grant).not_to be_valid
+      expect(grant.errors[:revocation_reason]).to be_present
+
+      grant.reload
       grant.update!(status: "revoked", revoked_by_user: admin_a, revoked_at: Time.current, revocation_reason: "Done")
       expect { ActiveRecord::Base.transaction(requires_new: true) { grant.update_columns(status: "active", revoked_at: nil, revoked_by_user_id: nil, revocation_reason: nil) } }
         .to raise_error(ActiveRecord::StatementInvalid, /cannot be modified or reactivated/)

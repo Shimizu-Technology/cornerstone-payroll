@@ -7,6 +7,7 @@ module Api
         include RecentVerification
 
         before_action :require_clock_access!
+        before_action :require_clock_rules_available!, only: :switch_category
         before_action :require_active_clock_worker!, only: %i[clock_in clock_out switch_category start_break end_break record_exception recover]
 
         rescue_from Timekeeping::PhoneClock::Error, with: :render_clock_error
@@ -25,7 +26,8 @@ module Api
             site_id: input["site_id"],
             work_category_id: input["work_category_id"],
             assignment_version: input["assignment_version"],
-            practice_choice: input["practice_choice"]
+            practice_choice: input["practice_choice"],
+            location: input["location"]
           )
           skip_default_audit_log!
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed
@@ -175,6 +177,12 @@ module Api
           end
 
           body_value.presence || header_value
+        end
+
+        # Category switches (p3.02) are demo-only, even where the phone clock
+        # is open for a real company.
+        def require_clock_rules_available!
+          module_switched_off unless Timekeeping::ClockRules.available?(@employee_link.company)
         end
 
         def module_switched_off

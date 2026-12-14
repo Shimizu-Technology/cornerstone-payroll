@@ -6,6 +6,11 @@ module Api
       include CompanyRlsScoped
       def index
         return render json: { error: "Not authenticated" }, status: :unauthorized unless current_user
+        # A Tax-only login has no Payroll company access at all (#970).
+        if current_user.tax_only? && !Current.view_as_grant
+          return render json: { error: "Payroll companies aren't available to Tax-only staff.", code: "tax_only_payroll_forbidden" },
+            status: :forbidden
+        end
 
         companies = Company.includes(:organization, :migration_source_company, :created_by).where(id: current_user.accessible_company_ids)
                            .yield_self { |scope| params[:active].present? ? scope.where(active: ActiveModel::Type::Boolean.new.cast(params[:active])) : scope }
@@ -35,6 +40,8 @@ module Api
         @w9_signed_form_uploads_company_ids = w9_signed_form_uploads_enabled_company_ids(companies)
         @hr_checklists_company_ids = hr_checklists_enabled_company_ids(companies)
         @form_941x_company_ids = form_941x_workspace_company_ids(companies)
+        @firm_ops_company_ids = firm_ops_enabled_company_ids(companies)
+        @time_menu_company_ids = time_menu_company_ids(companies)
 
         render json: {
           companies: companies.map do |company|
@@ -122,6 +129,16 @@ module Api
         summary[:w9_signed_form_uploads_enabled] = true if @w9_signed_form_uploads_company_ids&.include?(company.id)
         summary[:hr_checklists_enabled] = true if @hr_checklists_company_ids&.include?(company.id)
         summary[:form_941x_workspace_available] = true if @form_941x_company_ids&.include?(company.id)
+        summary[:firm_ops_enabled] = true if @firm_ops_company_ids&.include?(company.id)
+        if current_user.client?
+          summary[:manage_client_timekeeping] = Timekeeping::ClientAccess.available?(current_user, company, history: true)
+        end
+        if @time_menu_company_ids
+          summary[:timekeeping_used] = @time_menu_company_ids[:timekeeping].include?(company.id)
+          summary[:phone_clock_on] = @time_menu_company_ids[:phone_clock_on].include?(company.id)
+          summary[:timekeeping_practice_company] = @time_menu_company_ids[:practice].include?(company.id)
+          summary[:aire_source_active] = @time_menu_company_ids[:aire].include?(company.id)
+        end
         if @active_employee_lifecycle_company_ids
           if preloaded_profile&.client_portal_enabled? && preloaded_profile.lifecycle_mode_activation_failed_at.present? &&
               preloaded_profile.lifecycle_mode_activated_at.nil? && preloaded_profile.option_value("client_portal.employee_lifecycle_mode") == "client_managed"
@@ -262,6 +279,40 @@ module Api
         return Set.new if live_companies.empty?
 
         ModuleSwitch.enabled_company_ids(live_companies, HrTaskSources::KEY).to_set
+      end
+
+      # Display hint for the staff Time & shifts menu: the timekeeping pages
+      # once the phone clock has ever been on (its history stays reviewable),
+      # pages that need the clock on right now (phone_clock_on), and time
+      # history review while an AIRE connection is active.
+      def time_menu_company_ids(companies)
+        return nil if current_user.client? || Current.view_as_grant
+
+        key = Timekeeping::PhoneClock::SWITCH_KEY
+        {
+          timekeeping: ModuleSwitch.ever_activated_company_ids(companies, key).to_set,
+          phone_clock_on: ModuleSwitch.enabled_company_ids(companies, key).to_set,
+          # Client & task choices and Tax time history answer only the organization's practice company.
+          practice: practice_company_ids(companies),
+          aire: TimeTrackingSource.active.where(company_id: companies.map(&:id), source_type: "aire_services").distinct.pluck(:company_id).to_set
+        }
+      end
+
+      def practice_company_ids(companies)
+        organization_ids = companies.filter_map(&:organization_id).uniq
+        ClientProfitabilitySetting.where(organization_id: organization_ids).includes(:practice_company)
+          .filter_map { |setting| setting.effective_practice_company&.id }.to_set
+      end
+
+      # Display hint for client Team Access and the staff Client Inbox Payroll Run
+      # Board tab; each endpoint re-checks access and the switch itself.
+      def firm_ops_enabled_company_ids(companies)
+        return Set.new unless current_user.client? || (!Current.view_as_grant && StaffRolePolicy.allowed?(current_user, :payroll_operations))
+
+        operating = companies.select(&:operating?)
+        return Set.new if operating.empty?
+
+        ModuleSwitch.enabled_company_ids(operating, ModuleSwitch::FIRM_OPS_KEY).to_set
       end
     end
   end
