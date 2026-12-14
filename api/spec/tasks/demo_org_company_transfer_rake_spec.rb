@@ -175,4 +175,18 @@ RSpec.describe "operations:demo_org:transfer_company" do
     )
     expect_no_sensitive_text(out, err)
   end
+
+  it "exits non-zero without leaking the original exception when stderr reporting fails" do
+    allow_any_instance_of(OrganizationCompanyTransfer)
+      .to receive(:preview)
+      .and_raise(ActiveRecord::StatementInvalid.new("PG::Error referencing #{invoice.invoice_number} and #{company.name}"))
+    allow(DemoOrgCompanyTransferTask).to receive(:warn).and_raise(IOError, "stderr write failed")
+
+    out, err, status = run_task(base_env)
+
+    expect(status).to eq(1)
+    expect(out).to be_empty
+    expect(err).to be_empty
+    expect_no_sensitive_text(out, err)
+  end
 end

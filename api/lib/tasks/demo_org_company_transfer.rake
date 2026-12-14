@@ -54,7 +54,11 @@ module DemoOrgCompanyTransferTask
   end
 
   def fail!(code, detail = {})
-    warn JSON.generate({ task: TASK, status: "failed", error: code }.merge(detail))
+    begin
+      warn JSON.generate({ task: TASK, status: "failed", error: code }.merge(detail))
+    rescue StandardError
+      nil
+    end
     exit 1
   end
 end
