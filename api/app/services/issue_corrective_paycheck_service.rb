@@ -178,29 +178,36 @@ class IssueCorrectivePaycheckService
   # the deltas — without persisting anything. Used to drive the modal
   # preview before the operator commits.
   def preview
-    validate_for_preview!
-    assert_source_accounting_negative! if @source_accounting_target
-    validate_component_ledger!
-    {
-      original:  snapshot(original_item),
-      recorded: recorded_snapshot,
-      corrected: snapshot(corrected_item),
-      deltas:    delta_hash,
-      meta: {
-        original_pay_period_id: @original_pay_period.id,
-        original_payroll_item_id: original_item.id,
-        employee_id: @employee.id,
-        employee_name: @employee.full_name,
-        active_corrective_count: active_correctives.length,
-        legacy_unposted_employer_component: @legacy_employer_omissions || [],
-        legacy_employer_posting_compatibility: @legacy_employer_evidence || [],
-        review_digest: review_digest,
-        will_generate_check: net_delta.positive?,
-        is_zero_change: zero_change?
+    result = nil
+    PayrollItem.transaction(requires_new: true) do
+      validate_for_preview!
+      assert_source_accounting_negative! if @source_accounting_target
+      validate_component_ledger!
+      result = {
+        original:  snapshot(original_item),
+        recorded: recorded_snapshot,
+        corrected: snapshot(corrected_item),
+        deltas:    delta_hash,
+        meta: {
+          original_pay_period_id: @original_pay_period.id,
+          original_payroll_item_id: original_item.id,
+          employee_id: @employee.id,
+          employee_name: @employee.full_name,
+          active_corrective_count: active_correctives.length,
+          legacy_unposted_employer_component: @legacy_employer_omissions || [],
+          legacy_employer_posting_compatibility: @legacy_employer_evidence || [],
+          review_digest: review_digest,
+          will_generate_check: net_delta.positive?,
+          is_zero_change: zero_change?
+        }
       }
-    }
+      raise ActiveRecord::Rollback
+    end
+    result
   rescue *PayrollCalculationHistory::ERRORS => e
     raise MissingHistoricalContextError, e.message
+  ensure
+    @corrected_item = @recalculated_original_item = nil
   end
 
   def issue!
@@ -253,6 +260,7 @@ class IssueCorrectivePaycheckService
 
       assert_correctable!(locked_original)
       validate_for_issue!
+      assert_source_accounting_negative! if @source_accounting_target
       validate_component_ledger!
       validate_review_digest!
       raise InvalidStateError, "The corrected target is already recorded; inputs do not change the remaining financial balance" if zero_change?
@@ -345,7 +353,6 @@ class IssueCorrectivePaycheckService
 
   def validate_for_issue!
     validate_for_preview!
-    assert_source_accounting_negative! if @source_accounting_target
     raise ArgumentError, "reason is required" if @reason.blank?
     raise ArgumentError, "pay_date is required" if @pay_date.blank?
 
@@ -627,7 +634,7 @@ class IssueCorrectivePaycheckService
       annual_retirement_context: annual_retirement_context.snapshot,
       original_period: @original_pay_period.attributes.slice(*period_fields),
       original_item: original_item.attributes.slice(*item_fields),
-      component_deltas: component_ledger.snapshot,
+      component_deltas: component_ledger.review_snapshot,
       legacy_unposted_employer_component: @legacy_employer_omissions || [],
       legacy_employer_posting_compatibility: @legacy_employer_evidence || [],
       original_earnings: original_item.payroll_item_earnings.order(:id).map { |earning| earning.attributes.slice("id", "category", "label", "rate", "hours", "amount", "updated_at") },

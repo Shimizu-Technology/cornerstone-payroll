@@ -45,6 +45,29 @@ class CorrectivePayrollComponents
     }
   end
 
+  def review_snapshot
+    review = snapshot
+    # Preview rolls back newly created deduction types, so their row IDs can
+    # differ at issuance. Keep saved identities and sign new types by their
+    # payroll configuration instead.
+    recorded_type_ids = @recorded.flat_map { |item| item.payroll_item_deductions.map(&:deduction_type_id) }.to_set
+    new_types = @corrected.payroll_item_deductions.reject { |row| recorded_type_ids.include?(row.deduction_type_id) }
+      .to_h { |row| [ row.deduction_type_id, row.deduction_type.slice(:name, :category, :sub_category, :reporting_group) ] }
+
+    review[:deductions].each do |row|
+      id = row.fetch("deduction_type_id")
+      row["deduction_type_id"] = new_types.fetch(id, id)
+    end
+    review[:fields].each do |row|
+      mirror = row.dig("metadata", PayrollComponentMirrors::IDENTITY_KEY)
+      next unless mirror
+
+      id = mirror.fetch("deduction_type_id")
+      mirror["deduction_type_id"] = new_types.fetch(id, id)
+    end
+    review
+  end
+
   private
 
   def deduction_rows
