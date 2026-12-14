@@ -206,7 +206,11 @@ RSpec.describe ExternalWorkforceHistory::SnapshotImporter do
       # Valid first chunk, conflicting duplicate in the last.
       twin = bundle_record("worker", aire_worker(11, first_name: "Anna", last_name: "Cruz"))
       write_bundle(bundle_dir, records: records + [ twin ], chunk_size: 2)
-      expect { import! }.to raise_error(ExternalWorkforceHistory::Error) { |error| expect(error.code).to eq("payload_conflict") }
+      expect { import! }.to raise_error(ExternalWorkforceHistory::Error) { |error|
+        expect(error.code).to eq("payload_conflict")
+        expect(error.details[:conflicts]).to contain_exactly(include(record_type: "worker", source_id: "11",
+          stored_payload_sha256: records[0]["payload_sha256"], offered_payload_sha256: twin["payload_sha256"]))
+      }
 
       # Valid first chunk, credential in a later chunk.
       leaky = bundle_record("pay_document_delivery", { "id" => 3, "pay_document_request_id" => 1, "token_digest" => "abc" })
@@ -331,7 +335,7 @@ RSpec.describe ExternalWorkforceHistory::SnapshotImporter do
     end
 
     it "refuses Social Security number and bank account fields in any record type, at any depth and in any letter case" do
-      %w[ssn SSN ssn_encrypted ssn4 SSNLast4 sSn SsN employeeSSN social_security_number socialSecurityNumber
+      %w[ssn SSN ssn_encrypted ssn4 SSNLast4 sSn SsN employee_sSn worker_sSn4 employee-sSn employeeSSN social_security_number socialSecurityNumber
          bank_account_number bankAccountNumber bankRouting bank_routing_number routing_number routingNumber
          account_number accountNumber IBAN iban].each do |key|
         record = bundle_record("worker", aire_worker(31, first_name: "Kai", last_name: "Ada").merge(key => "x"))
@@ -350,7 +354,7 @@ RSpec.describe ExternalWorkforceHistory::SnapshotImporter do
       expect(in_company { [ ExternalWorkforceSnapshot.count, ExternalWorkforceSnapshotRecord.count ] }).to eq([ 0, 0 ])
 
       # The odd spellings are caught in a whole bundle too, with no snapshot or row left behind.
-      %w[ssn4 SSNLast4 sSn].each do |key|
+      %w[ssn4 SSNLast4 sSn employee_sSn worker_sSn4].each do |key|
         write_bundle(bundle_dir, records: records + [ bundle_record("worker", aire_worker(34, first_name: "Kai", last_name: "Ada").merge(key => "9")) ])
         expect { import! }.to raise_error(ExternalWorkforceHistory::Error) { |error| expect(error.code).to eq("payload_secret_field") }
         expect(in_company { [ ExternalWorkforceSnapshot.count, ExternalWorkforceSnapshotRecord.count ] }).to eq([ 0, 0 ])

@@ -236,10 +236,14 @@ module ExternalWorkforceHistory
     end
 
     # camelCase and acronyms are read as snake_case (employeeSSN, SSNLast4,
-    # bankAccountNumber), and a separator-free form catches odd casing (sSn).
+    # bankAccountNumber). Odd casing inside a word (sSn) is caught by comparing
+    # each separator-delimited segment on its own (employee_sSn -> ssn) and the
+    # whole name with separators removed.
     def forbidden_key?(name)
       snake = name.gsub(/([A-Z]+)([A-Z][a-z])/, '\1_\2').gsub(/([a-z\d])([A-Z])/, '\1_\2').downcase
       return true if snake.match?(SECRET_KEY_FORMAT) || snake.match?(SENSITIVE_PII_KEY_FORMAT)
+
+      return true if name.split(/[^A-Za-z0-9]+/).any? { |segment| segment.downcase.match?(SENSITIVE_PII_COLLAPSED_EXACT) }
 
       collapsed = name.downcase.gsub(/[^a-z0-9]/, "")
       collapsed.match?(SENSITIVE_PII_COLLAPSED_EXACT) || collapsed.match?(SENSITIVE_PII_COLLAPSED_CONTAINS)
