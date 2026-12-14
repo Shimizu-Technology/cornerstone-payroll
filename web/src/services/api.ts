@@ -3193,6 +3193,12 @@ export const payrollItemsApi = {
     api.delete<void>(`/admin/pay_periods/${payPeriodId}/payroll_items/${id}`),
   recalculate: (payPeriodId: number, id: number) =>
     api.post<{ payroll_item: PayrollItem }>(`/admin/pay_periods/${payPeriodId}/payroll_items/${id}/recalculate`),
+  /** Clears certified pay from a paycheck (audited, reason required); works with certified payroll on or off. */
+  resetCertifiedPay: (payPeriodId: number, id: number, reason: string, companyId?: number) =>
+    api.post<{ payroll_item: PayrollItem }>(`/admin/pay_periods/${payPeriodId}/payroll_items/${id}/reset_certified_pay`, { reason }, { companyId }),
+  /** Removes workers' certified hours from a draft or calculated run (audited, reason required). */
+  discardCertifiedHours: (payPeriodId: number, employeeIds: number[], reason: string, companyId?: number) =>
+    api.post<{ removed: number }>(`/admin/pay_periods/${payPeriodId}/discard_certified_hours`, { employee_ids: employeeIds, reason }, { companyId }),
   updatePaymentMethod: (payPeriodId: number, id: number, method: import('@/types').PaymentDeliveryMethod, options?: { reason?: string; confirm_not_paid?: boolean; update_employee_default?: boolean; retire_existing_check?: boolean; confirm_check_cancelled?: boolean; cancellation_evidence_reference?: string; expected_check_number?: string | null }, companyId?: number) =>
     api.patch<{ payroll_item: PayrollItem; pay_period_status: string; payment_method_review?: { reapproval_pay_period_ids: number[] } }>(
       `/admin/pay_periods/${payPeriodId}/payroll_items/${id}/payment_method`,

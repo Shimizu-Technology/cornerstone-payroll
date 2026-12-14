@@ -155,7 +155,8 @@ RSpec.describe "Loan schedules switch-off golden output" do
       # Operational draft-hours revision column (#861) was added after the
       # loan-schedules golden fixture was recorded and carries no payroll math.
       "pay_period" => period.attributes.except(*VOLATILE, "worksheet_revision"),
-      "payroll_items" => rows(items),
+      # The certified-calculated marker columns are new (certified payroll CP-1.3a); nil without the module, so they stay out of the comparison.
+      "payroll_items" => rows(items).map { |row| row.except("certified_calculated_at", "certified_calculated_switch_id") },
       "payroll_item_deductions" => rows(PayrollItemDeduction.where(payroll_item_id: items.select(:id))),
       "payroll_item_field_entries" => rows(PayrollItemFieldEntry.where(payroll_item_id: items.select(:id))),
       "loans" => loans,

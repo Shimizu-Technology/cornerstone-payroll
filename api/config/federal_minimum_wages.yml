@@ -1,0 +1,7 @@
+# 29 U.S.C. § 206(a)(1)(C): the federal minimum wage, which applies on Guam.
+# Certified payroll checks every certified line against the higher of this and
+# config/guam_minimum_wages.yml on its work date
+# (docs/certified-payroll/CALCULATION_DESIGN.md §5.4 F6). Add a dated amount
+# when the federal floor changes.
+shared:
+  "2009-07-24": "7.25"

@@ -5,7 +5,7 @@ module Api
     module Admin
       class PayrollItemsController < BaseController
         before_action :set_pay_period
-        before_action :set_payroll_item, only: [ :show, :update, :destroy, :recalculate, :update_payment_method ]
+        before_action :set_payroll_item, only: [ :show, :update, :destroy, :recalculate, :update_payment_method, :reset_certified_pay ]
         around_action :with_financial_pay_period_lock, only: [ :create, :update, :destroy, :recalculate ]
         # Runs inside the pay period lock, before anything is written.
         before_action :reject_stale_import_review_pay, only: [ :create, :update ]
@@ -115,7 +115,8 @@ module Api
           else
             render json: { errors: @payroll_item.errors.full_messages }, status: :unprocessable_entity
           end
-        rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotDestroyed, ActiveRecord::RecordNotUnique, ActiveRecord::RecordNotFound, ArgumentError => e
+        rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotDestroyed, ActiveRecord::RecordNotUnique, ActiveRecord::RecordNotFound, ArgumentError,
+          ::CertifiedPayroll::RateResolver::Error, ::CertifiedPayroll::CalculationError => e
           render json: { errors: [ e.message ] }, status: :unprocessable_entity
         end
 
@@ -222,7 +223,8 @@ module Api
           else
             render json: { errors: @payroll_item.errors.full_messages }, status: :unprocessable_entity
           end
-        rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique, ArgumentError => e
+        rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique, ArgumentError,
+          ::CertifiedPayroll::RateResolver::Error, ::CertifiedPayroll::CalculationError => e
           render json: { errors: [ e.message ] }, status: :unprocessable_entity
         end
 
@@ -258,6 +260,18 @@ module Api
           render json: { errors: [ @payroll_item.status_removal_resolution || e.message ] }, status: :unprocessable_entity
         end
 
+        # POST /api/v1/admin/pay_periods/:pay_period_id/payroll_items/:id/reset_certified_pay
+        # The only way to clear certified pay from a paycheck
+        # (docs/certified-payroll/CALCULATION_DESIGN.md §1.4 step 3): zeros its
+        # hours and pay, removes its certified lines and invalidates the run.
+        # Works with the certified switch on or off; ResetPay writes the audit row.
+        def reset_certified_pay
+          item = ::CertifiedPayroll::ResetPay.call!(payroll_item: @payroll_item, actor: current_user, reason: params[:reason])
+          render json: { payroll_item: payroll_item_json(item) }
+        rescue ::CertifiedPayroll::ResetPay::Invalid => e
+          render json: { errors: [ e.message ] }, status: :unprocessable_entity
+        end
+
         # POST /api/v1/admin/pay_periods/:pay_period_id/payroll_items/:id/recalculate
         def recalculate
           unless @pay_period.can_edit?
@@ -273,7 +287,8 @@ module Api
           calculate_with_timekeeping!(@payroll_item)
           invalidate_prior_calculation!("A payroll employee row was recalculated outside the full payroll calculation.")
           render json: { payroll_item: payroll_item_json(@payroll_item) }
-        rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique, ArgumentError => e
+        rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound, ActiveRecord::RecordNotUnique, ArgumentError,
+          ::CertifiedPayroll::RateResolver::Error, ::CertifiedPayroll::CalculationError => e
           render json: { errors: [ e.message ] }, status: :unprocessable_entity
         end
 
@@ -446,7 +461,7 @@ module Api
         end
 
         def calculate_with_timekeeping!(payroll_item, prepared_timekeeping: nil)
-          LoanSchedules.release_frozen_lines!(@pay_period, reason: "A payroll employee row was recalculated after approval.")
+          PayrollFrozenLines.release!(@pay_period, reason: "A payroll employee row was recalculated after approval.")
           PayrollItem.transaction(requires_new: true) do
             PayrollWageRateInput.prepare_for_recalculation!(payroll_item, @pay_period)
             if prepared_timekeeping
@@ -689,6 +704,8 @@ module Api
           json = {
             id: item.id,
             payroll_included: item.payroll_included?,
+            # Regular and overtime hours came from certified hours (CALCULATION_DESIGN.md §1.4).
+            certified_hours: item.certified_calculated_at.present?,
             employee_id: item.employee_id,
             employee_name: item.employee_full_name,
             contractor_pay_type: item.employee&.contractor_pay_type,
@@ -762,6 +779,7 @@ module Api
           }
 
           if detailed
+            json[:certified_hours_entered] = CertifiedPayrollTimeEntry.where(pay_period_id: item.pay_period_id, employee_id: item.employee_id).exists?
             json[:pay_rate_explanation] = PayrollCompensationImpact.explanation(item, period: @pay_period)
             json[:check_status] = item.check_status
             confirmation = item.direct_deposit_payment_confirmation
@@ -795,8 +813,11 @@ module Api
           end
           payroll_item.wage_rate_hours = PayrollWageRateInput.normalize(payroll_item: payroll_item, entries: wage_rate_hours)
           entries = payroll_item.wage_rate_hours
-          payroll_item.hours_worked = entries.sum { |entry| entry["regular_hours"].to_f }
-          payroll_item.overtime_hours = entries.sum { |entry| entry["overtime_hours"].to_f }
+          # A certified paycheck's scalar hours come from certified lines (CALCULATION_DESIGN.md §1.4 step 2).
+          unless payroll_item.certified_calculated_at.present?
+            payroll_item.hours_worked = entries.sum { |entry| entry["regular_hours"].to_f }
+            payroll_item.overtime_hours = entries.sum { |entry| entry["overtime_hours"].to_f }
+          end
           payroll_item.holiday_hours = entries.sum { |entry| entry["holiday_hours"].to_f }
           payroll_item.pto_hours = entries.sum { |entry| entry["pto_hours"].to_f }
 

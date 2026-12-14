@@ -218,7 +218,7 @@ module Api
               # The paycheck is about to be recalculated, which rewrites
               # scheduled loan lines that an approved run freezes. Each
               # refusal above returns before this, so a 422/409 keeps the approval.
-              LoanSchedules.release_frozen_lines!(pay_period, reason: "A timecard was applied to payroll after approval.")
+              PayrollFrozenLines.release!(pay_period, reason: "A timecard was applied to payroll after approval.")
 
               multi_rate_error = apply_timecard_hours_to_payroll_item(item, employee, total_hours)
               raise ActiveRecord::Rollback if multi_rate_error
@@ -246,6 +246,9 @@ module Api
             return render json: { error: e.message.presence || "Could not apply timecard to payroll" }, status: :unprocessable_entity
           rescue HoursSources::Write::Conflict, PayPeriod::OrganizationChanged, PayPeriodWorksheetDrafts::Error
             raise
+          rescue ::CertifiedPayroll::CalculationError, ::CertifiedPayroll::RateResolver::Error => e
+            # A certified paycheck's refusal names the worker and the fix (CALCULATION_DESIGN.md §5.6).
+            return render json: { error: e.message }, status: :unprocessable_entity
           rescue StandardError => e
             Rails.logger.error("apply_to_payroll failed for timecard #{timecard.id}: #{e.class}: #{e.message}")
             return render json: { error: "Failed to apply timecard to payroll" }, status: :unprocessable_entity

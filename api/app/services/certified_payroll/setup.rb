@@ -132,6 +132,9 @@ module CertifiedPayroll
           regime.transaction(requires_new: true) { regime.destroy! }
         rescue ActiveRecord::InvalidForeignKey
           raise Conflict, "Something already refers to this layer, so it can't be removed. Set an end date instead."
+        rescue ActiveRecord::CheckViolation
+          # docs/certified-payroll/CALCULATION_DESIGN.md §3.3: a frozen line names this layer.
+          raise Conflict, "This layer was used on an approved payroll, so it can't be removed. Set an end date instead."
         end
         audit_record!(locked, actor, switch, "certified_payroll_project_regime#destroy", regime,
           { changed_fields: before.keys.sort, before_values: before, project_id: project.id })
@@ -204,7 +207,9 @@ module CertifiedPayroll
       raise Conflict, "Another record already uses that code, name or link. Reload and try again."
     rescue ActiveRecord::CheckViolation => error
       # The database guards (CertifiedPayrollGuards) word their refusals for people.
-      raise Conflict, error.cause.try(:result)&.error_field(PG::Result::PG_DIAG_MESSAGE_PRIMARY).presence || "That change isn't allowed."
+      message = error.cause.try(:result)&.error_field(PG::Result::PG_DIAG_MESSAGE_PRIMARY).presence
+      # The frozen-line guards (CertifiedPayrollLineGuards) prefix a code for logs; people see the sentence.
+      raise Conflict, message ? message.sub(/\Acertified_[a-z_]+: /, "").upcase_first : "That change isn't allowed."
     rescue ActiveRecord::StatementInvalid => error
       raise unless error.cause.is_a?(PG::ExclusionViolation)
 

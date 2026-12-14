@@ -243,9 +243,10 @@ RSpec.describe ModuleSwitch do
       expect(PlatformEntitlements::FirmOperations::MODULE_KEY).to eq("org.firm_ops")
       # payroll.firm_ops joins the payroll lifecycle lock chain for fulfillment step generation,
       # and payroll.loan_deduction_schedules for scheduled loan commits and voids
-      # (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8).
-      expect(described_class::PAYROLL_LIFECYCLE_LOCK_KEYS).to eq([ described_class::FILING_CORRECTIONS_AND_NOTICES_KEY, firm_ops_key,
-        described_class::LOAN_DEDUCTION_SCHEDULES_KEY ].sort)
+      # (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8), and payroll.certified_payroll for the certified
+      # money gate (docs/certified-payroll/CALCULATION_DESIGN.md D5).
+      expect(described_class::PAYROLL_LIFECYCLE_LOCK_KEYS).to eq([ described_class::CERTIFIED_PAYROLL_KEY,
+        described_class::FILING_CORRECTIONS_AND_NOTICES_KEY, firm_ops_key, described_class::LOAN_DEDUCTION_SCHEDULES_KEY ].sort)
     end
   end
 

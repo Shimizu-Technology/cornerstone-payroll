@@ -2228,6 +2228,10 @@ export interface PayrollRateExplanation {
 
 export interface PayrollItem {
   hours_source_label?: string | null;
+  /** Regular and overtime hours came from certified hours; they change on the certified hours grid or after Reset. */
+  certified_hours?: boolean;
+  /** The worker has certified hours entered on this run (detail view only). */
+  certified_hours_entered?: boolean;
   pay_stub_available?: boolean;
   draft_earning_sources?: {
     custom_earnings?: string | null;

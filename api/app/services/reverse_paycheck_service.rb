@@ -26,11 +26,19 @@ class ReversePaycheckService
 
     TimeTracking::PaymentCancellationBridge.with_item_lock(item.id) do
       ApplicationRecord.transaction do
-        company = Company.lock.find(item.company_id)
+        # Organization FOR SHARE first, then Company, as a whole-run void takes
+        # them (docs/certified-payroll/CALCULATION_DESIGN.md §5.4).
+        unlocked = Company.find(item.company_id)
+        company = ModuleSwitch.with_open_locks(unlocked, [ ModuleSwitch::CERTIFIED_PAYROLL_KEY ], organization_lock: "FOR SHARE",
+          lock_organization: unlocked.organization_id.present?) { |locked| locked.fetch(:company) }
         period = PayPeriod.lock.find(item.pay_period_id)
         item.lock!
         raise ArgumentError, "This paycheck has already been reversed" unless item.payroll_included?
         raise ArgumentError, "Only a committed paycheck can be reversed" unless period.committed?
+        CertifiedPayroll::FinalGate.new(pay_period: period, error_class: ArgumentError).require_switch_for_certified_pay!(
+          employee_ids: [ item.employee_id ],
+          message: "Turn certified payroll back on to reverse this paycheck; its certified pay must stay on record with the switch on."
+        )
         raise ArgumentError, "Review the linked source accounting correction before reversing this paycheck" if item.source_accounting_correction_linked?
         raise ArgumentError, "Review the duplicate check reconciliation before reversing this paycheck" if item.duplicate_check_linked?
         if item.correction_entry? || item.correction_payroll_items.joins(:pay_period).merge(PayPeriod.reportable_committed).exists?

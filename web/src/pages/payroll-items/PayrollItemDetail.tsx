@@ -1,6 +1,7 @@
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { PayrollReportReviewWarnings } from '@/components/reports/PayrollReportReviewWarnings';
 import { CapturedSourceHours } from '@/components/payroll/CapturedSourceHours';
+import { CertifiedPayControls } from '@/components/payroll/CertifiedPayControls';
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import {
   ArrowLeft,
@@ -198,6 +199,9 @@ export function PayrollItemDetail({ record, embedded = false }: PayrollItemDetai
           <Metric icon={ReceiptText} label="Other deductions" value={formatCurrency(Number(payrollItem.total_deductions || 0) - taxes)} detail="Retirement, loans, insurance, and fields" />
           <Metric icon={CheckCircle2} label="Net pay" value={formatCurrency(Number(payrollItem.net_pay || 0))} detail={statementOnly ? paymentDisplay.description : isDirectDeposit ? bankPaymentDescription : payrollItem.check_number ? `Check #${payrollItem.check_number}` : 'Check not assigned'} />
         </div>
+
+        <CertifiedPayControls companyId={companyId} payRun={payRun} payrollItem={payrollItem} employeeName={employeeName}
+          canWrite={!readOnly} onDone={() => void load()} />
 
         <details open={!embedded}><summary className="mb-4 cursor-pointer py-2 font-semibold text-primary-800">Source and payment details</summary>
         <div className="grid gap-6 lg:grid-cols-2">

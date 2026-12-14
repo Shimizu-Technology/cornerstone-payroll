@@ -10,11 +10,15 @@ module Api
 
         def index
           effective_on = parse_effective_on
-          configured = PayComponentTaxRule.for_company_or_global(current_company_id)
-            .order(:component_key, :effective_from, :id)
+          certified = ModuleSwitch.on?(current_company, ModuleSwitch::CERTIFIED_PAYROLL_KEY)
+          configured = PayComponentRuleSnapshotBuilder.visible(
+            PayComponentTaxRule.for_company_or_global(current_company_id).order(:component_key, :effective_from, :id).to_a,
+            include_certified_payroll: certified
+          )
           snapshot = PayComponentRuleSnapshotBuilder.new(
             company: current_company,
-            effective_on: effective_on
+            effective_on: effective_on,
+            include_certified_payroll: certified
           ).call
 
           render json: {

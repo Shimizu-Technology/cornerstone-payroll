@@ -189,6 +189,11 @@ class ReplaceCheckService
       end
       @payroll_item.assign_attributes(update_attrs)
       @payroll_item.save!
+      # docs/certified-payroll/CALCULATION_DESIGN.md §5.4: G5 and G6 on the
+      # corrected balance, then G7 lineage and minimum wage on this paycheck.
+      gate = CertifiedPayroll::FinalGate.new(pay_period: @payroll_item.pay_period, error_class: InvalidStateError)
+      gate.check_overtime!(employee_ids: [ @payroll_item.employee_id ])
+      gate.check_corrected_paycheck!(@payroll_item)
 
       # Step 5 — re-add to YTD with the new (corrected) values.
       employee_ytd.add_payroll_item!(@payroll_item)
@@ -243,6 +248,8 @@ class ReplaceCheckService
       raise MissingHistoricalContextError,
             "This payroll item predates immutable calculation snapshots and cannot be safely recomputed automatically"
     end
+    CertifiedPayroll::CorrectionInputs.refuse_changed!(@payroll_item, @corrected_inputs, InvalidInputError)
+    @corrected_inputs = CertifiedPayroll::CorrectionInputs.without_bucket_echo(@payroll_item, @corrected_inputs)
   end
 
   def validate_for_replace!

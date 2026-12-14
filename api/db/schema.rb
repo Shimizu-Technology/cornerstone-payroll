@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_14_064901) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_14_120100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -592,9 +592,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_064901) do
     t.bigint "entered_by_user_id", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.bigint "employee_wage_rate_id"
     t.index ["classification_id", "company_id"], name: "idx_certified_payroll_time_entries_classification", where: "(classification_id IS NOT NULL)"
     t.index ["company_id", "employee_id", "work_date"], name: "idx_certified_payroll_time_entries_employee_date"
     t.index ["employee_id", "company_id"], name: "idx_certified_payroll_time_entries_employee"
+    t.index ["employee_wage_rate_id", "employee_id"], name: "idx_certified_payroll_time_entries_wage_rate", where: "(employee_wage_rate_id IS NOT NULL)"
     t.index ["entered_by_user_id"], name: "idx_certified_payroll_time_entries_entered_by"
     t.index ["id", "company_id"], name: "idx_certified_payroll_time_entries_tenant_key", unique: true
     t.index ["pay_period_id", "company_id"], name: "idx_certified_payroll_time_entries_pay_period"
@@ -5636,6 +5638,79 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_064901) do
     t.check_constraint "supersedes_id IS NULL AND supersession_reason IS NULL OR supersedes_id IS NOT NULL AND NULLIF(btrim(supersession_reason), ''::text) IS NOT NULL", name: "payroll_intake_sessions_supersession_complete"
   end
 
+  create_table "payroll_item_certified_lines", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.bigint "payroll_item_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "company_module_switch_id", null: false
+    t.bigint "time_entry_id", null: false
+    t.bigint "project_id"
+    t.bigint "classification_id"
+    t.bigint "employee_wage_rate_id"
+    t.string "project_code", limit: 40
+    t.string "classification_code", limit: 40
+    t.string "classification_name", limit: 200
+    t.date "work_date", null: false
+    t.date "workweek_started_on", null: false
+    t.datetime "started_at"
+    t.integer "sequence_in_day", null: false
+    t.integer "line_index", null: false
+    t.decimal "hours_worked", precision: 8, scale: 4, null: false
+    t.decimal "regular_hours", precision: 8, scale: 4, null: false
+    t.decimal "overtime_hours", precision: 8, scale: 4, null: false
+    t.jsonb "rule_set_versions", default: {}, null: false
+    t.jsonb "regime_floors", default: [], null: false
+    t.text "binding_regime_keys", default: [], null: false, array: true
+    t.decimal "employee_base_rate", precision: 12, scale: 4, null: false
+    t.decimal "applied_basic_rate", precision: 12, scale: 4, null: false
+    t.decimal "actual_plan_fringe_credit", precision: 12, scale: 4, null: false
+    t.decimal "applied_wd_fringe_credit", precision: 12, scale: 4, null: false
+    t.decimal "applied_cash_fringe_rate", precision: 12, scale: 4, null: false
+    t.decimal "h2b_ccpwr_floor_rate", precision: 12, scale: 4
+    t.decimal "parity_floor_rate", precision: 12, scale: 4
+    t.decimal "ot_basic_rate", precision: 12, scale: 4
+    t.decimal "ot_premium_rate", precision: 12, scale: 4
+    t.decimal "st_basic_amount", precision: 12, scale: 2, null: false
+    t.decimal "cash_fringe_amount", precision: 12, scale: 2, null: false
+    t.decimal "ot_premium_amount", precision: 12, scale: 2, null: false
+    t.string "overtime_method", limit: 40
+    t.string "weighted_ot_floor_mode", limit: 40
+    t.string "excess_cash_fringe_ot_treatment", limit: 40
+    t.boolean "ccpwr_offsets_fringe", null: false
+    t.boolean "is_apprentice", default: false, null: false
+    t.boolean "apprentice_ratio_override_to_journeyworker", default: false, null: false
+    t.string "apprentice_level", limit: 40
+    t.bigint "project_regime_ids", default: [], null: false, array: true
+    t.bigint "wage_determination_ids", default: [], null: false, array: true
+    t.bigint "wd_rate_ids", default: [], null: false, array: true
+    t.jsonb "trace", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["classification_id", "company_id"], name: "idx_certified_lines_classification", where: "(classification_id IS NOT NULL)"
+    t.index ["company_id", "employee_id", "workweek_started_on"], name: "idx_certified_lines_employee_week"
+    t.index ["company_id", "pay_period_id", "employee_id"], name: "idx_certified_lines_period_employee"
+    t.index ["company_module_switch_id", "company_id"], name: "idx_certified_lines_switch"
+    t.index ["employee_wage_rate_id", "employee_id"], name: "idx_certified_lines_wage_rate", where: "(employee_wage_rate_id IS NOT NULL)"
+    t.index ["payroll_item_id", "line_index"], name: "idx_certified_lines_item_index", unique: true
+    t.index ["payroll_item_id", "time_entry_id"], name: "idx_certified_lines_item_entry", unique: true
+    t.index ["project_id", "company_id"], name: "idx_certified_lines_project", where: "(project_id IS NOT NULL)"
+    t.index ["project_regime_ids"], name: "idx_certified_lines_project_regime_ids", using: :gin
+    t.index ["time_entry_id", "company_id"], name: "idx_certified_lines_time_entry"
+    t.index ["wage_determination_ids"], name: "idx_certified_lines_wd_ids", using: :gin
+    t.index ["wd_rate_ids"], name: "idx_certified_lines_wd_rate_ids", using: :gin
+    t.check_constraint "array_position(project_regime_ids, NULL::bigint) IS NULL AND array_position(wage_determination_ids, NULL::bigint) IS NULL AND array_position(wd_rate_ids, NULL::bigint) IS NULL AND array_position(binding_regime_keys, NULL::text) IS NULL", name: "certified_lines_id_arrays_check"
+    t.check_constraint "employee_base_rate >= 0::numeric AND applied_basic_rate >= 0::numeric AND actual_plan_fringe_credit >= 0::numeric AND applied_wd_fringe_credit >= 0::numeric AND applied_cash_fringe_rate >= 0::numeric", name: "certified_lines_rates_check"
+    t.check_constraint "hours_worked <> 'NaN'::numeric AND st_basic_amount <> 'NaN'::numeric AND cash_fringe_amount <> 'NaN'::numeric AND ot_premium_amount <> 'NaN'::numeric AND employee_base_rate <> 'NaN'::numeric AND applied_basic_rate <> 'NaN'::numeric AND applied_cash_fringe_rate <> 'NaN'::numeric", name: "certified_lines_finite_check"
+    t.check_constraint "hours_worked > 0::numeric AND regular_hours >= 0::numeric AND overtime_hours >= 0::numeric AND (regular_hours + overtime_hours) = hours_worked", name: "certified_lines_hours_check"
+    t.check_constraint "jsonb_typeof(regime_floors) = 'array'::text", name: "certified_lines_regime_floors_check"
+    t.check_constraint "jsonb_typeof(rule_set_versions) = 'object'::text AND jsonb_typeof(trace) = 'object'::text", name: "certified_lines_json_check"
+    t.check_constraint "line_index >= 0 AND sequence_in_day >= 1 AND sequence_in_day <= 99", name: "certified_lines_order_check"
+    t.check_constraint "project_id IS NULL OR classification_id IS NOT NULL", name: "certified_lines_classification_check"
+    t.check_constraint "st_basic_amount >= 0::numeric AND cash_fringe_amount >= 0::numeric AND ot_premium_amount >= 0::numeric", name: "certified_lines_amounts_check"
+    t.check_constraint "workweek_started_on <= work_date AND (work_date - workweek_started_on) < 7", name: "certified_lines_workweek_check"
+  end
+
   create_table "payroll_item_deductions", force: :cascade do |t|
     t.decimal "amount", precision: 10, scale: 2, null: false
     t.string "category", null: false
@@ -5857,7 +5932,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_064901) do
     t.bigint "financial_correction_origin_item_id"
     t.string "import_origin"
     t.string "hours_source_key"
+    t.datetime "certified_calculated_at"
+    t.bigint "certified_calculated_switch_id"
     t.index ["annual_tax_config_id"], name: "index_payroll_items_on_annual_tax_config_id"
+    t.index ["certified_calculated_switch_id"], name: "idx_payroll_items_certified_switch", where: "(certified_calculated_switch_id IS NOT NULL)"
     t.index ["check_number"], name: "index_payroll_items_on_check_number"
     t.index ["company_id", "check_number"], name: "index_payroll_items_on_company_check_number_unique", unique: true, where: "(check_number IS NOT NULL)"
     t.index ["company_id"], name: "index_payroll_items_on_company_id"
@@ -5874,6 +5952,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_064901) do
     t.index ["retirement_rule_snapshot"], name: "index_payroll_items_on_retirement_rule_snapshot", using: :gin
     t.index ["tax_rule_snapshot"], name: "index_payroll_items_on_tax_rule_snapshot", using: :gin
     t.index ["voided"], name: "index_payroll_items_on_voided"
+    t.check_constraint "(certified_calculated_at IS NULL) = (certified_calculated_switch_id IS NULL)", name: "payroll_items_certified_marker_pair"
     t.check_constraint "bonus_source IS NULL OR (bonus_source::text = ANY (ARRAY['manual'::character varying::text, 'mosa_revel'::character varying::text, 'import'::character varying::text]))", name: "payroll_items_bonus_source_check"
     t.check_constraint "import_origin IS NULL OR (import_origin::text = ANY (ARRAY['intake'::character varying::text, 'time_tracking'::character varying::text, 'timecard_ocr'::character varying::text, 'correction'::character varying::text]))", name: "payroll_items_import_origin_check"
     t.check_constraint "imported_bonus IS NULL OR imported_bonus >= 0::numeric", name: "payroll_items_imported_bonus_check"
@@ -10837,6 +10916,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_064901) do
   add_foreign_key "certified_payroll_time_entries", "certified_payroll_classifications", column: ["classification_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_time_entries_classification", on_delete: :restrict
   add_foreign_key "certified_payroll_time_entries", "certified_payroll_projects", column: ["project_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_time_entries_project", on_delete: :restrict
   add_foreign_key "certified_payroll_time_entries", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_time_entries", "employee_wage_rates", column: ["employee_wage_rate_id", "employee_id"], primary_key: ["id", "employee_id"], name: "fk_certified_payroll_time_entries_wage_rate", on_delete: :restrict
   add_foreign_key "certified_payroll_time_entries", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_time_entries_employee", on_delete: :restrict
   add_foreign_key "certified_payroll_time_entries", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_time_entries_pay_period", on_delete: :restrict
   add_foreign_key "certified_payroll_time_entries", "users", column: "entered_by_user_id", name: "fk_certified_payroll_time_entries_entered_by", on_delete: :restrict
@@ -11518,6 +11598,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_064901) do
   add_foreign_key "payroll_intake_sessions", "users", column: "created_by_id", on_delete: :nullify
   add_foreign_key "payroll_intake_sessions", "users", column: "reviewed_by_id", on_delete: :nullify
   add_foreign_key "payroll_intake_sessions", "users", column: "superseded_by_user_id", on_delete: :nullify
+  add_foreign_key "payroll_item_certified_lines", "certified_payroll_classifications", column: ["classification_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_lines_classification", on_delete: :restrict
+  add_foreign_key "payroll_item_certified_lines", "certified_payroll_projects", column: ["project_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_lines_project", on_delete: :restrict
+  add_foreign_key "payroll_item_certified_lines", "certified_payroll_time_entries", column: ["time_entry_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_lines_time_entry", on_delete: :cascade
+  add_foreign_key "payroll_item_certified_lines", "companies", on_delete: :restrict
+  add_foreign_key "payroll_item_certified_lines", "company_module_switches", column: ["company_module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_lines_switch", on_delete: :restrict
+  add_foreign_key "payroll_item_certified_lines", "employee_wage_rates", column: ["employee_wage_rate_id", "employee_id"], primary_key: ["id", "employee_id"], name: "fk_certified_lines_wage_rate", on_delete: :restrict
+  add_foreign_key "payroll_item_certified_lines", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_lines_employee", on_delete: :restrict
+  add_foreign_key "payroll_item_certified_lines", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_lines_pay_period", on_delete: :restrict
+  add_foreign_key "payroll_item_certified_lines", "payroll_items", column: ["payroll_item_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_lines_payroll_item", on_delete: :restrict
   add_foreign_key "payroll_item_deductions", "deduction_types"
   add_foreign_key "payroll_item_deductions", "employee_loans"
   add_foreign_key "payroll_item_deductions", "payroll_items"
@@ -11542,6 +11631,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_064901) do
   add_foreign_key "payroll_item_loan_schedule_lines", "payroll_items", column: ["payroll_item_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_loan_schedule_lines_payroll_item", on_delete: :restrict
   add_foreign_key "payroll_items", "annual_tax_configs", on_delete: :restrict
   add_foreign_key "payroll_items", "companies", on_delete: :restrict
+  add_foreign_key "payroll_items", "company_module_switches", column: ["certified_calculated_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_payroll_items_certified_switch", on_delete: :restrict
   add_foreign_key "payroll_items", "employees"
   add_foreign_key "payroll_items", "pay_periods"
   add_foreign_key "payroll_items", "payroll_items", column: "correction_for_payroll_item_id"

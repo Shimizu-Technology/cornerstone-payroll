@@ -123,7 +123,8 @@ module Api
             import: session_json(@session.reload),
             pay_period: pay_period_json(@pay_period.reload)
           }, status: status
-        rescue ArgumentError, ActiveRecord::RecordInvalid, ClientDocumentScanner::Blocked => e
+        rescue ArgumentError, ActiveRecord::RecordInvalid, ClientDocumentScanner::Blocked,
+          ::CertifiedPayroll::CalculationError, ::CertifiedPayroll::RateResolver::Error => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue HoursSources::Write::Conflict, PayPeriodWorksheetDrafts::Error, PayPeriod::OrganizationChanged
           raise

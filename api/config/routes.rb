@@ -1120,7 +1120,7 @@ Rails.application.routes.draw do
           post :versions, action: :publish_version, on: :member
         end
         resources :credential_types, only: [ :index, :create, :update ], controller: :company_credential_types
-        # Certified payroll setup (CP-0.3); every endpoint answers 403 module_off while the switch is off.
+        # Certified payroll setup (CP-0.3); every endpoint but hours recovery answers 403 module_off while the switch is off.
         namespace :certified_payroll do
           resources :projects, only: [ :index, :show, :create, :update ] do
             resources :regimes, only: [ :create, :update, :destroy ]
@@ -1141,6 +1141,7 @@ Rails.application.routes.draw do
             collection do
               put :replace
               post :import
+              get :recovery
             end
           end
         end
@@ -1321,6 +1322,7 @@ Rails.application.routes.draw do
             post :record_client_approval
             post :override_client_approval
             post :run_payroll
+            post :discard_certified_hours
             post :refresh_setup
             get :correction_preflight
             post :reopen_unpaid
@@ -1382,6 +1384,7 @@ Rails.application.routes.draw do
           resources :payroll_items, only: [ :index, :show, :create, :update, :destroy ] do
             member do
               post :recalculate
+              post :reset_certified_pay
               patch :payment_method, action: :update_payment_method
             end
           end
