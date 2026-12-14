@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, type NavigateFunction } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import {
@@ -584,5 +584,94 @@ describe('TimekeepingStaffTimeHistory', () => {
     const updatedConfirm = (await within(dialog).findByRole('button', { name: 'Accept 2 items as recorded' })) as HTMLButtonElement;
     expect(updatedConfirm.disabled).toBe(false);
     expect(within(dialog).queryByRole('button', { name: 'Reload list' })).toBeNull();
+  });
+
+  it('reloads the active filter instead of installing the earlier filter workspace when navigation changes filter mid-submit', async () => {
+    const resolvedUnassigned: HistoryItem = {
+      id: '31', kind: 'unassigned_time', subject_key: 'entry:90', status: 'resolved', source_entry_id: 90,
+      detail: { work_date: '2026-03-08', minutes: 120, tax_user_id: 501 }, allowed_dispositions: ['accept_as_is', 'exclude'],
+      disposition: 'accept_as_is', disposition_reason: 'Legacy internal entries', disposed_by: 'Leon',
+      disposed_at: '2026-12-08T00:00:00Z', updated_at: '2026-12-08T00:00:00Z',
+    };
+    const openWorkspace = workspace({
+      summary: {
+        ...workspace().summary,
+        items: { by_status: { open: 3, resolved: 0 }, open_by_kind: { unassigned_time: 2, unmapped_client: 1 } },
+      },
+      items: [unmappedClient],
+      items_total: 3,
+    });
+    const resolvedWorkspace = workspace({
+      summary: {
+        ...workspace().summary,
+        items: { by_status: { open: 1, resolved: 2 }, open_by_kind: { unmapped_client: 1 } },
+      },
+      items: [resolvedUnassigned],
+      items_total: 2,
+    });
+    const staleOpenResponseWorkspace = workspace({
+      summary: {
+        ...workspace().summary,
+        items: { by_status: { open: 1, resolved: 2 }, open_by_kind: { unmapped_client: 1 } },
+      },
+      items: [heldCorrection],
+      items_total: 1,
+    });
+
+    const getSpy = vi.spyOn(historyApi, 'getWorkspace').mockImplementation((status) => (
+      Promise.resolve(status === 'resolved' ? resolvedWorkspace : openWorkspace)
+    ));
+    let resolveBulk: ((value: {
+      resolved_count: number;
+      disposition: 'accept_as_is';
+      kind: 'unassigned_time';
+      item_ids_sha256: string;
+      workspace: HistoryWorkspace;
+    }) => void) | undefined;
+    vi.spyOn(historyApi, 'bulkAcceptUnassigned').mockImplementation(
+      () => new Promise((done) => { resolveBulk = done; }),
+    );
+
+    let navigateTo: NavigateFunction | undefined;
+    function NavigatorCapture() {
+      navigateTo = useNavigate();
+      return null;
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/companies/7/timekeeping-staff-time-history']}>
+        <Routes>
+          <Route path="/companies/:id/timekeeping-staff-time-history" element={<><TimekeepingStaffTimeHistory /><LocationProbe /><NavigatorCapture /></>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await userEvent.click(await screen.findByRole('button', { name: "Accept all 2 'Time with no client' items as recorded" }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Why'), 'Legacy internal entries');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Accept 2 items as recorded' }));
+
+    // Simulate browser Back/Forward changing the filter to ?status=resolved while bulk accept is still pending.
+    await act(async () => {
+      navigateTo!('/companies/7/timekeeping-staff-time-history?status=resolved');
+    });
+    await waitFor(() => expect(getSpy).toHaveBeenLastCalledWith('resolved'));
+    const callsBeforeResolve = getSpy.mock.calls.length;
+
+    // Resolve the earlier 'open' bulk submit; it must reload 'resolved' instead of installing staleOpenResponseWorkspace.
+    await act(async () => {
+      resolveBulk!({
+        resolved_count: 2,
+        disposition: 'accept_as_is',
+        kind: 'unassigned_time',
+        item_ids_sha256: 'b'.repeat(64),
+        workspace: staleOpenResponseWorkspace,
+      });
+    });
+
+    await waitFor(() => expect(getSpy.mock.calls.length).toBeGreaterThan(callsBeforeResolve));
+    expect(getSpy.mock.calls.at(-1)).toEqual(['resolved']);
+    expect(await screen.findByText(/Accept as recorded · “Legacy internal entries” · Leon/)).toBeTruthy();
+    expect(screen.queryByText('Change to locked or exported time without an authorized correction')).toBeNull();
   });
 });

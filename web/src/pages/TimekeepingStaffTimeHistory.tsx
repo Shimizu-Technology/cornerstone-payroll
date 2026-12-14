@@ -511,12 +511,12 @@ export default function TimekeepingStaffTimeHistory() {
   const filterRef = useRef<HistoryItemFilter>(filter);
   filterRef.current = filter;
 
-  const load = useCallback(async (): Promise<ReloadResult> => {
+  const load = useCallback(async (targetFilter: HistoryItemFilter = filterRef.current): Promise<ReloadResult> => {
     const seq = ++requestSeq.current;
     setLoading(true);
     setError('');
     try {
-      const fresh = await historyApi.getWorkspace(filter);
+      const fresh = await historyApi.getWorkspace(targetFilter);
       if (seq !== requestSeq.current) return { ok: false, error: 'A newer load replaced this request.' };
       setWorkspace(fresh);
       setUnavailable(null);
@@ -538,11 +538,11 @@ export default function TimekeepingStaffTimeHistory() {
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
-  }, [filter]);
+  }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void load(filter);
+  }, [filter, load]);
 
   function updateParams(changes: Record<string, string | null>) {
     const next = new URLSearchParams(searchParams);
@@ -643,7 +643,7 @@ export default function TimekeepingStaffTimeHistory() {
       setUnassignedCountStale(false);
       setUnassignedStaleError('');
     } else {
-      void load();
+      void load(filterRef.current);
     }
   }
 
