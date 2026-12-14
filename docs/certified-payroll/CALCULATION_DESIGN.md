@@ -1,8 +1,8 @@
 # Certified Payroll — Calculation Design (CP-1.3a)
 
-**Status:** Draft, revision 4 (review rounds 1–3 resolved; see the tables at the end). Required by [BUILD_PLAN.md](BUILD_PLAN.md) §7 ("Design notes for deep phases") before slice CP-1.3a starts. No code yet.
+**Status:** Draft, revision 5 (review rounds 1–4 resolved; see the tables at the end and the invariant map in §5.5). Required by [BUILD_PLAN.md](BUILD_PLAN.md) §7 ("Design notes for deep phases") before slice CP-1.3a starts. No code yet.
 **Date:** December 14, 2026
-**Base:** `origin/main` at `aa67b464c` (CP-0.1 to CP-0.5 and CP-1.1 merged). `Timekeeping::NativePayApply` landed on main later (`0827daea4`); citations to it are marked with that commit.
+**Base:** `origin/main` at `aa67b464c` (CP-0.1 to CP-0.5 and CP-1.1 merged). Code that landed on main later is cited at the commit named beside it (`0827daea4` for `Timekeeping::NativePayApply`, `9e781bc5b` for files that moved since, such as the correction copy loop, the run update action and the timecard and intake controllers).
 **Inputs:** [SPEC.md](SPEC.md) §4.2, §5.1–§5.3; [BUILD_PLAN.md](BUILD_PLAN.md) §2, §3 (CP-1.3a, CP-1.3b, CP-1.4), §4, §6; [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md); [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md).
 
 This note says how CP-1.3a plugs the certified calculation into today's paycheck code: where it runs, what it writes, what it locks, how its output stays frozen, how its cents add up, and which existing screens and filings read the new earning category. CP-1.3b (overtime) is covered only as far as CP-1.3a must leave room for it.
@@ -16,7 +16,7 @@ Paths are relative to the repo root. `file:line` references are to `aa67b464c`. 
 | # | Decision | Section |
 |---|---|---|
 | D1 | Delegate only when the switch is open and entitled (re-read under lock), the paycheck is hourly, it has certified entries, and the calculation is not historical. Otherwise today's code runs. Salaried and contractor paychecks with certified entries are blocked at approval, not silently ignored. | 1.3, 5.2 |
-| D2 | On a delegated paycheck, certified entries are the only source of hours worked. Worksheet regular and overtime hours must be zero, calculator-owned, or equal to the certified total; otherwise the calculation fails. On single-rate paychecks, ownership is tracked per field and changes only on an explicit per-field claim (worksheet "Take over", or a source write). A non-delegated calculation that finds a non-zero calculator-owned field fails closed. Native clock time and certified entries can't share a paycheck in CP-1.3a. | 1.4 |
+| D2 | On a delegated paycheck, certified entries are the only source of hours worked. A durable certified-calculated marker on the paycheck makes its regular and overtime hours read-only and forbids ordinary calculation until an explicit, audited Reset (revision 5, replacing per-field ownership). Native clock time and certified entries can't share a paycheck in CP-1.3a. | 1.4 |
 | D3 | The employee base rate for a line is the employee's hourly W-2 rate for that work on that date: from the entry's recorded wage rate, else the single active hourly rate, else the calculation fails until staff choose one. A work date on which the employee wasn't paid hourly fails. | 1.5 |
 | D4 | The calculator builds lines in memory. A live calculation always syncs (an empty set deletes old lines); a historical one never syncs. | 1.2, 1.7 |
 | D5 | Calculation reads the switch without locking it, as loan schedules do; it is safe because every production `calculate!` caller holds the `Company` row `FOR UPDATE`, which a switch turn-off must wait for. `payroll.certified_payroll` joins `PAYROLL_LIFECYCLE_LOCK_KEYS` in CP-1.3a (accepted in review). | 2 |
@@ -25,9 +25,10 @@ Paths are relative to the repo root. `file:line` references are to `aa67b464c`. 
 | D8 | A historical recalculation reads the frozen lines and never calls the resolver. Corrections that change certified inputs are refused until CP-1.8b; void and replace copies certified entries so the replacement stays certified. | 3.5, 3.6 |
 | D9 | Frozen lines map to `regular` and `prevailing_wage_cash_fringe` earning rows, one per project, classification and rate, with labels built from frozen names and a deterministic collision fallback. Paid fringe units never count as worked hours. | 4.1 |
 | D10 | No cross-paycheck allocation in CP-1.3a (lead decision, round 2): a covered employee-workweek may be paid on only one financially included paycheck (G6). Rounding runs once per workweek inside that paycheck: round the exact total half up, hand out cents from floored amounts by largest remainder, ties by the full ordering key. A cross-paycheck allocator is a later item. | 5.2, 6 |
-| D11 | A first `CertifiedPayroll::ApprovalGuard` ships in CP-1.3a (accepted in review): pay-basis block, entry reconciliation, staleness, the interim overtime blocker on **every** delegated workweek over the threshold, and the one-paycheck-per-covered-week rule. G5 and G6 run wherever certified evidence exists, **whatever the switch state**, and again inside every correction and void path. CP-1.4 extends the same guard. | 3.4, 5.2 |
+| D11 | One final money gate, `CertifiedPayroll::FinalGate` (revision 5; it absorbs the round 1–3 `ApprovalGuard`). It runs inside the locks at approve, commit, void, correction-run creation and correction issue, for every employee on the run with certified evidence, and checks freshness, period rules, G5/G6, native exclusion and G7 lineage. It is the safety net; per-path checks are early refusals only. CP-1.4 extends the same gate. | 5.4, 5.5 |
 | D12 | Every path that edits an approved, uncommitted run calls `CertifiedPayroll::Lines.release_frozen_lines!` next to `LoanSchedules.release_frozen_lines!`. | 2.1 |
 | D13 | Cash in lieu gets a persisted global `PayComponentTaxRule` row; the snapshot builder and the rules screen show it only to companies that use the module, and company overrides still win. | 4.2 |
+| D14 | Per-path checks (PATCH dates, controller rescues, native apply, message wording) are **early, friendly refusals**, not the safety net; the marker and FinalGate are. | 5.6 |
 
 ---
 
@@ -51,7 +52,7 @@ PayrollItem#calculate!                                   payroll_item.rb:836
   calculator.calculate                                   hourly_payroll_calculator.rb:8
     calculate_base_gross_for_payroll_fields
       calculate_gross_pay            (pass 1)
-        certified_calculation?  ── no ──▶ ownership check (1.4 step 6),
+        certified_calculation?  ── no ──▶ marker check: refuse if marked (1.4),
           │ yes                           then today's multi-rate / single-rate code;
           │                               live: @certified_lines = []
         calculate_certified_gross_pay
@@ -68,7 +69,7 @@ PayrollItem#calculate!                                   payroll_item.rb:836
           @overtime_pay = Σ line.ot_premium_amount   (0 in CP-1.3a)
           @multi_rate_entries = holiday/PTO-only bucket entries, or nil (4.1)
           @holiday_pay, @pto_pay from worksheet buckets, as today
-          payroll_item.hours_worked   = round2(Σ line.regular_hours)   + ownership (1.4)
+          payroll_item.hours_worked   = round2(Σ line.regular_hours)   + set marker (1.4)
           payroll_item.overtime_hours = round2(Σ line.overtime_hours)
     calculate_gross_pay              (pass 2: same certified figures, see 1.6)
     record_earnings_breakdown        → regular + prevailing_wage_cash_fringe rows (§4.1)
@@ -99,17 +100,17 @@ gross = regular (Σ st_basic) + overtime (Σ ot_premium, 0 in 1.3a) + certified 
 | Condition | How it is read | If false |
 |---|---|---|
 | Not historical | `!historical_calculation?` (`payroll_calculator.rb:1284`) | Historical path: rebuild from frozen lines, no resolver (§3.5). |
-| Hourly calculator | The class is `HourlyPayrollCalculator`. | `SalaryPayrollCalculator` and `ContractorPayrollCalculator` never delegate. If such a paycheck has certified entries, `ApprovalGuard` blocks with a plain message (§5.2 rule G4), so the hours are never silently dropped. |
-| Switch open for this company | `ModuleSwitch.key_allowed_for_company?(company, CERTIFIED_PAYROLL_KEY)` (`api/app/services/module_switch.rb:169-174`, which also refuses practice copies and non-demo companies) and the newest open `CompanyModuleSwitch` row for the key, read the way `LoanSchedules.activation_for` reads its own (`api/app/services/loan_schedules.rb:153-157`). The row's id goes on every line. | Today's path, subject to the ownership check (§1.4 step 6) and the certified-correction refusal below. |
-| Paycheck has certified entries | `CertifiedPayrollTimeEntry.where(company_id:, pay_period_id: item.pay_period_id, employee_id: item.employee_id).exists?`. One paycheck per `(pay_period_id, employee_id)` is guaranteed by `index_payroll_items_on_pay_period_id_and_employee_id` (`api/db/schema.rb:5679`). | Today's path, subject to the ownership check. |
+| Hourly calculator | The class is `HourlyPayrollCalculator`. | `SalaryPayrollCalculator` and `ContractorPayrollCalculator` never delegate. If such a paycheck has certified entries, `FinalGate` blocks with a plain message (§5.2 rule G4), so the hours are never silently dropped. |
+| Switch open for this company | `ModuleSwitch.key_allowed_for_company?(company, CERTIFIED_PAYROLL_KEY)` (`api/app/services/module_switch.rb:169-174`, which also refuses practice copies and non-demo companies) and the newest open `CompanyModuleSwitch` row for the key, read the way `LoanSchedules.activation_for` reads its own (`api/app/services/loan_schedules.rb:153-157`). The row's id goes on every line. | Today's path, unless the paycheck is marked (§1.4), and subject to the certified-correction refusal below. |
+| Paycheck has certified entries | `CertifiedPayrollTimeEntry.where(company_id:, pay_period_id: item.pay_period_id, employee_id: item.employee_id).exists?`. One paycheck per `(pay_period_id, employee_id)` is guaranteed by `index_payroll_items_on_pay_period_id_and_employee_id` (`api/db/schema.rb:5679`). | Today's path, unless the paycheck is marked (§1.4). |
 
-**Entitlement under lock.** BUILD_PLAN §1.1 requires every certified write to re-read entitlement under its locks. Every `calculate!` caller already holds `Company` `FOR UPDATE` (§2.1), so when the switch is open and entries exist, the calculation calls `PlatformEntitlements.require_switch!(company, CERTIFIED_PAYROLL_KEY)` (`api/app/services/platform_entitlements.rb:55`, the same call `Setup.with_open_switch!` makes, `setup.rb:48`) before building lines. Not entitled raises `ModuleNotEntitled` as that employee's error; it never falls back to ordinary pay. The same call runs in `ApprovalGuard` at approve and commit (under the lifecycle locks, §2.2), but only when the switch is open **and** the run has certified entries or saved certified lines, so an ordinary run of a company that has lost the add-on isn't blocked. It also runs in the void and correction-run paths before entries are copied (§3.6). Historical recalculation reads frozen evidence without it.
+**Entitlement under lock.** BUILD_PLAN §1.1 requires every certified write to re-read entitlement under its locks. Every `calculate!` caller already holds `Company` `FOR UPDATE` (§2.1), so when the switch is open and entries exist, the calculation calls `PlatformEntitlements.require_switch!(company, CERTIFIED_PAYROLL_KEY)` (`api/app/services/platform_entitlements.rb:55`, the same call `Setup.with_open_switch!` makes, `setup.rb:48`) before building lines. Not entitled raises `ModuleNotEntitled` as that employee's error; it never falls back to ordinary pay. The same call runs in `FinalGate` at approve and commit (under the lifecycle locks, §2.2), but only when the switch is open **and** the run has certified entries or saved certified lines, so an ordinary run of a company that has lost the add-on isn't blocked. It also runs in the void and correction-run paths before entries are copied (§3.6). Historical recalculation reads frozen evidence without it.
 
 **Switch off.** Behaviour differs by run:
 
 | Run | Calculation | Approve and commit |
 |---|---|---|
-| Ordinary run (not a correction run) with entries | Today's path; `certified_lines = []` removes old lines; the ownership check (§1.4 step 6) refuses to pay calculator-owned hours as ordinary wages. | G1 is skipped. G2 treats saved lines as stale. Entries without lines are allowed; CP-1.4 adds a reviewable warning (O6). **G5 and G6 still run** whenever the employee-workweek has certified evidence (§5.2): with the switch off, nothing else stops an ordinary paycheck from pushing a delegated week over 40 or splitting a covered week. |
+| Ordinary run (not a correction run) with entries | Today's path; `certified_lines = []` removes old lines; a marked paycheck is refused until Reset (§1.4). | G1 is skipped. G2 treats saved lines as stale. Entries without lines are allowed; CP-1.4 adds a reviewable warning (O6). **G5 and G6 still run** whenever the employee-workweek has certified evidence (§5.2): with the switch off, nothing else stops an ordinary paycheck from pushing a delegated week over 40 or splitting a covered week. |
 | **Certified correction run**: a correction run whose copy source had frozen certified lines for the employee (lineage, §5.2 G7) | Refused for that employee: "This correction replaces a certified paycheck. Turn certified payroll back on to calculate it." An ordinary replacement would lose the cash fringe. | Blocked by G7. |
 
 Cases that refuse instead of falling back, because falling back would pay the wrong amount:
@@ -120,35 +121,37 @@ Cases that refuse instead of falling back, because falling back would pay the wr
 
 When the switch is off but the paycheck has entries (the switch was turned off after hours were entered), today's path runs, as the ground rule requires (BUILD_PLAN "Switch off means unchanged payroll"). CP-1.4 should add a reviewable `PayrollWageWarnings` warning for this case (O6).
 
-### 1.4 Hours: certified entries versus worksheet hours
+### 1.4 Hours on a certified paycheck: the certified-calculated marker
 
-A paycheck gets hours worked from worksheet buckets (`PayrollItem#wage_rate_hours`, `payroll_item.rb:882-899`) or the scalar `hours_worked` and `overtime_hours`. CP-1.1 entries also carry hours worked, including private lines (`project_id` NULL), so a delegated paycheck has two sources for the same hours. Policy D2 (accepted in review): certified entries win, and a disagreement fails the calculation. The mechanism:
+A paycheck gets hours worked from worksheet buckets (`PayrollItem#wage_rate_hours`, `payroll_item.rb:882-899`) or the scalar `hours_worked` and `overtime_hours`. CP-1.1 entries also carry hours worked, including private lines (`project_id` NULL), so a delegated paycheck has two sources for the same hours. Rounds 2 and 3 tried to track, writer by writer, which hours the calculator had written. The payroll code has too many writers for that to converge (worksheet, single-item create, update and recalculate, intake, import, timecards, native apply, correction copy). So revision 5 replaces it with **one durable marker per paycheck** (lead decision, round 4). The early per-path refusals in §5.6 make the UX friendlier, but safety doesn't depend on them.
 
-**1. Per-field ownership, single-rate paychecks only.** On a paycheck **with** buckets, the scalar hours are always derived from the buckets (`hourly_payroll_calculator.rb:133-136`), the calculator never writes buckets, and `W` (step 3) reads the buckets. Ownership isn't needed and isn't kept; any ownership left from an earlier single-rate state is dropped silently when buckets appear. On a single-rate paycheck (no buckets), a delegated live calculation writes `custom_columns_data["certified_hours"] = { "version" => 2, "fields" => { "hours_worked" => "46.00", "overtime_hours" => "0.00" } }` alongside the scalar fields it sets, inside a `PayrollItem.writing_certified_hours { }` block. Each key in `fields` means "the calculator owns this field, and wrote this value".
+**1. The marker.** `payroll_items.certified_calculated_at` (timestamp, null) and `certified_calculated_switch_id` (bigint, null). `calculate_certified_gross_pay` sets both whenever it writes a paycheck, including bucketed paychecks and paychecks whose only non-certified pay is holiday or PTO. Nothing clears it automatically: removing entries, turning the switch off, changing pay type, recalculating, or copying a correction never clears it.
 
-**2. Claims are explicit, per field (round 3).** A row-level "did anything change" flag can't decide ownership. `HoursSources::Write.manual_change?` (`api/app/services/hours_sources/write.rb:34-38`) returns one boolean for the row, so submitting 40/2 over a saved 40/0 would claim both fields; and comparing fields one by one would mean re-entering 40 can never take the field back. So ownership changes only on an explicit per-field claim:
-- **Worksheet.** A calculator-owned field renders read-only, labelled "From certified hours", with a "Take over" action. Taking over adds the field to a `claimed_fields` list sent with that employee's hours. The server assigns a calculator-owned field only when it is in `claimed_fields`, even at the same value, which claims it. An untouched echo of the displayed value is ignored and claims nothing. A changed value for a calculator-owned field that isn't in `claimed_fields` (possible only from a stale screen or an API client) is refused with 422: "Regular hours for Joaquin Cruz come from certified hours. Take them over first." This filter runs before both controller assignments: `run_payroll` (`pay_periods_controller.rb:533-539`, including the bucket path `apply_wage_rate_hours` at `:533`, which makes the paycheck multi-rate and so ends scalar ownership under step 1) and `PayrollItemsController#update` (`api/app/controllers/api/v1/admin/payroll_items_controller.rb:205-209`, which saves before calculating).
-- **Source writes** (`PayrollIntake::ApplyService#apply_values!`, `api/app/services/payroll_intake/apply_service.rb:721-724`; payroll and timecard imports): an explicit replacement of the row's hours, so they claim every field they assign, whatever the value. The step 5 check then compares the claimed hours with the certified total.
-- **Native time:** refused in CP-1.3a (step 7).
-- `update_columns` and `update_all` on these fields bypass every rule above; a lint spec refuses new ones outside the calculator.
+**2. While the marker is set:**
+- **No ordinary calculation.** A non-delegated live calculation of the paycheck (switch off, no entries left, pay type changed, entitlement removed) raises `CertifiedPayroll::CalculationError`: "Joaquin Cruz's pay on this payroll was calculated from certified hours. Reset certified pay for Joaquin Cruz before paying ordinary hours." A delegated calculation is allowed and keeps the marker.
+- **Hours are read-only.** A model validation on `PayrollItem` refuses a change to `hours_worked`, `overtime_hours`, or the regular or overtime part of any `wage_rate_hours` bucket, unless it happens inside the calculator's `PayrollItem.writing_certified_hours { }` block. It runs on every save path (`save`, `update`, `assign_attributes` + `save`), so it doesn't depend on which controller or service wrote. An unchanged value isn't a change, so a worksheet echo of the displayed hours passes; a different value is refused: "Regular hours for Joaquin Cruz come from certified hours. Change them on the certified hours grid, or reset certified pay." Holiday and PTO hours stay editable. `update_columns` and `update_all` skip validations, so a DB trigger (step 4) backs this up.
+- **Correction copy** carries regular and overtime hours of 0 (scalar and bucket) plus the certified entries, never the scalar hours, and doesn't copy the marker (§3.6).
+- **Worksheet:** those fields render read-only, labelled "From certified hours".
 
-**3. What counts as worksheet hours (`W`).** Read the item **in memory** at the start of the calculation, so unsaved inputs count.
-- With `wage_rate_hours` present, `W` = the bucket regular plus overtime hours.
-- Otherwise `W` = the sum of `hours_worked` and `overtime_hours`, counting a field as 0 while it is calculator-owned.
+**3. Reset certified pay.** `CertifiedPayroll::ResetPay.call!(payroll_item:, actor:, reason:)` is the only way to clear the marker. It is an explicit staff action with a required reason, under the run's financial lock (`PayPeriodWorksheetDrafts.with_lock`), on a draft or calculated run; an approved run is released first (D12). It:
+- sets `hours_worked`, `overtime_hours` and the regular and overtime parts of every bucket to 0;
+- deletes the paycheck's earning rows and sets `gross_pay` and the computed totals to 0;
+- deletes its certified lines;
+- clears both marker columns;
+- invalidates the run's calculation;
+- writes an `AuditLog` entry with the before values and the reason.
 
-**4. Precision boundary.** Entry hours are `numeric(8,4)` (`schema.rb:589`); `payroll_items.hours_worked` and `overtime_hours` are `numeric(8,2)` (`schema.rb:5611`, `:5622`), and earning hours are `numeric(8,2)` (`:5473`). Lines keep four decimals and all money is computed from them. The item's hour fields and earning-row hours are the four-decimal sums rounded once, half up, to two decimals, for display only. The `W` comparison is `W.round(2) == certified_total.round(2)`, both half up.
+Certified entries are left alone: if entries still exist and the switch is open, the next calculation delegates again and sets the marker again. Staff who want ordinary pay remove the entries first, reset, then enter fresh hours.
 
-**5. The check.** On a delegated calculation, `W` must be 0 or equal the certified total (step 4). Otherwise: "Certified hours (46.00) don't match the worksheet hours (40.00) for Joaquin Cruz. Fix the certified hours grid or the worksheet, then calculate again." Holiday and PTO hours always come from the worksheet and are paid as today (BUILD_PLAN decision 6, SR-17); they never become certified lines.
+**4. DB backstop.** A `BEFORE UPDATE` trigger on `payroll_items` refuses to clear `certified_calculated_at` unless the session has set `cornerstone.certified_reset` (which only `ResetPay` sets, with `SET LOCAL`) and the new row has zero regular and overtime hours and zero gross. It also refuses changes to `hours_worked` and `overtime_hours` on a marked row unless `cornerstone.certified_calculation` is set (`SET LOCAL` inside `writing_certified_hours`). Deleting a draft paycheck removes the marker with it; the paycheck had no pay left to leak, and FinalGate (§5.4) then handles the orphaned entries.
 
-**6. Hours that stop being certified (no ghost hours).**
-- **Non-delegated live calculation** (switch off, entries removed some other way, pay type changed): if any field is still calculator-owned and non-zero, the calculation fails for that employee: "Joaquin Cruz's regular hours (40.00) came from certified hours, which no longer apply to this paycheck. Take over the hours on the worksheet and enter the hours to pay, then calculate again." Taking the field over (even keeping 40) claims it (step 2). Calculator-owned fields that are 0 are dropped silently. Example from review: calculator wrote 40 regular / 0 OT, switch off, staff take over OT and set it to 2 → OT is now staff-owned, regular is still calculator-owned and 40, so the calculation fails until staff take over regular hours. Nothing is guessed.
-- **`TimeEntries.replace!` leaves an employee with no entries** on the run: staff removed the hours on purpose, so calculator-owned fields on that employee's item are set to 0 and dropped inside the replace transaction (through `writing_certified_hours`), then the calculation is invalidated (§3.2).
-- **Void and replace copy** (`PayPeriodCorrectionService`, `api/app/services/pay_period_correction_service.rb:334-371`, copying `hours_worked` and `overtime_hours` at `:342-343`): calculator-owned fields are copied as 0 and `fields` is not copied, the way `LoanSchedules.reset_copied_named_payments` resets scheduled-loan inputs on the same copy (`loan_schedules.rb:99-103`, called at `pay_period_correction_service.rb:351`). The certified entries are copied too (§3.6), so the replacement recalculates them.
-- **Historical recalculation** never clears or writes anything (§3.5).
+**5. Worksheet hours versus certified hours (`W`).** On a delegated calculation of an **unmarked** paycheck (its first certified calculation), `W` is the worksheet's regular plus overtime hours, read in memory (bucket sums when `wage_rate_hours` is present, the scalar fields otherwise). `W` must be 0 or equal the certified total. Otherwise: "Certified hours (46.00) don't match the worksheet hours (40.00) for Joaquin Cruz. Fix the certified hours grid or the worksheet, then calculate again." On a **marked** paycheck the worksheet hours are calculator-written by construction (step 2), so they are replaced without comparison. Holiday and PTO hours always come from the worksheet and are paid as today (BUILD_PLAN decision 6, SR-17); they never become certified lines.
 
-**7. Native clock time and certified entries don't mix in CP-1.3a (round 3).** Both claim the same hours, and reconciling them belongs to the CP-1.2 bridge (O12). Until then, fail closed in both directions, with no claim logic inside `NativePayApply`:
-- A paycheck with native-clock payroll time (allocations with `ledger_key` `DailyTimeRecord::NATIVE_CLOCK_LEDGER_KEY`, as `NativePayApply` writes them, `0827daea4`: `native_pay_apply.rb:513`) **and** certified entries can't be calculated: "Joaquin Cruz has native clock hours and certified hours on this paycheck. Use one source for now: remove the certified hours, or remove the native hours from this payroll."
-- `NativePayApply` refuses a row whose paycheck has calculator-owned fields or certified entries. The check sits in `row_problem` (`0827daea4`: `native_pay_apply.rb:328`), before its `unchanged?` return (`:473-474`) and its keep-or-replace decision (`:485-486`). Message: "Joaquin Cruz's hours on this payroll come from certified hours. Native time can't replace them yet."
+**6. Precision boundary.** Entry hours are `numeric(8,4)` (`schema.rb:589`); `payroll_items.hours_worked` and `overtime_hours` are `numeric(8,2)` (`schema.rb:5611`, `:5622`), and earning hours are `numeric(8,2)` (`:5473`). Lines keep four decimals and all money is computed from them. The item's hour fields and earning-row hours are the four-decimal sums rounded once, half up, to two decimals, for display only. The `W` comparison is `W.round(2) == certified_total.round(2)`, both half up.
+
+**7. Native clock time and certified entries don't mix in CP-1.3a.** Reconciling them belongs to the CP-1.2 bridge (O12). The calculation refuses a paycheck with native-clock payroll time (allocations with `ledger_key` `DailyTimeRecord::NATIVE_CLOCK_LEDGER_KEY`, as `NativePayApply` writes them, `0827daea4`: `native_pay_apply.rb:513`) and certified entries. FinalGate also refuses native lineage carried through a correction (§5.4 F4). `NativePayApply#row_problem` refuses early when the run has certified entries for the employee or the paycheck is marked (§5.6).
+
+`claimed_fields` and "Take over" (rounds 2–3) are removed: the marker and Reset cover every case they handled.
 
 ### 1.5 Employee base rate per line
 
@@ -178,7 +181,7 @@ The base used goes on the line (`employee_base_rate`, plus `employee_wage_rate_i
 1. **No writes.** WeeklyCalculation and the resolver never write. Lines are saved only after `save!`, by `calculate!` (D4).
 2. **One build.** `@certified_week ||= ...` runs the resolver queries once per calculator; pass 2 reuses the result. The §1.4 hours check and the dirty-field reading are memoized with it, so pass 2 never compares against the hours pass 1 just assigned.
 3. **Same inputs both passes.** Certified figures depend on entries, setup rows, the base rate and the switch row, none of which change between passes. The only thing pass 1 excludes is payroll-field entry totals (`payroll_calculator.rb:427`, `:432`), which are not certified inputs.
-4. **Idempotent assignments.** Setting `hours_worked`, `overtime_hours`, the ownership fields, `@multi_rate_entries` and `@certified_lines` twice gives the same values.
+4. **Idempotent assignments.** Setting `hours_worked`, `overtime_hours`, the marker, `@multi_rate_entries` and `@certified_lines` twice gives the same values.
 
 ### 1.7 Saving the lines
 
@@ -291,7 +294,7 @@ Same shape as `protect_payroll_item_loan_schedule_lines` (`loan_schedule_guards.
 - Approved: frozen; `unapprove!` or D12's release moves the run back.
 - Committed: permanent. Corrections go through new runs (§3.6) or supplemental paychecks (CP-1.8b).
 
-`TimeEntries.replace!` changes in CP-1.3a: it locks the pay period `FOR UPDATE` instead of `FOR SHARE` (`time_entries.rb:60`) and, when the run is `calculated`, calls `pay_period.invalidate_calculation!(reason: "Certified hours changed after this payroll was calculated.")` (`api/app/models/pay_period.rb:551-563`). Two concurrent replaces holding `FOR SHARE` and both upgrading would deadlock; `FOR UPDATE` from the start avoids that. It also clears calculator-owned hours for an employee left with no entries (§1.4 step 6).
+`TimeEntries.replace!` changes in CP-1.3a: it locks the pay period `FOR UPDATE` instead of `FOR SHARE` (`time_entries.rb:60`) and, when the run is `calculated`, calls `pay_period.invalidate_calculation!(reason: "Certified hours changed after this payroll was calculated.")` (`api/app/models/pay_period.rb:551-563`). Two concurrent replaces holding `FOR SHARE` and both upgrading would deadlock; `FOR UPDATE` from the start avoids that. It doesn't touch paychecks: a marked paycheck whose entries are gone can't be recalculated ordinarily or approved until it is Reset (§1.4, §5.4 F1).
 
 ### 3.3 Protecting what frozen lines reference
 
@@ -307,9 +310,9 @@ Lines on draft or calculated runs don't block setup edits: staff can fix a wrong
 
 **Service handling.** `Setup.persist!` already turns `CheckViolation` into a conflict (`setup.rb:199-206`). `Setup.remove_regime!` rescues only `InvalidForeignKey` (`setup.rb:131-135`); it also rescues `ActiveRecord::CheckViolation` from the new layer DELETE guard and raises `Setup::Conflict` ("This layer was used on an approved payroll, so it can't be removed. Set an end date instead."), returned as 409. `WageDeterminationSetup#destroy_rate!` (`wage_determination_setup.rb:158-169`) calls `destroy!` directly and `import_rates!` (`:180-195`) only rescues `RecordInvalid`; both rescue `ActiveRecord::CheckViolation` and raise `Setup::Conflict` ("This rate was used on an approved payroll and can't be changed. Add a new WD revision instead."), which the controllers already return as 409.
 
-### 3.4 `ApprovalGuard` checks on lines
+### 3.4 Line checks (inside FinalGate)
 
-`CertifiedPayroll::ApprovalGuard` (D11) runs in `approve!` right after `validate_loan_schedule_lines!` (`pay_period_lifecycle_service.rb:48`) and again in `commit!`. Order of checks, so each employee gets the most useful message first: entitlement re-read (§1.3) → G4 pay basis → G7 certified correction with the switch off → G1 → G2 → G5 → G6. G4–G7 are in §5.2.
+The checks below are FinalGate's freshness and reconciliation rules (§5.4 F1). FinalGate defines where they run and in what order; this section defines them.
 
 **Financially included** paycheck, used by G1, G5 and G6: `PayrollItem.financially_reportable` (`api/app/models/payroll_item.rb:180-182`: not reversed, on a pay period that isn't voided) **and** a pay period whose status isn't `retired_history` and that isn't a `parallel_run`. `financially_reportable` alone admits both of those (`api/app/models/pay_period.rb:151`, `:238-239`), and neither pays anyone.
 
@@ -317,7 +320,7 @@ Lines on draft or calculated runs don't block setup edits: staff can fix a wrong
 - **G2 Staleness (hourly paychecks only; G4 has already stopped salaried and contractor ones).** With the switch open, for each hourly paycheck with entries, rebuild the lines in memory and compare `COMPARED` fields with the saved rows, as `LoanSchedules::CommitEffects#validate!` does (`api/app/services/loan_schedules/commit_effects.rb:28`). Compared: the canonical payload fields of §3.5. With the switch closed, saved lines are stale (recalculating removes them); entries without lines are not stale (today's path, O6).
 - **G3 Message.** "Certified hours, rates or settings changed after this payroll was calculated. Recalculate it, then approve."
 
-Roster: `PayPeriodDefaultRoster` adds employees with certified entries on the run to the default roster of an initial regular run (`api/app/services/pay_period_default_roster.rb:57-61`), and `run_payroll` includes them on recalculation unless staff explicitly removed them (`pay_periods_controller.rb:411-414`); G1 is the backstop.
+Roster: `PayPeriodDefaultRoster` adds employees with certified entries on the run to the default roster of an initial regular run (`api/app/services/pay_period_default_roster.rb:57-61`), and `run_payroll` includes them on recalculation unless staff explicitly removed them (`pay_periods_controller.rb:411-414`); G1 is the backstop (the roster change is an early refusal in the §5.6 sense).
 
 These are hard blocks, not `PayrollReadinessPolicy` items, so no readiness override lifts them (SPEC §5.3).
 
@@ -334,7 +337,7 @@ These are hard blocks, not `PayrollReadinessPolicy` items, so no readiness overr
 1. Context without `certified_payroll` **and** no lines: today's historical code, unchanged. Pre-module paychecks stay byte-for-byte the same.
 2. Context without the key but lines exist, or the key but no lines, or a count or digest mismatch: raise "This paycheck's certified evidence doesn't match its calculation record."
 3. Otherwise rebuild `@regular_pay`, `@certified_cash_fringe_pay`, `@overtime_pay`, `hours_worked`, `overtime_hours` and the earning rows (§4.1, frozen labels) from the frozen amounts. No resolver call, no rounding, no allocation.
-4. Leave `certified_lines` nil and the ownership fields untouched, so nothing syncs or clears.
+4. Leave `certified_lines` nil and the marker untouched, so nothing syncs or clears.
 
 **Corrections on a certified paycheck.** Until CP-1.8b defines the certified correction paths, a correction that changes a certified input is refused: "Certified hours and rates are corrected by entering the changed hours on a correction run." Certified inputs are `hours_worked`, `overtime_hours`, `pay_rate` and the regular and overtime parts of `wage_rate_hours`. "Changes" means the submitted value differs from the original, so a full-form submission that echoes unchanged hours (for example a withholding-only edit) passes.
 
@@ -352,13 +355,13 @@ These are hard blocks, not `PayrollReadinessPolicy` items, so no readiness overr
 `PayPeriodCorrectionService` copies each item of `correction_copy_source(source)` (`pay_period_correction_service.rb:332`, the latest generation in the correction chain, not necessarily the run being voided) into the correction run (`:334-371`). For a copied item whose source item has frozen certified lines:
 
 0. **Preconditions (round 3).** Void and replace are separate operations in the code: `PayPeriodCorrectionService.void!` (`pay_period_correction_service.rb:43`), `create_correction_run!` (`:189`), and `reopen_unpaid!` (`:255-266`), which calls both. Callers include `AdminOverrideService` (`api/app/services/admin_override_service.rb:69`, `:71`) and `PayPeriodsController` (`pay_periods_controller.rb:981`). Each method enforces what it needs, so no route skips a check:
-   - **Switch and entitlement.** `void!` of a run with frozen certified lines, and `create_correction_run!` whose copy source has them, both refuse unless the switch is open and `PlatformEntitlements.require_switch!` passes: "Turn certified payroll back on to correct this payroll; its certified hours must move to the replacement." `reopen_unpaid!` refuses through them. Voiding is refused too, not only the copy, because a voided certified run with no way to build its replacement would leave the paid wages unreported until someone notices.
+   - **Switch and entitlement.** `void!` of a run with certified evidence, and `create_correction_run!` whose copy source has certified evidence, both refuse unless the switch is open and `PlatformEntitlements.require_switch!` passes: "Turn certified payroll back on to correct this payroll; its certified hours must move to the replacement." `reopen_unpaid!` refuses through them. Voiding is refused too, not only the copy, because a voided certified run with no way to build its replacement would leave the paid wages unreported until someone notices.
    - **Lock order.** All three take Organization `FOR SHARE` before `Company` (today they lock `Company` first, `:48`, `:203`, `:258`). That matches the canonical chain, and `void!` and `create_correction_run!` called inside `reopen_unpaid!` re-take locks the transaction already holds.
    - **Dates.** `create_correction_run!` accepts new start and end dates (`:215-216`). Before creating the run it checks every entry it would copy against the **target** period. If a `work_date` falls outside it, the entry trigger would refuse the insert (`certified_payroll_guards.rb:401-404`), so the service raises `InvalidStateError` first: "Certified hours on June 8, 2026 fall outside the new dates. Keep the original dates or move those hours first."
    - **Weekly pay.** A wider target period can break a covered layer's weekly-pay rule. Example: §7.11 voided with new dates June 7–18 fits the dates but runs 12 days on a `federal_dbra` project. The check that `TimeEntries::Batch#check_weekly_pay` runs (`api/app/services/certified_payroll/time_entries.rb:301-315`) moves into a module function, `TimeEntries.weekly_pay_problems(start_date:, end_date:, project:, work_date:)`, used by both Batch and the copy. A problem raises `InvalidStateError` with Batch's own message before the run is created.
-   - **G5 and G6 on void.** `void!` evaluates G5 and G6 (§5.2) for every employee with certified or delegated lines in a workweek the voided run overlaps, against the balance **after** the void, under its locks. This catches voiding a negative supplemental, which adds hours back (§5.2).
+   - **G5 and G6 on void.** `void!` evaluates G5 and G6 (§5.2) for every employee with certified evidence in a workweek the voided run overlaps, against the balance **after** the void, under its locks. This catches voiding a negative supplemental, which adds hours back (§5.2).
 1. The source item's certified time entries are copied into the correction run as new entries (same employee, work date, ordering fields, project, classification, wage rate, hours, `source_type`, `source_reference_ids`; `entered_by` the correcting user) in the same transaction. The entry trigger allows inserts on the draft correction run.
-2. Calculator-owned hour fields are copied as 0 and ownership is not copied (§1.4 step 6).
+2. A marked source item's regular and overtime hours (scalar and bucket) are copied as 0, and the marker isn't copied (§1.4). The copy never carries certified scalar hours.
 3. The replacement paycheck therefore recalculates through the certified path, with the cash fringe, and staff fix the hours on the correction run's grid. An ordinary replacement that loses the fringe can't happen: G1 also blocks a replacement with entries but no lines.
 
 ---
@@ -447,31 +450,38 @@ CP-1.3a computes no overtime premium, so the regular rate is unused and bonuses 
 
 `WeeklyCalculation` takes a `regular_rate_additions:` argument (per workweek, empty in CP-1.3a) and the trace records it, so CP-1.3b changes the caller, not the line format.
 
-### 5.2 `ApprovalGuard` rules beyond lines (CP-1.3a)
+### 5.2 Rules FinalGate applies (CP-1.3a)
 
 Lines in CP-1.3a carry `regular_hours = hours_worked`, `overtime_hours = 0`, `ot_premium_amount = 0`. Any week over the threshold is calculated at straight time only, which underpays overtime under FLSA (29 U.S.C. § 207(a)(1)) and Guam law (22 GCA § 3107(a)), **whether or not** any hours are covered. So:
 
 **G4 Pay basis.** A paycheck with certified entries whose calculator isn't hourly (salaried or contractor), or whose entries fall on dates the worker wasn't paid hourly (§1.5 step 0), blocks: "Certified hours are entered for Ana Reyes, who is paid salary. Certified payroll pays hourly workers only for now; remove these hours or change the pay type." (BUILD_PLAN decision 5 and SR-16, applied earlier than CP-1.4.) It runs before G1, so these paychecks never get a "missing line, recalculate" message they can't fix.
 
-**G7 Certified correction lineage (round 3).** Lineage comes from the run, not the paycheck. Deleting a draft correction item (`payroll_items_controller.rb:230-254`) and adding the employee back loses `financial_correction_origin_item`, but the copied entries stay. For a correction run `R`, the **lineage set** is the employees whose items on `correction_copy_source(R.source_pay_period)` (`pay_period_correction_service.rb:332`) carry frozen certified lines; it is recomputed from the run's source link every time.
+**G7 Certified correction lineage (re-specified in round 4).** Lineage comes from the run, not the paycheck. Deleting a draft correction item (`payroll_items_controller.rb:230-254`) and adding the employee back loses `financial_correction_origin_item`, but the copied entries stay. For a correction run `R`, the **lineage set** is recomputed from the run's source link every time. It covers exactly the items the copy took, `correction_copy_source(R.source_pay_period).payroll_items.where(payroll_reversed_at: nil).reportable` (the same scope as the copy loop, `9e781bc5b`: `pay_period_correction_service.rb:393`). `.reportable` drops items with a legacy disposition (`payroll_item.rb:185`). The set is the employees among those items whose item carried frozen certified lines or the marker.
 - **Calculation**, switch off or not entitled: refused for every employee in the set (§1.3 table).
-- **Approve and commit**, any switch state: every employee in the set must have a financially included paycheck on `R` with certified lines. Otherwise block: "Joaquin Cruz's certified pay from the voided payroll isn't on this correction. Calculate Joaquin Cruz with certified payroll on, or record why this employee is left off."
+- **Approve, commit and correction issue**, switch off or not entitled: every lineage employee who is **paid** on `R` (a financially included paycheck with non-zero gross) must have certified lines. Otherwise block: "Joaquin Cruz's pay on this correction replaces certified pay. Turn certified payroll back on and recalculate Joaquin Cruz."
+- Same, switch on: block only a lineage employee paid **ordinary worked hours** on `R` (regular or overtime hours with no certified lines). G1 already covers lineage employees whose entries are still on `R`.
+- A lineage employee removed from `R` (no paycheck, or zero gross) never blocks the rest of the crew.
 
-This one check catches every way of dropping the employee (delete, exclude, roster change), so item deletion itself isn't restricted.
+**Certified evidence** (one defined term, used in §3.6, §5.2 and §5.4) for an employee on a run, or an employee-workweek `W`, means any of:
+- certified entries on a financially included run (not voided, not `retired_history`, not `parallel_run`), calculated or not;
+- frozen certified lines on a financially included paycheck;
+- a paycheck carrying the certified-calculated marker (§1.4);
+- a `calculation_context_snapshot` with the `certified_payroll` key (§3.5);
+- membership in a correction run's lineage set (G7). G5 and G6 run for an employee-workweek **whenever certified evidence exists, whatever the switch state** (round 3): at approve and commit of any run with a paycheck or entries for that employee in `W`, inside `ReplaceCheckService#replace!` (`api/app/services/replace_check_service.rb:135`, which updates the committed item in place) and `IssueCorrectivePaycheckService#commit_supplemental!` (`issue_corrective_paycheck_service.rb:1011-1012`, which commits a supplemental directly), each under the locks it already holds and against the **corrected** balance, and inside `PayPeriodCorrectionService.void!` (§3.6). Switch-off example from review: 35 private delegated hours committed, switch off, then 10 ordinary hours approved in the same week. Without this, the second approval passes at 45 hours.
 
-**Certified evidence** for an employee-workweek `W` means frozen certified lines on a financially included paycheck, or certified entries on a run that is financially included (not voided, not `retired_history`, not `parallel_run`) whether or not it has been calculated. G5 and G6 run for an employee-workweek **whenever certified evidence exists, whatever the switch state** (round 3): at approve and commit of any run with a paycheck or entries for that employee in `W`, inside `ReplaceCheckService#replace!` (`api/app/services/replace_check_service.rb:135`, which updates the committed item in place) and `IssueCorrectivePaycheckService#commit_supplemental!` (`issue_corrective_paycheck_service.rb:1011-1012`, which commits a supplemental directly), each under the locks it already holds and against the **corrected** balance, and inside `PayPeriodCorrectionService.void!` (§3.6). Switch-off example from review: 35 private delegated hours committed, switch off, then 10 ordinary hours approved in the same week. Without this, the second approval passes at 45 hours.
+**Paycheck chains.** A supplemental corrective paycheck (`correction_for_payroll_item_id` set) holds signed deltas: original + supplementals = corrected (BUILD_PLAN §1.4). G5 and G6 add each active supplemental's hours to its original, with their sign, dated by the original's pay period, and count the original and its supplementals as **one** paycheck. A 0-hour, withholding-only supplemental therefore never counts as a second paycheck. **Orphan supplementals (round 4):** when the original's run has been voided, the original leaves the financially included set, but a supplemental on a run that isn't voided stays. It is then counted as its **own** member, with its own effective hours (floored at 0), dated by the original's pay period. It is never dropped.
 
-**Paycheck chains.** A supplemental corrective paycheck (`correction_for_payroll_item_id` set) holds signed deltas: original + supplementals = corrected (BUILD_PLAN §1.4). G5 and G6 add each active supplemental's hours to its original, with their sign, dated by the original's pay period, and count the original and its supplementals as **one** paycheck. A 0-hour, withholding-only supplemental therefore never counts as a second paycheck.
+**Each paycheck contributes once (round 4).** A paycheck with certified entries contributes its certified hours (entries on editable runs, frozen lines on committed ones) and **not** also its scalar hours, which the marker makes calculator-written or which D2 requires to be 0 or equal. Only paychecks without certified entries contribute ordinary hours.
 
-**No negative hours (round 3).** When the employee has certified or delegated lines in a workweek the correction touches, `ReplaceCheckService` and `IssueCorrectivePaycheckService` refuse a correction that leaves a chain's effective regular or overtime hours below zero: "This correction would leave Joaquin Cruz with negative hours on the June 7 payroll. Negative hours can't offset hours worked on another payroll." Negative effective hours elsewhere on the chain are still possible (main reaches −9 in `api/spec/services/issue_corrective_paycheck_service_spec.rb:98-120`). So G5 counts a chain's hours as `max(0, effective)`, and a chain below zero in a week with certified evidence blocks on its own. Negative hours never offset worked hours on another paycheck. Proper support is CP-1.8b's (O13).
+**No negative hours (round 3).** When the employee has certified evidence in a workweek the correction touches, `ReplaceCheckService` and `IssueCorrectivePaycheckService` refuse a correction that leaves a chain's effective regular or overtime hours below zero: "This correction would leave Joaquin Cruz with negative hours on the June 7 payroll. Negative hours can't offset hours worked on another payroll." Negative effective hours elsewhere on the chain are still possible (main reaches −9 in `api/spec/services/issue_corrective_paycheck_service_spec.rb:98-120`). So G5 counts a chain's hours as `max(0, effective)`, and a chain below zero in a week with certified evidence blocks on its own. Negative hours never offset worked hours on another paycheck. Proper support is CP-1.8b's (O13).
 
 **Voiding a supplemental.** Main supports voiding a supplemental run (`issue_corrective_paycheck_service_spec.rb:154-161`). Voiding a −5 supplemental adds 5 hours back to its chain. Review example: 10 ordinary hours corrected to 5, then 35 private delegated hours committed, then the −5 supplemental voided, which would restore 45. `void!` runs G5 and G6 against the post-void balance and refuses with the G5 message.
 
 **G5 Interim overtime blocker.** For each employee-workweek `W` with certified evidence (for an ordinary paycheck, every workweek its pay period overlaps):
 
-1. **Paychecks considered:** chains whose original is a financially included paycheck (§3.4), at any status from draft to committed, plus financially included runs that hold certified entries for the employee in `W` but have no paycheck yet.
+1. **Paychecks considered:** chains whose original is a financially included paycheck (§3.4), at any status from draft to committed; orphan supplementals; and financially included runs that hold certified entries for the employee in `W` but have no paycheck yet. Each contributes once (above).
 2. **Certified hours in `W`:** current entries on editable runs (draft, calculated, approved, or not yet calculated); frozen line `hours_worked` on committed runs.
-3. **Ordinary hours in `W`:** for each chain with **no** certified lines for the employee (including committed paychecks calculated with the switch off), its effective regular plus overtime hours, floored at 0. They can't be placed by date, so the whole amount counts toward every workweek with certified evidence that the chain's pay period overlaps (fail closed).
+3. **Ordinary hours in `W`:** for each chain (or orphan supplemental) with **no** certified entries or lines for the employee (including committed paychecks calculated with the switch off), its effective regular plus overtime hours, floored at 0. They can't be placed by date, so the whole amount counts toward every workweek with certified evidence that the chain's pay period overlaps (fail closed).
 4. **Threshold:** the lowest `weekly_ot_threshold_hours` among the rule sets of the regimes on the employee's covered lines in `W`, and never above 40, the statutory threshold (29 U.S.C. § 207(a)(1); 22 GCA § 3107(a)). An all-private or no-active-regime week uses 40.
 5. **Block** when certified plus ordinary hours in `W` exceed the threshold. Exactly 40 passes. If a rule set ever sets `daily_ot_threshold_hours` (all null today), also block when a day exceeds it.
 
@@ -517,7 +527,125 @@ The cross-paycheck allocator that would lift G6 is open item O11.
 | Weighted regular rate | Carried unrounded through premium computation and allocation, rounded only in §6. |
 | Premium rows | `overtime` rows carrying only the premium (hours = OT hours, rate = premium per OT hour), labelled `"<label> OT premium"`, because ST basic covers every hour. |
 | **OT evidence contract** | `PayrollItem#overtime_pay` computes `overtime_hours × pay_rate × 1.5` for hourly items (`payroll_item.rb:675-683`), and `EmployeeYtdTotal` adds it on commit and reverses it on void (`employee_ytd_total.rb:47`). On a delegated paycheck CP-1.3b makes it return the certified overtime amount from the frozen lines, so add and reverse stay symmetric. CP-1.3a is safe because certified OT hours are 0. |
-| Remove the interim blocker | G5 is one method of `ApprovalGuard`. |
+| Remove the interim blocker | G5 is one method of `FinalGate`. |
+
+### 5.4 `CertifiedPayroll::FinalGate`: the one money gate
+
+Rounds 1–4 kept finding a new write path that skipped a check. The fix is to stop relying on write paths. FinalGate runs at every **money boundary**, the moments pay becomes approved, final, voided or corrected, inside the locks those operations already hold. It checks the state as it is at that moment, however it got there.
+
+**Money boundaries and locks:**
+
+| Boundary | Where | Locks held | Checks |
+|---|---|---|---|
+| Approve | `PayPeriodLifecycleService#approve!`, after `validate_loan_schedule_lines!` (`pay_period_lifecycle_service.rb:48`) | Lifecycle chain (§2.2) | E, F1–F5 |
+| Commit | `PayPeriodLifecycleService#commit!` | Lifecycle chain | E, F1–F5 |
+| Void | `PayPeriodCorrectionService.void!` (`pay_period_correction_service.rb:43`), also through `reopen_unpaid!` (`:255`) and `AdminOverrideService` (`admin_override_service.rb:69`, `:71`) | Organization → Company → period (§3.6 step 0) | E (switch rule, §3.6), F3 on the post-void balance |
+| Correction run creation | `create_correction_run!` (`:189`), also through `reopen_unpaid!` and `pay_periods_controller.rb:981` | Same | E, F2 against the target dates, F4 on copied lineage |
+| Correction issue | `ReplaceCheckService#replace!` (`replace_check_service.rb:135`); `IssueCorrectivePaycheckService#issue!` (`issue_corrective_paycheck_service.rb:206`), before `commit_supplemental!` (`:1011`) | Company → periods, as today | Certified-input refusal (§3.5), F3 on the corrected balance |
+
+**Scope.** Every employee on the run (or touched by the correction) with **certified evidence** (§5.2): entries, lines, the marker, a certified snapshot, or lineage. Employees with none are skipped, so ordinary payroll is unchanged.
+
+**Order** (so each employee gets the most useful message first): E → G4 → F4 → F5 → F2 → F1 → F3.
+
+- **E Entitlement.** With the switch open and certified evidence on the run, `PlatformEntitlements.require_switch!` under the held locks (§1.3).
+- **F1 Freshness and completeness.**
+  - (a) **Entries exist and the switch is open and entitled:** rebuild the lines in memory from the current entries, setup, base rates and pay basis (§1.5, G4). They must equal the saved lines on the canonical payload (§3.5); the paycheck's certified earning rows must equal the sums of those lines (§4.1); and `PayrollEarningsRounding.validate!` must pass (`gross = Σ taxable rows`, net ties). Every entry matches exactly one line on a financially included paycheck (G1). Any difference: "Certified hours, rates or settings changed after this payroll was calculated. Recalculate it, then approve."
+  - (b) **Switch off or not entitled:** any paycheck with certified lines or the marker blocks: "Turn certified payroll back on, or reset certified pay for Joaquin Cruz." Entries on an unmarked paycheck with no lines are allowed (today's path, O6).
+  - (c) **Marker or certified snapshot but no entries** (entries deleted after calculation): the paycheck must have been Reset (no marker, no certified lines, zero regular and overtime hours). Otherwise: "Joaquin Cruz's certified hours were removed after this paycheck was calculated. Reset certified pay, then enter the hours to pay."
+- **F2 Period rules.** Every entry's `work_date` lies within the run's **current** start and end dates. `TimeEntries.weekly_pay_problems` (§3.6) passes for every covered entry, against the run's current dates and the layers in force **now** on the work date. This catches dates edited after entry (PATCH on the run) and a weekly-pay layer added later through `Setup.add_regime!` (`setup.rb:81`). Message: Batch's own weekly-pay text, or "Certified hours on June 8, 2026 fall outside this payroll's dates."
+- **F3 G5 and G6** (§5.2) over financially included paycheck chains, orphan supplementals and uncalculated runs with entries. Each paycheck contributes once.
+- **F4 Native exclusion.** Refuse when the paycheck **or its correction reference** carries native source lineage:
+  - native-clock allocations on the paycheck;
+  - or, on a correction run, native-clock allocations on the `financial_correction_origin_item` chain, or a `timekeeping_context_snapshot` copied from a native-paid item.
+
+  The correction copy carries scalar hours and the native context without the allocations (`9e781bc5b`: `pay_period_correction_service.rb:393-430`), and `NativePayApply` treats the replacement as holding the original's days (`9e781bc5b`: `native_pay_apply.rb:379-447`). So a correction of a native-paid paycheck can't take certified entries in CP-1.3a: "Joaquin Cruz's paycheck replaces one paid from native clock time. Native and certified hours can't be combined yet." (O12, CP-1.2.)
+- **F5 G7 lineage** (§5.2).
+
+A block raises `PayPeriodLifecycleService::InvalidTransitionError` (approve, commit) or the service's own error class (`InvalidStateError`, `UnsupportedEmployeeError`), which the existing controllers already return as 422.
+
+### 5.5 Money gate invariants
+
+What FinalGate, the marker and the DB triggers guarantee at every money boundary, whatever path wrote the data:
+
+| # | Invariant | Enforced by |
+|---|---|---|
+| M1 | A paycheck with the certified-calculated marker is never paid through ordinary calculation. | Calculator refusal (§1.4 step 2); F1(b) at the gate. |
+| M2 | A marked paycheck's regular and overtime hours change only through the certified calculator. | Model validation + DB trigger (§1.4 steps 2 and 4). |
+| M3 | Only an audited Reset clears the marker, and Reset leaves zero regular and overtime hours, zero gross and no certified lines. | `ResetPay` + DB trigger (§1.4 steps 3–4). |
+| I1 | Approved or final certified pay equals a fresh computation from the current entries, setup, rates and pay basis, and every entry is paid by exactly one line on an included paycheck. | F1(a). |
+| I2 | Certified pay never survives the removal of its entries or the switch, except through Reset. | F1(b), F1(c), M1. |
+| I3 | Every certified entry lies within its run's current dates, and covered entries meet the weekly-pay rule of every layer now in force. | F2; entry trigger at write time (`certified_payroll_guards.rb:401-404`). |
+| I4 | No employee-workweek with certified evidence exceeds the overtime threshold across included paychecks, counting each paycheck once, orphan supplementals included, and never letting negative hours offset another paycheck. | F3 (G5) at every boundary, including void and correction issue. |
+| I5 | A covered employee-workweek is paid on exactly one included paycheck or uncalculated run. | F3 (G6). |
+| I6 | No paycheck mixes native clock time with certified pay, directly or through a correction reference. | Calculator refusal (§1.4 step 7); F4. |
+| I7 | A correction never pays lineage employees ordinary wages in place of certified pay. | F5; calculation refusal (§1.3). |
+| I8 | Lines on approved and committed runs, and the WD revisions, rates and layers they reference, can't change. | DB triggers (§3.2, §3.3). |
+| I9 | A historical recalculation reproduces frozen pay without re-resolving, and refuses inconsistent evidence. | Historical branch and digest (§3.5). |
+| I10 | Within a paycheck, `Σ lines = round_half_up(exact)` per workweek, `Σ rows = Σ lines`, and gross ties to rows. | §6 allocation; `PayrollEarningsRounding.validate!` inside F1(a). |
+| I11 | Cash in lieu is taxable wages everywhere taxes and filings read gross. | Category outside `NON_TAXABLE_CATEGORIES` (§4.2); tax integration test. |
+| I12 | Certified money moves only for an entitled company with the switch open. | E, F1(b), §3.6 step 0. |
+
+**Every finding, rounds 1–4, mapped.** "Not money" marks items that change no money boundary (documentation, fixtures, consumers, schema shape); they are resolved where the round tables say.
+
+| Round | Finding | Guaranteed by |
+|---|---|---|
+| 1 | (a) lifecycle key and first guard | I12, §2.2 (now FinalGate) |
+| 1 | (b) two-DBRA golden; (c) Mod 0 rate; (f) Building + Heavy | Not money (fixtures, model constraint R5) |
+| 1 | (d) fail on worksheet disagreement | §1.4 step 5 at calculation; I1 |
+| 1 | (e) base rate per line | I1 (F1 rebuild re-runs §1.5) |
+| 1 | B1 private weeks lose OT | I4 |
+| 1 | B2 one-directional cross-paycheck guard | I4, I5 (evaluated for every member at every boundary) |
+| 1 | B3 rounding scope | I5, I10 |
+| 1 | B4 worksheet-hours provenance | M1–M3 |
+| 1 | B5 guard gaps (no paycheck; salaried loop) | I1 (G1), G4 inside F1 |
+| 1 | B6 approved-run edits, caller inventory | I8, I1; D12 release as early UX |
+| 1 | B7 historical and correction evidence | I9, I8, correction-issue refusal (§3.5) |
+| 1 | B8 tax rule and aggregation | I11; aggregation not money |
+| 1 | B9 illegal CHECK DDL; N1–N7 | Not money (schema, goldens, consumers, pins) |
+| 2 | 1 cross-paycheck rounding | I5, I10 |
+| 2 | 2a corrections bypass the over-40 guard | I4 (correction issue boundary) |
+| 2 | 2b field-level provenance | M1–M3 |
+| 2 | 2c switch-off contradictions | I2, I7 |
+| 2 | 2d pay basis by work date | I1 |
+| 2 | 2e corrective paycheck single-rate sites | I9, correction-issue refusal |
+| 2 | 2f entitlement under lock | I12 |
+| 2 | 2g `remove_regime!` | I8 (409 is UX) |
+| 2 | Entry pay-rate column; QuickBooks grouping; jsonb guard; plan consistency | I1 (rate), otherwise not money |
+| 2 | Correction run dates and copy source | I3, I7 |
+| 3 | 1 voiding a negative supplemental | I4 (void boundary) |
+| 3 | 2 switch-off bypass of G5 | I4 (switch-independent) |
+| 3 | 3 uncalculated sibling | I5 |
+| 3 | 4 G7 lineage | I7 |
+| 3 | 5 echo rule | M2 (unchanged values pass, changes refused) |
+| 3 | 6 native vs certified | I6 |
+| 3 | 7 zero fallback rate | I1 |
+| 3 | 8 weekly pay on copy | I3 |
+| 3 | Alignment warning; private-week exception; entry-rate wiring; entitlement scope and lock order; controller rescues; CP-1.5 apprentice key | §5.6 UX; I10 exception (SPEC); I12; not money |
+| 4 | GPT 1 deleting the last entry leaves payable gross | M1, I2 (F1(c)) |
+| 4 | GPT 2 / Gemini B1 bucketed ghost hours | M1, M2 (marker set on bucketed paychecks) |
+| 4 | GPT 3 stale worksheet echo after entries cleared | M1, M2, I2 |
+| 4 | GPT 4 orphan supplementals | I4, I5 |
+| 4 | GPT 5 native lineage through a correction | I6 (F4) |
+| 4 | GPT 6 / Gemini B3 PATCH dates; regime added later | I3 (F2) |
+| 4 | GPT 7 `create` rescue | Not money (§5.6) |
+| 4 | Gemini B2 G7 re-specification | I7 |
+| 4 | Legacy-disposition scope; double count on uncalculated paychecks | I7; I4 (each paycheck once) |
+| 4 | Gemini N1 `claimed_fields` order | Moot: `claimed_fields` removed |
+| 4 | Gemini N2 native apply with no item; N3 term; refusal messages | §5.6 UX; §5.2 definition |
+
+### 5.6 Early refusals (defence in depth, not the safety net)
+
+These catch common mistakes where they happen, with a clear message. Removing any of them would make the UX worse, never pay wrong money, because FinalGate and the marker hold.
+
+- **Run date edits.** `PayPeriodsController#update` (`9e781bc5b`: `pay_periods_controller.rb:225-262`) refuses a date change that would leave an entry outside the run or break weekly pay for a covered entry, with 422 and the F2 message.
+- **Controller rescues.** `PayrollItemsController#create` (`payroll_items_controller.rb:72-118`, rescue at `:118`), `update` (`:123-225`, rescue at `:225`) and `recalculate` (`:262-276`, rescue at `:276`) add `CertifiedPayroll::RateResolver::Error` and `CertifiedPayroll::CalculationError` to their rescue lists and return 422 with the message. `run_payroll` doesn't return 422 per employee: it returns its normal results payload with each employee's message in `results.errors`, and invalidates the run (`pay_periods_controller.rb:660-664`, `:692`). The note no longer promises 422 there.
+- **Messages in source applies.** `TimecardsController#apply_to_payroll` (`9e781bc5b`: `timecards_controller.rb:249-251`) and `PayrollIntakeImportsController` (`9e781bc5b`: `payroll_intake_imports_controller.rb:130-132`) rescue `CertifiedPayroll::CalculationError` (and the resolver errors) **before** their generic `StandardError` branch, and show its message instead of "Failed to apply timecard" or "We couldn't apply this payroll import".
+- **Native apply.** `NativePayApply#row_problem` (`0827daea4`: `native_pay_apply.rb:328`) looks up `CertifiedPayrollTimeEntry` by `(pay_period_id, employee_id)` even when the item is nil, and refuses when entries exist or the paycheck is marked.
+- **Roster.** Employees with certified entries join the default roster (§3.4).
+- **Approved-run release** (D12) so a recalculation never meets the line freeze.
+- **Schedule alignment warning** at switch-on and on the hours page (§5.2).
+- **Worksheet read-only fields** for marked paychecks (§1.4 step 2).
+
 
 ---
 
@@ -575,7 +703,7 @@ The existing policy rounds each earning row once (`PayrollEarningsRounding.line_
 
 ## 7. Golden cases for CP-1.3a
 
-Each case becomes `api/spec/fixtures/certified_payroll/golden/<case>/input.yml` and `expected_paycheck.yml` with an `expected_workings.md` (BUILD_PLAN §6.3). Figures are hand-computed. Round 1: both reviewers recomputed the seven original cases and matched (7.7 corrected since). Round 2: both recomputed all thirteen and matched; 7.10 is replaced and 7.11 is new in revision 3. Taxes are not part of these goldens (the existing engine and the §8 tax integration test cover them).
+Each case becomes `api/spec/fixtures/certified_payroll/golden/<case>/input.yml` and `expected_paycheck.yml` with an `expected_workings.md` (BUILD_PLAN §6.3). Figures are hand-computed. Round 1: both reviewers recomputed the seven original cases and matched (7.7 corrected since). Round 2: both recomputed all thirteen and matched; 7.10 is replaced and 7.11 is new in revision 3. Rounds 3 and 4: both matched all fourteen. Revision 5 adds 7.16–7.20 for the marker and FinalGate. Taxes are not part of these goldens (the existing engine and the §8 tax integration test cover them).
 
 Shared setup unless a case says otherwise: demo company, weekly pay schedule, workweek Sunday to Saturday in `Pacific/Guam`, one hourly employee "Joaquin Cruz" with `pay_rate` 15.00 and a single wage rate (so §1.5 step 2 applies; as in `api/spec/requests/certified_payroll_hours_spec.rb:42`), `federal_dbra` rule set v1 (`excess_cash_offsets_fringe_allowed: true`, `weekly_ot_threshold_hours: 40`), no fringe plans, no holiday or PTO hours, worksheet regular and overtime hours 0.
 
@@ -684,7 +812,7 @@ Same project and rates as 7.1. Run A, the regular weekly run (2026-06-07 to 06-1
 
 Commit 7.2 on run A (40 h Carpenter: ST 699.20, cash 50.00, gross 749.20). Void A with `PayPeriodCorrectionService` keeping the original dates.
 
-- The correction run A′ gets the five copied entries; A′'s paycheck has `hours_worked` 0 and no ownership fields (calculator-owned hours copied as 0, §1.4 step 6).
+- The correction run A′ gets the five copied entries; A′'s paycheck has `hours_worked` 0 and no marker (§1.4, §3.6 step 2).
 - Recalculating A′ delegates and produces the same five lines and amounts: ST 699.20, cash 50.00, gross 749.20, with `hours_worked` 40.00 written by the calculator.
 - G6: A's paycheck is on a voided run, so it leaves the financially included set; A′ is the only member, and approval passes.
 - Variant: new dates 2026-06-09 to 06-13 are refused by `create_correction_run!` before the run is created, because the Monday 06-08 entry falls outside them (§3.6 step 0).
@@ -724,6 +852,43 @@ Same project, Carpenter 17.48 + 1.25, employee base **18.00**. One line, 8 h.
 | `j3_no_work_and_final`, `thirty_workers_pagination`, `other_deductions_overflow` | Reports and PDF (CP-1.5, CP-1.6). A covered week with zero hours has no entries and no lines; it reaches CP-1.5 as a No Work report. |
 | `corrected_paycheck_void_replace`, `corrected_paycheck_supplemental`, `non_money_revision` | CP-1.8b. CP-1.3a tests that a historical recalculation of 7.2 reproduces the same rows without touching lines; void and replace is golden 7.11. |
 
+### 7.16 `delete_last_entry_blocked_until_reset` (marker)
+
+Calculate 7.2 (40 h Carpenter: ST 699.20, cash 50.00, gross 749.20). The paycheck is marked; `hours_worked` 40.00 is calculator-written.
+
+- Delete all five entries on the grid. `TimeEntries.replace!` invalidates the run's calculation and leaves the paycheck's hours and marker alone.
+- Recalculating: no entries, so the paycheck isn't delegated, and it is marked, so the ordinary calculation is refused ("Reset certified pay for Joaquin Cruz…"). The 40 calculator-written hours are never paid at 15.00 (which would have been 600.00).
+- Approving the run as last calculated is blocked by F1(c), and F1(a) can't pass either.
+- A worksheet save that changes `hours_worked` to 38 is refused by the model validation; one that echoes 40 unchanged passes and changes nothing.
+- **Reset certified pay** with a reason: hours, earning rows, gross and lines go to 0 and the marker clears, with an `AuditLog` row. Staff enter 40 worksheet hours; the ordinary calculation pays `40 × 15.00 = 600.00`; approval passes (no certified evidence left except the Reset paycheck, which F1(c) accepts).
+
+### 7.17 `bucketed_holiday_only_certified` (marker on a bucketed paycheck)
+
+Same project and rates as 7.1. The paycheck has one worksheet bucket, "Field" at 15.00, with regular 0, overtime 0 and holiday 8. Certified entries: Carpenter 8 h Monday to Thursday (32 h).
+
+- Lines: ST `32 × 17.48 = 559.36`; cash `32 × 1.25 = 40.00`. Holiday from the bucket: `8 × 15.00 = 120.00`. Gross `559.36 + 40.00 + 120.00 = 719.36`. `hours_worked` 32.00. The paycheck is **marked** even though its only other pay comes from a bucket.
+- Turn the switch off and recalculate: refused by the marker. The bucket's regular hours stay 0; changing them to 32 is refused by the validation, so no ghost hours can be paid through the multi-rate path.
+- Approve with the switch off: blocked by F1(b).
+
+### 7.18 `patch_dates_blocked_at_gate` (F2)
+
+Calculate 7.2 on run 2026-06-07 to 06-13.
+- Change the run's dates to 06-09 to 06-15. The early refusal (§5.6) returns 422. If the change lands by another path, approval is blocked by F2 because the 06-08 entry is outside the run.
+- Change the dates to 06-07 to 06-20 instead: every entry is inside, but the run is 14 days on a `federal_dbra` project, so approval is blocked by F2 with the weekly-pay message.
+- Regime added later: take 7.12's project (only a `govguam_5gca_5801` layer, which allows the biweekly run) and calculate it. Then add a `govguam_ch55` layer from 2026-06-01 through `Setup.add_regime!`. Ch. 55 requires weekly pay, so F2 now finds the 14-day run invalid for those entries and blocks approval. The entries were valid when entered; the gate checks the layers in force now.
+
+### 7.19 `orphan_supplemental_counted` (F3)
+
+- **Run R1** (regular, week of June 7): ordinary paycheck, 2 h. A supplemental corrective paycheck S adds +8 h (corrected total 10), committed on its own run. Then R1 is voided, so the original leaves the financially included set and S remains.
+- **Run R2** (same workweek, certified): 35 h private delegated.
+- G5 at R2's approval counts S as its own member with 8 h, giving `35 + 8 = 43 > 40`: **blocked**. Dropping S would have shown 35 and passed.
+
+### 7.20 `native_lineage_correction_refused` (F4)
+
+Run R1 paid Joaquin Cruz 40 h from native clock time (`NativePayApply`, allocations with the native ledger key). Void R1 and create the correction run R1′; the copy carries scalar hours and the native `timekeeping_context_snapshot`, without allocations.
+- Entering certified hours for Joaquin Cruz on R1′ and calculating: the calculation refuses the native lineage (§1.4 step 7). Approving R1′ with those entries is blocked by F4: "Joaquin Cruz's paycheck replaces one paid from native clock time. Native and certified hours can't be combined yet."
+- Without certified entries, R1′ is an ordinary correction and approves as today.
+
 ---
 
 ## 8. Tests CP-1.3a adds
@@ -735,20 +900,16 @@ Beyond the goldens and the concurrency specs in §2.4:
   - one example per row of the delegation table, including switch off with entries (today's output) and an imported-hours paycheck (refused);
   - switch open but entitlement removed: refused at calculation, approve, commit and void-and-replace, while a historical recalculation still reads frozen lines;
   - a certified correction run with the switch off: calculation and approval refused (G7).
-- **Hours ownership (§1.4):**
-  - worksheet hours zero, equal, different (fails);
-  - a pending in-memory edit not yet saved (counts);
-  - an untouched echo of calculator-owned hours through `run_payroll` and through `PayrollItemsController#update`, which saves before calculating (not a claim; passes after entries change);
-  - **explicit claims**: saved 40/0 submitted as 40/2 with `claimed_fields: ["overtime_hours"]` claims only OT; the same submission without the claim is refused with 422; "Take over" at the same value (40) claims regular;
-  - **partial claim with the switch off**: calculator wrote 40/0, switch off, OT taken over and set to 2, so the calculation fails naming regular hours; taking over regular (even at 40) then passes;
-  - **source replacement**: an intake or import writing hours equal to the calculator's claims them;
-  - a paycheck that gains buckets drops scalar ownership;
-  - **native time (step 7)**: calculating a paycheck with native-clock allocations and certified entries is refused; `NativePayApply` on a paycheck with calculator-owned fields or entries is refused, including when its hours are unchanged;
-  - **pay-basis change** (hourly to salary) with calculator-owned hours (fails closed);
-  - removing the final entry (hours set to 0, lines deleted, holiday kept);
-  - 4-decimal hours (7.1234 h → item 7.12, line exact, comparison at 2 decimals);
-  - void and replace (7.11);
-  - lint for `update_columns`/`update_all` on the hour fields.
+- **Marker (§1.4):**
+  - first certified calculation: worksheet hours zero, equal, different (fails), with a pending in-memory edit counting;
+  - the marker is set on single-rate, bucketed (7.17) and holiday-only paychecks;
+  - a marked paycheck: ordinary calculation refused after entries are deleted (7.16), after switch-off, after a pay-type change and after entitlement removal;
+  - the hours validation refuses a changed regular or overtime value on every save path (`run_payroll`, `PayrollItemsController#create`, `#update`, intake, import, timecard) and accepts an unchanged echo; holiday and PTO stay editable;
+  - the DB trigger refuses `update_columns` changes to marked hours and refuses clearing the marker outside `ResetPay`;
+  - `ResetPay`: zeros hours, rows, gross and lines, clears the marker, writes `AuditLog`, invalidates the run, requires a reason, refuses a committed run;
+  - correction copy of a marked paycheck carries 0 hours and the entries, never the marker;
+  - native time: a paycheck with native-clock allocations and certified entries can't be calculated (§1.4 step 7);
+  - 4-decimal hours (7.1234 h → item 7.12, line exact, comparison at 2 decimals).
 - **Base rate (§1.5):**
   - recorded wage rate on the entry; single active rate;
   - two rates and no choice (fails with the prompt);
@@ -767,7 +928,7 @@ Beyond the goldens and the concurrency specs in §2.4:
   - `destroy_rate!`, `import_rates!` and `remove_regime!` return 409, not 500;
   - truncate refused.
 - **D12 release (§2.1):** each of the six call sites on an approved run releases the run and rebuilds lines; a lint spec catches a new `calculate!` caller.
-- **ApprovalGuard (§3.4, §5.2):**
+- **FinalGate (§3.4, §5.2):**
   - check order: a salaried paycheck with entries gets the G4 message, not a missing-line one;
   - G1: entries but no paycheck (blocked), excluded employee with entries (blocked), roster includes certified employees, and G1 skipped with the switch off;
   - G2: rate edited after calculation (blocked; recalculating clears it); switch off after calculation (blocked); switch off with entries and no lines (not stale);
@@ -778,6 +939,19 @@ Beyond the goldens and the concurrency specs in §2.4:
   - G6: the 7.10 cases and variants, including the uncalculated sibling, in both approval orders and with the other run committed; a correction that would add hours to an ordinary paycheck in a covered week (refused); void and replace (7.11, passes); G6 with the switch off;
   - G7: the 7.11 lineage variants; entitlement re-read skipped on an ordinary run of an unentitled company (approves) and applied on a run with certified entries (blocks);
   - `PayrollItemsController` returns 422 for resolver and calculation refusals.
+- **FinalGate (§5.4):**
+  - each boundary in the table runs its checks, under its locks;
+  - employees with no certified evidence are skipped, so ordinary runs are unchanged (no-change suites);
+  - F1(a) blocks after a rate, entry, setup, base-rate or pay-basis change;
+  - F1(b) blocks with the switch off or unentitled;
+  - F1(c) is golden 7.16;
+  - F2 is golden 7.18 (both date cases and the regime added later);
+  - F3 with orphan supplementals (7.19) and each paycheck counted once (an uncalculated paycheck with entries and stale scalar hours counts the entries only);
+  - F4 is golden 7.20, plus a native-paid original with a supplemental;
+  - F5 with the switch off, on and unentitled; a removed lineage employee doesn't block; legacy-disposition items are outside lineage;
+  - order of checks and messages;
+  - errors map to 422 in each controller.
+- **Early refusals (§5.6):** PATCH dates 422; `PayrollItemsController#create`, `#update` and `#recalculate` 422 for resolver and calculation errors; timecard and intake messages; `NativePayApply` with no paycheck but entries; `run_payroll` reports per-employee errors in `results.errors`.
 - **Rounding (§6):** generated weeks (seeded) check `Σ lines = round_half_up(exact total)` per workweek, `0 ≤ k ≤ n`, ties by the ordering key, determinism; a biweekly paycheck rounds each workweek on its own (7.12).
 - **Historical and corrections (§3.5, §3.6):**
   - context without key and no lines → today's code; lines without key, key without lines, or a tampered line → raise;
@@ -815,7 +989,7 @@ JMC items point to [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md) and keep the pla
 | O9 | Is cash in lieu retirement-eligible compensation for a client's 401(k)? | `included`, matching the engine's gross-wages default; a plan document may say otherwise. | SR-11 (adjacent) |
 | O10 | Should a contract with Building and Heavy schedules be grouped at contract level later? | Two projects for now (R5). | — |
 | O11 | **Cross-paycheck allocation of a covered workweek's cents**, so a week can be paid on more than one paycheck (off-cycle runs, offset or semimonthly periods, supplementals). It must handle siblings that are voided, reversed or unapproved after the fact without a negative or orphan cent, and follow SPEC's largest-remainder rule rather than approval order. | Not in CP-1.3a: G6 blocks split covered weeks. Proposed home: a new slice after CP-1.3b, or CP-1.8b with the supplemental correction path, which also needs it. | Review round 2 |
-| O12 | **Native clock and certified hours on one paycheck**: reconcile native-owned hours with certified entries (projection, ownership, keep-or-replace). | Refused both ways in CP-1.3a (§1.4 step 7). Belongs to the CP-1.2 bridge. | Review round 3 |
+| O12 | **Native clock and certified hours on one paycheck**: reconcile native-owned hours with certified entries (projection, hour ownership, keep-or-replace). | Refused both ways in CP-1.3a (§1.4 step 7). Belongs to the CP-1.2 bridge. | Review round 3 |
 | O13 | **Negative hours in certified weeks**: corrections that take a chain below zero, and voids of negative supplementals. | Refused in CP-1.3a (§5.2). Belongs to CP-1.8b. | Review round 3 |
 
 ### Risks
@@ -833,7 +1007,7 @@ JMC items point to [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md) and keep the pla
 | R9 | The new global tax rule could leak into other companies' evidence. | D13 filter on global rows only; tests with and without the switch and with a company override. |
 | R10 | A company's own lower weekly OT threshold (a timekeeping policy setting) isn't read by G5. | G5 never uses more than 40; CP-1.3b reads the company policy when it computes OT. |
 | R11 | G6 blocks most covered weeks on pay schedules not aligned to the workweek (offset weekly, semimonthly). | Switch-on warning in the `pay_schedule` check (§5.2); O11 lifts it. Weekly DBRA runs aligned to the workweek and aligned 5801 biweekly runs are unaffected. |
-| R12 | The ownership rule depends on every hours writer applying the `claimed_fields` filter or claiming as a source write. | Both controller paths and source writers are listed in §1.4 step 2; lint spec on `update_columns`/`update_all`; native time refused outright (§1.4 step 7). |
+| R12 | A write path the note doesn't list could still change hours or pay. | The marker validation and DB trigger (§1.4), FinalGate at every money boundary (§5.4), and the line and setup triggers (§3.2, §3.3) hold whatever the path; per-path checks are UX only (§5.6). |
 | R13 | Fail-closed refusals added in round 3 (native plus certified on one paycheck, negative chains, switch-off voids, split covered weeks) will stop some real workflows. | Each message names the fix; the deferred support is recorded as O11, O12 and O13; certified payroll stays demo-only until CP-5.3. |
 
 ---
@@ -848,7 +1022,7 @@ Reviews of `ba14b5a`: GPT (8 blocking, 4 non-blocking) and Gemini (7 blocking, 8
 
 | Item | Resolution | Where |
 |---|---|---|
-| (a) Lifecycle key and first `ApprovalGuard` in CP-1.3a | Accepted; spec pins named. | D5, D11, §2.2 |
+| (a) Lifecycle key and first `FinalGate` in CP-1.3a | Accepted; spec pins named. | D5, D11, §2.2 |
 | (b) Two-DBRA golden as DBRA + Ch. 55 | Accepted; fixture renamed `layered_dbra_and_ch55_offset`; resolver test kept. | §7.5 |
 | (c) Mod 0 placeholder | Both mods are 18.03; total 721.20; revision attribution asserted on lines; separate synthetic rate-change case. | §7.7, §7.8 |
 | (d) Fail on worksheet disagreement | Accepted; mechanism rebuilt (B4). | §1.4 |
@@ -858,7 +1032,7 @@ Reviews of `ba14b5a`: GPT (8 blocking, 4 non-blocking) and Gemini (7 blocking, 8
 | B2 One-directional cross-paycheck guard | G5 runs from either run, counts ordinary paychecks without entries, uses current entries on editable runs and frozen lines on committed ones, over `reportable_periods`; tests for both orders, later-created checks, uncalculated entries, voids, corrections. | §5.2, §8 |
 | B3 Rounding scope | Per employee workweek across paychecks; fixed cents on approved and committed lines; full ordering-key ties; staleness converges; committed lines never rewritten; goldens for split week and 5801 biweekly. | Superseded in round 2 (§6, G6); 5801 biweekly golden is now §7.12 |
 | B4 Worksheet-hours provenance | In-memory reads with dirty tracking; separate marker; precision boundary; clearing on non-delegated recalc, emptied entries, void and replace; live sync of `[]` versus historical `nil`; switch-off staleness corrected; tests listed. | §1.4, §1.7, §3.4 G2, §3.6, §8 |
-| B5 `ApprovalGuard` gaps | G1 reconciles every entry to one line on an included paycheck; roster includes certified employees; G4 blocks salaried and contractor instead of looping. | §3.4, §5.2 |
+| B5 `FinalGate` gaps | G1 reconciles every entry to one line on an included paycheck; roster includes certified employees; G4 blocks salaried and contractor instead of looping. | §3.4, §5.2 |
 | B6 Approved-run edits and caller inventory | Full `calculate!` caller table with locks; `release_frozen_lines!` beside all six loan call sites through one wrapper; turn-off advisory lock noted; concurrency suite extended. | D12, §2.1, §2.4 |
 | B7 Historical and correction evidence | Frozen label columns; canonical digest payload; inconsistent evidence raises; `IssueCorrectivePaycheckService` certified check before `verified_single_rate_row`; `ReplaceCheckService` top-level `wage_rate_hours` and value comparison; void and replace copies entries; layer DELETE protected. | §3.1, §3.3, §3.5, §3.6 |
 | B8 Tax rule and aggregation | Persisted global rule with all required fields; filter on global rows only, overrides kept; rules screen behaviour; fringe units excluded from worked hours; tax integration test. | D13, §4.1, §4.2, §8 |
@@ -879,7 +1053,7 @@ Re-reviews of `17850b1`: GPT (7 blocking, 4 non-blocking; goldens 13/13 match) a
 |---|---|---|
 | 1 Cross-paycheck rounding | Replaced, not patched (lead decision). No cross-paycheck allocation: G6 allows a covered employee-workweek on only one financially included paycheck, checked at approve, commit and inside correction services, first approval included. Rounding is per workweek inside that paycheck, largest remainder then full ordering key, as SPEC §5.2 step 7. Alignment by schedule stated. The old §7.10 is replaced by a block golden, and a void-and-replace golden is added. §2.4 test 7 corrected. The allocator becomes open item O11. | D10, §5.2 (G6 and alignment table), §6, §7.10, §7.11, §2.4, O11, R11 |
 | 2a Corrections bypass the over-40 guard | G5 reads financially included paychecks (not reversed, not voided, not `retired_history`, not `parallel_run`) and adds supplemental deltas with their sign. G5 and G6 run inside `ReplaceCheckService#replace!` and `IssueCorrectivePaycheckService#commit_supplemental!` under their locks, against the corrected balance. `ReversePaycheckService` only removes, so it needs no check. | §3.4 (definition), §5.2, §8 |
-| 2b Field-level provenance | (Mechanism superseded in round 3, items 5 and 6.) Ownership per field. Dropped by the `hours_worked=` and `overtime_hours=` writers on any write, same value included. Worksheet echoes are explicitly not claims. `NativePayApply` claims explicitly, including on its `unchanged?` path. A non-delegated calculation with a non-zero calculator-owned field fails closed instead of paying it. Lint on `update_columns`. Tests for partial edit, same-value source replacement, saved before calculation, pay-basis change. | D2, §1.4 steps 1–6, §8, R12 |
+| 2b Field-level provenance | (Mechanism superseded in rounds 3 and 4; now the marker, §1.4.) Ownership per field. Dropped by the `hours_worked=` and `overtime_hours=` writers on any write, same value included. Worksheet echoes are explicitly not claims. `NativePayApply` claims explicitly, including on its `unchanged?` path. A non-delegated calculation with a non-zero calculator-owned field fails closed instead of paying it. Lint on `update_columns`. Tests for partial edit, same-value source replacement, saved before calculation, pay-basis change. | D2, §1.4 steps 1–6, §8, R12 |
 | 2c Switch-off contradictions | Separate behaviour for ordinary runs and certified correction runs (G7). G1 applies only with the switch open. Check order puts G4 before G1. | §1.3, §3.4, §5.2 |
 | 2d Pay basis by work date | Hourly W-2 compensation required on every work date before a rate is chosen. Selected rates must belong to the employee (two-column FK) and be active, dated and priced. | D3, §1.5 step 0–1, §8 |
 | 2e `IssueCorrectivePaycheckService` | Certified branch at `:322-326` (unchanged echo allowed), `:327`, and `single_rate_columns` at `:582` and `:709`. Holiday and PTO buckets preserved; holiday and PTO changes on bucketed originals refused; prior adjustments kept. Preview and issue both covered. | §3.5, §8 |
@@ -901,13 +1075,41 @@ Re-reviews of `ef60a51`: GPT (8 blocking, 3 non-blocking; goldens 14/14) and Gem
 | 2 Switch-off bypass of G5 | G5 and G6 run whenever the employee-workweek has certified evidence, whatever the switch state. Committed paychecks without certified lines count as ordinary hours. | D11, §1.3 table, §5.2 (Certified evidence, G5 step 3), §8 |
 | 3 G6 misses an uncalculated sibling | G6 members include financially included runs holding entries with no paycheck yet. Supplementals are aggregated onto their original as one chain, so a 0-hour withholding supplemental never counts. Tested in §7.10. | §5.2 (Paycheck chains, G6), §7.10, §8 |
 | 4 G7 lineage | Lineage is recomputed from the correction run's copy source, not the item. Calculation is refused for lineage employees with the switch off. Approve and commit block until every lineage employee has a certified paycheck (chosen over restricting deletion, because it catches every removal route). `void!`, `create_correction_run!` and `reopen_unpaid!` each refuse with the switch off or unentitled; void is refused too, so a certified run is never left voided with no buildable replacement. §3.6 and §7.11 wording fixed. | §1.3, §3.6 step 0, §5.2 G7, §7.11, §8 |
-| 5 Echo rule | Explicit per-field intent: calculator-owned fields are read-only with "Take over", and the request carries `claimed_fields`. An untouched echo never claims, a take-over claims even at the same value, and a changed unclaimed value is refused (422). The rule applies before both controller assignments. Ownership is single-rate only, because bucket-derived scalars never carry it. | D2, §1.4 steps 1–2, §8 |
+| 5 Echo rule | (Superseded in round 4 by the marker, §1.4.) Explicit per-field intent: calculator-owned fields are read-only with "Take over", and the request carries `claimed_fields`. An untouched echo never claims, a take-over claims even at the same value, and a changed unclaimed value is refused (422). The rule applies before both controller assignments. Ownership is single-rate only, because bucket-derived scalars never carry it. | D2, §1.4 steps 1–2, §8 |
 | 6 Native time vs certified | Fail closed both ways: a paycheck with native-clock allocations and certified entries can't be calculated; `NativePayApply` refuses rows with calculator-owned fields or entries, checked in `row_problem` before `unchanged?`. No claim logic in `NativePayApply`. Reconciliation deferred to CP-1.2. | D2, §1.4 step 7, O12, §8 |
 | 7 Zero fallback rate | Positive, dated and priced required for the recorded, sole active and compensation rates alike; zero is never replaced by the WD base. | §1.5 step 4, §8 |
 | 8 Weekly pay on copy | `TimeEntries.weekly_pay_problems` is extracted from `Batch#check_weekly_pay` and reused by `create_correction_run!` against the target period before the run is created. June 7–18 example refused. | §3.6 step 0, §7.11, §8 |
 | N Misaligned-schedule warning | Computed `CertifiedPayroll::ScheduleAlignment` over the next 6 periods, shown in a new `activation_warnings` list and on the hours page. The G6 message names the conflicting payrolls and says covered work needs an aligned weekly schedule. | §5.2, §8 |
 | N Private-week rounding exception | Recorded in SPEC §5.2 step 7 with the $10.005 × 2 example. | §6, SPEC.md §5.2 |
 | N Entry-rate wiring | `TimeEntries.grid_lines`, `HoursPresenter.employees` and `HoursPresenter.warnings` added. Rate warnings are keyed by employee and wage rate and run on private rows. | §1.5 |
-| N Entitlement re-read scope and lock order | `ApprovalGuard` re-reads only when the switch is open and the run has certified entries or lines. `void!`, `create_correction_run!` and `reopen_unpaid!` take Organization `FOR SHARE` before `Company`. | §1.3, §3.6 step 0 |
+| N Entitlement re-read scope and lock order | `FinalGate` re-reads only when the switch is open and the run has certified entries or lines. `void!`, `create_correction_run!` and `reopen_unpaid!` take Organization `FOR SHARE` before `Company`. | §1.3, §3.6 step 0 |
 | N `PayrollItemsController` rescues | `RateResolver::Error` and the new `CalculationError` return 422 at `:225` and `:276`. | §2.1 |
 | N CP-1.5 apprentice grouping | Journeyworker or apprentice status stays in the WH-347 row key. | §4.1 note, BUILD_PLAN.md CP-1.5 |
+
+## Review round 4 resolution
+
+Re-reviews of `cbf0bf7`: GPT (7 blocking, 3 non-blocking; goldens 14/14) and Gemini (3 blocking, 3 non-blocking; goldens match). Both verified: switch-independent G5/G6, uncalculated siblings, positive dated rates, the SPEC private-week exception, schedule alignment, entitlement and lock order.
+
+**Strategy change (lead decision).** Listing write paths one at a time didn't converge. Revision 5 rests safety on two mechanisms that don't depend on the path that wrote the data:
+- **(A)** a durable certified-calculated marker per paycheck, with an audited Reset (§1.4);
+- **(B)** one money gate, `CertifiedPayroll::FinalGate`, at approve, commit, void, correction-run creation and correction issue (§5.4).
+
+Per-path checks are now early refusals only (§5.6). §5.5 lists the invariants and maps every finding from rounds 1–4 to the one that guarantees it.
+
+| Item | Resolution | Where |
+|---|---|---|
+| (A) Marker | Set by every certified calculation, including bucketed and holiday-only paychecks; never cleared automatically. While set: ordinary calculation refused, regular and overtime hours read-only (model validation plus DB trigger), correction copy carries 0 hours plus entries. Only `ResetPay` clears it, and Reset zeros hours, rows, gross and lines with an `AuditLog`. `claimed_fields` and Take over removed. | D2, §1.4, §3.6 step 2, M1–M3 |
+| (B) FinalGate | Runs at every money boundary inside the held locks, for every employee with certified evidence. Checks: E entitlement; F1 freshness and completeness (rebuild equals saved lines, rows and gross; switch-off and entries-removed cases); F2 period rules on current dates and layers; F3 G5/G6 with orphan supplementals and once-per-paycheck counting; F4 native exclusion through correction references; F5 G7 lineage. | D11, §5.4, I1–I12 |
+| GPT 1 Deleting the last entry leaves payable gross | Marker refuses ordinary calculation; F1(c) blocks until Reset. Golden 7.16. | §1.4, §5.4, §7.16 |
+| GPT 2 / Gemini B1 Bucketed ghost hours | Marker set on bucketed paychecks; bucket regular and overtime hours read-only. Golden 7.17. | §1.4, §7.17 |
+| GPT 3 Stale echo after entries cleared | Unchanged echoes are harmless; changes refused; marker blocks ordinary pay. | §1.4 step 2 |
+| GPT 4 Orphan supplementals | Counted as their own member, never dropped. Golden 7.19. | §5.2 (Paycheck chains), §7.19 |
+| GPT 5 Native lineage through correction | F4 checks the correction reference and the copied native context. Golden 7.20. O12. | §5.4 F4, §7.20 |
+| GPT 6 / Gemini B3 PATCH dates; regime added later | F2 at the gate on current dates and layers; PATCH 422 as early refusal. Golden 7.18. | §5.4 F2, §5.6, §7.18 |
+| GPT 7 `PayrollItemsController#create` rescue | Added with `update` and `recalculate`. | §5.6 |
+| Gemini B2 G7 | Scoped to the copied items (`where(payroll_reversed_at: nil).reportable`, legacy dispositions excluded). Switch off: paid lineage employees need certified lines. Switch on: block only ordinary worked hours without lines. Removed workers never block. The phantom "record why" wording is removed. | §5.2 G7 |
+| GPT non-blocking: legacy dispositions, double count, messages, `run_payroll` 422 | Lineage uses `.reportable`; each paycheck contributes once; timecard and intake messages; `run_payroll` reports per-employee errors in `results.errors` (no 422 promised). | §5.2, §5.6 |
+| Gemini N1 `claimed_fields` order | Moot: removed. | §1.4 |
+| Gemini N2 `NativePayApply` with no item | Looks up entries by `(pay_period_id, employee_id)`. | §5.6 |
+| Gemini N3 "certified evidence" | One defined term (entries, lines, marker, snapshot, lineage), used in §3.6, §5.2 and §5.4. | §5.2 |
+| Goldens | All 14 kept; 7.16–7.20 added for the marker and gate cases. | §7 |
