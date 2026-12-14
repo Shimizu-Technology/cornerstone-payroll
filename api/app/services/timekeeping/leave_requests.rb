@@ -175,21 +175,25 @@ module Timekeeping
       end
     end
 
-    # The worker's approved leave in one date range, for My Schedule.
-    def self.approved_leave_for(company_id:, clock_subject_id:, from_date:, to_date:)
-      return [] unless clock_subject_id
+    # The worker's approved leave in one date range, for My Schedule. Empty
+    # unless leave requests are available for the company (demo only).
+    def self.approved_leave_for(company:, clock_subject_id:, from_date:, to_date:)
+      return [] unless clock_subject_id && available?(company)
 
       TimekeepingLeaveRequest.approved
-        .where(company_id: company_id, clock_subject_id: clock_subject_id)
+        .where(company_id: company.id, clock_subject_id: clock_subject_id)
         .where("start_date <= ? AND end_date >= ?", to_date, from_date)
         .order(:starts_at, :id)
         .map { |request| summary(request) }
     end
 
     # Approved and waiting leave by employee for one board week (staff only).
-    def self.board_leave_by_employee(company_id:, from_date:, to_date:)
+    # Empty unless leave requests are available for the company (demo only).
+    def self.board_leave_by_employee(company:, from_date:, to_date:)
+      return {} unless available?(company)
+
       TimekeepingLeaveRequest.active
-        .where(company_id: company_id)
+        .where(company_id: company.id)
         .where("start_date <= ? AND end_date >= ?", to_date, from_date)
         .order(:starts_at, :id)
         .group_by(&:employee_id)

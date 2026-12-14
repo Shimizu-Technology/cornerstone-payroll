@@ -180,11 +180,18 @@ RSpec.describe "Client portal Time workspace", type: :request do
   # p3.05 (#878): the shared schedule board actions reach the client namespace.
   def pay_fields = /pay_rate|pay_type|pay_frequency|hourly_rate|salary/
 
+  # A successful client schedule response never carries pay or money fields.
+  def call_schedule(verb, path, params = {}, **options)
+    body = call_time(verb, path, params, **options)
+    expect(response.body).not_to match(pay_fields), "#{verb} #{path} disclosed a pay field"
+    body
+  end
+
   def seed_week!
-    presets = call_time(:post, "schedule_board/presets/suggested", {}, status: 201).fetch("presets")
+    presets = call_schedule(:post, "schedule_board/presets/suggested", {}, status: 201).fetch("presets")
     expect(presets.map { |preset| preset["name"] }).to match_array(%w[Morning Mid Closing])
     ids = presets.to_h { |preset| [ preset["name"], preset["id"] ] }
-    shifts = call_time(:post, "schedule_board/shifts",
+    shifts = call_schedule(:post, "schedule_board/shifts",
       { employee_ids: [ worker.id ], work_dates: %w[2026-12-08 2026-12-09], preset_id: ids["Morning"] }, status: 201).fetch("scheduled_shifts")
     [ ids, shifts ]
   end
@@ -195,25 +202,25 @@ RSpec.describe "Client portal Time workspace", type: :request do
 
   it "lets a client manager add suggested presets, copy a week, edit a shift and clear one day" do
     ids, shifts = seed_week!
-    expect(call_time(:post, "schedule_board/presets/suggested", {}, status: 201)).to include("presets" => [], "skipped_names" => %w[Morning Mid Closing])
+    expect(call_schedule(:post, "schedule_board/presets/suggested", {}, status: 201)).to include("presets" => [], "skipped_names" => %w[Morning Mid Closing])
 
-    copied = call_time(:post, "schedule_board/copy_week",
+    copied = call_schedule(:post, "schedule_board/copy_week",
       { source_week_start: "2026-12-06", target_week_start: "2026-12-13", expected_count: 2 }, status: 201)
     expect(copied).to include("created_count" => 2, "skipped" => [])
-    expect(call_time(:get, "schedule_board", { week_start: "2026-12-13" }).fetch("workers").flat_map { |row| row["shifts"] }.size).to eq(2)
+    expect(call_schedule(:get, "schedule_board", { week_start: "2026-12-13" }).fetch("workers").flat_map { |row| row["shifts"] }.size).to eq(2)
 
-    edited = call_time(:post, "schedule_board/shifts/#{shifts.first['id']}/replace", { preset_id: ids["Closing"], reason: "Swapped to close" })
+    edited = call_schedule(:post, "schedule_board/shifts/#{shifts.first['id']}/replace", { preset_id: ids["Closing"], reason: "Swapped to close" })
     expect(edited.dig("scheduled_shift", "preset_id")).to eq(ids["Closing"])
     expect(edited.dig("cleared_scheduled_shift", "status")).to eq("cleared")
 
-    board = call_time(:get, "schedule_board", { week_start: "2026-12-06" })
+    board = call_schedule(:get, "schedule_board", { week_start: "2026-12-06" })
     day_ids = board.fetch("workers").flat_map { |row| row["shifts"] }
       .select { |shift| shift["work_date"] == "2026-12-09" && shift["status"] == "scheduled" && !shift["worked"] }.map { |shift| shift["id"] }.sort
     expect(day_ids.size).to eq(1)
-    cleared = call_time(:post, "schedule_board/clear_week",
+    cleared = call_schedule(:post, "schedule_board/clear_week",
       { week_start: "2026-12-06", work_date: "2026-12-09", reason: "Closed", expected_count: 1, expected_clearable_shift_ids: day_ids })
     expect(cleared).to include("cleared_count" => 1)
-    call_time(:post, "schedule_board/clear_week",
+    call_schedule(:post, "schedule_board/clear_week",
       { week_start: "2026-12-06", work_date: "2026-12-09", reason: "Closed", expected_count: 1 }, status: 422)
     expect(response.body).not_to match(pay_fields)
   end
@@ -254,7 +261,9 @@ RSpec.describe "Client portal Time workspace", type: :request do
     bodies.each do |path, body|
       url = "/api/v1/client/timekeeping_#{path}"
       process(:post, url, params: body, headers: headers_for(stranger, target: company), as: :json)
-      expect(response.status).to eq(403), "#{path} across companies"
+      cross_company = [ response.status, response.body ]
+      expect(cross_company.first).to eq(403), "#{path} across companies"
+      expect(cross_company.last).not_to match(pay_fields), "#{path} across companies disclosed a pay field"
       process(:post, url, params: body, headers: headers_for(stranger, target: off), as: :json)
       expect(response.status).to eq(404), "#{path} with the phone clock off"
       expect(response.parsed_body["code"]).to eq("module_switched_off")

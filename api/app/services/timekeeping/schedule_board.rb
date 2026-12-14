@@ -54,7 +54,7 @@ module Timekeeping
         .to_a
       shifts_by_employee = shifts.group_by(&:employee_id)
       leave_by_employee = Timekeeping::LeaveRequests.board_leave_by_employee(
-        company_id: company.id, from_date: week[:days].first, to_date: week[:days].last
+        company: company, from_date: week[:days].first, to_date: week[:days].last
       )
 
       {
@@ -324,7 +324,7 @@ module Timekeeping
       upcoming_rows = []
       attendance_by_scheduled = {}
       approved_leave = Timekeeping::LeaveRequests.approved_leave_for(
-        company_id: company.id, clock_subject_id: subject&.id, from_date: week[:days].first, to_date: week[:days].last
+        company: company, clock_subject_id: subject&.id, from_date: week[:days].first, to_date: week[:days].last
       )
       if subject
         base = TimekeepingScheduledShift.scheduled.where(company_id: company.id, clock_subject_id: subject.id)

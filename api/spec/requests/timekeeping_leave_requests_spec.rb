@@ -741,6 +741,51 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
       expect(TenantScope.as_system(reason: "spec") { TimekeepingLeaveRequest.count }).to eq(0)
     end
 
+    it "never surfaces a leave row through the schedule board or My Schedule for a real company with the phone clock open" do
+      open_phone_clock_for_real_company!
+      real_employee = create(:employee, company: real_company, department: nil, first_name: "Ria", last_name: "Real", employment_type: "hourly")
+      real_worker = create(:user, role: :portal_employee, organization: organization, company: real_company, clerk_id: "user_lv_real_row")
+      real_link = EmployeeAccountLink.create!(user: real_worker, company: real_company, employee: real_employee, status: "active")
+      enable_employee_app!(real_company)
+      CompanyWorkweek.create!(
+        company: real_company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
+        effective_on: Date.new(2026, 1, 1), source: "operator_confirmed", confirmation_status: "confirmed",
+        confirmed_by: org_admin, confirmed_at: Time.current, notes: "Confirmed Sunday Guam workweek"
+      )
+
+      # A leave row that exists anyway (the write paths refuse, so it is built directly).
+      subject_id = TenantScope.with_company(real_company.id) do
+        subject = TimekeepingClockSubject.create!(company: real_company, employee: real_employee, subject_kind: "employee")
+        request = TimekeepingLeaveRequest.create!(
+          company: real_company, clock_subject: subject, employee: real_employee, requested_by_user: real_worker, leave_type: "vacation",
+          start_date: Date.new(2026, 12, 9), end_date: Date.new(2026, 12, 9), starts_at: guam.local(2026, 12, 9), ends_at: guam.local(2026, 12, 10)
+        )
+        TimekeepingLeaveRequestEvent.create!(company: real_company, leave_request: request, version: 0, event_type: "submitted",
+          to_status: "pending", actor_user: real_worker, actor_role: "worker", created_at: Time.current)
+        request.update!(status: "approved", version: 1, decided_at: Time.current, decided_by_user: org_admin)
+        TimekeepingLeaveRequestEvent.create!(company: real_company, leave_request: request, version: 1, event_type: "approved",
+          from_status: "pending", to_status: "approved", actor_user: org_admin, actor_role: "reviewer", created_at: Time.current)
+        expect(TimekeepingLeaveRequest.approved.where(company_id: real_company.id).count).to eq(1)
+        subject.id
+      end
+
+      get "/api/v1/admin/timekeeping_schedule_board", params: { week_start: "2026-12-06" }, headers: headers_for(org_admin, target_company: real_company)
+      expect(response).to have_http_status(:ok), response.body
+      workers = response.parsed_body.fetch("workers")
+      expect(workers.map { |worker| worker["employee_id"] }).to include(real_employee.id)
+      expect(workers.flat_map { |worker| worker["leave"] || [] }).to be_empty
+
+      get "/api/v1/employee/schedule", params: { week_start: "2026-12-06" }, headers: worker_headers(real_worker, real_link)
+      expect(response).to have_http_status(:ok), response.body
+      days = response.parsed_body.dig("my_schedule", "days")
+      expect(days).not_to be_empty
+      expect(days.flat_map { |day| day["approved_leave"] || [] }).to be_empty
+
+      range = { from_date: Date.new(2026, 12, 6), to_date: Date.new(2026, 12, 12) }
+      expect(Timekeeping::LeaveRequests.approved_leave_for(company: real_company, clock_subject_id: subject_id, **range)).to eq([])
+      expect(Timekeeping::LeaveRequests.board_leave_by_employee(company: real_company, **range)).to eq({})
+    end
+
     it "supervisor leave endpoints return 404 when timekeeping.phone_clock is off" do
       real_sup = create(:user, role: :time_supervisor, organization: organization, company: real_company,
         email: "real-sup-#{SecureRandom.hex(4)}@example.com", clerk_id: "user_lv_real_sup_#{SecureRandom.hex(4)}")
