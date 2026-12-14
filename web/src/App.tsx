@@ -40,6 +40,7 @@ const TimekeepingPracticeChoices = lazyPage(() => import('@/pages/TimekeepingPra
 const TimekeepingStaffTimeHistory = lazyPage(() => import('@/pages/TimekeepingStaffTimeHistory'));
 const TimekeepingKiosks = lazyPage(() => import('@/pages/TimekeepingKiosks'));
 const TimekeepingShiftReview = lazyPage(() => import('@/pages/TimekeepingShiftReview'));
+const ExternalWorkforceHistory = lazyPage(() => import('@/pages/ExternalWorkforceHistory'));
 const TimekeepingSchedule = lazyPage(() => import('@/pages/TimekeepingSchedule'));
 const TimekeepingTeam = lazyPage(() => import('@/pages/TimekeepingTeam'));
 const TimekeepingWorkDetails = lazyPage(() => import('@/pages/TimekeepingWorkDetails'));
@@ -491,6 +492,7 @@ function AppRoutes() {
           <Route path="timekeeping-roles-access" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration"><TimekeepingRolesAccess /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-location-rules" element={<CompanyTimeRoute page={TimekeepingLocationRules} capability="manage_client_configuration" />} />
           <Route path="timekeeping-workforce-exports" element={<CompanyTimeRoute page={TimekeepingWorkforceExports} capability="manage_client_configuration" />} />
+          <Route path="workforce-history" element={<StaffOnlyRoute><CapabilityRoute capability="manage_external_workforce_history"><ExternalWorkforceHistory /></CapabilityRoute></StaffOnlyRoute>} />
           <Route path="timekeeping-activity-history" element={<CompanyTimeRoute page={TimekeepingActivityHistory} capability="manage_client_configuration" />} />
           <Route path="messages" element={<ClientOnlyRoute><ClientMessages /></ClientOnlyRoute>} />
           <Route path="documents" element={<ClientOnlyRoute><ClientDocuments /></ClientOnlyRoute>} />

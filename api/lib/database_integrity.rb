@@ -44,6 +44,7 @@ require_relative "../db/migrate/support/certified_payroll_guards"
 require_relative "../db/migrate/support/tax_intake_guards"
 require_relative "../db/migrate/support/legacy_tax_id_mapping_guards"
 require_relative "../db/migrate/support/legacy_tax_redirect_guards"
+require_relative "../db/migrate/support/external_workforce_history_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -200,7 +201,8 @@ module DatabaseIntegrity
       CertifiedPayrollGuards.ccpwr_schema_sql(schema) +
       TaxIntakeGuards.schema_sql(schema, include_legacy_source_id: true) +
       LegacyTaxIdMappingGuards.schema_sql(schema) +
-      LegacyTaxRedirectGuards.schema_sql(schema)
+      LegacyTaxRedirectGuards.schema_sql(schema) +
+      ExternalWorkforceHistoryGuards.schema_sql
   end
 
   def self.normalize_trigger(definition, namespace)

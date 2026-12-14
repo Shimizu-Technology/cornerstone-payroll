@@ -52,6 +52,10 @@ RSpec.describe "Company switcher context", type: :request do
 
     get "/api/v1/companies"
 
+    # The phone clock being on right now is separate from it ever having been on.
+    clock = response.parsed_body.fetch("companies").to_h { |company| [ company.fetch("id"), company.fetch("phone_clock_on") ] }
+    expect(clock).to include(clock_demo.id => true, paused_demo.id => false, restaurant_demo.id => false, home_company.id => false)
+
     flags = response.parsed_body.fetch("companies").to_h { |company| [ company.fetch("id"), company.values_at("timekeeping_used", "aire_source_active") ] }
     # A live client's stray phone clock row doesn't count: the phone clock is demo-only.
     expect(flags).to include(clock_demo.id => [ true, false ], paused_demo.id => [ true, false ], restaurant_demo.id => [ false, false ],
@@ -60,7 +64,7 @@ RSpec.describe "Company switcher context", type: :request do
     client_user = create(:user, role: "client", company: home_company, organization: home_company.organization)
     allow_any_instance_of(Api::V1::CompaniesController).to receive(:current_user).and_return(client_user)
     get "/api/v1/companies"
-    expect(response.parsed_body.fetch("companies")).to all(satisfy { |company| !company.key?("timekeeping_used") && !company.key?("aire_source_active") })
+    expect(response.parsed_body.fetch("companies")).to all(satisfy { |company| !company.key?("timekeeping_used") && !company.key?("aire_source_active") && !company.key?("phone_clock_on") })
   end
 
   it "shows Client Management to staff who can edit assigned clients, but not to client users" do
