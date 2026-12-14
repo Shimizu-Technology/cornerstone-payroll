@@ -136,6 +136,7 @@ module Api
         if @time_menu_company_ids
           summary[:timekeeping_used] = @time_menu_company_ids[:timekeeping].include?(company.id)
           summary[:phone_clock_on] = @time_menu_company_ids[:phone_clock_on].include?(company.id)
+          summary[:timekeeping_practice_company] = @time_menu_company_ids[:practice].include?(company.id)
           summary[:aire_source_active] = @time_menu_company_ids[:aire].include?(company.id)
         end
         if @active_employee_lifecycle_company_ids
@@ -288,12 +289,19 @@ module Api
         return nil if current_user.client? || Current.view_as_grant
 
         key = Timekeeping::PhoneClock::SWITCH_KEY
-        eligible_ids = companies.filter_map { |company| company.id if ModuleSwitch.key_allowed_for_company?(company, key) }
         {
-          timekeeping: CompanyModuleSwitch.where(company_id: eligible_ids, key: key).distinct.pluck(:company_id).to_set,
+          timekeeping: ModuleSwitch.ever_activated_company_ids(companies, key).to_set,
           phone_clock_on: ModuleSwitch.enabled_company_ids(companies, key).to_set,
+          # Client & task choices and Tax time history answer only the organization's practice company.
+          practice: practice_company_ids(companies),
           aire: TimeTrackingSource.active.where(company_id: companies.map(&:id), source_type: "aire_services").distinct.pluck(:company_id).to_set
         }
+      end
+
+      def practice_company_ids(companies)
+        organization_ids = companies.filter_map(&:organization_id).uniq
+        ClientProfitabilitySetting.where(organization_id: organization_ids).includes(:practice_company)
+          .filter_map { |setting| setting.effective_practice_company&.id }.to_set
       end
 
       # Display hint for client Team Access and the staff Client Inbox Payroll Run

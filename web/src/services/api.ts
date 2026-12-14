@@ -5106,6 +5106,8 @@ export interface CompanyListItem {
   timekeeping_used?: boolean;
   /** Staff only: the phone clock is switched on for this client right now. */
   phone_clock_on?: boolean;
+  /** Staff only: this client is its organization's practice company, the only one with practice choices and Tax time history. */
+  timekeeping_practice_company?: boolean;
   manage_client_timekeeping?: boolean;
   /** Staff only: this client has an active AIRE connection. */
   aire_source_active?: boolean;
