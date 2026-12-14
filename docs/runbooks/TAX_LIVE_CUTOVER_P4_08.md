@@ -42,13 +42,14 @@ Check each gate before its dependent step and again before 11A.
   65-minute drain plus the measured work from the private rehearsal report,
   smoke checks and rollback margin.
 - [ ] The deployed build has released `timekeeping.phone_clock` out of
-  `ModuleSwitch::DEMO_ONLY_KEYS` for live companies. It is still listed in
-  the implementation reviewed here. PR #1276's
+  `ModuleSwitch::DEMO_ONLY_KEYS` for live companies. Require
+  `ModuleSwitch.demo_only_key?("timekeeping.phone_clock") == false` in the
+  production Payroll console. The reviewed build still lists the key. PR #1276's
   `RehearsalDeployment.rehearsal_time_history_allowed?` exception is **isolated
   rehearsal only**. Never use it, rehearsal settings or either rehearsal rake
   task in production.
-- [ ] If historical `unassigned_time` needs bulk acceptance, verify the deployed
-  #841 workflow supports audited bulk `accept_as_is` for that reviewed set.
+- [ ] If historical `unassigned_time` needs bulk acceptance, verify the `p2.18`
+  change is deployed and #841 supports audited bulk `accept_as_is` for that set.
   The current controller handles one item per request. Stop if bulk is needed
   and unavailable.
 - [ ] Both apps have the rehearsed changes and all required migrations. In
@@ -126,9 +127,14 @@ match the four expected regions to `TAX_STORAGE_REGION`, `TAX_BACKUP_S3_REGION`,
 `UPLOAD_SCAN_REGION` and `TAX_DATABASE_REGION`. Each must be configured and
 US-based, as must `RENDER_REGION` if present. Do not relax policy to get a pass.
 
+Run these region, storage and scanner checks in the **production Payroll
+web service console** so they read the environment used by live requests.
+
 ```ruby
 policy = TaxPracticeSetting.lookup_region_policy(organization)
 raise unless TaxComplianceRegionCheck.evaluate(setting: policy, demo: false).passed?
+raise unless TaxDocumentStorage.configuration_failure.nil?
+raise unless TaxDocumentScanner.readiness_failure.nil?
 ```
 
 The lookup returns defaults if there is no row. Check the retention settings and
@@ -235,9 +241,12 @@ satisfy the legacy lookups. Sync refuses a source that no longer matches.
    to `/imports` (`create_import`). POST each `index` and `chunk` to
    `/imports/:import_id/chunks` (`apply_chunk`) in `next_chunk` order, starting
    at zero. Resume with the identical export and returned index. Stop on a
-   checksum conflict. Require `completed: true` and compare expected and
-   received entries, allocations, exports, practice references, minutes and
-   approval counts. This stages history only. It creates no payable time.
+   checksum conflict. To abandon a damaged or partial import, use
+   `POST /imports/:import_id/stop` with a nonempty, non-sensitive `reason`.
+   Confirm `stopped` before starting a new export with a new ID. Previously
+   applied chunks stay staged. Require `completed: true` on the final import.
+   Compare expected and received entries, allocations, exports, practice
+   references, minutes and approval counts. This creates no payable time.
 6. Completion refreshes derived issues. After any later link edits, recheck
    them on a fresh import. Review open items and held corrections. Use
    `dispose_item` via
@@ -253,7 +262,9 @@ satisfy the legacy lookups. Sync refuses a source that no longer matches.
 
 For Steps 9, 10 and 11D, use `:manage_organization_modules` as in Step 6
 and the authenticated organization module endpoint. Read `GET /api/v1/admin/organizations/<org_id>/module_switches`.
-For each off key, PATCH that path plus `/:key` with `{"on":true,"expected_id":null}`.
+PATCH that path plus `/:key` with `{"on":true,"expected_id":null}` only for
+the named switch at its step, after confirming it is off. Leave
+`org.firm_ops.enabled` and `org.tax_staff_shared_login` unchanged.
 The controller calls
 `OrganizationModuleSwitchService.turn_on!(organization, key, actor: actor, expected_id: nil, session_claims: claims)`.
 All Tax Practice activations require fresh MFA. Reload on conflict and verify
@@ -271,7 +282,8 @@ and all six Tax readiness checks before proceeding.
 | `tax_document_storage_ready` | Private vault and quarantine configuration passes. |
 | `tax_hosting_region_ready` | Step 4 policy passes against the running environment. |
 
-Enable the workspace using that PATCH and confirm settings as in Step 4.
+In Step 9, enable only `org.tax_practice.workspace` using that PATCH and
+confirm settings as in Step 4.
 The authorized `turn_off!` kill switch needs
 the current open ID and a reason, with **no MFA step-up**.
 
@@ -281,9 +293,8 @@ Use the same endpoint to enable `org.website.publishing` (active organization,
 website entitlement and isolation, no Tax step-up). Leave the site unpublished.
 Have the reviewer confirm the permanent label choice, then enable
 `org.tax_practice.client_portal` (Tax checks plus `portal_host_label_configured`).
-Enable `org.tax_practice.public_intake` only if approved for launch and held
-from public requests. Verify the switches and holds. Keep
-`PORTAL_EMAIL_NOTIFICATIONS_ENABLED=false`. Do not invite anyone.
+Verify both switches and the access holds. Leave public intake off until
+Step 11D. Keep `PORTAL_EMAIL_NOTIFICATIONS_ENABLED=false`. Do not invite anyone.
 
 ## Step 11 · Live quiet window
 
@@ -401,7 +412,7 @@ Require zero `conflicting` and zero `unmapped` across every table, specifically
 dispositions. Those counts alone do not fail `ok?`. Do not flip readers with
 a missing entry, a conflict or an unexplained staff difference.
 
-### 11D · Switch readers, publish and smoke-test
+### 11D · Switch readers, smoke-test, then publish
 
 1. Verify `org.tax_practice.workspace` is on. The settings UI hides
    `org.tax_practice.native_clock_master` while off. Use Step 9's authenticated
@@ -413,9 +424,25 @@ a missing entry, a conflict or an unexplained staff difference.
    `queued: true`. Wait for `TimekeepingNativePracticeChoicesSyncJob` to
    finish. Verify native clients, categories and tasks are available and
    legacy hours refresh is disabled. Keep business traffic held.
-3. Bind `profile` to the privately approved public site details. Check the
-   planned label and existing draft first. `seed!` restores the five seeded
-   pages and can overwrite edits. Review the draft before publishing.
+
+**Run both checks read-only before publication.** Use the direct Payroll
+and branded portal hosts. Keep email off and public traffic held.
+
+- **J2 staff smoke.** Sign in as approved firm staff. Open the migrated client,
+  return, workflow and document list. Check the assignment, amounts and
+  history privately. Verify native clock choices without starting a shift.
+- **J3 portal smoke.** Use the pre-authorized test profile to check branded
+  sign-in, its own return and clean document access. Confirm no unrelated
+  profile is visible. A staged link cannot sign in. Do not send an invitation
+  or submit a change to complete this check.
+
+Record both results. If either fails or cannot run, stop before publishing
+and follow the [rollback decision](#rollback-decision). The pre-write
+rollback target is **< 5 minutes**.
+
+**Prepare the draft after both checks pass.** Bind `profile` to the privately
+approved public site details. Check the planned label and existing draft
+first. `seed!` restores the five seeded pages and can overwrite edits.
 
 ```ruby
 seed = TaxMigration::FirmWebsiteSeed.new(
@@ -426,8 +453,15 @@ site = seed.seed!
 raise "Unexpected site" unless site.site_host_label == "<site_host_label>"
 ```
 
-**Stop for reviewer approval here.** Verify the legacy lock, all parity and
-backfill gates, native reads, draft, portal host and rollback decision.
+**Stop for reviewer approval here.** Verify the legacy lock, parity, backfill,
+both smoke results, draft, portal host and rollback decision.
+
+Only if approved for launch, enable `org.tax_practice.public_intake` now
+with Step 9's authenticated PATCH and fresh MFA. The `OrganizationModuleSwitch`
+after-commit callback immediately invalidates the public host cache, so the
+intake path can become available. Keep the external traffic hold in place
+through publication. Otherwise leave intake off.
+
 Treat the next call as the commitment to publish. A queued job can go live
 even if the caller loses its connection.
 
@@ -448,22 +482,13 @@ actual legacy hostname, including the `_redirects` rules from
 | `/sitemap.xml` and `/robots.txt` | Both files load for the live site. |
 | `/admin/clients/<known_id>` and `/admin/returns/<known_id>` | `302` through `GET /api/v1/public/legacy_tax_redirect` to the mapped staff record after sign-in. |
 | `/admin/clients/<unknown_id>` | Same `302` to `/tax/clients` as a malformed or other-firm ID. No existence disclosure. |
-| `/staff/sign-in?return_to=/admin/returns/<known_id>` | `302` preserves the path and resolves the mapped return. A lost query that lands on `/tax` needs a forward fix. |
+| `/staff/sign-in?return_to=/admin/returns/<known_id>` | `302` resolves the mapped return. If the static host drops the query but the visitor reaches Tax home (`/tax`), continue the cutover and log a follow-up to fix query forwarding on the static host. |
 | `/portal/returns/<known_id>` | `302` to the firm's branded portal at `/returns/<native_id>`. A miss goes to `/returns`. |
 
-**J2 staff smoke.** With the approved firm staff login, open the migrated
-client, return, workflow and document list. Check the expected assignment,
-amounts and history privately. Verify the clock offers native choices.
-
-**J3 portal smoke.** Check branded sign-in, the mapped return route and
-access restrictions. Use a pre-authorized test profile to verify its own
-return and clean document access, with no unrelated profile visible. A
-staged link cannot sign in yet. Arrange test access before the window and
-never use a client invitation to unblock smoke.
-
-Record both results. Keep invitations and general traffic on hold if either
-fails. Once both pass, release staff and approved intake traffic to Payroll
-and proceed to Step 12.
+For any failure other than the Tax home fallback above, hold affected traffic
+and invitations while you fix the problem and repeat the checks. Once the
+checks pass or only that fallback remains, release staff and approved intake
+traffic to Payroll and proceed to Step 12.
 
 ## Rollback decision
 
@@ -484,6 +509,11 @@ resolve its outcome before considering rollback.
    skipping those already off. Use Step 9's PATCH with `on: false`, the
    current open `expected_id` and a reason. It calls
    `OrganizationModuleSwitchService.turn_off!(organization, key, actor: actor, expected_id: open_id, reason: reason)`.
+   If the legacy app will reopen for more than a short window, repeat
+   Step 8's legacy refresh (`Timekeeping::PracticeChoices::Sync`) after
+   `org.tax_practice.native_clock_master` is off and while Phone clock is
+   still on. If Phone clock is already off, refresh at the next Step 8
+   before importing history. Keep live clock use held.
    Disable the newly enabled Phone clock with
    `ModuleSwitch.turn_off!(company, "timekeeping.phone_clock", actor: actor, expected_id: latest_id, reason: reason)`.
    Verify closure and legacy reader selection. Keep prior services intact.
@@ -499,8 +529,13 @@ resolve its outcome before considering rollback.
 
 Keep `cornerstone-tax` at `TAX_WRITE_FENCE_STAGE=locked` and read-only.
 Pause affected Payroll traffic and sends, preserve evidence, fix the fault
-in Payroll and repeat affected checks. Never reopen legacy writes or replay
-a snapshot over live work.
+in Payroll and repeat affected checks. Never reopen legacy writes, replay
+a snapshot over live work or migrate in reverse.
+
+**Do not use kill switches as the first response after publication.**
+Turning off `org.website.publishing` enqueues `WebsiteTeardownJob`, which
+unpublishes the site and removes custom-domain routing. Turning off
+`org.tax_practice.client_portal` takes the live portal down.
 
 ## Step 12 · Onboard clients after smoke
 
