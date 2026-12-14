@@ -15,6 +15,13 @@ module ModuleSwitch
   REGISTER_IMPORT_KEY = "payroll.register_import"
   WEBSITE_PUBLISHING_KEY = "company.website.publishing"
   WEBSITE_ISOLATION_BLOCKER = "Website data isolation isn't ready, so Website publishing can't be turned on."
+  # docs/TIMEKEEPING_PHONE_CLOCK_GA.md. Generally available: a real company can
+  # turn it on once every gate below holds. Spelled out here (not read from
+  # Timekeeping::PhoneClock) so loading ModuleSwitch never loads timekeeping.
+  PHONE_CLOCK_KEY = "timekeeping.phone_clock"
+  PHONE_CLOCK_SINGLE_CLOCK_BLOCKER =
+    "Disconnect or fence the active external timekeeping source before turning on Phone clock " \
+    "so workers cannot clock in two systems."
 
   KEYS = %w[
     hr.checklists
@@ -82,16 +89,12 @@ module ModuleSwitch
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
   LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER =
     "Confirm an automatic pay schedule for this client before turning on scheduled loan deductions."
+  # Phone clock left this list at GA; its gates are in #validate_turn_on_prerequisites!.
   DEMO_ONLY_KEY_BLOCKERS = {
-    "timekeeping.phone_clock" => "Phone clock is available for demo companies only during Phase 1.",
     "timekeeping.cutoff_controls" => "Timekeeping cutoff notices are available for demo companies only during Phase 1.",
     CERTIFIED_PAYROLL_KEY => "Certified payroll is available for demo companies only until release."
   }.freeze
   DEMO_ONLY_KEYS = DEMO_ONLY_KEY_BLOCKERS.keys.freeze
-  # Demo-only keys the organization's practice company may use inside the
-  # isolated Oregon rehearsal (RehearsalDeployment.rehearsal_time_history_allowed?),
-  # where p4.07 imports Tax staff time history (#841). Nowhere else.
-  REHEARSAL_PRACTICE_KEYS = [ "timekeeping.phone_clock" ].freeze
   DEMO_SETUP_REASON = "Demo company setup"
   DEMO_ONLY_ACTIVATION_ERROR = "Demo activation is allowed only for demo companies"
   NEW_SHAPE_DEMO_ONLY_KEYS = [ FILING_CORRECTIONS_AND_NOTICES_KEY, FIRM_OPS_KEY, REGISTER_IMPORT_KEY ].freeze
@@ -101,7 +104,9 @@ module ModuleSwitch
   # MfaPolicy::STEP_UP_MAX_AGE_MINUTES, with no first-factor fallback while
   # REQUIRE_MFA is off. Not an activation blocker: the admin can verify and
   # retry (CompanyModuleSwitchesController answers with Clerk's prompt).
-  SECOND_FACTOR_KEYS = %W[hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads #{CERTIFIED_PAYROLL_KEY}].freeze
+  SECOND_FACTOR_KEYS = %W[
+    hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads #{CERTIFIED_PAYROLL_KEY} #{PHONE_CLOCK_KEY}
+  ].freeze
 
   # Keys whose behaviour ships in a later update. They can be turned on, and
   # the status shows this note until the behaviour arrives.
@@ -135,6 +140,10 @@ module ModuleSwitch
     LOAN_DEDUCTION_SCHEDULES_KEY => {
       "pay_schedule" => "Confirmed automatic pay schedule reviewed for this client",
       "demo_script" => "Demo test payroll script passed (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §10)"
+    },
+    PHONE_CLOCK_KEY => {
+      "workweek_and_breaks" => "Confirmed workweek, break and meal rules with the client",
+      "walkthrough" => "Phone clock and kiosk walkthrough passed for this client (clock in, break, clock out, shift review)"
     },
     CERTIFIED_PAYROLL_KEY => {
       "pay_schedule" => "Confirmed pay schedule meets each project regime's weekly-pay rule",
@@ -177,15 +186,9 @@ module ModuleSwitch
       true
     end
 
-    # A demo-only key on a company that isn't a demo, outside the rehearsal
-    # practice company exception.
+    # A demo-only key on a company that isn't a demo.
     def demo_only_refused?(company, key)
-      demo_only_key?(key) && !company.demo? && !rehearsal_practice_key?(company, key)
-    end
-
-    def rehearsal_practice_key?(company, key)
-      REHEARSAL_PRACTICE_KEYS.include?(key) && RehearsalDeployment.rehearsal_time_history_allowed? &&
-        Timekeeping::PracticeChoices.practice_company?(company)
+      demo_only_key?(key) && !company.demo?
     end
 
     def on?(company, key)
@@ -383,7 +386,7 @@ module ModuleSwitch
         validate_turn_on_prerequisites!(locked_company, key)
 
         now = Time.current
-        recorded ||= recorded_checks(locked_company, key, checks)
+        recorded ||= recorded_checks(locked_company, key, demo_setup_checks(key, checks))
         catch_up = catch_up_date(catch_up_from, now)
         activation = CompanyModuleSwitch.create!(company: locked_company, key: key, turned_on_at: now, turned_on_by: actor,
           checks: recorded, catch_up_from: catch_up)
@@ -425,6 +428,13 @@ module ModuleSwitch
       return if schedule&.confirmed? && !schedule.manual_dates?
 
       LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER
+    end
+
+    # The one single-clock blocker for the switch screen and turning on, nil
+    # when it passes. A company with no active external time source (a
+    # practice company, a demo) always passes.
+    def phone_clock_single_clock_blocker(company)
+      PHONE_CLOCK_SINGLE_CLOCK_BLOCKER if single_clock_conflict?(company)
     end
 
     def website_publishing_activation_blocker(company)
@@ -545,6 +555,9 @@ module ModuleSwitch
     def validate_turn_on_prerequisites!(company, key)
       raise Invalid, demo_only_blocker(key) if demo_only_refused?(company, key)
       raise Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER unless kiosk_wording_ready?(company, key)
+      if key == PHONE_CLOCK_KEY && (blocker = phone_clock_single_clock_blocker(company))
+        raise Invalid, blocker
+      end
 
       parent = PARENTS[key]
       if parent && switches_for(company, parent).open.lock("FOR SHARE").first.nil?
@@ -587,10 +600,35 @@ module ModuleSwitch
     # The kiosk and the phone clock share the phone clock switch. A real
     # company needs the client's recorded approval of the defaults and worker
     # wording first (p1.08 B5, defaults-policy-research-memo 5.2); demo
-    # companies don't. It stays in force once the Phase 1 demo-only gate lifts.
+    # companies don't.
     def kiosk_wording_ready?(company, key)
-      key != Timekeeping::PhoneClock::SWITCH_KEY || company.demo? ||
+      key != PHONE_CLOCK_KEY || company.demo? ||
         Timekeeping::PolicySettings.kiosk_wording_approved_for_switch_on?(company)
+    end
+
+    # Workers must never be able to clock in two systems. A company with an
+    # active external time source (AIRE, Tax) keeps that source as its one
+    # clock until native Payroll timekeeping owns its periods: a verified,
+    # native_active period ownership fence (p3.16). The fence model ships
+    # separately, so it is read only when it exists.
+    def single_clock_conflict?(company)
+      return false unless TimeTrackingSource.active.where(company_id: company.id).exists?
+
+      !native_ownership_fenced?(company)
+    end
+
+    def native_ownership_fenced?(company)
+      return false unless defined?(::TimekeepingPeriodOwnershipFence)
+
+      ::TimekeepingPeriodOwnershipFence.where(company_id: company.id, state: "native_active").exists?
+    end
+
+    # Demo setup supplies the walkthrough answers itself, as
+    # DemoCompany::EnableFeatures does for the same key.
+    def demo_setup_checks(key, checks)
+      return checks unless key == PHONE_CLOCK_KEY && checks.blank?
+
+      CHECKS.fetch(key).transform_values { |label| "Demo-only readiness override — #{label}" }
     end
 
     # A Clerk impersonation token ("act") carries the impersonator's session,

@@ -333,8 +333,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     EmployeeAccountLink.create!(user: contractor_user_a, company: bravo, employee: contractor_bravo, status: "active", activated_at: 2.days.ago)
   end
 
-  # Phase 1 phone clock is demo-only, so these enabled demo fixtures exercise the
-  # clock routes where the isolation matrix asserts real reads and writes work.
+  # The matrix's real companies (alpha, bravo) keep Phone clock off, as every real
+  # company does by default, so these demo fixtures exercise the clock routes where
+  # the matrix asserts real reads and writes work. The go-live block at the end
+  # turns it on for a real company the way production does.
   let(:clock_demo_alpha) do
     create(:company, organization: organization, name: "Clock Demo Alpha", payroll_environment: "live", demo: true,
       subdomain_slug: "clock-alpha-iso",
@@ -820,7 +822,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         send_employee_request(route, path: path, headers: headers, body: payload_for(route))
         expect_empty_not_found("non-contractor #{route.join(' ')}")
       elsif meta[:demo_only]
-        # Phase 1 keeps phone clock switched off for every real company.
+        # Phone clock is off by default for every real company until its go-live gates pass.
         send_employee_request(route, path: path, headers: headers, body: payload_for(route))
         expect(response).to have_http_status(:not_found), "real-company demo-only #{route.join(' ')} returned #{response.status}"
         expect(response.parsed_body).to eq("code" => "module_switched_off")
@@ -1937,6 +1939,72 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     expect(AuditLog.where(user_id: worker_a.id)).to be_empty
     expect(AuditLog.where(user_id: clock_worker_a.id)).to be_empty
     expect(AuditLog.where(view_as_grant_id: [ grant.id, contractor_grant.id, clock_grant.id ]).distinct.pluck(:user_id, :real_user_id)).to eq([ [ staff.id, staff.id ] ])
+    end
+  end
+
+  # docs/TIMEKEEPING_PHONE_CLOCK_GA.md: a real company's clock is its own workers' only,
+  # and one real company going live never opens another's.
+  describe "a real company that has gone live on Phone clock" do
+    let(:go_live_claims) { { "sub" => staff.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true } }
+
+    def go_live!(company)
+      TenantScope.with_company(company.id) do
+        Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: staff, note: "Client approved the wording",
+          expected_version: Timekeeping::PolicySettings.for(company).version)
+        CompanyWorkweek.create!(
+          company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam", source: "operator_confirmed",
+          confirmation_status: "confirmed", confirmed_by: staff, confirmed_at: Time.current,
+          notes: "Confirmed Sunday Guam workweek", effective_on: Date.new(2026, 1, 1)
+        )
+        ModuleSwitch.turn_on!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: staff, expected_id: nil,
+          checks: ModuleSwitch::CHECKS.fetch(Timekeeping::PhoneClock::SWITCH_KEY).transform_values { "Verified fixture" },
+          session_claims: go_live_claims)
+      end
+    end
+
+    it "serves a worker only their own clock and leaves the other real company's clock dark" do
+      [ link_a, link_b, link_bravo ].each(&:reload)
+      go_live!(alpha)
+
+      get "/api/v1/employee/clock", headers: link_headers(link_a)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("status" => "clocked_out", "can_clock" => true)
+
+      post "/api/v1/employee/clock/in", params: { action_key: "iso-live-a-in" }.to_json,
+        headers: link_headers(link_a).merge("CONTENT_TYPE" => "application/json")
+      expect(response).to have_http_status(:created), response.body
+      shift_id = response.parsed_body.dig("shift", "id")
+
+      # A coworker's clock is their own: it neither shows nor accepts worker A's shift.
+      get "/api/v1/employee/clock", headers: link_headers(link_b)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("status" => "clocked_out")
+      expect(response.body).not_to include(shift_id.to_s) if shift_id.to_s.length > 3
+      post "/api/v1/employee/clock/out", params: { action_key: "iso-live-b-out", shift_id: shift_id }.to_json,
+        headers: link_headers(link_b).merge("CONTENT_TYPE" => "application/json")
+      expect(response.status).to be >= 400
+      expect(TimekeepingShift.find(shift_id).status).to eq("working")
+
+      # Another login's link id never works with worker A's token.
+      get "/api/v1/employee/clock", headers: link_headers(link_b, subject: worker_a.clerk_id)
+      expect(response).not_to have_http_status(:ok)
+
+      # The same worker's link at the other real company stays off.
+      get "/api/v1/employee/clock", headers: link_headers(link_bravo, azp: bravo_origin)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq("code" => "module_switched_off")
+      expect(CompanyModuleSwitch.where(company_id: bravo.id, key: Timekeeping::PhoneClock::SWITCH_KEY)).to be_empty
+      expect(TimekeepingShift.where(company_id: bravo.id)).to be_empty
+    end
+
+    it "keeps the demo-only Phase 3 surfaces off for the live company" do
+      go_live!(alpha)
+      expect(Timekeeping::Cutoff.enabled?(alpha)).to be(false)
+      expect(ExternalWorkforceHistory::Gate.enabled?(alpha)).to be(false)
+      expect(WorkerStatements.available?(alpha)).to be(false)
+
+      get "/api/v1/employee/clock/cutoff_notice", headers: link_headers(link_a)
+      expect(response).to have_http_status(:not_found)
     end
   end
 end

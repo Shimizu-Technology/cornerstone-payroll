@@ -52,7 +52,9 @@ RSpec.describe "operations:tax_migration:rehearse_time_history" do
     TenantScope.with_company(company.id) do
       Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: operator, note: "Client approved the wording",
         expected_version: Timekeeping::PolicySettings.for(company).version)
-      ModuleSwitch.turn_on!(company, phone_clock, actor: operator, expected_id: nil)
+      ModuleSwitch.turn_on!(company, phone_clock, actor: operator, expected_id: nil,
+        checks: ModuleSwitch::CHECKS.fetch(phone_clock).transform_values { "Verified fixture" },
+        session_claims: { "sub" => "user_operator", "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true })
     end
   end
 

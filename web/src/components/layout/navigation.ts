@@ -288,11 +288,16 @@ const isDemoCompanyStaff = (ctx: NavigationContext) =>
   Boolean(ctx.activeCompanyId) && ctx.activeCompany?.demo === true && !ctx.isClient;
 
 /**
- * The timekeeping pages, for a demo client whose phone clock has been on (its history stays
- * reviewable after it's turned off). A missing hint leaves them visible.
+ * The timekeeping pages, for a client whose phone clock has been on (its history stays
+ * reviewable after it's turned off). A demo client with no hint still sees them; a real
+ * client needs the server's hint, so the pages stay hidden until Phone clock is turned on.
  */
-const usesTimekeeping = (ctx: NavigationContext) =>
-  permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.activeCompany?.timekeeping_used !== false;
+const usesTimekeeping = (ctx: NavigationContext) => {
+  if (!permitsTimekeeping(ctx) || !ctx.activeCompanyId || ctx.isClient) return false;
+  return ctx.activeCompany?.demo === true
+    ? ctx.activeCompany?.timekeeping_used !== false
+    : ctx.activeCompany?.timekeeping_used === true;
+};
 
 const managesClientTime = (ctx: NavigationContext) =>
   ctx.isClient && ctx.user?.client_access_level === 'manager' &&

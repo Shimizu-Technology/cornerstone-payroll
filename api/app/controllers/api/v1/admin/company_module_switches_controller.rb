@@ -179,9 +179,13 @@ module Api
           return "PTO handoff requires an effective payroll PTO setting." if key == "hr.pto_handoff"
           return if practice
           return ModuleSwitch.demo_only_blocker(key) if ModuleSwitch.demo_only_refused?(@module_company, key)
-          if key == Timekeeping::PhoneClock::SWITCH_KEY && !@module_company.demo? &&
-              !Timekeeping::PolicySettings.for(@module_company).kiosk_wording_approved?
-            return Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER
+          if key == ModuleSwitch::PHONE_CLOCK_KEY
+            if !@module_company.demo? && !Timekeeping::PolicySettings.for(@module_company).kiosk_wording_approved?
+              return Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER
+            end
+
+            blocker = ModuleSwitch.phone_clock_single_clock_blocker(@module_company)
+            return blocker if blocker
           end
           if ModuleSwitch::NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && @module_company.legacy_demo?
             return ModuleSwitch::NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR

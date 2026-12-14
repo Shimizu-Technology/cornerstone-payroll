@@ -2,11 +2,12 @@
 
 require "rails_helper"
 
-# p4.07 (#999): Phone clock stays demo-only (ModuleSwitch::DEMO_ONLY_KEYS)
-# everywhere but the isolated Oregon rehearsal, where only the organization's
-# live practice company may turn it on so the Staff Time History import
-# (#841) can run. Every other deployment, a missing rehearsal mode, an empty
-# PRODUCTION_DATABASE_HOSTS or a Payroll database on it keeps refusing.
+# p4.07 (#999) used to let only the organization's practice company turn Phone
+# clock on, and only inside the isolated Oregon rehearsal, because the switch
+# was demo-only. Phone clock is generally available now (docs/TIMEKEEPING_PHONE_CLOCK_GA.md):
+# the practice company turns it on through the same go-live gates as any other
+# company, in the rehearsal or anywhere else, and the Staff Time History import
+# (#841) only needs it on.
 RSpec.describe ModuleSwitch do
   let(:phone_clock) { Timekeeping::PhoneClock::SWITCH_KEY }
   let(:organization) { create(:organization) }
@@ -17,6 +18,7 @@ RSpec.describe ModuleSwitch do
     { "DEPLOYMENT_ENV" => "rehearsal", "TAX_REHEARSAL_MODE" => "isolated_oregon", "PRODUCTION_DATABASE_HOSTS" => production_host,
       "DATABASE_URL" => "postgresql://payroll@ep-rehearsal-000003.us-west-2.aws.neon.tech/payroll_rehearsal" }
   end
+  let(:session_claims) { { "sub" => "user_admin", "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true } }
   let(:process_env) { ENV.to_h.except(*rehearsal.keys, "RLS_DATABASE_URL", "MIGRATION_DATABASE_URL") }
   # A synthetic connected database, so the specs don't depend on how the
   # test database is reached (a TCP host or a Unix socket).
@@ -30,6 +32,8 @@ RSpec.describe ModuleSwitch do
     Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: actor, note: "Client approved the wording",
       expected_version: Timekeeping::PolicySettings.for(company).version)
   end
+
+  let(:phone_clock_checks) { described_class::CHECKS.fetch(phone_clock).transform_values { "Verified fixture" } }
 
   def with_env(values)
     stub_const("ENV", process_env.merge(values.compact))
@@ -57,63 +61,60 @@ RSpec.describe ModuleSwitch do
     import_history!(target, actor, manifest, chunks)
   end
 
-  it "keeps DEMO_ONLY_KEYS as they were" do
-    expect(described_class::DEMO_ONLY_KEYS).to eq(%w[timekeeping.phone_clock timekeeping.cutoff_controls payroll.certified_payroll])
-    expect(described_class::REHEARSAL_PRACTICE_KEYS).to eq(%w[timekeeping.phone_clock])
+  def turn_on_phone_clock(target = company, user = actor)
+    described_class.turn_on!(target, phone_clock, actor: user, expected_id: nil, checks: phone_clock_checks,
+      session_claims: session_claims)
   end
 
-  it "refuses Phone clock on a live practice company outside the isolated rehearsal, for turning on and for the history import" do
-    refusing_envs.each do |name, env|
-      with_env(env)
-      expect(RehearsalDeployment.rehearsal_time_history_allowed?).to be(false), name
-      expect { described_class.turn_on!(company, phone_clock, actor: actor, expected_id: nil) }
-        .to raise_error(described_class::Invalid, described_class.demo_only_blocker(phone_clock)), name
-    end
-    expect(CompanyModuleSwitch.where(company: company, key: phone_clock)).to be_empty
-
-    # Even a stray open row stays switched off, and the importer refuses.
-    CompanyModuleSwitch.create!(company: company, key: phone_clock, turned_on_at: Time.current, turned_on_by: actor)
-    refusing_envs.each do |name, env|
-      with_env(env)
-      expect(described_class.on?(company, phone_clock)).to be(false), name
-      expect(described_class.enabled_company_ids([ company ], phone_clock)).to be_empty
-      expect { TenantScope.with_company(company.id) { described_class.with_open!(company, phone_clock) { raise "unexpected write" } } }
-        .to raise_error(described_class::Off)
-      expect { import_history }.to raise_error(described_class::Off), name
-    end
-    expect(TimekeepingHistoryImport.where(company_id: company.id)).to be_empty
+  def import_history(target = company)
+    manifest, chunks = history_export([ history_chunk("p407-guard", 0, entries: [ history_entry(1) ]) ], export_id: "p407-guard")
+    import_history!(target, actor, manifest, chunks)
   end
 
-  it "allows Phone clock only for the practice company when every rehearsal condition holds" do
+  it "keeps only the still-dark keys demo-only, with no rehearsal exception left" do
+    expect(described_class::DEMO_ONLY_KEYS).to eq(%w[timekeeping.cutoff_controls payroll.certified_payroll])
+    expect(described_class.const_defined?(:REHEARSAL_PRACTICE_KEYS)).to be(false)
+    expect(described_class).not_to respond_to(:rehearsal_practice_key?)
+  end
+
+  it "needs the same go-live gates for the practice company in the rehearsal and anywhere else" do
+    refusing_envs.merge("rehearsal" => rehearsal).each do |name, env|
+      with_env(env)
+      expect(described_class.demo_only_refused?(company, phone_clock)).to be(false), name
+      expect { described_class.turn_on!(company, phone_clock, actor: actor, expected_id: nil, checks: phone_clock_checks) }
+        .to raise_error(described_class::StepUpRequired), name
+      expect(CompanyModuleSwitch.where(company: company, key: phone_clock)).to be_empty, name
+    end
+  end
+
+  it "turns Phone clock on for the practice company, and the history import only needs it on" do
     with_env(rehearsal)
     expect(RehearsalDeployment.rehearsal_time_history_allowed?).to be(true)
-    expect(described_class.demo_only_refused?(company, phone_clock)).to be(false)
 
-    # Another live company, and certified payroll, stay demo-only.
-    other = create(:company, organization: organization, payroll_environment: "live")
-    expect(described_class.demo_only_refused?(other, phone_clock)).to be(true)
-    expect { described_class.turn_on!(other, phone_clock, actor: create(:user, company: other, organization: organization, role: "org_admin"), expected_id: nil) }
-      .to raise_error(described_class::Invalid, described_class.demo_only_blocker(phone_clock))
-    expect { described_class.turn_on!(company, described_class::CERTIFIED_PAYROLL_KEY, actor: actor, expected_id: nil) }
-      .to raise_error(described_class::Invalid, described_class.demo_only_blocker(described_class::CERTIFIED_PAYROLL_KEY))
-
-    activation = described_class.turn_on!(company, phone_clock, actor: actor, expected_id: nil)
-    expect(activation).to be_open
+    expect(turn_on_phone_clock).to be_open
     expect(described_class.on?(company, phone_clock)).to be(true)
-    import = import_history
-    expect(import).to have_attributes(status: "completed", chunk_count: 1)
+    expect(import_history).to have_attributes(status: "completed", chunk_count: 1)
 
-    # The same open switch is off again the moment the rehearsal conditions don't hold.
-    with_env(rehearsal.merge("DEPLOYMENT_ENV" => "production"))
+    # An ordinary live company turns it on the same way: nothing is practice-company specific.
+    other = create(:company, organization: organization, payroll_environment: "live")
+    other_actor = create(:user, company: other, organization: organization, role: "org_admin")
+    Timekeeping::PolicySettings.record_wording_approval!(company: other, actor: other_actor, note: "Client approved the wording",
+      expected_version: Timekeeping::PolicySettings.for(other).version)
+    expect(turn_on_phone_clock(other, other_actor)).to be_open
+  end
+
+  it "stays off, and the import refuses, while the switch is off" do
+    with_env(rehearsal)
     expect(described_class.on?(company, phone_clock)).to be(false)
     expect { import_history }.to raise_error(described_class::Off)
+    expect(TimekeepingHistoryImport.where(company_id: company.id)).to be_empty
   end
 
   it "still needs the client's recorded wording approval in the rehearsal" do
     Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: actor, approved: false,
       expected_version: Timekeeping::PolicySettings.for(company).version)
     with_env(rehearsal)
-    expect { described_class.turn_on!(company, phone_clock, actor: actor, expected_id: nil) }
+    expect { turn_on_phone_clock }
       .to raise_error(described_class::Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
   end
 end

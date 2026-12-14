@@ -54,12 +54,12 @@ RSpec.describe "Company switcher context", type: :request do
 
     # The phone clock being on right now is separate from it ever having been on.
     clock = response.parsed_body.fetch("companies").to_h { |company| [ company.fetch("id"), company.fetch("phone_clock_on") ] }
-    expect(clock).to include(clock_demo.id => true, paused_demo.id => false, restaurant_demo.id => false, home_company.id => false)
+    expect(clock).to include(clock_demo.id => true, paused_demo.id => false, restaurant_demo.id => false, home_company.id => true)
 
     flags = response.parsed_body.fetch("companies").to_h { |company| [ company.fetch("id"), company.values_at("timekeeping_used", "aire_source_active") ] }
-    # A live client's stray phone clock row doesn't count: the phone clock is demo-only.
+    # A live client counts once its phone clock has been turned on; one that never did (shimizu_company) doesn't.
     expect(flags).to include(clock_demo.id => [ true, false ], paused_demo.id => [ true, false ], restaurant_demo.id => [ false, false ],
-      home_company.id => [ false, false ], shimizu_company.id => [ false, true ])
+      home_company.id => [ true, false ], shimizu_company.id => [ false, true ])
 
     client_user = create(:user, role: "client", company: home_company, organization: home_company.organization)
     allow_any_instance_of(Api::V1::CompaniesController).to receive(:current_user).and_return(client_user)

@@ -263,7 +263,9 @@ RSpec.describe "ReleaseNotes::Visibility gate parity", type: :model do
     expect(oracle_switch_on?(profiled_on_company, "employee_portal.features.delivery_consent")).to be(false)
     expect(oracle_switch_on?(practice_copy_company, "employee_portal_enabled")).to be(false)
     expect(oracle_switch_on?(demo_company, "timekeeping.phone_clock")).to be(true)
-    expect(oracle_switch_on?(profiled_on_company, "timekeeping.phone_clock")).to be(false)
+    # Phone clock is generally available: an open switch on a live company counts, with none it is off.
+    expect(oracle_switch_on?(profiled_on_company, "timekeeping.phone_clock")).to be(true)
+    expect(oracle_switch_on?(profiled_off_company, "timekeeping.phone_clock")).to be(false)
   end
 
   it "matches EmployeeAppSwitch::Enforcement across verified, waiver-with-window, waiver-reader-denied, waiver-no-window, and live-runtime-denied states" do

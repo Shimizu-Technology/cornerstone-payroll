@@ -52,6 +52,19 @@ describe('Time & shifts for staff', () => {
     expect(timeLabels({ id: 8, demo: false, timekeeping_used: false, aire_source_active: true })).toEqual(['Review time history']);
   });
 
+  it('shows a real client the timekeeping pages only once the server says the phone clock has been on', () => {
+    expect(timeLabels({ id: 9, demo: false, timekeeping_used: true, aire_source_active: false }))
+      .toEqual(expect.arrayContaining(['Review shifts', 'Time-clock kiosks', 'Timekeeping activity']));
+    expect(timeLabels({ id: 9, demo: false, timekeeping_used: false, aire_source_active: false })).toEqual([]);
+    expect(timeLabels({ id: 9, demo: false, aire_source_active: false })).toEqual([]);
+  });
+
+  it('keeps pay stub requests and workforce history demo-only for a real client with the phone clock on', () => {
+    const labels = timeLabels({ id: 9, demo: false, timekeeping_used: true, phone_clock_on: true, aire_source_active: false });
+    expect(labels).not.toContain('Pay stub requests');
+    expect(labels).not.toContain('Workforce history');
+  });
+
   it('leaves the section as it was when the server sends no hint', () => {
     expect(timeLabels({ id: 7, demo: true })).toEqual(expect.arrayContaining(['Review shifts', 'Time-clock kiosks', 'Review time history']));
   });
