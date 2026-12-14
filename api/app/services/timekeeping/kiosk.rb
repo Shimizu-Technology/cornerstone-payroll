@@ -1448,7 +1448,9 @@ module Timekeeping
             "assignment_version" => assignment.version,
             "allowed_work_categories" => allowed_categories,
             **policy.break_configuration(settings.break_types),
-            "hours_summary" => worker_hours_summary(locked_company, subject, calendar: calendar)
+            "hours_summary" => worker_hours_summary(locked_company, subject, calendar: calendar),
+            # "Send me my pay stub" is offered only where it can be fulfilled (#880).
+            "pay_stub_requests" => WorkerStatements.company_usable?(locked_company.organization, locked_company)
           },
           "session_max_expires_at" => session_max_expires_at(session, device).in_time_zone(calendar[:timezone]).iso8601(3),
           "commit_grant" => serialize_commit_grant(raw_commit_grant, session, calendar[:timezone])

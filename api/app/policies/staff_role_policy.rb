@@ -175,6 +175,7 @@ class StaffRolePolicy
     "api/v1/admin/timekeeping_time_only_grants" => :manage_organization,
     "api/v1/admin/timekeeping_policy_settings" => :manage_client_administration,
     "api/v1/admin/timekeeping_kiosk_pins" => :manage_client_administration,
+    "api/v1/admin/timekeeping_statements" => :manage_client_configuration,
     "api/v1/admin/timekeeping_reviews" => :manage_client_configuration,
     "api/v1/admin/timekeeping_work_details" => :manage_client_configuration,
     "api/v1/admin/timekeeping_hours_reports" => :manage_client_configuration,

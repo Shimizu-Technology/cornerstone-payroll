@@ -129,6 +129,19 @@ function JobTiles({
   );
 }
 
+/** Quiet like Exit: it changes nothing about the shift, and its answer goes in the notice slot. */
+function PayStubButton({ busy, onClick }: { busy: boolean; onClick: () => void }): ReactElement {
+  return (
+    <button type="button" className="k-btn k-btn-exit" data-kiosk-action="payStub" disabled={busy} aria-busy={busy} onClick={onClick}>
+      <Icon name="info" />
+      <span className="k-btn-col">
+        {t('actions.payStub')}{' '}
+        <span className="k-sub">{t('actions.payStubSub')}</span>
+      </span>
+    </button>
+  );
+}
+
 /**
  * The worker screen (4.5 to 4.7): greeting, status chip and the notice slot in the information
  * column; band A holds the actions; band B holds Exit in its right half. Nothing on this screen
@@ -149,6 +162,8 @@ export function WorkerScreen({
   onLeaving,
   onPage,
   onExit,
+  onPayStub,
+  payStubBusy = false,
   cutoffNotice = null,
 }: {
   state: WorkerState;
@@ -166,6 +181,9 @@ export function WorkerScreen({
   onLeaving: () => void;
   onPage: (delta: 1 | -1) => void;
   onExit: () => void;
+  /** "Send me my pay stub" (#880), when the company offers it. */
+  onPayStub?: () => void;
+  payStubBusy?: boolean;
   /** The cutoff notice (#879): in the information column where notices sit above band A, below it on portrait tablets, so it never moves band A. */
   cutoffNotice?: ReactNode;
 }): ReactElement {
@@ -300,7 +318,8 @@ export function WorkerScreen({
         {notice && !noticeAbove ? <div className="k-notice k-notice-act" data-kiosk-notice="">{notice}</div> : null}
         {!noticeAbove && cutoffNotice ? <div className="k-notice-act" data-kiosk-cutoff-zone="act">{cutoffNotice}</div> : null}
         <div className="k-a-lift" aria-hidden="true" />
-        <BottomRow right={<ExitButton onClick={onExit} />} />
+        {/* Band B's empty left half, so the actions above never move for it (4.22, UI-07). */}
+        <BottomRow left={onPayStub ? <PayStubButton busy={payStubBusy} onClick={onPayStub} /> : undefined} right={<ExitButton onClick={onExit} />} />
       </section>
     </main>
   );

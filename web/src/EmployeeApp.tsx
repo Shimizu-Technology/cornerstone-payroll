@@ -18,6 +18,8 @@ import {
   AccessEndedScreen, BootScreen, ErrorState, LoadingState, NetworkErrorState, OfflineState, RateLimitedState, TemporarilyUnavailableState, TenantConnectionErrorScreen, TenantUnavailableScreen, TwoStepScreen, UnavailableScreen, UnlinkedAccountScreen, type TwoStepAuto,
 } from './employee/StateScreens';
 import { loadedKioskScreen, loadKioskScreen } from './employee/kioskLoader';
+import { StatementLinkScreen } from './employee/statementLink';
+import { STATEMENT_LINK_PATH } from './employee/statementLinkToken';
 import { HomeTab, PayTab } from './employee/pay';
 import { PAPERLESS_PATH } from './employee/paperlessState';
 import { EmployerPicker } from './employee/picker';
@@ -209,6 +211,8 @@ function AppRoutes({ viewAs }: { viewAs?: ViewOnlyGrant | null }): ReactElement 
   const path = location.pathname.replace(/\/+$/, '') || '/';
   if (supportToken) return isSignedIn ? <EmployeeSupportView token={supportToken} /> : <SupportSignIn />;
   if (path === '/kiosk' && !viewAs) return <KioskEntry />;
+  // An emailed pay stub link opens without signing in (#880); the token is the credential.
+  if (path === STATEMENT_LINK_PATH && !viewAs) return <StatementLinkScreen />;
   // A published Terms or Privacy Notice version, readable signed in or not.
   if (/^\/legal\/(terms|privacy)\/[^/]+$/.test(path)) {
     return <Routes><Route path="/legal/:kind/:version" element={<LegalDocumentScreen />} /></Routes>;
