@@ -9,10 +9,12 @@ module CertifiedPayroll
   # A save replaces the named employees' entries on one pay period, all or
   # none. It takes the canonical lock chain (Organization -> Company -> the
   # open payroll.certified_payroll switch, through Setup.with_open_switch!),
-  # then the pay period FOR SHARE, so a concurrent approve, commit or void
+  # then the pay period FOR UPDATE, so a concurrent approve, commit or void
   # (which lock the company and then the pay period) either finishes first or
-  # waits. The database trigger refuses the write anyway once the period is
-  # approved, committed or voided.
+  # waits, and two saves never both hold FOR SHARE and deadlock upgrading it.
+  # A save on a calculated run invalidates its calculation
+  # (docs/certified-payroll/CALCULATION_DESIGN.md §3.2). The database trigger
+  # refuses the write anyway once the period is approved, committed or voided.
   module TimeEntries
     OPEN_STATUSES = %w[draft calculated].freeze
     LOCKED = "This pay period is approved or committed, so its certified hours are locked. Unapprove it to change them."
@@ -34,7 +36,7 @@ module CertifiedPayroll
     # One line as entered. line is the CSV line or grid row number shown with errors.
     Line = Struct.new(:line, :employee_id, :work_date, :sequence_in_day, :start_time, :project_id, :classification_id,
       :hours_worked, :employee, :project, :classification, :started_at, :workweek_started_on, :errors, :warnings,
-      :reported, keyword_init: true) do
+      :reported, :employee_wage_rate_id, :employee_wage_rate, keyword_init: true) do
       def error? = errors.any?
       # A field the CSV import already explained (it couldn't match the name), so it isn't reported twice.
       def reported?(field) = Array(reported).include?(field)
@@ -44,7 +46,8 @@ module CertifiedPayroll
     module_function
 
     def open?(pay_period)
-      OPEN_STATUSES.include?(pay_period.status) && !pay_period.voided?
+      # committed_at too, in case a status and its commit stamp ever disagree (review round 2).
+      OPEN_STATUSES.include?(pay_period.status) && !pay_period.voided? && pay_period.committed_at.nil?
     end
 
     def locked_message(pay_period)
@@ -57,7 +60,7 @@ module CertifiedPayroll
     # locked; writes nothing either way.
     def replace!(pay_period:, employee_ids:, actor:, source_type:, revalidate: nil)
       Setup.with_open_switch!(pay_period.company, revalidate: revalidate) do |locked, switch|
-        period = PayPeriod.where(company_id: locked.id).lock("FOR SHARE").find(pay_period.id)
+        period = PayPeriod.where(company_id: locked.id).lock("FOR UPDATE").find(pay_period.id)
         raise Setup::Invalid, locked_message(period) unless open?(period)
 
         batch = Batch.new(pay_period: period, lines: yield(period))
@@ -69,6 +72,11 @@ module CertifiedPayroll
 
         existing = CertifiedPayrollTimeEntry.where(company_id: locked.id, pay_period_id: period.id, employee_id: employee_ids)
         before = existing.in_day_order.map { |entry| summary(entry) }
+        incoming = batch.attributes_for_insert(company: locked, actor: actor, source_type: source_type).map { |attrs| summary(CertifiedPayrollTimeEntry.new(attrs)) }
+        # An unchanged save writes nothing, so saved certified lines (which
+        # cascade from their entries) stay with a calculated run (review round 1).
+        next [ existing.in_day_order.to_a, batch ] if incoming.sort_by(&:to_a) == before.sort_by(&:to_a)
+
         entries = begin
           CertifiedPayrollTimeEntry.transaction(requires_new: true) do
             existing.delete_all
@@ -86,7 +94,73 @@ module CertifiedPayroll
           changed_fields: %w[certified_payroll_time_entries], pay_period_id: period.id, employee_ids: employee_ids,
           source_type: source_type, before_values: { entries: before }, after_values: { entries: entries.map { |entry| summary(entry) } }
         }, subject: "Certified hours #{period.start_date.iso8601} to #{period.end_date.iso8601}")
+        if period.calculated? && before != entries.map { |entry| summary(entry) }
+          period.invalidate_calculation!(reason: "Certified hours changed after this payroll was calculated.")
+        end
         [ entries, batch ]
+      end
+    end
+
+    # Removes the named employees' certified entries from a draft or
+    # calculated run, whatever the switch and entitlement: it only removes
+    # input, so a run whose switch was turned off can still be paid or deleted
+    # (CALCULATION_DESIGN.md §1.4 step 8). Paychecks are left alone; a marked
+    # paycheck still needs ResetPay. Audited with the removed entries.
+    def discard!(pay_period:, employee_ids:, actor:, reason:)
+      reason = reason.is_a?(String) ? reason.strip : ""
+      raise Setup::Invalid, "Give a reason for removing these certified hours." if reason.empty?
+
+      employee_ids = Array(employee_ids)
+      raise Setup::Invalid, "Choose the workers whose certified hours to remove, each once." if employee_ids.empty? || employee_ids.uniq != employee_ids
+
+      PayPeriodWorksheetDrafts.with_lock(pay_period, actor: actor) do
+        raise Setup::Invalid, locked_message(pay_period) unless open?(pay_period)
+
+        # All or nothing: every requested worker must have certified hours on
+        # this payroll, or nothing is removed and nothing is recorded (review
+        # round 3, GPT).
+        entries = CertifiedPayrollTimeEntry.where(company_id: pay_period.company_id, pay_period_id: pay_period.id,
+          employee_id: employee_ids).in_day_order.lock.to_a
+        missing = employee_ids - entries.map(&:employee_id).uniq
+        if missing.any?
+          raise Setup::Invalid, "No certified hours on this payroll for worker #{missing.sort.join(', ')}. Nothing was removed."
+        end
+
+        removed = entries.map { |entry| summary(entry) }
+        CertifiedPayrollTimeEntry.where(id: entries.map(&:id)).delete_all
+        AuditLog.record!(user: actor, company_id: pay_period.company_id, action: "certified_payroll_time_entries#discard",
+          record_type: "PayPeriod", record_id: pay_period.id,
+          subject_name: "Certified hours #{pay_period.start_date.iso8601} to #{pay_period.end_date.iso8601}",
+          metadata: { reason: reason, pay_period_id: pay_period.id, employee_ids: employee_ids.sort,
+            changed_fields: %w[certified_payroll_time_entries], before_values: { entries: removed }, after_values: { entries: [] } })
+        pay_period.invalidate_calculation!(reason: "Certified hours were removed after this payroll was calculated.") if pay_period.calculated?
+        removed.size
+      end
+    end
+
+    # Why a covered line on this project and date can't be paid on a pay
+    # period with these dates: every regime in force that day that requires
+    # weekly pay needs a period of at most 7 days (SPEC §5.3). A regime whose
+    # rule set marks weekly pay not applicable (the H-2B layer, which inherits
+    # the project's other regimes) is skipped.
+    def weekly_pay_problems(start_date:, end_date:, project:, work_date:)
+      span = (end_date - start_date).to_i + 1
+      CertifiedPayrollProjectRegime.where(company_id: project.company_id, project_id: project.id, effective_on: ..work_date)
+        .where("ends_on IS NULL OR ends_on >= ?", work_date).ordered.filter_map do |layer|
+        next if CertifiedPayrollRuleSet.not_applicable_keys(layer.regime_key).include?("requires_weekly_pay")
+
+        weekly = begin
+          value = Rules.for(layer.regime_key, on: work_date).params["requires_weekly_pay"]
+          [ true, false ].include?(value) ? value : "can't be checked: the #{layer.regime_key} rule set has no weekly-pay rule on #{work_date.iso8601}."
+        rescue Rules::NotFound
+          "can't be checked: the rule library has no #{layer.regime_key} version in effect on #{work_date.iso8601}."
+        end
+        if weekly.is_a?(String)
+          weekly
+        elsif weekly && span > 7
+          "is on project #{project.code}, whose #{SetupPresenter::REGIME_LABELS.fetch(layer.regime_key)} layer " \
+            "requires weekly pay, but this pay period runs #{span} days. Enter these hours on a weekly pay period."
+        end
       end
     end
 
@@ -107,13 +181,14 @@ module CertifiedPayroll
       {
         employee_id: entry.employee_id, work_date: entry.work_date.iso8601, sequence_in_day: entry.sequence_in_day,
         started_at: entry.started_at&.iso8601, project_id: entry.project_id, classification_id: entry.classification_id,
-        hours_worked: entry.hours_worked.to_s("F"), source_type: entry.source_type
+        employee_wage_rate_id: entry.employee_wage_rate_id, hours_worked: entry.hours_worked.to_s("F"), source_type: entry.source_type
       }
     end
 
     # Grid lines for one employee, from the request: [{ work_date, sequence_in_day,
-    # start_time, project_id, classification_id, hours_worked }]. Shapes that
-    # aren't a list of objects are refused here; values are checked by Batch.
+    # start_time, project_id, classification_id, employee_wage_rate_id,
+    # hours_worked }]. Shapes that aren't a list of objects are refused here;
+    # values are checked by Batch.
     def grid_lines(employee_id, raw)
       raise Setup::Invalid, "Send the lines as a list." unless raw.is_a?(Array)
       raise Setup::Invalid, "Save at most #{MAX_LINES} lines at a time." if raw.size > MAX_LINES
@@ -125,7 +200,7 @@ module CertifiedPayroll
         item = item.stringify_keys
         Line.new(line: index + 1, employee_id: employee_id, work_date: item["work_date"], sequence_in_day: item["sequence_in_day"],
           start_time: item["start_time"], project_id: item["project_id"], classification_id: item["classification_id"],
-          hours_worked: item["hours_worked"], errors: [], warnings: [])
+          employee_wage_rate_id: item["employee_wage_rate_id"], hours_worked: item["hours_worked"], errors: [], warnings: [])
       end
     end
 
@@ -171,8 +246,8 @@ module CertifiedPayroll
         ordered_lines.map do |line|
           { company: company, pay_period: pay_period, employee: line.employee, work_date: line.work_date,
             workweek_started_on: line.workweek_started_on, started_at: line.started_at, sequence_in_day: line.sequence_in_day,
-            project: line.project, classification: line.classification, hours_worked: line.hours_worked,
-            source_type: source_type, source_reference_ids: [], entered_by: actor }
+            project: line.project, classification: line.classification, employee_wage_rate_id: line.employee_wage_rate&.id,
+            hours_worked: line.hours_worked, source_type: source_type, source_reference_ids: [], entered_by: actor }
         end
       end
 
@@ -197,6 +272,7 @@ module CertifiedPayroll
         @employees = Employee.where(company_id: @company_id, id: ids.call(:employee_id)).w2_employees.index_by(&:id)
         @projects = CertifiedPayrollProject.where(company_id: @company_id, id: ids.call(:project_id)).index_by(&:id)
         @classifications = CertifiedPayrollClassification.where(company_id: @company_id, id: ids.call(:classification_id)).index_by(&:id)
+        @wage_rates = EmployeeWageRate.where(company_id: @company_id, id: ids.call(:employee_wage_rate_id)).index_by(&:id)
       end
 
       def integer(value)
@@ -218,6 +294,7 @@ module CertifiedPayroll
         check_hours(line)
         check_sequence(line)
         check_work(line) unless line.reported?(:project) || line.reported?(:classification)
+        check_wage_rate(line) unless line.reported?(:employee_wage_rate)
         check_start_time(line) if line.work_date.is_a?(Date)
         check_weekly_pay(line) unless line.error?
       end
@@ -301,25 +378,24 @@ module CertifiedPayroll
       def check_weekly_pay(line)
         return unless line.project
 
-        span = (pay_period.end_date - pay_period.start_date).to_i + 1
-        layers_on(line.project, line.work_date).each do |layer|
-          weekly = weekly_rule(layer.regime_key, line.work_date)
-          if weekly.is_a?(String)
-            line.errors << weekly
-          elsif weekly && span > 7
-            line.errors << "is on project #{line.project.code}, whose #{SetupPresenter::REGIME_LABELS.fetch(layer.regime_key)} layer " \
-              "requires weekly pay, but this pay period runs #{span} days. Enter these hours on a weekly pay period."
-          end
-        end
+        @weekly_rules[[ line.project.id, line.work_date ]] ||= TimeEntries.weekly_pay_problems(start_date: pay_period.start_date,
+          end_date: pay_period.end_date, project: line.project, work_date: line.work_date)
+        line.errors.concat(@weekly_rules[[ line.project.id, line.work_date ]])
       end
 
-      def weekly_rule(regime_key, date)
-        @weekly_rules[[ regime_key, date ]] ||= begin
-          value = Rules.for(regime_key, on: date).params["requires_weekly_pay"]
-          [ true, false ].include?(value) ? value : "can't be checked: the #{regime_key} rule set has no weekly-pay rule on #{date.iso8601}."
-        rescue Rules::NotFound
-          "can't be checked: the rule library has no #{regime_key} version in effect on #{date.iso8601}."
+      # The pay rate the hours are paid at (CALCULATION_DESIGN.md §1.5 step 1):
+      # one of the employee's own wage rates, or blank for the single active
+      # rate or the hourly pay rate.
+      def check_wage_rate(line)
+        return line.employee_wage_rate_id = nil if blank?(line.employee_wage_rate_id)
+
+        id = integer(line.employee_wage_rate_id)
+        rate = id && @wage_rates[id]
+        unless rate && line.employee && rate.employee_id == line.employee.id
+          return line.errors << "names a pay rate that isn't one of #{line.employee&.full_name || "this employee"}'s pay rates."
         end
+
+        line.employee_wage_rate = rate
       end
 
       def layers_on(project, date)
@@ -362,8 +438,13 @@ module CertifiedPayroll
         day.each { |line| line.errors << "brings #{label} to #{total.to_s('F')} hours; a day has at most 24." }
       end
 
-      # A missing rate doesn't stop the save here; it blocks approval in CP-1.4.
+      # A missing rate doesn't stop the save here; it stops the calculation.
+      # The pay-rate warning is per employee and chosen wage rate, and covers
+      # private lines too (CALCULATION_DESIGN.md §1.5).
       def rate_warning(line)
+        pay_key = [ :pay_rate, line.employee.id, line.employee_wage_rate&.id, line.work_date ]
+        pay_warning = @rate_warnings.fetch(pay_key) { @rate_warnings[pay_key] = pay_rate_warning(line) }
+        line.warnings << pay_warning if pay_warning
         return unless line.project
 
         key = [ line.project.id, line.classification.id, line.work_date ]
@@ -371,6 +452,15 @@ module CertifiedPayroll
           @rate_warnings[key] = resolve_warning(line)
         end
         line.warnings << warning if warning
+      end
+
+      def pay_rate_warning(line)
+        @base_rates ||= {}
+        (@base_rates[line.employee.id] ||= BaseRate.new(line.employee))
+          .for(work_date: line.work_date, employee_wage_rate_id: line.employee_wage_rate&.id)
+        nil
+      rescue CalculationError => error
+        error.message
       end
 
       def resolve_warning(line)

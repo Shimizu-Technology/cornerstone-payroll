@@ -69,7 +69,11 @@ module ModuleSwitch
   # paycheck, rollback, and demo-seed transaction entry before PayPeriod locks.
   # payroll.firm_ops is included so fulfillment step generation reads a
   # switch state that a concurrent turn-off cannot change underneath it.
+  # payroll.certified_payroll is included so the certified money gate reads a
+  # switch state a turn-off can't change during approve or commit
+  # (docs/certified-payroll/CALCULATION_DESIGN.md D5, §2.2).
   PAYROLL_LIFECYCLE_LOCK_KEYS = [
+    CERTIFIED_PAYROLL_KEY,
     FILING_CORRECTIONS_AND_NOTICES_KEY,
     FIRM_OPS_KEY,
     LOAN_DEDUCTION_SCHEDULES_KEY
@@ -209,6 +213,21 @@ module ModuleSwitch
 
     def on?(company, key)
       key_allowed_for_company?(company, key) && effective_open_activation(company, key).present?
+    end
+
+    # The company's open activations by key, in one read, for a request that asks about
+    # several keys (display only). Ask #on_among? about each key; it applies the same
+    # rules as #on? (practice copies, go-live results, rehearsal rows) without another query.
+    def open_activations(company)
+      CompanyModuleSwitch.open.where(company_id: company.id).index_by(&:key)
+    end
+
+    def on_among?(company, key, activations)
+      raise Invalid, "Unknown module key" unless KEYS.include?(key)
+      return false unless key_allowed_for_company?(company, key)
+
+      activation = activations[key]
+      activation.present? && !inert_activation?(company, activation)
     end
 
     # The id of the company's open, effective activation of the key, or nil. Use this

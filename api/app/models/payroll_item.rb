@@ -30,6 +30,7 @@ class PayrollItem < ApplicationRecord
   has_many :payroll_item_earnings, dependent: :destroy
   has_many :payroll_item_field_entries, dependent: :destroy
   has_many :loan_schedule_lines, class_name: "PayrollItemLoanScheduleLine", dependent: :delete_all
+  has_many :certified_lines, class_name: "PayrollItemCertifiedLine", dependent: :delete_all
   has_many :loan_transactions, dependent: :nullify
   has_many :payroll_liability_entries, dependent: :restrict_with_error
   has_many :payroll_time_allocations, dependent: :destroy
@@ -94,6 +95,7 @@ class PayrollItem < ApplicationRecord
   validate :payroll_adjustments_are_valid
   validate :imported_source_inputs_reconcile
   validate :native_clock_preview_is_non_payable
+  validate :certified_hours_unchanged, on: :update
 
   # Validate that each employee only appears once per pay period
   validates :employee_id, uniqueness: { scope: :pay_period_id }
@@ -295,6 +297,52 @@ class PayrollItem < ApplicationRecord
   # printed in one year and reported in the other. nil when the date fits.
   # A committed payroll's pay date can't change tax year, so its fix is a
   # check date in that year or a void and re-run.
+  # docs/certified-payroll/CALCULATION_DESIGN.md §1.4 step 4: the certified
+  # calculator may write a marked paycheck's worked hours only inside this
+  # block, and only for this paycheck. The database trigger reads the same
+  # permission from a transaction-local setting, restored on the way out.
+  CERTIFIED_CALCULATION_SETTING = "cornerstone.certified_calculation_item"
+
+  def self.writing_certified_hours(item)
+    ids = (ActiveSupport::IsolatedExecutionState[:certified_calculation_item_ids] ||= [])
+    setting = connection.quote(CERTIFIED_CALCULATION_SETTING)
+    previous = connection.select_value("SELECT current_setting(#{setting}, true)")
+    connection.select_value("SELECT set_config(#{setting}, #{connection.quote(item.id.to_s)}, true)")
+    ids.push(item.id)
+    begin
+      yield
+    ensure
+      ids.pop
+      begin
+        connection.select_value("SELECT set_config(#{setting}, #{connection.quote(previous.to_s)}, true)")
+      rescue ActiveRecord::StatementInvalid
+        nil # The transaction is aborting; its rollback restores the setting.
+      end
+    end
+  end
+
+  def self.writing_certified_hours_for?(item)
+    item.id && Array(ActiveSupport::IsolatedExecutionState[:certified_calculation_item_ids]).last == item.id
+  end
+
+  # The worked part of a paycheck as the trigger compares it: scalar regular
+  # and overtime hours, and each rate bucket's regular and overtime hours by
+  # identity, leaving out buckets with none. Holiday and PTO aren't part of it.
+  def self.certified_worked_hours(hours_worked, overtime_hours, custom_columns_data)
+    data = custom_columns_data.is_a?(Hash) ? custom_columns_data.stringify_keys : {}
+    buckets = Array(data["wage_rate_hours"]).filter_map do |entry|
+      next unless entry.is_a?(Hash)
+
+      entry = entry.stringify_keys
+      regular = BigDecimal(entry["regular_hours"].presence&.to_s || "0", exception: false) || BigDecimal("0")
+      overtime = BigDecimal(entry["overtime_hours"].presence&.to_s || "0", exception: false) || BigDecimal("0")
+      next if regular.zero? && overtime.zero?
+
+      [ (entry["employee_wage_rate_id"].presence || entry["source_bucket_key"].presence || entry["label"]).to_s, regular, overtime ]
+    end
+    [ BigDecimal(hours_worked.to_s.presence || "0"), BigDecimal(overtime_hours.to_s.presence || "0"), buckets.sort ]
+  end
+
   def self.check_date_year_problem(check_date, pay_period)
     pay_date = pay_period&.pay_date
     return if check_date.blank? || pay_date.blank? || check_date.year == pay_date.year
@@ -835,6 +883,7 @@ class PayrollItem < ApplicationRecord
   # Calculate and store all values
   def calculate!(annual_fica_context: nil, preserve_entered_pay_rates: false)
     ApplicationRecord.transaction do
+      refuse_caller_certified_hours!
       PayrollCorrectionPayBasisGuard.validate!(self)
       # Validate a clean copy of the persisted period. Calculating an item built
       # through `pay_period.payroll_items` leaves that unsaved item in the
@@ -865,14 +914,18 @@ class PayrollItem < ApplicationRecord
         preserve_entered_pay_rates: preserve_entered_pay_rates
       )
       recalculation_required = PayrollCompensationImpact.recalculation_required?(self)
-      calculator.calculate
-      if recalculation_required && PayrollReadinessPolicy.stale_item_rates?(
-          item: self, employee: employee, pay_period: calculation_period, snapshot: calculation_context_snapshot.to_h
-        )
-        self.calculation_context_snapshot = calculation_context_snapshot.merge(PayrollCompensationImpact::RECALCULATION_KEY => true)
+      calculator.certified_payroll.refuse_ordinary_calculation!
+      self.class.writing_certified_hours(self) do
+        calculator.calculate
+        if recalculation_required && PayrollReadinessPolicy.stale_item_rates?(
+            item: self, employee: employee, pay_period: calculation_period, snapshot: calculation_context_snapshot.to_h
+          )
+          self.calculation_context_snapshot = calculation_context_snapshot.merge(PayrollCompensationImpact::RECALCULATION_KEY => true)
+        end
+        save!
       end
-      save!
       LoanSchedules::Lines.sync!(self, calculator.loan_schedule_lines) unless calculator.loan_schedule_lines.nil?
+      CertifiedPayroll::Lines.sync!(self, calculator.certified_lines) unless calculator.certified_lines.nil?
       TimeTracking::SourceEarningsConservation.validate!(self, calculated: true, employee: employee)
     end
   rescue *PayrollCalculationHistory::ERRORS => e
@@ -1108,6 +1161,35 @@ class PayrollItem < ApplicationRecord
         errors.add(:payroll_adjustments, "must include a label, positive amount, and valid tax treatment")
       end
     end
+  end
+
+  # §1.4 step 2 and M2: the calculator's permission covers only its own
+  # writes, so worked hours a caller changed on a marked paycheck before
+  # calculating (a worksheet or source apply) are refused here, never saved
+  # under that permission (review round 1, GPT 6).
+  def refuse_caller_certified_hours!
+    return unless persisted? && attribute_in_database("certified_calculated_at").present?
+
+    saved = self.class.certified_worked_hours(attribute_in_database("hours_worked"), attribute_in_database("overtime_hours"),
+      attribute_in_database("custom_columns_data"))
+    return if saved == self.class.certified_worked_hours(hours_worked, overtime_hours, custom_columns_data)
+
+    raise CertifiedPayroll::CalculationError, "Regular hours for #{employee&.full_name || 'this employee'} come from certified hours. " \
+      "Change them on the certified hours grid, or reset certified pay."
+  end
+
+  # §1.4 step 2: on a marked paycheck, regular and overtime hours (scalar and
+  # bucket) come from certified hours. An unchanged value isn't a change, so a
+  # worksheet echo passes; holiday and PTO stay editable.
+  def certified_hours_unchanged
+    return if attribute_in_database("certified_calculated_at").nil? || self.class.writing_certified_hours_for?(self)
+
+    saved = self.class.certified_worked_hours(attribute_in_database("hours_worked"), attribute_in_database("overtime_hours"),
+      attribute_in_database("custom_columns_data"))
+    return if saved == self.class.certified_worked_hours(hours_worked, overtime_hours, custom_columns_data)
+
+    errors.add(:base, "Regular hours for #{employee&.full_name || 'this employee'} come from certified hours. " \
+      "Change them on the certified hours grid, or reset certified pay.")
   end
 
   def native_clock_preview_is_non_payable

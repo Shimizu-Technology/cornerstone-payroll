@@ -226,6 +226,8 @@ export interface CertifiedTimeEntry {
   project_code: string | null;
   classification_id: number | null;
   classification_name: string | null;
+  /** The employee's pay rate these hours are paid at; null for their single active rate or hourly rate. */
+  employee_wage_rate_id: number | null;
   hours_worked: string;
   source_type: 'native_timekeeping' | 'foreman_sheet' | 'manual_entry' | 'csv_import' | 'external_time_tracking';
 }
@@ -242,12 +244,23 @@ export interface CertifiedHoursResponse {
   pay_periods: HoursPayPeriod[];
   pay_period: HoursPayPeriod | null;
   workweek: { starts_on_weekday: number; timezone: string } | null;
-  employees: { id: number; name: string; employment_type: string }[];
+  employees: { id: number; name: string; employment_type: string; wage_rates: HoursWageRate[] }[];
   projects: HoursChoice[];
   classifications: HoursChoice[];
   entries: CertifiedTimeEntry[];
   /** A missing rate doesn't stop a save; it blocks approval later. */
   warnings: { entry_id: number; message: string }[];
+  /** Pay periods that split a workweek, which certified hours can't be approved on (null when aligned). */
+  schedule_alignment_warning: string | null;
+}
+
+/** One of an employee's pay rates a line of certified hours can name. */
+export interface HoursWageRate {
+  id: number;
+  label: string;
+  rate: string | null;
+  active: boolean;
+  is_primary: boolean;
 }
 
 /** One grid line as sent: sequence_in_day is its place among that day's lines. */
@@ -257,6 +270,7 @@ export interface CertifiedTimeEntryInput {
   start_time: string | null;
   project_id: number | null;
   classification_id: number | null;
+  employee_wage_rate_id: number | null;
   hours_worked: string;
 }
 
@@ -289,6 +303,20 @@ export interface HoursImportPreview {
 }
 
 const BASE = '/admin/certified_payroll';
+
+/** Certified hours still on an open payroll, for the recovery controls (§5.6). */
+export interface CertifiedHoursRecoveryRow {
+  pay_period_id: number;
+  start_date: string;
+  end_date: string;
+  status: string;
+  employee_id: number;
+  name: string;
+  hours: string;
+  payroll_item_id: number | null;
+  /** none: no paycheck yet; certified: paid from certified hours, so it needs Reset; ordinary: paid ordinarily. */
+  paycheck: 'none' | 'ordinary' | 'certified';
+}
 const wdPath = (projectId: number, wdId?: number): string => `${BASE}/projects/${projectId}/wage_determinations${wdId === undefined ? '' : `/${wdId}`}`;
 
 /** The server answers 403 with this code on every endpoint while the module is off for the company. */
@@ -367,6 +395,10 @@ export const certifiedPayrollApi = {
   },
   listHours(companyId: number, payPeriodId: number | null, signal?: AbortSignal): Promise<CertifiedHoursResponse> {
     return api.get<CertifiedHoursResponse>(`${BASE}/time_entries`, payPeriodId === null ? undefined : { pay_period_id: payPeriodId }, { companyId, signal });
+  },
+  /** Certified hours on open payrolls; answers with the switch on or off. */
+  listHoursRecovery(companyId: number, signal?: AbortSignal): Promise<{ rows: CertifiedHoursRecoveryRow[]; can_manage: boolean }> {
+    return api.get<{ rows: CertifiedHoursRecoveryRow[]; can_manage: boolean }>(`${BASE}/time_entries/recovery`, undefined, { companyId, signal });
   },
   /** Replaces one employee's lines on the pay period; an empty list clears them. */
   saveEmployeeHours(companyId: number, payPeriodId: number, employeeId: number, entries: CertifiedTimeEntryInput[]): Promise<CertifiedHoursResponse> {

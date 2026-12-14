@@ -9,6 +9,9 @@ module Api
         # import previews a file and then saves it all or none. Both replace the
         # named employees' entries on the pay period.
         class TimeEntriesController < BaseController
+          # Recovery reads with the switch off too (CALCULATION_DESIGN.md §5.6).
+          skip_before_action :require_module_on!, only: :recovery
+
           rescue_from ::CertifiedPayroll::TimeEntries::Rejected do |error|
             render json: { error: error.message }.merge(::CertifiedPayroll::HoursPresenter.batch_problems(error.batch)),
               status: :unprocessable_entity
@@ -62,6 +65,15 @@ module Api
                 status: :unprocessable_entity
             end
             render json: { import: ::CertifiedPayroll::HoursPresenter.hours_import(import, batch), committed: true }.merge(screen(period.reload))
+          end
+
+          # GET recovery: certified hours still on open (draft or calculated)
+          # payrolls, one row per worker and payroll, with the paycheck's state,
+          # so staff can remove them or reset certified pay with the switch on
+          # or off (docs/certified-payroll/CALCULATION_DESIGN.md §1.4 steps 3 and
+          # 8, §5.6). Read only.
+          def recovery
+            render json: { rows: ::CertifiedPayroll::Recovery.rows(current_company), can_manage: can_manage? }
           end
 
           private

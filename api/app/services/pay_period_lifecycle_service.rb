@@ -46,6 +46,7 @@ class PayPeriodLifecycleService
         validate_run_eligibility!
         validate_expected_entries!
         validate_loan_schedule_lines!
+        validate_certified_payroll!
         validate_payroll_participation!
         validate_variable_period_pay!
         validate_employee_readiness!
@@ -120,6 +121,7 @@ class PayPeriodLifecycleService
         validate_run_eligibility!
         validate_expected_entries!
         validate_loan_schedule_cards!
+        validate_certified_payroll!
         unless pay_period.payroll_items.exists?
           raise EmptyPayPeriodError, "Cannot commit pay period with no payroll items"
         end
@@ -242,6 +244,13 @@ class PayPeriodLifecycleService
     LoanSchedules::CommitEffects.new(pay_period).validate!
   rescue LoanSchedules::CommitEffects::Changed, ArgumentError => e
     raise InvalidTransitionError, e.message
+  end
+
+  # docs/certified-payroll/CALCULATION_DESIGN.md §5.4: the certified money
+  # gate, under the lifecycle locks. Not a readiness item, so no override
+  # lifts it. Runs of companies without certified data return at once.
+  def validate_certified_payroll!
+    CertifiedPayroll::FinalGate.new(pay_period: pay_period, error_class: InvalidTransitionError).check!
   end
 
   def validate_loan_schedule_cards!

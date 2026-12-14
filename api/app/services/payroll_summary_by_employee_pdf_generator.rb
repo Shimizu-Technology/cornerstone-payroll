@@ -138,7 +138,7 @@ class PayrollSummaryByEmployeePdfGenerator
   def employee_earnings_lines(item)
     data.earnings_lines_for(item).drop(1).map do |line|
       rates = item.payroll_item_earnings.select { |earning| earning.label == line.label && earning.rate.present? }.map do |earning|
-        unit = %w[regular overtime holiday pto].include?(earning.category) ? "/hour" : " saved rate"
+        unit = %w[regular overtime holiday pto prevailing_wage_cash_fringe].include?(earning.category) ? "/hour" : " saved rate"
         "#{money(earning.rate)}#{unit}"
       end.uniq
       label = rates.any? ? "#{line.label} (#{rates.join(', ')})" : line.label

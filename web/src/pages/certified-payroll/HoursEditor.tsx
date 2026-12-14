@@ -9,6 +9,7 @@ import {
   certifiedPayrollApi,
   type CertifiedHoursResponse,
   type HoursPayPeriod,
+  type HoursWageRate,
   type LineProblem,
 } from '@/services/certified-payroll';
 import {
@@ -61,7 +62,7 @@ export function HoursEditor({ companyId, data, period, initialEmployeeId, onSave
   }
 
   function addLine(date: string) {
-    setLines((current) => [...current, { key: newLineKey(), sequence: null, work_date: date, project_id: '', classification_id: '', hours: '', start_time: '' }]);
+    setLines((current) => [...current, { key: newLineKey(), sequence: null, work_date: date, project_id: '', classification_id: '', wage_rate_id: '', hours: '', start_time: '' }]);
   }
 
   async function save() {
@@ -131,6 +132,7 @@ export function HoursEditor({ companyId, data, period, initialEmployeeId, onSave
                         isFirst={index === 0}
                         isLast={index === day.length - 1}
                         data={data}
+                        wageRates={employee?.wage_rates ?? []}
                         problems={problems[line.key] ?? []}
                         onChange={(change) => update(line.key, change)}
                         onMove={(direction) => setLines((current) => moveWithinDay(current, line.key, direction))}
@@ -168,13 +170,14 @@ interface RowProps {
   isFirst: boolean;
   isLast: boolean;
   data: CertifiedHoursResponse;
+  wageRates: HoursWageRate[];
   problems: string[];
   onChange: (change: Partial<GridLine>) => void;
   onMove: (direction: -1 | 1) => void;
   onRemove: () => void;
 }
 
-function GridRow({ line, position, dayLabel: day, isFirst, isLast, data, problems, onChange, onMove, onRemove }: RowProps) {
+function GridRow({ line, position, dayLabel: day, isFirst, isLast, data, wageRates, problems, onChange, onMove, onRemove }: RowProps) {
   const name = `${day} line ${position}`;
   return (
     <div className="mt-3 space-y-2 border-t border-neutral-100 pt-3" role="group" aria-label={name}>
@@ -192,6 +195,14 @@ function GridRow({ line, position, dayLabel: day, isFirst, isLast, data, problem
         <Input label="Start (optional)" aria-label={`${name} start time`} type="time" value={line.start_time}
           onChange={(event) => onChange({ start_time: event.target.value })} />
       </div>
+      {wageRates.length > 1 && (
+        <Select label="Pay rate" aria-label={`${name} pay rate`} value={line.wage_rate_id} onChange={(event) => onChange({ wage_rate_id: event.target.value })}>
+          <option value="">Choose a pay rate</option>
+          {wageRates.map((rate) => (
+            <option key={rate.id} value={rate.id}>{rate.label}{rate.rate ? ` · ${rate.rate}` : ''}{rate.active ? '' : ' (inactive)'}</option>
+          ))}
+        </Select>
+      )}
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" className="min-h-11" disabled={isFirst} onClick={() => onMove(-1)} aria-label={`Move ${name} earlier`}>Earlier</Button>
         <Button type="button" variant="outline" className="min-h-11" disabled={isLast} onClick={() => onMove(1)} aria-label={`Move ${name} later`}>Later</Button>

@@ -354,6 +354,38 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
     end
   end
 
+  describe "reading several keys in one query" do
+    let(:full_checks) do
+      described_class::CHECKS.fetch(key).map { |check_key, label| { "key" => check_key, "label" => label, "result" => "Confirmed" } }
+    end
+
+    def open_row(target, checks, switch_key: key)
+      CompanyModuleSwitch.create!(company: target, key: switch_key, turned_on_at: 1.day.ago, turned_on_by: actor, checks: checks)
+    end
+
+    it "answers exactly as #on? does for a proper row, a pre-GA row, no row and another key, from one read" do
+      proper = create(:company, organization: organization, payroll_environment: "live")
+      pre_ga = create(:company, organization: organization, payroll_environment: "live")
+      none = create(:company, organization: organization, payroll_environment: "live")
+      demo = create_live_demo_company(organization: organization)
+      open_row(proper, full_checks)
+      open_row(proper, [], switch_key: described_class::FIRM_OPS_KEY)
+      open_row(pre_ga, [])
+      open_row(demo, [])
+
+      [ proper, pre_ga, none, demo ].each do |target|
+        activations = described_class.open_activations(target)
+        [ key, described_class::FIRM_OPS_KEY, "hr.checklists" ].each do |switch_key|
+          expect(described_class.on_among?(target, switch_key, activations)).to eq(described_class.on?(target, switch_key)), "#{target.id} #{switch_key}"
+        end
+      end
+      activations = described_class.open_activations(proper)
+      expect(described_class.on_among?(proper, key, activations)).to be(true)
+      expect(described_class.on_among?(pre_ga, key, described_class.open_activations(pre_ga))).to be(false)
+      expect { described_class.on_among?(proper, "no.such.key", activations) }.to raise_error(described_class::Invalid)
+    end
+  end
+
   describe "connecting an external time source while Phone clock is on" do
     let(:service) { TimeTracking::SourceConfigurationService.new(company_id: company.id, actor: actor) }
     let(:source_attributes) do

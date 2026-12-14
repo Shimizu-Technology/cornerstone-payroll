@@ -6,7 +6,7 @@ module Timekeeping
     # may cross the reporting boundary. Never serialize a model or a source row.
     class Report
       CLASSES = %w[exact_match explained_diff unexplained_diff].freeze
-      EXPLAINABLE = %w[unmapped_worker missing_category_mapping].freeze
+      EXPLAINABLE = %w[unmapped_worker missing_category_mapping salaried_non_clocked_worker].freeze
 
       def initialize(period, checksum, exceptions)
         @header = { version: 1, company_id: period.company_id, pay_period_id: period.id,

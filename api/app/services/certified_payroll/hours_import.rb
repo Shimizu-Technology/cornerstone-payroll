@@ -15,8 +15,9 @@ module CertifiedPayroll
   # (a payroll employee ID or the full name), work date (YYYY-MM-DD or
   # M/D/YYYY), project (code or name; blank for private or shop work),
   # classification (code or name), hours, and optionally sequence (the line's
-  # order that day, required when an employee has more than one line on a day)
-  # and start time (HH:MM, 24-hour clock).
+  # order that day, required when an employee has more than one line on a day),
+  # start time (HH:MM, 24-hour clock) and pay rate (the label of one of the
+  # employee's pay rates; blank for their single active rate or hourly rate).
   class HoursImport
     MAX_BYTES = 300_000
     MAX_ROWS = TimeEntries::MAX_LINES
@@ -27,7 +28,8 @@ module CertifiedPayroll
       classification: %w[classification classification_code classification_name trade craft],
       hours: %w[hours hours_worked],
       sequence: %w[sequence sequence_in_day seq order],
-      start_time: %w[start_time start started_at time_in]
+      start_time: %w[start_time start started_at time_in],
+      pay_rate: %w[pay_rate rate wage_rate]
     }.freeze
     REQUIRED = %i[employee work_date hours].freeze
     US_DATE = %r{\A(\d{1,2})/(\d{1,2})/(\d{4})\z}
@@ -129,6 +131,7 @@ module CertifiedPayroll
       classifications = CertifiedPayrollClassification.where(company_id: @company_id).order(:id).to_a
       {
         employees_by_id: employees.index_by(&:id), employees_by_name: by_name,
+        wage_rates: EmployeeWageRate.where(employee_id: employees.map(&:id)).group_by(&:employee_id),
         projects: { code: projects.group_by { |record| record.code.downcase }, name: projects.group_by { |record| squish(record.name) } },
         classifications: { code: classifications.group_by { |record| record.code.downcase }, name: classifications.group_by { |record| squish(record.name) } }
       }
@@ -143,14 +146,26 @@ module CertifiedPayroll
       line = TimeEntries::Line.new(line: number, sequence_in_day: cell.call(:sequence), start_time: cell.call(:start_time),
         hours_worked: cell.call(:hours), errors: [], warnings: [], reported: [])
       @raw[number] = { employee: cell.call(:employee), work_date: cell.call(:work_date), project: cell.call(:project),
-        classification: cell.call(:classification) }
+        classification: cell.call(:classification), pay_rate: cell.call(:pay_rate) }
       if cells.size > width
         line.errors << "has #{cells.size} values but the header has #{width}. Put a value that contains a comma in quotes."
       end
       resolve_employee(line, cell.call(:employee), lookups)
       resolve_date(line, cell.call(:work_date))
       resolve_work(line, cell.call(:project), cell.call(:classification), lookups)
+      resolve_pay_rate(line, cell.call(:pay_rate), lookups)
       line
+    end
+
+    # A pay rate by its label among the employee's own rates (CALCULATION_DESIGN.md §1.5).
+    def resolve_pay_rate(line, label, lookups)
+      return if label.empty? || line.employee_id.nil?
+
+      matches = lookups[:wage_rates][line.employee_id].to_a.select { |rate| squish(rate.label) == squish(label) }
+      return line.employee_wage_rate_id = matches.first.id if matches.one?
+
+      line.reported << :employee_wage_rate
+      line.errors << "names a pay rate “#{label}” that isn't one of this employee's pay rates."
     end
 
     def resolve_employee(line, value, lookups)

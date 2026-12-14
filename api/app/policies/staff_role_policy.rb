@@ -438,6 +438,9 @@ class StaffRolePolicy
     "api/v1/admin/checks#reverse_paycheck" => :payroll_operations,
     "api/v1/admin/non_employee_checks#mark_paid" => :payroll_operations,
     "api/v1/admin/payroll_items#update_payment_method" => :payroll_operations,
+    # Certified payroll removals (docs/certified-payroll/CALCULATION_DESIGN.md §1.4 steps 3 and 8).
+    "api/v1/admin/payroll_items#reset_certified_pay" => :payroll_operations,
+    "api/v1/admin/pay_periods#discard_certified_hours" => :payroll_operations,
     "api/v1/admin/pay_periods#promoted_payment_preview" => :manage_organization,
     "api/v1/admin/pay_periods#prepare_promoted_payment" => :manage_organization,
     "api/v1/admin/pay_periods#adopt_confirmed_workweek" => :manage_client_configuration,

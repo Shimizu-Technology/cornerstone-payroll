@@ -242,7 +242,9 @@ class PayrollLiabilityPostingService
       values = locked.payroll_items.flat_map { |item| Array(item.calculation_context_snapshot.to_h.dig("corrective_paycheck", key_name)) }
       metadata = metadata.merge(key_name => values) if values.any?
     end
-    snapshot_builder = PayComponentRuleSnapshotBuilder.new(company: locked.company, effective_on: liability_date)
+    snapshot_builder = PayComponentRuleSnapshotBuilder.new(company: locked.company, effective_on: liability_date,
+      include_certified_payroll: PayrollItemEarning.where(payroll_item_id: locked.payroll_items.select(:id),
+        category: "prevailing_wage_cash_fringe").exists?)
     posting = PayrollLiabilityPosting.create!(
       company: locked.company,
       pay_period: locked,

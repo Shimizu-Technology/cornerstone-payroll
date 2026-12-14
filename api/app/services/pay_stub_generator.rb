@@ -329,6 +329,9 @@ class PayStubGenerator
     case category.to_s
     when "regular", "salary", "contract_fee" then "regular"
     when "overtime", "holiday", "pto", "bonus" then category.to_s
+    # Cash in lieu of prevailing-wage fringe benefits: its own stub line
+    # (docs/certified-payroll/CALCULATION_DESIGN.md §4.3).
+    when "prevailing_wage_cash_fringe" then category.to_s
     else "other"
     end
   end

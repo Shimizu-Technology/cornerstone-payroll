@@ -13,6 +13,8 @@ module CertifiedPayroll
   module WageDeterminationSetup
     WD_ATTRIBUTES = %i[wd_number modification_number construction_type effective_on ends_on change_reason source_url].freeze
     RATE_ATTRIBUTES = %i[basic_hourly_rate fringe_hourly_rate is_conformance conformance_sf1444_status conformance_retroactive_from].freeze
+    # docs/certified-payroll/CALCULATION_DESIGN.md §3.3: a frozen certified line used this rate.
+    FROZEN_RATE = "This rate was used on an approved payroll and can't be changed. Add a new WD revision instead."
     OVERLAP = "That revision overlaps another revision of this regime layer."
     ARCHIVED = "Restore this project before changing its wage determinations."
 
@@ -160,7 +162,11 @@ module CertifiedPayroll
         wd = lock_wd!(locked, rate.wage_determination_id)
         rate = CertifiedPayrollWdRate.where(company_id: locked.id, wage_determination_id: wd.id).lock.find(rate.id)
         before = rate.attributes.except(*Setup::AUDIT_IGNORED)
-        rate.destroy!
+        begin
+          rate.transaction(requires_new: true) { rate.destroy! }
+        rescue ActiveRecord::CheckViolation
+          raise Setup::Conflict, FROZEN_RATE
+        end
         Setup.audit_record!(locked, actor, switch, "certified_payroll_wd_rate#destroy", rate,
           { changed_fields: before.keys.sort, before_values: before, project_id: wd.project_id, wage_determination_id: wd.id },
           subject: "#{wd.label} / #{rate.classification.name}")
@@ -184,9 +190,11 @@ module CertifiedPayroll
         raise ImportRejected, import unless import.valid?
 
         result = begin
-          import.apply!(actor: actor)
+          wd.transaction(requires_new: true) { import.apply!(actor: actor) }
         rescue ActiveRecord::RecordInvalid => error
           raise Setup::Invalid.new(error.record.errors.full_messages.to_sentence, details: error.record.errors.to_hash)
+        rescue ActiveRecord::CheckViolation
+          raise Setup::Conflict, FROZEN_RATE
         end
         Setup.audit_record!(locked, actor, switch, "certified_payroll_wd_rate#import", wd,
           { changed_fields: %w[rates], project_id: wd.project_id, wage_determination_id: wd.id }.merge(result), subject: wd.label)
