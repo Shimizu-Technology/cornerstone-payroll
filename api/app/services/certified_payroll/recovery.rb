@@ -16,7 +16,7 @@ module CertifiedPayroll
         .group(:pay_period_id, :employee_id).sum(:hours_worked)
       return [] if entries.empty?
 
-      periods = PayPeriod.where(id: entries.keys.map(&:first)).index_by(&:id)
+      periods = PayPeriod.where(company_id: company.id, id: entries.keys.map(&:first)).index_by(&:id)
       employees = Employee.where(company_id: company.id, id: entries.keys.map(&:last)).index_by(&:id)
       items = PayrollItem.where(company_id: company.id, pay_period_id: periods.keys, employee_id: employees.keys)
         .index_by { |item| [ item.pay_period_id, item.employee_id ] }
