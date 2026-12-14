@@ -144,6 +144,24 @@ RSpec.describe PayPeriodReadiness::Check do
       expect(alerts_at(guam.local(2026, 12, 8, 9))).to be_empty
     end
 
+    # Round 6 item 3: a refused newer run must not hide an older delivery
+    # that may have reached AIRE.
+    it "points to retrying delivery when any run's cutoff may have reached AIRE" do
+      publish!(older, delivery: "unconfirmed")
+      publish!(newer, delivery: "rejected")
+
+      expect(alerts_at(guam.local(2026, 12, 3, 9)).sole).to include(state: "publication_pending", pay_period_id: older.id)
+      expect(alerts_at(guam.local(2026, 12, 8, 9)).sole).to include(
+        state: "cutoff_missed", pay_period_id: older.id, recovery: "retry_delivery", publication_status: "unconfirmed"
+      )
+    end
+
+    it "gives manual-lock advice only when every run is unpublished or refused" do
+      publish!(newer, delivery: "rejected")
+
+      expect(alerts_at(guam.local(2026, 12, 8, 9)).sole).to include(pay_period_id: newer.id, recovery: "lock_without_published_period")
+    end
+
     it "warns about the run with an unconfirmed publication, else the newest" do
       expect(alerts_at(guam.local(2026, 12, 3, 9)).sole).to include(state: "needs_publication", pay_period_id: newer.id)
 

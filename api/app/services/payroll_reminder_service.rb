@@ -372,7 +372,7 @@ class PayrollReminderService
     # a lost answer as delivery unknown, and neither is ever resent: once a
     # period has a claim, later runs skip it whatever its status.
     def send_pay_period_not_ready_reminder(config, company, alert)
-      recipients = allowed_recipients(config)
+      recipients = normalized_recipients(config)
       return if recipients.empty?
 
       cycle = { start_date: Date.iso8601(alert[:start_date]), end_date: Date.iso8601(alert[:end_date]) }
@@ -391,7 +391,7 @@ class PayrollReminderService
           cycle_start_date: cycle[:start_date],
           cycle_end_date: cycle[:end_date],
           scheduled_pay_date: Date.iso8601(alert[:pay_date]),
-          recipients_snapshot: { "attempted" => recipients, "delivered" => [], "not_delivered" => [], "unknown" => [] },
+          recipients_snapshot: { "attempted" => recipients }.merge(PayrollReminderLog::OUTCOMES.index_with { [] }),
           sent_at: Time.current
         )
       end
@@ -400,27 +400,52 @@ class PayrollReminderService
       cutoff = Time.iso8601(alert[:cutoff_at]).in_time_zone(PayrollBusinessClock::TIME_ZONE)
       subject = pay_period_not_ready_subject(company, alert, cutoff)
       html = pay_period_not_ready_html(company: company, alert: alert, cutoff: cutoff)
-      outcome = { "delivered" => [], "not_delivered" => [], "unknown" => [] }
       recipients.each do |email|
+        # Readiness and recipients can change while earlier sends are in flight.
+        unless period_still_warns?(company, cycle)
+          record_outcome(log, "skipped_not_needed", email)
+          next
+        end
+        unless normalized_recipients(config.reload).include?(email)
+          record_outcome(log, "skipped_removed", email)
+          next
+        end
+
         _email, response = deliver_to_recipients(config, subject, html, log: log, recipients: [ email ],
           reminder_date: "#{cycle[:start_date].iso8601}_#{cycle[:end_date].iso8601}").first
         # Staging capture or suppression sends nothing, so it isn't delivered.
         sent = !(response.is_a?(Hash) && (response["staging_failed"] || response["staging_captured"] || response["suppressed"]))
-        outcome[sent ? "delivered" : "not_delivered"] << email
+        record_outcome(log, sent ? "delivered" : "not_delivered", email)
       rescue *DELIVERY_UNKNOWN_ERRORS => e
-        outcome["unknown"] << email
+        record_outcome(log, "unknown", email)
         Rails.logger.error("[PayrollReminder] #{PAY_PERIOD_NOT_READY_TYPE} answer lost for company=#{company.id}; not resending: #{e.class}")
       rescue StandardError => e
-        outcome["not_delivered"] << email
+        record_outcome(log, "not_delivered", email)
         Rails.logger.error("[PayrollReminder] #{PAY_PERIOD_NOT_READY_TYPE} not delivered for company=#{company.id}; not resending: #{e.class}#{" #{e.message}" unless StagingOutboundPolicy.staging?}")
       end
-      log.update!(recipients_snapshot: log.recipients_snapshot.merge(outcome))
 
-      Rails.logger.info("[PayrollReminder] Sent #{PAY_PERIOD_NOT_READY_TYPE} for company=#{company.id} cycle=#{cycle[:start_date]}..#{cycle[:end_date]} delivered=#{outcome['delivered'].size}/#{recipients.size}") unless StagingOutboundPolicy.staging?
+      Rails.logger.info("[PayrollReminder] Sent #{PAY_PERIOD_NOT_READY_TYPE} for company=#{company.id} cycle=#{cycle[:start_date]}..#{cycle[:end_date]} delivered=#{log.delivered_recipients.size}/#{recipients.size}") unless StagingOutboundPolicy.staging?
     rescue ActiveRecord::RecordNotUnique
       Rails.logger.info("[PayrollReminder] Duplicate #{PAY_PERIOD_NOT_READY_TYPE} skipped for company=#{company.id}") unless StagingOutboundPolicy.staging?
     rescue StandardError => e
       Rails.logger.error("[PayrollReminder] Failed #{PAY_PERIOD_NOT_READY_TYPE} for company=#{company.id}: #{e.class}#{" #{e.message}" unless StagingOutboundPolicy.staging?}")
+    end
+
+    # Allowed recipients, stripped and compared case-insensitively, so one
+    # address is never sent twice.
+    def normalized_recipients(config)
+      allowed_recipients(config).map { |email| email.to_s.strip.downcase }.uniq
+    end
+
+    def period_still_warns?(company, cycle)
+      PayPeriodReadiness::Check.new(company.reload).alerts.any? do |alert|
+        alert[:start_date] == cycle[:start_date].iso8601 && alert[:end_date] == cycle[:end_date].iso8601
+      end
+    end
+
+    # Written per recipient, so an interruption leaves every finished send recorded.
+    def record_outcome(log, outcome, email)
+      log.update!(recipients_snapshot: log.recipients_snapshot.merge(outcome => Array(log.recipients_snapshot[outcome]) | [ email ]))
     end
 
     def pay_period_not_ready_subject(company, alert, cutoff)

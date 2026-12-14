@@ -163,10 +163,14 @@ module PayPeriodReadiness
       catalog.scheduled_cycles(schedule, from: @ends.begin, through: @ends.end).map { |entry| [ entry.start_date, entry.end_date ] }
     end
 
-    # The run to warn about when none is ready: one whose cutoff was sent but
-    # not confirmed, else the newest.
+    # The run to warn about when none is ready: one whose cutoff may already
+    # have reached the source (so recovery is to retry delivery), then one the
+    # source refused, then the newest. Manual-lock advice therefore appears
+    # only when every run is unpublished or definitively refused.
     def relevant_run(adapter, runs)
-      runs.select { |run| adapter.sent?(run) }.max_by(&:id) || runs.max_by(&:id)
+      newest = ->(candidates) { candidates.max_by(&:id) }
+      newest.(runs.select { |run| UNCONFIRMED_DELIVERY.include?(adapter.publication_status(run)) }) ||
+        newest.(runs.select { |run| adapter.sent?(run) }) || newest.(runs)
     end
 
     # Screens a cycle from the loaded rows alone: ready and settled cycles

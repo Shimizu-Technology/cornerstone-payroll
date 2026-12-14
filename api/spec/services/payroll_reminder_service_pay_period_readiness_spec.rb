@@ -119,6 +119,53 @@ RSpec.describe PayrollReminderService do
       expect(logs.sole).to have_attributes(delivered_recipients: [ "payroll-team@example.com" ], delivery_unknown_recipients: [ "backup@example.com" ])
     end
 
+    # Round 6 item 1: readiness and recipients are checked again before each send.
+    it "skips later recipients once the period becomes ready mid-sweep" do
+      run = second_half_run
+      config.update!(recipients: [ "payroll-team@example.com", "backup@example.com" ])
+      allow(Resend::Emails).to receive(:send) do |payload, **options|
+        sent << payload.merge(options)
+        publish!(run, delivery: "delivered") if sent.size == 1
+      end
+      run_at(guam.local(2026, 12, 3, 8))
+
+      expect(cutoff_emails.map { |email| email[:to] }).to eq([ "payroll-team@example.com" ])
+      expect(logs.sole.skipped_recipients).to eq("not_needed" => [ "backup@example.com" ], "removed" => [])
+    end
+
+    it "skips a recipient removed from the settings mid-sweep" do
+      config.update!(recipients: [ "payroll-team@example.com", "backup@example.com" ])
+      allow(Resend::Emails).to receive(:send) do |payload, **options|
+        sent << payload.merge(options)
+        config.update_columns(recipients: [ "payroll-team@example.com" ])
+      end
+      run_at(guam.local(2026, 12, 3, 8))
+
+      expect(cutoff_emails.map { |email| email[:to] }).to eq([ "payroll-team@example.com" ])
+      expect(logs.sole.skipped_recipients).to eq("not_needed" => [], "removed" => [ "backup@example.com" ])
+    end
+
+    # Round 6 item 2: one address is sent once, whatever its case or spacing.
+    it "sends once to an address listed twice" do
+      config.update_columns(recipients: [ "payroll-team@example.com", "Payroll-Team@Example.com ", "PAYROLL-TEAM@example.com" ])
+      run_at(guam.local(2026, 12, 3, 8))
+
+      expect(cutoff_emails.map { |email| email[:to] }).to eq([ "payroll-team@example.com" ])
+      expect(logs.sole.delivery["attempted"]).to eq([ "payroll-team@example.com" ])
+    end
+
+    # Round 6 non-blocking: an interrupted claim shows delivery unknown.
+    it "shows an attempt with no recorded outcome as delivery unknown after an hour" do
+      log = travel_to(guam.local(2026, 12, 3, 8)) do
+        PayrollReminderLog.create!(company: company, reminder_type: "pay_period_not_ready", cycle_start_date: Date.new(2026, 11, 16),
+          cycle_end_date: Date.new(2026, 11, 30), scheduled_pay_date: Date.new(2026, 12, 15), sent_at: Time.current,
+          recipients_snapshot: { "attempted" => [ "payroll-team@example.com", "backup@example.com" ], "delivered" => [ "payroll-team@example.com" ] })
+      end
+
+      travel_to(guam.local(2026, 12, 3, 8, 30)) { expect(log.reload.delivery_unknown_recipients).to eq([]) }
+      travel_to(guam.local(2026, 12, 3, 9, 30)) { expect(log.reload.delivery_unknown_recipients).to eq([ "backup@example.com" ]) }
+    end
+
     it "skips a period that already has a claim, whatever its status" do
       travel_to(guam.local(2026, 12, 3, 8)) do
         PayrollReminderLog.create!(company: company, reminder_type: "pay_period_not_ready", cycle_start_date: Date.new(2026, 11, 16),

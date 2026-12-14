@@ -435,6 +435,8 @@ export default function PayrollReminders() {
                         <p className="mt-3 break-all text-xs text-neutral-500">Sent to {log.recipients_snapshot.join(', ') || 'no one yet'}</p>
                         {!!log.not_delivered_recipients?.length && <p className="mt-1 break-all text-xs text-danger-800">Not delivered: {log.not_delivered_recipients.join(', ')}</p>}
                         {!!log.delivery_unknown_recipients?.length && <p className="mt-1 break-all text-xs text-warning-800">Delivery unknown: {log.delivery_unknown_recipients.join(', ')}</p>}
+                        {!!log.skipped_recipients?.not_needed.length && <p className="mt-1 break-all text-xs text-neutral-500">Skipped — no longer needed: {log.skipped_recipients.not_needed.join(', ')}</p>}
+                        {!!log.skipped_recipients?.removed.length && <p className="mt-1 break-all text-xs text-neutral-500">Skipped — removed: {log.skipped_recipients.removed.join(', ')}</p>}
                       </div>
                     );
                   })}
@@ -482,6 +484,8 @@ export default function PayrollReminders() {
                               {log.recipients_snapshot.join(', ') || 'No one yet'}
                               {!!log.not_delivered_recipients?.length && <span className="block text-xs text-danger-800">Not delivered: {log.not_delivered_recipients.join(', ')}</span>}
                               {!!log.delivery_unknown_recipients?.length && <span className="block text-xs text-warning-800">Delivery unknown: {log.delivery_unknown_recipients.join(', ')}</span>}
+                              {!!log.skipped_recipients?.not_needed.length && <span className="block text-xs text-neutral-500">Skipped — no longer needed: {log.skipped_recipients.not_needed.join(', ')}</span>}
+                              {!!log.skipped_recipients?.removed.length && <span className="block text-xs text-neutral-500">Skipped — removed: {log.skipped_recipients.removed.join(', ')}</span>}
                             </TableCell>
                           </TableRow>
                         );

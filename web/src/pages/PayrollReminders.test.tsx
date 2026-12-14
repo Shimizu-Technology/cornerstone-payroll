@@ -97,6 +97,7 @@ describe('payroll reminder log', () => {
     mocks.getLogs.mockResolvedValue({ logs: [{
       id: 5, reminder_type: 'pay_period_not_ready', sent_at: '2026-12-02T22:00:00Z', recipients_snapshot: [],
       not_delivered_recipients: ['owner@example.test'], delivery_unknown_recipients: ['payroll@example.test'],
+      skipped_recipients: { not_needed: ['backup@example.test'], removed: ['former@example.test'] },
       expected_pay_date: null, scheduled_pay_date: '2026-12-15', cycle_start_date: '2026-11-16', cycle_end_date: '2026-11-30',
     }] });
     await openLog();
@@ -104,6 +105,8 @@ describe('payroll reminder log', () => {
 
     expect(within(row).getByText('Delivery unknown: payroll@example.test')).toBeTruthy();
     expect(within(row).getByText('Not delivered: owner@example.test')).toBeTruthy();
+    expect(within(row).getByText('Skipped — no longer needed: backup@example.test')).toBeTruthy();
+    expect(within(row).getByText('Skipped — removed: former@example.test')).toBeTruthy();
     expect(within(row).getByText(/No one yet/)).toBeTruthy();
   });
 

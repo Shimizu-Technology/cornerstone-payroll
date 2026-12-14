@@ -30,9 +30,13 @@ class PayrollReminderLog < ApplicationRecord
   end
 
   # A pay_period_not_ready claim records each recipient's single send in
-  # recipients_snapshot (PayrollReminderService): attempted, delivered,
-  # not_delivered and unknown (the answer was lost). Older types keep the
-  # plain list of recipients sent to.
+  # recipients_snapshot (PayrollReminderService): attempted, then one outcome
+  # per recipient. Older types keep the plain list of recipients sent to.
+  OUTCOMES = %w[delivered not_delivered unknown skipped_not_needed skipped_removed].freeze
+  # An attempt with no outcome this long after the claim was interrupted
+  # between the provider call and the write: it may have been sent.
+  OUTCOME_GRACE = 1.hour
+
   def delivery
     recipients_snapshot.is_a?(Hash) ? recipients_snapshot : nil
   end
@@ -46,6 +50,17 @@ class PayrollReminderLog < ApplicationRecord
   end
 
   def delivery_unknown_recipients
-    delivery ? Array(delivery["unknown"]) : []
+    return [] unless delivery
+
+    unrecorded = Array(delivery["attempted"]) - OUTCOMES.flat_map { |outcome| Array(delivery[outcome]) }
+    Array(delivery["unknown"]) | (sent_at && sent_at <= OUTCOME_GRACE.ago ? unrecorded : [])
+  end
+
+  # Not sent because the period became ready, or the address was removed,
+  # before its turn.
+  def skipped_recipients
+    return {} unless delivery
+
+    { "not_needed" => Array(delivery["skipped_not_needed"]), "removed" => Array(delivery["skipped_removed"]) }
   end
 end

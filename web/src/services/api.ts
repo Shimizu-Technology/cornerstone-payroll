@@ -7149,6 +7149,8 @@ export interface PayrollReminderLog {
   not_delivered_recipients?: string[];
   /** The send's answer was lost, so the email may or may not have arrived. */
   delivery_unknown_recipients?: string[];
+  /** Not sent: the period became ready, or the address was removed, before its turn. */
+  skipped_recipients?: { not_needed: string[]; removed: string[] };
   expected_pay_date: string | null;
   /** Payday a files_due / approval_due reminder was sent for; kept if the pay period's payday changes later. */
   scheduled_pay_date?: string | null;
