@@ -501,20 +501,68 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       expect(sent).to be_empty
     end
 
-    it "sends a retry with the count still waiting, not the count at the claim" do
+    it "retries under the same idempotency key with the same email, even when the count has dropped since" do
       second = completed_shift!(other_employee, group)
-      allow(Resend::Emails).to receive(:send).and_raise(Net::ReadTimeout)
+      attempts = []
+      allow(Resend::Emails).to receive(:send) do |payload, **options|
+        attempts << [ payload, options ]
+        raise Net::ReadTimeout if attempts.size == 1
+
+        { "id" => "re_late" }
+      end
       run!
       expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(status: "failed", pending_shift_count: 2)
 
+      # One of the two shifts is approved before the retry. The provider refuses a reused key with different
+      # content, so the retry sends the first attempt's email unchanged.
       approve!(second, group)
+      run!
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(status: "sent", attempts: 2, pending_shift_count: 2)
+      expect(attempts.size).to eq(2)
+      expect(attempts.last).to eq(attempts.first)
+      delivery_id = scoped { TimekeepingCutoffReminderDelivery.sole.id }
+      expect(attempts.map(&:last)).to all(eq(options: { idempotency_key: "tk-cutoff-reminder-v1-#{delivery_id}" }))
+      expect(attempts.first.first[:subject]).to include("2 shifts waiting")
+    end
+
+    it "sends the count still waiting when no attempt has been made yet" do
+      second = completed_shift!(other_employee, group)
+      allow(StagingMailTransport).to receive(:available?).and_return(false)
+      run!
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(status: "pending", attempts: 0, pending_shift_count: 2)
+
+      approve!(second, group)
+      allow(StagingMailTransport).to receive(:available?).and_call_original
+      run!
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(status: "sent", attempts: 1, pending_shift_count: 1)
+      expect(sent.sole[:subject]).to include("1 shift waiting")
+    end
+
+    it "does not email an approver who was removed while the waiting shifts were being evaluated" do
+      allow(Resend::Emails).to receive(:send).and_raise(Net::ReadTimeout)
+      run!
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(status: "failed", attempts: 1)
+
       allow(Resend::Emails).to receive(:send) do |payload, **|
         sent << payload
         { "id" => "re_late" }
       end
+      # The second evaluation in this run is the retry's recheck. The reviewer is revoked right after it.
+      evaluations = 0
+      allow(Timekeeping::CutoffPendingApprovals).to receive(:pending_shifts).and_wrap_original do |original, *args, **kwargs|
+        result = original.call(*args, **kwargs)
+        evaluations += 1
+        if evaluations == 2
+          scoped do
+            TimekeepingReviewGroupReviewer.where(user: supervisor).update_all(status: "revoked", revoked_at: Time.current, revoked_by_user_id: org_admin.id)
+          end
+        end
+        result
+      end
       run!
-      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(status: "sent", attempts: 2, pending_shift_count: 1)
-      expect(sent.sole[:subject]).to include("1 shift waiting")
+      expect(evaluations).to eq(2)
+      expect(scoped { TimekeepingCutoffReminderDelivery.sole }).to have_attributes(status: "skipped", sent_at: nil)
+      expect(sent).to be_empty
     end
 
     it "reminds for a later period even while an earlier open period is the one on display, and retries it" do
@@ -661,6 +709,37 @@ RSpec.describe "Timekeeping cutoff", type: :model do
           reason: "Worked a different day", action_key: "cutoff-fix-#{shift.id}", request_fingerprint: "c" * 64, recorded_at: Time.current
         )
       end
+    end
+
+    it "keeps an approval current after the worker undid a clock-out and a break and then clocked out again" do
+      shift = completed_shift!(employee, group)
+      scoped do
+        in_at = shift.clocked_in_at
+        undone_at = in_at + 7.hours
+        TimekeepingPunch.create!(
+          company: company, clock_subject: shift.clock_subject, employee: employee, shift: shift, module_switch: phone_activation,
+          actor_user: org_admin, punch_type: "clock_out", capture_channel: "manual_recovery", occurred_at: in_at + 7.hours,
+          work_date: shift.clock_in_work_date, workweek_started_on: shift.workweek_started_on, timezone: "Pacific/Guam",
+          client_action_key: "cutoff-undone-out", undone_at: undone_at + 1.minute, undone_action_key: "cutoff-undo-out"
+        )
+        TimekeepingBreak.create!(
+          company: company, clock_subject: shift.clock_subject, employee: employee, shift: shift, module_switch: phone_activation,
+          actor_user: org_admin, break_type: "paid_rest", capture_channel: "manual_recovery", status: "undone",
+          started_at: in_at + 3.hours, ended_at: in_at + 3.hours, start_work_date: shift.clock_in_work_date,
+          end_work_date: shift.clock_in_work_date, workweek_started_on: shift.workweek_started_on, timezone: "Pacific/Guam",
+          duration_seconds: 0, paid: false, qualifying_unpaid_meal: false, start_action_key: "cutoff-undone-brk",
+          undone_at: in_at + 3.hours + 1.minute, undone_action_key: "cutoff-undo-brk"
+        )
+        TimekeepingPunch.create!(
+          company: company, clock_subject: shift.clock_subject, employee: employee, shift: shift, module_switch: phone_activation,
+          actor_user: org_admin, punch_type: "clock_out", capture_channel: "manual_recovery", occurred_at: shift.clocked_out_at,
+          work_date: shift.clock_in_work_date, workweek_started_on: shift.workweek_started_on, timezone: "Pacific/Guam",
+          client_action_key: "cutoff-final-out"
+        )
+      end
+
+      approve!(shift, group)
+      expect(pending_count).to eq(0)
     end
 
     it "counts an approval again once a later shift pushes the workweek into overtime" do

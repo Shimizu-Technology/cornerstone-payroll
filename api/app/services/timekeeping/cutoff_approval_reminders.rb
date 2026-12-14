@@ -134,14 +134,18 @@ module Timekeeping
     end
 
     # What this approver still has to approve right now: pending shifts in the
-    # review groups they are still an active reviewer of, never their own.
-    def current_pending_count(user_id, pay_period)
+    # review groups they are still an active reviewer of, never their own, and
+    # which of those groups the shifts are in.
+    Waiting = Data.define(:count, :group_ids)
+
+    def current_pending(user_id, pay_period)
       groups = TimekeepingReviewGroupReviewer.active.where(company_id: @company.id, user_id: user_id).pluck(:review_group_id).to_set
-      return 0 if groups.empty?
+      return Waiting.new(count: 0, group_ids: []) if groups.empty?
 
       own = CutoffPendingApprovals.self_employee_ids(company_id: @company.id, user_ids: [ user_id ])[user_id]
-      CutoffPendingApprovals.pending_shifts(pay_period, now: @now)
-        .count { |shift| groups.include?(shift.group_id) && !own&.include?(shift.employee_id) }
+      shifts = CutoffPendingApprovals.pending_shifts(pay_period, now: @now)
+        .select { |shift| groups.include?(shift.group_id) && !own&.include?(shift.employee_id) }
+      Waiting.new(count: shifts.size, group_ids: shifts.map(&:group_id).uniq)
     end
 
     # Pending, failed or abandoned rows whose cutoff is still ahead.
@@ -155,9 +159,15 @@ module Timekeeping
     # send happens with no transaction open, and a second short transaction
     # records the outcome.
     def deliver!(delivery_id)
-      delivery = lease!(delivery_id, current_count: recheck_pending_count(delivery_id))
+      waiting = recheck_pending(delivery_id)
+      delivery = lease!(delivery_id, waiting: waiting)
       return unless delivery
       return delivery.status if delivery.status == "skipped"
+
+      # The evidence check above can take a while. Membership is read once more
+      # immediately before the provider call, so a reviewer removed meanwhile
+      # is never emailed.
+      return record!(delivery, "skipped", nil) unless still_reviewer?(delivery, waiting)
 
       status, error_class = send_email(delivery)
       record!(delivery, status, error_class)
@@ -169,12 +179,12 @@ module Timekeeping
     # no row lock is held while shift review's evidence checks run. nil when
     # the row is gone, past its cutoff, or for a cutoff that has moved (the
     # lease decides those).
-    def recheck_pending_count(delivery_id)
+    def recheck_pending(delivery_id)
       delivery = TimekeepingCutoffReminderDelivery.claimable(@now).where(company_id: @company.id).find_by(id: delivery_id)
       return unless delivery && delivery.cutoff_at > @now && Cutoff.enabled?(@company)
       return unless current_cutoff?(delivery) && recipient_can_review?(delivery.recipient_user)
 
-      current_pending_count(delivery.recipient_user_id, delivery.pay_period)
+      current_pending(delivery.recipient_user_id, delivery.pay_period)
     end
 
     # Returns the leased delivery, the delivery marked "skipped" when it should
@@ -184,22 +194,26 @@ module Timekeeping
     # of a group with shifts waiting, or everything in their groups is already
     # approved. Anything that may clear up before the cutoff (the switch
     # momentarily off, no mail transport, no sender address) leaves the row
-    # pending or failed. A count that changed since the claim is refreshed so
-    # the email never overstates what is waiting.
-    def lease!(delivery_id, current_count: nil)
+    # pending or failed. The count is refreshed only before the first attempt:
+    # once a send has been tried, its idempotency key is bound to that email, and
+    # the provider refuses the same key with different content, so a retry
+    # sends exactly what the first attempt did (or nothing).
+    def lease!(delivery_id, waiting: nil)
       TimekeepingCutoffReminderDelivery.transaction do
         delivery = TimekeepingCutoffReminderDelivery.claimable(@now).where(company_id: @company.id)
           .lock("FOR UPDATE SKIP LOCKED").find_by(id: delivery_id)
         next unless delivery && delivery.cutoff_at > @now
         next unless Cutoff.enabled?(@company)
 
-        unless current_cutoff?(delivery) && recipient_can_review?(delivery.recipient_user) && current_count.to_i.positive?
+        unless current_cutoff?(delivery) && recipient_can_review?(delivery.recipient_user) && waiting&.count.to_i.positive?
           delivery.update!(status: "skipped")
           next delivery
         end
         next unless StagingMailTransport.available? && from_email.present?
 
-        delivery.update!(status: "pending", attempts: delivery.attempts + 1, updated_at: @now, pending_shift_count: current_count)
+        attributes = { status: "pending", attempts: delivery.attempts + 1, updated_at: @now }
+        attributes[:pending_shift_count] = waiting.count if delivery.attempts.zero?
+        delivery.update!(attributes)
         delivery
       end
     end
@@ -209,6 +223,14 @@ module Timekeeping
     def current_cutoff?(delivery)
       resolved = open_cutoffs(@company).find { |candidate| candidate.pay_period.id == delivery.pay_period_id }
       resolved.present? && resolved.cutoff_at.to_i == delivery.cutoff_at.to_i
+    end
+
+    # Still an active reviewer of a group that has shifts waiting, and still
+    # allowed to review the company, as of now.
+    def still_reviewer?(delivery, waiting)
+      user = User.find_by(id: delivery.recipient_user_id)
+      recipient_can_review?(user) &&
+        TimekeepingReviewGroupReviewer.active.where(company_id: @company.id, user_id: user.id, review_group_id: waiting.group_ids).exists?
     end
 
     def recipient_can_review?(user)

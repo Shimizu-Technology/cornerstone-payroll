@@ -9,8 +9,12 @@ require "rails_helper"
 # A route-completeness check fails automatically whenever a new employee route
 # is added without isolation coverage here.
 RSpec.describe "Employee endpoint isolation matrix", type: :request do
-  # Every employee response is uncacheable. The cutoff notice (#879) adds private, so a shared cache never keeps it either.
-  NO_STORE = /\A(?:private, )?no-store\z/
+  # Every employee response is no-store. The cutoff notice (#879) is also private, so no shared cache keeps it either.
+  PRIVATE_NO_STORE_ROUTES = %r{/employee/clock/cutoff_notice}
+
+  def expected_cache_control(route_text)
+    route_text.match?(PRIVATE_NO_STORE_ROUTES) ? "private, no-store" : "no-store"
+  end
   include EmployeeLinkHelpers
   include W4ReviewSpecHelpers
   include ActiveSupport::Testing::TimeHelpers
@@ -738,7 +742,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
   def expect_empty_not_found(context_label)
     expect(response).to have_http_status(:not_found), "#{context_label}: expected 404, got #{response.status} (#{response.body.inspect})"
     expect(response.body).to eq(""), "#{context_label}: expected empty body, got #{response.body.inspect}"
-    expect(response.headers["Cache-Control"]).to match(NO_STORE), "#{context_label}: expected Cache-Control: no-store"
+    expected = expected_cache_control(context_label)
+    expect(response.headers["Cache-Control"]).to eq(expected), "#{context_label}: expected Cache-Control: #{expected}"
   end
 
   # 1. Fail-closed route coverage guard: CI fails if a new employee route is
@@ -1643,7 +1648,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       if meta[:feature] == :phone_clock
         expect(response).to have_http_status(:not_found), "phone_clock switch off #{route.join(' ')} returned #{response.status}"
         expect(response.parsed_body).to eq("code" => "module_switched_off")
-        expect(response.headers["Cache-Control"]).to match(NO_STORE)
+        expect(response.headers["Cache-Control"]).to eq(expected_cache_control(route.join(" ")))
       else
         expect_empty_not_found("sub-feature off #{route.join(' ')}")
       end

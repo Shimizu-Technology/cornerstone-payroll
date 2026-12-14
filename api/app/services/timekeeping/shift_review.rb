@@ -1334,8 +1334,9 @@ module Timekeeping
         snapshot = build_material_snapshot(
           company: company, shift: shift, latest_correction: latest_correction, latest_decision: latest_decision,
           subject_shifts: subject_shifts, dated_meal_waivers: waivers[shift.clock_subject_id] || [],
-          breaks: shift.breaks.sort_by { |row| [ row.started_at, row.id ] },
-          punches: shift.punches.sort_by { |row| [ row.occurred_at, row.id ] },
+          # Undone breaks and punches are not evidence: approvals and the queue leave them out too.
+          breaks: shift.breaks.reject(&:undone?).sort_by { |row| [ row.started_at, row.id ] },
+          punches: shift.punches.reject(&:undone?).sort_by { |row| [ row.occurred_at, row.id ] },
           recovery_events: shift.recovery_events.sort_by { |row| [ row.occurred_at, row.id ] },
           exceptions: shift.shift_exceptions.sort_by { |row| [ row.recorded_at, row.id ] }, now: now
         )

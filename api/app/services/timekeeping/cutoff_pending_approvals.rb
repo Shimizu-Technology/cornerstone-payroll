@@ -89,7 +89,7 @@ module Timekeeping
       return [] if decided.empty?
 
       ActiveRecord::Associations::Preloader.new(
-        records: decided, associations: [ :breaks, :punches, :recovery_events, { shift_exceptions: :actor_user } ]
+        records: decided, associations: [ :clock_subject, :breaks, :punches, :recovery_events, { shift_exceptions: :actor_user } ]
       ).call
       current = Timekeeping::ShiftReview.new.decision_currency_for_shifts(company: company, shifts: decided, now: now)
       decided.reject { |shift| current.fetch(shift.id, false) }
