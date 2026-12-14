@@ -8648,7 +8648,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_232849) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["company_id"], name: "idx_tk_cutoffs_company"
-    t.index ["id", "company_id"], name: "idx_tk_cutoffs_tenant_key", unique: true
+    t.index ["id", "company_id", "pay_period_id"], name: "idx_tk_cutoffs_tenant_period_key", unique: true
     t.index ["pay_period_id"], name: "idx_tk_cutoffs_pay_period", unique: true
     t.check_constraint "(cutoff_source::text = 'override'::text) = (override_cutoff_at IS NOT NULL)", name: "tk_cutoffs_override_check"
     t.check_constraint "cutoff_source::text = ANY (ARRAY['policy'::character varying, 'override'::character varying]::text[])", name: "tk_cutoffs_source_check"
@@ -11701,17 +11701,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_13_232849) do
   add_foreign_key "timekeeping_clock_subjects", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_timekeeping_clock_subjects_employee", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_acknowledgements", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_acknowledgements", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_cutoff_acks_employee", on_delete: :restrict
-  add_foreign_key "timekeeping_cutoff_acknowledgements", "pay_periods", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_acknowledgements", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_cutoff_acks_pay_period", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_acknowledgements", "users", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_events", "companies", on_delete: :restrict
-  add_foreign_key "timekeeping_cutoff_events", "pay_periods", on_delete: :restrict
-  add_foreign_key "timekeeping_cutoff_events", "timekeeping_cutoffs", column: ["timekeeping_cutoff_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_cutoff_events_cutoff", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_events", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_cutoff_events_pay_period", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_events", "timekeeping_cutoffs", column: ["timekeeping_cutoff_id", "company_id", "pay_period_id"], primary_key: ["id", "company_id", "pay_period_id"], name: "fk_tk_cutoff_events_cutoff", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_events", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_reminder_deliveries", "companies", on_delete: :restrict
-  add_foreign_key "timekeeping_cutoff_reminder_deliveries", "pay_periods", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_reminder_deliveries", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_cutoff_reminders_pay_period", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_reminder_deliveries", "users", column: "recipient_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_cutoffs", "companies", on_delete: :restrict
-  add_foreign_key "timekeeping_cutoffs", "pay_periods", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoffs", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_cutoffs_pay_period", on_delete: :restrict
   add_foreign_key "timekeeping_history_entry_revisions", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_history_entry_revisions", "timekeeping_history_imports", column: ["import_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_history_entry_revisions_import", on_delete: :restrict
   add_foreign_key "timekeeping_history_exports", "companies", on_delete: :restrict

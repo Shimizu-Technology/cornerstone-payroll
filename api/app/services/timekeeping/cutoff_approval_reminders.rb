@@ -26,6 +26,8 @@ module Timekeeping
   class CutoffApprovalReminders
     DAYS_BEFORE = [ 2, 1 ].freeze
     SEND_FROM_HOUR = 8
+    # The status one run reports when periods differ, most progress first.
+    STATUS_ORDER = %w[claimed no_recipients nothing_pending not_due].freeze
     IDEMPOTENCY_PREFIX = "tk-cutoff-reminder-v1-"
 
     def self.company_ids
@@ -60,30 +62,48 @@ module Timekeeping
       { company_id: @company.id, status: "off" }
     end
 
-    # Writes one pending row per due recipient. Returns how many were new.
+    # Writes one pending row per due recipient, for every open pay period whose
+    # own cutoff is due: an earlier open period (the one the notice shows)
+    # never hides a later period that has shifts waiting. Returns how many rows
+    # were new.
     def claim!
       Cutoff.with_enabled_company(@company) do |locked_company|
-        resolved = Cutoff.active(locked_company, now: @now)
-        next { status: "no_cutoff", count: 0 } unless resolved
+        results = open_cutoffs(locked_company).map { |resolved| claim_period!(locked_company, resolved) }
+        next { status: "no_cutoff", count: 0 } if results.empty?
 
-        days = days_before(resolved)
-        next { status: "not_due", count: 0 } unless due?(resolved, days)
-
-        shifts = CutoffPendingApprovals.pending_shifts(resolved.pay_period)
-        next { status: "nothing_pending", count: 0 } if shifts.empty?
-
-        rows = recipient_counts(locked_company, shifts).map do |user_id, count|
-          {
-            company_id: locked_company.id, pay_period_id: resolved.pay_period.id, recipient_user_id: user_id,
-            cutoff_at: resolved.cutoff_at, days_before: days, notice_version: resolved.notice_version,
-            pending_shift_count: count, status: "pending", attempts: 0, created_at: @now, updated_at: @now
-          }
-        end
-        next { status: "no_recipients", count: 0 } if rows.empty?
-
-        inserted = TimekeepingCutoffReminderDelivery.insert_all(rows, unique_by: :idx_tk_cutoff_reminders_once, returning: %w[id])
-        { status: "claimed", count: inserted.rows.size }
+        {
+          status: STATUS_ORDER.find { |status| results.any? { |result| result[:status] == status } } || "not_due",
+          count: results.sum { |result| result[:count] }
+        }
       end
+    end
+
+    def claim_period!(company, resolved)
+      days = days_before(resolved)
+      return { status: "not_due", count: 0 } unless due?(resolved, days)
+
+      shifts = CutoffPendingApprovals.pending_shifts(resolved.pay_period, now: @now)
+      return { status: "nothing_pending", count: 0 } if shifts.empty?
+
+      rows = recipient_counts(company, shifts).map do |user_id, count|
+        {
+          company_id: company.id, pay_period_id: resolved.pay_period.id, recipient_user_id: user_id,
+          cutoff_at: resolved.cutoff_at, days_before: days, notice_version: resolved.notice_version,
+          pending_shift_count: count, status: "pending", attempts: 0, created_at: @now, updated_at: @now
+        }
+      end
+      return { status: "no_recipients", count: 0 } if rows.empty?
+
+      inserted = TimekeepingCutoffReminderDelivery.insert_all(rows, unique_by: :idx_tk_cutoff_reminders_once, returning: %w[id])
+      { status: "claimed", count: inserted.rows.size }
+    end
+
+    # Every open regular pay period with a cutoff still ahead, each resolved on
+    # its own (its override, else its schedule), earliest first.
+    def open_cutoffs(company)
+      periods = Cutoff.candidate_periods(company, now: @now)
+      rows = TimekeepingCutoff.where(company_id: company.id, pay_period_id: periods.map(&:id)).index_by(&:pay_period_id)
+      periods.filter_map { |period| Cutoff.resolve(period, row: rows[period.id]) }.select { |resolved| resolved.cutoff_at > @now }
     end
 
     def days_before(resolved)
@@ -108,10 +128,20 @@ module Timekeeping
         user = users[user_id]
         next unless user && Timekeeping::ShiftReview.can_review_company?(user: user, company: company)
 
-        own = own_employee_ids[user_id]
-        total = shifts.count { |shift| groups.include?(shift.group_id) && !own&.include?(shift.employee_id) }
+        total = shifts.count { |shift| groups.include?(shift.group_id) && !own_employee_ids[user_id]&.include?(shift.employee_id) }
         result[user_id] = total if total.positive?
       end
+    end
+
+    # What this approver still has to approve right now: pending shifts in the
+    # review groups they are still an active reviewer of, never their own.
+    def current_pending_count(user_id, pay_period)
+      groups = TimekeepingReviewGroupReviewer.active.where(company_id: @company.id, user_id: user_id).pluck(:review_group_id).to_set
+      return 0 if groups.empty?
+
+      own = CutoffPendingApprovals.self_employee_ids(company_id: @company.id, user_ids: [ user_id ])[user_id]
+      CutoffPendingApprovals.pending_shifts(pay_period, now: @now)
+        .count { |shift| groups.include?(shift.group_id) && !own&.include?(shift.employee_id) }
     end
 
     # Pending, failed or abandoned rows whose cutoff is still ahead.
@@ -125,7 +155,7 @@ module Timekeeping
     # send happens with no transaction open, and a second short transaction
     # records the outcome.
     def deliver!(delivery_id)
-      delivery = lease!(delivery_id)
+      delivery = lease!(delivery_id, current_count: recheck_pending_count(delivery_id))
       return unless delivery
       return delivery.status if delivery.status == "skipped"
 
@@ -135,33 +165,50 @@ module Timekeeping
 
     private
 
+    # The recipient's pending shifts as of right now, read before the lease so
+    # no row lock is held while shift review's evidence checks run. nil when
+    # the row is gone, past its cutoff, or for a cutoff that has moved (the
+    # lease decides those).
+    def recheck_pending_count(delivery_id)
+      delivery = TimekeepingCutoffReminderDelivery.claimable(@now).where(company_id: @company.id).find_by(id: delivery_id)
+      return unless delivery && delivery.cutoff_at > @now && Cutoff.enabled?(@company)
+      return unless current_cutoff?(delivery) && recipient_can_review?(delivery.recipient_user)
+
+      current_pending_count(delivery.recipient_user_id, delivery.pay_period)
+    end
+
     # Returns the leased delivery, the delivery marked "skipped" when it should
     # never be sent, or nil to leave it for a later run. A reminder is skipped
     # for good only when it can never be right: its cutoff was moved or has
-    # passed, or its recipient can no longer review. Anything that may clear up
-    # before the cutoff (the switch momentarily off, no mail transport, no
-    # sender address) leaves the row pending or failed.
-    def lease!(delivery_id)
+    # passed, its recipient can no longer review, they are no longer a reviewer
+    # of a group with shifts waiting, or everything in their groups is already
+    # approved. Anything that may clear up before the cutoff (the switch
+    # momentarily off, no mail transport, no sender address) leaves the row
+    # pending or failed. A count that changed since the claim is refreshed so
+    # the email never overstates what is waiting.
+    def lease!(delivery_id, current_count: nil)
       TimekeepingCutoffReminderDelivery.transaction do
         delivery = TimekeepingCutoffReminderDelivery.claimable(@now).where(company_id: @company.id)
           .lock("FOR UPDATE SKIP LOCKED").find_by(id: delivery_id)
         next unless delivery && delivery.cutoff_at > @now
         next unless Cutoff.enabled?(@company)
 
-        unless current_cutoff?(delivery) && recipient_can_review?(delivery.recipient_user)
+        unless current_cutoff?(delivery) && recipient_can_review?(delivery.recipient_user) && current_count.to_i.positive?
           delivery.update!(status: "skipped")
           next delivery
         end
         next unless StagingMailTransport.available? && from_email.present?
 
-        delivery.update!(status: "pending", attempts: delivery.attempts + 1, updated_at: @now)
+        delivery.update!(status: "pending", attempts: delivery.attempts + 1, updated_at: @now, pending_shift_count: current_count)
         delivery
       end
     end
 
+    # The delivery's own pay period still has this cutoff time. Whatever notice
+    # the company is showing right now does not matter.
     def current_cutoff?(delivery)
-      active = Cutoff.active(@company, now: @now)
-      active.present? && active.pay_period.id == delivery.pay_period_id && active.cutoff_at.to_i == delivery.cutoff_at.to_i
+      resolved = open_cutoffs(@company).find { |candidate| candidate.pay_period.id == delivery.pay_period_id }
+      resolved.present? && resolved.cutoff_at.to_i == delivery.cutoff_at.to_i
     end
 
     def recipient_can_review?(user)

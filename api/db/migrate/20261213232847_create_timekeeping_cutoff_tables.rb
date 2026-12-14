@@ -37,7 +37,7 @@ class CreateTimekeepingCutoffTables < ActiveRecord::Migration[8.1]
       t.timestamps
 
       t.index :pay_period_id, unique: true, name: :idx_tk_cutoffs_pay_period
-      t.index %i[id company_id], unique: true, name: :idx_tk_cutoffs_tenant_key
+      t.index %i[id company_id pay_period_id], unique: true, name: :idx_tk_cutoffs_tenant_period_key
       t.index :company_id, name: :idx_tk_cutoffs_company
 
       t.check_constraint "cutoff_source IN ('policy', 'override')", name: :tk_cutoffs_source_check
@@ -46,7 +46,9 @@ class CreateTimekeepingCutoffTables < ActiveRecord::Migration[8.1]
       t.check_constraint "notice_version >= 0", name: :tk_cutoffs_notice_version_check
     end
     add_foreign_key :timekeeping_cutoffs, :companies, on_delete: :restrict
-    add_foreign_key :timekeeping_cutoffs, :pay_periods, on_delete: :restrict
+    add_foreign_key :timekeeping_cutoffs, :pay_periods,
+      column: %i[pay_period_id company_id], primary_key: %i[id company_id],
+      name: :fk_tk_cutoffs_pay_period, on_delete: :restrict
 
     create_table :timekeeping_cutoff_events do |t|
       t.bigint :company_id, null: false
@@ -73,10 +75,13 @@ class CreateTimekeepingCutoffTables < ActiveRecord::Migration[8.1]
       t.check_constraint "notice_version >= 1", name: :tk_cutoff_events_notice_version_check
     end
     add_foreign_key :timekeeping_cutoff_events, :companies, on_delete: :restrict
+    # The event's cutoff must be the cutoff of the event's own pay period.
     add_foreign_key :timekeeping_cutoff_events, :timekeeping_cutoffs,
-      column: %i[timekeeping_cutoff_id company_id], primary_key: %i[id company_id],
+      column: %i[timekeeping_cutoff_id company_id pay_period_id], primary_key: %i[id company_id pay_period_id],
       name: :fk_tk_cutoff_events_cutoff, on_delete: :restrict
-    add_foreign_key :timekeeping_cutoff_events, :pay_periods, on_delete: :restrict
+    add_foreign_key :timekeeping_cutoff_events, :pay_periods,
+      column: %i[pay_period_id company_id], primary_key: %i[id company_id],
+      name: :fk_tk_cutoff_events_pay_period, on_delete: :restrict
     add_foreign_key :timekeeping_cutoff_events, :users, column: :actor_user_id, on_delete: :restrict
 
     create_table :timekeeping_cutoff_acknowledgements do |t|
@@ -107,7 +112,9 @@ class CreateTimekeepingCutoffTables < ActiveRecord::Migration[8.1]
       SQL
     end
     add_foreign_key :timekeeping_cutoff_acknowledgements, :companies, on_delete: :restrict
-    add_foreign_key :timekeeping_cutoff_acknowledgements, :pay_periods, on_delete: :restrict
+    add_foreign_key :timekeeping_cutoff_acknowledgements, :pay_periods,
+      column: %i[pay_period_id company_id], primary_key: %i[id company_id],
+      name: :fk_tk_cutoff_acks_pay_period, on_delete: :restrict
     add_foreign_key :timekeeping_cutoff_acknowledgements, :users, on_delete: :restrict
     add_foreign_key :timekeeping_cutoff_acknowledgements, :employees,
       column: %i[employee_id company_id], primary_key: %i[id company_id],
@@ -141,7 +148,9 @@ class CreateTimekeepingCutoffTables < ActiveRecord::Migration[8.1]
       t.check_constraint "(status IN ('sent', 'captured')) = (sent_at IS NOT NULL)", name: :tk_cutoff_reminders_sent_check
     end
     add_foreign_key :timekeeping_cutoff_reminder_deliveries, :companies, on_delete: :restrict
-    add_foreign_key :timekeeping_cutoff_reminder_deliveries, :pay_periods, on_delete: :restrict
+    add_foreign_key :timekeeping_cutoff_reminder_deliveries, :pay_periods,
+      column: %i[pay_period_id company_id], primary_key: %i[id company_id],
+      name: :fk_tk_cutoff_reminders_pay_period, on_delete: :restrict
     add_foreign_key :timekeeping_cutoff_reminder_deliveries, :users, column: :recipient_user_id, on_delete: :restrict
 
     install_rls_policies
@@ -149,6 +158,13 @@ class CreateTimekeepingCutoffTables < ActiveRecord::Migration[8.1]
 
   def down
     execute "SET LOCAL lock_timeout = '5s'"
+    execute "SET LOCAL row_security = off"
+    execute "LOCK TABLE #{TABLES.join(', ')} IN ACCESS EXCLUSIVE MODE"
+    if TABLES.any? { |table| connection.select_value("SELECT EXISTS (SELECT 1 FROM #{table})") }
+      raise ActiveRecord::IrreversibleMigration,
+        "Timekeeping cutoff history must be retained. Roll back the application code and keep these tables."
+    end
+
     # Dropping a table drops its check constraints, foreign keys and RLS
     # policies with it. Children first.
     TABLES.reverse_each { |table| drop_table table }

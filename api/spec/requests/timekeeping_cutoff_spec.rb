@@ -272,6 +272,7 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
       get "/api/v1/employee/clock/cutoff_notice", headers: phone_headers
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body["cutoff_notice"]).to include("notice_id" => notice["notice_id"], "acknowledged" => true)
+      expect(response.headers["Cache-Control"]).to include("private").and include("no-store")
 
       # A moved cutoff is a new notice: the phone asks again, the stale kiosk acknowledgment is refused.
       change!(org_admin, "change", at: guam.local(2026, 12, 17, 20, 0))
@@ -304,7 +305,7 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
       allow(Timekeeping::PhoneClock).to receive(:can_clock?).and_return(true, false)
       post "/api/v1/employee/clock/cutoff_notice/acknowledge", params: ack, headers: phone_headers
       expect(response).to have_http_status(:not_found)
-      expect(response.headers["Cache-Control"]).to include("no-store")
+      expect(response.headers["Cache-Control"]).to include("private").and include("no-store")
 
       allow(Timekeeping::PhoneClock).to receive(:can_clock?).and_call_original
       allow(EmployeeLinks::SessionFence).to receive(:fenced_for_locked_user?).and_return(true)

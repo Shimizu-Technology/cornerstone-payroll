@@ -119,6 +119,14 @@ module ModuleSwitchKeyConstraint
       "Unrecognized #{KEY_CHECK_CONSTRAINT} definition on company_module_switches; refusing to replace allowlist: #{definition}"
   end
 
+  def key_check_validated?
+    connection.select_value(<<~SQL) == true
+      SELECT convalidated FROM pg_constraint
+      WHERE conrelid = 'company_module_switches'::regclass
+        AND conname = #{connection.quote(KEY_CHECK_CONSTRAINT)}
+    SQL
+  end
+
   def replace_key_check(keys, validate:)
     remove_check_constraint :company_module_switches, name: KEY_CHECK_CONSTRAINT
     add_check_constraint :company_module_switches,
