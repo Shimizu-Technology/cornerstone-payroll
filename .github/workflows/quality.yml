@@ -427,6 +427,8 @@ jobs:
       - run: npm ci
       - name: Pull Playwright image (bounded, retried)
         timeout-minutes: 8
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: bash ../.github/scripts/pull-playwright-image.sh "$PLAYWRIGHT_IMAGE"
       - name: Public and employee mobile Chromium E2E
         timeout-minutes: 18
@@ -502,6 +504,8 @@ jobs:
       - run: npm ci
       - name: Pull Playwright image (bounded, retried)
         timeout-minutes: 8
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: bash ../.github/scripts/pull-playwright-image.sh "$PLAYWRIGHT_IMAGE"
       - name: Kiosk E2E
         timeout-minutes: 20

@@ -5,18 +5,41 @@
 # layer burned the whole job (#1314). Each attempt here is killed after
 # PULL_ATTEMPT_TIMEOUT_SECONDS; docker keeps the layers it already finished, so the
 # next attempt resumes. An image already on the runner (self-hosted) is not pulled.
+# Killing the docker client does not stop dockerd's download, so a retry re-attaches to
+# the same wedged layer. On a GitHub-hosted runner (its own VM, daemon not shared) a timed
+# out attempt therefore restarts dockerd before the next one. Never on any other runner:
+# a self-hosted daemon may be serving sibling jobs.
 set -euo pipefail
 
 image="${1:?image required}"
 attempts="${PULL_ATTEMPTS:-3}"
-attempt_timeout="${PULL_ATTEMPT_TIMEOUT_SECONDS:-120}"
+attempt_timeout="${PULL_ATTEMPT_TIMEOUT_SECONDS:-90}"
 backoff="${PULL_BACKOFF_SECONDS:-5}"
+restart_cmd="${DOCKER_RESTART_CMD:-sudo systemctl restart docker}"
+daemon_wait_seconds="${DOCKER_READY_WAIT_SECONDS:-15}"
+
+# Reset dockerd's wedged download, then wait for it to answer again.
+restart_docker_daemon() {
+  echo "Restarting the Docker daemon to drop the stalled download."
+  if ! bash -c "$restart_cmd"; then
+    echo "::warning::Docker daemon restart failed; retrying the pull anyway."
+    return 0
+  fi
+  local waited
+  for ((waited = 0; waited < daemon_wait_seconds; waited++)); do
+    if docker info >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "::warning::Docker daemon not ready after ${daemon_wait_seconds}s; retrying the pull anyway."
+}
 
 # Positive integers; the backoff may be 0 (tests) but never negative or non-numeric.
 for setting in attempts attempt_timeout; do
   [[ "${!setting}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::$setting must be a positive integer, got '${!setting}'." >&2; exit 2; }
 done
-[[ "$backoff" =~ ^[0-9]+$ ]] || { echo "::error::backoff must be a non-negative integer, got '$backoff'." >&2; exit 2; }
+[[ "$backoff" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "::error::backoff must be a non-negative integer without leading zeros, got '$backoff'." >&2; exit 2; }
 
 if docker image inspect "$image" >/dev/null 2>&1; then
   echo "Playwright image already present on this runner: $image"
@@ -33,6 +56,9 @@ for ((attempt = 1; attempt <= attempts; attempt++)); do
   fi
   if [[ "$status" -eq 124 || "$status" -eq 137 ]]; then
     echo "::warning::docker pull stalled past ${attempt_timeout}s (attempt $attempt/$attempts)."
+    if ((attempt < attempts)) && [[ "${RUNNER_ENVIRONMENT:-}" == "github-hosted" ]]; then
+      restart_docker_daemon
+    fi
   else
     echo "::warning::docker pull exited $status (attempt $attempt/$attempts)."
   fi

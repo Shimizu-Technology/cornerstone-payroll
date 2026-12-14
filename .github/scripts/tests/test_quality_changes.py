@@ -907,8 +907,10 @@ class PlaywrightContainerScriptsTest(unittest.TestCase):
             "STUB_LOG": str(tmp / "calls.log"),
         }
 
-    def _pull(self, tmp: Path, body: str):
+    def _pull(self, tmp: Path, body: str, **extra_env):
         env = self._stub_docker(tmp, body)
+        env.pop("RUNNER_ENVIRONMENT", None)
+        env.update(extra_env)
         result = subprocess.run(["bash", str(self.PULL), "img:1"], capture_output=True, text=True, env=env)
         calls = (tmp / "calls.log").read_text(encoding="utf-8").splitlines() if (tmp / "calls.log").exists() else []
         return result, calls
@@ -930,6 +932,52 @@ class PlaywrightContainerScriptsTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(calls, ["image", "pull", "pull"])
             self.assertIn("::warning::", result.stdout)
+
+    # A pull stub that times out (exit 124) on its first attempt, then succeeds.
+    TIMEOUT_THEN_OK = (
+        'echo "$1" >> "$STUB_LOG"\n'
+        '[[ "$1" == image ]] && exit 1\n'
+        '[[ "$1" == pull && "$(grep -c pull "$STUB_LOG")" -ge 2 ]] && exit 0\n'
+        '[[ "$1" == pull ]] && exit 124\n'
+        "exit 0\n"
+    )
+    RESTART_CMD = 'echo restart >> "$STUB_LOG"'
+
+    def test_pull_restarts_docker_after_a_timeout_on_a_github_hosted_runner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, calls = self._pull(
+                Path(tmp), self.TIMEOUT_THEN_OK,
+                RUNNER_ENVIRONMENT="github-hosted", DOCKER_RESTART_CMD=self.RESTART_CMD,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(calls, ["image", "pull", "restart", "info", "pull"])
+
+    def test_pull_never_restarts_docker_off_github_hosted_runners(self):
+        for label, extra in (("self-hosted", {"RUNNER_ENVIRONMENT": "self-hosted"}), ("unset", {})):
+            with self.subTest(runner=label), tempfile.TemporaryDirectory() as tmp:
+                result, calls = self._pull(
+                    Path(tmp), self.TIMEOUT_THEN_OK, DOCKER_RESTART_CMD=self.RESTART_CMD, **extra
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, ["image", "pull", "pull"])
+
+    def test_pull_does_not_restart_docker_for_a_non_timeout_failure_or_the_last_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, calls = self._pull(
+                Path(tmp), 'echo "$1" >> "$STUB_LOG"\nexit 7\n',
+                RUNNER_ENVIRONMENT="github-hosted", DOCKER_RESTART_CMD=self.RESTART_CMD,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("restart", calls)
+        with tempfile.TemporaryDirectory() as tmp:
+            result, calls = self._pull(
+                Path(tmp), 'echo "$1" >> "$STUB_LOG"\n[[ "$1" == image ]] && exit 1\n[[ "$1" == pull ]] && exit 124\nexit 0\n',
+                RUNNER_ENVIRONMENT="github-hosted", DOCKER_RESTART_CMD=self.RESTART_CMD,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            # Restarts between attempts only: 3 attempts, 2 restarts, none after the last.
+            self.assertEqual(calls.count("pull"), 3)
+            self.assertEqual(calls.count("restart"), 2)
 
     def test_pull_fails_closed_after_every_attempt_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -983,7 +1031,12 @@ class PlaywrightContainerScriptsTest(unittest.TestCase):
             self.assertIn("valid variable name", result.stderr)
 
     def test_pull_rejects_non_integer_settings(self):
-        for name, value in (("PULL_ATTEMPTS", "0"), ("PULL_ATTEMPT_TIMEOUT_SECONDS", "-5"), ("PULL_BACKOFF_SECONDS", "x")):
+        for name, value in (
+            ("PULL_ATTEMPTS", "0"),
+            ("PULL_ATTEMPT_TIMEOUT_SECONDS", "-5"),
+            ("PULL_BACKOFF_SECONDS", "x"),
+            ("PULL_BACKOFF_SECONDS", "08"),
+        ):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
                 env = self._stub_docker(Path(tmp), "exit 1\n")
                 env[name] = value
@@ -1194,6 +1247,13 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
                 )
             self.assertLess(
                 sum(step["timeout-minutes"] for step in pulls + runs), job["timeout-minutes"], job_id
+            )
+        for job_id in ("frontend-e2e", "kiosk-e2e"):
+            pull = next(
+                step for step in jobs[job_id]["steps"] if "pull-playwright-image.sh" in str(step.get("run", ""))
+            )
+            self.assertEqual(
+                pull["env"]["RUNNER_ENVIRONMENT"], "${{ runner.environment }}", f"{job_id} pull step"
             )
         frontend_uploads = [
             step for step in jobs["frontend-e2e"]["steps"]
