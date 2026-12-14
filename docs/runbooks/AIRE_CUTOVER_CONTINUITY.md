@@ -1,10 +1,21 @@
 # AIRE cutover: statement and late legacy work continuity
 
-This runbook covers what must stay true for workers and for late legacy paperwork while a company moves from the AIRE clock to the native clock (Phase 4, p4.02, #893). It describes one read-only check, `timekeeping_cutover:verify_continuity`, and the guard that late legacy work has to pass through.
+This runbook covers what must stay true for workers and for late legacy paperwork while a company moves from the AIRE clock to the native clock (Phase 4, p4.02, #893). It describes one check, `timekeeping_cutover:verify_continuity`, and the guard that late legacy work has to pass through.
 
-Both are dark. Nothing in the live app calls them yet, they add no migration, and they change nothing a worker or a client can see. Run the check as many times as you like; it leaves nothing behind.
+Both are dark. Nothing in the live app calls them yet, they add no migration, and they change nothing a worker or a client can see.
 
-Never paste a worker's name, email, token, pay amount or bank detail into the cutover log, a ticket or chat. The check's output has none of those: only IDs, codes, counts and hashes.
+Never paste a worker's name, email, token, pay amount or bank detail into the cutover log, a ticket or chat. The check's output has none of those: only IDs, codes, counts and hashes. Its error messages never repeat what you typed.
+
+## Where it may run
+
+The check has two halves, and they do not run in the same places.
+
+- **Reads.** Current and older statements, the links already issued, and the archived evidence are read with the database refusing every write. These can run anywhere, including against production.
+- **Rehearsals.** Proving a link variation, a kiosk request through the real kiosk and delivery services, and the late legacy work guard needs rows. They write inside a savepoint that is always rolled back. Even so, a rolled-back write still advances database sequences, and a restored production copy holds real client data. So the rehearsals run only in an isolated environment: a non-production Rails environment, or a production build with `DEPLOYMENT_ENV` set to `rehearsal` (which must pass the rehearsal deployment's own checks: no live keys, no outbound credentials, local storage), `staging` or `local`. Follow [Recovery drill, section 4](RECOVERY_DRILL.md#4-isolation-and-safety-rules) for any database restored from production: confirm the target before every command, never start a worker against it, and quarantine its copied outbound queues.
+
+On a production build that is not an isolated rehearsal, the rehearsals do not run at all. Each is reported `not_run`, the report is incomplete, and the task exits non-zero. That is the intended answer there: production can prove the reads, and a rehearsal copy proves the rest.
+
+Inside a rehearsal every outbound path is refused before it dispatches, not just counted: mail is stopped by a mail interceptor before the delivery method runs, any job enqueue (single or bulk) raises before the queue adapter sees it, and the portal email transport raises before it sends. An attempt fails that rehearsal and the isolation check. SQL parameter logging is switched off for the whole run, so a denied-link audit write can't put a worker's name in a debug log.
 
 ## What must stay true
 
@@ -12,18 +23,16 @@ Never paste a worker's name, email, token, pay amount or bank detail into the cu
 
 | # | Promise | How it is checked |
 | - | ------- | ----------------- |
-| 1 | A worker can still get a current pay stub and an older one, whether the worker is current or separated, and only from their own company. | Statements are read the way the employee app reads them. Each is counted before or on/after the boundary, checked to belong to this company and this worker, and looked up again by its ID. A separated worker with a former login is held to that login's access end date. |
-| 2 | A pay stub link issued before the switch keeps working until it expires, is revoked or is used up. | Every still-valid link must have a well-formed token digest, belong to this company and worker, and point to a statement that still resolves. In a rolled-back copy, an active link resolves to its company and serves its page, and an expired, used-up and revoked copy are each refused. No file is read and no use is spent. |
-| 3 | A kiosk-only worker (no employee app login) can still ask for a pay stub, and the office can still answer it. | In a rolled-back copy, the request a kiosk makes is recorded, a second open request is refused, a statement is there for staff to send, and the request can be fulfilled. The request and link shapes hold no pay, address or token. Not one query touches `time_tracking_*` or `aire_*` tables, and clock ownership is unchanged. |
-| 4 | Archived AIRE pay document evidence keeps its checksums. | For the newest verified external workforce snapshot, every `pay_document_*` record is re-hashed (SHA-256) and its stored bytes checked as canonical JSON. |
-| 5 | A late legacy correction, cancellation or receipt keeps its prior-period scope. | The guard allows it only when the period ended before `native_effective_on`. A period that ends on the boundary, spans it or comes after it is refused with `prior_period_scope_required`. |
+| 1 | A worker can still get a current pay stub and older ones, whether the worker is current or separated, and only from their own company. | Statements are read the way the employee app reads them. The check needs a current statement, older statements for the same worker, and history from before the boundary. Each is checked to belong to this company and this worker and looked up again by its ID. A separated worker with a former login is held to that login's access end date. |
+| 2 | A pay stub link issued before the switch keeps working until it expires, is revoked or is used up. | Every still-valid link must have well-formed digests, belong to this company and worker, and point to a statement that still resolves, and at least one must have been issued before the boundary. In a rolled-back copy of that link (same expiry, same download allowance, only the token differs) the link is resolved outside any company scope and its page served inside it, as a real public request does. An expired, a used-up and a revoked copy are each refused. No file is read and no use is spent. |
+| 3 | A kiosk-only worker (no employee app login) can still ask for a pay stub, and the office can still answer it. | In a rolled-back savepoint, a kiosk is paired and the worker signs in the way a real one does. The request goes through `Timekeeping::KioskStatementRequests`, and staff's view of it, the worker's statement list and a dismissal go through `WorkerStatements::Delivery`. The worker needs an address on file and a statement that can be sent, or the check cannot pass. Sending itself is not tried. No statement-path query writes a legacy table or reads the live legacy clock (its source, imports or AIRE), and clock ownership is unchanged. |
+| 4 | Archived AIRE pay document evidence keeps its checksums. | For the newest verified external workforce snapshot, every `pay_document_*` record is re-hashed (SHA-256) and its stored bytes checked as canonical JSON. This is optional: with no verified snapshot it is `not_applicable` and does not hold the report back. |
+| 5 | A late legacy correction, cancellation or receipt keeps its prior-period scope. | The guard allows it only for an obligation that exists in the company, covers exactly the period given, and ended before `native_effective_on`. A period that ends on the boundary, spans it or comes after it is refused with `prior_period_scope_required`. |
 | 6 | A repeat or an interrupted retry keeps the original evidence. | See "Late legacy work" below. |
-| 7 | Late legacy work cannot reopen the legacy clock. | The clock fingerprint (clock switches, native pay authorizations, the legacy time source and the period cutoffs) must be the same before and after the work, or the work is undone with `legacy_clock_reopen_forbidden`. |
-| 8 | Late legacy work cannot pay twice. | One live correction payment per obligation, until a completed cancellation retires it. A second one is refused with `duplicate_payment_blocked`. |
+| 7 | Late legacy work cannot reopen the legacy clock. | The clock fingerprint (clock switches, native pay authorizations, the legacy time source, the period cutoffs and AIRE lock-time overrides) must be the same before and after the work, or the work is undone with `legacy_clock_reopen_forbidden`. |
+| 8 | Late legacy work cannot pay twice. | One live correction payment per obligation, and a cancelled or replaced payment can never run again. See below. |
 
 ## Run the check
-
-Run it from a Rails console host for the environment you mean to check. It never writes, so production is fine, but name the target first and read it back.
 
 ```bash
 cd api
@@ -31,54 +40,71 @@ bin/rails timekeeping_cutover:verify_continuity \
   COMPANY_ID=<id> NATIVE_EFFECTIVE_ON=2026-12-21 EXPECTED_COMPANY_NAME='<exact company name>'
 ```
 
-- `COMPANY_ID` and `NATIVE_EFFECTIVE_ON` (YYYY-MM-DD) are required. `EXPECTED_COMPANY_NAME` is optional but worth setting: the task stops if the company's name differs.
+- `COMPANY_ID` (a positive whole number) and `NATIVE_EFFECTIVE_ON` (YYYY-MM-DD) are required. `EXPECTED_COMPANY_NAME` is optional but worth setting: the task stops if the company's name differs.
 - The first line on stderr is `DB target (<env>): <database> <host> <port>`, printed before anything is read. Stop if it is not the database you meant.
-- stdout is one JSON report. stderr ends with `OK: ... Digest <sha256>` or, when something failed, `FAILED: ...`.
-- The exit status is non-zero if any check failed.
+- stdout is one JSON report.
+- The exit status is zero only when every mandatory check passed with evidence. stderr ends with `OK: ...` and the digest, or with `FAILED: ...` (a check failed) or `INCOMPLETE: ...` (nothing failed, but a mandatory check did not run or had nothing to check). Incomplete is not a pass.
 
-Save the JSON and its `digest_sha256` in the cutover log. The digest covers the whole report in a fixed key order, so two runs over the same data give the same digest. Re-run it right before the window, right after the switch, and again once the first post-cutover pay run is closed.
+Save the JSON and its `digest_sha256` in the cutover log. The digest covers the whole report in a fixed key order, so two runs over the same data give the same digest. Run it on the rehearsal copy until it passes, run the reads on production right before the window, and again after the switch and once the first post-cutover pay run is closed.
+
+### What the rehearsal copy needs
+
+A pass needs positive evidence, so the copy must hold it. Before a run, confirm in the copy:
+
+- The company is a demo company in the pay stubs program (phone clock on, employee app pay stubs on), and an admin user exists in its organization.
+- At least one worker has two or more posted pay stubs, with at least one dated before `native_effective_on`.
+- At least one pay stub link was issued before `native_effective_on` and is still active (links last 72 hours, so issue it shortly before).
+- At least one current worker has no employee app login, is assigned to an active site, has an address on file and a posted pay stub, and has no open request.
+
+A copy without these gives an incomplete report, and the reasons below say which one is missing.
 
 ## Reading the report
 
-The report has two parts, `statement_continuity` and `late_legacy_work`, and a top-level `passed`.
+The report has two parts, `statement_continuity` and `late_legacy_work`, and a top level `failed`, `incomplete` and `passed`.
 
-Each check in `statement_continuity.checks` has one of three statuses:
+Each check in `statement_continuity.checks` has one of four statuses:
 
 - `pass`: the check ran and held.
 - `fail`: the check ran and found a problem. The window does not start (or, after the switch, escalate) until it is fixed and a re-run passes.
-- `not_applicable`: the check had nothing to check, with a `reason`. That is not a pass. Read the reason and decide whether the gap matters.
+- `not_applicable`: the check had nothing to check, with a `reason`.
+- `not_run`: the check was not allowed to run here (see "Where it may run").
+
+Every check except `archived_evidence_checksums` is mandatory. A mandatory check that is `not_applicable` or `not_run` makes `incomplete` true and `passed` false, and `incomplete_checks` names it. The summary counts all four statuses.
 
 | Check | `not_applicable` reasons and what they mean |
 | ----- | ------------------------------------------ |
-| `current_and_historical_statements` | Nobody in the company has a statement yet. |
-| `issued_link_continuity` | No pay stub link was ever issued. |
-| `issued_link_resolution` | `statements_feature_off`: pay stub links are served only for a demo company with the phone clock and pay stubs on, so a company outside that program has no links to carry over. `no_valid_link_to_resolve`: no active link, with a worker who is still current and a statement that still resolves, exists to copy. |
-| `kiosk_only_path` | `statements_feature_off` as above, or `no_kiosk_only_worker_available`: every current worker either has an employee app login or already has an open request. |
-| `archived_evidence_checksums` | `no_verified_snapshot`, or `no_pay_document_records` in the newest verified snapshot. |
+| `current_and_historical_statements` | `no_statements`; `missing_older_statement_coverage` (no worker has two or more); `missing_historical_coverage` (nothing dated before the boundary). |
+| `issued_link_continuity` | `no_links`, or `no_valid_pre_cutover_link` (links exist, but none is still valid and issued before the boundary). |
+| `issued_link_resolution` | `statements_feature_off`, or `no_pre_cutover_link_to_resolve` (no pre-boundary link is active with a current worker and a statement that still resolves). |
+| `kiosk_only_path` | `statements_feature_off`; `no_kiosk_only_worker_available` (everyone has a login or an open request); `no_kiosk_site_assignment`; `no_kiosk_worker_with_email_on_file`; `no_kiosk_worker_with_sendable_statement`; `no_operator_user`. |
+| `archived_evidence_checksums` (optional) | `no_verified_snapshot`, or `no_pay_document_records` in the newest verified snapshot. |
 
 Things worth knowing when a check fails:
 
 - `current_and_historical_statements` reports `scope_violations` (a row from another company or worker), `round_trip_failures` (listed but not found again by its ID), `access_bound_violations` (a statement past a separated worker's access end) and `error_classes` (the class name of a read error, never its message). `truncated` and `workers_history_capped` say the sample was limited (500 workers, 25 pages each), not that anything failed.
 - `issued_link_continuity` fails on `unreachable_feature_off`: a valid link exists but the statements feature is off, so the link would stop working. Turn the feature back on or revoke the links on purpose; do not let the switch strand them silently.
-- `rollback_isolation` is the proof that the check itself was clean: `persisted_changes` is empty (no watched table changed its row count or highest ID for this company) and `outbound` shows `mail`, `jobs` and `transport` all at 0. If it fails, treat the run as unsafe, stop, and tell engineering. The rehearsals roll back, but a sequence number may advance; that is not a change.
+- `kiosk_only_path` reports `legacy_clock_tables_read` and `legacy_tables_written`; either must be empty. `legacy_history_tables_read` lists frozen paid-hours history a pay stub's own reads touch (for example `time_tracking_entry_allocations`). That is expected and does not fail the check.
+- `rollback_isolation` is the proof that the rehearsal was clean: `persisted_changes` is empty (no watched table changed its row count or highest ID for this company) and `outbound` shows `mail`, `jobs` and `transport` all at 0. If it fails, treat the copy as unsafe, stop, and tell engineering.
 - A rehearsal that raises fails with only its `error_class`.
 
 ## Late legacy work
 
 A legacy correction, a legacy payment cancellation or a legacy delivery receipt can arrive after the switch, for a period that closed before it. `Timekeeping::Cutover::LegacyContinuityGuard` is how that work is meant to go through once the cutover wires it in.
 
-The caller gives the guard four things plus the period: an `action_type` (`correction`, `cancellation` or `receipt`), a `target_obligation_key` such as `payroll_item:123` or `late_correction:45`, an `idempotency_key` of its own choosing, and the SHA-256 of the original evidence. The work itself runs as a block that returns a small hash of IDs, codes, counts and totals.
+The caller gives the guard an `action_type` (`correction`, `cancellation` or `receipt`), a `target_obligation_key`, the period, an `idempotency_key` of its own choosing and the SHA-256 of the original evidence. A cancellation also names `target_payment_idempotency_key`, the key of the one payment it retires. The work itself runs as a block that returns a small hash.
 
-- **Scope.** A `payroll_item:` or `late_correction:` obligation must exist in the company and cover exactly the period given (`obligation_not_found`, `obligation_period_mismatch`). The period must end before `native_effective_on`.
+- **Obligations.** Only `payroll_item:<id>` and `late_correction:<id>` are accepted; any other kind is `invalid_request`. The obligation must exist in the company and cover exactly the period given (`obligation_not_found`, `obligation_period_mismatch`). The caller's dates are never trusted on their own, and the period must end before `native_effective_on`.
 - **Repeat.** The same key with the same request returns the first outcome and runs nothing. No row is added.
-- **Interrupted retry.** The guard saves a start row (the original evidence) before the work runs. If the process dies after that, the same request with the same key finds the start row, keeps its evidence and runs the work once to completion. Use the same key to retry. A different key is treated as a different request, and for a correction it is refused while the first is still unfinished.
-- **Conflict.** The same key with different evidence, action, obligation or period is `evidence_conflict`. Nothing is merged and nothing is written.
-- **One live payment.** For a correction, another live correction on the obligation, or a late-correction plan a committed payroll already paid, is `duplicate_payment_blocked`. A completed cancellation retires the live payment, so one replacement is then allowed. Cancellations and receipts never create a payment and are never refused as duplicates.
-- **Clock.** The work runs in its own savepoint. If the clock fingerprint differs afterward, the work is undone, no completion is recorded and the start row stays so a corrected retry can resume.
+- **Interrupted retry.** The guard saves a start row (the original evidence) before the work runs. If the process dies after that, the same request with the same key finds the start row, keeps its evidence and runs the work once to completion, provided its payment is still allowed (see the next two points). Use the same key to retry.
+- **Conflict.** The same key with different evidence, action, obligation, period or cancelled payment is `evidence_conflict`. Nothing is merged and nothing is written.
+- **One live payment.** A correction is refused with `duplicate_payment_blocked` while another correction on the obligation is live (started and not retired), or a committed payroll already paid its late-correction plan. This check runs for a new correction and for a resumed one.
+- **Retirement.** A completed cancellation retires exactly the payment key it names, and nothing else. A retired key is `payment_retired` for good, including to finish an interrupted run: if payment A was interrupted, then cancelled, and replacement B went through, A cannot be resumed to pay a second time. Cancelling a different key frees nothing. Cancellations and receipts never create a payment and are never refused as duplicates.
+- **Clock.** The work runs in its own savepoint. If the clock fingerprint differs afterward, the work is undone, no completion is recorded and the start row stays so a corrected retry can resume. The fingerprint includes AIRE's lock-time overrides, so a change to a period's lock time is caught too.
+- **Outcome.** The block's result may hold only allowlisted structured fields, or the work is refused with `invalid_request`: `status` (one of `applied`, `cancelled`, `received`, `superseded`, `pending`), `*_id` (a positive record ID), `*_sha256` (a 64-character digest), `*_count` (a whole number), `*_total` (a decimal amount) and `*_code` (a lowercase code). No free text.
 
-The saved rows go to the existing append-only audit log, action `timekeeping_cutover#legacy_work_started` / `timekeeping_cutover#legacy_work_completed`, record type `LegacyContinuityLedger`, actor "Cutover continuity guard". Each carries the key, action, obligation, period, evidence hash and outcome, never a name or an account number. Because nothing can be edited or deleted there, a wrong key is not fixable by deleting it. Pick keys carefully, for example `late-<obligation>-<evidence hash prefix>`.
+The saved rows go to the existing append-only audit log, action `timekeeping_cutover#legacy_work_started` / `timekeeping_cutover#legacy_work_completed`, record type `LegacyContinuityLedger`, actor "Cutover continuity guard". Each holds the SHA-256 of the idempotency key (never the key text, so a name typed into a key can't land there), the obligation record ID, the period, the evidence hash and the allowlisted outcome. Because nothing in that table can be edited or deleted, a wrong key is not fixable by deleting it.
 
-The `late_legacy_work` part of the report is the guard's own rehearsal, run in a rolled-back savepoint with synthetic obligations. Each of these must show `passed: true`:
+The `late_legacy_work` part of the report is the guard's own rehearsal, run in a rolled-back savepoint with synthetic obligations that exist only while a rehearsal runs. It does not run outside an isolated environment (then it is `not_run` and `incomplete`). Each of these must show `passed: true`:
 
 | Check | What it proves |
 | ----- | -------------- |
@@ -86,23 +112,24 @@ The `late_legacy_work` part of the report is the guard's own rehearsal, run in a
 | `identical_repeat_returns_original` | A repeat returns the original outcome and evidence, runs nothing and adds no row. |
 | `interrupted_retry_resumes_original` | An interrupted run keeps its start row, and the retry completes it once. |
 | `conflicting_retry_refused` | The same key with different evidence is refused and writes nothing. |
-| `cancellation_and_receipt_prior_period` | A cancellation and a receipt both go through for a prior period. |
+| `cancellation_and_receipt_prior_period` | A cancellation (naming its payment) and a receipt both go through for a prior period. |
 | `duplicate_payment_refused` | A second live payment is refused, a replacement after a cancellation is allowed, and a second key on a live obligation is refused. |
+| `retired_payment_not_resumed` | An interrupted payment that was cancelled and replaced is refused with `payment_retired` and never runs. |
 | `prior_period_scope_enforced` | On the boundary and across it are refused, one day earlier is allowed, for all three actions. |
 | `legacy_clock_not_reopened` | The real clock fingerprint did not move during the rehearsal, and a simulated change is refused. |
 | `rollback_isolation` | Nothing was written, nothing was sent. |
 
-The clock-reopen refusal is rehearsed with a simulated change, because the rehearsal must not touch real clock state. The real-change path is covered by the guard's spec, which changes a period cutoff inside the work and sees it undone.
+The clock-reopen refusal is rehearsed with a simulated change, because the rehearsal must not touch real clock state. The real-change paths (a period cutoff, an AIRE lock-time override) are covered by the guard's spec, which changes them inside the work and sees it undone.
 
 ## If something fails
 
 1. Don't start the window, or, if the switch has happened, stop new legacy paperwork and tell engineering.
 2. Keep the JSON report and its digest. Don't paste anything else.
-3. Fix the data or the setting the failing check names, then run the check again. A `fail` clears only when a fresh run passes.
-4. A `FAILED` exit with no JSON means the task refused before reading: a missing company, a name that didn't match, or a bad date. The stderr line says which.
+3. Fix the data or the setting the failing check names, then run the check again. A `fail` clears only when a fresh run passes, and an `INCOMPLETE` clears only when the missing evidence exists and the run passes.
+4. An exit with `Set COMPANY_ID`, `Company not found`, `EXPECTED_COMPANY_NAME does not match` or a date message and no JSON means the task refused before reading.
 
 ## What this does not do
 
-- It does not send a pay stub, create or use a link, answer a kiosk request, post a correction, cancel a check, or turn any switch on or off.
+- It does not send a pay stub, spend a link's use, post a correction, cancel a check, or turn any switch on or off. The rehearsals roll back and refuse every outbound path.
 - It does not wire the guard into the live late-work paths. A later cutover slice does that, and until then no late legacy work is processed through it.
 - It does not replace the AIRE history snapshot verification (`workforce_history:verify_snapshot`); check 4 only re-hashes pay document records of a snapshot that is already verified.

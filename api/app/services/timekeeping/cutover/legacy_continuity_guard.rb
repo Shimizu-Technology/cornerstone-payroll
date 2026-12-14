@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "bigdecimal"
 require "digest"
 require "json"
 
@@ -14,23 +15,34 @@ module Timekeeping
     # It is dark: nothing calls it yet, evaluate never writes, and process!
     # writes only its own append-only ledger rows (audit_logs, no migration).
     #
-    # Four properties, each refused fail-closed with a stable code:
+    # Each refusal is fail-closed with a stable code:
     # - prior_period_scope_required: only a period that ended before
-    #   native_effective_on, never one on or across the boundary.
+    #   native_effective_on, never one on or across the boundary, and only an
+    #   obligation that exists in this company and covers exactly that period.
     # - evidence_conflict: an idempotency key is bound to its first request;
     #   a repeat with anything different is refused, never merged.
     # - legacy_clock_reopen_forbidden: the work must leave clock ownership
-    #   (clock switches, native pay authorizations, the legacy source and the
-    #   period cutoffs) exactly as it found it; otherwise it rolls back.
-    # - duplicate_payment_blocked: one live correction payment per obligation,
-    #   until a completed cancellation retires it.
+    #   (clock switches, native pay authorizations, the legacy source, the
+    #   period cutoffs and AIRE cutoff overrides) exactly as it found it.
+    # - duplicate_payment_blocked / payment_retired: one live correction
+    #   payment per obligation. A completed cancellation names the one
+    #   payment key it retires, and a retired key can never run again, not
+    #   even to finish an interrupted run.
     #
     # An identical repeat returns the original outcome without running the
     # work again. A retry after an interrupted run finds the saved start row,
-    # keeps its evidence and runs the work once to completion.
+    # keeps its evidence and runs the work once to completion, provided its
+    # payment is still the live one.
+    #
+    # The ledger holds digests, IDs, closed codes and counts only: the
+    # idempotency keys are stored as SHA-256 digests, the obligation is a
+    # record ID in this company, and the outcome is limited to allowlisted
+    # structured fields.
     class LegacyContinuityGuard
       CONTRACT = "timekeeping_cutover_legacy_continuity.v1"
       ACTION_TYPES = %w[correction cancellation receipt].freeze
+      OBLIGATION_KINDS = %w[payroll_item late_correction].freeze
+      REHEARSAL_KIND = "rehearsal"
       CLOCK_SWITCH_KEYS = [ Timekeeping::PhoneClock::SWITCH_KEY, "timekeeping.cutoff_controls" ].freeze
 
       LEDGER_RECORD_TYPE = "LegacyContinuityLedger"
@@ -38,12 +50,19 @@ module Timekeeping
       COMPLETED_ACTION = "timekeeping_cutover#legacy_work_completed"
       ACTOR_NAME = "Cutover continuity guard"
       ADVISORY_LOCK_NAMESPACE = 710_893
-      OUTCOME_MAX_BYTES = 4096
 
       KEY_PATTERN = /\A[A-Za-z0-9][A-Za-z0-9._:-]{7,127}\z/
       SHA256_PATTERN = /\A[0-9a-f]{64}\z/
-      OBLIGATION_PATTERN = /\A([a-z][a-z_]{2,31}):([A-Za-z0-9][A-Za-z0-9._-]{0,63})\z/
+      OBLIGATION_PATTERN = /\A([a-z_]{3,32}):([A-Za-z0-9][A-Za-z0-9._-]{0,63})\z/
       RECORD_ID_PATTERN = /\A[1-9]\d{0,18}\z/
+
+      # The only things an outcome may hold: closed codes, record IDs,
+      # SHA-256 digests, counts and money totals. No free text, no names.
+      OUTCOME_KEY_PATTERN = /\A[a-z][a-z0-9_]{0,47}\z/
+      OUTCOME_STATUSES = %w[applied cancelled received superseded pending].freeze
+      OUTCOME_CODE_PATTERN = /\A[a-z][a-z0-9_]{2,47}\z/
+      OUTCOME_TOTAL_PATTERN = /\A-?\d{1,12}(?:\.\d{1,4})?\z/
+      OUTCOME_MAX_KEYS = 16
 
       MESSAGES = {
         "invalid_request" => "The late legacy work request is not valid.",
@@ -51,8 +70,10 @@ module Timekeeping
         "evidence_conflict" => "That idempotency key was already used with different evidence.",
         "legacy_clock_reopen_forbidden" => "Late legacy work cannot change clock ownership or reopen the legacy clock.",
         "duplicate_payment_blocked" => "This obligation already has a live payment. Cancel it before paying again.",
+        "payment_retired" => "That payment was cancelled or replaced and cannot run again.",
         "obligation_not_found" => "The target obligation was not found for this company.",
-        "obligation_period_mismatch" => "The period does not match the target obligation's period."
+        "obligation_period_mismatch" => "The period does not match the target obligation's period.",
+        "rehearsal_requires_isolated_environment" => "Rehearsals write and roll back, so they run only in an isolated rehearsal environment."
       }.freeze
 
       # A refusal carries a stable code and a fixed message: never a name,
@@ -66,9 +87,13 @@ module Timekeeping
         end
       end
 
-      Request = Data.define(:action_type, :target_obligation_key, :period_start, :period_end, :idempotency_key, :evidence_sha256) do
+      Request = Data.define(:action_type, :target_obligation_key, :period_start, :period_end, :idempotency_key, :evidence_sha256,
+        :target_payment_idempotency_key) do
         def fingerprint
-          Digest::SHA256.hexdigest(JSON.generate([ action_type, target_obligation_key, period_start.iso8601, period_end.iso8601, evidence_sha256 ]))
+          Digest::SHA256.hexdigest(JSON.generate([
+            action_type, target_obligation_key, period_start.iso8601, period_end.iso8601, evidence_sha256,
+            target_payment_idempotency_key && LegacyContinuityGuard.key_digest(target_payment_idempotency_key)
+          ]))
         end
       end
 
@@ -79,22 +104,59 @@ module Timekeeping
       Result = Data.define(:status, :outcome, :evidence_sha256, :started_entry_id, :completed_entry_id)
 
       # Everything a rehearsal or verification may touch and must leave as it
-      # found it, plus the proof that nothing went out.
+      # found it, with a fence that refuses every outbound path and a proof
+      # that nothing changed or left.
       module Isolation
         WATCHED_TABLES = %w[
           audit_logs worker_statement_links worker_statement_requests payroll_late_correction_dispositions
           payroll_late_correction_deliveries native_time_pay_authorizations company_module_switches
           external_workforce_snapshots external_workforce_snapshot_records time_tracking_correction_dispositions
-          time_tracking_sources timekeeping_cutoffs pay_periods payroll_items employee_documents employee_account_links
+          time_tracking_sources timekeeping_cutoffs aire_payroll_cutoff_overrides pay_periods payroll_items employee_documents
+          employee_account_links timekeeping_kiosk_devices timekeeping_kiosk_sessions
         ].freeze
-        OUTBOUND_EVENTS = /\A(?:deliver\.action_mailer|enqueue\.active_job|enqueue_at\.active_job)\z/
+        # Rehearsals roll back, but a sequence still advances and a restored
+        # production copy still holds real data, so they run only where
+        # nothing real can be reached (RECOVERY_DRILL.md section 4).
+        ISOLATED_DEPLOYMENTS = %w[rehearsal staging local].freeze
         THREAD_KEY = :timekeeping_cutover_isolation
 
         class OutboundAttempt < StandardError; end
 
-        # Prepended once to PortalNotifications::Transport; inert unless an
-        # isolated run is active on this thread.
-        module TransportTripwire
+        # Registered once on ActionMailer; inert unless an isolated run is
+        # active on this thread. It raises before the delivery method runs.
+        module MailFence
+          def self.delivering_email(_message)
+            counters = Thread.current[THREAD_KEY]
+            return unless counters
+
+            counters[:mail] += 1
+            raise OutboundAttempt, "Outbound mail is forbidden during a continuity rehearsal."
+          end
+        end
+
+        # Prepended once to ActiveJob::Base (and ActiveJob for bulk enqueues).
+        module JobFence
+          def enqueue(*)
+            counters = Thread.current[THREAD_KEY]
+            return super unless counters
+
+            counters[:jobs] += 1
+            raise OutboundAttempt, "Enqueuing a job is forbidden during a continuity rehearsal."
+          end
+        end
+
+        module BulkJobFence
+          def perform_all_later(*jobs)
+            counters = Thread.current[THREAD_KEY]
+            return super unless counters
+
+            counters[:jobs] += jobs.flatten.size
+            raise OutboundAttempt, "Enqueuing a job is forbidden during a continuity rehearsal."
+          end
+        end
+
+        # Prepended once to PortalNotifications::Transport.
+        module TransportFence
           def deliver(*, **)
             counters = Thread.current[THREAD_KEY]
             return super unless counters
@@ -106,27 +168,51 @@ module Timekeeping
 
         module_function
 
-        # Runs the block inside a savepoint that is always rolled back, then
-        # compares per-table row counts and highest IDs for the company
-        # before and after. Returns [block result, proof].
+        # nil when rehearsals may run here, else why not. A production build
+        # qualifies only as an isolated rehearsal or staging deployment.
+        def containment_problem(env = ENV)
+          return unless Rails.env.production?
+
+          deployment = env["DEPLOYMENT_ENV"].to_s
+          return "isolated_environment_required" unless ISOLATED_DEPLOYMENTS.include?(deployment)
+
+          if deployment == "rehearsal"
+            require Rails.root.join("lib/rehearsal_deployment")
+            RehearsalDeployment.validate!(env: env)
+          end
+          nil
+        rescue StandardError
+          "isolated_environment_invalid"
+        end
+
+        def active?
+          Thread.current[THREAD_KEY].present?
+        end
+
+        # Runs the block inside a savepoint that is always rolled back, with
+        # mail, job and portal-transport sends refused before dispatch and
+        # SQL parameter logging off. Compares per-table row counts and
+        # highest IDs for the company before and after. Returns
+        # [block result, proof]. Refuses outright outside an isolated
+        # environment.
         def run(company)
-          install_tripwire!
+          raise Refusal.new("rehearsal_requires_isolated_environment") if containment_problem
+
+          install_fences!
           counters = { mail: 0, jobs: 0, transport: 0 }
           previous = Thread.current[THREAD_KEY]
           before = snapshot(company)
           result = nil
-          subscriber = ActiveSupport::Notifications.subscribe(OUTBOUND_EVENTS) do |name, *|
-            counters[name.include?("action_mailer") ? :mail : :jobs] += 1
-          end
           Thread.current[THREAD_KEY] = counters
           begin
-            ActiveRecord::Base.transaction(requires_new: true) do
-              result = yield
-              raise ActiveRecord::Rollback
+            silence_sql do
+              ActiveRecord::Base.transaction(requires_new: true) do
+                result = yield
+                raise ActiveRecord::Rollback
+              end
             end
           ensure
             Thread.current[THREAD_KEY] = previous
-            ActiveSupport::Notifications.unsubscribe(subscriber)
           end
           after = snapshot(company)
           changed = WATCHED_TABLES.reject { |table| before.fetch(table) == after.fetch(table) }
@@ -140,23 +226,46 @@ module Timekeeping
           [ result, proof ]
         end
 
+        # Bind values (a worker's name in a denied-link audit write, say)
+        # stay out of the SQL log for the length of the block.
+        def silence_sql(&block)
+          logger = ActiveRecord::Base.logger
+          return yield unless logger.respond_to?(:silence)
+
+          logger.silence(Logger::FATAL, &block)
+        end
+
         def snapshot(company)
-          WATCHED_TABLES.index_with do |table|
-            rows = Arel::Table.new(table)
-            query = rows.project(Arel.star.count, rows[:id].maximum).where(rows[:company_id].eq(company.id))
-            ActiveRecord::Base.connection.select_rows(query).first.map(&:to_i)
+          TenantScope.with_company(company.id) do
+            WATCHED_TABLES.index_with do |table|
+              rows = Arel::Table.new(table)
+              query = rows.project(Arel.star.count, rows[:id].maximum).where(rows[:company_id].eq(company.id))
+              ActiveRecord::Base.connection.select_rows(query).first.map(&:to_i)
+            end
           end
         end
 
-        def install_tripwire!
-          singleton = PortalNotifications::Transport.singleton_class
-          singleton.prepend(TransportTripwire) unless singleton.ancestors.include?(TransportTripwire)
+        def install_fences!
+          ActionMailer::Base.register_interceptor(MailFence) unless @mail_fence_installed
+          @mail_fence_installed = true
+          fence(ActiveJob::Base, JobFence)
+          fence(ActiveJob.singleton_class, BulkJobFence)
+          fence(PortalNotifications::Transport.singleton_class, TransportFence)
+        end
+
+        def fence(target, mod)
+          target.prepend(mod) unless target.ancestors.include?(mod)
         end
       end
 
+      def self.key_digest(key)
+        Digest::SHA256.hexdigest("cutover-continuity-key:#{key}")
+      end
+
       # A digest of everything that says who owns the clock: the clock
-      # switches, native pay authorizations, the legacy time source and the
-      # period cutoffs. Equal before and after means nothing was reopened.
+      # switches, native pay authorizations, the legacy time source, the
+      # period cutoffs and AIRE's lock-time overrides. Equal before and after
+      # means nothing was reopened.
       def self.clock_fingerprint(company)
         company_id = company.id
         state = {
@@ -167,7 +276,9 @@ module Timekeeping
           "legacy_sources" => TimeTrackingSource.where(company_id: company_id).order(:id)
             .pluck(:id, :active, :cutoff_enforcement_starts_on),
           "cutoffs" => TimekeepingCutoff.where(company_id: company_id).order(:id)
-            .pluck(:id, :cutoff_source, :override_cutoff_at, :notice_version)
+            .pluck(:id, :cutoff_source, :override_cutoff_at, :notice_version),
+          "aire_cutoff_overrides" => AirePayrollCutoffOverride.where(company_id: company_id).order(:id)
+            .pluck(:id, :pay_period_id, :action, :cutoff_at, :previous_cutoff_at, :policy_cutoff_at)
         }
         Digest::SHA256.hexdigest(JSON.generate(state.as_json))
       end
@@ -182,12 +293,14 @@ module Timekeeping
         @clock_probe = clock_probe
       end
 
-      def build_request(action_type:, target_obligation_key:, period_start:, period_end:, idempotency_key:, evidence_sha256:)
+      def build_request(action_type:, target_obligation_key:, period_start:, period_end:, idempotency_key:, evidence_sha256:,
+        target_payment_idempotency_key: nil)
         action = action_type.to_s
         key = target_obligation_key.to_s
-        match = OBLIGATION_PATTERN.match(key)
-        valid = ACTION_TYPES.include?(action) && match && KEY_PATTERN.match?(idempotency_key.to_s) &&
-          SHA256_PATTERN.match?(evidence_sha256.to_s) && (!known_kind?(match[1]) || RECORD_ID_PATTERN.match?(match[2]))
+        payment_key = target_payment_idempotency_key&.to_s
+        payment_key_ok = action == "cancellation" ? KEY_PATTERN.match?(payment_key.to_s) : payment_key.nil?
+        valid = ACTION_TYPES.include?(action) && obligation_key_valid?(key) && KEY_PATTERN.match?(idempotency_key.to_s) &&
+          SHA256_PATTERN.match?(evidence_sha256.to_s) && payment_key_ok
         raise Refusal.new("invalid_request") unless valid
 
         start = parse_date!(period_start)
@@ -195,7 +308,7 @@ module Timekeeping
         raise Refusal.new("invalid_request") if finish < start
 
         Request.new(action_type: action, target_obligation_key: key, period_start: start, period_end: finish,
-          idempotency_key: idempotency_key.to_s, evidence_sha256: evidence_sha256.to_s)
+          idempotency_key: idempotency_key.to_s, evidence_sha256: evidence_sha256.to_s, target_payment_idempotency_key: payment_key)
       end
 
       # Read-only. Says whether the request may proceed, be replayed or
@@ -208,9 +321,10 @@ module Timekeeping
 
       # Runs the block once for a new or interrupted request and returns the
       # saved outcome for a repeat. The block receives the request and returns
-      # a small Hash of ids, codes, counts and totals (never names, addresses
-      # or account numbers). It runs in its own savepoint with the clock
-      # fingerprint checked before and after, so a violation undoes it.
+      # a Hash limited to allowlisted structured fields (see
+      # OUTCOME_KEY_PATTERN): record IDs, digests, counts, totals and closed
+      # codes. It runs in its own savepoint with the clock fingerprint
+      # checked before and after, so a violation undoes it.
       def process!(request)
         raise ArgumentError, "process! needs the work as a block" unless block_given?
 
@@ -249,31 +363,46 @@ module Timekeeping
           completed: entries.count { |entry| entry.action == COMPLETED_ACTION } }
       end
 
-      # Proves all four properties inside a savepoint that is rolled back:
+      # Proves the properties inside a savepoint that is rolled back:
       # correction, cancellation and receipt, an identical repeat, an
-      # interrupted retry, a conflicting retry, a duplicate payment, the
-      # boundary, and a simulated clock reopen. Writes nothing that survives
-      # and sends nothing. Returns a report of codes, counts and digests.
+      # interrupted retry, a conflicting retry, a duplicate payment, a
+      # retired payment resumed after its replacement, the boundary, and a
+      # simulated clock reopen. Writes nothing that survives and sends
+      # nothing, and refuses to run outside an isolated environment. Returns
+      # a report of codes, counts and digests.
       def rehearse
+        problem = Isolation.containment_problem
+        return not_run_report(problem) if problem
+
         checks = []
         _, proof = Isolation.run(company) do
-          checks = run_rehearsal_checks
-          nil
+          TenantScope.with_company(company.id) { run_rehearsal_checks(checks) }
         end
         checks << { "key" => "rollback_isolation", "passed" => proof.fetch("clean"), "detail" => proof }
-        {
-          "contract" => CONTRACT,
-          "company_id" => company.id,
-          "native_effective_on" => native_effective_on.iso8601,
-          "checks" => checks,
-          "passed" => checks.all? { |check| check.fetch("passed") }
-        }
+        report_for(checks)
       end
 
       private
 
-      def known_kind?(kind)
-        %w[payroll_item late_correction].include?(kind)
+      def not_run_report(reason)
+        { "contract" => CONTRACT, "company_id" => company.id, "native_effective_on" => native_effective_on.iso8601,
+          "checks" => [], "not_run" => true, "reason" => reason, "incomplete" => true, "passed" => false }
+      end
+
+      def report_for(checks)
+        { "contract" => CONTRACT, "company_id" => company.id, "native_effective_on" => native_effective_on.iso8601,
+          "checks" => checks, "incomplete" => false, "passed" => checks.all? { |check| check.fetch("passed") } }
+      end
+
+      def obligation_key_valid?(key)
+        match = OBLIGATION_PATTERN.match(key)
+        return false unless match
+
+        kind, id = match.captures
+        return RECORD_ID_PATTERN.match?(id) if OBLIGATION_KINDS.include?(kind)
+
+        # Synthetic obligations exist only while a rehearsal is running.
+        kind == REHEARSAL_KIND && Isolation.active?
       end
 
       def parse_date!(value)
@@ -300,20 +429,32 @@ module Timekeeping
         if entries.any?
           raise Refusal.new("evidence_conflict") unless entries.first.metadata["request_fingerprint"] == request.fingerprint
 
-          completed = entries.any? { |entry| entry.action == COMPLETED_ACTION }
-          return Decision.new(allowed: true, verdict: completed ? :replay : :resume, code: nil)
+          if entries.any? { |entry| entry.action == COMPLETED_ACTION }
+            return Decision.new(allowed: true, verdict: :replay, code: nil)
+          end
+
+          check_payment!(request, obligation)
+          return Decision.new(allowed: true, verdict: :resume, code: nil)
         end
 
-        if request.action_type == "correction" &&
-            (obligation[:settled] || live_correction_keys(request.target_obligation_key).any?)
-          raise Refusal.new("duplicate_payment_blocked")
-        end
-
+        check_payment!(request, obligation)
         Decision.new(allowed: true, verdict: :proceed, code: nil)
       end
 
+      # A correction (new or resumed) may run only while its payment is
+      # neither retired nor shadowed by another live one, and the obligation
+      # is not already settled.
+      def check_payment!(request, obligation)
+        return unless request.action_type == "correction"
+
+        state = payment_state(request.target_obligation_key)
+        own = self.class.key_digest(request.idempotency_key)
+        raise Refusal.new("payment_retired") if state[:retired].include?(own)
+        raise Refusal.new("duplicate_payment_blocked") if obligation[:settled] || (state[:live] - [ own ]).any?
+      end
+
       # A known obligation must exist in this company and cover exactly the
-      # declared period. Anything else is tracked by the ledger alone.
+      # declared period; the declared dates are never trusted on their own.
       def obligation_for!(request)
         kind, id = OBLIGATION_PATTERN.match(request.target_obligation_key).captures
         case kind
@@ -339,20 +480,23 @@ module Timekeeping
         raise Refusal.new("prior_period_scope_required") unless period.end_date < native_effective_on
       end
 
-      # Idempotency keys whose correction is still the live payment: started
-      # (in flight) or completed, and not yet retired by a completed
-      # cancellation.
-      def live_correction_keys(obligation_key)
+      # Per obligation, from the append-only ledger: payment keys that are
+      # live (started and not retired) and keys that are retired for good.
+      # A completed cancellation retires exactly the key it names.
+      def payment_state(obligation_key)
         live = []
+        retired = []
         ledger_scope.where("metadata ->> 'target_obligation_key' = ?", obligation_key).oldest_first.each do |entry|
-          action = entry.metadata["action_type"]
-          if action == "correction" && entry.action == STARTED_ACTION
-            live |= [ entry.metadata["idempotency_key"] ]
-          elsif action == "cancellation" && entry.action == COMPLETED_ACTION
-            live = []
+          meta = entry.metadata
+          if meta["action_type"] == "correction" && entry.action == STARTED_ACTION
+            live |= [ meta["idempotency_key_sha256"] ] unless retired.include?(meta["idempotency_key_sha256"])
+          elsif meta["action_type"] == "cancellation" && entry.action == COMPLETED_ACTION
+            target = meta["target_payment_key_sha256"]
+            live -= [ target ]
+            retired |= [ target ]
           end
         end
-        live
+        { live: live, retired: retired }
       end
 
       def ledger_scope
@@ -360,7 +504,7 @@ module Timekeeping
       end
 
       def key_entries(idempotency_key)
-        ledger_scope.where("metadata ->> 'idempotency_key' = ?", idempotency_key).oldest_first.to_a
+        ledger_scope.where("metadata ->> 'idempotency_key_sha256' = ?", self.class.key_digest(idempotency_key)).oldest_first.to_a
       end
 
       def replayed(request)
@@ -371,36 +515,64 @@ module Timekeeping
           started_entry_id: started.id, completed_entry_id: completed.id)
       end
 
-      # One lock per obligation (so two keys can't both pass the duplicate
+      # One lock per obligation (so two keys can't both pass the payment
       # check) and one per key (so a repeat waits for the first run), in a
       # fixed order.
       def lock!(request)
-        [ request.target_obligation_key, request.idempotency_key ].each do |name|
+        [ request.target_obligation_key, self.class.key_digest(request.idempotency_key) ].each do |name|
           ActiveRecord::Base.connection.execute(
             ActiveRecord::Base.sanitize_sql_array([ "SELECT pg_advisory_xact_lock(?, hashtext(?))", ADVISORY_LOCK_NAMESPACE, "#{company.id}:#{name}" ])
           )
         end
       end
 
+      # Only allowlisted structured fields survive. Anything else is refused
+      # rather than stored, so free text can never reach the ledger.
       def normalize_outcome(outcome)
         raise ArgumentError, "The late legacy work must return a Hash outcome" unless outcome.is_a?(Hash)
+        raise Refusal.new("invalid_request") if outcome.empty? || outcome.size > OUTCOME_MAX_KEYS
 
-        normalized = JSON.parse(JSON.generate(outcome))
-        raise Refusal.new("invalid_request") if JSON.generate(normalized).bytesize > OUTCOME_MAX_BYTES
+        outcome.each_with_object({}) do |(key, value), clean|
+          name = key.to_s
+          normalized = OUTCOME_KEY_PATTERN.match?(name) ? outcome_value(name, value) : nil
+          raise Refusal.new("invalid_request") if normalized.nil? || clean.key?(name)
 
-        normalized
+          clean[name] = normalized
+        end
       end
 
+      def outcome_value(name, value)
+        case name
+        when "status" then value if OUTCOME_STATUSES.include?(value)
+        when /_id\z/ then value.to_i if (value.is_a?(Integer) || value.is_a?(String)) && RECORD_ID_PATTERN.match?(value.to_s)
+        when /_sha256\z/ then value if value.is_a?(String) && SHA256_PATTERN.match?(value)
+        when /_count\z/ then value if value.is_a?(Integer) && value.between?(0, 1_000_000_000)
+        when /_total\z/ then outcome_total(value)
+        when /_code\z/ then value if value.is_a?(String) && OUTCOME_CODE_PATTERN.match?(value)
+        end
+      end
+
+      def outcome_total(value)
+        text = case value
+        when BigDecimal then value.to_s("F")
+        when Integer then value.to_s
+        when String then value
+        end
+        text if text && OUTCOME_TOTAL_PATTERN.match?(text)
+      end
+
+      # Digests, IDs, dates and closed codes only.
       def record_ledger!(action, request, extra)
         AuditLog.record!(
           actor: AuditActor.system_job(ACTOR_NAME), user: nil, organization_id: company.organization_id, company_id: company.id,
           action: action, record_type: LEDGER_RECORD_TYPE, record_id: nil, event_category: "payroll",
           metadata: {
-            "idempotency_key" => request.idempotency_key, "action_type" => request.action_type,
+            "idempotency_key_sha256" => self.class.key_digest(request.idempotency_key), "action_type" => request.action_type,
             "target_obligation_key" => request.target_obligation_key, "period_start" => request.period_start.iso8601,
             "period_end" => request.period_end.iso8601, "evidence_sha256" => request.evidence_sha256,
-            "request_fingerprint" => request.fingerprint, "native_effective_on" => native_effective_on.iso8601
-          }.merge(extra)
+            "request_fingerprint" => request.fingerprint, "native_effective_on" => native_effective_on.iso8601,
+            "target_payment_key_sha256" => (self.class.key_digest(request.target_payment_idempotency_key) if request.target_payment_idempotency_key)
+          }.compact.merge(extra)
         )
       end
 
@@ -410,10 +582,14 @@ module Timekeeping
         Digest::SHA256.hexdigest("cutover-continuity-rehearsal:#{company.id}:#{native_effective_on.iso8601}:#{label}")
       end
 
-      def rehearsal_request(action, label, obligation:, evidence: label, period_end: native_effective_on - 1)
-        build_request(action_type: action, target_obligation_key: "rehearsal:#{digest(obligation)[0, 16]}",
-          period_start: period_end - 13, period_end: period_end, idempotency_key: "rehearse-#{digest(label)[0, 24]}",
-          evidence_sha256: digest("evidence-#{evidence}"))
+      def rehearsal_key(label)
+        "rehearse-#{digest(label)[0, 24]}"
+      end
+
+      def rehearsal_request(action, label, obligation:, evidence: label, period_end: native_effective_on - 1, cancels: nil)
+        build_request(action_type: action, target_obligation_key: "#{REHEARSAL_KIND}:#{digest(obligation)[0, 16]}",
+          period_start: period_end - 13, period_end: period_end, idempotency_key: rehearsal_key(label),
+          evidence_sha256: digest("evidence-#{evidence}"), target_payment_idempotency_key: (rehearsal_key(cancels) if cancels))
       end
 
       def refusal_code
@@ -423,11 +599,10 @@ module Timekeeping
         refusal.code
       end
 
-      def run_rehearsal_checks
-        checks = []
+      def run_rehearsal_checks(checks)
         clock_before = @clock_probe.call(company)
         runs = Hash.new(0)
-        work = ->(label) { ->(_request) { runs[label] += 1; { "applied" => label, "count" => runs[label] } } }
+        work = ->(label) { ->(_request) { runs[label] += 1; { "status" => "applied", "applied_count" => runs[label] } } }
 
         # Correction, then an identical repeat that must not run the work again.
         correction = rehearsal_request("correction", "correction-1", obligation: "o1")
@@ -462,8 +637,9 @@ module Timekeeping
         checks << check("conflicting_retry_refused", code == "evidence_conflict" && runs["conflict"].zero? &&
           ledger_summary(correction.idempotency_key) == before, "code" => code)
 
-        # Cancellation and receipt, then one replacement and a duplicate.
-        cancellation = process!(rehearsal_request("cancellation", "cancellation-1", obligation: "o1"), &work.call("cancellation-1"))
+        # Cancellation (of one named payment) and receipt, then one replacement and a duplicate.
+        cancellation = process!(rehearsal_request("cancellation", "cancellation-1", obligation: "o1", cancels: "correction-1"),
+          &work.call("cancellation-1"))
         receipt = process!(rehearsal_request("receipt", "receipt-1", obligation: "o1"), &work.call("receipt-1"))
         checks << check("cancellation_and_receipt_prior_period", cancellation.status == :completed && receipt.status == :completed)
         replacement = process!(rehearsal_request("correction", "correction-3", obligation: "o1"), &work.call("correction-3"))
@@ -473,10 +649,24 @@ module Timekeeping
           duplicate == "duplicate_payment_blocked" && runs["correction-4"].zero? && runs["correction-5"].zero?,
           "replacement_after_cancellation" => replacement.status.to_s, "second_live_payment" => second, "second_key_same_obligation" => duplicate)
 
+        # An interrupted payment that was cancelled and replaced can't be resumed.
+        stale = rehearsal_request("correction", "correction-6", obligation: "o4")
+        begin
+          process!(stale) { raise IOError, "simulated interruption" }
+        rescue IOError
+          nil
+        end
+        process!(rehearsal_request("cancellation", "cancellation-2", obligation: "o4", cancels: "correction-6"), &work.call("cancellation-2"))
+        process!(rehearsal_request("correction", "correction-7", obligation: "o4"), &work.call("correction-7"))
+        retired = refusal_code { process!(stale, &work.call("correction-6")) }
+        checks << check("retired_payment_not_resumed", retired == "payment_retired" && runs["correction-6"].zero? &&
+          ledger_summary(stale.idempotency_key) == { started: 1, completed: 0 }, "code" => retired)
+
         # Boundary: on, across and after native_effective_on, for every action.
         codes = ACTION_TYPES.flat_map do |action|
           [ native_effective_on, native_effective_on + 6, native_effective_on - 1 ].map do |period_end|
-            verdict = evaluate(rehearsal_request(action, "scope-#{action}-#{period_end}", obligation: "scope", period_end: period_end))
+            verdict = evaluate(rehearsal_request(action, "scope-#{action}-#{period_end}", obligation: "scope", period_end: period_end,
+              cancels: ("correction-1" if action == "cancellation")))
             verdict.code || "allowed"
           end
         end
@@ -489,7 +679,8 @@ module Timekeeping
         reopen_code = refusal_code { simulated.process!(reopen, &work.call("reopen")) }
         checks << check("legacy_clock_not_reopened", clock_before == @clock_probe.call(company) && reopen_code == "legacy_clock_reopen_forbidden" &&
           ledger_summary(reopen.idempotency_key) == { started: 1, completed: 0 }, "simulated_reopen" => reopen_code)
-        checks
+      rescue StandardError => error
+        checks << { "key" => "rehearsal_error", "passed" => false, "detail" => { "error_class" => error.class.name } }
       end
 
       def counter_probe
