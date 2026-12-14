@@ -405,6 +405,7 @@ jobs:
     # The public lane alone takes 8-11 minutes and the iPhone WebKit lane (incl. the
     # phone-width no-sideways-scroll checks) 2-3 more; the step timeouts below are the
     # real bounds, this is the backstop (pull 8 + public 18 + WebKit 10 + setup).
+    # The run steps `exec` the wrapper so the runner's cancel signal reaches its trap.
     timeout-minutes: 40
     env:
       PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.61.1-noble
@@ -429,14 +430,14 @@ jobs:
         run: bash ../.github/scripts/pull-playwright-image.sh "$PLAYWRIGHT_IMAGE"
       - name: Public and employee mobile Chromium E2E
         timeout-minutes: 18
-        run: bash ../.github/scripts/run-in-playwright-container.sh --env VITE_AUTH_ENABLED --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:public
+        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env VITE_AUTH_ENABLED --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:public
         env:
           VITE_AUTH_ENABLED: "false"
           VITE_CLERK_PUBLISHABLE_KEY: ""
           E2E_GLOBAL_TIMEOUT_MS: "960000"
       - name: Employee mobile WebKit E2E
         timeout-minutes: 10
-        run: bash ../.github/scripts/run-in-playwright-container.sh --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:employee-webkit
+        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:employee-webkit
         env:
           VITE_CLERK_PUBLISHABLE_KEY: ""
           E2E_GLOBAL_TIMEOUT_MS: "480000"
@@ -504,7 +505,7 @@ jobs:
         run: bash ../.github/scripts/pull-playwright-image.sh "$PLAYWRIGHT_IMAGE"
       - name: Kiosk E2E
         timeout-minutes: 20
-        run: bash ../.github/scripts/run-in-playwright-container.sh --env E2E_KIOSK_ONLY --env VITE_AUTH_ENABLED --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npx playwright test --project="${{ matrix.project }}" --shard="${{ matrix.shard }}"
+        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env E2E_KIOSK_ONLY --env VITE_AUTH_ENABLED --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npx playwright test --project="${{ matrix.project }}" --shard="${{ matrix.shard }}"
         env:
           E2E_KIOSK_ONLY: "1"
           VITE_AUTH_ENABLED: "false"

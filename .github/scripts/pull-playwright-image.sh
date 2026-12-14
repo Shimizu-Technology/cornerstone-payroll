@@ -12,6 +12,12 @@ attempts="${PULL_ATTEMPTS:-3}"
 attempt_timeout="${PULL_ATTEMPT_TIMEOUT_SECONDS:-120}"
 backoff="${PULL_BACKOFF_SECONDS:-5}"
 
+# Positive integers; the backoff may be 0 (tests) but never negative or non-numeric.
+for setting in attempts attempt_timeout; do
+  [[ "${!setting}" =~ ^[1-9][0-9]*$ ]] || { echo "::error::$setting must be a positive integer, got '${!setting}'." >&2; exit 2; }
+done
+[[ "$backoff" =~ ^[0-9]+$ ]] || { echo "::error::backoff must be a non-negative integer, got '$backoff'." >&2; exit 2; }
+
 if docker image inspect "$image" >/dev/null 2>&1; then
   echo "Playwright image already present on this runner: $image"
   exit 0

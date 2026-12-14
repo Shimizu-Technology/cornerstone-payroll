@@ -24,7 +24,8 @@ const kioskUse = { baseURL: externalBaseUrl ? undefined : employeeBaseUrl, video
 const kioskTimeout = 60_000;
 // CI's E2E steps set E2E_GLOBAL_TIMEOUT_MS a little under their step timeout, so a hung run
 // stops with Playwright's own report and artifacts instead of the job kill. 0 = no limit.
-const globalTimeout = Number(process.env.E2E_GLOBAL_TIMEOUT_MS) || 0;
+const parsedGlobalTimeout = Number(process.env.E2E_GLOBAL_TIMEOUT_MS);
+const globalTimeout = Number.isFinite(parsedGlobalTimeout) && parsedGlobalTimeout > 0 ? parsedGlobalTimeout : 0;
 
 export default defineConfig({
   testDir: './e2e',

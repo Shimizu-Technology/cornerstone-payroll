@@ -10,10 +10,14 @@
 set -euo pipefail
 
 image="${PLAYWRIGHT_IMAGE:?PLAYWRIGHT_IMAGE required}"
-forward=(CI GITHUB_ACTIONS)
+forward=(CI GITHUB_ACTIONS GITHUB_WORKSPACE)
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --env) forward+=("${2:?--env needs a variable name}"); shift 2 ;;
+    --env)
+      [[ "${2:-}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "--env needs a valid variable name, got '${2:-}'" >&2; exit 2; }
+      forward+=("$2")
+      shift 2
+      ;;
     --) shift; break ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -22,7 +26,8 @@ done
 
 workdir="$PWD"
 workspace="${GITHUB_WORKSPACE:-$(git rev-parse --show-toplevel)}"
-node_root="$(dirname "$(dirname "$(readlink -f "$(command -v node)")")")"
+node_bin="$(command -v node)" || { echo "::error::node not found on PATH; run actions/setup-node first." >&2; exit 1; }
+node_root="$(dirname "$(dirname "$(readlink -f "$node_bin")")")"
 case "$node_root" in
   / | /usr | /usr/local | /opt | /bin)
     echo "::error::Refusing to mount system Node root '$node_root'; run actions/setup-node first." >&2
@@ -38,15 +43,21 @@ for var in "${forward[@]}"; do
   fi
 done
 
-cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
+docker_pid=""
+cleanup() {
+  if [[ -n "$docker_pid" ]]; then kill "$docker_pid" 2>/dev/null || true; fi
+  docker rm -f "$name" >/dev/null 2>&1 || true
+}
 trap cleanup EXIT
 trap 'cleanup; exit 143' TERM INT
 
-# Backgrounded so a runner timeout or cancel reaches the trap and removes the container.
+# Backgrounded so a runner timeout or cancel reaches the trap, which stops the client and
+# removes the container. The workflow steps `exec` this script so the signal arrives here.
 docker run --rm --init --ipc=host --name "$name" \
   --user "$(id -u):$(id -g)" \
   --tmpfs /tmp/playwright-home:rw,exec,mode=1777 \
   -v "$workspace:$workspace" -v "$node_root:$node_root:ro" -w "$workdir" \
   "${env_args[@]}" "$image" \
   bash -c 'export PATH="$PW_NODE_ROOT/bin:$PATH"; exec "$@"' playwright-run "$@" &
-wait "$!"
+docker_pid=$!
+wait "$docker_pid"

@@ -954,6 +954,7 @@ class PlaywrightContainerScriptsTest(unittest.TestCase):
                 GITHUB_WORKSPACE=str(tmp_path),
                 VITE_CLERK_PUBLISHABLE_KEY="",
             )
+            env.pop("GITHUB_ACTIONS", None)
             result = subprocess.run(
                 ["bash", str(self.RUN), "--env", "VITE_CLERK_PUBLISHABLE_KEY", "--", "npm", "run", "x"],
                 capture_output=True, text=True, env=env, cwd=tmp,
@@ -963,10 +964,32 @@ class PlaywrightContainerScriptsTest(unittest.TestCase):
             self.assertIn("--ipc=host", args)
             self.assertIn(f"{os.getuid()}:{os.getgid()}", args)
             self.assertIn("VITE_CLERK_PUBLISHABLE_KEY=", args)
+            self.assertIn(f"GITHUB_WORKSPACE={tmp_path}", args)
             self.assertTrue(any(a.startswith(f"{node_root.resolve()}:") and a.endswith(":ro") for a in args), args)
             at = args.index("playwright-run")
             self.assertEqual(args[at + 1:at + 4], ["npm", "run", "x"])
             self.assertIn("rm", args)
+
+
+    def test_run_rejects_a_bad_env_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._stub_docker(Path(tmp), "exit 0\n")
+            env["PLAYWRIGHT_IMAGE"] = "img:1"
+            result = subprocess.run(
+                ["bash", str(self.RUN), "--env", "BAD-NAME=1", "--", "true"],
+                capture_output=True, text=True, env=env, cwd=tmp,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("valid variable name", result.stderr)
+
+    def test_pull_rejects_non_integer_settings(self):
+        for name, value in (("PULL_ATTEMPTS", "0"), ("PULL_ATTEMPT_TIMEOUT_SECONDS", "-5"), ("PULL_BACKOFF_SECONDS", "x")):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                env = self._stub_docker(Path(tmp), "exit 1\n")
+                env[name] = value
+                result = subprocess.run(["bash", str(self.PULL), "img:1"], capture_output=True, text=True, env=env)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("::error::", result.stderr)
 
 
 class OperatorArtifactSafetyFastPathTest(unittest.TestCase):
@@ -1164,6 +1187,11 @@ class QualityWorkflowInvariantsTest(unittest.TestCase):
                     f"{job_id}: {step['name']} globalTimeout must fire before the step timeout",
                 )
                 self.assertIn("--env E2E_GLOBAL_TIMEOUT_MS", step["run"])
+                # `exec` hands the runner's cancel signal to the wrapper's cleanup trap.
+                self.assertTrue(
+                    step["run"].startswith("exec bash ../.github/scripts/run-in-playwright-container.sh"),
+                    f"{job_id}: {step['name']} must exec the wrapper",
+                )
             self.assertLess(
                 sum(step["timeout-minutes"] for step in pulls + runs), job["timeout-minutes"], job_id
             )
