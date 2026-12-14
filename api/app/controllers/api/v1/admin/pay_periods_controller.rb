@@ -260,6 +260,7 @@ module Api
               @pay_period.save!
               payday_guard.record_confirmation!(actor: current_user)
               dates_changed = start_date_was != @pay_period.start_date || end_date_was != @pay_period.end_date || pay_date_was != @pay_period.pay_date
+              refuse_stranded_certified_hours! if start_date_was != @pay_period.start_date || end_date_was != @pay_period.end_date
 
               inputs_changed = @pay_period.previous_changes.keys.intersect?(PayrollReview::CalculationSnapshot::PAY_PERIOD_FIELDS)
               if !was_draft && (dates_changed || inputs_changed)
@@ -272,6 +273,8 @@ module Api
             render json: { error: e.message, errors: [ e.message ], payday_decision: e.decision.as_json }, status: :unprocessable_entity
           rescue ActiveRecord::RecordInvalid
             render json: { errors: @pay_period.errors.full_messages }, status: :unprocessable_entity
+          rescue CertifiedPayroll::CalculationError => e
+            render json: { error: e.message, errors: [ e.message ] }, status: :unprocessable_entity
           end
         end
 
@@ -2055,6 +2058,15 @@ module Api
           end
         end
 
+        # An early refusal (docs/certified-payroll/CALCULATION_DESIGN.md §5.6):
+        # new dates may not strand a certified entry or break a covered
+        # layer's weekly-pay rule. FinalGate F2 blocks approval anyway.
+        def refuse_stranded_certified_hours!
+          entries = CertifiedPayrollTimeEntry.where(company_id: @pay_period.company_id, pay_period_id: @pay_period.id).in_day_order.includes(:project).to_a
+          problem = CertifiedPayroll::FinalGate.period_problem(entries, start_date: @pay_period.start_date, end_date: @pay_period.end_date)
+          raise CertifiedPayroll::CalculationError, problem if problem
+        end
+
         def apply_wage_rate_hours(payroll_item, wage_rate_hours, employee)
           unless employee.payroll_compensation_on(@pay_period.end_date).hourly_pay_basis? || payroll_item.timekeeping_source == "correction_reference"
             raise ArgumentError, "This employee now uses salary or flat-fee pay. Reload the worksheet and review the current pay setup before calculating; hourly rate entries were not applied."
@@ -2062,8 +2074,11 @@ module Api
           payroll_item.wage_rate_hours = PayrollWageRateInput.normalize(payroll_item: payroll_item, entries: wage_rate_hours)
           entries = payroll_item.wage_rate_hours
 
-          payroll_item.hours_worked = entries.sum { |entry| entry["regular_hours"].to_f }
-          payroll_item.overtime_hours = entries.sum { |entry| entry["overtime_hours"].to_f }
+          # A certified paycheck's scalar hours come from certified lines (CALCULATION_DESIGN.md §1.4 step 2).
+          unless payroll_item.certified_calculated_at.present?
+            payroll_item.hours_worked = entries.sum { |entry| entry["regular_hours"].to_f }
+            payroll_item.overtime_hours = entries.sum { |entry| entry["overtime_hours"].to_f }
+          end
           payroll_item.holiday_hours = entries.sum { |entry| entry["holiday_hours"].to_f }
           payroll_item.pto_hours = entries.sum { |entry| entry["pto_hours"].to_f }
 

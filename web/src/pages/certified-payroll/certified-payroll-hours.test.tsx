@@ -39,7 +39,7 @@ function entry(overrides: Partial<CertifiedTimeEntry>): CertifiedTimeEntry {
   return {
     id: 1, employee_id: 5, work_date: '2026-06-08', workweek_started_on: '2026-06-07', sequence_in_day: 1, start_time: null,
     started_at: null, project_id: PROJECT, project_code: 'PROJ-A', classification_id: LABORER, classification_name: 'Laborer: Common or General',
-    hours_worked: '8', source_type: 'manual_entry', ...overrides,
+    employee_wage_rate_id: null, hours_worked: '8', source_type: 'manual_entry', ...overrides,
   };
 }
 
@@ -61,7 +61,7 @@ function screenData(overrides: Partial<CertifiedHoursResponse> = {}): CertifiedH
     pay_periods: [payPeriod()],
     pay_period: payPeriod(),
     workweek: { starts_on_weekday: 0, timezone: 'Pacific/Guam' },
-    employees: [{ id: 5, name: 'Joaquin Cruz', employment_type: 'hourly' }, { id: 6, name: 'Ana Reyes', employment_type: 'hourly' }],
+    employees: [{ id: 5, name: 'Joaquin Cruz', employment_type: 'hourly', wage_rates: [] }, { id: 6, name: 'Ana Reyes', employment_type: 'hourly', wage_rates: [] }],
     projects: [{ id: PROJECT, code: 'PROJ-A', name: 'Project A', status: 'active' }],
     classifications: [
       { id: CARPENTER, code: 'CARP', name: 'Carpenter (Form Work Only)', status: 'active' },
@@ -69,6 +69,7 @@ function screenData(overrides: Partial<CertifiedHoursResponse> = {}): CertifiedH
     ],
     entries: [],
     warnings: [],
+    schedule_alignment_warning: null,
     ...overrides,
   };
 }
@@ -122,10 +123,46 @@ describe('certified hours screen', () => {
         pay_period_id: 9, employee_id: 5,
         entries: j2Entries.map((saved) => ({
           work_date: saved.work_date, sequence_in_day: saved.sequence_in_day, start_time: saved.start_time,
-          project_id: saved.project_id, classification_id: saved.classification_id, hours_worked: saved.hours_worked,
+          project_id: saved.project_id, classification_id: saved.classification_id, employee_wage_rate_id: null,
+          hours_worked: saved.hours_worked,
         })),
       });
       expect(await screen.findByText('Saved hours for Joaquin Cruz.')).toBeTruthy();
+    });
+
+    // CALCULATION_DESIGN.md §1.5: a worker with more than one pay rate names the one each line is paid at.
+    it('offers the worker\'s pay rates on each line, reloads the saved choice and sends it back', async () => {
+      const wageRates = [
+        { id: 31, label: 'Shop', rate: '15.0', active: true, is_primary: true },
+        { id: 32, label: 'Field', rate: '22.0', active: true, is_primary: false },
+      ];
+      const saved = [entry({ id: 1, work_date: '2026-06-08', employee_wage_rate_id: 32 })];
+      vi.mocked(api.get).mockResolvedValue(screenData({
+        entries: saved,
+        employees: [{ id: 5, name: 'Joaquin Cruz', employment_type: 'hourly', wage_rates: wageRates }],
+      }));
+      const user = userEvent.setup();
+      renderHours();
+
+      await user.click(await screen.findByRole('button', { name: 'Edit hours for Joaquin Cruz' }));
+      const rate = screen.getByLabelText('Mon, Jun 8 line 1 pay rate');
+      expect(rate).toHaveProperty('value', '32');
+      await user.selectOptions(rate, '31');
+
+      vi.mocked(api.put).mockResolvedValue(screenData({ entries: saved }));
+      await user.click(screen.getByRole('button', { name: 'Save hours for Joaquin Cruz' }));
+      await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(api.put).mock.calls[0][1]).toMatchObject({
+        entries: [{ work_date: '2026-06-08', employee_wage_rate_id: 31, hours_worked: '8' }],
+      });
+    });
+
+    it('shows the pay schedule alignment warning as a banner', async () => {
+      vi.mocked(api.get).mockResolvedValue(screenData({
+        schedule_alignment_warning: 'Covered work needs a weekly pay schedule aligned to the workweek. These pay periods split a workweek, so certified hours in the split weeks can\'t be approved: Jun 1–Jun 15.',
+      }));
+      renderHours();
+      expect(await screen.findByText(/These pay periods split a workweek/)).toBeTruthy();
     });
 
     it('enters a split day line by line, numbers each day in grid order, and can reorder within the day', async () => {
@@ -155,9 +192,9 @@ describe('certified hours screen', () => {
       await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
       expect(vi.mocked(api.put).mock.calls[0][1]).toEqual({
         pay_period_id: 9, employee_id: 5, entries: [
-          { work_date: '2026-06-08', sequence_in_day: 1, start_time: null, project_id: null, classification_id: null, hours_worked: '10' },
-          { work_date: '2026-06-10', sequence_in_day: 1, start_time: null, project_id: PROJECT, classification_id: LABORER, hours_worked: '4' },
-          { work_date: '2026-06-10', sequence_in_day: 2, start_time: null, project_id: PROJECT, classification_id: CARPENTER, hours_worked: '4' },
+          { work_date: '2026-06-08', sequence_in_day: 1, start_time: null, project_id: null, classification_id: null, employee_wage_rate_id: null, hours_worked: '10' },
+          { work_date: '2026-06-10', sequence_in_day: 1, start_time: null, project_id: PROJECT, classification_id: LABORER, employee_wage_rate_id: null, hours_worked: '4' },
+          { work_date: '2026-06-10', sequence_in_day: 2, start_time: null, project_id: PROJECT, classification_id: CARPENTER, employee_wage_rate_id: null, hours_worked: '4' },
         ],
       });
     });
@@ -280,7 +317,7 @@ describe('certified hours screen', () => {
 
 describe('hours grid helpers', () => {
   const line = (key: string, work_date: string, hours: string, sequence: number | null = null): GridLine => (
-    { key, sequence, work_date, project_id: '', classification_id: '', hours, start_time: '' }
+    { key, sequence, work_date, project_id: '', classification_id: '', wage_rate_id: '', hours, start_time: '' }
   );
 
   it('lists every date of the period, including across a month end', () => {

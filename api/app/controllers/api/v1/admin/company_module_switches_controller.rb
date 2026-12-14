@@ -136,6 +136,7 @@ module Api
                 parent_label: ModuleSwitch::LABELS[parent], parent_on: parent_on,
                 required_checks: ModuleSwitch::CHECKS.fetch(key, {}),
                 activation_blocker: blocker,
+                activation_warnings: activation_warnings_for(key, practice: practice),
                 **entitlements.switch_status(key, on: on, readiness_pending: practice || !parent_on || blocker.present?),
                 note: ModuleSwitch::NOTES[key],
                 second_factor_required: ModuleSwitch::SECOND_FACTOR_KEYS.include?(key),
@@ -173,6 +174,14 @@ module Api
 
         def hr_catch_up_keys
           [ HrTaskSources::KEY, *HrComplianceTasks::KEYS ]
+        end
+
+        # Warnings shown at switch-on that don't block it: certified payroll's
+        # pay schedule alignment (docs/certified-payroll/CALCULATION_DESIGN.md §5.2).
+        def activation_warnings_for(key, practice:)
+          return [] if practice || key != ModuleSwitch::CERTIFIED_PAYROLL_KEY
+
+          [ CertifiedPayroll::ScheduleAlignment.warning(@module_company) ].compact
         end
 
         def activation_blocker_for(key, practice:, w4_readiness:)

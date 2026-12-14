@@ -104,6 +104,7 @@ export function CertifiedPayrollHours() {
               </Select>
             </div>
             {period.locked_message && <Alert tone="info">{period.locked_message}</Alert>}
+            {data.schedule_alignment_warning && <Alert tone="warning">{data.schedule_alignment_warning}</Alert>}
 
             <Card>
               <CardHeader>

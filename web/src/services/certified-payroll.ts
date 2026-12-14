@@ -226,6 +226,8 @@ export interface CertifiedTimeEntry {
   project_code: string | null;
   classification_id: number | null;
   classification_name: string | null;
+  /** The employee's pay rate these hours are paid at; null for their single active rate or hourly rate. */
+  employee_wage_rate_id: number | null;
   hours_worked: string;
   source_type: 'native_timekeeping' | 'foreman_sheet' | 'manual_entry' | 'csv_import' | 'external_time_tracking';
 }
@@ -242,12 +244,23 @@ export interface CertifiedHoursResponse {
   pay_periods: HoursPayPeriod[];
   pay_period: HoursPayPeriod | null;
   workweek: { starts_on_weekday: number; timezone: string } | null;
-  employees: { id: number; name: string; employment_type: string }[];
+  employees: { id: number; name: string; employment_type: string; wage_rates: HoursWageRate[] }[];
   projects: HoursChoice[];
   classifications: HoursChoice[];
   entries: CertifiedTimeEntry[];
   /** A missing rate doesn't stop a save; it blocks approval later. */
   warnings: { entry_id: number; message: string }[];
+  /** Pay periods that split a workweek, which certified hours can't be approved on (null when aligned). */
+  schedule_alignment_warning: string | null;
+}
+
+/** One of an employee's pay rates a line of certified hours can name. */
+export interface HoursWageRate {
+  id: number;
+  label: string;
+  rate: string | null;
+  active: boolean;
+  is_primary: boolean;
 }
 
 /** One grid line as sent: sequence_in_day is its place among that day's lines. */
@@ -257,6 +270,7 @@ export interface CertifiedTimeEntryInput {
   start_time: string | null;
   project_id: number | null;
   classification_id: number | null;
+  employee_wage_rate_id: number | null;
   hours_worked: string;
 }
 

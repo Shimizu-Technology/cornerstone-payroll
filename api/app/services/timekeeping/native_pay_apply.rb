@@ -329,6 +329,13 @@ module Timekeeping
       name = row["employee_name"]
       hours = row["compensable_hours"].to_h
       pay = row["pay_preview"].to_h
+      # docs/certified-payroll/CALCULATION_DESIGN.md §1.4 step 7: native clock
+      # time and certified hours can't share a paycheck yet. Entries are found
+      # by run and employee, so a run with no paycheck yet is caught too.
+      if item&.certified_calculated_at.present? ||
+          CertifiedPayrollTimeEntry.where(pay_period_id: @pay_period.id, employee_id: employee.id).exists?
+        return [ "certified_hours", "#{name} has certified hours on this payroll. Native and certified hours can't be combined yet." ]
+      end
       unless row.dig("review_disposition", "all_days_approved") && hours["allocation_complete"]
         return [ "incomplete_workweek", "#{name}'s regular and overtime split is not complete. " \
           "#{pay['suppression_reason'] || 'Confirm the workweek and work profile first.'}" ]
