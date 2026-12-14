@@ -76,6 +76,9 @@ class StaffRolePolicy
     approve_release_notes: %w[super_admin],
     # Read the shared Employee app legal text; only manage_platform changes it.
     view_employee_legal_text: %w[super_admin org_admin],
+    # External workforce history snapshots and worker identity decisions
+    # (p3.12): firm admins only, never managers, accountants or supervisors.
+    manage_external_workforce_history: %w[super_admin org_admin admin],
     manage_platform: %w[super_admin]
   }.freeze
 
@@ -120,11 +123,13 @@ class StaffRolePolicy
     manage_release_notes: "Only organization or platform admins can manage release notes",
     approve_release_notes: "Only super admins can approve client-facing release notes",
     view_employee_legal_text: "Only an administrator can view the employee app legal text.",
+    manage_external_workforce_history: "Firm admin access required for external workforce history",
     manage_platform: "Super admin access required"
   }.freeze
 
   CONTROLLER_CAPABILITIES = {
     "api/v1/admin/employee_legal_texts" => :view_employee_legal_text,
+    "api/v1/admin/external_workforce_history" => :manage_external_workforce_history,
     "api/v1/admin/overrides_report" => :manage_client_administration,
     "api/v1/admin/payroll_entry_resolutions" => :payroll_operations,
     "api/v1/admin/payroll_standing_changes" => :manage_client_configuration,
