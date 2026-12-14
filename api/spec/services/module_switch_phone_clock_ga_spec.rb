@@ -354,7 +354,7 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
     end
   end
 
-  describe "reading several keys in one query" do
+  describe "reading several keys from one read" do
     let(:full_checks) do
       described_class::CHECKS.fetch(key).map { |check_key, label| { "key" => check_key, "label" => label, "result" => "Confirmed" } }
     end
@@ -363,26 +363,98 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
       CompanyModuleSwitch.create!(company: target, key: switch_key, turned_on_at: 1.day.ago, turned_on_by: actor, checks: checks)
     end
 
-    it "answers exactly as #on? does for a proper row, a pre-GA row, no row and another key, from one read" do
-      proper = create(:company, organization: organization, payroll_environment: "live")
-      pre_ga = create(:company, organization: organization, payroll_environment: "live")
-      none = create(:company, organization: organization, payroll_environment: "live")
+    def live_company
+      create(:company, organization: organization, payroll_environment: "live")
+    end
+
+    def waiver_checks
+      full_checks + [ { "key" => described_class::REHEARSAL_WAIVER_CHECK_KEY, "label" => "Waived", "result" => "Waived for the rehearsal" } ]
+    end
+
+    # Every key asked about must answer the same through one read as through #on?, errors included.
+    def expect_parity(target, keys = [ key, described_class::FIRM_OPS_KEY, "hr.checklists", "no.such.key" ])
+      activations = described_class.open_activations(target)
+      keys.each do |switch_key|
+        expected = begin
+          described_class.on?(target, switch_key)
+        rescue described_class::Invalid
+          :invalid
+        end
+        actual = begin
+          described_class.on_among?(target, switch_key, activations)
+        rescue described_class::Invalid
+          :invalid
+        end
+        expect(actual).to eq(expected), "#{target&.id.inspect} #{switch_key}"
+      end
+    end
+
+    it "answers exactly as #on? does for a proper row, a pre-GA row, no row, a demo company and another key" do
+      proper = live_company
+      pre_ga = live_company
+      none = live_company
       demo = create_live_demo_company(organization: organization)
       open_row(proper, full_checks)
       open_row(proper, [], switch_key: described_class::FIRM_OPS_KEY)
       open_row(pre_ga, [])
       open_row(demo, [])
 
-      [ proper, pre_ga, none, demo ].each do |target|
-        activations = described_class.open_activations(target)
-        [ key, described_class::FIRM_OPS_KEY, "hr.checklists" ].each do |switch_key|
-          expect(described_class.on_among?(target, switch_key, activations)).to eq(described_class.on?(target, switch_key)), "#{target.id} #{switch_key}"
-        end
-      end
-      activations = described_class.open_activations(proper)
-      expect(described_class.on_among?(proper, key, activations)).to be(true)
+      [ proper, pre_ga, none, demo ].each { |target| expect_parity(target) }
+      expect(described_class.on_among?(proper, key, described_class.open_activations(proper))).to be(true)
       expect(described_class.on_among?(pre_ga, key, described_class.open_activations(pre_ga))).to be(false)
-      expect { described_class.on_among?(proper, "no.such.key", activations) }.to raise_error(described_class::Invalid)
+      expect { described_class.on_among?(proper, "no.such.key", described_class.open_activations(proper)) }.to raise_error(described_class::Invalid)
+    end
+
+    it "answers false for a missing company or a practice copy before it looks at the key, like #on?" do
+      expect(described_class.open_activations(nil)).to eq({})
+      expect(described_class.on_among?(nil, key, {})).to be(false)
+      expect(described_class.on_among?(nil, "no.such.key", {})).to be(false)
+      expect(described_class.on?(nil, "no.such.key")).to be(false)
+
+      copy = live_company
+      open_row(copy, full_checks)
+      allow(copy).to receive(:practice_copy?).and_return(true)
+      expect(described_class.open_activations(copy)).to eq({})
+      expect(described_class.on_among?(copy, key, {})).to be(false)
+      expect(described_class.on_among?(copy, "no.such.key", {})).to be(false)
+      expect_parity(copy)
+    end
+
+    it "rejects an activation that belongs to another company" do
+      mine = live_company
+      theirs = live_company
+      activation = open_row(theirs, full_checks)
+      expect(described_class.on_among?(theirs, key, { key => activation })).to be(true)
+      expect(described_class.on_among?(mine, key, { key => activation })).to be(false)
+      expect(described_class.on?(mine, key)).to be(false)
+    end
+
+    it "treats a malformed readiness result the same as #on? does" do
+      [ "\t\n", "  ", 123, true, [], {}, nil ].each do |result|
+        target = live_company
+        open_row(target, full_checks.map { |check| check["key"] == "walkthrough" ? check.merge("result" => result) : check })
+        expect(described_class.on?(target, key)).to be(false), result.inspect
+        expect_parity(target)
+      end
+    end
+
+    it "treats a rehearsal row the same as #on? does, while the rehearsal holds and after it stops" do
+      target = live_company
+      ClientProfitabilitySetting.for(organization).tap { |setting| setting.practice_company = target }.save!
+      open_row(target, waiver_checks)
+
+      allow(RehearsalDeployment).to receive(:rehearsal_time_history_allowed?).and_return(true)
+      expect(described_class.on?(target, key)).to be(true)
+      expect_parity(target)
+
+      allow(RehearsalDeployment).to receive(:rehearsal_time_history_allowed?).and_return(false)
+      expect(described_class.on?(target, key)).to be(false)
+      expect_parity(target)
+
+      allow(RehearsalDeployment).to receive(:rehearsal_time_history_allowed?).and_return(true)
+      ClientProfitabilitySetting.for(organization).tap { |setting| setting.practice_company = live_company }.save!
+      expect(described_class.on?(target, key)).to be(false)
+      expect_parity(target)
     end
   end
 

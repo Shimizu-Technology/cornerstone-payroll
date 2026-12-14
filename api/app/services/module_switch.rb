@@ -219,15 +219,19 @@ module ModuleSwitch
     # several keys (display only). Ask #on_among? about each key; it applies the same
     # rules as #on? (practice copies, go-live results, rehearsal rows) without another query.
     def open_activations(company)
+      return {} if company.nil? || company.practice_copy?
+
       CompanyModuleSwitch.open.where(company_id: company.id).index_by(&:key)
     end
 
+    # Same answer, in the same order of checks, as #on? (a missing company or a practice copy
+    # is off before the key is even looked at), for activations read by #open_activations.
     def on_among?(company, key, activations)
-      raise Invalid, "Unknown module key" unless KEYS.include?(key)
       return false unless key_allowed_for_company?(company, key)
+      raise Invalid, "Unknown module key" unless KEYS.include?(key)
 
       activation = activations[key]
-      activation.present? && !inert_activation?(company, activation)
+      activation.present? && activation.company_id == company.id && !inert_activation?(company, activation)
     end
 
     # The id of the company's open, effective activation of the key, or nil. Use this
