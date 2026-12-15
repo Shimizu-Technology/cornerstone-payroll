@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261208130000_create_external_workforce_conversion")
+require Rails.root.join("db/migrate/20261215100000_create_external_workforce_conversion")
 
 RSpec.describe CreateExternalWorkforceConversion do
   include ExternalWorkforceConversionHelpers
@@ -18,7 +18,7 @@ RSpec.describe CreateExternalWorkforceConversion do
 
   it "uses the version reserved for p3.13" do
     expect(described_class.name).to eq("CreateExternalWorkforceConversion")
-    expect(File.exist?(Rails.root.join("db/migrate/20261208130000_create_external_workforce_conversion.rb"))).to be(true)
+    expect(File.exist?(Rails.root.join("db/migrate/20261215100000_create_external_workforce_conversion.rb"))).to be(true)
   end
 
   [ false, true ].each do |enforced|
@@ -47,6 +47,15 @@ RSpec.describe CreateExternalWorkforceConversion do
         expect(connection.indexes(:external_workforce_conversion_items).find { |index| index.name == "idx_ext_conversion_items_one_conversion" })
           .to have_attributes(unique: true)
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
+        unvalidated_fks = connection.select_values(<<~SQL.squish)
+          SELECT conname FROM pg_constraint
+          WHERE conrelid IN (
+            'external_workforce_conversion_runs'::regclass,
+            'external_workforce_conversion_items'::regclass,
+            'external_workforce_conversion_links'::regclass
+          ) AND contype = 'f' AND NOT convalidated
+        SQL
+        expect(unvalidated_fks).to be_empty
         status = RlsDatabase.table_status(connection).index_by { |row| row.fetch("table") }
         tables.each { |table| expect(status.fetch(table)).to include("policy" => true, "enabled" => enforced, "forced" => enforced) }
       end
@@ -119,6 +128,14 @@ RSpec.describe CreateExternalWorkforceConversion do
       link_error.save!
       expect { ApplicationRecord.transaction(requires_new: true) { ExternalWorkforceConversionLink.where(id: link_error.id).delete_all } }
         .to raise_error(ActiveRecord::StatementInvalid, /append-only/)
+      # Lifecycle CHECK constraints explicitly enforce NOT NULL (no SQL NULL bypass).
+      expect do
+        ApplicationRecord.transaction(requires_new: true) do
+          ExternalWorkforceConversionItem.new(company: company, source_system: "aire", run: run, snapshot: snapshot,
+            source_record_id: second_record.id, record_type: "time_category", source_id: "999", payload_sha256: second_record.payload_sha256,
+            disposition: "failed", reason_code: nil, reason: "Missing code", owner: "operator", last_attempt_at: Time.current).save!(validate: false)
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /ext_conversion_items_reason_check/)
     end
   end
 end

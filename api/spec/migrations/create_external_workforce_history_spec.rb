@@ -3,7 +3,7 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261214050517_create_external_workforce_snapshots")
 require Rails.root.join("db/migrate/20261214050519_create_external_workforce_identity_mappings")
-require Rails.root.join("db/migrate/20261208130000_create_external_workforce_conversion")
+require Rails.root.join("db/migrate/20261215100000_create_external_workforce_conversion")
 
 RSpec.describe "External workforce history migrations" do
   include ExternalWorkforceHistoryHelpers

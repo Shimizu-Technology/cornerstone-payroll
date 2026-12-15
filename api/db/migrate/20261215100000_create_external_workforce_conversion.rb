@@ -10,7 +10,15 @@ require_relative "support/external_workforce_conversion_guards"
 # failed. A link ties two items together (a leave request to the schedules that
 # cover its dates, a break to its time entry). The p3.12 snapshot rows are
 # never changed; every item keeps the source checksum it converted.
+#
+# Zero-downtime migration: DDL runs in one short transaction under a 5s
+# lock_timeout with all foreign keys added NOT VALID, then each foreign key is
+# validated in its own statement outside the transaction. Every step can be
+# repeated after an interrupted run.
 class CreateExternalWorkforceConversion < ActiveRecord::Migration[8.1]
+  disable_ddl_transaction!
+
+  LOCK_TIMEOUT = "5s"
   RUNS = :external_workforce_conversion_runs
   ITEMS = :external_workforce_conversion_items
   LINKS = :external_workforce_conversion_links
@@ -21,8 +29,50 @@ class CreateExternalWorkforceConversion < ActiveRecord::Migration[8.1]
                   leave_schedule_cover time_entry_schedule worker_category worker_review_group reviewer_candidate].freeze
 
   def up
-    execute "SET LOCAL lock_timeout = '5s'"
+    in_short_transaction do
+      create_runs_table unless table_exists?(RUNS)
+      create_items_table unless table_exists?(ITEMS)
+      create_links_table unless table_exists?(LINKS)
+      add_conversion_foreign_keys
+      execute ExternalWorkforceConversionGuards.schema_sql
+      install_rls_policies
+    end
 
+    validate_pending_foreign_keys!
+  end
+
+  def down
+    in_short_transaction(lock_rls_off: true) do
+      ExternalWorkforceConversionGuards.refuse_retained_provenance!(connection)
+
+      # Dropping a table drops its triggers, check constraints, foreign keys and
+      # RLS policies with it.
+      drop_table LINKS, if_exists: true
+      drop_table ITEMS, if_exists: true
+      drop_table RUNS, if_exists: true
+      ExternalWorkforceConversionGuards::FUNCTIONS.each { |name| execute "DROP FUNCTION IF EXISTS #{name}()" }
+    end
+  end
+
+  private
+
+  def in_short_transaction(lock_rls_off: false)
+    connection.transaction do
+      execute "SET LOCAL lock_timeout = #{connection.quote(LOCK_TIMEOUT)}"
+      execute "SET LOCAL row_security = off" if lock_rls_off
+      yield
+    end
+  end
+
+  def with_session_lock_timeout
+    previous = select_value("SHOW lock_timeout")
+    execute "SET lock_timeout = #{connection.quote(LOCK_TIMEOUT)}"
+    yield
+  ensure
+    execute "SET lock_timeout = #{connection.quote(previous || '0')}"
+  end
+
+  def create_runs_table
     create_table RUNS do |t|
       t.bigint :company_id, null: false
       t.string :source_system, null: false
@@ -53,8 +103,12 @@ class CreateExternalWorkforceConversion < ActiveRecord::Migration[8.1]
       t.check_constraint "jsonb_typeof(summary) = 'object'", name: :ext_conversion_runs_summary_check
       t.check_constraint "status NOT IN ('completed', 'completed_with_exceptions') OR completed_at IS NOT NULL",
         name: :ext_conversion_runs_completed_check
+      t.check_constraint "status <> 'failed' OR (failure_code IS NOT NULL AND failure_code ~ '^[a-z][a-z0-9_]{1,63}$')",
+        name: :ext_conversion_runs_failed_check
     end
+  end
 
+  def create_items_table
     create_table ITEMS do |t|
       t.bigint :company_id, null: false
       t.string :source_system, null: false
@@ -98,15 +152,18 @@ class CreateExternalWorkforceConversion < ActiveRecord::Migration[8.1]
       t.check_constraint "(disposition IN ('converted', 'skipped_existing')) = (target_type IS NOT NULL AND target_id IS NOT NULL)",
         name: :ext_conversion_items_target_check
       t.check_constraint "target_type IS NULL OR target_type ~ '^[A-Z][A-Za-z0-9]{1,63}$'", name: :ext_conversion_items_target_type_check
-      t.check_constraint "disposition NOT IN ('unmatched', 'failed') OR (reason_code ~ '^[a-z][a-z0-9_]{1,63}$' AND " \
-        "length(btrim(coalesce(reason, ''))) >= 3 AND owner IS NOT NULL)", name: :ext_conversion_items_reason_check
+      t.check_constraint "disposition NOT IN ('unmatched', 'failed') OR (reason_code IS NOT NULL AND " \
+        "reason_code ~ '^[a-z][a-z0-9_]{1,63}$' AND reason IS NOT NULL AND length(btrim(reason)) >= 3 AND owner IS NOT NULL)",
+        name: :ext_conversion_items_reason_check
       t.check_constraint "owner IS NULL OR owner IN ('operator', 'worker_mapping', 'source_data', 'engineering')",
         name: :ext_conversion_items_owner_check
       t.check_constraint "(disposition = 'converted') = (converted_at IS NOT NULL)", name: :ext_conversion_items_converted_at_check
       t.check_constraint "jsonb_typeof(facts) = 'object'", name: :ext_conversion_items_facts_check
       t.check_constraint "attempt_count >= 1", name: :ext_conversion_items_attempt_check
     end
+  end
 
+  def create_links_table
     create_table LINKS do |t|
       t.bigint :company_id, null: false
       t.string :source_system, null: false
@@ -127,49 +184,55 @@ class CreateExternalWorkforceConversion < ActiveRecord::Migration[8.1]
       t.check_constraint "from_item_id <> to_item_id", name: :ext_conversion_links_distinct_check
       t.check_constraint "jsonb_typeof(details) = 'object'", name: :ext_conversion_links_details_check
     end
-
-    add_foreign_key RUNS, :companies, on_delete: :restrict
-    add_foreign_key RUNS, :external_workforce_snapshots,
-      column: %i[snapshot_id company_id source_system], primary_key: %i[id company_id source_system],
-      name: :fk_ext_conversion_runs_snapshot, on_delete: :restrict
-    add_foreign_key RUNS, :users, column: :started_by_user_id, on_delete: :restrict
-    add_foreign_key RUNS, :users, column: :last_attempt_by_user_id, on_delete: :restrict
-
-    add_foreign_key ITEMS, :companies, on_delete: :restrict
-    add_foreign_key ITEMS, RUNS, column: %i[run_id company_id], primary_key: %i[id company_id],
-      name: :fk_ext_conversion_items_run, on_delete: :restrict
-    add_foreign_key ITEMS, :external_workforce_snapshots,
-      column: %i[snapshot_id company_id source_system], primary_key: %i[id company_id source_system],
-      name: :fk_ext_conversion_items_snapshot, on_delete: :restrict
-    add_foreign_key ITEMS, :external_workforce_snapshot_records, column: %i[source_record_id company_id],
-      primary_key: %i[id company_id], name: :fk_ext_conversion_items_record, on_delete: :restrict
-
-    add_foreign_key LINKS, :companies, on_delete: :restrict
-    add_foreign_key LINKS, RUNS, column: %i[run_id company_id], primary_key: %i[id company_id],
-      name: :fk_ext_conversion_links_run, on_delete: :restrict
-    add_foreign_key LINKS, ITEMS, column: %i[from_item_id company_id], primary_key: %i[id company_id],
-      name: :fk_ext_conversion_links_from, on_delete: :restrict
-    add_foreign_key LINKS, ITEMS, column: %i[to_item_id company_id], primary_key: %i[id company_id],
-      name: :fk_ext_conversion_links_to, on_delete: :restrict
-
-    execute ExternalWorkforceConversionGuards.schema_sql
-    install_rls_policies
   end
 
-  def down
-    execute "SET LOCAL lock_timeout = '5s'"
-    execute "SET LOCAL row_security = off"
-    ExternalWorkforceConversionGuards.refuse_retained_provenance!(connection)
+  def add_conversion_foreign_keys
+    add_fk_if_missing(RUNS, :companies, on_delete: :restrict)
+    add_fk_if_missing(RUNS, :external_workforce_snapshots,
+      column: %i[snapshot_id company_id source_system], primary_key: %i[id company_id source_system],
+      name: :fk_ext_conversion_runs_snapshot, on_delete: :restrict)
+    add_fk_if_missing(RUNS, :users, column: :started_by_user_id, on_delete: :restrict)
+    add_fk_if_missing(RUNS, :users, column: :last_attempt_by_user_id, on_delete: :restrict)
 
-    # Dropping a table drops its triggers, check constraints, foreign keys and
-    # RLS policies with it.
-    drop_table LINKS
-    drop_table ITEMS
-    drop_table RUNS
-    ExternalWorkforceConversionGuards::FUNCTIONS.each { |name| execute "DROP FUNCTION IF EXISTS #{name}()" }
+    add_fk_if_missing(ITEMS, :companies, on_delete: :restrict)
+    add_fk_if_missing(ITEMS, RUNS, column: %i[run_id company_id], primary_key: %i[id company_id],
+      name: :fk_ext_conversion_items_run, on_delete: :restrict)
+    add_fk_if_missing(ITEMS, :external_workforce_snapshots,
+      column: %i[snapshot_id company_id source_system], primary_key: %i[id company_id source_system],
+      name: :fk_ext_conversion_items_snapshot, on_delete: :restrict)
+    add_fk_if_missing(ITEMS, :external_workforce_snapshot_records, column: %i[source_record_id company_id],
+      primary_key: %i[id company_id], name: :fk_ext_conversion_items_record, on_delete: :restrict)
+
+    add_fk_if_missing(LINKS, :companies, on_delete: :restrict)
+    add_fk_if_missing(LINKS, RUNS, column: %i[run_id company_id], primary_key: %i[id company_id],
+      name: :fk_ext_conversion_links_run, on_delete: :restrict)
+    add_fk_if_missing(LINKS, ITEMS, column: %i[from_item_id company_id], primary_key: %i[id company_id],
+      name: :fk_ext_conversion_links_from, on_delete: :restrict)
+    add_fk_if_missing(LINKS, ITEMS, column: %i[to_item_id company_id], primary_key: %i[id company_id],
+      name: :fk_ext_conversion_links_to, on_delete: :restrict)
   end
 
-  private
+  def add_fk_if_missing(from_table, to_table, **options)
+    lookup = options[:name] ? { name: options[:name] } : { column: options[:column] }
+    return if foreign_key_exists?(from_table, to_table, **lookup.compact)
+
+    add_foreign_key from_table, to_table, **options, validate: false
+  end
+
+  def validate_pending_foreign_keys!
+    with_session_lock_timeout do
+      TABLES.each do |table|
+        unvalidated = select_values(<<~SQL.squish)
+          SELECT conname FROM pg_constraint
+          WHERE conrelid = #{connection.quote(table.to_s)}::regclass
+            AND contype = 'f'
+            AND NOT convalidated
+          ORDER BY conname
+        SQL
+        unvalidated.each { |name| validate_foreign_key table, name: name }
+      end
+    end
+  end
 
   def install_rls_policies
     execute File.read(Rails.root.join("db/rls_policies.sql"))

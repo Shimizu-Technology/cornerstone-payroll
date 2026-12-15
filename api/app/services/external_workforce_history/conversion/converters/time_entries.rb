@@ -56,7 +56,7 @@ module ExternalWorkforceHistory
           end
 
           break_children = []
-          shift = create_shift!(record, worker, timeline.first, row)
+          shift, work_choice = create_shift!(record, worker, timeline.first, row, category)
           break_children = create_breaks!(shift, worker, breaks, placement)
           corrections = create_corrections!(shift, worker, group, record, timeline)
           revision_children = revision_outcomes(revisions, revision_states, timeline, corrections, shift)
@@ -67,7 +67,7 @@ module ExternalWorkforceHistory
           meal_rule_paid = break_children.sum { |child| child.facts["meal_rule_paid_seconds"].to_i }
           facts = {
             "worker_id" => row["user_id"], "work_date" => row["work_date"], "category_id" => category&.id,
-            "source_category_id" => row["time_category_id"], "source_schedule_id" => row["schedule_id"],
+            "site_id" => work_choice&.site_id, "source_category_id" => row["time_category_id"], "source_schedule_id" => row["schedule_id"],
             "source_hours" => row["hours"], "source_hours_seconds" => source_seconds, "effective_worked_seconds" => effective,
             "source_hours_missing" => source_seconds.nil?,
             # Hours AIRE did not record count as zero, so the difference is the whole worked time and is listed.
@@ -225,15 +225,15 @@ module ExternalWorkforceHistory
           break_row["duration_minutes"].to_i * 60
         end
 
-        def create_shift!(record, worker, state, row)
-          create_shift_rows!(record, worker, state, row)
+        def create_shift!(record, worker, state, row, category)
+          create_shift_rows!(record, worker, state, row, category)
         rescue ActiveRecord::StatementInvalid => error
           raise error unless error.cause.is_a?(PG::ExclusionViolation)
 
           raise Unmatched.new("overlapping_shift", "#{worker.employee.full_name} already has a shift that overlaps this time entry. Resolve the overlap, then run the conversion again.", owner: "operator")
         end
 
-        def create_shift_rows!(record, worker, state, row)
+        def create_shift_rows!(record, worker, state, row, category)
           dates = [ PayrollBusinessClock.date_for(state.clock_in), PayrollBusinessClock.date_for(state.clock_out) ]
           workweek = Parsing.workweek_start(ctx.company.id, dates.first)
           shift = TimekeepingShift.create!(
@@ -242,18 +242,48 @@ module ExternalWorkforceHistory
             clock_out_work_date: dates.last, workweek_started_on: workweek, worked_seconds: state.worked_seconds, entry_source: "manual_recovery",
             paid_break_seconds: 0, unpaid_break_seconds: state.break_seconds
           )
+          clock_in_punch = nil
           [ [ "clock_in", state.clock_in, dates.first ], [ "clock_out", state.clock_out, dates.last ] ].each do |type, at, date|
             punch_workweek = Parsing.workweek_start(ctx.company.id, date)
             extra = type == "clock_out" ? { "original_employee_change" => row["original_employee_change"], "rejected_employee_change" => row["rejected_employee_change"],
                                             "employee_corrected_clock_out" => row["employee_corrected_clock_out"] }.compact : {}
-            TimekeepingPunch.create!(
+            punch = TimekeepingPunch.create!(
               company_id: ctx.company.id, clock_subject: worker.subject, employee: worker.employee, shift: shift, module_switch: ctx.activation,
               actor_user_id: ctx.actor.id, punch_type: type, capture_channel: "manual_recovery", occurred_at: at, work_date: date,
               workweek_started_on: punch_workweek, timezone: Parsing::ZONE_NAME, client_action_key: native_key("te", record, type == "clock_in" ? "in" : "out"),
               metadata: { "external_origin" => origin(record, "entry_method" => row["entry_method"], "clock_source" => row["clock_source"]) }.merge(extra)
             )
+            clock_in_punch = punch if type == "clock_in"
           end
-          shift
+          work_choice = create_work_choice!(shift, clock_in_punch, worker, category)
+          [ shift, work_choice ]
+        end
+
+        # Records the native manual_recovery work choice (site + work category)
+        # when the worker's active assignment carries both, so multi-rate
+        # NativePayApply (#1328/#1338) can price converted shifts by category.
+        def create_work_choice!(shift, clock_in_punch, worker, category)
+          return unless category && clock_in_punch
+
+          assignment = TimekeepingWorkerAssignment.active.find_by(company_id: ctx.company.id, clock_subject_id: worker.subject.id)
+          return unless assignment
+          return unless assignment.assignment_categories.exists?(company_id: ctx.company.id, work_category_id: category.id)
+
+          assignment_site = assignment.assignment_sites.where(company_id: ctx.company.id)
+            .order(Arel.sql("CASE WHEN is_primary THEN 0 ELSE 1 END, id ASC")).first
+          site = assignment_site&.site
+          return unless site
+
+          TimekeepingWorkChoiceRecord.create!(
+            company_id: ctx.company.id, clock_subject: worker.subject, employee: worker.employee, shift: shift, punch: clock_in_punch,
+            punch_type: clock_in_punch.punch_type, capture_channel: clock_in_punch.capture_channel,
+            client_action_key: clock_in_punch.client_action_key, worker_assignment: assignment, assignment_version: assignment.version,
+            module_switch: ctx.activation, site: site, work_category: category, schedule: assignment.schedule,
+            review_group: assignment.review_group, actor_user_id: clock_in_punch.actor_user_id,
+            site_name_snapshot: site.name, work_category_name_snapshot: category.name,
+            schedule_name_snapshot: assignment.schedule&.name, review_group_name_snapshot: assignment.review_group&.name,
+            recorded_at: clock_in_punch.occurred_at, work_date: clock_in_punch.work_date, timezone: clock_in_punch.timezone
+          )
         end
 
         def create_breaks!(shift, worker, breaks, placement)
@@ -277,13 +307,18 @@ module ExternalWorkforceHistory
           ended = Parsing.instant(row["end_time"])
           dates = [ PayrollBusinessClock.date_for(started), PayrollBusinessClock.date_for(ended) ]
           # AIRE deducted this time, so it is recorded as a fully relieved meal; the native rule
-          # decides whether it qualifies as unpaid (30 minutes or more).
-          compensation = TimekeepingBreak.evaluate_compensation(break_type: "unpaid_meal", started_at: started, ended_at: ended, fully_relieved: true)
+          # decides whether it qualifies as unpaid (minimum meal duration, default 30 minutes).
+          minimum_unpaid_meal_seconds = Timekeeping::PolicySettings.for(ctx.company).minimum_unpaid_meal_seconds
+          compensation = TimekeepingBreak.evaluate_compensation(
+            break_type: "unpaid_meal", started_at: started, ended_at: ended, fully_relieved: true,
+            minimum_unpaid_meal_seconds: minimum_unpaid_meal_seconds
+          )
           native = TimekeepingBreak.create!(
             company_id: ctx.company.id, clock_subject: worker.subject, employee: worker.employee, shift: shift, module_switch: ctx.activation,
             actor_user_id: ctx.actor.id, break_type: "unpaid_meal", capture_channel: "manual_recovery", end_capture_channel: "manual_recovery",
             status: "completed", started_at: started, ended_at: ended, start_work_date: dates.first, end_work_date: dates.last,
             workweek_started_on: Parsing.workweek_start(ctx.company.id, dates.first), timezone: Parsing::ZONE_NAME,
+            minimum_unpaid_meal_seconds: minimum_unpaid_meal_seconds,
             duration_seconds: compensation[:duration_seconds], fully_relieved: compensation[:fully_relieved],
             paid: compensation[:paid], qualifying_unpaid_meal: compensation[:qualifying_unpaid_meal],
             start_action_key: native_key("brk", child, "start"), end_action_key: native_key("brk", child, "end"),

@@ -83,8 +83,10 @@ module ExternalWorkforceHistory
           return { stale: true, processed: 0, finished: true }
         end
 
+        activation = CompanyModuleSwitch.open.where(company_id: company.id, key: Gate::SWITCH_KEY).lock("FOR SHARE").first
+        raise ModuleSwitch::Off, "Phone clock is switched off for this company." unless activation
+
         run = begin_run!(company, actor, snapshot, locked, first: first)
-        activation = CompanyModuleSwitch.open.where(company_id: company.id, key: Gate::SWITCH_KEY).lock("FOR SHARE").first!
         ctx = Context.new(company: company, actor: actor, activation: activation, run: run, snapshot: snapshot, shared: @shared)
         writer = ItemWriter.new(ctx)
         batch_size = [ budget, BATCH_SIZE ].min

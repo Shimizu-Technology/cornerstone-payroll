@@ -125,8 +125,41 @@ RSpec.describe "Converting historical time entries (p3.13 / #886)" do
     snapshot = convert!([ rec.call("time_entry", entry), rec.call("review_batch", aire_batch(2, undone_at: "2026-11-06T01:00:00.000Z")),
                           rec.call("review_batch_item", aire_batch_item(21, review_batch_id: 2, time_entry_id: 506, undone_at: "2026-11-06T01:00:00.000Z")) ])
     in_company.call do
-      expect(TimekeepingReviewBatch.sole).to have_attributes(status: "undone", undone_by_user_id: admin.id)
+      batch = TimekeepingReviewBatch.sole
+      expect(batch).to have_attributes(
+        status: "undone",
+        undone_by_user_id: admin.id,
+        undo_reason: "Undone in AIRE before conversion",
+        undo_request_fingerprint: item(snapshot, "review_batch", 2).payload_sha256
+      )
+      expect(batch.undo_action_key).to be_present
       expect(item(snapshot, "review_batch", 2).facts).to include("source_undone_by_id" => 3)
+    end
+  end
+
+  it "records a manual_recovery work choice (site + work category) for multi-rate native pay when the worker's assignment includes both" do
+    records = [
+      rec.call("setting", aire_setting(1, "site_name", "Main Kitchen")),
+      rec.call("worker_time_category", aire_worker_category(21, user_id: 11, time_category_id: 1)),
+      rec.call("time_entry", aire_entry(508, user_id: 11, time_category_id: 1))
+    ]
+    snapshot = convert!(records)
+    shift_item = item(snapshot, "time_entry", 508)
+    in_company.call do
+      shift = TimekeepingShift.find(shift_item.target_id)
+      category = TimekeepingWorkCategory.find_by!(name: "Front desk")
+      site = TimekeepingSite.find_by!(name: "Main Kitchen")
+      choice = shift.work_choice_record
+      expect(choice).to have_attributes(
+        capture_channel: "manual_recovery",
+        work_category_id: category.id,
+        site_id: site.id,
+        actor_user_id: admin.id,
+        employee_account_link_id: nil
+      )
+      expect(shift_item.facts).to include("category_id" => category.id, "site_id" => site.id)
+      shares = Timekeeping::CategorySwitches.day_shares(shift, work_date: Date.new(2026, 11, 3), now: Time.utc(2026, 11, 4))
+      expect(shares.map(&:first)).to eq([ category.id ])
     end
   end
 

@@ -21,17 +21,18 @@ module ExternalWorkforceHistory
           end
           review_status = "approved"
           reason = "Converted from AIRE review batch #{row['public_id'] || record.source_id}".first(1000)
+          entry_count = [ row["entry_count"].to_i, 0 ].max
 
           attributes = {
             company_id: ctx.company.id, module_switch: ctx.activation, actor_user_id: ctx.actor.id, actor_role: "converted_external_history",
             review_status: review_status, reason: reason, action_key: native_key("batch", record), request_fingerprint: record.payload_sha256,
-            status: undone_at ? "undone" : "active", requested_count: row["entry_count"].to_i, saved_count: row["entry_count"].to_i,
+            status: undone_at ? "undone" : "active", requested_count: entry_count, saved_count: entry_count,
             refused_count: 0, review_group_ids: [], results_snapshot: [], finalized_at: created_at, created_at: created_at, updated_at: created_at
           }
           if undone_at
             attributes.merge!(undone_at: undone_at, undone_by_user_id: ctx.actor.id, undo_reason: "Undone in AIRE before conversion".first(1000),
               undo_action_key: native_key("batch-undo", record), undo_request_fingerprint: record.payload_sha256,
-              reverted_count: row["entry_count"].to_i)
+              reverted_count: entry_count)
           end
           batch = TimekeepingReviewBatch.create!(attributes)
           result(batch, { "public_id" => row["public_id"], "entry_count" => row["entry_count"], "overtime_count" => row["overtime_count"],
