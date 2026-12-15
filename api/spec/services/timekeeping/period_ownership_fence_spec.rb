@@ -91,6 +91,80 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
     end
   end
 
+  # A completed shift worked from in_date to out_date (overnight when they
+  # differ), optionally with a correction moving its dates.
+  def overnight_shift!(in_date:, out_date:, corrected: nil)
+    employee = create(:employee, company: company)
+    clocked_in_at = guam.local(in_date.year, in_date.month, in_date.day, 20, 0)
+    clocked_out_at = guam.local(out_date.year, out_date.month, out_date.day, in_date == out_date ? 23 : 4, 0)
+    with_tenant do
+      activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+      subject = TimekeepingClockSubject.create!(company: company, employee: employee, subject_kind: "employee")
+      shift = TimekeepingShift.create!(
+        company: company, clock_subject: subject, module_switch: activation, status: "completed", entry_source: "phone",
+        clocked_in_at: clocked_in_at, clock_in_work_date: in_date, workweek_started_on: in_date - in_date.wday,
+        timezone: "Pacific/Guam", clocked_out_at: clocked_out_at, clock_out_work_date: out_date,
+        worked_seconds: (clocked_out_at - clocked_in_at).to_i, paid_break_seconds: 0, unpaid_break_seconds: 0
+      )
+      if corrected
+        group = TimekeepingReviewGroup.create!(company: company, name: "Night Crew #{SecureRandom.hex(2)}", code: "N#{SecureRandom.hex(2).upcase}",
+          status: "active", created_by_user: admin)
+        corrected_in = guam.local(corrected[:in].year, corrected[:in].month, corrected[:in].day, 20, 0)
+        corrected_out = guam.local(corrected[:out].year, corrected[:out].month, corrected[:out].day, 4, 0)
+        TimekeepingShiftCorrection.create!(
+          company: company, clock_subject: subject, employee: employee, shift: shift, module_switch: activation,
+          review_group: group, actor_user: admin, revision_number: 1, corrected_clocked_in_at: corrected_in, corrected_clocked_out_at: corrected_out,
+          corrected_clock_in_work_date: corrected[:in], corrected_clock_out_work_date: corrected[:out],
+          corrected_workweek_started_on: corrected[:in] - corrected[:in].wday, timezone: "Pacific/Guam",
+          corrected_paid_break_seconds: 0, corrected_unpaid_break_seconds: 0,
+          corrected_worked_seconds: (corrected_out - corrected_in).to_i, reason: "Worker stayed past midnight",
+          action_key: "overnight-#{SecureRandom.hex(4)}", request_fingerprint: "c" * 64, recorded_at: Time.current
+        )
+      end
+      shift
+    end
+  end
+
+  describe "rollback inventory across overnight shifts" do
+    let(:committed_legacy) do
+      create(:pay_period, company: company, start_date: Date.new(2026, 12, 1), end_date: effective_on - 1, pay_date: Date.new(2026, 12, 20))
+    end
+
+    def inventory
+      with_tenant { described_class::NativeInventory.snapshot(company_id: company.id, native_effective_on: effective_on) }
+    end
+
+    before { with_tenant { committed_legacy.update_columns(status: "committed") } }
+
+    it "counts an uncommitted native period an overnight shift ends in, though it started in a committed period" do
+      native_period = create(:pay_period, company: company, start_date: effective_on, end_date: Date.new(2026, 12, 31), pay_date: Date.new(2027, 1, 5))
+      overnight_shift!(in_date: effective_on - 1, out_date: effective_on)
+
+      expect(inventory).to include("unclosed_native_period_ids" => [ native_period.id ], "uncovered_native_shifts" => 0)
+    end
+
+    it "counts an overnight shift whose second day no pay period covers" do
+      overnight_shift!(in_date: effective_on - 1, out_date: effective_on)
+
+      expect(inventory).to include("unclosed_native_periods" => 0, "uncovered_native_shifts" => 1, "unhandled" => 1)
+    end
+
+    it "counts the corrected dates too, for a raw shift wholly in the committed period" do
+      native_period = create(:pay_period, company: company, start_date: effective_on, end_date: Date.new(2026, 12, 31), pay_date: Date.new(2027, 1, 5))
+      overnight_shift!(in_date: effective_on - 1, out_date: effective_on - 1, corrected: { in: effective_on - 1, out: effective_on })
+      expect(inventory).to include("unclosed_native_period_ids" => [ native_period.id ])
+
+      with_tenant { native_period.update_columns(correction_status: "voided") }
+      expect(inventory).to include("unclosed_native_periods" => 0, "uncovered_native_shifts" => 1)
+    end
+
+    it "leaves a shift wholly inside the committed legacy period alone" do
+      overnight_shift!(in_date: effective_on - 2, out_date: effective_on - 1)
+
+      expect(inventory).to include("unhandled" => 0)
+    end
+  end
+
   describe "ownership evaluator" do
     let(:legacy_period) { create(:pay_period, company: company, start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 15), pay_date: Date.new(2026, 12, 20)) }
     let(:native_period) { create(:pay_period, company: company, start_date: Date.new(2026, 12, 16), end_date: Date.new(2026, 12, 31), pay_date: Date.new(2027, 1, 5)) }

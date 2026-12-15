@@ -220,6 +220,29 @@ RSpec.describe "AIRE payroll calendar and finalizer intake under the period owne
       expect(depths).to eq([ baseline + 1 ])
     end
 
+    it "locks Organization then Company FOR SHARE before the fence row, in the persistence transaction, so a first activation can't race it" do
+      # With no fence row yet, a FOR SHARE on the fence locks nothing. The
+      # Company FOR SHARE taken first conflicts with the Company FOR NO KEY
+      # UPDATE that Transitions#begin_activation holds while it creates the
+      # first row (same Organization -> Company -> fence order), so the event
+      # either commits before the fence exists or waits and then sees it.
+      baseline = AirePayrollEvent.connection.open_transactions
+      locks = []
+      callback = lambda do |*, payload|
+        sql = payload[:sql].to_s
+        next unless sql.match?(/FOR (SHARE|UPDATE|NO KEY UPDATE|KEY SHARE)/)
+
+        table = sql[/FROM "?(organizations|companies|timekeeping_period_ownership_fences)"?/, 1]
+        locks << [ table, sql[/FOR (NO KEY UPDATE|KEY SHARE|SHARE|UPDATE)/], AirePayrollEvent.connection.open_transactions ] if table
+      end
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { receive_for(native_calendar) }
+
+      ordered = locks.select { |*, depth| depth > baseline }.map(&:first).uniq
+      expect(ordered.first(3)).to eq(%w[organizations companies timekeeping_period_ownership_fences])
+      expect(locks.find { |table, *| table == "companies" }).to eq([ "companies", "FOR SHARE", baseline + 1 ])
+      expect(locks.find { |table, *| table == "timekeeping_period_ownership_fences" }).to eq([ "timekeeping_period_ownership_fences", "FOR SHARE", baseline + 1 ])
+    end
+
     it "still replays a repeated delivery of the same event from inside the transaction" do
       fence!(state: "legacy_only")
       publication = create(:aire_payroll_calendar_publication, aire_payroll_calendar_period: legacy_calendar, delivery_status: "delivered")
@@ -286,6 +309,98 @@ RSpec.describe "AIRE payroll calendar and finalizer intake under the period owne
 
       expect(verify(event)).to include(status: "verified")
       expect(event.reload).to be_verified
+    end
+  end
+
+  # The real source-bound AIRE handoff on a real company: no demo, no lifted
+  # database trigger. Dark unless PAYROLL_PERIOD_OWNERSHIP_FENCE_ENABLED is
+  # "true", the name and meaning aire-services uses for its side.
+  describe "a real company under PAYROLL_PERIOD_OWNERSHIP_FENCE_ENABLED" do
+    let(:company) { create(:company, pay_frequency: "semimonthly", payroll_environment: "live") }
+    let(:owner) { create(:user, company: company, organization: company.organization, role: "org_admin") }
+    let(:claims) { { "sub" => "user_owner", "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true } }
+    let(:native_calendar) { create(:aire_payroll_calendar_period, company: company, time_tracking_source: source, pay_period: native_period) }
+    let(:legacy_calendar) { create(:aire_payroll_calendar_period, company: company, time_tracking_source: source, pay_period: legacy_period) }
+    let(:batch_payload) { build_aire_batch_payload }
+    let(:fence_service) { Timekeeping::PeriodOwnershipFence }
+
+    before { allow(AirePayrollEvent).to receive(:dispatch_one!) }
+
+    def env_gate(value)
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with(fence_service::REAL_COMPANY_ENV_KEY).and_return(value)
+    end
+
+    def in_company(&block)
+      TenantScope.with_company(company.id, &block)
+    end
+
+    def transitions
+      fence_transitions(company, owner)
+    end
+
+    def begin_activation!
+      in_company do
+        transitions.begin_activation(request_id: SecureRandom.uuid, native_effective_on: effective_on.iso8601,
+          expected_generation: 0, reason: "AIRE hands October 16 on to Payroll")
+      end
+    end
+
+    def turn_on!(key)
+      checks = ModuleSwitch::CHECKS.fetch(key, {}).transform_values { |label| "Confirmed: #{label}" }
+      in_company { ModuleSwitch.turn_on!(company, key, actor: owner, expected_id: nil, checks: checks, session_claims: claims) }
+    end
+
+    def receive_for(calendar)
+      publication = create(:aire_payroll_calendar_publication, aire_payroll_calendar_period: calendar, delivery_status: "delivered")
+      payload = build_aire_finalized_event(calendar_period: calendar, publication: publication, batch_payload: batch_payload)
+      AirePayrollEvents::Receiver.new(payload: payload, shared_secret: "integration-secret", idempotency_key: payload.fetch("event_id")).call
+    end
+
+    [ nil, "", "false", "1", "yes" ].each do |value|
+      it "stays dark with the variable #{value.inspect}" do
+        env_gate(value)
+        expect(fence_service.enabled?(company)).to be(false)
+        expect(fence_service.armable?(company)).to be(false)
+        expect { begin_activation! }.to raise_error(ModuleSwitch::Off)
+        expect(in_company { TimekeepingPeriodOwnershipFence.where(company_id: company.id).count }).to eq(0)
+      end
+    end
+
+    it "runs the source-bound handoff end to end once it is \"true\": begin, Phone clock on, complete, then AIRE is refused" do
+      env_gate(" TRUE ")
+      expect(TimeTrackingSource.active.where(company_id: company.id).pluck(:id)).to eq([ source.id ])
+      expect(company).not_to be_demo
+
+      # Phone clock stays off while AIRE is the one clock and nothing binds it.
+      expect(in_company { ModuleSwitch.phone_clock_single_clock_blocker(company) }).to eq(ModuleSwitch::PHONE_CLOCK_SINGLE_CLOCK_BLOCKER)
+      expect(fence_service.armable?(company)).to be(true)
+
+      begun = begin_activation!
+      expect(begun.fence).to have_attributes(state: "activating_native", activation_generation: 1, time_tracking_source_id: source.id,
+        external_source_key: "aire_services")
+
+      Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: owner, note: "Client approved the wording",
+        expected_version: Timekeeping::PolicySettings.for(company).version,
+        expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
+      expect(turn_on!(ModuleSwitch::PHONE_CLOCK_KEY)).to be_open
+      expect(turn_on!(ModuleSwitch::CUTOFF_CONTROLS_KEY)).to be_open
+      expect(fence_service.enabled?(company)).to be(true)
+      # Phone clock is on, but no date opens to it until the handoff completes.
+      expect(in_company { fence_service.native_block(company: company, work_dates: [ effective_on ]) }).to be_present
+
+      fence = in_company { fence_service.fence_for(company) }
+      completed = in_company do
+        transitions.complete_activation(request_id: SecureRandom.uuid, expected_generation: fence.activation_generation,
+          external_fence_verification: external_fence_verification(fence, source), reason: "AIRE fenced October 16 on")
+      end
+      expect(completed.fence.state).to eq("native_active")
+      expect(in_company { fence_service.native_block(company: company, work_dates: [ effective_on ]) }).to be_nil
+
+      expect { receive_for(native_calendar) }.to raise_error(Timekeeping::PeriodOwnershipFence::PeriodOwnedByNative) { |error|
+        expect(error.status).to eq(:conflict)
+      }
+      expect(receive_for(legacy_calendar).created).to be(true)
     end
   end
 end

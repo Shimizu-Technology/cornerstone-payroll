@@ -63,9 +63,15 @@ module Timekeeping
 
     module_function
 
-    # Dark gate for the admin handshake: a demo company with the phone clock
-    # and cutoff controls on. Guards do not use it: an existing fence keeps
-    # fencing even if a switch is later turned off.
+    # Environment switch for real companies, named and read exactly as
+    # aire-services reads its side. Unset or anything but "true" keeps every
+    # real company dark (404); only an approved cutover or an isolated
+    # rehearsal sets it.
+    REAL_COMPANY_ENV_KEY = "PAYROLL_PERIOD_OWNERSHIP_FENCE_ENABLED"
+
+    # Dark gate for the admin handshake: an open company (dark_open_company?)
+    # with the phone clock and cutoff controls on. Guards do not use it: an
+    # existing fence keeps fencing even if a switch is later turned off.
     def enabled?(company)
       dark_open_company?(company) && Timekeeping::Cutoff.enabled?(company)
     end
@@ -78,8 +84,21 @@ module Timekeeping
       dark_open_company?(company) && TimeTrackingSource.active.where(company_id: company.id).exists?
     end
 
+    # A live demo company, or, only while REAL_COMPANY_ENV_KEY is "true", an
+    # active real company running live payroll. Never a practice copy, and
+    # never outside an active organization.
     def dark_open_company?(company)
-      company.is_a?(Company) && company.demo? && Timekeeping::Cutoff.usable_company?(company)
+      return false unless company.is_a?(Company) && !company.practice_copy? && company.organization&.active?
+
+      if company.demo?
+        company.payroll_environment == "live"
+      else
+        real_companies_enabled? && company.active? && company.operating?
+      end
+    end
+
+    def real_companies_enabled?
+      ENV[REAL_COMPANY_ENV_KEY].to_s.strip.casecmp?("true")
     end
 
     def company_id_of(company)

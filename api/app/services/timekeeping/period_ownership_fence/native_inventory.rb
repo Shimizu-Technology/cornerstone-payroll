@@ -27,34 +27,63 @@ module Timekeeping
 
       # Pay periods starting on or after the date that are not committed (a
       # voided run no longer holds anything; an uncommitted correction run
-      # does) and contain at least one native shift.
+      # does) and hold at least one native shift on any of its effective
+      # worked dates, so an overnight shift that starts in an earlier
+      # committed period still counts here.
       def unclosed_native_period_ids(company_id, native_effective_on)
-        PayPeriod.where(company_id: company_id).where.not(status: "committed")
-          .where("start_date >= ?", native_effective_on).where("correction_status IS DISTINCT FROM 'voided'")
-          .where(<<~SQL.squish, company_id).order(:id).pluck(:id)
-            EXISTS (
-              SELECT 1 FROM timekeeping_shifts s
-              WHERE s.company_id = ? AND s.clock_in_work_date BETWEEN pay_periods.start_date AND pay_periods.end_date
+        sql = ActiveRecord::Base.sanitize_sql_array([ <<~SQL.squish, company_id, native_effective_on ])
+          SELECT p.id FROM pay_periods p
+          WHERE p.company_id = ? AND p.status <> 'committed' AND p.start_date >= ?
+            AND p.correction_status IS DISTINCT FROM 'voided'
+            AND EXISTS (
+              SELECT 1 FROM (#{shift_days_sql(company_id)}) sd
+              WHERE sd.work_date BETWEEN p.start_date AND p.end_date
             )
-          SQL
+          ORDER BY p.id
+        SQL
+        PayPeriod.connection.select_values(sql).map(&:to_i)
       end
 
-      # Completed shifts clocked in or out on or after the date that no
-      # non-voided pay period covers. Native time can exist before any
+      # Completed shifts with an effective worked date on or after the date
+      # that no non-voided pay period covers. Native time can exist before any
       # PayPeriod row does; releasing the external writer over it would let
-      # both writers own those hours. Shifts under an uncommitted period are
-      # counted by unclosed_native_period_ids, and ones under a committed
-      # period are handled.
+      # both writers own those hours. Every worked date is checked, so an
+      # overnight shift whose second day no period covers is counted even
+      # when its first day sits in a committed period.
       def uncovered_native_shift_count(company_id, native_effective_on)
-        TimekeepingShift.where(company_id: company_id, status: "completed")
-          .where("clock_in_work_date >= :on OR clock_out_work_date >= :on", on: native_effective_on)
-          .where(<<~SQL.squish, company_id).count
-            NOT EXISTS (
+        sql = ActiveRecord::Base.sanitize_sql_array([ <<~SQL.squish, native_effective_on, company_id ])
+          SELECT COUNT(DISTINCT sd.shift_id) FROM (#{shift_days_sql(company_id)}) sd
+          WHERE sd.status = 'completed' AND sd.work_date >= ?
+            AND NOT EXISTS (
               SELECT 1 FROM pay_periods p
               WHERE p.company_id = ? AND p.correction_status IS DISTINCT FROM 'voided'
-                AND timekeeping_shifts.clock_in_work_date BETWEEN p.start_date AND p.end_date
+                AND sd.work_date BETWEEN p.start_date AND p.end_date
             )
-          SQL
+        SQL
+        TimekeepingShift.connection.select_value(sql).to_i
+      end
+
+      # One row per shift and Guam work date it counts on: every date from the
+      # earliest to the latest of its raw clock-in and clock-out dates and its
+      # latest correction's dates (Timekeeping::PeriodLocks.shift_dates), the
+      # dates NativeDayProjection can pay it on.
+      def shift_days_sql(company_id)
+        ActiveRecord::Base.sanitize_sql_array([ <<~SQL.squish, company_id ])
+          SELECT s.id AS shift_id, s.status, d::date AS work_date
+          FROM timekeeping_shifts s
+          LEFT JOIN LATERAL (
+            SELECT c.corrected_clock_in_work_date AS ci, c.corrected_clock_out_work_date AS co
+            FROM timekeeping_shift_corrections c
+            WHERE c.company_id = s.company_id AND c.shift_id = s.id
+            ORDER BY c.revision_number DESC, c.id DESC LIMIT 1
+          ) latest ON true
+          CROSS JOIN LATERAL generate_series(
+            LEAST(s.clock_in_work_date, s.clock_out_work_date, latest.ci, latest.co),
+            GREATEST(s.clock_in_work_date, s.clock_out_work_date, latest.ci, latest.co),
+            interval '1 day'
+          ) AS d
+          WHERE s.company_id = ?
+        SQL
       end
 
       # Draft periods already created for dates the native writer will own.

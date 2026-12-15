@@ -5,8 +5,11 @@ module Api
     module Admin
       # The dated period ownership fence handshake (p3.16, #889). Firm admins
       # only: a time supervisor, employee, view-as grant or acting session
-      # gets 403, and a company without the phone clock and cutoff controls
-      # gets 404. Every response, including errors, is no-store.
+      # gets 403, and a company the fence isn't open to
+      # (PeriodOwnershipFence.dark_open_company?: a live demo, or a real
+      # company only while PAYROLL_PERIOD_OWNERSHIP_FENCE_ENABLED is true) or
+      # without the phone clock and cutoff controls gets 404. Every response,
+      # including errors, is no-store.
       class TimekeepingPeriodOwnershipFencesController < BaseController
         include RecentVerification
 

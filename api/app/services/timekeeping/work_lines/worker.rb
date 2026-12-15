@@ -74,7 +74,7 @@ module Timekeeping
           require_enabled!(locked_company)
           require_day_log_window!(date)
           Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: date, to: date, error_class: ConflictError)
-          refuse_fenced_dates!(locked_company, [ date ])
+          WorkLines.refuse_fenced_dates!(locked_company, [ date ])
           raise ValidationError.new("invalid_minutes", "A day log can hold up to 24 hours.") if total > MAX_MINUTES
           require_review_group!(locked_company, subject, date)
 
@@ -119,7 +119,7 @@ module Timekeeping
           require_splittable!(locked_company, shift, session)
           lock_from, lock_to = WorkLines.session_lock_range(shift, session)
           Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: lock_from, to: lock_to, error_class: ConflictError)
-          refuse_fenced_dates!(locked_company, [ lock_from, lock_to ])
+          WorkLines.refuse_fenced_dates!(locked_company, [ lock_from, lock_to ])
           # A split of time a saved hours export already shows is a reviewer's
           # correction to make (with a reason), never a silent worker change.
           HoursReport::ExportGuard.refuse_worker_change!(
@@ -171,13 +171,6 @@ module Timekeeping
 
         log = TimekeepingWorkLog.find_by!(company_id: locked_company.id, id: existing.work_log_id)
         Result.new(payload: log_payload(locked_company, log), status_code: :ok, replayed: true)
-      end
-
-      # The dated period ownership fence (p3.16, #889) closes native time on
-      # dates native timekeeping doesn't own right now.
-      def refuse_fenced_dates!(locked_company, work_dates)
-        block = Timekeeping::PeriodOwnershipFence.native_block(company: locked_company.id, work_dates: work_dates.compact.uniq)
-        raise ConflictError.new(block.code, block.message, details: block.details) if block
       end
 
       def require_enabled!(locked_company)
