@@ -603,14 +603,17 @@ module Timekeeping
     # Paycheck holiday or PTO totals that disagree with its rate buckets'
     # own leave: pricing by bucket would keep the buckets' hours, and pricing
     # at one rate the larger total, so either way the difference would go.
-    # A zero total with leave only in the buckets loses nothing: both paths
-    # carry the buckets' hours.
+    # On a manual paycheck, a zero total with leave only in the buckets loses
+    # nothing: both paths carry the buckets' hours. A paycheck Payroll time
+    # already applied kept its totals in step with its buckets, so a zero
+    # there may be leave an operator cleared, and any difference holds.
     def saved_leave_problem(item, name)
       return unless item&.persisted? && item.wage_rate_hours.any?
 
+      applied = item.hours_source_key == SOURCE_KEY
       mismatched = %w[holiday_hours pto_hours].any? do |field|
         total = item[field].to_d.round(2)
-        total.nonzero? && total != item.wage_rate_hours.sum { |entry| entry[field].to_d }.round(2)
+        (applied || total.nonzero?) && total != item.wage_rate_hours.sum { |entry| entry[field].to_d }.round(2)
       end
       return unless mismatched
 

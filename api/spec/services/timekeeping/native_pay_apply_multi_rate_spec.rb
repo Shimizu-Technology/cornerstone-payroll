@@ -492,6 +492,38 @@ RSpec.describe Timekeeping::NativePayApply do
     end
   end
 
+  context "with a single-rate Payroll time paycheck whose leave total was cleared" do
+    before { travel_to Time.find_zone!(guam).local(2026, 12, 10, 9) }
+
+    it "holds applying again at one rate, keeping the bucket leave and the zero total" do
+      ben, = aire_worker!("Ben", { "Flight Hours" => 20 })
+      category_shifts!(ben, [ [ d("11-24"), "Flight Hours", "8" ] ])
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+      apply_native_time!(period, admin)
+      item = TenantScope.with_company(company.id) do
+        item = period.payroll_items.find_by!(employee_id: ben.id)
+        rate = ben.wage_rates_on(nov_end).first
+        item.update_columns(holiday_hours: 0, custom_columns_data: item.custom_columns_data.merge("wage_rate_hours" => [
+          { "employee_wage_rate_id" => rate.id, "label" => "Flight Hours", "rate" => 20, "regular_hours" => 0,
+            "overtime_hours" => 0, "holiday_hours" => 4, "pto_hours" => 0 }
+        ]))
+        item
+      end
+      expect(item.hours_source_key).to eq("payroll_time")
+      expect(preview_row(period, ben).dig("pay_preview", "calculation_method")).to eq("single_rate")
+
+      expect { apply_native_time!(period, admin) }.to raise_error(described_class::Error) { |error|
+        expect(error.details["blockers"].map { |row| row["message"] }.join).to include("don't match the hours saved against")
+      }
+      TenantScope.with_company(company.id) do
+        item.reload
+        expect(item.holiday_hours.to_d).to eq(0)
+        expect(item.wage_rate_hours.map { |entry| entry["holiday_hours"].to_d }).to eq([ 4 ])
+        expect(item.hours_source_key).to eq("payroll_time")
+      end
+    end
+  end
+
   # Sun Dec 27 - Sat Jan 2 spans the December 16-31 and January 1-15
   # payrolls. The weighted rate uses every hour of the workweek.
   context "with a mixed-rate workweek spanning two payrolls" do
@@ -831,6 +863,24 @@ RSpec.describe Timekeeping::NativePayApply do
       TenantScope.with_company(company.id) do
         expect(item.reload.holiday_hours.to_d).to eq(8)
         expect(item.wage_rate_hours.sum { |entry| entry["holiday_hours"].to_d }).to eq(0)
+      end
+    end
+
+    it "holds a Payroll time paycheck whose leave total was cleared beside bucket leave, keeping both" do
+      _kai, january, item = applied_january!
+      TenantScope.with_company(company.id) do
+        item.update_columns(holiday_hours: 0, custom_columns_data: item.custom_columns_data.merge(
+          "wage_rate_hours" => PayrollWageRateInput.normalize(payroll_item: item, entries: item.wage_rate_hours + [ flight_holiday(item, 8) ])
+        ))
+      end
+      buckets = TenantScope.with_company(company.id) { item.reload.wage_rate_hours }
+
+      expect { apply_native_time!(january, admin) }.to raise_error(described_class::Error) { |error|
+        expect(error.details["blockers"].map { |row| row["message"] }.join).to include("don't match the hours saved against")
+      }
+      TenantScope.with_company(company.id) do
+        expect(item.reload.holiday_hours.to_d).to eq(0)
+        expect(item.wage_rate_hours).to eq(buckets)
       end
     end
 
