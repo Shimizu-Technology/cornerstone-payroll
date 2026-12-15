@@ -406,6 +406,20 @@ class PayrollItem < ApplicationRecord
     raise ArgumentError, "Cannot mark a voided check as delivered" if voided?
     raise ArgumentError, "This paycheck was reversed" unless payroll_included?
 
+    # What was reviewed must be this check before anything can be recorded or
+    # replayed: its number and amount, and its fingerprint as recorded by an
+    # earlier delivery of it or as it is now. A retry of the recorded
+    # delivery passes even if the payee's address changed since; a stale or
+    # renumbered check is refused here, so LegacyContinuityGuard never
+    # replays a receipt to a request about a different check.
+    fingerprint = review.fingerprint(self)
+    existing = review.delivery_for(self)
+    known = [ existing&.details&.[]("reviewed_fingerprint"), fingerprint ].compact
+    unless matches_review?(expected_check_number, expected_net_pay) &&
+        known.any? { |value| ActiveSupport::SecurityUtils.secure_compare(value, expected_fingerprint.to_s.strip) }
+      raise ReviewedCheckChanged
+    end
+
     # Prior-period issuance under a native_active period ownership fence is
     # late legacy work (p4.02, #893), one or many checks alike: it runs
     # through LegacyContinuityGuard after this row's lock.
@@ -417,30 +431,18 @@ class PayrollItem < ApplicationRecord
           "result_code" => result[:already_delivered] ? "no_change" : "receipt_recorded" }
       },
       replay: ->(outcome) { { already_delivered: true, event: check_events.find(outcome.fetch("receipt_id")) } }) do
-      record_reviewed_delivery!(review: review, user: user, effective_on: effective_on, year_confirmed: year_confirmed,
-        delivery_method: delivery_method, evidence_reference: evidence_reference, note: note, ip_address: ip_address,
-        expected_check_number: expected_check_number, expected_net_pay: expected_net_pay, expected_fingerprint: expected_fingerprint)
+      record_reviewed_delivery!(review: review, fingerprint: fingerprint, existing: existing, user: user, effective_on: effective_on,
+        year_confirmed: year_confirmed, delivery_method: delivery_method, evidence_reference: evidence_reference, note: note,
+        ip_address: ip_address)
     end
   end
 
-  # Compares the reviewed check with this one and records its delivered event.
-  def record_reviewed_delivery!(review:, user:, effective_on:, year_confirmed:, delivery_method:, evidence_reference:, note:,
-    ip_address:, expected_check_number:, expected_net_pay:, expected_fingerprint:)
-    fingerprint = review.fingerprint(self)
-    # A retry of a check already issued under this number is that issue: it
-    # returns the recorded event when it sends what was recorded (the stored
-    # fingerprint, or for older events the live one), even if the payee's
-    # address changed since or older history marks the number. Only new
-    # issuance is checked against everything below.
-    existing = review.delivery_for(self)
-    if existing && matches_review?(expected_check_number, expected_net_pay) &&
-       [ existing.details["reviewed_fingerprint"], fingerprint ].compact.any? { |known| ActiveSupport::SecurityUtils.secure_compare(known, expected_fingerprint.to_s.strip) }
-      return { already_delivered: true, event: existing }
-    end
-
-    # A renumbered, reissued, re-addressed or recalculated check is reported as such before anything else it trips.
-    raise ReviewedCheckChanged unless matches_review?(expected_check_number, expected_net_pay) &&
-      ActiveSupport::SecurityUtils.secure_compare(fingerprint, expected_fingerprint.to_s.strip)
+  # Records the delivered event for a check whose review deliver_locked! has
+  # already matched. A retry of a check already issued under this number is
+  # that issue: it returns the recorded event, even if older history marks
+  # the number. Only new issuance is checked against everything below.
+  def record_reviewed_delivery!(review:, fingerprint:, existing:, user:, effective_on:, year_confirmed:, delivery_method:,
+    evidence_reference:, note:, ip_address:)
     return { already_delivered: true, event: existing } if existing
 
     # A dead instrument's number can't be released again, even if older data carries it.

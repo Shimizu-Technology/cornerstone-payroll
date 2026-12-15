@@ -90,6 +90,9 @@ module Api
           preserve_worksheet_draft!(employee.id, worksheet_touched_fields)
 
           attrs = payroll_item_params
+          if (message = check_fields_refusal!(attrs))
+            return render json: { error: message, details: { check_number: [ message ] } }, status: :unprocessable_entity
+          end
           fit_reason = fit_override_reason!(attrs)
           wage_rate_hours = attrs.delete(:wage_rate_hours)
           attrs[:employment_type] = employee.payroll_compensation_on(@pay_period.end_date).employment_type
@@ -130,23 +133,8 @@ module Api
           @payroll_item_structured_before = structured_audit_values(PayrollItem.find(@payroll_item.id))
 
           attrs = payroll_item_params
-          # The check's number, date and memo are written under the check
-          # write lock (its prefix is already held here by the run's
-          # organization, company and pay period locks). A number typed on a
-          # draft paycheck follows the rules of every other assignment, by
-          # number identity: never a voided or replaced check's number, never
-          # one another check carries (padded or not).
-          if (attrs.keys.map(&:to_s) & %w[check_number check_date check_memo]).any?
-            CheckWriteLock.lock!(company_id: @pay_period.company_id, pay_period_ids: [ @pay_period.id ])
-          end
-          if attrs.key?(:check_number) && attrs[:check_number].to_s.strip != @payroll_item.check_number.to_s
-            number = attrs[:check_number].to_s.strip.presence
-            conflict = number && !CheckNumberIdentity.same?(number, @payroll_item.check_number) &&
-              @pay_period.company.check_number_conflicts([ number ], excluding_payroll_item_ids: [ @payroll_item.id ])[number]
-            if conflict
-              message = conflict == :retired ? Company.retired_check_number_message(number) : "Check number #{number} is already used by another check"
-              return render json: { error: message, details: { check_number: [ message ] } }, status: :unprocessable_entity
-            end
+          if (message = check_fields_refusal!(attrs, current_number: @payroll_item.check_number, payroll_item_id: @payroll_item.id))
+            return render json: { error: message, details: { check_number: [ message ] } }, status: :unprocessable_entity
           end
           previous_fit = @payroll_item.withholding_tax_override
           fit_reason = fit_override_reason!(attrs, previous_fit)
@@ -599,6 +587,28 @@ module Api
           else
             0.to_d
           end
+        end
+
+        # A paycheck's check number, date and memo are written under the check
+        # write lock (its prefix is already held here by the run's
+        # organization, company and pay period locks). A typed number is
+        # stored stripped and follows the rules of every other assignment, by
+        # number identity: never a voided or replaced check's number, never
+        # one another check carries (padded or not). Returns why the number
+        # is refused, or nil.
+        def check_fields_refusal!(attrs, current_number: nil, payroll_item_id: nil)
+          return unless (attrs.keys.map(&:to_s) & %w[check_number check_date check_memo]).any?
+
+          CheckWriteLock.lock!(company_id: @pay_period.company_id, pay_period_ids: [ @pay_period.id ])
+          return unless attrs.key?(:check_number)
+
+          number = attrs[:check_number] = attrs[:check_number].to_s.strip.presence
+          return if number.nil? || CheckNumberIdentity.same?(number, current_number)
+
+          conflict = @pay_period.company.check_number_conflicts([ number ], excluding_payroll_item_ids: Array(payroll_item_id))[number]
+          return unless conflict
+
+          conflict == :retired ? Company.retired_check_number_message(number) : "Check number #{number} is already used by another check"
         end
 
         def payroll_item_params

@@ -9,7 +9,7 @@
 # code one check uses. All or nothing: any refusal records none.
 class CheckDeliveryBatch
   # Bounded by spec/requests/check_delivery_batch_budget_spec.rb: checks are
-  # rendered before the company lock, then 7 queries per check under it.
+  # rendered before the company lock, then 8 queries per check under it.
   MAX_CHECKS = 100
   ROW_SHAPE_MESSAGE = "Each check needs its payroll item, check number, amount and review fingerprint"
 

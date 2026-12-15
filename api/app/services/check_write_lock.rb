@@ -46,7 +46,7 @@ module CheckWriteLock
 
     missing = period_ids - company_locks.to_a
 
-    PayPeriod.where(id: missing).order(:id).lock.pluck(:id).each { |id| company_locks << id }
+    PayPeriod.where(id: missing, company_id: company_id).order(:id).lock.pluck(:id).each { |id| company_locks << id }
     raise ActiveRecord::RecordNotFound, "Pay period not found" unless (period_ids - company_locks.to_a).empty?
 
     true

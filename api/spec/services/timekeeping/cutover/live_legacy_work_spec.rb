@@ -162,6 +162,30 @@ RSpec.describe Timekeeping::Cutover::LiveLegacyWork, :check_write_guard do
       expect(ledger.count).to eq(2)
     end
 
+    it "refuses a stale review on a fenced company instead of replaying the recorded receipt" do
+      fence!
+      item = check_item(prior_period, "6001")
+      item.mark_printed!(user: actor)
+      stale = delivery(check: item)
+      item.employee.update_columns(address_line1: "88 Moved After Review Rd")
+      recorded = item.mark_delivered!(user: actor, **delivery(check: item))
+      expect(recorded).to include(already_delivered: false)
+      ledger_rows = ledger.count
+
+      [ stale, stale.merge(expected_fingerprint: "0" * 64), stale.merge(expected_net_pay: "959.99"),
+        stale.merge(expected_check_number: "6002") ].each do |request|
+        expect { item.mark_delivered!(user: actor, **request) }.to raise_error(PayrollItem::ReviewedCheckChanged)
+      end
+      expect(ledger.count).to eq(ledger_rows)
+      expect(item.check_events.deliveries.count).to eq(1)
+
+      # The recorded review still replays, and a different handoff for it is
+      # still refused by the guard.
+      expect(item.mark_delivered!(user: actor, **delivery(check: item))).to include(already_delivered: true, event: recorded[:event])
+      expect { item.mark_delivered!(user: actor, **delivery(on: Date.new(2026, 10, 21), check: item)) }
+        .to raise_error(ArgumentError, guard_class::MESSAGES.fetch("evidence_conflict"))
+    end
+
     it "refuses and undoes a prior-period receipt whose work would move the clock" do
       fence!
       item = check_item(prior_period, "6001")

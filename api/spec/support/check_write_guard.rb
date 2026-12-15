@@ -2,9 +2,10 @@
 
 # Watches the SQL an operation runs and records every check-row write that
 # application code (app/ or lib/) makes, with whether CheckWriteLock was held
-# for that company at that moment. Check-row writes: a check event, any
-# write to a standalone check, and a paycheck write that sets its check
-# number, date, memo, print or prepared marks, or void. Writes made by spec setup
+# for that row's company at that moment. Check-row writes: a check event, any
+# write to a standalone check, a paycheck write that sets its check number,
+# date, memo, print or prepared marks, or void, and a new paycheck that
+# already carries a check number. Writes made by spec setup
 # (factories, update_columns in the example) have no app frame and are not
 # recorded.
 #
@@ -46,15 +47,57 @@ module CheckWriteGuard
         record_upgrades(held_modes, upgrades, lock[1], lock[2], payload)
         next
       end
-      next unless WRITES.any? { |pattern| sql.match?(pattern) }
+      binds = bound_values(payload)
+      next unless WRITES.any? { |pattern| sql.match?(pattern) } || paycheck_insert_with_number?(sql, binds)
 
       frame = app_frame
       next unless frame
 
-      writes << Write.new(statement: sql[0, 120], frame: frame, held: held_any?)
+      company_id = target_company_id(sql, binds)
+      held = company_id ? held_for?(company_id) : held_any?
+      writes << Write.new(statement: sql[0, 120], frame: frame, held: held)
     end
     ActiveSupport::Notifications.subscribed(subscriber, "sql.active_record") { yield }
     writes
+  end
+
+  def self.bound_values(payload)
+    binds = payload[:type_casted_binds]
+    binds = binds.call if binds.respond_to?(:call)
+    Array(binds)
+  end
+
+  # "column" => bound value, for a single-row INSERT with bind parameters.
+  def self.inserted_values(sql, binds)
+    columns = sql[/\AINSERT INTO "\w+" \(([^)]*)\) VALUES \(/, 1]
+    return {} unless columns
+
+    columns.scan(/"(\w+)"/).flatten.zip(binds).to_h
+  end
+
+  # A new paycheck row that already carries a check number.
+  def self.paycheck_insert_with_number?(sql, binds)
+    sql.start_with?('INSERT INTO "payroll_items"') && inserted_values(sql, binds)["check_number"].present?
+  end
+
+  # The company of the check row being written: an INSERT's company_id, or
+  # the company of the row an UPDATE or DELETE names by id. nil when the
+  # statement names neither (then any held company counts).
+  def self.target_company_id(sql, binds)
+    inserted = inserted_values(sql, binds)
+    return inserted["company_id"] if inserted.key?("company_id")
+
+    match = sql.match(/\A(?:UPDATE|DELETE FROM) "(\w+)".* WHERE "\1"\."id" = \$(\d+)\z/m)
+    return unless match
+
+    id = binds[Integer(match[2]) - 1]
+    id && ApplicationRecord.connection.select_value(
+      "SELECT company_id FROM #{ApplicationRecord.connection.quote_table_name(match[1])} WHERE id = #{Integer(id)}"
+    )
+  end
+
+  def self.held_for?(company_id)
+    ApplicationRecord.connection.transaction_open? && CheckWriteLock.held?(company_id: company_id)
   end
 
   def self.app_frame
@@ -69,9 +112,7 @@ module CheckWriteGuard
     return unless operation
 
     held = (held_modes[operation] ||= {})
-    binds = payload[:type_casted_binds]
-    binds = binds.call if binds.respond_to?(:call)
-    ids = Array(binds).flatten.grep(Integer)
+    ids = bound_values(payload).flatten.grep(Integer)
     ids.pop if payload[:sql].match?(/LIMIT \$\d+/)
     ids.each do |id|
       before = held[[ table, id ]]

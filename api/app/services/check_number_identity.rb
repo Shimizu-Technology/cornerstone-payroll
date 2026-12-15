@@ -25,18 +25,24 @@ module CheckNumberIdentity
     !identity.nil? && identity == normalize(right)
   end
 
+  # The check-number columns an identity can be taken of.
+  COLUMNS = %i[check_number reprint_of_check_number replaced_check_number].freeze
+  # The characters Ruby's String#strip removes.
+  WHITESPACE = " \t\n\v\f\r"
+
   # A check-number column's identity in SQL, matching .normalize, built from
   # Arel nodes on the scope's own table (no SQL strings):
-  #   CASE WHEN col ~ '^[0-9]+$' THEN COALESCE(NULLIF(LTRIM(col, '0'), ''), '0') ELSE BTRIM(col) END
+  #   t = BTRIM(col, whitespace)
+  #   CASE WHEN t ~ '^[0-9]+$' THEN COALESCE(NULLIF(LTRIM(t, '0'), ''), '0') ELSE t END
   def self.expression(scope, column)
-    attribute = scope.arel_table[column]
-    digits = Arel::Nodes.build_quoted("^[0-9]+$")
+    raise ArgumentError, "Not a check-number column: #{column.inspect}" unless COLUMNS.include?(column)
+
+    trimmed = Arel::Nodes::NamedFunction.new("BTRIM", [ scope.arel_table[column], Arel::Nodes.build_quoted(WHITESPACE) ])
     zero = Arel::Nodes.build_quoted("0")
-    stripped = Arel::Nodes::NamedFunction.new("LTRIM", [ attribute, zero ])
+    stripped = Arel::Nodes::NamedFunction.new("LTRIM", [ trimmed, zero ])
     numeric = Arel::Nodes::NamedFunction.new("COALESCE",
       [ Arel::Nodes::NamedFunction.new("NULLIF", [ stripped, Arel::Nodes.build_quoted("") ]), zero ])
-    Arel::Nodes::Case.new.when(Arel::Nodes::Regexp.new(attribute, digits)).then(numeric)
-      .else(Arel::Nodes::NamedFunction.new("BTRIM", [ attribute ]))
+    Arel::Nodes::Case.new.when(Arel::Nodes::Regexp.new(trimmed, Arel::Nodes.build_quoted("^[0-9]+$"))).then(numeric).else(trimmed)
   end
 
   # Rows of scope whose column (a column of the scope's own table) has the

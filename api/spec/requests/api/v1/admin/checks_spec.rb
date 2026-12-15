@@ -622,6 +622,33 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
         params: { payroll_item: { check_number: "03001" } }, as: :json
       expect(response.parsed_body["error"]).to eq("Check number 03001 is already used by another check")
       expect(draft_item.reload.check_number).to eq("3999")
+
+      # A free number is stored as the check will print it, without padding spaces.
+      patch "/api/v1/admin/pay_periods/#{draft_period.id}/payroll_items/#{draft_item.id}",
+        params: { payroll_item: { check_number: " 3998 " } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(draft_item.reload.check_number).to eq("3998")
+    end
+
+    it "applies the same rules, under the check write lock, to a number typed on a new draft paycheck" do
+      item_a.mark_printed!(user: admin_user)
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
+      expect(response).to have_http_status(:created)
+      path = "/api/v1/admin/pay_periods/#{draft_period.id}/payroll_items"
+
+      post path, params: { employee_id: employee_b.id, payroll_item: { hours_worked: 8, check_number: "03000" } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("Check number 03000 belongs to a check that was voided or replaced. Use a new number.")
+      post path, params: { employee_id: employee_b.id, payroll_item: { hours_worked: 8, check_number: "03001" } }, as: :json
+      expect(response.parsed_body["error"]).to eq("Check number 03001 is already used by another check")
+      expect(draft_period.payroll_items.where(employee: employee_b)).to be_empty
+
+      locked = []
+      allow(CheckWriteLock).to receive(:lock!).and_wrap_original { |original, **kwargs| locked << kwargs; original.call(**kwargs) }
+      post path, params: { employee_id: employee_b.id, payroll_item: { hours_worked: 8, check_number: " 3997 " } }, as: :json
+      expect(response).to have_http_status(:created), response.body
+      expect(draft_period.payroll_items.find_by!(employee: employee_b).check_number).to eq("3997")
+      expect(locked).to include(company_id: company.id, pay_period_ids: [ draft_period.id ])
     end
 
     it "treats only true, \"true\" and \"1\" as an attestation" do
