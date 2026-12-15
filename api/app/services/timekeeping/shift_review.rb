@@ -882,7 +882,9 @@ module Timekeeping
       require_module_on!(company)
       ensure_company_reviewer_access!(company: company, actor: actor, request_method: "POST", action_name: "bulk_decide")
 
-      assigned_group_ids = self.class.assigned_review_group_ids_for(audience: @audience, company: company, actor: actor)
+      assigned_group_ids = ActiveRecord::Base.uncached do
+        self.class.assigned_review_group_ids_for(audience: @audience, company: company, actor: actor)
+      end
       if assigned_group_ids.empty? && !client_manager_company_scope?
         raise ForbiddenError.new(
           "reviewer_scope_required",
@@ -919,8 +921,7 @@ module Timekeeping
         review_status: status,
         reason: normalized_reason,
         fingerprint: batch_fingerprint,
-        requested_count: rows.size,
-        assigned_group_ids: assigned_group_ids
+        requested_count: rows.size
       )
       return replayed_result if replayed_result
 
@@ -962,10 +963,7 @@ module Timekeeping
       if already_finalized
         # Another request finalized this batch first: the stored results get the same
         # check against the groups the reviewer covers now, not when this request began.
-        require_replay_within_current_groups!(
-          finalized_batch,
-          self.class.assigned_review_group_ids_for(audience: @audience, company: company, actor: actor)
-        )
+        require_replay_within_current_groups!(finalized_batch, company: company, actor: actor)
         return build_replayed_bulk_result(finalized_batch, key)
       end
 
@@ -995,7 +993,9 @@ module Timekeeping
       raise ModuleSwitch::Off, "Review batches are off for this company" unless review_batches_available?(company)
       ensure_company_reviewer_access!(company: company, actor: actor, request_method: "GET", action_name: "batches")
 
-      assigned_group_ids = self.class.assigned_review_group_ids_for(audience: @audience, company: company, actor: actor)
+      assigned_group_ids = ActiveRecord::Base.uncached do
+        self.class.assigned_review_group_ids_for(audience: @audience, company: company, actor: actor)
+      end
       if assigned_group_ids.empty? && !client_manager_company_scope?
         raise ForbiddenError.new(
           "reviewer_scope_required",
@@ -2496,7 +2496,7 @@ module Timekeeping
       "undo-#{Digest::SHA256.hexdigest("#{key}/#{batch_id}/#{shift_id}")[0, 48]}"
     end
 
-    def find_or_initialize_review_batch!(company:, actor:, action_key:, review_status:, reason:, fingerprint:, requested_count:, assigned_group_ids:)
+    def find_or_initialize_review_batch!(company:, actor:, action_key:, review_status:, reason:, fingerprint:, requested_count:)
       TimekeepingReviewBatch.transaction(requires_new: true) do
         ActiveRecord::Base.uncached do
           CompanyFeatures.without_cache do
@@ -2521,7 +2521,7 @@ module Timekeeping
                 end
 
                 if existing.finalized_at.present?
-                  require_replay_within_current_groups!(existing, assigned_group_ids)
+                  require_replay_within_current_groups!(existing, company: locked_company, actor: actor)
                   next [ existing, build_replayed_bulk_result(existing, action_key) ]
                 end
 
@@ -2558,7 +2558,7 @@ module Timekeeping
             .first
           if existing && existing.actor_user_id == actor.id && existing.request_fingerprint == fingerprint
             if existing.finalized_at.present?
-              require_replay_within_current_groups!(existing, assigned_group_ids)
+              require_replay_within_current_groups!(existing, company: company, actor: actor)
               [ existing, build_replayed_bulk_result(existing, action_key) ]
             else
               [ existing, nil ]
@@ -2574,9 +2574,15 @@ module Timekeeping
     # A replay returns the stored shift results, so it needs the same current
     # review-group coverage as listing and undoing a batch: a reviewer who lost
     # a group since the original request no longer sees that group's shifts.
-    def require_replay_within_current_groups!(batch, assigned_group_ids)
+    # The assignments are read uncached on every replay path, so a revocation made on
+    # another connection is seen even by a request whose query cache already holds them.
+    def require_replay_within_current_groups!(batch, company:, actor:)
       return if client_manager_company_scope? || batch.review_group_ids.empty?
-      return if (batch.review_group_ids - assigned_group_ids).empty?
+
+      current_group_ids = ActiveRecord::Base.uncached do
+        self.class.assigned_review_group_ids_for(audience: @audience, company: company, actor: actor)
+      end
+      return if (batch.review_group_ids - current_group_ids).empty?
 
       raise ForbiddenError.new(
         "review_group_unauthorized",

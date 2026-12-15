@@ -648,6 +648,45 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       end
     end
 
+    it "catches a revocation made outside the replaying request's query cache, with no write in that request" do
+      setup_team!
+      TenantScope.with_company(company.id) do
+        TimekeepingReviewGroupReviewer.create!(company: company, review_group: @back, user: supervisor_front, status: "active",
+          assigned_by_user: org_admin, assigned_at: 10.days.ago)
+      end
+      s1 = create_shift!(ana, 3, 9, 13)
+      payload = {
+        action_key: "sup-cached-replay", review_status: "approved", reason: "Front team verified",
+        items: [ bulk_item(s1, user: supervisor_front, base: "supervisor") ]
+      }.to_json
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok), response.body
+
+      # The revocation arrives on a path that leaves Active Record's query cache alone (raw SQL, as a
+      # second connection's commit would), after the replaying request has already read its assignments.
+      revoke_without_cache_invalidation = lambda do
+        quoted = ActiveRecord::Base.connection
+        quoted.raw_connection.exec(<<~SQL)
+          UPDATE timekeeping_review_group_reviewers
+          SET status = 'revoked', revoked_at = now(), revoked_by_user_id = #{org_admin.id}
+          WHERE company_id = #{company.id} AND review_group_id = #{@front.id} AND user_id = #{supervisor_front.id}
+        SQL
+      end
+      allow_any_instance_of(Timekeeping::ShiftReview).to receive(:find_or_initialize_review_batch!).and_wrap_original do |original, *args, **kwargs|
+        # The same read, cached for the rest of this request, as the one the replay would reuse.
+        ActiveRecord::Base.cache do
+          Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: supervisor_front)
+          revoke_without_cache_invalidation.call
+          expect(Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: supervisor_front)).to include(@front.id)
+        end
+        original.call(*args, **kwargs)
+      end
+
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:forbidden), response.body
+      expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
+    end
+
     it "checks current review groups when another request finalized the batch first" do
       setup_team!
       TenantScope.with_company(company.id) do
