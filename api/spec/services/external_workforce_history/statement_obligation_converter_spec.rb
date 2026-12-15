@@ -119,11 +119,21 @@ RSpec.describe ExternalWorkforceHistory::StatementObligationConverter do
       expect(bundle[:exclusions].size).to eq(1)
       expect(bundle[:exclusions].first).to include(disposition: "excluded", checksum_status: "verified")
       expect(bundle[:late_corrections].size).to eq(2) # obligation_correction + carryover entry
-      expect(bundle[:open_obligations].size).to eq(1) # settlement_case routed to next_pay_period (linked to pay_period)
-      expect(bundle[:open_obligations].first).to include(
+      expect(bundle[:open_obligations].map { |o| o[:obligation_kind] })
+        .to contain_exactly("open_settlement_case", "pending_payment_attestation")
+      settlement_obl = bundle[:open_obligations].find { |o| o[:obligation_kind] == "open_settlement_case" }
+      expect(settlement_obl).to include(
         obligation_kind: "open_settlement_case",
         obligation_status: "routed_to_next_period",
         target_pay_period_id: next_pay_period.id,
+        payment_authority: false
+      )
+      attestation_obl = bundle[:open_obligations].find { |o| o[:obligation_kind] == "pending_payment_attestation" }
+      expect(attestation_obl).to include(
+        obligation_kind: "pending_payment_attestation",
+        obligation_status: "pending_evidence",
+        pay_period_id: nil,
+        original_work_date: "2026-11-06",
         payment_authority: false
       )
       expect(bundle[:reconciliation_summary]).to include(checksum_mismatch: 0, payment_authority: false)
@@ -438,6 +448,182 @@ RSpec.describe ExternalWorkforceHistory::StatementObligationConverter do
         expect(obl.reload.obligation_status).to eq("settled")
         expect(stmt.reload.summary_evidence).to include("download_count" => 3, "email_status" => "sent")
       end
+    end
+  end
+
+  it "refuses to reopen a settled obligation when a newer snapshot repeats snapshot 1's original open payload" do
+    settlement_public_id = SecureRandom.uuid
+    open_case_payload = aire_settlement_case(
+      601,
+      origin_payroll_batch_id: 101,
+      source_user_id: 11,
+      status: "open",
+      public_id: settlement_public_id
+    ).merge("updated_at" => "2026-11-20T12:00:00Z")
+
+    snapshot_v1 = import_snapshot!([
+      bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test")),
+      bundle_record("payroll_batch", aire_payroll_batch(101)),
+      bundle_record("payroll_settlement_case", open_case_payload)
+    ], snapshot_key: "aire-reopen-v1", overrides: { "exported_at" => "2026-12-07T09:00:00Z" })
+    map_worker!(11, ana)
+
+    TenantScope.with_company(company.id) do
+      converter.convert!(company: company, snapshot_id: snapshot_v1, authorize: ->(_locked) { admin })
+      obl = ExternalWorkforcePayrollObligation.find_by!(source_record_id: "payroll_settlement_case:601")
+      v1_sha = obl.original_checksum
+      expect(obl.obligation_status).to eq("open")
+
+      Dir.mktmpdir("ewh-p314-reopen-v2") do |dir_v2|
+        snapshot_v2 = import_snapshot!([
+          bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test")),
+          bundle_record("payroll_batch", aire_payroll_batch(101)),
+          bundle_record(
+            "payroll_settlement_case",
+            open_case_payload.merge("status" => "settled", "updated_at" => "2026-11-25T12:00:00Z")
+          )
+        ], snapshot_key: "aire-reopen-v2", dir: dir_v2, overrides: { "exported_at" => "2026-12-08T09:00:00Z" })
+
+        run_v2 = converter.convert!(company: company, snapshot_id: snapshot_v2, authorize: ->(_locked) { admin })
+        expect(run_v2[:status]).to eq("completed")
+        expect(obl.reload).to have_attributes(
+          obligation_status: "settled",
+          checksum_status: "verified",
+          original_checksum: v1_sha
+        )
+
+        # Snapshot 3 is newer than v2, yet repeats snapshot 1's exact open payload (checksum == original_checksum).
+        Dir.mktmpdir("ewh-p314-reopen-v3") do |dir_v3|
+          snapshot_v3 = import_snapshot!([
+            bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test")),
+            bundle_record("payroll_batch", aire_payroll_batch(101)),
+            bundle_record("payroll_settlement_case", open_case_payload)
+          ], snapshot_key: "aire-reopen-v3", dir: dir_v3, overrides: { "exported_at" => "2026-12-09T09:00:00Z" })
+
+          run_v3 = converter.convert!(company: company, snapshot_id: snapshot_v3, authorize: ->(_locked) { admin })
+          expect(run_v3[:status]).to eq("completed_with_mismatches")
+          expect(run_v3[:checksum_summary][:mismatch]).to eq(1)
+
+          obl.reload
+          expect(obl).to have_attributes(
+            obligation_status: "settled",
+            open_obligation?: false,
+            checksum_status: "mismatch",
+            disposition: "checksum_mismatch",
+            reconciliation_status: "checksum_mismatch",
+            original_checksum: v1_sha
+          )
+          expect(obl.evidence_summary["checksum_mismatch_reasons"]).to include("existing_original_checksum_conflict")
+
+          # Retrying snapshot 3 still keeps the obligation settled and mismatched.
+          retry_v3 = converter.convert!(company: company, snapshot_id: snapshot_v3, authorize: ->(_locked) { admin })
+          expect(retry_v3[:status]).to eq("completed_with_mismatches")
+          expect(obl.reload.obligation_status).to eq("settled")
+        end
+      end
+    end
+  end
+
+  it "prevents a stale intermediate snapshot B from updating an existing obligation after newer snapshot C preserved A unchanged" do
+    settlement_public_id = SecureRandom.uuid
+    open_case_payload = aire_settlement_case(
+      601,
+      origin_payroll_batch_id: 101,
+      source_user_id: 11,
+      status: "open",
+      public_id: settlement_public_id
+    )
+
+    snapshot_a = import_snapshot!([
+      bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test")),
+      bundle_record("payroll_batch", aire_payroll_batch(101)),
+      bundle_record("payroll_settlement_case", open_case_payload)
+    ], snapshot_key: "aire-mono-a", overrides: { "exported_at" => "2026-12-07T09:00:00Z" })
+    map_worker!(11, ana)
+
+    TenantScope.with_company(company.id) do
+      run_a = converter.convert!(company: company, snapshot_id: snapshot_a, authorize: ->(_locked) { admin })
+      expect(run_a[:status]).to eq("completed")
+
+      obl = ExternalWorkforcePayrollObligation.find_by!(source_record_id: "payroll_settlement_case:601")
+      expect(obl).to have_attributes(obligation_status: "open", external_workforce_snapshot_id: snapshot_a)
+
+      # Snapshot C (T3) preserves obligation 601 unchanged, so its row keeps snapshot_a's ID while high-water advances to C.
+      Dir.mktmpdir("ewh-p314-mono-c") do |dir_c|
+        snapshot_c = import_snapshot!([
+          bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test")),
+          bundle_record("payroll_batch", aire_payroll_batch(101)),
+          bundle_record("payroll_settlement_case", open_case_payload)
+        ], snapshot_key: "aire-mono-c", dir: dir_c, overrides: { "exported_at" => "2026-12-09T09:00:00Z" })
+
+        run_c = converter.convert!(company: company, snapshot_id: snapshot_c, authorize: ->(_locked) { admin })
+        expect(run_c[:status]).to eq("completed")
+        expect(run_c[:outcomes]).to eq(created: 0, preserved: 2, updated: 0)
+        expect(obl.reload.external_workforce_snapshot_id).to eq(snapshot_a)
+
+        # Snapshot B (T2, between A and C) must NOT apply its older state to the existing obligation.
+        Dir.mktmpdir("ewh-p314-mono-b") do |dir_b|
+          snapshot_b = import_snapshot!([
+            bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test")),
+            bundle_record("payroll_batch", aire_payroll_batch(101)),
+            bundle_record("payroll_settlement_case", open_case_payload.merge("status" => "settled"))
+          ], snapshot_key: "aire-mono-b", dir: dir_b, overrides: { "exported_at" => "2026-12-08T09:00:00Z" })
+
+          preview_b = converter.preview(company: company, snapshot_id: snapshot_b)
+          expect(preview_b[:stale_snapshot_ignored]).to be >= 1
+          expect(preview_b[:outcomes][:updated]).to eq(0)
+
+          run_b = converter.convert!(company: company, snapshot_id: snapshot_b, authorize: ->(_locked) { admin })
+          expect(run_b[:status]).to eq("completed")
+          expect(run_b[:stale_snapshot_ignored]).to be >= 1
+          expect(run_b[:outcomes][:updated]).to eq(0)
+
+          expect(obl.reload).to have_attributes(
+            obligation_status: "open",
+            checksum_status: "verified",
+            external_workforce_snapshot_id: snapshot_a
+          )
+        end
+      end
+    end
+  end
+
+  it "includes overlapping pay_period_id-less pending attestations and open statement requests in employee_period_evidence when queried by pay_period_id while excluding non-overlapping periods and other employees" do
+    coworker = create(:employee, company: company, first_name: "Ben", last_name: "Santos", email: "ben@harborfinch.test")
+    snapshot_id = import_snapshot!([
+      bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test", uuid: ana_uuid)),
+      bundle_record("worker", aire_worker(22, first_name: "Ben", last_name: "Santos", email: "ben@harborfinch.test")),
+      bundle_record("payroll_calendar_period", aire_calendar_period(2, external_pay_period_id: next_pay_period.id, payroll_batch_id: 102)),
+      bundle_record("payroll_batch", aire_payroll_batch(102, public_id: "batch_nov_2", start_date: "2026-11-16", end_date: "2026-11-30")),
+      # Ana's obligations inside pay_period (2026-11-01..2026-11-15) with pay_period_id: nil
+      bundle_record("payroll_payment_attestation", aire_payment_attestation(701, user_id: 11, status: "pending_evidence", work_date: "2026-11-06", hours: "3.50")),
+      bundle_record("pay_document_request", aire_pay_document_request(803, user_id: 11, status: "open", document_date: "2026-11-10")),
+      # Ana's obligations inside next_pay_period (2026-11-16..2026-11-30)
+      bundle_record("payroll_payment_attestation", aire_payment_attestation(702, user_id: 11, time_entry_id: 504, status: "pending_evidence", work_date: "2026-11-22", hours: "2.00")),
+      bundle_record("pay_document_request", aire_pay_document_request(804, user_id: 11, status: "open", document_date: "2026-11-25")),
+      bundle_record("payroll_settlement_case", aire_settlement_case(602, origin_payroll_batch_id: 102, source_user_id: 11, source_time_entry_id: 505, status: "open", original_work_date: "2026-11-06")),
+      # Coworker Ben's obligation in the same pay_period (must never bleed into Ana's evidence)
+      bundle_record("payroll_payment_attestation", aire_payment_attestation(703, user_id: 22, time_entry_id: 506, status: "pending_evidence", work_date: "2026-11-06", hours: "4.00"))
+    ], snapshot_key: "aire-period-overlap-obligations")
+    map_worker!(11, ana)
+    map_worker!(22, coworker)
+
+    TenantScope.with_company(company.id) do
+      converter.convert!(company: company, snapshot_id: snapshot_id, authorize: ->(_locked) { admin })
+
+      nov1_bundle = evidence.employee_period_evidence(company: company, employee_id: ana.id, pay_period_id: pay_period.id)
+      expect(nov1_bundle[:open_obligations].map { |o| o[:source_record_id] }).to contain_exactly(
+        "payroll_payment_attestation:701",
+        "pay_document_request:803"
+      )
+      expect(nov1_bundle[:open_obligations]).to all(include(pay_period_id: nil, payment_authority: false))
+
+      nov2_bundle = evidence.employee_period_evidence(company: company, employee_id: ana.id, pay_period_id: next_pay_period.id)
+      expect(nov2_bundle[:open_obligations].map { |o| o[:source_record_id] }).to contain_exactly(
+        "payroll_payment_attestation:702",
+        "pay_document_request:804",
+        "payroll_settlement_case:602"
+      )
     end
   end
 

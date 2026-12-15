@@ -1514,7 +1514,8 @@ module ExternalWorkforceHistory
       reasons = checksum_reasons.dup
       lifecycle_update = false
       if existing
-        if !ActiveSupport::SecurityUtils.secure_compare(existing.original_checksum, item[:original_checksum])
+        latest_checksum = existing_latest_checksum(existing)
+        if !ActiveSupport::SecurityUtils.secure_compare(latest_checksum, item[:original_checksum])
           if legitimate_lifecycle_update?(ctx, existing: existing, item: item, incoming_summary: summary_evidence)
             lifecycle_update = true
           else
@@ -1525,6 +1526,13 @@ module ExternalWorkforceHistory
         elsif record.record_type == "pay_document_item" &&
             !valid_email_status_transition?(existing.summary_evidence["email_status"], summary_evidence[:email_status])
           reasons << "existing_delivery_status_regression"
+        elsif !valid_lifecycle_transition?(
+          record.record_type,
+          existing: existing,
+          incoming_payload: item[:payload],
+          incoming_summary: summary_evidence
+        )
+          reasons << "existing_lifecycle_regression"
         end
         if existing.source_embedded_checksum.present? && source_embedded_checksum.present? &&
             !ActiveSupport::SecurityUtils.secure_compare(existing.source_embedded_checksum, source_embedded_checksum)
@@ -1620,7 +1628,7 @@ module ExternalWorkforceHistory
       source_record_id = "#{record.record_type}:#{record.source_id}"
       existing = ctx[:existing_obligations][source_record_id]
 
-      if existing && stale_snapshot_for?(ctx, existing)
+      if existing && (stale_snapshot_for?(ctx, existing) || stale_against_converted_high_water?(ctx))
         return stale_obligation_candidate(existing)
       end
 
@@ -1639,7 +1647,8 @@ module ExternalWorkforceHistory
       reasons = checksum_reasons.dup
       lifecycle_update = false
       if existing
-        if !ActiveSupport::SecurityUtils.secure_compare(existing.original_checksum, item[:original_checksum])
+        latest_checksum = existing_latest_checksum(existing)
+        if !ActiveSupport::SecurityUtils.secure_compare(latest_checksum, item[:original_checksum])
           if legitimate_lifecycle_update?(
             ctx,
             existing: existing,
@@ -1653,6 +1662,14 @@ module ExternalWorkforceHistory
           end
         elsif existing.checksum_status == "mismatch" && existing.external_workforce_snapshot_id != ctx[:snapshot].id
           reasons << "existing_original_checksum_conflict"
+        elsif !valid_lifecycle_transition?(
+          record.record_type,
+          existing: existing,
+          incoming_payload: item[:payload],
+          incoming_obligation_status: obligation_status,
+          incoming_summary: evidence_summary
+        )
+          reasons << "existing_lifecycle_regression"
         end
         if existing.source_embedded_checksum.present? && source_embedded_checksum.present? &&
             !ActiveSupport::SecurityUtils.secure_compare(existing.source_embedded_checksum, source_embedded_checksum)
@@ -2201,6 +2218,11 @@ module ExternalWorkforceHistory
       hash.is_a?(Hash) ? hash : {}
     end
 
+    def existing_latest_checksum(existing)
+      latest = row_evidence_hash(existing).dig("reconciliation_metadata", "latest_source_checksum")
+      valid_sha256_or_nil(latest) || existing.original_checksum
+    end
+
     def legitimate_lifecycle_update?(ctx, existing:, item:, incoming_obligation_status: nil, incoming_summary: {})
       return false if existing.checksum_status == "mismatch"
 
@@ -2230,6 +2252,11 @@ module ExternalWorkforceHistory
     end
 
     def valid_lifecycle_transition?(record_type, existing:, incoming_payload:, incoming_obligation_status: nil, incoming_summary: {})
+      if existing.respond_to?(:obligation_status) && incoming_obligation_status.present?
+        terminal = ExternalWorkforcePayrollObligation::CLOSED_STATUSES
+        return false if existing.obligation_status.in?(terminal) && !incoming_obligation_status.in?(terminal)
+      end
+
       evidence = row_evidence_hash(existing)
       case record_type
       when "pay_document_item"
@@ -2249,10 +2276,6 @@ module ExternalWorkforceHistory
         allowed = ALLOWED_STATUS_TRANSITIONS.dig(record_type, current_status.to_s)
         return false unless allowed&.include?(incoming_status)
 
-        if existing.respond_to?(:obligation_status) && incoming_obligation_status.present?
-          terminal = %w[settled not_payable superseded]
-          return false if existing.obligation_status.in?(terminal) && !incoming_obligation_status.in?(terminal)
-        end
         true
       else
         true

@@ -204,6 +204,42 @@ RSpec.describe "Admin external workforce statements & obligations (p3.14 / #887)
     end
   end
 
+  it "returns overlapping pay_period_id-less pending payment attestations and open statement requests when querying period_evidence by pay_period_id" do
+    other_period = create(:pay_period, company: company, start_date: Date.new(2026, 11, 16), end_date: Date.new(2026, 11, 30),
+      pay_date: Date.new(2026, 12, 5), status: "draft")
+
+    Dir.mktmpdir("ewh-p314-period-overlap-req") do |dir|
+      write_bundle(dir, records: [
+        bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test", uuid: ana_uuid)),
+        bundle_record("payroll_payment_attestation", aire_payment_attestation(721, user_id: 11, time_entry_id: 821, status: "pending_evidence", work_date: "2026-11-06", hours: "3.50")),
+        bundle_record("pay_document_request", aire_pay_document_request(821, user_id: 11, status: "open", document_date: "2026-11-10")),
+        bundle_record("payroll_payment_attestation", aire_payment_attestation(722, user_id: 11, time_entry_id: 822, status: "pending_evidence", work_date: "2026-11-22", hours: "2.00")),
+        bundle_record("pay_document_request", aire_pay_document_request(822, user_id: 11, status: "open", document_date: "2026-11-25"))
+      ], snapshot_key: "aire-req-period-overlap", chunk_size: 10, overrides: { "exported_at" => "2026-12-08T12:00:00Z" })
+
+      overlap_snap_id = TenantScope.with_company(company.id) do
+        ExternalWorkforceHistory::SnapshotImporter.new.import!(
+          company: company,
+          reader: ExternalWorkforceHistory::BundleReader.new(dir),
+          authorize: ->(_locked) { org_admin }
+        ).fetch(:snapshot_id)
+      end
+
+      post "#{base}/snapshots/#{overlap_snap_id}/convert_statements_obligations", headers: headers_for(firm_admin)
+      expect(response).to have_http_status(:ok)
+
+      get "#{base}/employees/#{ana.id}/period_evidence", params: { pay_period_id: pay_period.id }, headers: headers_for(firm_admin)
+      expect(response).to have_http_status(:ok)
+      nov1_ids = response.parsed_body.fetch("open_obligations").map { |o| o.fetch("source_record_id") }
+      expect(nov1_ids).to contain_exactly("payroll_payment_attestation:721", "pay_document_request:821")
+
+      get "#{base}/employees/#{ana.id}/period_evidence", params: { pay_period_id: other_period.id }, headers: headers_for(firm_admin)
+      expect(response).to have_http_status(:ok)
+      nov2_ids = response.parsed_body.fetch("open_obligations").map { |o| o.fetch("source_record_id") }
+      expect(nov2_ids).to contain_exactly("payroll_payment_attestation:722", "pay_document_request:822")
+    end
+  end
+
   it "forbids time_supervisor, manager, and accountant from reading or converting pay statements and obligations (fail-closed 403)" do
     TenantScope.with_company(company.id) do
       ExternalWorkforceHistory::StatementObligationConverter.new.convert!(
