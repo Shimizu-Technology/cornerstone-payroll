@@ -23,6 +23,7 @@ import { canEditPayrollCheckNumber } from '@/components/checks/checkNumberEditab
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany, companyReadOnlyMessage, isTestWorkspaceCompany } from '@/lib/company-write-access';
 import { RecordCheckDeliveryDialog } from './RecordCheckDeliveryDialog';
+import { CheckPrintingSetupLink } from '@/components/checks/CheckPrintingSetupLink';
 
 interface ChecksPanelProps {
   payPeriod: PayPeriod;
@@ -343,10 +344,17 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
         })),
         'Saved from the pay period Checks worksheet'
       );
-      await load();
-      await onChecksChanged?.();
     } catch (err) {
       setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
+      setSavingCheckNumbers(false);
+      return;
+    }
+    // Saved. A failed reload must not read as a failed save.
+    try {
+      await load();
+      await onChecksChanged?.();
+    } catch {
+      notify({ tone: 'warning', message: "Check numbers saved, but the list didn't refresh. Reload the page to see them." });
     } finally {
       setSavingCheckNumbers(false);
     }
@@ -518,10 +526,23 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
         </div>
       )}
 
-      {hasPhysicalChecks && <div className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-900">
-        Saving a check package prepares the selected checks. Record a check as issued when it is released to the business or employee. The business&apos;s later distribution does not change the issue date.
-        {checks.some((item) => item.aire_linked && !item.voided) && ' Linked time tracking hours are not marked paid until then.'}
-      </div>}
+      {hasPhysicalChecks && <section aria-label="Paying by check: what to do" className="rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-blue-950">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <p className="font-semibold">Paying by check, step by step</p>
+            <ol className="mt-1 list-decimal space-y-1 pl-5 leading-6">
+              <li>Choose <strong>Print checks</strong>, check the numbers, and save a package. That prepares the checks.</li>
+              <li>Open the saved PDF and print it on your check paper.</li>
+              <li>Once a check is handed to the business or the employee, choose <strong>Record Issued</strong> for it below.</li>
+            </ol>
+            <p className="mt-1 text-xs leading-5 text-blue-900">
+              The business&apos;s later handout does not change the issue date.
+              {checks.some((item) => item.aire_linked && !item.voided) && ' Linked time tracking hours are marked paid only when a check is recorded as issued.'}
+            </p>
+          </div>
+          <CheckPrintingSetupLink />
+        </div>
+      </section>}
 
       <section aria-label="Earnings statements" className="rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">

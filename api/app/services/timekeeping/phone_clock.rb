@@ -217,7 +217,7 @@ module Timekeeping
           "local_date" => calendar[:work_date].iso8601,
           "active_shift" => active_shift ? serialize_shift(active_shift, related_shifts: related_context, now: now) : nil,
           "recent_shifts" => recent_shifts.map { |shift| serialize_shift(shift, related_shifts: related_context, now: now) },
-          "work_choices" => Timekeeping::Assignments.available_choices_payload(company: company, clock_subject: subject),
+          "work_choices" => Timekeeping::Assignments.available_choices_payload(company: company, clock_subject: subject, now: now),
           "schedule_window" => Timekeeping::Attendance.window_payload(company: company, clock_subject: subject, now: now, rules: rules),
           "practice_choices" => Timekeeping::PracticeChoices.staff_payload(company: company),
           "location_rules" => Timekeeping::SiteLocationRules.clock_payload(company, subject: subject),

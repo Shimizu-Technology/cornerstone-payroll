@@ -51,6 +51,7 @@ export type EmployeeApiErrorKind =
   | 'already_clocked_in' | 'not_clocked_in' | 'shift_on_break' | 'shift_mismatch' | 'overlapping_shift'
   | 'already_on_break' | 'not_on_break' | 'break_mismatch' | 'overlapping_break'
   | 'active_break_end_required' | 'no_active_break' | 'inconsistent_active_break' | 'invalid_break_time'
+  | 'invalid_breaks' | 'invalid_break_type'
   | 'invalid_break_relief' | 'invalid_recovery_parameters'
   | 'shift_not_found' | 'shift_already_completed' | 'exception_already_recorded'
   | 'meal_waiver_ineligible_duration' | 'split_shift_required' | 'split_shift_not_completed' | 'ambiguous_split_shift_pair'
@@ -58,8 +59,8 @@ export type EmployeeApiErrorKind =
   | 'mutual_consent_required' | 'extraordinary_emergency_required' | 'future_recovery_time' | 'invalid_recovery_interval'
   | 'clock_action_key_reused' | 'invalid_action_key'
   | 'assignment_changed' | 'site_not_assigned' | 'site_archived'
-  | 'work_category_not_assigned' | 'work_category_archived' | 'no_active_assignment'
-  | 'incomplete_work_choice'
+  | 'work_category_not_assigned' | 'work_category_archived' | 'no_active_assignment' | 'no_assignment_at_time'
+  | 'incomplete_work_choice' | 'invalid_site' | 'invalid_work_category' | 'invalid_assignment_version'
   | 'clock_in_too_early' | 'scheduled_shift_ended'
   | 'leave_overlap' | 'leave_request_changed' | 'leave_request_not_cancellable' | 'undo_cancel_unavailable'
   | 'other_description_required' | 'leave_too_long' | 'employee_terminated'
@@ -211,6 +212,10 @@ export function errorForStatus(
     || code === 'future_recovery_time'
     || code === 'invalid_recovery_interval'
     || code === 'invalid_break_relief'
+    || code === 'invalid_break_time'
+    || code === 'invalid_breaks'
+    || code === 'invalid_break_type'
+    || code === 'overlapping_break'
     || code === 'invalid_recovery_parameters'
     || code === 'invalid_work_date'
     || code === 'site_not_assigned'
@@ -218,7 +223,11 @@ export function errorForStatus(
     || code === 'work_category_not_assigned'
     || code === 'work_category_archived'
     || code === 'no_active_assignment'
+    || code === 'no_assignment_at_time'
     || code === 'incomplete_work_choice'
+    || code === 'invalid_site'
+    || code === 'invalid_work_category'
+    || code === 'invalid_assignment_version'
     || code === 'undo_cancel_unavailable'
     || code === 'other_description_required'
     || code === 'leave_too_long'
@@ -849,6 +858,9 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
         activeBreakId?: string | null;
         activeBreakEndedAt?: string | null;
         activeBreakFullyRelieved?: boolean | null;
+        siteId?: string | null;
+        workCategoryId?: string | null;
+        assignmentVersion?: number | null;
         breaks?: Array<{
           breakType: ClockBreakType;
           startedAt: string;
@@ -877,6 +889,13 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       };
       if (payload.shiftId) body.shift_id = payload.shiftId;
       if (payload.clockedInAt) body.clocked_in_at = payload.clockedInAt;
+      if (payload.recoveryKind === 'outage_shift') {
+        if (payload.siteId) body.site_id = payload.siteId;
+        if (payload.workCategoryId) body.work_category_id = payload.workCategoryId;
+        if (payload.assignmentVersion !== undefined && payload.assignmentVersion !== null) {
+          body.assignment_version = payload.assignmentVersion;
+        }
+      }
       if (payload.recoveryKind === 'missed_clock_out') {
         if (payload.activeBreakId) body.active_break_id = payload.activeBreakId;
         if (payload.activeBreakEndedAt) body.active_break_ended_at = payload.activeBreakEndedAt;
