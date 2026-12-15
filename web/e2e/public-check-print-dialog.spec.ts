@@ -77,7 +77,7 @@ test('printer profiles stay usable at laptop height and expose inline creation',
   await mountHarness(page);
 
   const workspace = page.getByRole('dialog', { name: 'Print checks' });
-  await workspace.getByRole('button', { name: 'Manage' }).click();
+  await workspace.getByRole('button', { name: 'Change or add a printer' }).click();
   const manager = page.getByRole('dialog', { name: 'Printer profiles' });
   await expect(manager).toBeVisible();
   const laptopBounds = await manager.boundingBox();
@@ -103,7 +103,7 @@ test('phone check list stays visible when the centered printer profile dialog cl
   const mobileList = workspace.getByLabel('Checks available for this package');
   await expect(mobileList.getByText('Test Employee')).toBeVisible();
   await expect(mobileList.getByRole('checkbox', { name: 'Select check 1001' })).toBeVisible();
-  await workspace.getByRole('button', { name: 'Manage' }).click();
+  await workspace.getByRole('button', { name: 'Change or add a printer' }).click();
 
   const manager = page.getByRole('dialog', { name: 'Printer profiles' });
   await expect(manager).toBeVisible();
@@ -118,7 +118,7 @@ test('phone check list stays visible when the centered printer profile dialog cl
   await expect(workspace.getByRole('button', { name: 'Generate and save package' })).toBeEnabled();
 
   await page.setViewportSize({ width: 320, height: 700 });
-  await workspace.getByRole('button', { name: 'Manage' }).click();
+  await workspace.getByRole('button', { name: 'Change or add a printer' }).click();
   await expect(manager.getByRole('button', { name: 'Done' })).toBeVisible();
   const narrowBounds = await manager.boundingBox();
   expect(narrowBounds).not.toBeNull();
@@ -143,10 +143,13 @@ test('previously printed checks remain visible but require explicit selection fo
 
   const dialog = page.getByRole('dialog', { name: 'Print checks' });
   await expect(dialog.getByText('Test Employee')).toBeVisible();
-  await expect(dialog.getByText(/not selected automatically/)).toBeVisible();
+  await expect(dialog.getByText('Every check here is already in a saved package.')).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Generate and save package' })).toBeDisabled();
-  await expect(dialog.getByRole('button', { name: 'Select not prepared' })).toBeDisabled();
-  await dialog.getByRole('checkbox', { name: 'Select check 1001' }).check();
+  await expect(dialog.getByRole('button', { name: /^Select not prepared/ })).toHaveCount(0);
+  // One click picks everything for another package, and the prepared-before warning stays.
+  await dialog.getByRole('button', { name: 'Select this check' }).click();
+  await expect(dialog.getByText('1 selected check was prepared before. Review the selection before generating another package.')).toBeVisible();
+  await expect(dialog.getByRole('checkbox', { name: 'Select check 1001' })).toBeChecked();
   await expect(dialog.getByRole('button', { name: 'Generate and save package' })).toBeEnabled();
   await dialog.getByRole('combobox', { name: 'Printer profile' }).selectOption('9');
   await expect(dialog.getByRole('combobox', { name: 'Printer profile' })).toHaveValue('9');

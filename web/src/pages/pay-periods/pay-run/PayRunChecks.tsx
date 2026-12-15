@@ -1,7 +1,6 @@
 
 
 import { PayrollPreviewCard } from '@/components/payroll/PayrollPreviewCard';
-import { Link } from 'react-router';
 
 import { Button } from '@/components/ui/button';
 
@@ -31,10 +30,7 @@ export function PayRunChecks({
           <Card>
             <div className="p-4 border-b flex items-center justify-between gap-3">
               <h3 className="font-semibold text-neutral-900">Checks & direct deposit</h3>
-              <div className="flex items-center gap-3">
-                <Link to="/check-settings" className="text-xs text-blue-600 hover:underline">Check Settings ›</Link>
-                <Button size="sm" onClick={() => setCheckPrintOpen(true)} disabled={paperCheckCount === 0 && !nonEmployeeChecks.some((check) => !check.voided)}>Print checks</Button>
-              </div>
+              <Button onClick={() => setCheckPrintOpen(true)} disabled={paperCheckCount === 0 && !nonEmployeeChecks.some((check) => !check.voided)}>Print checks</Button>
             </div>
             <div className="p-4">
               <ChecksPanel timeTrackingReviewHref={`${payRunPath(companyId, payPeriod.id, 'work', { returnTo })}#time-tracking-sync`} payPeriod={payPeriod} searchTerm={searchTerm} refreshToken={checkPrintRefreshToken} onChecksChanged={async () => {

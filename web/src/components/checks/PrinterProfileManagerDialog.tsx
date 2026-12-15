@@ -13,6 +13,8 @@ interface PrinterProfileManagerDialogProps {
   stockType: CheckStockType;
   profiles: PrinterProfile[];
   selectedProfileId: number | null;
+  /** A printer change or number save is still running in the print window; wait for it. */
+  selectionPending?: boolean;
   onOpenChange: (open: boolean) => void;
   onSelected: (profile: PrinterProfile) => Promise<void>;
   onCreated: (profile: PrinterProfile) => Promise<void>;
@@ -28,6 +30,7 @@ export function PrinterProfileManagerDialog({
   stockType,
   profiles,
   selectedProfileId,
+  selectionPending = false,
   onOpenChange,
   onSelected,
   onCreated,
@@ -117,7 +120,7 @@ export function PrinterProfileManagerDialog({
                 <h3 className="text-sm font-semibold text-slate-950">Available profiles</h3>
                 <p className="mt-1 text-xs text-slate-500">Choose the physical printer you will use for this package.</p>
               </div>
-              <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setCreating(true)} disabled={saving || busyProfileId !== null}>
+              <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setCreating(true)} disabled={saving || busyProfileId !== null || selectionPending}>
                 <Plus className="h-3.5 w-3.5" /> New profile
               </Button>
             </div>
@@ -135,7 +138,7 @@ export function PrinterProfileManagerDialog({
                       aria-label={selectedProfileId === profile.id ? `${profile.name} selected` : `Use ${profile.name}`}
                       loading={busyProfileId === profile.id}
                       loadingLabel="Selecting…"
-                      disabled={selectedProfileId === profile.id || busyProfileId !== null || saving}
+                      disabled={selectedProfileId === profile.id || busyProfileId !== null || saving || selectionPending}
                       onClick={() => void selectProfile(profile)}
                     >
                       {selectedProfileId === profile.id ? 'Selected' : 'Use profile'}
@@ -169,7 +172,7 @@ export function PrinterProfileManagerDialog({
                 <Input label="Vertical offset" type="number" step="0.001" min="-2" max="2" value={offsetY} onChange={(event) => setOffsetY(event.target.value)} disabled={!creating || saving} />
               </div>
               <p className="text-xs text-slate-500">Offsets are measured in inches. You can manage profiles you create and copy a teammate’s profile when you need your own calibration.</p>
-              <Button className="w-full" loading={saving} loadingLabel="Creating and selecting…" disabled={!creating || !name.trim()} onClick={() => void createProfile()}>
+              <Button className="w-full" loading={saving} loadingLabel="Creating and selecting…" disabled={!creating || !name.trim() || selectionPending} onClick={() => void createProfile()}>
                 Create and use profile
               </Button>
             </div>
