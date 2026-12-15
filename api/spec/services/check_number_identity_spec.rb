@@ -39,7 +39,7 @@ RSpec.describe CheckNumberIdentity do
       item.update_columns(check_number: " 03000 ")
 
       expect(described_class.matching(PayrollItem.where(company_id: company.id), :check_number, [ "3000" ])).to contain_exactly(item)
-      expect(described_class.identities(PayrollItem.where(company_id: company.id), :check_number, [ "003000" ])).to eq(Set[ "3000" ])
+      expect(described_class.identities(PayrollItem.where(company_id: company.id), :check_number, [ "003000" ])).to eq(Set["3000"])
       expect(described_class.matching(PayrollItem.all, :check_number, [ " ", nil ])).to be_empty
     end
 
