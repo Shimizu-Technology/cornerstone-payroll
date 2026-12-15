@@ -181,11 +181,11 @@ export const STRINGS = {
   'meal.notEnded': 'Your break has NOT ended yet. Answer to end it.',
   'meal.eyebrow': 'Meal break · {dur}',
   'meal.over30': 'Your break reached the lunch minimum, so we need to ask.',
-  'meal.payLine': 'If you did any work on your break, the break is paid.',
-  'meal.question': 'Did you do any work on your break?',
+  'meal.payLine': 'If you worked or had to stay responsible for any duties, your break is paid.',
+  'meal.question': 'Were you completely off duty for your entire lunch break?',
   'meal.help': 'Work means any task, even a short one.',
-  'meal.no': 'No, I did no work',
-  'meal.yes': 'Yes, I did some work',
+  'meal.offDuty': 'Yes, completely off duty',
+  'meal.notOffDuty': 'No, or I’m unsure',
 
   // Checks (4.19, 4.20, 4.21)
   'check.eyebrow': 'Please check',
@@ -240,8 +240,8 @@ export const STRINGS = {
   'cd.longBreak': 'This break is longer than usual, so your manager will check it. It stays paid for now.',
   'cd.forgotOut': 'Your manager will fix the clock-out time.',
   'cd.mealThenOut': '{type}: {dur}, then clock out',
-  'cd.breakAnswer.true': 'You did no work',
-  'cd.breakAnswer.false': 'You did some work',
+  'cd.breakAnswer.true': 'You were completely off duty',
+  'cd.breakAnswer.false': 'You were not completely off duty',
 
   // Saving and failures (4.11, 4.15)
   'saving.t.clock_in': 'Saving your clock-in…',
@@ -293,7 +293,7 @@ export const STRINGS = {
   'success.newShiftBtn': 'Clock in for a new shift',
   'pay.paid': 'paid',
   'pay.unpaid': 'unpaid',
-  'pay.workedPaid': 'paid because you did some work',
+  'pay.workedPaid': 'paid because you were not off duty',
   'pay.underMinimum': 'paid (under {minutes} minutes)',
   'pay.onDuty': 'paid (on-duty meal)',
   'pay.mealStart': 'unpaid if off duty for {minutes}+ min',

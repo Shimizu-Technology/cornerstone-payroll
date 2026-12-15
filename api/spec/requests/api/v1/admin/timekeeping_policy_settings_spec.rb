@@ -41,7 +41,7 @@ RSpec.describe "Timekeeping policy settings", type: :request do
       .to eq([ [ "paid_until_reviewed", true ], [ "unpaid_until_reviewed", false ] ])
     expect(body).to include("version" => 1, "persisted" => false)
     expect(body.fetch("kiosk_wording")).to include("approved" => false, "approved_revision" => nil, "required_for_switch_on" => true,
-      "revision" => "revision-5", "can_manage" => true)
+      "revision" => "revision-6", "can_manage" => true)
   end
 
   it "updates the staff break settings and returns them on reload" do
@@ -139,7 +139,7 @@ RSpec.describe "Timekeeping policy settings", type: :request do
     post "#{path}/wording_approval", params: { expected_version: 1, note: "Dafne confirmed by email" }, headers: headers, as: :json
     expect(response).to have_http_status(:ok), response.body
     expect(body.fetch("kiosk_wording")).to include("approved" => true, "note" => "Dafne confirmed by email",
-      "approved_revision" => "revision-5", "can_manage" => true,
+      "approved_revision" => "revision-6", "can_manage" => true,
       "approved_by" => { "id" => org_admin.id, "name" => org_admin.name })
     expect(AuditLog.where(company_id: company.id, action: "timekeeping_policy#kiosk_wording_approved").count).to eq(1)
 
@@ -154,10 +154,10 @@ RSpec.describe "Timekeeping policy settings", type: :request do
     post "#{path}/wording_approval", params: { expected_version: 1 }, headers: headers, as: :json
     expect(response).to have_http_status(:ok), response.body
 
-    stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-6")
+    stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-7")
     get path, headers: headers
-    expect(body.fetch("kiosk_wording")).to include("approved" => false, "approved_revision" => "revision-5",
-      "revision" => "revision-6", "required_for_switch_on" => true)
+    expect(body.fetch("kiosk_wording")).to include("approved" => false, "approved_revision" => "revision-6",
+      "revision" => "revision-7", "required_for_switch_on" => true)
 
     post "#{path}/wording_approval", params: { expected_version: 2, approved: false }, headers: headers, as: :json
     expect(response).to have_http_status(:ok), response.body

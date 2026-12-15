@@ -93,7 +93,7 @@ describe('opening the employee app', () => {
     const requests = startupApi({ first_name: 'Tala', features: { stubs: true, w4_drafts: true }, terms: terms(false) });
     render(<EmployeeApp />);
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'We updated our terms' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Updated Terms and Privacy Notice' })).toBeTruthy();
     expect(requests).toEqual(['GET /employee/links', 'GET /employee/context']);
   });
 });

@@ -75,7 +75,7 @@ export function TermsUpdateScreen({ terms, onSignOut }: { terms: NonNullable<Emp
   const [agreed, setAgreed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  useDocumentTitle('We updated our terms');
+  useDocumentTitle('Updated Terms and Privacy Notice');
   const linkId = state.status === 'ready' ? state.link.id : null;
   const employer = state.status === 'ready' ? state.link.companyName : '';
   const otherEmployers = state.status === 'ready' ? state.links.filter((link) => link.id !== linkId && link.companyName) : [];
@@ -104,10 +104,13 @@ export function TermsUpdateScreen({ terms, onSignOut }: { terms: NonNullable<Emp
   return (
     <main className="emp-auth">
       <form className="emp-auth-grow emp-form" onSubmit={(event) => { void submit(event); }} noValidate>
-        <h1 className="emp-h1">We updated our terms</h1>
+        <h1 className="emp-h1">Updated Terms and Privacy Notice</h1>
         <p className="emp-lead">
-          Please read the updated {terms.title} and Privacy Notice. To keep using the app
-          {employer ? <> with <strong>{employer}</strong></> : null}, agree to them below.
+          An updated version of the {terms.title} or Privacy Notice is now in effect, so we’re asking you to review and accept again.
+        </p>
+        <p className="emp-lead">
+          Nothing is wrong with your account. Open the links below to review what changed, then check the box to keep using the app
+          {employer ? <> with <strong>{employer}</strong></> : null}.
         </p>
         <TermsCheckbox terms={terms} loadFailed={false} reload={retry} checked={agreed}
           onChange={(checked) => { setAgreed(checked); if (checked) setError(null); }} error={error} />

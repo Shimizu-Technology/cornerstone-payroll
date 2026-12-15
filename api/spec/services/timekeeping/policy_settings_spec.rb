@@ -156,13 +156,13 @@ RSpec.describe Timekeeping::PolicySettings do
 
       row = TimekeepingPolicySetting.find_by!(company_id: company.id)
       expect(row).to have_attributes(kiosk_wording_approved_by_user_id: actor.id, kiosk_wording_approval_note: "Dafne confirmed by phone",
-        kiosk_wording_approved_revision: "revision-5", version: 2)
+        kiosk_wording_approved_revision: "revision-6", version: 2)
       expect(row.kiosk_wording_approved_at).to be_within(5.seconds).of(Time.current)
       expect(payload[:kiosk_wording]).to include(approved: true, approved_by: { id: actor.id, name: actor.name },
-        note: "Dafne confirmed by phone", revision: described_class::KIOSK_WORDING_REVISION, approved_revision: "revision-5",
+        note: "Dafne confirmed by phone", revision: described_class::KIOSK_WORDING_REVISION, approved_revision: "revision-6",
         required_for_switch_on: true)
       audit = audit_rows("timekeeping_policy#kiosk_wording_approved").sole
-      expect(audit.metadata).to include("wording_revision" => "revision-5", "note" => "Dafne confirmed by phone",
+      expect(audit.metadata).to include("wording_revision" => "revision-6", "note" => "Dafne confirmed by phone",
         "version_from" => 1, "version_to" => 2)
       expect(audit.metadata["settings"]).to eq(TimekeepingPolicySetting::DEFAULTS)
       expect(described_class.kiosk_wording_approved_for_switch_on?(company)).to be(true)
@@ -174,19 +174,44 @@ RSpec.describe Timekeeping::PolicySettings do
       expect(described_class.kiosk_wording_approved_for_switch_on?(company)).to be(false)
     end
 
+    it "requires re-approval against revision-6 when only a prior revision-5 approval is recorded" do
+      TimekeepingPolicySetting.create!(
+        company: company,
+        kiosk_wording_approved_at: 1.day.ago,
+        kiosk_wording_approved_by_user: actor,
+        kiosk_wording_approved_revision: "revision-5",
+        kiosk_wording_approval_note: "Approved prior revision"
+      )
+
+      expect(described_class.for(company)).to have_attributes(
+        kiosk_wording_approved?: false,
+        kiosk_wording_approval_recorded?: true,
+        kiosk_wording_approved_revision: "revision-5"
+      )
+      expect(described_class.kiosk_wording_approved_for_switch_on?(company)).to be(false)
+
+      payload = described_class.payload(described_class.for(company), company: company)
+      expect(payload[:kiosk_wording]).to include(
+        approved: false,
+        approved_revision: "revision-5",
+        revision: "revision-6",
+        required_for_switch_on: true
+      )
+    end
+
     context "when the wording revision changes after an approval" do
       before do
         described_class.record_wording_approval!(company: company, actor: actor, note: "Dafne confirmed", expected_version: 1)
-        stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-6")
+        stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-7")
       end
 
       it "fails closed: the earlier approval no longer counts, and the payload names the revision on record" do
         expect(described_class.for(company)).to have_attributes(kiosk_wording_approved?: false, kiosk_wording_approval_recorded?: true,
-          kiosk_wording_approved_revision: "revision-5")
+          kiosk_wording_approved_revision: "revision-6")
         expect(described_class.kiosk_wording_approved_for_switch_on?(company)).to be(false)
 
         payload = described_class.payload(described_class.for(company), company: company)
-        expect(payload[:kiosk_wording]).to include(approved: false, approved_revision: "revision-5", revision: "revision-6",
+        expect(payload[:kiosk_wording]).to include(approved: false, approved_revision: "revision-6", revision: "revision-7",
           required_for_switch_on: true)
       end
 
@@ -195,10 +220,10 @@ RSpec.describe Timekeeping::PolicySettings do
         row = TimekeepingPolicySetting.find_by!(company_id: company.id)
         expect(row).to have_attributes(kiosk_wording_approved_at: nil, kiosk_wording_approved_revision: nil, version: 3)
         expect(audit_rows("timekeeping_policy#kiosk_wording_approval_revoked").sole.metadata)
-          .to include("wording_revision" => "revision-6", "previously_approved_revision" => "revision-5")
+          .to include("wording_revision" => "revision-7", "previously_approved_revision" => "revision-6")
 
         described_class.record_wording_approval!(company: company, actor: actor, expected_version: 3)
-        expect(row.reload.kiosk_wording_approved_revision).to eq("revision-6")
+        expect(row.reload.kiosk_wording_approved_revision).to eq("revision-7")
         expect(described_class.kiosk_wording_approved_for_switch_on?(company)).to be(true)
         expect(described_class.for(company).kiosk_wording_approved?).to be(true)
       end
@@ -206,7 +231,7 @@ RSpec.describe Timekeeping::PolicySettings do
       it "lets a new approval replace the superseded one without withdrawing it first" do
         described_class.record_wording_approval!(company: company, actor: actor, expected_version: 2)
         expect(TimekeepingPolicySetting.find_by!(company_id: company.id)).to have_attributes(
-          kiosk_wording_approved_revision: "revision-6", version: 3
+          kiosk_wording_approved_revision: "revision-7", version: 3
         )
         expect(described_class.kiosk_wording_approved_for_switch_on?(company)).to be(true)
       end

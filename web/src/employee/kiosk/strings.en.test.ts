@@ -82,7 +82,7 @@ describe('strings.en.ts', () => {
   });
 
   it('starts every check answer with "Yes," or "No,"', () => {
-    const answers: StringKey[] = ['check.stillBreak', 'check.forgotBreak', 'check.stillWorking', 'check.forgotOut', 'meal.no', 'meal.yes'];
+    const answers: StringKey[] = ['check.stillBreak', 'check.forgotBreak', 'check.stillWorking', 'check.forgotOut', 'meal.offDuty', 'meal.notOffDuty'];
     for (const key of answers) expect(STRINGS[key], key).toMatch(/^(Yes|No), /);
   });
 
@@ -94,7 +94,7 @@ describe('strings.en.ts', () => {
 
   // Dafne signs off on this exact English (spec 15, handoff "Dafne's open sign-offs" 1). A change here
   // is a wording change for her, not a refactor.
-  it('keeps the revision 5 break, meal question and check wording verbatim (4.8, 4.9, 4.19, 4.20, 12 #7, #20)', () => {
+  it('keeps the revision 6 break, meal question and check wording verbatim (4.8, 4.9, 4.19, 4.20, 12 #7, #20)', () => {
     expect(STRINGS['break.whichTitle']).toBe('Which break are you taking?');
     expect(STRINGS['break.rest']).toBe('Rest break');
     expect(t('actions.restBreakSub', { minutes: 15 })).toBe('15 min · Paid');
@@ -102,11 +102,11 @@ describe('strings.en.ts', () => {
     expect(t('actions.mealBreakSub', { minutes: 45 })).toBe('Unpaid if 45+ min off duty · Shorter counts as paid');
     expect(STRINGS['meal.notEnded']).toBe('Your break has NOT ended yet. Answer to end it.');
     expect(t('meal.eyebrow', { dur: '34 min' })).toBe('Meal break · 34 min');
-    expect(STRINGS['meal.question']).toBe('Did you do any work on your break?');
-    expect(STRINGS['meal.payLine']).toBe('If you did any work on your break, the break is paid.');
+    expect(STRINGS['meal.question']).toBe('Were you completely off duty for your entire lunch break?');
+    expect(STRINGS['meal.payLine']).toBe('If you worked or had to stay responsible for any duties, your break is paid.');
     expect(STRINGS['meal.help']).toBe('Work means any task, even a short one.');
-    expect(STRINGS['meal.no']).toBe('No, I did no work');
-    expect(STRINGS['meal.yes']).toBe('Yes, I did some work');
+    expect(STRINGS['meal.offDuty']).toBe('Yes, completely off duty');
+    expect(STRINGS['meal.notOffDuty']).toBe('No, or I’m unsure');
     expect(STRINGS['meal.over30']).toBe('Your break reached the lunch minimum, so we need to ask.');
     expect(t('check.breakFact', { type: 'meal break', time: '11:00 AM', ago: '4 hours 35 minutes' }))
       .toBe('Your meal break started at 11:00 AM. That was 4 hours 35 minutes ago.');

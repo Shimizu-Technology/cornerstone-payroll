@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import terms from '../../deploy/employee/legal/employee-terms-2026-12-11.html?raw';
 import privacy from '../../deploy/employee/legal/employee-privacy-2026-12-11.html?raw';
 import privacyOregon from '../../deploy/employee/legal/employee-privacy-2026-12-13.html?raw';
+import privacyGeofence from '../../deploy/employee/legal/employee-privacy-2026-12-15.html?raw';
 
 const stylesheet = readFileSync('deploy/employee/legal/employee-legal.css', 'utf8');
 
@@ -16,6 +17,7 @@ it.each([
   ['terms', 'Employee App Terms of Use', terms, '2026-12-11'],
   ['privacy', 'Employee Privacy Notice', privacy, '2026-12-11'],
   ['privacy', 'Employee Privacy Notice', privacyOregon, '2026-12-13'],
+  ['privacy', 'Employee Privacy Notice', privacyGeofence, '2026-12-15'],
 ])('shows the versioned %s page and hides the draft notice for approved status', (_slug, title, html, version) => {
   const page = new DOMParser().parseFromString(html, 'text/html');
   document.body.setAttribute('data-status', page.body.getAttribute('data-status') ?? '');
@@ -39,7 +41,7 @@ it.each([
   expect(getComputedStyle(notice).display).not.toBe('none');
 });
 
-it.each([privacy, privacyOregon])('links the employee privacy notice to platform support', (html) => {
+it.each([privacy, privacyOregon, privacyGeofence])('links the employee privacy notice to platform support', (html) => {
   const page = new DOMParser().parseFromString(html, 'text/html');
   const supportLink = page.querySelector('main a[href="mailto:support@shimizu-technology.com"]');
 
@@ -56,4 +58,14 @@ it('changes only the hosting locations in the 2026-12-13 privacy notice', () => 
   expect(oregon).not.toContain('Singapore');
   // Recorded Terms versions point at the 2026-12-11 notice, so it keeps its wording.
   expect(text(privacy)).toContain('hosted in Singapore');
+});
+
+it('discloses phone clock-in location checks in the 2026-12-15 privacy notice while keeping 2026-12-13 unchanged', () => {
+  const text = (html: string) => new DOMParser().parseFromString(html, 'text/html').querySelector('main')!.textContent!;
+  const updated = text(privacyGeofence);
+  const disclosure = 'When your employer enables phone clock-in location checks, we use your location at clock-in to verify your work site. We retain the check result, decision, site, distance, radius, reported accuracy and check time. We do not retain your precise coordinates or continuously track your location.';
+
+  expect(updated).toContain(disclosure);
+  expect(updated).toContain('hosted in the United States (Oregon)');
+  expect(text(privacyOregon)).not.toContain('phone clock-in location checks');
 });

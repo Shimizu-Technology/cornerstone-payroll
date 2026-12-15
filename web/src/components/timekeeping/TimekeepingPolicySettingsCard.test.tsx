@@ -59,7 +59,7 @@ function response(overrides: Partial<TimekeepingPolicySettingsResponse> = {}): T
       approved_by: null,
       approved_revision: null,
       note: null,
-      revision: 'revision-5',
+      revision: 'revision-6',
       required_for_switch_on: true,
       can_manage: true,
     },
@@ -198,9 +198,9 @@ describe('TimekeepingPolicySettingsCard', () => {
         approved: true,
         approved_at: '2026-12-07T05:00:00Z',
         approved_by: { id: 3, name: 'Dafne Reyes' },
-        approved_revision: 'revision-5',
+        approved_revision: 'revision-6',
         note: 'Confirmed by phone',
-        revision: 'revision-5',
+        revision: 'revision-6',
         required_for_switch_on: true,
         can_manage: true,
       },
@@ -248,9 +248,9 @@ describe('TimekeepingPolicySettingsCard', () => {
         approved: true,
         approved_at: '2026-12-07T05:00:00Z',
         approved_by: { id: 3, name: 'Dafne Reyes' },
-        approved_revision: 'revision-5',
+        approved_revision: 'revision-6',
         note: null,
-        revision: 'revision-5',
+        revision: 'revision-6',
         required_for_switch_on: true,
         can_manage: false,
       },
@@ -323,7 +323,7 @@ describe('TimekeepingPolicySettingsCard', () => {
   it('tells a demo company the approval is not required to switch on', async () => {
     await renderCard(response({
       kiosk_wording: {
-        approved: false, approved_at: null, approved_by: null, approved_revision: null, note: null, revision: 'revision-5',
+        approved: false, approved_at: null, approved_by: null, approved_revision: null, note: null, revision: 'revision-6',
         required_for_switch_on: false, can_manage: true,
       },
     }));

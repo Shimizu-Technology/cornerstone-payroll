@@ -8,9 +8,9 @@ module Timekeeping
   # are evaluating and record the threshold they used, so a later change never
   # rewrites history (memo 3.4).
   module PolicySettings
-    # Keep existing approvals for the same relief question and 30-minute floor.
-    # Company-specific button durations come from the approved policy.
-    KIOSK_WORDING_REVISION = "revision-5"
+    # Revision 6 updates the kiosk lunch-relief question to complete relief from
+    # duty (29 CFR § 785.19). Prior revision-5 approvals require re-approval.
+    KIOSK_WORDING_REVISION = "revision-6"
     # Real companies can't turn on the kiosk or phone clock until a staff
     # member records the client's wording confirmation (memo 5.2, 6).
     KIOSK_WORDING_APPROVAL_BLOCKER =
