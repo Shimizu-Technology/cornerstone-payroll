@@ -261,13 +261,22 @@ module WorkerStatements
         end
         raise ValidationError.new("no_email_on_file", message)
       end
-      # Every company here is a demo: only allow-listed addresses, and only
-      # while its employee app is on (DemoOutbound).
-      unless DemoOutbound.allowed?(recipient) && DemoOutbound.employee_app_open?(locked_company)
+      # Only while the company's employee app is on. A demo company, or any
+      # company in a demo organization, emails only allow-listed addresses
+      # (DemoOutbound); a real company that opted in emails the worker's own
+      # address on file.
+      unless DemoOutbound.employee_app_open?(locked_company)
+        raise ForbiddenError.new("employee_app_off", "The employee app is off for this company, so pay stubs can't be emailed.")
+      end
+      if demo_contained?(locked_company) && !DemoOutbound.allowed?(recipient)
         raise ForbiddenError.new("recipient_not_allowed", "This demo company can't email that address.")
       end
 
       recipient
+    end
+
+    def demo_contained?(company)
+      company.demo? || DemoOutbound.demo_organization?(company.organization)
     end
 
     def check_limits!(locked_company, employee, actor, entry, origin, now)
@@ -299,16 +308,18 @@ module WorkerStatements
 
       if response["suppressed"]
         cancel!(sent, "suppressed")
-        raise ForbiddenError.new("recipient_not_allowed", "This demo company can't email that address.")
+        raise ForbiddenError.new("recipient_not_allowed", "This company can't email that address.")
       end
 
       finalize!(sent, response["captured"] || response["staging_captured"] || response["local_captured"] ? "captured" : "sent")
     end
 
-    # worker advisory lock -> request -> link, the order the send took.
+    # Company and switches (WorkerStatements.with_locked_company) -> worker
+    # advisory lock -> request -> link, the order the send took, so a
+    # switch-off during the send cancels the link instead of activating it.
     def finalize!(sent, status)
       link = sent[:link]
-      WorkerStatementLink.transaction do
+      WorkerStatements.with_locked_company(sent[:company]) do
         WorkerStatements.lock_worker!(link.employee_id)
         request = WorkerStatementRequest.where(company_id: link.company_id, id: link.request_id).lock("FOR UPDATE").first if link.request_id
         locked = WorkerStatementLink.where(company_id: link.company_id, id: link.id).lock("FOR UPDATE").first

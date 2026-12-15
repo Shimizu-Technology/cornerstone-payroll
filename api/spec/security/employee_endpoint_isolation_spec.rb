@@ -2068,14 +2068,47 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       expect(TimekeepingShift.where(company_id: bravo.id)).to be_empty
     end
 
-    it "keeps the demo-only Phase 3 surfaces off for the live company" do
+    it "keeps the Phase 3 surfaces off for a live company with only Phone clock on (Cornerstone Tax's shape)" do
       go_live!(alpha)
       expect(Timekeeping::Cutoff.enabled?(alpha)).to be(false)
+      expect(Timekeeping::LeaveRequests.available?(alpha)).to be(false)
       expect(ExternalWorkforceHistory::Gate.enabled?(alpha)).to be(false)
       expect(WorkerStatements.available?(alpha)).to be(false)
 
       get "/api/v1/employee/clock/cutoff_notice", headers: link_headers(link_a)
       expect(response).to have_http_status(:not_found)
+      get "/api/v1/employee/leave_requests", headers: link_headers(link_a)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq("code" => "module_switched_off")
+      post "/api/v1/employee/leave_requests", params: { leave_type: "vacation", start_date: (PayrollBusinessClock.today + 3).iso8601 }.to_json,
+        headers: link_headers(link_a).merge("CONTENT_TYPE" => "application/json")
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq("code" => "module_switched_off")
+      expect(TimekeepingLeaveRequest.where(company_id: alpha.id)).to be_empty
+    end
+
+    it "opens leave requests for a live company once cutoff notices are on, and never for another live company" do
+      go_live!(alpha)
+      TenantScope.with_company(alpha.id) do
+        ModuleSwitch.turn_on!(alpha, ModuleSwitch::CUTOFF_CONTROLS_KEY, actor: staff, expected_id: nil)
+      end
+      expect(Timekeeping::LeaveRequests.available?(alpha)).to be(true)
+      expect(Timekeeping::Cutoff.enabled?(alpha)).to be(true)
+
+      get "/api/v1/employee/leave_requests", headers: link_headers(link_a)
+      expect(response).to have_http_status(:ok), response.body
+      post "/api/v1/employee/leave_requests", params: { leave_type: "vacation", start_date: (PayrollBusinessClock.today + 3).iso8601 }.to_json,
+        headers: link_headers(link_a).merge("CONTENT_TYPE" => "application/json")
+      expect(response).to have_http_status(:created), response.body
+      expect(TimekeepingLeaveRequest.where(company_id: alpha.id, employee_id: link_a.employee_id).count).to eq(1)
+      get "/api/v1/employee/clock/cutoff_notice", headers: link_headers(link_a)
+      expect(response).not_to have_http_status(:not_found)
+
+      # The other live company stays dark, phone clock and all.
+      get "/api/v1/employee/leave_requests", headers: link_headers(link_bravo, azp: bravo_origin)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq("code" => "module_switched_off")
+      expect(TimekeepingLeaveRequest.where(company_id: bravo.id)).to be_empty
     end
   end
 end

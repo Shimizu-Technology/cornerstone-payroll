@@ -314,6 +314,37 @@ module EmployeeAppSwitch
       end
     end
 
+    # Batch version of app_open? for company lists (zero N+1 on early-access windows).
+    def open_company_ids(companies, today: PayrollBusinessClock.today, retire_windows: false, env: ENV, environment: Rails.env)
+      list = Array(companies).compact
+      return Set.new if list.empty?
+
+      demo_companies, live_companies = list.partition(&:demo?)
+      open_ids = Set.new
+
+      if live_companies.any? && live_runtime_allowed?(live_companies.first, env: env, environment: environment)
+        open_ids.merge(live_companies.map(&:id))
+      end
+
+      if demo_companies.any?
+        if verified?
+          retire_windows! if retire_windows && !enclosing_transaction?
+          open_ids.merge(demo_companies.map(&:id))
+        elsif waiver_state?
+          windows_by_org = EmployeeAppEarlyAccessWindow.open
+            .where(organization_id: demo_companies.map(&:organization_id).uniq)
+            .order(:id)
+            .each_with_object({}) { |window, acc| acc[window.organization_id] ||= window }
+          covered = demo_companies.select { |company| windows_by_org[company.organization_id]&.covers?(company, today: today) }
+          if covered.any? && demo_reader_allowed?(covered.first, env: env)
+            open_ids.merge(covered.map(&:id))
+          end
+        end
+      end
+
+      open_ids
+    end
+
     # Historical name kept for existing callers and specs; delegates to app_open?
     # so it gates both demo companies and live companies (G-20).
     def demo_app_open?(company, today: PayrollBusinessClock.today, retire_windows: true, env: ENV, environment: Rails.env)

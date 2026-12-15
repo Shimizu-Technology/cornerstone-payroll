@@ -229,10 +229,10 @@ RSpec.describe "Phone clock general availability for a real company", type: :req
       expect do
         Timekeeping::NativePayOwnership.new(actor: org_admin)
           .authorize!(company: company, expected_company_name: company.name, starts_on: "2026-12-20", reason: "Go live")
-      end.to raise_error(Timekeeping::NativePayOwnership::Error, /demo company/)
+      end.to raise_error(Timekeeping::NativePayOwnership::Error, /Turn on cutoff notices/)
       expect(NativeTimePayAuthorization.where(company_id: company.id)).to be_empty
-      expect { ModuleSwitch.turn_on!(company, "timekeeping.cutoff_controls", actor: org_admin, expected_id: nil) }
-        .to raise_error(ModuleSwitch::Invalid, ModuleSwitch.demo_only_blocker("timekeeping.cutoff_controls"))
+      expect(Timekeeping::LeaveRequests.available?(company)).to be(false)
+      expect(ModuleSwitch.on?(company, ModuleSwitch::CUTOFF_CONTROLS_KEY)).to be(false)
       expect { ModuleSwitch.turn_on!(company, ModuleSwitch::CERTIFIED_PAYROLL_KEY, actor: org_admin, expected_id: nil) }
         .to raise_error(ModuleSwitch::Invalid, ModuleSwitch.demo_only_blocker(ModuleSwitch::CERTIFIED_PAYROLL_KEY))
     end

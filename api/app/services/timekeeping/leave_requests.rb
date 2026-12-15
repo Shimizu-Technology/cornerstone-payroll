@@ -59,12 +59,13 @@ module Timekeeping
     }.freeze
     LEAVE_CONFLICT_MESSAGE = "Approved leave conflicts"
 
-    # Dark gate (#878): leave requests are for demo companies only, even where
-    # the phone clock itself is open for a real company. The company must be a
-    # live demo company, not a practice copy, with the phone clock switch open.
+    # Dark gate (#878): an active, operating company, not a practice copy, with
+    # the phone clock switch open. A real company also needs Cutoff notices on
+    # (Timekeeping::RealCompanyRollout); the phone clock alone isn't enough.
     def self.available?(company)
-      company.is_a?(Company) && company.demo? && company.active? && company.operating? &&
-        !company.practice_copy? && ModuleSwitch.on?(company, SWITCH_KEY)
+      company.is_a?(Company) && company.active? && company.operating? &&
+        !company.practice_copy? && ModuleSwitch.on?(company, SWITCH_KEY) &&
+        Timekeeping::RealCompanyRollout.opted_in?(company)
     end
 
     # ---------------------------------------------------------------- worker
@@ -353,14 +354,18 @@ module Timekeeping
       raise ModuleSwitch::Off, "Leave requests are off for this company" unless self.class.available?(company)
     end
 
-    # PhoneClock's fenced worker write path, plus the demo-only gate on the
+    # PhoneClock's fenced worker write path, plus the rollout gate on the
     # company row it locked.
     def with_worker_locks(phone_clock, &block)
       phone_clock.with_worker_write_locks(create_subject: true) do |locked_company, *rest|
-        raise ModuleSwitch::Off, "Leave requests are off for this company" unless locked_company.demo? && !locked_company.practice_copy?
+        raise ModuleSwitch::Off, "Leave requests are off for this company" if locked_company.practice_copy?
 
-        block.call(locked_company, *rest)
+        with_rollout_lock(locked_company) { block.call(locked_company, *rest) }
       end
+    end
+
+    def with_rollout_lock(locked_company, &)
+      Timekeeping::RealCompanyRollout.with_opt_in!(locked_company, &)
     end
 
     def leave_type_options
@@ -586,50 +591,51 @@ module Timekeeping
             raise ForbiddenError unless locked_company.organization_id == locked_organization.id
             raise ForbiddenError unless locked_organization.active? && locked_company.active? &&
               locked_company.operating? && !locked_company.practice_copy?
-            raise ModuleSwitch::Off, "Leave requests are off for this company" unless locked_company.demo?
 
             locked_company.association(:organization).target = locked_organization
 
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |_activation|
-              probe = TimekeepingLeaveRequest.where(company_id: locked_company.id, id: request_id).pick(:employee_id, :clock_subject_id)
-              locked_employee = probe && Employee.lock("FOR SHARE").find_by(id: probe.first, company_id: locked_company.id)
+              with_rollout_lock(locked_company) do
+                probe = TimekeepingLeaveRequest.where(company_id: locked_company.id, id: request_id).pick(:employee_id, :clock_subject_id)
+                locked_employee = probe && Employee.lock("FOR SHARE").find_by(id: probe.first, company_id: locked_company.id)
 
-              fresh_actor = User.lock("FOR SHARE").find_by(id: actor.id)
-              raise ForbiddenError unless fresh_actor
+                fresh_actor = User.lock("FOR SHARE").find_by(id: actor.id)
+                raise ForbiddenError unless fresh_actor
 
-              locked_company.company_assignments.where(user_id: fresh_actor.id).lock("FOR SHARE").load
-              fresh_actor.association(:organization).target = locked_organization if fresh_actor.organization_id == locked_organization.id
-              fresh_actor.association(:company).target = locked_company if fresh_actor.company_id == locked_company.id
+                locked_company.company_assignments.where(user_id: fresh_actor.id).lock("FOR SHARE").load
+                fresh_actor.association(:organization).target = locked_organization if fresh_actor.organization_id == locked_organization.id
+                fresh_actor.association(:company).target = locked_company if fresh_actor.company_id == locked_company.id
 
-              ensure_reviewer_access!(company: locked_company, actor: fresh_actor, request_method: "POST", action_name: action_name,
-                controller_path: controller_path)
-              raise NotFoundError.new("leave_request_not_found", "Leave request not found.") unless probe && locked_employee
+                ensure_reviewer_access!(company: locked_company, actor: fresh_actor, request_method: "POST", action_name: action_name,
+                  controller_path: controller_path)
+                raise NotFoundError.new("leave_request_not_found", "Leave request not found.") unless probe && locked_employee
 
-              if fresh_actor.time_supervisor?
-                worker_group_id = TimekeepingWorkerAssignment.active
-                  .where(company_id: locked_company.id, employee_id: locked_employee.id)
-                  .lock("FOR SHARE")
-                  .pick(:review_group_id)
-                group_ids = Timekeeping::ShiftReview.assigned_review_group_ids_for(company: locked_company, actor: fresh_actor, lock: "FOR SHARE")
-                unless worker_group_id && group_ids.include?(worker_group_id)
-                  raise ForbiddenError.new("review_group_unauthorized", "You are not assigned to this worker's review group.")
+                if fresh_actor.time_supervisor?
+                  worker_group_id = TimekeepingWorkerAssignment.active
+                    .where(company_id: locked_company.id, employee_id: locked_employee.id)
+                    .lock("FOR SHARE")
+                    .pick(:review_group_id)
+                  group_ids = Timekeeping::ShiftReview.assigned_review_group_ids_for(company: locked_company, actor: fresh_actor, lock: "FOR SHARE")
+                  unless worker_group_id && group_ids.include?(worker_group_id)
+                    raise ForbiddenError.new("review_group_unauthorized", "You are not assigned to this worker's review group.")
+                  end
                 end
-              end
 
-              if EmployeeAccountLink.where(company_id: locked_company.id, employee_id: locked_employee.id, user_id: fresh_actor.id).exists?
-                raise ForbiddenError.new("self_review_forbidden", "A worker cannot decide their own leave request. Another reviewer must act.")
-              end
+                if EmployeeAccountLink.where(company_id: locked_company.id, employee_id: locked_employee.id, user_id: fresh_actor.id).exists?
+                  raise ForbiddenError.new("self_review_forbidden", "A worker cannot decide their own leave request. Another reviewer must act.")
+                end
 
-              subject = TimekeepingClockSubject.lock("FOR UPDATE").find_by!(id: probe.last, company_id: locked_company.id)
-              request = TimekeepingLeaveRequest.where(company_id: locked_company.id, clock_subject_id: subject.id)
-                .lock("FOR UPDATE")
-                .find_by(id: request_id)
-              raise NotFoundError.new("leave_request_not_found", "Leave request not found.") unless request
-              if request.requested_by_user_id == fresh_actor.id
-                raise ForbiddenError.new("self_review_forbidden", "A worker cannot decide their own leave request. Another reviewer must act.")
-              end
+                subject = TimekeepingClockSubject.lock("FOR UPDATE").find_by!(id: probe.last, company_id: locked_company.id)
+                request = TimekeepingLeaveRequest.where(company_id: locked_company.id, clock_subject_id: subject.id)
+                  .lock("FOR UPDATE")
+                  .find_by(id: request_id)
+                raise NotFoundError.new("leave_request_not_found", "Leave request not found.") unless request
+                if request.requested_by_user_id == fresh_actor.id
+                  raise ForbiddenError.new("self_review_forbidden", "A worker cannot decide their own leave request. Another reviewer must act.")
+                end
 
-              result = yield(locked_company, fresh_actor, request)
+                result = yield(locked_company, fresh_actor, request)
+              end
             end
           end
         end

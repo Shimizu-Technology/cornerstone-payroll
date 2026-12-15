@@ -5,7 +5,10 @@ module Api
     module Admin
       # External workforce history (p3.12, #885): inspect snapshots, verify
       # checksums, retrieve original source records and decide worker
-      # mappings. Firm admins only; a company without the phone clock gets 404.
+      # mappings. Firm admins only; a company ExternalWorkforceHistory::Gate
+      # doesn't open for (a demo without the phone clock, a real company with
+      # neither an active AIRE source nor the phone clock and cutoff notices
+      # on, a practice copy) gets 404.
       class ExternalWorkforceHistoryController < BaseController
         include RecentVerification
 
@@ -110,7 +113,7 @@ module Api
         end
 
         def render_module_switched_off
-          render json: { code: "module_switched_off", error: "Phone clock is switched off for this company." }, status: :not_found
+          render json: { code: "module_switched_off", error: "Workforce history isn't available for this company." }, status: :not_found
         end
 
         def render_history_error(error)
