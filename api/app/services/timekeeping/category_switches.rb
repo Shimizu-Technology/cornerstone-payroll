@@ -142,8 +142,9 @@ module Timekeeping
     # Segments over the shift's effective interval (its latest correction, if
     # any). A switch a correction moved outside the interval drops out; one
     # at or before the corrected start sets the starting category. Hours are
-    # each segment's time less the unpaid breaks inside it, scaled so the
-    # segments add up to the shift's worked seconds exactly.
+    # each segment's time less the unpaid time inside it (unpaid_intervals,
+    # so a correction's own meal intervals count too), scaled so the segments
+    # add up to the shift's worked seconds exactly.
     def segments(shift, now:)
       switches = loaded_switches(shift)
       correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
@@ -172,9 +173,9 @@ module Timekeeping
       end
       pieces << [ current, cursor, finish ]
 
-      unpaid = correction ? [] : shift.breaks.select { |brk| brk.completed? && brk.paid == false }
+      unpaid = unpaid_intervals(shift)
       weights = pieces.map do |_category, from, to|
-        overlap = unpaid.sum { |brk| [ [ to, brk.ended_at ].min - [ from, brk.started_at ].max, 0 ].max }
+        overlap = unpaid.sum { |started, ended| [ [ to, ended ].min - [ from, started ].max, 0 ].max }
         # Milliseconds, so the shares below divide in whole numbers.
         [ (((to - from) - overlap) * 1000).round, 0 ].max
       end
@@ -226,6 +227,29 @@ module Timekeeping
         to = [ to, finish ].min
         [ from, to ] if to > from
       end
+    end
+
+    # Unpaid time a correction took off the shift as a total, with no break
+    # or meal interval saying when: the corrected span less its worked
+    # seconds and its placed unpaid time. Which category lost those minutes
+    # is unknown, so a caller pricing categories at different rates holds
+    # rather than prorating them. Zero without a correction.
+    def unplaced_unpaid_seconds(shift)
+      correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
+      return 0 unless correction
+
+      start = correction.corrected_clocked_in_at
+      finish = [ correction.corrected_clocked_out_at || start, start ].max
+      placed = 0
+      reach = start
+      unpaid_intervals(shift).sort.each do |from, to|
+        from = [ from, reach ].max
+        next unless to > from
+
+        placed += to - from
+        reach = to
+      end
+      [ ((finish - start) - placed).round - correction.corrected_worked_seconds.to_i, 0 ].max
     end
 
     # Whole seconds in proportion to the weights; the last segment with any

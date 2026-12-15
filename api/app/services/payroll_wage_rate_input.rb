@@ -87,6 +87,12 @@ class PayrollWageRateInput
     rated_jobs = employee.wage_rates_on(payroll_item.pay_period.end_date).index_by { |row| row.id.to_s }
     saved_entries = imported_source ? payroll_item.wage_rate_hours : Array(source_item&.wage_rate_hours)
     native_saved = native_exact_entries(payroll_item)
+    # Payroll time priced these hours by rate bucket, so every bucket, leave
+    # included, must name one of the worker's own rates: a bucket without one
+    # would be priced at a rate the request chose.
+    if native_saved && Array(entries).any? { |raw| bucket_rate_id(raw).blank? }
+      raise ArgumentError, "Enter holiday or PTO hours against one of this worker's pay rates."
+    end
     normalized = Array(entries).map do |raw|
       data = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw
       raise ArgumentError, "Wage-rate hours must contain objects" unless data.is_a?(Hash)
@@ -135,6 +141,11 @@ class PayrollWageRateInput
       refusal: native ? Timekeeping::NativePayApply::REPLACEMENT_HOLD : Timekeeping::NativeExactPay::CHANGED)
   end
 
+  def self.bucket_rate_id(raw)
+    data = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw
+    data.is_a?(Hash) ? data.stringify_keys["employee_wage_rate_id"] : nil
+  end
+
   # The trusted worked buckets a save must keep, from
   # Timekeeping::NativeExactPay.trusted_source: a Payroll time paycheck's own,
   # or for a correction copy, those of the Payroll time paycheck it descends
@@ -150,7 +161,9 @@ class PayrollWageRateInput
   # The submitted worked buckets must be the source's one to one: none left
   # out, none repeated and none added. Changed worked hours are refused too:
   # Payroll time hours change only by applying Payroll time, and a correction
-  # can't reprice weighted overtime.
+  # can't reprice weighted overtime. A holiday or PTO bucket at a rate the
+  # source didn't work has no worked pay, so it carries zero cents at its own
+  # saved rate, as NativePayApply#carry_saved_leave! records it.
   def self.keep_native_exact_pay(entries, source, refusal:)
     worked = ->(row) { [ row["employee_wage_rate_id"].to_s, *row.values_at("regular_hours", "overtime_hours").map { |hours| BigDecimal(hours.to_s).round(2) } ] }
     relevant = Timekeeping::NativeExactPay.relevant_entries(entries, source)
@@ -158,16 +171,36 @@ class PayrollWageRateInput
 
     saved_by_id = source.index_by { |entry| entry["employee_wage_rate_id"].to_s }
     entries.map do |entry|
-      next entry.except(*Timekeeping::NativeExactPay::KEYS, "exact_rate") unless relevant.any? { |row| row.equal?(entry) }
+      unless relevant.any? { |row| row.equal?(entry) }
+        entry = entry.except(*Timekeeping::NativeExactPay::KEYS, "exact_rate")
+        next entry unless Timekeeping::NativeExactPay.leave_only?(entry)
+
+        next entry.merge(Timekeeping::NativeExactPay::KEYS.index_with { "0.0" }, "exact_rate" => BigDecimal(entry["rate"].to_s).to_s("F"))
+      end
 
       entry.merge(saved_by_id.fetch(entry["employee_wage_rate_id"].to_s).slice(*Timekeeping::NativeExactPay::KEYS, "exact_rate"))
     end
   end
 
   # A scalar holiday or PTO edit can't land on a Payroll time paycheck priced
-  # by rate bucket: the buckets' own leave hours are what it pays.
-  def self.scalar_leave_edit_problem(payroll_item, changed_fields, allocations_sent:)
-    return if allocations_sent || native_exact_entries(payroll_item).nil?
+  # by rate bucket: the buckets' own leave hours are what it pays. Sent with
+  # the buckets, each scalar total must be that of the buckets as they will be
+  # saved (normalized, which raises for a bucket it refuses), or the save
+  # would keep one and calculation the other. The worksheet row and Calculate
+  # Payroll both check here before changing the paycheck.
+  def self.scalar_leave_edit_problem(payroll_item, changed_fields, allocations:, requested: {})
+    return if native_exact_entries(payroll_item).nil?
+
+    if allocations.present?
+      entries = normalize(payroll_item: payroll_item, entries: allocations)
+      mismatched = requested.any? do |field, value|
+        value.to_d.round(2) != entries.sum { |entry| entry[field.to_s].to_d }.round(2)
+      end
+      return unless mismatched
+
+      return "These holiday or PTO hours don't match the hours entered against this worker's pay rates. Enter holiday " \
+        "or PTO hours against one of their rates."
+    end
     return unless changed_fields.intersect?(%w[holiday_hours pto_hours])
 
     "This worker's Payroll time is paid by pay rate. Enter holiday or PTO hours against one of their rates."

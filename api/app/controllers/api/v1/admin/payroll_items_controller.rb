@@ -154,8 +154,10 @@ module Api
           end
           holiday_or_pto_changed = changed_leave.any?
           # A Payroll time paycheck priced by rate bucket pays the buckets' own leave hours.
+          requested_leave = %w[holiday_hours pto_hours].select { |field| attrs.key?(field.to_sym) }
+            .to_h { |field| [ field, attrs[field.to_sym] ] }
           if (leave_problem = PayrollWageRateInput.scalar_leave_edit_problem(@payroll_item, changed_leave,
-              allocations_sent: wage_rate_hours.present?))
+              allocations: wage_rate_hours, requested: requested_leave))
             raise ArgumentError, leave_problem
           end
           if kept_saved_hours && !holiday_or_pto_changed
