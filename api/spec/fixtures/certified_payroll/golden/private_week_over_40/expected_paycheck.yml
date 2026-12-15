@@ -1,0 +1,8 @@
+# Hand-computed in expected_workings.md (CALCULATION_DESIGN.md §7.4).
+A:
+  gross_pay: "675.00"
+  hours_worked: "45.00"
+  overtime_hours: "0.00"
+  earnings:
+    - [regular, "Private work", "45.00", "15.0000", "675.00"]
+  approval: { blocked: "Joaquin Cruz worked 45.00 hours in the week of June 7, 2026." }

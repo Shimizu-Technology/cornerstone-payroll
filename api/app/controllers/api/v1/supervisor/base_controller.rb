@@ -6,9 +6,12 @@ module Api
       # The company-scoped time supervisor workspace (#874). Supervisors have no
       # staff or client company access (User#accessible_company_ids is empty),
       # so this namespace resolves its company only from the supervisor's own
-      # fresh, unexpired assignments and serves nothing but team time review
-      # and the Roles & access guide. Support view-as never enters it.
+      # fresh, unexpired assignments and serves nothing but team time review,
+      # the Roles & access guide, and team hours exports and activity history
+      # (#883). Support view-as never enters it.
       class BaseController < ApplicationController
+        include RecentVerification
+
         # First, so every refusal below (401, 403, 404) is also no-store.
         prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
         before_action :require_time_supervisor!
@@ -25,6 +28,10 @@ module Api
 
         private
 
+        def timekeeping_audience
+          :supervisor
+        end
+
         def require_time_supervisor!
           return if current_user&.time_supervisor? && current_user.payroll_access_allowed?
 
@@ -32,9 +39,9 @@ module Api
         end
 
         def refuse_view_as!
-          return unless Current.view_as_grant || request.headers[ViewAsGrant::HEADER]
+          return unless impersonated_session? || request.headers[ViewAsGrant::HEADER].present?
 
-          render json: { error: "Support view sessions cannot open the supervisor workspace.", code: "view_as_forbidden" },
+          render json: { error: "Support view and Sign in as sessions cannot open the supervisor workspace.", code: "view_as_forbidden" },
             status: :forbidden
         end
 
@@ -59,6 +66,24 @@ module Api
             error: "This company is unavailable or your supervisor access has changed.",
             code: "company_context_unavailable"
           }, status: :forbidden
+        end
+
+        # Rereads the login and its company assignment under the locks, as
+        # ShiftReview does for a supervisor's review write (#877, #880).
+        def locked_supervisor_authorizer
+          lambda do |locked_company|
+            actor = User.lock("FOR SHARE").find_by(id: current_user.id)
+            locked_company.company_assignments.where(user_id: actor&.id).lock("FOR SHARE").load
+            allowed = actor&.active? && actor.time_supervisor? && actor.payroll_access_allowed? &&
+              Timekeeping::ShiftReview.supervisor_can_review_company?(user: actor, company: locked_company)
+            unless allowed
+              raise Timekeeping::Kiosk::ForbiddenError.new(
+                "company_context_unavailable", "This company is unavailable or your supervisor access has changed."
+              )
+            end
+
+            actor
+          end
         end
 
         def require_phone_clock!

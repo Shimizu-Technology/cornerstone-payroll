@@ -249,7 +249,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
       result = described_class.new(company: kitchen, actor: admin).call
 
       expect(result.switches_enabled).to eq(expected_without_proxy)
-      expect(result.switches_enabled).to include(ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY)
+      expect(result.switches_enabled).to include(ModuleSwitch::FILING_CORRECTIONS_AND_NOTICES_KEY, ModuleSwitch::FIRM_OPS_KEY)
       expect(result.switches_already_on).to be_empty
       expect(result.switches_left_off.keys).to match_array(%w[
         hr.final_pay_proof
@@ -258,7 +258,11 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         payroll.remittance_tax_dates
         payroll.remittance_client_view
         payroll.remittance_queue
+        payroll.register_import
         timekeeping.phone_clock
+        payroll.loan_deduction_schedules
+        company.website.publishing
+        payroll.certified_payroll
         timekeeping.cutoff_controls
       ])
       expect(result.switches_left_off.fetch("timekeeping.phone_clock"))
@@ -519,7 +523,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         expect(RemittanceSettlement.count).to eq(0)
       end
       TenantScope.with_company(kitchen.id) do
-        expect(CompanyModuleSwitch.count).to eq(14)
+        expect(CompanyModuleSwitch.count).to eq(15)
         expect(W4CeremonyVersion.count).to eq(2)
       end
     end

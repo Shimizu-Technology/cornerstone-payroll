@@ -7,6 +7,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { stepUpErrorMessage, useStepUpRequest } from '@/lib/useStepUpRequest';
 import api, { getApiBaseUrl } from '@/services/api';
 import type { SupportGrant } from './grant';
+import { trackedFetch } from '@/lib/tracked-fetch';
 
 interface Target { id: string; name: string }
 interface Targets { clients: Target[]; employees: Target[]; employee_site_enabled: boolean }
@@ -40,7 +41,7 @@ function SupportForm({ companyId, companyName }: { companyId: number; companyNam
     return () => { abort.abort(); window.clearTimeout(timer); };
   }, [companyId, query, loadAttempt]);
 
-  const request = useStepUpRequest((token: string) => fetch(`${getApiBaseUrl()}/auth/view_as`, {
+  const request = useStepUpRequest((token: string) => trackedFetch(`${getApiBaseUrl()}/auth/view_as`, {
     method: 'POST', cache: 'no-store', redirect: 'error',
     headers: { Authorization: `Bearer ${token}`, 'X-Company-Id': String(companyId), 'Content-Type': 'application/json' },
     body: JSON.stringify({ target_type: type, target_id: target, reason }),
@@ -76,7 +77,7 @@ function SupportForm({ companyId, companyName }: { companyId: number; companyNam
   const missingHint = !starting && missing ? `${missing[0].toUpperCase()}${missing.slice(1)}.` : '';
   return (
     <>
-      <Header title="Sign in as" description={companyName} />
+      <Header title="View as this client" description={companyName} />
       <form onSubmit={(event) => void submit(event)} className="max-w-xl space-y-5 p-4 sm:p-6">
         <p className="text-sm text-neutral-700">Open a view-only session for up to 30 minutes. The client can see this access in their support log.</p>
         <fieldset disabled={starting} className="space-y-4">

@@ -4,6 +4,21 @@ Phase 3 slice `p3.16`, issue #889 (Payroll side). This is how a company hands it
 
 The feature is dark. Every endpoint returns 404 unless the company is a demo company with `timekeeping.phone_clock` and `timekeeping.cutoff_controls` switched on. A company with no fence row is unchanged: every guard returns before it looks at anything else.
 
+The one exception is the single-clock case below: `GET` (show and inventory) and `begin_activation` also open for a demo company whose active external time source keeps Phone clock off.
+
+## Single clock (Phone clock switch)
+
+`ModuleSwitch.single_clock_conflict?` keeps Phone clock off while a company has an active external time source, so workers can't clock in two systems. A fence bound to that source is the one way past it:
+
+| Company | Phone clock may turn on |
+|---|---|
+| No active external source | yes |
+| Active source, no fence row | no (unfenced overlap) |
+| Active source, fence row not bound to it, or a second active source the fence doesn't bind | no |
+| Every active source bound by the fence, in any state | yes: each work date has exactly one writer (table above) |
+
+The AIRE to native handoff therefore runs in this order: `begin_activation` with Phone clock off (it runs under the Organization, Company `FOR NO KEY UPDATE` and Phone clock family advisory locks, so a concurrent turn-on waits and then sees the bound fence), then turn on Phone clock and cutoff controls (native dates stay closed while `activating_native`), then `complete_activation`. Every other step needs both switches on. Fence rows are never deleted, and a source can't be connected or reactivated while Phone clock is on, so the bound set can't grow behind the check.
+
 ## Ownership by date
 
 A company's fence has one `native_effective_on` (a Guam date). Ownership follows pay-period **work dates**, never the pay date:
@@ -180,7 +195,7 @@ Writers take the fence row `FOR SHARE` inside their own transaction; transitions
 | `timekeeping_period_ownership_fences` | One per company | State machine above; never deleted or truncated |
 | `timekeeping_period_ownership_fence_events` | One per transition, refusal and stale retry (`request_id` unique per company) | Append-only |
 
-Both carry `company_id NOT NULL`, forced company RLS, composite tenant keys, and are registered in `api/lib/rls_tables.rb` and `api/lib/database_integrity.rb`. Migration `20261208100000` reverses cleanly while empty and refuses to roll back once any fence or event exists, even with RLS forced and no company scope. Roll back application code instead.
+Both carry `company_id NOT NULL`, forced company RLS, composite tenant keys, and are registered in `api/lib/rls_tables.rb` and `api/lib/database_integrity.rb`. Migration `20261215090000` runs without a DDL transaction: the tables, guards and policies in one brief step under a 5s `lock_timeout`, and each foreign key to an existing table added `NOT VALID` and validated in its own step. It reverses cleanly while empty and refuses to roll back once any fence or event exists, even with RLS forced and no company scope. Roll back application code instead.
 
 ## Rollout notes
 

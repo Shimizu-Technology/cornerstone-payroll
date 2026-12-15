@@ -118,10 +118,12 @@ module AirePayrollCalendar
     # AIRE's regular batch for this period reached Payroll, even if its
     # finalization event or publication bookkeeping has not.
     def self.finalized_import?(pay_period, source)
-      TimeTrackingImport.where(pay_period_id: pay_period.id, time_tracking_source_id: source.id)
-        .where.not(external_batch_id: nil)
+      finalized_imports.where(pay_period_id: pay_period.id, time_tracking_source_id: source.id).exists?
+    end
+
+    def self.finalized_imports
+      TimeTrackingImport.where.not(external_batch_id: nil)
         .where("raw_payload->>'purpose' IS DISTINCT FROM 'supplemental'")
-        .exists?
     end
 
     # The first whole minute at least MIN_LEAD from now.

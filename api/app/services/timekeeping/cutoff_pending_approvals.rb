@@ -18,31 +18,39 @@ module Timekeeping
 
     # { review_group_id (or UNASSIGNED) => count }. exclude_employee_ids drops
     # a reviewer's own shifts: nobody reviews their own time.
-    def by_review_group(pay_period, shifts: nil, exclude_employee_ids: nil)
-      (shifts || pending_shifts(pay_period)).each_with_object(Hash.new(0)) do |shift, counts|
+    def by_review_group(pay_period, shifts: nil, exclude_employee_ids: nil, now: Time.current)
+      (shifts || pending_shifts(pay_period, now: now)).each_with_object(Hash.new(0)) do |shift, counts|
         next if exclude_employee_ids&.include?(shift.employee_id)
 
         counts[shift.group_id || UNASSIGNED] += 1
       end
     end
 
-    # Every completed shift in the period that still needs approval.
-    def pending_shifts(pay_period)
+    # The latest correction's work dates, as shift review filters its queue by
+    # date: a corrected shift belongs to the period its corrected dates fall in.
+    LATEST_CORRECTION_JOIN = <<~SQL.squish
+      LEFT JOIN LATERAL (
+        SELECT c.corrected_clock_in_work_date, c.corrected_clock_out_work_date
+        FROM timekeeping_shift_corrections c
+        WHERE c.company_id = timekeeping_shifts.company_id AND c.shift_id = timekeeping_shifts.id
+        ORDER BY c.revision_number DESC, c.id DESC
+        LIMIT 1
+      ) latest_corr ON TRUE
+    SQL
+
+    # Every completed shift in the period that still needs approval. The period
+    # is read by effective (corrected) work date and a decision counts only
+    # while it still covers the shift's material evidence, exactly as the shift
+    # review queue does: a later shift that pushes the workweek into overtime
+    # makes Monday's approval stale without touching Monday's corrections.
+    def pending_shifts(pay_period, now: Time.current)
       company_id = pay_period.company_id
-      shifts = TimekeepingShift.where(company_id: company_id, status: "completed",
-        clock_in_work_date: pay_period.start_date..pay_period.end_date)
-        .includes(:work_choice_record).order(:id).to_a
+      shifts = period_shifts(pay_period)
       return [] if shifts.empty?
 
-      ids = shifts.map(&:id)
-      decisions = TimekeepingShiftReviewDecision.where(company_id: company_id, shift_id: ids)
-        .order(:shift_id, decision_number: :desc).select(:shift_id, :decision_number, :review_status,
-          :overtime_authorization_status, :target_source_revision)
-        .group_by(&:shift_id).transform_values(&:first)
-      revisions = TimekeepingShiftCorrection.where(company_id: company_id, shift_id: ids)
-        .group(:shift_id).maximum(:revision_number)
-
-      pending = shifts.select { |shift| needs_approval?(decisions[shift.id], revisions[shift.id]) }
+      ActiveRecord::Associations::Preloader.new(records: shifts, associations: %i[corrections review_decisions work_choice_record]).call
+      needing, decided = shifts.partition { |shift| needs_approval?(latest_decision(shift), latest_revision(shift)) }
+      pending = (needing + stale_decisions(pay_period.company, decided, now)).sort_by(&:id)
       return [] if pending.empty?
 
       subject_ids = pending.map(&:clock_subject_id).uniq
@@ -56,6 +64,35 @@ module Timekeeping
         group_id = Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: shift, historical_assignments_by_subject: assignments)
         PendingShift.new(group_id: group_id, employee_id: employee_by_subject[shift.clock_subject_id])
       end
+    end
+
+    def period_shifts(pay_period)
+      TimekeepingShift.where(company_id: pay_period.company_id, status: "completed")
+        .joins(LATEST_CORRECTION_JOIN)
+        .where("COALESCE(latest_corr.corrected_clock_out_work_date, timekeeping_shifts.clock_out_work_date, " \
+               "latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date) >= ?", pay_period.start_date)
+        .where("COALESCE(latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date) <= ?", pay_period.end_date)
+        .order(:id).to_a
+    end
+
+    def latest_decision(shift)
+      shift.review_decisions.max_by { |row| [ row.decision_number, row.id ] }
+    end
+
+    def latest_revision(shift)
+      shift.corrections.map(&:revision_number).max
+    end
+
+    # Decided shifts whose approval no longer covers the evidence it was made
+    # on (shift review calls these "waiting for review" again).
+    def stale_decisions(company, decided, now)
+      return [] if decided.empty?
+
+      ActiveRecord::Associations::Preloader.new(
+        records: decided, associations: [ :clock_subject, :breaks, :punches, :recovery_events, { shift_exceptions: :actor_user } ]
+      ).call
+      current = Timekeeping::ShiftReview.new.decision_currency_for_shifts(company: company, shifts: decided, now: now)
+      decided.reject { |shift| current.fetch(shift.id, false) }
     end
 
     # The employee records this user is linked to in the company.

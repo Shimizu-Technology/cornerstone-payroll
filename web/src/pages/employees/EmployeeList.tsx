@@ -22,6 +22,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
 import { MobileCardActions, MobileField, MobileRecordCard } from '@/components/ui/mobile-record';
 import { Input } from '@/components/ui/input';
+import { ListRowsSkeleton, LoadingRegion, Skeleton, UpdatingIndicator } from '@/components/ui/skeleton';
 import { Select } from '@/components/ui/select';
 import {
   Table,
@@ -176,6 +177,8 @@ export function EmployeeList() {
       setEmployeeCompanyId(requestedCompanyId);
     } catch (err) {
       if (requestId !== employeeRequestIdRef.current || requestedCompanyId !== companyIdRef.current) return;
+      setEmployees([]);
+      setMeta(null);
       setError(err instanceof Error ? err.message : 'Failed to load employees');
     } finally {
       if (requestId === employeeRequestIdRef.current && requestedCompanyId === companyIdRef.current) {
@@ -299,6 +302,8 @@ export function EmployeeList() {
     (): Employee[] => employeeCompanyId === companyId ? employees : [],
     [companyId, employeeCompanyId, employees],
   );
+  // A search or filter change keeps this client's list on screen while the new one loads.
+  const refreshing = isLoading && companyEmployees.length > 0;
   const companyDepartments = departmentCompanyId === companyId ? departments : [];
   const companyMeta = employeeCompanyId === companyId ? meta : null;
   const grouped = useMemo(() => {
@@ -503,10 +508,12 @@ export function EmployeeList() {
         )}
 
         {/* Loading State */}
-        {isLoading ? (
-          <div className="flex items-center justify-center py-12">
-            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" />
-          </div>
+        <div className="mb-2 flex min-h-6 justify-end"><UpdatingIndicator active={refreshing} /></div>
+        {isLoading && !refreshing ? (
+          <LoadingRegion label="Loading employees" className="space-y-3">
+            <Skeleton className="h-11 w-32" />
+            <Card className="px-4 py-1 sm:px-6"><ListRowsSkeleton rows={6} /></Card>
+          </LoadingRegion>
         ) : companyEmployees.length === 0 ? (
           <div className="text-center py-12">
             <Users className="mx-auto h-12 w-12 text-gray-400" />
@@ -528,8 +535,8 @@ export function EmployeeList() {
             )}
           </div>
         ) : (
-          <>
-            <div className="space-y-6">
+          <div aria-busy={refreshing || undefined}>
+            <div inert={refreshing} className={`space-y-6 transition-opacity duration-150 motion-reduce:transition-none ${refreshing ? 'opacity-60' : ''}`}>
               {grouped.map(({ type, label, employees: groupEmployees }) => {
                 const isCollapsed = collapsedGroups.has(type);
                 return (
@@ -638,7 +645,7 @@ export function EmployeeList() {
                       variant="outline"
                       size="sm"
                       className="min-h-11 min-w-11 sm:min-h-11"
-                      disabled={companyMeta.current_page === 1}
+                      disabled={refreshing || companyMeta.current_page === 1}
                       onClick={() => updateFilter('page', String(companyMeta.current_page - 1))}
                     >
                       <ChevronLeft className="w-4 h-4" />
@@ -647,7 +654,7 @@ export function EmployeeList() {
                       variant="outline"
                       size="sm"
                       className="min-h-11 min-w-11 sm:min-h-11"
-                      disabled={companyMeta.current_page === companyMeta.total_pages}
+                      disabled={refreshing || companyMeta.current_page === companyMeta.total_pages}
                       onClick={() => updateFilter('page', String(companyMeta.current_page + 1))}
                     >
                       <ChevronRight className="w-4 h-4" />
@@ -656,7 +663,7 @@ export function EmployeeList() {
                 )}
               </div>
             )}
-          </>
+          </div>
         )}
       </div>
 

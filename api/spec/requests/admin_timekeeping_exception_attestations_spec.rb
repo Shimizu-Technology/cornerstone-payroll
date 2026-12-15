@@ -367,6 +367,135 @@ RSpec.describe "Admin timekeeping exception attestations", type: :request do
       end
     end
 
+    def lock_dates!(starts_on, ends_on, key)
+      TenantScope.with_company(company.id) do
+        TimekeepingPeriodLock.create!(company: company, starts_on: starts_on, ends_on: ends_on, status: "locked", lock_reason: "Reviewed",
+          locked_by_user: org_admin, locked_at: Time.current, action_key: key, request_fingerprint: "d" * 64)
+      end
+    end
+
+    def attest_body(shift_id, actor_user, key, **extra)
+      { action_key: key, exception_type: "meal_waiver", reason: "Confirmed short shift waiver", evidence_summary: "Signed form #7",
+        expected_revision_token: fetch_revision_token(shift_id, actor_user) }.merge(extra).to_json
+    end
+
+    it "replays a recorded attestation after its period is locked, refuses a new one there, and checks the waiver work date" do
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-07 16:00:00")) do
+        locked_shift = record_short_shift_with_worker_waiver!(date_str: "2026-12-04")
+        open_shift = record_short_shift_with_worker_waiver!(date_str: "2026-12-06")
+        first_body = attest_body(locked_shift, assigned_manager, "lock-order-1")
+        second_body = attest_body(open_shift, assigned_manager, "lock-order-2")
+
+        post "/api/v1/admin/timekeeping/shifts/#{locked_shift}/exceptions/attest", params: first_body, headers: staff_headers(assigned_manager)
+        expect(response).to have_http_status(:created), response.body
+
+        lock_dates!(Date.new(2026, 12, 3), Date.new(2026, 12, 5), "lock-order-lock")
+
+        # The recorded outcome still replays: the lock check follows the replay check.
+        post "/api/v1/admin/timekeeping/shifts/#{locked_shift}/exceptions/attest", params: first_body, headers: staff_headers(assigned_manager)
+        expect(response).to have_http_status(:created)
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+
+        # A shift outside the lock is still refused when its waiver work date falls inside it.
+        post "/api/v1/admin/timekeeping/shifts/#{open_shift}/exceptions/attest",
+          params: attest_body(open_shift, assigned_manager, "lock-order-3", work_date: "2026-12-04"), headers: staff_headers(assigned_manager)
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("period_locked")
+
+        post "/api/v1/admin/timekeeping/shifts/#{open_shift}/exceptions/attest", params: second_body, headers: staff_headers(assigned_manager)
+        expect(response).to have_http_status(:created), response.body
+      end
+    end
+
+    it "checks the shift's corrected dates, and keeps shift_not_found accurate for a worker report under a lock" do
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-07 16:00:00")) do
+        shift_id = record_short_shift_with_worker_waiver!(date_str: "2026-12-06")
+        get "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}", headers: staff_headers(org_admin)
+        revision = response.parsed_body.dig("shift", "source_revision")
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/corrections",
+          params: { action_key: "lock-order-correct", corrected_clocked_in_at: "2026-12-04T08:00:00+10:00",
+                    corrected_clocked_out_at: "2026-12-04T13:30:00+10:00", reason: "Wrong day on the timesheet",
+                    expected_correction_revision: revision["correction_revision"], expected_decision_number: revision["decision_number"],
+                    expected_revision_token: revision["revision_token"] }.to_json,
+          headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:created), response.body
+
+        lock_dates!(Date.new(2026, 12, 4), Date.new(2026, 12, 4), "lock-order-corrected")
+        post "/api/v1/admin/timekeeping/shifts/#{shift_id}/exceptions/attest",
+          params: attest_body(shift_id, org_admin, "lock-order-attest"), headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("period_locked")
+
+        # A lock over today doesn't turn an unknown shift into period_locked.
+        lock_dates!(Date.new(2026, 12, 7), Date.new(2026, 12, 8), "lock-order-today")
+        post "/api/v1/employee/clock/exceptions",
+          params: { action_key: "ghost-exception", shift_id: 999_999, exception_type: "meal_waiver", worker_consented: true,
+                    reason: "Waiver", evidence_summary: "Signed" }.to_json,
+          headers: worker_headers
+        expect(response.parsed_body["code"]).to eq("shift_not_found")
+      end
+    end
+
+    it "refuses auto-resolved split-shift emergency exceptions when the paired shift falls in a locked period" do
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-07 16:00:00")) do
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "sp-lock-a",
+            recovery_kind: "outage_shift",
+            recovery_source: "outage",
+            reason: "Late evening shift A",
+            clocked_in_at: "2026-12-05T18:00:00+10:00",
+            clocked_out_at: "2026-12-05T20:00:00+10:00"
+          }.to_json,
+          headers: worker_headers
+        expect(response).to have_http_status(:created), response.body
+
+        post "/api/v1/employee/clock/recoveries",
+          params: {
+            action_key: "sp-lock-b",
+            recovery_kind: "outage_shift",
+            recovery_source: "outage",
+            reason: "Next morning shift B",
+            clocked_in_at: "2026-12-06T09:30:00+10:00",
+            clocked_out_at: "2026-12-06T12:00:00+10:00"
+          }.to_json,
+          headers: worker_headers
+        expect(response).to have_http_status(:created), response.body
+        shift_b_id = response.parsed_body.dig("shift", "id")
+
+        lock_dates!(Date.new(2026, 12, 5), Date.new(2026, 12, 5), "lock-paired-split-shift")
+
+        # Worker report on unlocked Shift B omitting related_shift_id must still refuse because auto-resolved Shift A is locked.
+        post "/api/v1/employee/clock/exceptions",
+          params: {
+            action_key: "sp-lock-worker-exc",
+            shift_id: shift_b_id,
+            exception_type: "split_shift_emergency",
+            extraordinary_emergency: true,
+            reason: "Emergency coverage",
+            evidence_summary: "Called in"
+          }.to_json,
+          headers: worker_headers
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("period_locked")
+
+        # Employer attestation on unlocked Shift B omitting related_shift_id must also refuse.
+        token_b = fetch_revision_token(shift_b_id, org_admin)
+        post "/api/v1/admin/timekeeping/shifts/#{shift_b_id}/exceptions/attest",
+          params: {
+            action_key: "sp-lock-attest-exc",
+            exception_type: "split_shift_emergency",
+            extraordinary_emergency: true,
+            reason: "Emergency coverage",
+            evidence_summary: "Manager attested",
+            expected_revision_token: token_b
+          }.to_json,
+          headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("period_locked")
+      end
+    end
+
     it "rejects provisional open-shift split-shift emergency attestation, requires pair selection when ambiguous, and shows evidence on both sides" do
       shift_a_id = nil
       open_shift_id = nil

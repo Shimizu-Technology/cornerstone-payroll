@@ -49,6 +49,9 @@ class ClientDocument < ApplicationRecord
   has_many :external_original_filing_records, class_name: "PayrollFilingRecord", foreign_key: :external_original_document_id, dependent: :restrict_with_error
   has_many :agency_notice_documents, dependent: :restrict_with_error
   has_many :agency_notice_events, dependent: :restrict_with_error
+  has_many :proof_fulfillment_steps, class_name: "PayPeriodFulfillmentStep", foreign_key: :proof_document_id,
+    inverse_of: :proof_document, dependent: :restrict_with_error
+  has_many :pay_period_fulfillment_step_events, dependent: :restrict_with_error
   has_many :w2c_ssa_external_original_batches, class_name: "W2cCorrectionBatch", foreign_key: :ssa_external_original_document_id, dependent: :restrict_with_error
   has_many :w2c_drt_external_original_batches, class_name: "W2cCorrectionBatch", foreign_key: :drt_external_original_document_id, dependent: :restrict_with_error
   has_many :payroll_submission_documents, dependent: :restrict_with_error
@@ -107,7 +110,9 @@ class ClientDocument < ApplicationRecord
       Form941xCorrection.where(company_id: company_id)
         .where("external_original_document_id = :id OR statute_extension_document_id = :id", id: id).exists? ||
       W2cCorrectionBatch.where(company_id: company_id)
-        .where("ssa_external_original_document_id = :id OR drt_external_original_document_id = :id", id: id).exists?
+        .where("ssa_external_original_document_id = :id OR drt_external_original_document_id = :id", id: id).exists? ||
+      PayPeriodFulfillmentStep.where(company_id: company_id, proof_document_id: id).exists? ||
+      PayPeriodFulfillmentStepEvent.where(company_id: company_id, client_document_id: id).exists?
   end
 
   def retained_evidence?

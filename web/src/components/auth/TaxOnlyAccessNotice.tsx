@@ -1,26 +1,12 @@
-import { useState, type ReactElement } from 'react';
-import { useNavigate } from 'react-router';
+import type { ReactElement } from 'react';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
+import { useSignOutToLogin } from '@/hooks/useSignOutToLogin';
 
 export function TaxOnlyAccessNotice(): ReactElement {
-  const { user, signOut } = useAuth();
-  const navigate = useNavigate();
-  const [working, setWorking] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const { user } = useAuth();
+  const leave = useSignOutToLogin();
   const taxEntranceUrl = user?.tax_staff_entrance_url;
-
-  async function leave(): Promise<void> {
-    setWorking(true);
-    setFailed(false);
-    try {
-      await signOut({ redirectUrl: '/login' });
-      navigate('/login', { replace: true });
-    } catch {
-      setFailed(true);
-      setWorking(false);
-    }
-  }
 
   return (
     <main className="grid min-h-dvh place-items-center bg-neutral-50 px-4 py-10">
@@ -37,9 +23,8 @@ export function TaxOnlyAccessNotice(): ReactElement {
           <p className="text-sm text-neutral-700">Ask your administrator for the Cornerstone Tax staff entrance URL.</p>
         )}
         <div>
-          <Button type="button" variant="outline" loading={working} onClick={() => { void leave(); }}>Sign out</Button>
+          <Button type="button" variant="outline" onClick={() => { void leave(); }}>Sign out</Button>
         </div>
-        {failed && <p role="alert" className="text-sm text-danger-700">Couldn&apos;t sign you out. Try again.</p>}
       </div>
     </main>
   );

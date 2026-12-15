@@ -37,7 +37,12 @@ export type KioskLock =
     requires_manager: boolean;
   };
 
-export interface KioskDeviceFields {
+export interface KioskBreakLengths {
+  rest_break_minutes?: number;
+  minimum_unpaid_meal_minutes?: number;
+}
+
+export interface KioskDeviceFields extends KioskBreakLengths {
   identification?: KioskIdentification;
   break_types?: KioskBreakType[];
   lock?: KioskLock;
@@ -98,6 +103,7 @@ export type KioskBreakOpenCheck =
 export interface KioskActiveBreak {
   id: string;
   break_type: KioskBreakType;
+  minimum_unpaid_meal_seconds?: number;
   started_at: string;
   open_check?: KioskBreakOpenCheck;
 }
@@ -114,7 +120,14 @@ export interface KioskLastActionProblem {
 
 export type KioskWorkerStatus = 'clocked_out' | 'working' | 'on_break';
 
-export interface KioskWorker {
+export interface KioskWorkerHoursSummary {
+  today_date: string;
+  week_start_date: string;
+  today_completed_seconds: number;
+  week_completed_seconds: number;
+}
+
+export interface KioskWorker extends KioskBreakLengths {
   /** Opaque worker id, when the server sends one. Two workers can share a display name; never match on it. */
   id?: string;
   display_name: string;
@@ -125,6 +138,25 @@ export interface KioskWorker {
   assignment_version: number;
   allowed_work_categories: KioskWorkCategoryOption[];
   break_types?: KioskBreakType[];
+  hours_summary?: KioskWorkerHoursSummary | null;
+  /** "Send me my pay stub" is on for this company (#880). */
+  pay_stub_requests?: boolean;
+}
+
+export interface KioskUndoActionResponse {
+  undone: boolean;
+  undone_action: KioskActionKind;
+  original_action_key: string;
+  server_now: string;
+  worker: KioskBreakLengths & {
+    status: KioskWorkerStatus;
+    active_shift: KioskShiftSummary | null;
+    active_break?: KioskActiveBreak | null;
+    assignment_version: number;
+    allowed_work_categories: KioskWorkCategoryOption[];
+    break_types?: KioskBreakType[];
+    hours_summary?: KioskWorkerHoursSummary | null;
+  };
 }
 
 export interface KioskCommitGrant {
@@ -200,6 +232,7 @@ export interface KioskClockActionResponse {
 export interface KioskBreakSummary {
   id: string;
   break_type: KioskBreakType;
+  minimum_unpaid_meal_seconds?: number;
   started_at: string;
   ended_at?: string | null;
   duration_seconds?: number | null;
@@ -317,6 +350,7 @@ async function kioskRequest<T>(
     body?: Record<string, unknown>;
     baseUrl?: string;
     timeoutMs?: number;
+    keepalive?: boolean;
   },
 ): Promise<T> {
   const base = (options.baseUrl ?? API_BASE_URL).replace(/\/+$/, '');
@@ -360,6 +394,7 @@ async function kioskRequest<T>(
         body: options.body ? JSON.stringify(options.body) : undefined,
         credentials: 'omit',
         cache: 'no-store',
+        ...(options.keepalive ? { keepalive: true } : {}),
         ...(controller ? { signal: controller.signal } : {}),
       });
     } catch (err) {
@@ -389,6 +424,12 @@ async function kioskRequest<T>(
   } finally {
     if (timer !== null) globalThis.clearTimeout(timer);
   }
+}
+
+/** "Send me my pay stub" (#880): only that the office got it, never a date or amount. */
+export interface KioskStatementRequestResponse {
+  status: 'requested' | 'already_requested';
+  message: string;
 }
 
 export type KioskActionKeyPrefix =
@@ -430,12 +471,25 @@ export const kioskApi = {
       baseUrl,
     }),
 
+  requestStatement: (deviceToken: string, sessionToken: string, baseUrl?: string) =>
+    kioskRequest<KioskStatementRequestResponse>('/statement_requests', {
+      method: 'POST',
+      deviceToken,
+      sessionToken,
+      baseUrl,
+    }),
+
+  /**
+   * Fire and forget, so `keepalive`: a reload or page change right after a worker
+   * finishes must not cancel it and leave the session open until it expires.
+   */
   endSession: (deviceToken: string, sessionToken: string, baseUrl?: string) =>
     kioskRequest<{ ended: boolean }>('/sessions/end', {
       method: 'POST',
       deviceToken,
       sessionToken,
       baseUrl,
+      keepalive: true,
     }),
 
   /** 8.5, PR B4a. */
@@ -642,6 +696,20 @@ export const kioskApi = {
       deviceToken,
       sessionToken,
       idempotencyKey: params.actionKey,
+      baseUrl,
+    }),
+
+  /** Immediate audited worker undo for a just-saved kiosk punch. */
+  undoAction: (
+    deviceToken: string,
+    sessionToken: string,
+    params: { actionKey: string },
+    baseUrl?: string,
+  ) =>
+    kioskRequest<KioskUndoActionResponse>(`/actions/${encodeURIComponent(params.actionKey)}/undo`, {
+      method: 'POST',
+      deviceToken,
+      sessionToken,
       baseUrl,
     }),
 };

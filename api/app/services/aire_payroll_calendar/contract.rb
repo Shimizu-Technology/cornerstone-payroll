@@ -24,9 +24,13 @@ module AirePayrollCalendar
 
     attr_reader :pay_period
 
-    def initialize(pay_period, source: nil)
+    # previous_pay_date: an estimate's previous regular payday, used instead
+    # of looking up the adjacent run (PayPeriodReadiness, before that run is
+    # usable). Never pass it when publishing.
+    def initialize(pay_period, source: nil, previous_pay_date: nil)
       @pay_period = pay_period
       @source = source
+      @assumed_previous_pay_date = previous_pay_date
     end
 
     # Publications made before admin lock times existed carry no cutoff_source;
@@ -103,7 +107,7 @@ module AirePayrollCalendar
         fail_contract!("Confirm AIRE's fixed 15th/month-end paydays and seven days after the previous regular payday at 17:00 Guam", "cutoff_rule_invalid")
       end
       fail_contract!("AIRE payroll periods must be the 1st–15th or 16th–month end", "period_dates_invalid") unless semimonthly_dates?
-      unless pay_period.pay_date == pay_schedule.scheduled_pay_date_for(pay_period.end_date)
+      unless PaydayRule.pay_date_follows_schedule?(pay_schedule, pay_period.end_date, pay_period.pay_date, pay_period: pay_period)
         message = if legacy_fixed_paydays?
           "Use the fixed regular scheduled payday before publishing to AIRE."
         else
@@ -173,6 +177,7 @@ module AirePayrollCalendar
 
     def previous_regular_pay_date
       return @previous_regular_pay_date if defined?(@previous_regular_pay_date)
+      return @previous_regular_pay_date = @assumed_previous_pay_date if @assumed_previous_pay_date
 
       candidates = PayPeriod.where(
         company_id: pay_period.company_id,
@@ -195,7 +200,7 @@ module AirePayrollCalendar
       else
         previous.company_pay_schedule || CompanyPaySchedule.for_date(previous.company_id, previous.start_date)
       end
-      unless date == previous_schedule&.scheduled_pay_date_for(previous.end_date)
+      unless PaydayRule.pay_date_follows_schedule?(previous_schedule, previous.end_date, date, pay_period: previous)
         message = if legacy_fixed_paydays?
           "The previous regular payday must use the fixed scheduled date."
         else

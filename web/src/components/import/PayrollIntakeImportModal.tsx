@@ -603,7 +603,7 @@ export function PayrollIntakeImportModal({
         }}
         dismissOnEscape={!loading && step !== 'applying' && !creatingEmployee}
       >
-      <DialogContent className="dialog-top dialog-wide max-w-7xl max-h-[calc(100vh-5rem)] overflow-y-auto">
+      <DialogContent className="dialog-top dialog-wide max-w-7xl max-h-[calc(100dvh-5rem)] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{modalTitle}</DialogTitle>
           <DialogDescription>

@@ -6,7 +6,9 @@
 - **Harbor Finch Kitchen** — company ID **14**, `demo: true`, employee host `https://harborfinch.shimizu-technology.com`
 - **Harbor Finch Catering** — company ID **15**, `demo: true`, employee host `https://harborfinch-catering.shimizu-technology.com`
 
-**Hard rule:** Keep all real MoSa's users (Emma, Sara, Mo, and all MoSa's employees) **uninvited** throughout G6a (`Invited = 0`, `Active = 0` on MoSa's). Copy this checklist into private evidence storage to record names, timestamps (ChST), deployed SHAs, and pass/fail results. Never commit persona emails, codes, tokens, or backup codes to this public repository.
+**Hard rule:** Keep all real MoSa's users (the first pilot admin, the pilot client owners, and all MoSa's employees) **uninvited** throughout G6a (`Invited = 0`, `Active = 0` on MoSa's). Copy this checklist into private evidence storage to record names, timestamps (ChST), deployed SHAs, and pass/fail results. Never commit persona emails, codes, tokens, or backup codes to this public repository.
+
+**Time screens on the demo:** Harbor Finch Kitchen (ID 14) also has the time clock switched on, because it doubles as the time-tracking demo. Ignore the time screens (time clock, timesheets, hours approval) during this run. The MoSa's pilot covers the client portal and the employee app only, without time tracking.
 
 ---
 
@@ -17,7 +19,7 @@
 | Lead / Operator & Reviewers | |
 | Date & window (ChST) | |
 | Deployed SHAs (Payroll web / worker / employee API / employee site) | |
-| RLS status (`rls:status` — expect `enforced`, 213/213 tables, kill switch `false`) | |
+| RLS status (`rls:status` — expect `enforced`, enforced tables matching `rls:status` EXPECT_RLS at the deployed SHA, kill switch `false`; for example 251/251 Payroll tables + 22 isolated Tax tables = 273 as of December 11, 2026) | |
 | MFA status (expect `REQUIRE_MFA=true` on all 3 services, Clerk Require MFA ON) | |
 | MoSa's (company 6) **Invited** / **Active** counts before and after G6a (expect `0 / 0`) | |
 
@@ -37,8 +39,8 @@ Verify every role on Harbor Finch Kitchen (ID 14) and Harbor Finch Catering (ID 
 
 | # | Role | Rehearsal actions | Expected result | Pass/Fail | Notes |
 |---|---|---|---|---|---|
-| R1 | **`super_admin`** (owner) | Open Settings → **Employee app switch** on ID 14 & 15; open **Users → Reset two-step sign-in** for a demo login; open **Sign in as** (View-As, requires `view_as_allowed`); check **Users** role dropdown for `org_admin`/`super_admin`. | Sees all readiness checks (`Passed`), switch controls, and **Stop demo employee access** (`staff_role_policy.rb:59`). Can reset two-step sign-in (not own, not another `super_admin`) with out-of-band check + fresh second factor (`two_step_sign_in_reset.rb`). Can start 30-min read-only View-As on demo Client Manager and demo Employee 01 (`view_as_grant.rb:28-30`). Can grant/remove `org_admin`/`super_admin` (`staff_role_policy.rb:415-419`). | ☐ Pass ☐ Fail | |
-| R2 | **`org_admin`** (Cornerstone principal) | Open **Employee app switch** on ID 14; open **Users → Reset two-step sign-in** on a demo client/employee login and on a `super_admin`; try changing a user to `org_admin` or `super_admin`; check **Sign in as** availability. | Can manage Employee app switch (`staff_role_policy.rb:59`). Can reset two-step sign-in for org staff, demo clients, and demo employees (cannot reset self or `super_admin`; `two_step_sign_in_reset.rb`). **Cannot** grant or remove `org_admin`/`super_admin` (`staff_role_policy.rb:415-419`). **Cannot** start View-As (`ViewAsGrant.allowed_staff?` requires `super_admin` + `view_as_allowed`, `view_as_grant.rb:28-30` — confirm expected behavior). | ☐ Pass ☐ Fail | |
+| R1 | **`super_admin`** (owner) | Open Settings → **Employee app switch** on ID 14 & 15; open **Users → Reset two-step sign-in** for a demo login; open **Sign in as** (View-As, requires `view_as_allowed`); check **Users** role dropdown for `org_admin`/`super_admin`. | Sees all readiness checks (`Passed`), switch controls, and **Stop demo employee access** (`staff_role_policy.rb:59`). Can reset two-step sign-in for anyone else, including another `super_admin` (only a self-reset is refused), with out-of-band check + fresh second factor (`TwoStepSignInReset.resettable_by?`). Can start 30-min read-only View-As on demo Client Manager and demo Employee 01 (`view_as_grant.rb:28-30`). Can grant/remove `org_admin`/`super_admin` (`staff_role_policy.rb:415-419`). | ☐ Pass ☐ Fail | |
+| R2 | **`org_admin`** (Cornerstone principal) | Open **Employee app switch** on ID 14; open **Users → Reset two-step sign-in** on a demo client/employee login and on a `super_admin`; try changing a user to `org_admin` or `super_admin`; check **Sign in as** availability. | Can manage Employee app switch (`staff_role_policy.rb:59`). Can reset two-step sign-in for org staff, demo clients, and demo employees (cannot reset self or any `super_admin`; `TwoStepSignInReset.resettable_by?`). **Cannot** grant or remove `org_admin`/`super_admin` (`staff_role_policy.rb:415-419`). **Cannot** start View-As (`ViewAsGrant.allowed_staff?` requires `super_admin` + `view_as_allowed`, `view_as_grant.rb:28-30` — confirm expected behavior). | ☐ Pass ☐ Fail | |
 | R3 | **`admin`** | Open **Users** (invite non-privileged user), **Audit logs**, **Employee app rollout** (email invite, printed code, unlock, revoke, reset sign-up). Try opening **Employee app switch** and **Reset two-step sign-in**. | Full org user management (excluding `org_admin`/`super_admin`), audit log view, and full rollout/printed-code/unlock/revoke/reset controls. **Cannot** access Employee app switch (`403`) or Reset two-step sign-in (`403`, button hidden). | ☐ Pass ☐ Fail | |
 | R4 | **`manager`** (assigned to ID 14) | Open Harbor Finch Kitchen (ID 14) **Employee app rollout**, **Branding and Help settings**, **QuickBooks original stubs**, **Employees** (terminate/reactivate), **Changes to confirm**. Try opening **Users**, **Employee app switch**, or Harbor Finch Catering (ID 15, if unassigned). | Full client configuration and rollout management on ID 14 (email invites, **printed sign-up codes**, unlock, revoke, reset sign-up, branding/Help, QB upload, terminate/reactivate, confirm changes). **Cannot** open Users, Employee app switch, Reset two-step sign-in, or unassigned companies (`staff_role_policy.rb:27,31,40,59`). | ☐ Pass ☐ Fail | |
 | R5 | **`accountant`** (assigned to ID 14, *without* `client_management`) | Run/approve/commit a demo pay period on ID 14, view stubs, open **Changes to confirm** and confirm one change, open **Employee app rollout** read-only. Try issuing an email invite, creating a printed code, unlocking/revoking an employee link, or editing Branding/Help. | Can run payroll, view stubs, confirm contact changes (`staff_role_policy.rb:147`), and view rollout status. **Refused (403 / controls hidden)** on inviting, printed codes, unlock, revoke, reset sign-up, and branding/Help (`staff_role_policy.rb:121,309-310`). | ☐ Pass ☐ Fail | |
@@ -105,5 +107,5 @@ Every notice below must deliver **only** to allow-listed demo persona aliases (`
 | Rows passed / failed / pending | |
 | Issues opened (IDs) | |
 | G6a result (`PASS` / `HOLD — fixes required`) | |
-| Verified by (Leon / Mark / Benjo) and date (ChST) | |
-| Approved to proceed to G8 / real-pilot read-only check (Dafne) | |
+| Verified by (owner / Cornerstone preparer / Cornerstone checker) and date (ChST) | |
+| Approved to proceed to G8 / real-pilot read-only check (Cornerstone CPA / Qualified Individual) | |

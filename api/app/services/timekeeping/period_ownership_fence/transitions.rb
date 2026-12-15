@@ -151,11 +151,7 @@ module Timekeeping
         end
 
         expected = parse_generation!(raw_generation)
-        # FOR NO KEY UPDATE conflicts with the phone clock and kiosk's Company
-        # FOR SHARE lock, so a first fence row cannot be created while a
-        # concurrent clock_in! is deciding there is no fence. It stays
-        # compatible with FOR KEY SHARE holders and keeps the lock order.
-        outcome = Timekeeping::Cutoff.with_enabled_company(@company, company_lock: "FOR NO KEY UPDATE") do |locked_company|
+        outcome = with_transition_locks(name) do |locked_company|
           actor = @authorize.call(locked_company)
           fence = TimekeepingPeriodOwnershipFence.where(company_id: locked_company.id).lock("FOR UPDATE").first
           replay = replay_result(locked_company, fence, name, request_id)
@@ -173,12 +169,46 @@ module Timekeeping
 
         outcome
       rescue ActiveRecord::RecordNotUnique
-        replay = Timekeeping::Cutoff.with_enabled_company(@company, company_lock: "FOR NO KEY UPDATE") do |locked_company|
-          authorized_replay(locked_company, name, request_id)
-        end
+        replay = with_transition_locks(name) { |locked_company| authorized_replay(locked_company, name, request_id) }
         return replay if replay
 
         raise Error.new("transition_conflict", "Another handoff step won the concurrent update. Refresh and try again.", status: :conflict)
+      end
+
+      # FOR NO KEY UPDATE conflicts with the phone clock and kiosk's Company
+      # FOR SHARE lock, so a first fence row cannot be created while a
+      # concurrent clock_in! is deciding there is no fence. It stays
+      # compatible with FOR KEY SHARE holders and keeps the lock order.
+      #
+      # begin_activation for a company whose active external source keeps
+      # Phone clock off (ModuleSwitch.single_clock_conflict?) runs without the
+      # switches but under the Phone clock family advisory lock, in
+      # ModuleSwitch#transition's order, so a concurrent turn-on waits and
+      # then sees the bound fence. Every other step needs the switches.
+      def with_transition_locks(name, &block)
+        if name == "begin_activation" && !Timekeeping::Cutoff.enabled?(@company)
+          return with_armable_company(&block)
+        end
+
+        Timekeeping::Cutoff.with_enabled_company(@company, company_lock: "FOR NO KEY UPDATE") do |locked_company|
+          raise ModuleSwitch::Off, "This module is off" unless PeriodOwnershipFence.dark_open_company?(locked_company)
+
+          yield locked_company
+        end
+      end
+
+      def with_armable_company
+        TimekeepingPeriodOwnershipFence.transaction do
+          locked_org = OrganizationLock.acquire!(@company.organization_id, mode: "FOR SHARE")
+          locked_company = Company.lock("FOR NO KEY UPDATE").find(@company.id)
+          ModuleSwitch.acquire_family_advisory_locks!([ [ locked_company.id, ModuleSwitch::PHONE_CLOCK_KEY ] ])
+          locked_company.association(:organization).target = locked_org
+          unless locked_company.organization_id == locked_org.id && PeriodOwnershipFence.armable?(locked_company)
+            raise ModuleSwitch::Off, "This module is off"
+          end
+
+          yield locked_company
+        end
       end
 
       def authorized_replay(locked_company, name, request_id)

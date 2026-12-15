@@ -11,6 +11,7 @@ import { Badge } from '@/components/ui/badge';
 import { Select } from '@/components/ui/select';
 import { controlClassName } from '@/components/ui/field-styles';
 import { formatCurrency } from '@/lib/utils';
+import { appScroller } from '@/lib/app-scroll';
 
 // ──── Time format helpers ──────────────────────────────
 function to12h(time24: string | null): string {
@@ -1484,14 +1485,14 @@ export function TimecardOcrPanel({ payPeriodId, onPayrollUpdated }: {
   const selectedTc = timecards.find((tc) => tc.id === selectedId);
 
   const openDetails = (timecardId: number) => {
-    listScrollYRef.current = window.scrollY;
+    listScrollYRef.current = appScroller().scrollTop;
     setSelectedId(timecardId);
   };
 
   const closeDetails = () => {
     setSelectedId(null);
     window.requestAnimationFrame(() => {
-      window.scrollTo({ top: listScrollYRef.current, behavior: 'auto' });
+      appScroller().scrollTo({ top: listScrollYRef.current, behavior: 'auto' });
     });
   };
 

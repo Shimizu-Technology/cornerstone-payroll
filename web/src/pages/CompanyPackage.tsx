@@ -146,7 +146,7 @@ function PackageLoader({ companyId }: { companyId: number }) {
     return () => controller.abort();
   }, [companyId, readsApi, attempt]);
 
-  const header = <Header title="Company package"
+  const header = <Header title="Client plan & features"
     description="The plan, add-ons, who pays, and whether the plan is enforced for this client. Prices are never shown here." />;
 
   if (!readsApi) {
@@ -311,7 +311,7 @@ function PackageOverview({ companyId, entitlement, catalog, canEdit, viewAs, onC
               </Alert>
               : enforced
                 ? <p className="text-sm leading-6 text-neutral-700">Enforced: only modules in this plan can be turned on. Modules already on keep working until someone turns them off.</p>
-                : <p className="text-sm leading-6 text-neutral-700">Advisory: modules outside the plan still work. Modules marks the ones that aren’t in the plan.</p>}
+                : <p className="text-sm leading-6 text-neutral-700">Advisory mode: features outside this plan still work and are highlighted below.</p>}
         </CardContent>
       </Card>
 
@@ -486,7 +486,7 @@ function ChangePackage({ companyId, entitlement, catalog, onCancel, onSaved }: {
           <CardHeader><CardTitle>Add-ons</CardTitle></CardHeader>
           <CardContent className="grid gap-3 sm:grid-cols-3">
             {addons.map((addon) => {
-              const placeholder = catalog?.modules.modules.find((item) => item.key === addon.key)?.placeholder ?? addon.key === 'company.certified_payroll';
+              const placeholder = catalog?.modules.modules.find((item) => item.key === addon.key)?.placeholder === true;
               return <ChoiceCard key={addon.key} type="checkbox" name="addon_module_keys" value={addon.key} title={addon.label}
                 detail={placeholder ? 'Reserved. No features use it yet.' : undefined}
                 checked={draft.addon_module_keys.includes(addon.key)}

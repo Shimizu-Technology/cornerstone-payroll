@@ -67,7 +67,19 @@ module Timekeeping
     # and cutoff controls on. Guards do not use it: an existing fence keeps
     # fencing even if a switch is later turned off.
     def enabled?(company)
-      Timekeeping::Cutoff.enabled?(company)
+      dark_open_company?(company) && Timekeeping::Cutoff.enabled?(company)
+    end
+
+    # The one way past ModuleSwitch's single-clock rule: a company whose
+    # active external source keeps Phone clock off may still begin an
+    # activation (and read the fence), which binds the source and closes
+    # every native date before Phone clock can turn on. Same dark gate.
+    def armable?(company)
+      dark_open_company?(company) && TimeTrackingSource.active.where(company_id: company.id).exists?
+    end
+
+    def dark_open_company?(company)
+      company.is_a?(Company) && company.demo? && Timekeeping::Cutoff.usable_company?(company)
     end
 
     def company_id_of(company)

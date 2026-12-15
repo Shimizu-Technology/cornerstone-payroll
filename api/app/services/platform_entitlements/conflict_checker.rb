@@ -121,7 +121,7 @@ module PlatformEntitlements
           .includes(:company)
           .order(:company_id, :id)
           .to_a
-          .reject { |switch| switch.company.practice_copy? }
+          .reject { |switch| switch.company.practice_copy? || ModuleSwitch.inert_activation?(switch.company, switch) }
         return [] if switches.empty?
 
         records_by_company_id = CompanyEntitlement
@@ -142,6 +142,8 @@ module PlatformEntitlements
 
       def company_switch_conflicts(company, proposed_view)
         CompanyModuleSwitch.open.where(company_id: company.id).order(:id).each_with_object([]) do |switch, conflicts|
+          next if ModuleSwitch.inert_activation?(company, switch)
+
           definition = PlatformModuleCatalog.switch_definition(switch.key)
           next unless PlatformModuleCatalog.scope_of(definition[:owning_module]) == :company
           next if proposed_view.switch_entitled?(switch.key)

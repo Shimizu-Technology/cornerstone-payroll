@@ -76,6 +76,15 @@ describe('Users role grants', () => {
     }
   });
 
+  it('offers no Resend on a turned-off login that never accepted its invite', async () => {
+    mocks.actor.role = 'super_admin';
+    mocks.users.list.mockResolvedValue({ data: [{ ...peerAdmin, active: false, invitation_pending: true, invitation_status: 'pending' }] });
+    render(<Users />);
+    await screen.findAllByText('Peer Admin');
+    expect(screen.queryAllByRole('button', { name: /Resend/ })).toHaveLength(0);
+    expect(screen.getAllByRole('button', { name: 'Activate' }).length).toBeGreaterThan(0);
+  });
+
   it('offers both to a super admin', async () => {
     mocks.actor.role = 'super_admin';
     const user = userEvent.setup();

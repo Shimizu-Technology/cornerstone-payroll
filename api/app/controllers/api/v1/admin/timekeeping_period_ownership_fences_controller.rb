@@ -80,8 +80,17 @@ module Api
           render json: payload, status: created && !result.replayed ? :created : :ok
         end
 
+        # show, inventory and begin_activation also open while an active
+        # external source keeps Phone clock off, so the handoff can bind that
+        # source before Phone clock turns on (PeriodOwnershipFence.armable?).
+        ARMABLE_ACTIONS = %w[show inventory begin_activation].freeze
+
         def require_module_enabled!
-          render_module_switched_off unless Timekeeping::PeriodOwnershipFence.enabled?(current_company)
+          fence = Timekeeping::PeriodOwnershipFence
+          return if fence.enabled?(current_company)
+          return if ARMABLE_ACTIONS.include?(action_name) && fence.armable?(current_company)
+
+          render_module_switched_off
         end
 
         # Handing a company's pay periods to another writer is never done

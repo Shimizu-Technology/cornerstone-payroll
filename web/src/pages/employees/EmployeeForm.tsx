@@ -1835,7 +1835,8 @@ export function EmployeeForm() {
   }
 
   return (
-    <div className="pb-28">
+    // Clears the fixed save bar (and the home indicator) below the form and, when editing, its documents and notes cards.
+    <div className="pb-[calc(8rem+env(safe-area-inset-bottom))] lg:pb-32">
       <Header
         title={isEditing ? `Edit ${form.employment_type === 'contractor' ? 'Contractor' : 'Employee'}` : 'Add Employee / Contractor'}
         description={isEditing ? `Update ${form.employment_type === 'contractor' ? 'contractor' : 'employee'} information` : 'Add a new employee or 1099 contractor'}
@@ -1869,7 +1870,7 @@ export function EmployeeForm() {
       {!clientManaged && loadedEmployee?.intake_readiness?.profile_incomplete && <div role="status" className="mx-4 mt-4 rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm leading-6 text-warning-900 sm:mx-6 lg:mx-8"><p className="font-semibold">Complete this profile as information arrives</p><p>Still missing: {loadedEmployee.intake_readiness.missing_fields.map((field) => intakeFieldLabels[field] || field).join(', ')}. You can save the approved missing fields incrementally.</p></div>}
       {!clientManaged && intake.error && <div className="mx-4 mt-4 sm:mx-6 lg:mx-8"><ActionFeedback tone="error" message="Employee entry settings could not be loaded. Full details are required for new entries." /><Button variant="outline" onClick={() => void intake.reload()}>Retry entry settings</Button></div>}
 
-      <nav aria-label="Employee form sections" className={`border-b border-neutral-200 bg-white px-4 py-2 sm:hidden ${clientManaged ? '[&_a]:inline-flex [&_a]:min-h-11 [&_a]:items-center' : 'overflow-x-auto'}`}>
+      <nav aria-label="Employee form sections" data-scroll-row={clientManaged ? undefined : true} className={`border-b border-neutral-200 bg-white px-4 py-2 sm:hidden ${clientManaged ? '[&_a]:inline-flex [&_a]:min-h-11 [&_a]:items-center' : 'overflow-x-auto'}`}>
         <div className={`flex gap-2 text-xs font-semibold ${clientManaged ? 'flex-wrap' : 'w-max'}`}>
           <a className="rounded-full bg-neutral-100 px-3 py-2 text-neutral-700" href="#employee-personal">Personal</a>
           <a className="rounded-full bg-neutral-100 px-3 py-2 text-neutral-700" href="#employee-employment">Employment</a>
@@ -1917,7 +1918,7 @@ export function EmployeeForm() {
         </div>
       )}
 
-      <form id="employee-form" noValidate onSubmit={handleSubmit} className={`max-w-4xl p-4 pb-32 sm:p-6 sm:pb-32 lg:p-8 lg:pb-32${clientManaged ? ' [&_input]:min-w-0 [&_button]:min-h-11' : ''}${verifyItemId ? ' [&_input]:text-base! [&_select]:text-base! [&_textarea]:text-base!' : ''}`}>
+      <form id="employee-form" noValidate onSubmit={handleSubmit} className={`max-w-4xl p-4 sm:p-6 lg:p-8${clientManaged ? ' [&_input]:min-w-0 [&_button]:min-h-11' : ''}${verifyItemId ? ' [&_input]:text-base! [&_select]:text-base! [&_textarea]:text-base!' : ''}`}>
         {generalError && (
           <ActionFeedback retryKey={generalErrorFeedbackAttempt} tone="error" message={generalError}><AlertCircle className="w-5 h-5 text-danger-600 shrink-0 mt-0.5" />
             <p className="text-danger-700">
@@ -3293,7 +3294,7 @@ export function EmployeeForm() {
 
       {isEditing && id && (
         <Dialog open={employeeDocumentsOpen} onOpenChange={setEmployeeDocumentsOpen}>
-          <DialogContent className="dialog-wide dialog-top mx-auto max-h-[calc(100vh-4rem)] max-w-5xl overflow-y-auto p-0">
+          <DialogContent className="dialog-wide dialog-top mx-auto max-h-[calc(100dvh-4rem)] max-w-5xl overflow-y-auto p-0">
             <EmployeeDocumentsPanel
               employeeId={parseInt(id, 10)}
               isClient={isClient}
