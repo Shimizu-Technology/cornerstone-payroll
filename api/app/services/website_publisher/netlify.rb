@@ -12,27 +12,40 @@ module WebsitePublisher
   # so a deploy goes live atomically once every file is uploaded, and rollback
   # restores an earlier deploy by ID.
   #
+  # Every deploy spends shared host credits, so a publish creates at most one
+  # (#1332): once the host accepts it, uploads and status polls work on that
+  # same deploy ID, and a deploy that doesn't finish is reported, never
+  # replaced.
+  #
   # ENV:
   #   NETLIFY_API_URL            https:// base of the Netlify REST API (required)
   #   NETLIFY_API_TOKEN          personal or team access token (required)
   #   NETLIFY_ACCOUNT_SLUG       team to create sites under (optional)
-  #   NETLIFY_SITE_NAME_PREFIX   prefix keeping site names unique on Netlify (optional)
+  #   NETLIFY_SITE_NAME_PREFIX   prefix keeping site names unique on Netlify (required;
+  #                              starts with a lowercase letter or digit, up to 20)
   class Netlify
     OPEN_TIMEOUT = 5
     READ_TIMEOUT = 30
     DEPLOY_POLL_ATTEMPTS = 30
     DEPLOY_POLL_INTERVAL = 2
+    DEPLOY_POLL_MAX_INTERVAL = 10
     SITE_NAME_MAX = 63
     TRANSIENT_NETWORK_ERRORS = [
       Timeout::Error, Net::OpenTimeout, Net::ReadTimeout, SocketError, EOFError, IOError,
       Errno::ECONNREFUSED, Errno::ECONNRESET, Errno::EHOSTUNREACH, Errno::ETIMEDOUT, OpenSSL::SSL::SSLError
     ].freeze
-    PREFIX_PATTERN = /\A[a-z0-9-]{0,20}\z/
+    PREFIX_PATTERN = /\A[a-z0-9][a-z0-9-]{0,19}\z/
 
     def self.configuration_failure(env: ENV)
       return "The Netlify API URL isn't configured." unless api_uri(env)
       return "The Netlify API token isn't configured." if env["NETLIFY_API_TOKEN"].to_s.strip.empty?
-      return "The Netlify site name prefix must be lowercase letters, digits, or dashes." unless PREFIX_PATTERN.match?(site_name_prefix(env))
+      # A bare tenant label can collide with someone else's site on the host.
+      prefix = site_name_prefix(env)
+      return "The Netlify site name prefix isn't configured." if prefix.empty?
+      unless PREFIX_PATTERN.match?(prefix)
+        return "The Netlify site name prefix must start with a lowercase letter or digit and use only lowercase letters, digits, " \
+               "or dashes (up to 20)."
+      end
 
       nil
     end
@@ -69,20 +82,31 @@ module WebsitePublisher
       "#<#{self.class.name} api=#{@api} account=#{@account_slug.inspect} prefix=#{@prefix.inspect}>"
     end
 
-    def deploy(site_key:, primary_host:, files:)
+    # Creates exactly one deploy. Every step after the host accepts it works
+    # on that deploy ID, and a failure from then on names it.
+    def deploy(site_key:, primary_host:, files:, on_created: nil)
       site = find_site(site_key) || create_site(site_key, primary_host)
       ensure_primary_host!(site, primary_host)
       digests = files.to_h { |path, body| [ normalize_path(path), Digest::SHA1.hexdigest(body) ] }
       created = request(:post, "#{site_path(site)}/deploys", { files: digests })
-      deploy_id = created.fetch("id").to_s
-      required = Array(created["required"]).to_set
-      files.each do |path, body|
-        normalized = normalize_path(path)
-        next unless required.include?(digests.fetch(normalized))
+      deploy_id = created["id"].to_s
+      raise DeployFailed, "The static host accepted the deploy but returned no deploy ID; check the host before publishing again" if deploy_id.empty?
 
-        request(:put, "/deploys/#{escape_segment(deploy_id)}/files#{escape_path(normalized)}", body, content_type: "application/octet-stream")
+      on_created&.call(deploy_id)
+      begin
+        required = Array(created["required"]).to_set
+        files.each do |path, body|
+          normalized = normalize_path(path)
+          next unless required.include?(digests.fetch(normalized))
+
+          request(:put, "/deploys/#{escape_segment(deploy_id)}/files#{escape_path(normalized)}", body, content_type: "application/octet-stream")
+        end
+        ready = wait_until_ready(deploy_id)
+      rescue Transient => error
+        raise DeployUnconfirmed.new(deploy_id, error.message)
+      rescue NotFound, DeployFailed => error
+        raise DeployFailed, "#{error.message} (deploy #{deploy_id})"
       end
-      ready = wait_until_ready(deploy_id)
       Deploy.new(deploy_id: deploy_id, deploy_url: ready["deploy_ssl_url"].presence || ready["ssl_url"])
     end
 
@@ -164,8 +188,13 @@ module WebsitePublisher
         .find { |site| site.is_a?(Hash) && site["name"] == name }
     end
 
+    # Site names are global on the host, so a refusal here usually means
+    # another account already holds the name. Nothing was deployed yet.
     def create_site(site_key, primary_host)
-      request(:post, sites_collection, { name: site_name(site_key), custom_domain: primary_host })
+      name = site_name(site_key)
+      request(:post, sites_collection, { name: name, custom_domain: primary_host })
+    rescue DeployFailed => error
+      raise DeployFailed, "The static host wouldn't create the site #{name}; that name may already be taken on the host (#{error.message})"
     end
 
     def ensure_primary_host!(site, primary_host)
@@ -195,16 +224,25 @@ module WebsitePublisher
       :pending
     end
 
+    # Polls the one deploy, waiting a little longer each time. A status read
+    # never starts another deploy, so a brief host hiccup just costs a poll.
     def wait_until_ready(deploy_id)
-      DEPLOY_POLL_ATTEMPTS.times do
-        current = request(:get, "/deploys/#{escape_segment(deploy_id)}")
+      last_seen = "no status yet"
+      DEPLOY_POLL_ATTEMPTS.times do |attempt|
+        @sleeper.call([ DEPLOY_POLL_INTERVAL * attempt, DEPLOY_POLL_MAX_INTERVAL ].min) if attempt.positive?
+        begin
+          current = request(:get, "/deploys/#{escape_segment(deploy_id)}")
+        rescue Transient => error
+          last_seen = error.message
+          next
+        end
         case current["state"].to_s
         when "ready" then return current
         when "error" then raise DeployFailed, "The static host rejected the deploy"
         end
-        @sleeper.call(DEPLOY_POLL_INTERVAL)
+        last_seen = "last state: #{current['state'].to_s.truncate(40).presence || 'unknown'}"
       end
-      raise Transient, "The static host is still processing the deploy"
+      raise DeployUnconfirmed.new(deploy_id, "still not ready after #{DEPLOY_POLL_ATTEMPTS} status checks, #{last_seen}")
     end
 
     def normalize_path(path)

@@ -12,7 +12,10 @@
 #    scope. It refuses unless the isolated runtime verifies, writes aren't
 #    paused, the publisher is configured, and publishing is still on; then it
 #    rebuilds the bundle from the snapshot, checks the sha256 still matches,
-#    deploys it atomically, and moves the site's live pointer.
+#    deploys it atomically, and moves the site's live pointer. It makes one
+#    host deploy at most (#1332): the deploy ID is recorded on the release
+#    the moment the host accepts it, a run that finds one recorded starts no
+#    other, and any host failure marks the release failed with the reason.
 #
 # rollback! re-points the site at an earlier release in one step: the host
 # restores that release's deploy (or, if the host has pruned it, redeploys
@@ -105,6 +108,11 @@ module WebsiteReleaseService
     still_on = publishing_on?(organization_id, company_id)
 
     prepared = in_system_scope(release_id, scope, "Build a Website release for the static host") do |release, site|
+      # A duplicate or redelivered job: the first run's deploy owns the outcome.
+      if release.deploy_id.present?
+        PayrollTelemetry.log(:warn, "website_publish_duplicate_skipped", release_id: release.id)
+        next :skipped
+      end
       next fail_release!(release, site, "Website publishing is off", requested_by_id) unless still_on
 
       bundle = begin
@@ -122,8 +130,11 @@ module WebsiteReleaseService
 
     failure = nil
     deploy = begin
-      adapter.deploy(site_key: prepared[:site_key], primary_host: prepared[:primary_host], files: prepared[:bundle].files)
-    rescue WebsitePublisher::NotConfigured, WebsitePublisher::DeployFailed, WebsitePublisher::DomainConflict => error
+      adapter.deploy(site_key: prepared[:site_key], primary_host: prepared[:primary_host], files: prepared[:bundle].files,
+        on_created: ->(deploy_id) { record_deploy_started!(release_id, scope, deploy_id) })
+    rescue WebsitePublisher::Error => error
+      # Never retried: another try would spend another host deploy.
+      PayrollTelemetry.log(:error, "website_publish_deploy_failed", release_id: release_id, error_class: error.class.name)
       failure = error.message
       nil
     end
@@ -192,6 +203,18 @@ module WebsiteReleaseService
 
       yield release, release.tenant_site
     end
+  end
+
+  # Records the host's deploy ID on the still-building release as soon as
+  # the host accepts it, so a duplicate run starts no second deploy and an
+  # operator can find this one if it never finishes.
+  def record_deploy_started!(release_id, scope, deploy_id)
+    in_system_scope(release_id, scope, "Record the static host deploy a Website release started") do |release, _site|
+      release.update!(deploy_id: deploy_id.to_s.truncate(200, omission: ""))
+    end
+  rescue StandardError => error
+    # The deploy is already under way; failing to note it mustn't abandon it.
+    PayrollTelemetry.log(:error, "website_publish_deploy_id_unrecorded", release_id: release_id, error_class: error.class.name)
   end
 
   # What the host should serve once a release lost its race: the site's

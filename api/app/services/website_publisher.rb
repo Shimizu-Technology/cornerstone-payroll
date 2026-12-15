@@ -4,8 +4,11 @@
 #
 # Every adapter answers the same six calls, keyed by a site's immutable
 # site_host_label:
-#   deploy(site_key:, primary_host:, files:)       -> Deploy (atomic: the new
-#                                                     bundle goes live whole or not at all)
+#   deploy(site_key:, primary_host:, files:, on_created: nil)
+#                                                  -> Deploy (atomic: the new
+#                                                     bundle goes live whole or not at all;
+#                                                     on_created hears the deploy ID as
+#                                                     soon as the host accepts it)
 #   restore(site_key:, deploy_id:)                 -> Deploy (re-points the site at
 #                                                     an earlier deploy)
 #   unpublish(site_key:)                           -> true (idempotent)
@@ -34,6 +37,18 @@ module WebsitePublisher
   class NotFound < Error; end
   # Another site on the host already serves this hostname.
   class DomainConflict < Error; end
+  # The host accepted a deploy but it didn't finish in time, or its status
+  # couldn't be read. It may still go live on the host, so nothing retries
+  # it automatically (#1332): an operator checks that deploy first.
+  class DeployUnconfirmed < Error
+    attr_reader :deploy_id
+
+    def initialize(deploy_id, detail)
+      @deploy_id = deploy_id
+      super("The static host accepted deploy #{deploy_id} but it didn't finish (#{detail}). " \
+            "Check that deploy's status on the host before publishing again.")
+    end
+  end
 
   Deploy = Data.define(:deploy_id, :deploy_url)
 

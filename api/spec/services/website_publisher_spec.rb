@@ -28,6 +28,17 @@ RSpec.describe WebsitePublisher do
       expect(described_class.configuration_failure(env: ready_env.merge("WEBSITE_PUBLIC_API_ORIGIN" => "https://forms-api.example.test/api"))).to match(/API origin/)
     end
 
+    it "requires a site name prefix that can't collide with a bare tenant label" do
+      expect(described_class.configuration_failure(env: ready_env.except("NETLIFY_SITE_NAME_PREFIX"))).to eq("The Netlify site name prefix isn't configured.")
+      expect(described_class.configuration_failure(env: ready_env.merge("NETLIFY_SITE_NAME_PREFIX" => "  "))).to eq("The Netlify site name prefix isn't configured.")
+      [ "-cp-", "cp_", "cp.", "c p-", "a#{'b' * 20}" ].each do |prefix|
+        expect(described_class.configuration_failure(env: ready_env.merge("NETLIFY_SITE_NAME_PREFIX" => prefix))).to match(/must start with a lowercase letter or digit/)
+      end
+      expect(described_class.configuration_failure(env: ready_env.merge("NETLIFY_SITE_NAME_PREFIX" => "Test-Sites-"))).to be_nil
+      expect(described_class.adapter(env: ready_env.except("NETLIFY_SITE_NAME_PREFIX"))).to be_a(WebsitePublisher::Unconfigured)
+      expect { WebsitePublisher::Netlify.new(env: ready_env.except("NETLIFY_SITE_NAME_PREFIX")) }.to raise_error(WebsitePublisher::NotConfigured)
+    end
+
     it "refuses the in-memory host outside development and test" do
       memory_env = ready_env.merge("WEBSITE_PUBLISHER" => "memory")
       expect(described_class.configuration_failure(env: memory_env)).to be_nil
@@ -46,7 +57,10 @@ RSpec.describe WebsitePublisher do
 
   describe WebsitePublisher::Netlify do
     let(:api) { "https://cdn-api.example.test/api/v1" }
-    let(:adapter) { described_class.new(env: ready_env, sleeper: ->(_) { }) }
+    let(:sleeps) { [] }
+    let(:adapter) { described_class.new(env: ready_env, sleeper: ->(seconds) { sleeps << seconds }) }
+    let(:primary_host) { "harbor-tax.sites.sites-platform.example.test" }
+    let(:files) { { "/index.html" => "<h1>Hi</h1>" } }
     let(:site_json) { { id: "site-1", name: "cp-harbor-tax", custom_domain: "harbor-tax.sites.sites-platform.example.test", domain_aliases: [] } }
 
     before do
@@ -70,6 +84,70 @@ RSpec.describe WebsitePublisher do
       expect(create).to have_been_requested.once
       expect(upload).to have_been_requested.once
       expect(a_request(:put, "#{api}/deploys/dep-1/files/robots.txt")).not_to have_been_made
+    end
+
+    describe "a single deploy per publish (#1332)" do
+      let!(:create) do
+        stub_request(:post, "#{api}/sites/site-1/deploys").to_return(status: 200, body: { id: "dep-7", required: [] }.to_json)
+      end
+
+      it "hands back the deploy ID as soon as the host accepts it" do
+        stub_request(:get, "#{api}/deploys/dep-7").to_return(status: 200, body: { state: "ready", ssl_url: "https://dep-7.example.test" }.to_json)
+        polls = WebMock::RequestPattern.new(:get, "#{api}/deploys/dep-7")
+        heard = []
+        adapter.deploy(site_key: "harbor-tax", primary_host: primary_host, files: files,
+          on_created: ->(id) { heard << [ id, WebMock::RequestRegistry.instance.times_executed(polls) ] })
+        expect(heard).to eq([ [ "dep-7", 0 ] ])
+      end
+
+      it "polls only the same deploy when it's slow, backing off, and reports it unfinished instead of creating another" do
+        stub_request(:get, "#{api}/deploys/dep-7").to_return(status: 200, body: { state: "processing" }.to_json)
+
+        expect { adapter.deploy(site_key: "harbor-tax", primary_host: primary_host, files: files) }
+          .to raise_error(WebsitePublisher::DeployUnconfirmed) { |error|
+            expect(error.deploy_id).to eq("dep-7")
+            expect(error.message).to include("accepted deploy dep-7", "last state: processing", "before publishing again")
+            expect(error).not_to be_a(WebsitePublisher::Transient)
+          }
+        expect(create).to have_been_requested.once
+        expect(a_request(:get, "#{api}/deploys/dep-7")).to have_been_made.times(described_class::DEPLOY_POLL_ATTEMPTS)
+        expect(sleeps.size).to eq(described_class::DEPLOY_POLL_ATTEMPTS - 1)
+        expect(sleeps.first(5)).to eq([ 2, 4, 6, 8, 10 ])
+        expect(sleeps.max).to eq(described_class::DEPLOY_POLL_MAX_INTERVAL)
+      end
+
+      it "rides out a brief status-read hiccup on the same deploy" do
+        stub_request(:get, "#{api}/deploys/dep-7")
+          .to_return({ status: 503, body: "{}" }, { status: 429, body: "{}" }, { status: 200, body: { state: "ready", ssl_url: "https://dep-7.example.test" }.to_json })
+
+        deploy = adapter.deploy(site_key: "harbor-tax", primary_host: primary_host, files: files)
+        expect(deploy.deploy_id).to eq("dep-7")
+        expect(create).to have_been_requested.once
+      end
+
+      it "names the deploy when an upload fails or the host rejects it, without another create" do
+        stub_request(:post, "#{api}/sites/site-1/deploys")
+          .to_return(status: 200, body: { id: "dep-7", required: [ Digest::SHA1.hexdigest(files["/index.html"]) ] }.to_json)
+        stub_request(:put, "#{api}/deploys/dep-7/files/index.html").to_return(status: 502, body: "{}")
+        expect { adapter.deploy(site_key: "harbor-tax", primary_host: primary_host, files: files) }
+          .to raise_error(WebsitePublisher::DeployUnconfirmed, /deploy dep-7 .*HTTP 502/)
+
+        stub_request(:put, "#{api}/deploys/dep-7/files/index.html").to_return(status: 200, body: "{}")
+        stub_request(:get, "#{api}/deploys/dep-7").to_return(status: 200, body: { state: "error" }.to_json)
+        expect { adapter.deploy(site_key: "harbor-tax", primary_host: primary_host, files: files) }
+          .to raise_error(WebsitePublisher::DeployFailed, "The static host rejected the deploy (deploy dep-7)")
+        expect(create).to have_been_requested.twice
+      end
+    end
+
+    it "fails clearly, before any deploy, when the host won't create a site because the name is taken" do
+      stub_request(:get, "#{api}/sites?filter=all&name=cp-taken-label").to_return(status: 200, body: "[]")
+      stub_request(:post, "#{api}/sites").with(body: { name: "cp-taken-label", custom_domain: primary_host }.to_json)
+        .to_return(status: 422, body: { errors: { subdomain: [ "must be unique" ] } }.to_json)
+
+      expect { adapter.deploy(site_key: "taken-label", primary_host: primary_host, files: files) }
+        .to raise_error(WebsitePublisher::DeployFailed, /wouldn't create the site cp-taken-label; that name may already be taken .*HTTP 422/)
+      expect(a_request(:post, %r{/deploys})).not_to have_been_made
     end
 
     it "restores an earlier deploy, and unpublishes idempotently" do

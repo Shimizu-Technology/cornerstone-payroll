@@ -160,6 +160,102 @@ RSpec.describe "Website publishing admin API", type: :request do
     expect(audit_rows("tenant_site_release#publish").last).to eq(%w[error website_publish_queue_unavailable])
   end
 
+  describe "one deploy attempt per publish (#1332)" do
+    let(:headers) { sign_in(org_admin_a) }
+
+    before do
+      create_site!(org_path, headers, "alpha-firm-site")
+      turn_on_org_publishing!
+    end
+
+    def queue_publish!
+      post "#{org_path}/publish", headers: headers, as: :json
+      expect(response).to have_http_status(:accepted), response.body
+      response.parsed_body.dig("release", "id")
+    end
+
+    def release_row(id)
+      TenantScope.with_website_org(org_a.id) { TenantSiteRelease.find(id) }
+    end
+
+    it "marks a slow deploy failed with its ID, never retries or redeploys it, and publishes again only when asked" do
+      allow(memory).to receive(:deploy) do |on_created:, **|
+        on_created.call("dep-slow-1")
+        raise WebsitePublisher::DeployUnconfirmed.new("dep-slow-1", "still not ready after 30 status checks, last state: processing")
+      end
+      first_id = queue_publish!
+      perform_enqueued_jobs(only: WebsitePublishJob)
+
+      expect(memory).to have_received(:deploy).once
+      expect(enqueued_jobs).to be_empty
+      expect(release_row(first_id)).to have_attributes(status: "failed", deploy_id: "dep-slow-1")
+      expect(release_row(first_id).notes).to include("accepted deploy dep-slow-1", "before publishing again")
+      expect(audit_rows("tenant_site_release#deploy").last).to eq([ "error", release_row(first_id).notes.delete_prefix("Publish failed: ") ])
+
+      # A redelivered or repeated job for the failed release does nothing.
+      WebsitePublishJob.perform_now(first_id, org_a.id, nil, org_admin_a.id)
+      expect(memory).to have_received(:deploy).once
+
+      get "#{org_path}/releases", headers: headers
+      expect(response.parsed_body.fetch("releases").first).to include("status" => "failed", "deploy_id" => "dep-slow-1", "rollback_eligible" => false)
+
+      allow(memory).to receive(:deploy).and_call_original
+      second_id = queue_publish!
+      post "#{org_path}/publish", headers: headers, as: :json
+      expect(response.parsed_body.fetch("code")).to eq("website_publish_in_progress")
+      perform_enqueued_jobs(only: WebsitePublishJob)
+      expect(release_row(second_id).status).to eq("live")
+      expect(memory).to have_received(:deploy).twice
+    end
+
+    it "fails at once with the reason when writes are paused, without touching the host" do
+      release_id = queue_publish!
+      allow(WriteMaintenance).to receive(:enabled?).and_return(true)
+      allow(memory).to receive(:deploy).and_call_original
+      perform_enqueued_jobs(only: WebsitePublishJob)
+
+      expect(memory).not_to have_received(:deploy)
+      expect(enqueued_jobs).to be_empty
+      expect(release_row(release_id).status).to eq("failed")
+      expect(release_row(release_id).notes).to include("Writes were paused for maintenance, so nothing was sent to the static host")
+    end
+
+    it "fails at once, and isn't retried, when the host is busy before accepting a deploy" do
+      release_id = queue_publish!
+      memory.fail_next!(:deploy, WebsitePublisher::Transient.new("The static host is busy (HTTP 503)"))
+      perform_enqueued_jobs(only: WebsitePublishJob)
+
+      expect(enqueued_jobs).to be_empty
+      expect(memory.calls.count { |operation, _| operation == :deploy }).to eq(1)
+      expect(release_row(release_id)).to have_attributes(status: "failed", deploy_id: nil)
+      expect(release_row(release_id).notes).to eq("Publish failed: The static host is busy (HTTP 503)")
+    end
+
+    it "never starts a second deploy for a release whose deploy already started" do
+      release_id = queue_publish!
+      allow(memory).to receive(:deploy).and_wrap_original do |original, on_created:, **args|
+        original.call(**args, on_created: lambda { |deploy_id|
+          on_created.call(deploy_id)
+          WebsitePublishJob.perform_now(release_id, org_a.id, nil, org_admin_a.id)
+        })
+      end
+      perform_enqueued_jobs(only: WebsitePublishJob)
+
+      expect(memory).to have_received(:deploy).once
+      expect(release_row(release_id).status).to eq("live")
+    end
+
+    it "marks the release failed and surfaces an unexpected error without retrying it" do
+      release_id = queue_publish!
+      allow(WebsiteReleaseService).to receive(:deploy!).and_raise(ArgumentError, "boom")
+
+      expect { WebsitePublishJob.perform_now(release_id, org_a.id, nil, org_admin_a.id) }.to raise_error(ArgumentError)
+      expect(WebsitePublishJob.rescue_handlers).to be_empty # no retry_on or discard_on
+      expect(enqueued_jobs.count { |job| job["job_class"] == "WebsitePublishJob" }).to eq(1) # only the original queued run
+      expect(release_row(release_id).notes).to eq("Publish failed: The publish stopped unexpectedly (ArgumentError). Check the static host before publishing again")
+    end
+  end
+
   it "refuses to change the site address while a publish is building" do
     headers = sign_in(org_admin_a)
     create_site!(org_path, headers, "alpha-firm-site")
