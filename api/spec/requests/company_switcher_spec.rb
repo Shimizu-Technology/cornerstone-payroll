@@ -36,6 +36,27 @@ RSpec.describe "Company switcher context", type: :request do
     expect(eligibility).to include(home_company.id => true, demo.id => true, inactive.id => false, practice_copy.id => false)
   end
 
+  it "serializes final_pay_rehearsal_enabled only for raw demo companies and excludes real companies, practice copies, and legacy demos" do
+    organization = home_company.organization
+    practice_copy = create(
+      :company, organization: organization, name: "Practice Copy", payroll_environment: "migration_rehearsal",
+      test_workspace_purpose: "sandbox", migration_source_company_id: home_company.id, migration_rehearsal_status: "ready"
+    )
+    legacy_demo = create_demo_company(organization: organization, name: "Legacy Demo", fixture_key: "legacy-demo-fixture")
+    live_demo = create_live_demo_company(organization: organization, name: "Live Demo", fixture_key: "final-pay-rehearsal-flag-demo")
+
+    get "/api/v1/companies"
+    expect(response).to have_http_status(:ok)
+
+    flags = response.parsed_body.fetch("companies").to_h { |company| [ company.fetch("id"), company.fetch("final_pay_rehearsal_enabled") ] }
+    expect(flags).to include(
+      home_company.id => false,
+      practice_copy.id => false,
+      legacy_demo.id => false,
+      live_demo.id => true
+    )
+  end
+
   it "says which clients use time tracking, so the staff Time & shifts menu can hide the rest" do
     organization = home_company.organization
     clock_demo = create_demo_company(organization: organization)

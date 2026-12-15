@@ -149,8 +149,16 @@ module Api
             end
           end
           touched_fields = worksheet_touched_fields
-          holiday_or_pto_changed = %w[holiday_hours pto_hours].any? do |field|
+          changed_leave = %w[holiday_hours pto_hours].select do |field|
             attrs.key?(field.to_sym) && attrs[field.to_sym].to_d != saved_hours[field].to_d
+          end
+          holiday_or_pto_changed = changed_leave.any?
+          # A Payroll time paycheck priced by rate bucket pays the buckets' own leave hours.
+          requested_leave = %w[holiday_hours pto_hours].select { |field| attrs.key?(field.to_sym) }
+            .to_h { |field| [ field, attrs[field.to_sym] ] }
+          if (leave_problem = PayrollWageRateInput.scalar_leave_edit_problem(@payroll_item, changed_leave,
+              allocations: wage_rate_hours, requested: requested_leave))
+            raise ArgumentError, leave_problem
           end
           if kept_saved_hours && !holiday_or_pto_changed
             touched_fields -= PayPeriodWorksheetDrafts::HOURS_FIELDS
@@ -822,7 +830,7 @@ module Api
           payroll_item.pto_hours = entries.sum { |entry| entry["pto_hours"].to_f }
 
           primary_entry = entries.find { |entry| entry["is_primary"] } || entries.first
-          unless payroll_item.timekeeping_source == "correction_reference"
+          unless payroll_item.timekeeping_source == "correction_reference" || PayrollWageRateInput.keeps_applied_pay_rate?(payroll_item)
             payroll_item.pay_rate = primary_entry ? primary_entry["rate"].to_f : employee.payroll_rate_on(payroll_item.pay_period.end_date)
           end
         end

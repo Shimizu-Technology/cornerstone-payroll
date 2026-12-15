@@ -6,7 +6,9 @@ require "rails_helper"
 # A dry run only counts; a send converts each staged, tokenless self link in
 # place (never a second link, never matched by email) and emails it. Demo
 # organizations reach only allow-listed addresses, and a live organization
-# needs counsel clearance plus an explicit confirmation.
+# needs counsel clearance plus an explicit confirmation. Sending also needs
+# the organization released from the Tax email hold (#1313); each example
+# releases its own organization unless it tests the hold.
 RSpec.describe TaxMigration::PortalOnboardingCampaign do
   include TaxPracticeRequestHelpers
 
@@ -16,7 +18,7 @@ RSpec.describe TaxMigration::PortalOnboardingCampaign do
   let(:sent) { [] }
 
   around do |example|
-    previous = { "TAX_PORTAL_BASE_DOMAIN" => ENV.fetch("TAX_PORTAL_BASE_DOMAIN", nil), "DEMO_EMAIL_ALLOWLIST" => ENV.fetch("DEMO_EMAIL_ALLOWLIST", nil) }
+    previous = %w[TAX_PORTAL_BASE_DOMAIN DEMO_EMAIL_ALLOWLIST TAX_PORTAL_EMAIL_RELEASED_ORGANIZATION_IDS].to_h { |key| [ key, ENV.fetch(key, nil) ] }
     ENV["TAX_PORTAL_BASE_DOMAIN"] = portal_domain
     ENV["DEMO_EMAIL_ALLOWLIST"] = "allowed.client@example.org"
     TaxPortalOriginRegistry.invalidate!
@@ -26,7 +28,8 @@ RSpec.describe TaxMigration::PortalOnboardingCampaign do
     TaxPortalOriginRegistry.invalidate!
   end
 
-  before do
+  before do |example|
+    ENV["TAX_PORTAL_EMAIL_RELEASED_ORGANIZATION_IDS"] = (organization.id.to_s unless example.metadata[:tax_email_held])
     RlsDatabase.reset_isolated_runtime_cache!
     allow(PortalNotifications).to receive(:delivery_enabled?).and_return(true)
     allow(PortalNotifications::Transport).to receive(:configured?).and_return(true)
@@ -77,6 +80,7 @@ RSpec.describe TaxMigration::PortalOnboardingCampaign do
     report = campaign.run!
 
     expect(report.dry_run).to be(true)
+    expect(report.email_held).to be(false)
     expect(report.counts).to eq("ready" => 2, "staged" => 2)
     expect(report.preview).to eq(links.map { |link| { link_id: link.id, tax_client_id: link.tax_client_id, outcome: "ready" } })
     expect(report.to_h.to_json).not_to include("@example.org")
@@ -267,6 +271,71 @@ RSpec.describe TaxMigration::PortalOnboardingCampaign do
       allow(RlsDatabase).to receive(:verify_isolated_runtime!).and_raise(RlsDatabase::IsolatedRuntimeNotReadyError, "broken")
 
       expect { campaign.run! }.to raise_error(TaxMigration::Refused, /isolated Tax runtime/)
+    end
+  end
+
+  describe "while Tax client portal email is held", :tax_email_held do
+    it "still previews on a dry run and reports the hold" do
+      setup_firm!
+      staged!("first.client@example.org")
+      before_links = links.map(&:attributes)
+      before_audit = tax_audit_entries.size
+
+      report = campaign.run!
+
+      expect(report).to have_attributes(dry_run: true, email_held: true)
+      expect(report.counts).to eq("ready" => 1, "staged" => 1)
+      expect(report.to_h).to include("email_held" => true)
+      expect(links.map(&:attributes)).to eq(before_links)
+      expect(tax_audit_entries.size).to eq(before_audit)
+    end
+
+    it "refuses a send before converting any link, and audits the hold with no address" do
+      setup_firm!
+      staged!("first.client@example.org")
+
+      expect { campaign(dry_run: false, confirm_live_onboarding: true).run! }
+        .to raise_error(TaxMigration::Refused, /on hold/)
+
+      expect(links.sole).to have_attributes(invite_token_digest: nil, invite_expires_at: nil)
+      expect(sent).to be_empty
+      held = tax_audit_entries.select { |entry| entry.action == "#{described_class::ACTION}#held" }
+      expect(held.sole).to have_attributes(organization_id: organization.id, event_category: "security", outcome: "denied",
+        actor_type: "staff", actor_user_id: tax_admin.id)
+      expect(held.sole.metadata).to eq("channel" => TaxPortal::InviteEmail::CHANNEL, "reason" => "env_unset",
+        "env_key" => TaxPortal::EmailHold::ENV_KEY)
+      expect(tax_audit_entries.map(&:action)).not_to include(described_class::LINK_ACTION, described_class::ACTION)
+      expect(tax_audit_entries.map { |entry| entry.metadata.to_json }.join).not_to include("@example.org")
+    end
+
+    it "holds an organization the list doesn't name, and every organization when the list is malformed" do
+      setup_firm!
+      staged!("first.client@example.org")
+      other = create(:organization)
+
+      [ other.id.to_s, "#{organization.id},", "*" ].each do |value|
+        ENV["TAX_PORTAL_EMAIL_RELEASED_ORGANIZATION_IDS"] = value
+        expect { campaign(dry_run: false, confirm_live_onboarding: true).run! }
+          .to raise_error(TaxMigration::Refused, /on hold/)
+      end
+      expect(links.sole.invite_token_digest).to be_nil
+      expect(tax_audit_entries.filter_map { |entry| entry.metadata["reason"] if entry.action.end_with?("#held") })
+        .to eq(%w[organization_not_released invalid_configuration invalid_configuration])
+    end
+
+    describe "in a demo organization" do
+      let(:organization) { create(:organization, demo: true, portal_host_label: "campaign-held-demo") }
+
+      it "holds a demo organization too until it is released" do
+        setup_firm!
+        staged!("allowed.client@example.org")
+
+        expect { campaign(dry_run: false).run! }.to raise_error(TaxMigration::Refused, /on hold/)
+        expect(sent).to be_empty
+
+        ENV["TAX_PORTAL_EMAIL_RELEASED_ORGANIZATION_IDS"] = organization.id.to_s
+        expect(campaign(dry_run: false).run!.counts).to eq("email_sent" => 1, "invited" => 1, "staged" => 1)
+      end
     end
   end
 end

@@ -70,30 +70,29 @@ test('check printing uses a structured loading workspace and still allows closin
   }
 });
 
-test('printer profiles stay usable at laptop height and expose inline creation', async ({ page }): Promise<void> => {
+test('the printer chooser stays usable at laptop height and sends people to setup to add a printer', async ({ page }): Promise<void> => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await routeWorkspace(page);
   await page.route(queuePattern, (route) => fulfillJson(route, queueResponse));
   await mountHarness(page);
 
   const workspace = page.getByRole('dialog', { name: 'Print checks' });
-  await workspace.getByRole('button', { name: 'Manage' }).click();
-  const manager = page.getByRole('dialog', { name: 'Printer profiles' });
+  await workspace.getByRole('button', { name: 'Change printer' }).click();
+  const manager = page.getByRole('dialog', { name: 'Choose a printer' });
   await expect(manager).toBeVisible();
   const laptopBounds = await manager.boundingBox();
   expect(laptopBounds).not.toBeNull();
   expect(Math.abs(laptopBounds!.x + laptopBounds!.width / 2 - 1366 / 2)).toBeLessThan(2);
   await expect(manager.getByRole('button', { name: 'Done' })).toBeVisible();
-  await manager.getByRole('button', { name: 'New profile' }).click();
-  await manager.getByRole('textbox', { name: 'Profile name' }).fill('Accounting Office Canon');
-  await expect(manager.getByRole('button', { name: 'Create and use profile' })).toBeEnabled();
+  await expect(manager.getByRole('button', { name: /New profile|Create/ })).toHaveCount(0);
+  await expect(manager.getByRole('link', { name: /Add or adjust a printer on the Check printing setup page/ })).toHaveAttribute('href', '/check-settings');
   await page.setViewportSize({ width: 2048, height: 1137 });
   const desktopBounds = await manager.boundingBox();
   expect(desktopBounds).not.toBeNull();
   expect(Math.abs(desktopBounds!.x + desktopBounds!.width / 2 - 2048 / 2)).toBeLessThan(2);
 });
 
-test('phone check list stays visible when the centered printer profile dialog closes', async ({ page }): Promise<void> => {
+test('phone check list stays visible when the centered printer chooser closes', async ({ page }): Promise<void> => {
   await page.setViewportSize({ width: 390, height: 844 });
   await routeWorkspace(page);
   await page.route(queuePattern, (route) => fulfillJson(route, queueResponse));
@@ -103,9 +102,9 @@ test('phone check list stays visible when the centered printer profile dialog cl
   const mobileList = workspace.getByLabel('Checks available for this package');
   await expect(mobileList.getByText('Test Employee')).toBeVisible();
   await expect(mobileList.getByRole('checkbox', { name: 'Select check 1001' })).toBeVisible();
-  await workspace.getByRole('button', { name: 'Manage' }).click();
+  await workspace.getByRole('button', { name: 'Change printer' }).click();
 
-  const manager = page.getByRole('dialog', { name: 'Printer profiles' });
+  const manager = page.getByRole('dialog', { name: 'Choose a printer' });
   await expect(manager).toBeVisible();
   const bounds = await manager.boundingBox();
   expect(bounds).not.toBeNull();
@@ -118,7 +117,7 @@ test('phone check list stays visible when the centered printer profile dialog cl
   await expect(workspace.getByRole('button', { name: 'Generate and save package' })).toBeEnabled();
 
   await page.setViewportSize({ width: 320, height: 700 });
-  await workspace.getByRole('button', { name: 'Manage' }).click();
+  await workspace.getByRole('button', { name: 'Change printer' }).click();
   await expect(manager.getByRole('button', { name: 'Done' })).toBeVisible();
   const narrowBounds = await manager.boundingBox();
   expect(narrowBounds).not.toBeNull();
@@ -143,10 +142,13 @@ test('previously printed checks remain visible but require explicit selection fo
 
   const dialog = page.getByRole('dialog', { name: 'Print checks' });
   await expect(dialog.getByText('Test Employee')).toBeVisible();
-  await expect(dialog.getByText(/not selected automatically/)).toBeVisible();
+  await expect(dialog.getByText('Every check here is already in a saved package.')).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Generate and save package' })).toBeDisabled();
-  await expect(dialog.getByRole('button', { name: 'Select not prepared' })).toBeDisabled();
-  await dialog.getByRole('checkbox', { name: 'Select check 1001' }).check();
+  await expect(dialog.getByRole('button', { name: /^Select not prepared/ })).toHaveCount(0);
+  // One click picks everything for another package, and the prepared-before warning stays.
+  await dialog.getByRole('button', { name: 'Select this check' }).click();
+  await expect(dialog.getByText('1 selected check was prepared before. Review the selection before generating another package.')).toBeVisible();
+  await expect(dialog.getByRole('checkbox', { name: 'Select check 1001' })).toBeChecked();
   await expect(dialog.getByRole('button', { name: 'Generate and save package' })).toBeEnabled();
   await dialog.getByRole('combobox', { name: 'Printer profile' }).selectOption('9');
   await expect(dialog.getByRole('combobox', { name: 'Printer profile' })).toHaveValue('9');

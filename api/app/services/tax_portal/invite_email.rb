@@ -5,9 +5,10 @@ module TaxPortal
   # button to the single-use invite URL, and when it expires. Never carries
   # return data or anything about the taxpayer beyond the address it goes to.
   #
-  # Sent only when portal email delivery is configured and DemoOutbound
-  # permits the address; a demo organization's refusal is recorded in
-  # tax_audit_logs by DemoOutbound. The token sits in the URL fragment, so no
+  # Sent only when the organization is released from the Tax email hold
+  # (TaxPortal::EmailHold), portal email delivery is configured and
+  # DemoOutbound permits the address. A held email and a demo organization's
+  # refusal are each recorded in tax_audit_logs. The token sits in the URL fragment, so no
   # server or request log sees it.
   module InviteEmail
     CHANNEL = "tax_portal_invite"
@@ -18,8 +19,19 @@ module TaxPortal
       PortalNotifications.delivery_enabled? && PortalNotifications::Transport.configured?
     end
 
-    # :sent, :captured, :skipped or :failed.
+    def delivery_allowed_for?(organization)
+      delivery_configured? && TaxPortal::EmailHold.released?(organization)
+    end
+
+    # :sent, :captured, :held, :skipped or :failed.
     def deliver(organization:, link:, raw_token:)
+      if TaxPortal::EmailHold.held?(organization)
+        TaxPortal::EmailHold.audit_held!(organization: organization, action: "tax_portal_email#held", actor: Current.user,
+          resource_type: "TaxClientAccountLink", resource_id: link&.id&.to_s, tax_client_id: link&.tax_client_id,
+          channel: CHANNEL)
+        return :held
+      end
+
       url = StaffPortalAccessService.invite_url(organization, raw_token)
       email = link.invited_email
       return :skipped if url.nil? || email.blank? || !delivery_configured?

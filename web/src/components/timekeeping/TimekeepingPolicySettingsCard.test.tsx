@@ -59,7 +59,7 @@ function response(overrides: Partial<TimekeepingPolicySettingsResponse> = {}): T
       approved_by: null,
       approved_revision: null,
       note: null,
-      revision: 'revision-5',
+      revision: 'revision-6',
       required_for_switch_on: true,
       can_manage: true,
     },
@@ -198,9 +198,9 @@ describe('TimekeepingPolicySettingsCard', () => {
         approved: true,
         approved_at: '2026-12-07T05:00:00Z',
         approved_by: { id: 3, name: 'Dafne Reyes' },
-        approved_revision: 'revision-5',
+        approved_revision: 'revision-6',
         note: 'Confirmed by phone',
-        revision: 'revision-5',
+        revision: 'revision-6',
         required_for_switch_on: true,
         can_manage: true,
       },
@@ -210,7 +210,7 @@ describe('TimekeepingPolicySettingsCard', () => {
 
     await waitFor(() => expect(screen.getByText('Approved')).toBeTruthy());
     expect(timekeepingPolicySettingsApi.recordWordingApproval).toHaveBeenCalledWith(
-      { approved: true, note: 'Confirmed by phone', expectedVersion: 1 },
+      { approved: true, note: 'Confirmed by phone', expectedVersion: 1, expectedWordingRevision: 'revision-6' },
       7,
     );
     expect(screen.getByTestId('wording-approval-status').textContent).toContain('Approved by Dafne Reyes');
@@ -223,7 +223,7 @@ describe('TimekeepingPolicySettingsCard', () => {
     fireEvent.click(withdraw);
     await waitFor(() => expect(screen.getByText('Needed')).toBeTruthy());
     expect(timekeepingPolicySettingsApi.recordWordingApproval).toHaveBeenLastCalledWith(
-      { approved: false, note: undefined, expectedVersion: 2 },
+      { approved: false, note: undefined, expectedVersion: 2, expectedWordingRevision: undefined },
       7,
     );
     expect(onChange).toHaveBeenCalledTimes(2);
@@ -248,9 +248,9 @@ describe('TimekeepingPolicySettingsCard', () => {
         approved: true,
         approved_at: '2026-12-07T05:00:00Z',
         approved_by: { id: 3, name: 'Dafne Reyes' },
-        approved_revision: 'revision-5',
+        approved_revision: 'revision-6',
         note: null,
-        revision: 'revision-5',
+        revision: 'revision-6',
         required_for_switch_on: true,
         can_manage: false,
       },
@@ -297,6 +297,42 @@ describe('TimekeepingPolicySettingsCard', () => {
     expect((screen.getByRole('button', { name: 'Withdraw approval' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('offers a reload button when recording approval returns 409 because the wording revision changed', async () => {
+    await renderCard(response({
+      kiosk_wording: {
+        approved: false,
+        approved_at: null,
+        approved_by: null,
+        approved_revision: null,
+        note: null,
+        revision: 'revision-5',
+        required_for_switch_on: true,
+        can_manage: true,
+      },
+    }));
+
+    vi.mocked(timekeepingPolicySettingsApi.recordWordingApproval).mockRejectedValueOnce(
+      new ApiError(
+        'The time clock wording changed before your approval was saved. Reload the timekeeping policy, confirm the current wording with the client, and try again.',
+        409,
+        undefined,
+        { code: 'wording_revision_changed' },
+      ),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Record client approval' }));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Reload policy' })).toBeTruthy());
+    expect(timekeepingPolicySettingsApi.recordWordingApproval).toHaveBeenCalledWith(
+      { approved: true, note: undefined, expectedVersion: 1, expectedWordingRevision: 'revision-5' },
+      7,
+    );
+    expect(screen.getByTestId('policy-settings-status').textContent).toContain('The time clock wording changed before your approval was saved.');
+
+    vi.mocked(timekeepingPolicySettingsApi.get).mockResolvedValueOnce(response());
+    fireEvent.click(screen.getByRole('button', { name: 'Reload policy' }));
+    await waitFor(() => expect(timekeepingPolicySettingsApi.get).toHaveBeenCalledTimes(2));
+  });
+
   it('shows the server’s per-field messages beside the fields after a 422', async () => {
     await renderCard();
     vi.mocked(timekeepingPolicySettingsApi.update).mockRejectedValueOnce(
@@ -323,7 +359,7 @@ describe('TimekeepingPolicySettingsCard', () => {
   it('tells a demo company the approval is not required to switch on', async () => {
     await renderCard(response({
       kiosk_wording: {
-        approved: false, approved_at: null, approved_by: null, approved_revision: null, note: null, revision: 'revision-5',
+        approved: false, approved_at: null, approved_by: null, approved_revision: null, note: null, revision: 'revision-6',
         required_for_switch_on: false, can_manage: true,
       },
     }));

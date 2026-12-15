@@ -117,6 +117,9 @@ module Api
           # appears where the employee app can be switched on.
           employee_app_switch_eligible: EmployeeAppSwitch.eligible_company?(company),
           employee_portal_enabled: @employee_portal_enabled_company_ids.include?(company.id),
+          # Authoritative p3.11 demo gate (raw demo flag true and not a practice
+          # copy; excludes real clients, practice copies, and legacy demos).
+          final_pay_rehearsal_enabled: Timekeeping::FinalPayRehearsal.demo_gate?(company),
           # A client viewer reads everything and writes nothing (ClientPortalAccess).
           client_view_only: current_user.client_viewer?,
           workspace_can_write: company_write_allowed?(company),

@@ -331,7 +331,8 @@ RSpec.describe "Admin final pay rehearsals (p3.11 / #884)", type: :request do
       owner = create(:user, role: :org_admin, organization: organization, company: real, clerk_id: "user_p311r_real_owner")
       TenantScope.with_company(real.id) do
         Timekeeping::PolicySettings.record_wording_approval!(company: real, actor: owner, note: "Client approved the wording",
-          expected_version: Timekeeping::PolicySettings.for(real).version)
+          expected_version: Timekeeping::PolicySettings.for(real).version,
+          expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
         CompanyWorkweek.create!(
           company: real, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam", source: "operator_confirmed",
           confirmation_status: "confirmed", confirmed_by: owner, confirmed_at: Time.current,

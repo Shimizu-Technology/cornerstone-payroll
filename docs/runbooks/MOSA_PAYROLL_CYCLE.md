@@ -20,7 +20,7 @@ Use your own login. Every import, entry, approval, preview download and commit i
 - Select MoSa in the company picker and open the pay run for the period's dates. Check the work dates and pay date before entering anything.
 - Set up any **installment loan** in **Employee Loans** before importing. The import won't create one (see [Loans](#loans-one-time-vs-installment)).
 - Check that the client's mapped employees for expected entries are still active. Open **Standing Changes** in the client settings menu. A row that needs fixing says **Needs attention in Settings: …**.
-- Check the next check number against the real check stock before the first commit of the cycle. It's in **My Printer & Checks** (**Next Check Number**).
+- Check the next check number against the real check stock before the first commit of the cycle. It's in **Check printing setup** (sidebar, under Payroll; **Next Check Number**).
 
 ## 1. Import the client's files
 

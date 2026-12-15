@@ -62,7 +62,7 @@ it('labels draft dates, hides acceptance when a firm date exists, and scopes the
   });
   render(<MemoryRouter><ChecksPayments /></MemoryRouter>);
   // Bookkeepers look for printer alignment on this page, so it links to their own printer settings.
-  expect(screen.getByRole('link', { name: 'My printer & checks' }).getAttribute('href')).toBe('/check-settings');
+  expect(screen.getByRole('link', { name: 'Check printing setup' }).getAttribute('href')).toBe('/check-settings');
   const user = userEvent.setup();
   await user.click(await screen.findByText('Due-date estimates'));
   expect(screen.getByText('Draft rule — DRT confirmation pending')).toBeTruthy();

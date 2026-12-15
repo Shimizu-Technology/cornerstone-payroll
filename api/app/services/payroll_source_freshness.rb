@@ -63,8 +63,17 @@ class PayrollSourceFreshness
     "review" => "Manager time review",
     "daily_record" => "Hours worksheet day",
     "exception" => "Meal or split-shift attestation",
-    "workweek" => "Workweek overtime setting"
+    "workweek" => "Workweek overtime setting",
+    "work_choice" => "Shift site and work category",
+    "category_switch" => "Work category change"
   }.freeze
+  # Evidence version 2 (#1324) adds each shift's work choice and category
+  # switches, which decide the rate that pays it. A seal or Payroll time
+  # application recorded before them is compared without those kinds, so
+  # the deploy alone never turns an approved or committed run stale; any
+  # other change still does.
+  EVIDENCE_VERSION = 2
+  VERSION_2_KINDS = %w[work_choice category_switch].freeze
   CHANGE_LABELS = { "added" => "added", "changed" => "changed", "removed" => "removed" }.freeze
 
   STALE_SOURCE_MESSAGE = "Time changed after %<stage>s. Recalculate payroll and approve it again, " \
@@ -90,9 +99,19 @@ class PayrollSourceFreshness
 
   Evidence = Struct.new(
     :payable_revision_digest, :source_digest, :native_manifest_digest, :source_watermark_at,
-    :spanning_started_on, :spanning_ended_on, :material_ended_on, :entries,
+    :spanning_started_on, :spanning_ended_on, :material_ended_on, :entries, :version_1_source_digest,
     keyword_init: true
-  )
+  ) do
+    # This evidence as a record of `version` saw it.
+    def as_of(version)
+      return self if version.to_i >= EVIDENCE_VERSION
+
+      dup.tap do |copy|
+        copy.entries = entries.reject { |row| VERSION_2_KINDS.include?(row.fetch("kind")) }
+        copy.source_digest = version_1_source_digest
+      end
+    end
+  end
 
   # Clock subjects whose time this run's pay depends on.
   def self.subjects_scope(pay_period)
@@ -122,6 +141,16 @@ class PayrollSourceFreshness
     clock_out_clause = with_work_only ? "" : "OR clock_out_work_date BETWEEN :from AND :to "
     shifts.where("clock_in_work_date BETWEEN :from AND :to #{clock_out_clause}OR id IN (:corrected) " \
       "OR id IN (:overlapping)", from: starts_on, to: ends_on, corrected: corrected, overlapping: overlapping.presence || [ 0 ])
+  end
+
+  # A seal's source digest as a record of `version` would have computed it,
+  # so a seal from before evidence version 2 compares with one from after.
+  def self.source_digest_as_of(seal, version)
+    return seal.source_digest if seal.evidence.to_h["version"].to_i <= version.to_i
+
+    rows = seal.entries.reject { |row| VERSION_2_KINDS.include?(row["kind"]) }
+    Digest::SHA256.hexdigest(JSON.generate([ "native_time_v1", seal.company_id, seal.spanning_started_on.iso8601,
+      seal.material_ended_on.iso8601, rows.map { |row| [ row.fetch("key"), row.fetch("fingerprint") ] } ]))
   end
 
   def self.applies?(pay_period)
@@ -257,6 +286,20 @@ class PayrollSourceFreshness
           row.compensable_worked_seconds, row.shift_correction_id
         ])
       end
+      # A shift's work category, at clock-in and after each switch, decides
+      # the rate that pays its time (NativeHoursWorksheetPreview).
+      TimekeepingWorkChoiceRecord.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
+        employee_id, work_date = shift_employee.fetch(row.shift_id)
+        watermarks << row.created_at
+        entries << entry("work_choice", row.id, employee_id, work_date, [ row.shift_id, row.site_id, row.work_category_id ])
+      end
+      TimekeepingWorkCategorySwitch.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
+        employee_id, = shift_employee.fetch(row.shift_id)
+        watermarks << row.created_at
+        entries << entry("category_switch", row.id, employee_id, row.work_date, [
+          row.shift_id, row.sequence_number, row.from_work_category_id, row.to_work_category_id, iso(row.switched_at)
+        ])
+      end
       TimekeepingShiftException.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
         employee_id, = shift_employee.fetch(row.shift_id)
         watermarks << row.created_at
@@ -294,10 +337,14 @@ class PayrollSourceFreshness
     entries.concat(native_entries)
     entries.sort_by! { |row| row.fetch("key") }
 
+    source_digest_for = lambda do |rows|
+      digest([ "native_time_v1", pay_period.company_id, span_start.iso8601, material_end.iso8601,
+        rows.map { |row| [ row.fetch("key"), row.fetch("fingerprint") ] } ])
+    end
     Evidence.new(
       payable_revision_digest: payable_revision_digest,
-      source_digest: digest([ "native_time_v1", pay_period.company_id, span_start.iso8601, material_end.iso8601,
-        entries.map { |row| [ row.fetch("key"), row.fetch("fingerprint") ] } ]),
+      source_digest: source_digest_for.call(entries),
+      version_1_source_digest: source_digest_for.call(entries.reject { |row| VERSION_2_KINDS.include?(row.fetch("kind")) }),
       native_manifest_digest: native_entries.any? ? digest(native_entries.map { |row| [ row.fetch("key"), row.fetch("fingerprint") ] }) : nil,
       source_watermark_at: watermarks.compact.max,
       spanning_started_on: span_start,
@@ -324,7 +371,7 @@ class PayrollSourceFreshness
       spanning_started_on: current.spanning_started_on,
       spanning_ended_on: current.spanning_ended_on,
       material_ended_on: current.material_ended_on,
-      evidence: { "version" => 1, "entries" => current.entries },
+      evidence: { "version" => EVIDENCE_VERSION, "entries" => current.entries },
       sealed_by: actor&.persisted? ? actor : nil,
       sealed_at: at
     )
@@ -354,13 +401,8 @@ class PayrollSourceFreshness
     return [ "payroll_time_stale", APPLIED_TIME_STALE_MESSAGE, nil ] unless application
 
     recorded = NativeTimePayAuthorization.find_by(id: application.native_time_pay_authorization_id)
-    company = Company.find(pay_period.company_id)
-    unless company.demo? && recorded&.covers?(pay_period.start_date, pay_period.end_date)
-      reauthorized = company.demo? &&
-        NativeTimePayAuthorization.covering(company.id, pay_period.start_date, pay_period.end_date)
-      return [ "payroll_time_not_authorized", APPLIED_TIME_UNAUTHORIZED_MESSAGE, nil ] unless reauthorized
-
-      return [ "payroll_time_stale", APPLIED_TIME_REAUTHORIZED_MESSAGE, nil ]
+    if (problem = authorization_problem(Company.find(pay_period.company_id), recorded))
+      return problem
     end
 
     if pay_changed_since_apply?(items, application)
@@ -369,20 +411,38 @@ class PayrollSourceFreshness
 
     superseded = PayrollTimeAllocation.native_clock.joins(:daily_time_record)
       .where(payroll_item_id: items.select(:id)).where.not(daily_time_records: { superseded_at: nil }).exists?
-    current ||= evidence(lock: lock)
+    current = (current || evidence(lock: lock)).as_of(application.evidence["source_evidence_version"] || 1)
     return unless superseded || application.source_digest != current.source_digest
 
     [ "payroll_time_stale", APPLIED_TIME_STALE_MESSAGE, current ]
   end
 
+  # The authorization an application recorded must still cover this run, for
+  # the same companies Payroll time may apply for (a demo, or an opted-in real
+  # company: Timekeeping::NativePayApply.company_eligible?). Nil when it does.
+  def authorization_problem(company, recorded)
+    eligible = Timekeeping::NativePayApply.company_eligible?(company)
+    return if eligible && recorded&.covers?(pay_period.start_date, pay_period.end_date)
+
+    reauthorized = eligible && NativeTimePayAuthorization.covering(company.id, pay_period.start_date, pay_period.end_date)
+    return [ "payroll_time_not_authorized", APPLIED_TIME_UNAUTHORIZED_MESSAGE, nil ] unless reauthorized
+
+    [ "payroll_time_stale", APPLIED_TIME_REAUTHORIZED_MESSAGE, nil ]
+  end
+
   # Calculate Payroll prices an hourly paycheck from today's pay setup. The
   # hours were reviewed at the rate the application recorded, so a changed
   # rate or pay basis needs a new review and apply.
+  # A multi-rate paycheck must also still hold each rate bucket the
+  # application recorded: the same rate, hours and exact pay, so hours moved
+  # between rates (same totals) still need a new review.
   def pay_changed_since_apply?(items, application)
     lines = application.lines.select { |line| line["outcome"].in?(%w[applied unchanged]) }.index_by { |line| line["employee_id"] }
     items.any? do |item|
       line = lines[item.employee_id]
-      line.nil? || item.employment_type != "hourly" || item.pay_rate.to_d != line["pay_rate"].to_d
+      line.nil? || item.employment_type != "hourly" || item.pay_rate.to_d != line["pay_rate"].to_d ||
+        Timekeeping::NativePayApply.saved_buckets(item.wage_rate_hours) !=
+          Timekeeping::NativePayApply.saved_buckets(line["wage_rate_hours"])
     end
   end
 
@@ -404,7 +464,7 @@ class PayrollSourceFreshness
       raise StaleError.new("payroll_source_unsealed", UNSEALED_RELEASE_MESSAGE, state_details(nil, nil))
     end
 
-    current = evidence(lock: lock)
+    current = evidence(lock: lock).as_of(seal_version(seal))
     return seal if covered?(seal, current.source_digest)
 
     raise StaleError.new("payroll_source_changed", STALE_RELEASE_MESSAGE, state_details(seal, current))
@@ -429,10 +489,12 @@ class PayrollSourceFreshness
     seal = reference_seal
     current = evidence
     stage = seal&.stage || (pay_period.committed? ? "commit" : approval_stage)
+    applied_current = current
+    current = current.as_of(seal_version(seal)) if seal
     state, code, message = status_for(seal, current, stage)
     # Payroll time that lost its authorization, or no longer matches what was
     # applied, blocks commit with the same decision the locked commit makes.
-    applied_problem = (applied_time_problem(current: current) if pay_period.approved? && !pay_period.committed?)
+    applied_problem = (applied_time_problem(current: applied_current) if pay_period.approved? && !pay_period.committed?)
     state, code, message = [ "stale", applied_problem[0], applied_problem[1] ] if applied_problem
     {
       "applies" => true,
@@ -479,7 +541,7 @@ class PayrollSourceFreshness
         raise InvalidDisposition, "Approve this payroll first. Before approval, recalculate to include the change."
       end
 
-      current = evidence(lock: true)
+      current = evidence(lock: true).as_of(seal_version(seal))
       unless ActiveSupport::SecurityUtils.secure_compare(current.source_digest, expected_source_digest.to_s)
         raise StaleError.new("payroll_source_changed_again",
           "Time changed again while you were reviewing. Reload the changes and review them again.",
@@ -686,6 +748,7 @@ class PayrollSourceFreshness
     current = evidence(lock: true)
     raise StaleError.new("payroll_source_unsealed", UNSEALED_MESSAGE, state_details(nil, current)) unless seal
 
+    current = current.as_of(seal_version(seal))
     unless seal.payable_revision_digest == current.payable_revision_digest
       raise StaleError.new("payroll_revision_changed", format(STALE_REVISION_MESSAGE, stage: STAGE_LABELS.fetch(stage)),
         state_details(seal, current))
@@ -694,6 +757,10 @@ class PayrollSourceFreshness
 
     raise StaleError.new("payroll_source_changed", format(STALE_SOURCE_MESSAGE, stage: STAGE_LABELS.fetch(stage)),
       state_details(seal, current))
+  end
+
+  def seal_version(seal)
+    seal.evidence.to_h["version"].to_i
   end
 
   def status_for(seal, current, stage)

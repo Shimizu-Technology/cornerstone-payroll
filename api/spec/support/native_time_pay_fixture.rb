@@ -31,7 +31,8 @@ module NativeTimePayFixture
     end
   end
 
-  def native_pay_employee!(company, admin, group, first_name:, last_name: "Cook", pay_rate: 20)
+  def native_pay_employee!(company, admin, group, first_name:, last_name: "Cook", pay_rate: 20,
+    assigned_at: Time.find_zone!(GUAM).local(2026, 12, 1))
     employee = TenantScope.as_system(reason: "Native pay fixture") do
       create(:employee, :hourly, company: company, department: nil, first_name: first_name, last_name: last_name,
         pay_rate: pay_rate, payment_delivery_method: "paper_check", readiness_gate_enforced: false)
@@ -42,7 +43,7 @@ module NativeTimePayFixture
         confirmation_status: "confirmed", confirmed_by: admin, confirmed_at: Time.current)
       subject = TimekeepingClockSubject.create!(company: company, employee: employee)
       TimekeepingWorkerAssignment.create!(company: company, clock_subject: subject, employee: employee,
-        review_group: group, version: 1, assigned_at: Time.find_zone!(GUAM).local(2026, 12, 1),
+        review_group: group, version: 1, assigned_at: assigned_at,
         assigned_by_user: admin, status: "active")
     end
     employee

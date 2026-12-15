@@ -142,8 +142,9 @@ module Timekeeping
     # Segments over the shift's effective interval (its latest correction, if
     # any). A switch a correction moved outside the interval drops out; one
     # at or before the corrected start sets the starting category. Hours are
-    # each segment's time less the unpaid breaks inside it, scaled so the
-    # segments add up to the shift's worked seconds exactly.
+    # each segment's time less the unpaid time inside it (unpaid_intervals,
+    # so a correction's own meal intervals count too), scaled so the segments
+    # add up to the shift's worked seconds exactly.
     def segments(shift, now:)
       switches = loaded_switches(shift)
       correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
@@ -172,9 +173,9 @@ module Timekeeping
       end
       pieces << [ current, cursor, finish ]
 
-      unpaid = correction ? [] : shift.breaks.select { |brk| brk.completed? && brk.paid == false }
+      unpaid = unpaid_intervals(shift)
       weights = pieces.map do |_category, from, to|
-        overlap = unpaid.sum { |brk| [ [ to, brk.ended_at ].min - [ from, brk.started_at ].max, 0 ].max }
+        overlap = unpaid.sum { |started, ended| [ [ to, ended ].min - [ from, started ].max, 0 ].max }
         # Milliseconds, so the shares below divide in whole numbers.
         [ (((to - from) - overlap) * 1000).round, 0 ].max
       end
@@ -187,6 +188,68 @@ module Timekeeping
           started_at: from, ended_at: open && index == pieces.size - 1 ? nil : to, worked_seconds: allocated[index]
         )
       end
+    end
+
+    # Each category's share of the shift's time on one Guam workday, for
+    # pricing native time by rate (NativeHoursWorksheetPreview): the segments
+    # cut at the day's bounds, less the unpaid time inside each piece, so a
+    # meal comes off the category it was taken in. After a correction that is
+    # the original unpaid breaks it kept plus its own unpaid meal intervals
+    # (as Timekeeping::ShiftReview evaluates it), clipped to the corrected
+    # times. Returns [[category_id, category_name, weight]] with weights in
+    # milliseconds; the caller splits the day's compensable seconds by them.
+    def day_shares(shift, work_date:, now:)
+      day_start, day_end = Timekeeping::PolicyEvaluator.guam_day_bounds(work_date)
+      unpaid = unpaid_intervals(shift)
+      segments(shift, now: now).filter_map do |segment|
+        from = [ segment.started_at, day_start ].max
+        to = [ segment.ended_at || now, day_end ].min
+        next unless to > from
+
+        overlap = unpaid.sum { |started, ended| [ [ to, ended ].min - [ from, started ].max, 0 ].max }
+        [ segment.category_id, segment.category_name, [ (((to - from) - overlap) * 1000).round, 0 ].max ]
+      end
+    end
+
+    # [started_at, ended_at] of the shift's unpaid time.
+    def unpaid_intervals(shift)
+      correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
+      breaks = shift.breaks.select { |brk| brk.completed? && brk.paid == false }
+      return breaks.map { |brk| [ brk.started_at, brk.ended_at ] } unless correction
+
+      meals = Array(correction.corrected_unpaid_meal_intervals).map { |row| Timekeeping::ShiftReview::MealInterval.from_stored(row) }
+      replaced = meals.map(&:source_break_id).to_set
+      start = correction.corrected_clocked_in_at
+      finish = correction.corrected_clocked_out_at || start
+      (breaks.reject { |brk| replaced.include?(brk.id) }.map { |brk| [ brk.started_at, brk.ended_at ] } +
+        meals.map { |meal| [ meal.started_at, meal.ended_at ] }).filter_map do |from, to|
+        from = [ from, start ].max
+        to = [ to, finish ].min
+        [ from, to ] if to > from
+      end
+    end
+
+    # Unpaid time a correction took off the shift as a total, with no break
+    # or meal interval saying when: the corrected span less its worked
+    # seconds and its placed unpaid time. Which category lost those minutes
+    # is unknown, so a caller pricing categories at different rates holds
+    # rather than prorating them. Zero without a correction.
+    def unplaced_unpaid_seconds(shift)
+      correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
+      return 0 unless correction
+
+      start = correction.corrected_clocked_in_at
+      finish = [ correction.corrected_clocked_out_at || start, start ].max
+      placed = 0
+      reach = start
+      unpaid_intervals(shift).sort.each do |from, to|
+        from = [ from, reach ].max
+        next unless to > from
+
+        placed += to - from
+        reach = to
+      end
+      [ ((finish - start) - placed).round - correction.corrected_worked_seconds.to_i, 0 ].max
     end
 
     # Whole seconds in proportion to the weights; the last segment with any

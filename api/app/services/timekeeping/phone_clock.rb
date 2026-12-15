@@ -217,7 +217,7 @@ module Timekeeping
           "local_date" => calendar[:work_date].iso8601,
           "active_shift" => active_shift ? serialize_shift(active_shift, related_shifts: related_context, now: now) : nil,
           "recent_shifts" => recent_shifts.map { |shift| serialize_shift(shift, related_shifts: related_context, now: now) },
-          "work_choices" => Timekeeping::Assignments.available_choices_payload(company: company, clock_subject: subject),
+          "work_choices" => Timekeeping::Assignments.available_choices_payload(company: company, clock_subject: subject, now: now),
           "schedule_window" => Timekeeping::Attendance.window_payload(company: company, clock_subject: subject, now: now, rules: rules),
           "practice_choices" => Timekeeping::PracticeChoices.staff_payload(company: company),
           "location_rules" => Timekeeping::SiteLocationRules.clock_payload(company, subject: subject),
@@ -1158,7 +1158,7 @@ module Timekeeping
       action_key:, recovery_kind:, recovery_source:, reason:,
       clocked_out_at:, clocked_in_at: nil, shift_id: nil,
       active_break_id: nil, active_break_ended_at: nil, active_break_fully_relieved: nil, active_break_interrupted: nil,
-      breaks: [], exceptions: []
+      breaks: [], exceptions: [], site_id: nil, work_category_id: nil, assignment_version: nil
     )
       key = normalize_action_key!(action_key)
       kind = normalize_recovery_kind!(recovery_kind)
@@ -1181,6 +1181,14 @@ module Timekeeping
       end
       parsed_breaks = normalize_recovery_breaks!(breaks)
       parsed_exceptions = normalize_recovery_exceptions!(exceptions)
+      # A recovered whole shift can name its site and work category, like a
+      # live clock-in; a missed clock-out keeps the choice its clock-in made.
+      requested_choice = normalize_optional_work_choice!(
+        site_id: site_id, work_category_id: work_category_id, assignment_version: assignment_version
+      )
+      if requested_choice && kind != "outage_shift"
+        raise ValidationError.new("invalid_recovery_parameters", "A site and work category only apply when recovering an entire shift.")
+      end
 
       if kind == "outage_shift"
         if requested_active_break_id.present? || parsed_active_break_ended_at.present? || !parsed_active_break_relief.nil?
@@ -1217,6 +1225,8 @@ module Timekeeping
             exc.merge(work_date: exc[:work_date]&.iso8601)
           end
         }
+        # Only when present, so recoveries without a choice keep their fingerprints.
+        fp_params[:work_choice] = requested_choice if requested_choice
         fp_params[:active_break_id] = requested_active_break_id if requested_active_break_id
         fp_params[:active_break_ended_at] = parsed_active_break_ended_at.iso8601(6) if parsed_active_break_ended_at
         fp_params[:active_break_fully_relieved] = parsed_active_break_relief unless parsed_active_break_relief.nil?
@@ -1239,6 +1249,8 @@ module Timekeeping
           raise ValidationError.new("location_rules_off", "Site location rules are off for this company. Choose another recovery source.")
         end
 
+        validated_choice = validate_clock_in_work_choice!(company: locked_company, subject: subject, requested_choice: requested_choice,
+          at: parsed_in_at)
         now = capture_punch_at!(fresh_employee)
         if kind == "outage_shift"
           refuse_locked_period!(locked_company.id, nil, parsed_out_at, from_instant: parsed_in_at)
@@ -1269,6 +1281,7 @@ module Timekeeping
             clocked_out_at: parsed_out_at,
             parsed_breaks: parsed_breaks,
             parsed_exceptions: parsed_exceptions,
+            validated_choice: validated_choice,
             now: now
           )
         else
@@ -1709,7 +1722,7 @@ module Timekeeping
     def recover_outage_shift!(
       locked_company:, activation:, fresh_employee:, fresh_link:, fresh_user:, subject:,
       action_key:, fingerprint:, source:, reason:, clocked_in_at:, clocked_out_at:,
-      parsed_breaks:, parsed_exceptions:, now:
+      parsed_breaks:, parsed_exceptions:, now:, validated_choice: nil
     )
       overlapping = subject.shifts.where(company_id: locked_company.id)
         .overlapping_raw_or_effective_interval(clocked_in_at, clocked_out_at)
@@ -1880,6 +1893,10 @@ module Timekeeping
         client_action_key: derived_child_action_key(action_key, "out"),
         metadata: { "recovery_source" => source, "reason" => reason }
       )
+      work_choice = if validated_choice
+        Timekeeping::Assignments.record_recovered_choice!(selection: validated_choice, shift: shift, punch: punch_in,
+          activation: activation)
+      end
 
       reviews = []
       created_breaks = parsed_breaks.each_with_index.map do |item, index|
@@ -1988,6 +2005,9 @@ module Timekeeping
           "exception_count" => created_exception_count
         }
       }
+      if work_choice
+        changes_summary["after"].merge!("site_id" => work_choice.site_id.to_s, "work_category_id" => work_choice.work_category_id.to_s)
+      end
 
       recovery_event = TimekeepingRecoveryEvent.create!(
         company: locked_company,
@@ -2020,7 +2040,8 @@ module Timekeeping
           punches: [ punch_in, punch_out ],
           breaks: created_breaks,
           related_shifts: related_with_new,
-          now: now
+          now: now,
+          work_choice: work_choice
         ),
         "review_exceptions" => reviews.map { |exception| ReviewExceptions.serialize_reference(exception) }
       }
@@ -3864,7 +3885,8 @@ module Timekeeping
       text.to_i
     end
 
-    def validate_clock_in_work_choice!(company:, subject:, requested_choice:)
+    # `at` (a recovered shift's start) checks the assignment in force then.
+    def validate_clock_in_work_choice!(company:, subject:, requested_choice:, at: nil)
       return nil if requested_choice.nil?
 
       if requested_choice[:site_id].nil? || requested_choice[:work_category_id].nil?
@@ -3879,7 +3901,8 @@ module Timekeeping
         clock_subject: subject,
         site_id: requested_choice[:site_id],
         work_category_id: requested_choice[:work_category_id],
-        expected_assignment_version: requested_choice[:assignment_version]
+        expected_assignment_version: requested_choice[:assignment_version],
+        at: at
       )
     rescue Timekeeping::Assignments::ConflictError => error
       raise ConflictError.new(error.code, error.message, details: error.details)

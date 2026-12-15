@@ -60,6 +60,11 @@ vi.mock('@/components/employees/EmployeeTimeClockCard', () => ({
     <div data-testid="staff-time-hub">{`${worker.id}:${audience ?? 'staff'}:enabled=${enabled}:edit=${canEdit}`}</div>
   ),
 }));
+vi.mock('@/components/employees/EmployeeFinalPayRehearsalPanel', () => ({
+  EmployeeFinalPayRehearsalPanel: ({ employee: worker, companyId }: { employee: { id: number }; companyId: number }) => (
+    <div data-testid="final-pay-rehearsal-slot">{`${companyId}:${worker.id}`}</div>
+  ),
+}));
 
 vi.mock('@/components/documents/PdfPreview', () => ({
   PdfPreview: ({ artifact }: { artifact: { title: string } | null }) => artifact ? <div role="dialog">{artifact.title}</div> : null,
@@ -158,6 +163,31 @@ describe('EmployeeWorkspace imported setup certification', () => {
       </MemoryRouter>,
     );
     expect((await screen.findByTestId('staff-time-hub')).textContent).toBe('2:staff:enabled=true:edit=true');
+    expect(screen.getByTestId('final-pay-rehearsal-slot').textContent).toBe('1:2');
+  });
+
+  it('does not mount EmployeeFinalPayRehearsalPanel when employee route IDs do not match', async () => {
+    companyState.activeCompany = { id: 1, client_capabilities: ['manage_client_administration'] };
+    // Mismatched employee.id
+    apiMocks.get.mockResolvedValueOnce({ data: { ...employee, id: 99, company_id: 1 } });
+    const first = render(
+      <MemoryRouter initialEntries={['/companies/1/employees/2/overview']}>
+        <Routes><Route path="/companies/:companyId/employees/:id/:tab" element={<EmployeeWorkspace />} /></Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('staff-time-hub');
+    expect(screen.queryByTestId('final-pay-rehearsal-slot')).toBeNull();
+    first.unmount();
+
+    // Mismatched employee.company_id
+    apiMocks.get.mockResolvedValueOnce({ data: { ...employee, id: 2, company_id: 99 } });
+    render(
+      <MemoryRouter initialEntries={['/companies/1/employees/2/overview']}>
+        <Routes><Route path="/companies/:companyId/employees/:id/:tab" element={<EmployeeWorkspace />} /></Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('staff-time-hub');
+    expect(screen.queryByTestId('final-pay-rehearsal-slot')).toBeNull();
   });
 
   it('shows direct deposit and its external transfer limitation on the overview', async () => {

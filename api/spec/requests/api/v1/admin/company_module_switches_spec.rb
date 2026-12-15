@@ -423,7 +423,8 @@ RSpec.describe "Staff module switches", type: :request do
 
     def approve!
       Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: admin,
-        expected_version: Timekeeping::PolicySettings.for(company).version)
+        expected_version: Timekeeping::PolicySettings.for(company).version,
+        expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
     end
 
     it "lists Phone clock as default-off for a real company with its readiness checks and step-up flag, and no demo-only blocker" do
@@ -452,7 +453,7 @@ RSpec.describe "Staff module switches", type: :request do
       get path, headers: token_headers
       expect(module_status).to include("activation_blocker" => nil)
 
-      stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-6")
+      stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-7")
       get path, headers: token_headers
       expect(module_status).to include("activation_blocker" => Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
       expect { toggle_module(request_headers: token_headers(fva: [ 0, 0 ], two_factor_enabled: true), on: true, expected_id: nil, checks: checks) }

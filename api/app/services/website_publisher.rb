@@ -4,8 +4,11 @@
 #
 # Every adapter answers the same six calls, keyed by a site's immutable
 # site_host_label:
-#   deploy(site_key:, primary_host:, files:)       -> Deploy (atomic: the new
-#                                                     bundle goes live whole or not at all)
+#   deploy(site_key:, primary_host:, files:, on_created: nil)
+#                                                  -> Deploy (atomic: the new
+#                                                     bundle goes live whole or not at all;
+#                                                     on_created hears the deploy ID as
+#                                                     soon as the host accepts it)
 #   restore(site_key:, deploy_id:)                 -> Deploy (re-points the site at
 #                                                     an earlier deploy)
 #   unpublish(site_key:)                           -> true (idempotent)
@@ -23,17 +26,43 @@
 # which refuses every call with NotConfigured, so a dark or half-configured
 # environment never silently "publishes".
 module WebsitePublisher
-  class Error < StandardError; end
+  # deploy_id names the host deploy a failure belongs to, when one exists.
+  class Error < StandardError
+    attr_reader :deploy_id
+
+    def initialize(message = nil, deploy_id: nil)
+      @deploy_id = deploy_id
+      super(message)
+    end
+  end
   # The host isn't configured; nothing was sent anywhere.
   class NotConfigured < Error; end
   # The host refused the request; retrying the same request won't help.
   class DeployFailed < Error; end
   # The host was unreachable, rate limited, or failed on its side; retry later.
   class Transient < Error; end
+  # The host is rate limiting; it turned the request away unprocessed.
+  class RateLimited < Transient; end
   # The site or deploy no longer exists on the host.
   class NotFound < Error; end
   # Another site on the host already serves this hostname.
   class DomainConflict < Error; end
+  # A deploy may exist on the host but didn't finish in time, its status
+  # couldn't be read, or the request creating it got no clear answer. It may
+  # still go live on the host, so nothing retries it automatically (#1332):
+  # an operator checks the host first.
+  class DeployUnconfirmed < Error
+    def initialize(deploy_id, detail)
+      message = if deploy_id
+        "The static host accepted deploy #{deploy_id} but it didn't finish (#{detail}). " \
+          "Check that deploy's status on the host before publishing again."
+      else
+        "The static host gave no clear answer to the deploy request (#{detail}), so it may or may not have accepted it. " \
+          "Check the site's deploys on the host before publishing again."
+      end
+      super(message, deploy_id: deploy_id)
+    end
+  end
 
   Deploy = Data.define(:deploy_id, :deploy_url)
 

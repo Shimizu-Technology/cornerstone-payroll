@@ -32,7 +32,8 @@ RSpec.describe ModuleSwitch do
     setting.practice_company = company
     setting.save!
     Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: actor, note: "Client approved the wording",
-      expected_version: Timekeeping::PolicySettings.for(company).version)
+      expected_version: Timekeeping::PolicySettings.for(company).version,
+      expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
   end
 
   let(:phone_clock_checks) { described_class::CHECKS.fetch(phone_clock).transform_values { "Verified fixture" } }
@@ -134,7 +135,8 @@ RSpec.describe ModuleSwitch do
       .to raise_error(described_class::Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
 
     Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: actor, note: "Client approved the wording",
-      expected_version: Timekeeping::PolicySettings.for(company).version)
+      expected_version: Timekeeping::PolicySettings.for(company).version,
+      expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
     create(:time_tracking_source, company: company, source_type: "cornerstone_tax")
     expect { turn_on_for_rehearsal }.to raise_error(described_class::Invalid, described_class::PHONE_CLOCK_SINGLE_CLOCK_BLOCKER)
   end

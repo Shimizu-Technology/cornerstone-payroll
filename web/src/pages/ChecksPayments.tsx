@@ -614,7 +614,7 @@ export function ChecksPayments() {
                 to="/check-settings"
                 className="inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-neutral-300 bg-white px-3.5 py-2 text-sm font-semibold text-neutral-800 shadow-sm hover:bg-neutral-50 sm:w-auto"
               >
-                <Printer className="mr-1.5 h-4 w-4" aria-hidden="true" /> My printer &amp; checks
+                <Printer className="mr-1.5 h-4 w-4" aria-hidden="true" /> Check printing setup
               </Link>
             )}
             <Button onClick={toggleCreateForm}>
@@ -794,7 +794,7 @@ export function ChecksPayments() {
               Before printing on live check stock, test on plain paper or a photocopy of the real check first.
               {canUsePrinterProfiles && (
                 <Link to="/check-settings" className="ml-1 font-medium text-blue-700 underline underline-offset-2">
-                  Open My printer &amp; checks
+                  Open Check printing setup
                 </Link>
               )}
             </div>}
