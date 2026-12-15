@@ -5,10 +5,13 @@ module Api
     module Admin
       # Today attention and live Who's Working board for staff/admin reviewers (p3.08, #881).
       class TimekeepingTodayController < BaseController
+        include RecentVerification
+
         rescue_from ModuleSwitch::Off, with: :render_module_switched_off
         rescue_from Timekeeping::TodayAttention::Error, with: :render_today_error
 
         prepend_before_action :mark_private_no_store
+        before_action :refuse_impersonation!
         before_action :require_module_enabled!
 
         def show
@@ -35,6 +38,15 @@ module Api
 
         def mark_private_no_store
           response.headers["Cache-Control"] = "private, no-store"
+        end
+
+        def refuse_impersonation!
+          return unless impersonated_session? || request.headers[ViewAsGrant::HEADER].present?
+
+          render json: {
+            code: "view_as_forbidden",
+            error: "Support view and Sign in as sessions cannot open Today attention."
+          }, status: :forbidden
         end
 
         def require_module_enabled!

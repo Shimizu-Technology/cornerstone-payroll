@@ -1085,11 +1085,64 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       get "/api/v1/supervisor/today", headers: staff_headers(supervisor, target: other_company)
       expect(response).to have_http_status(:forbidden)
 
-      # View As / impersonation refused
+      # View As / impersonation refused on supervisor AND admin endpoints (including standalone Clerk `act`)
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin, act: { "sub" => grantor.clerk_id })
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("view_as_forbidden")
+      get "/api/v1/admin/timekeeping_today/whos_working", headers: staff_headers(org_admin, act: { "sub" => grantor.clerk_id })
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("view_as_forbidden")
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin).merge(ViewAsGrant::HEADER => "not-a-real-grant")
+      expect(response).not_to have_http_status(:ok)
+
       get "/api/v1/supervisor/today", headers: staff_headers(supervisor, act: { "sub" => org_admin.clerk_id })
       expect(response).to have_http_status(:forbidden)
       get "/api/v1/supervisor/today", headers: staff_headers(supervisor).merge(ViewAsGrant::HEADER => "not-a-real-grant")
       expect(response).not_to have_http_status(:ok)
+    end
+
+    it "excludes a reviewer's own overdue open shift from open_clocks attention while keeping it visible on Who's Working" do
+      # Sam Supervisor clocks in 13 hours before now_guam (overdue >= 12h auto-close threshold).
+      travel_to(now_guam - 13.hours)
+      post "/api/v1/employee/clock/in",
+        params: { action_key: "sam-self-overdue-open", site_id: @site, work_category_id: @category }.to_json,
+        headers: phone_headers_for(supervisor, link_sam)
+      expect(response).to have_http_status(:created), response.body
+
+      travel_to(now_guam)
+
+      # With ONLY Sam's own overdue shift open, open_clocks is NOT actionable for Sam,
+      # while Sam still sees the read-only shift on the Who's Working board.
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      body = response.parsed_body
+      expect(body["attention_items"].map { |row| row["category"] }).not_to include("open_clocks")
+      open_cat = body["categories"].find { |row| row["category"] == "open_clocks" }
+      expect(open_cat).to include("count" => 0, "severity" => "info")
+      expect(open_cat["details"]).to include("open_count" => 0, "stale_count" => 0, "overdue_count" => 0)
+      expect(body["whos_working"]["working"].map { |row| row["full_name"] }).to eq([ sam_emp.full_name ])
+
+      # When another worker (Ana) in Sam's review group ALSO has an overdue open shift,
+      # open_clocks counts ONLY Ana (1) and links to stuck review, while Who's Working shows both.
+      travel_to(now_guam - 13.hours)
+      post "/api/v1/employee/clock/in",
+        params: { action_key: "ana-other-overdue-open", site_id: @site, work_category_id: @category }.to_json,
+        headers: phone_headers_for(worker_ana, link_ana)
+      expect(response).to have_http_status(:created), response.body
+
+      travel_to(now_guam)
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      body = response.parsed_body
+      open_item = body["attention_items"].find { |row| row["category"] == "open_clocks" }
+      expect(open_item).to include(
+        "count" => 1,
+        "severity" => "critical",
+        "review_path" => "/supervisor?flag=stuck",
+        "review_label" => "Review stuck clocks"
+      )
+      expect(open_item["details"]).to include("open_count" => 1, "stale_count" => 1, "overdue_count" => 1)
+      expect(body["whos_working"]["working"].map { |row| row["full_name"] }).to contain_exactly(sam_emp.full_name, ana.full_name)
     end
 
     it "stays dark (404 module_switched_off) for real companies with phone clock switched off" do

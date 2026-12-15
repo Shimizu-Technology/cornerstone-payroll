@@ -221,7 +221,14 @@ module Timekeeping
 
     def build_categories(company:, actor:, scope:, assigned_group_ids:, self_employee_ids:, can_manage_admin:, whos_working:, now:)
       items = []
-      items << open_clocks_category(company: company, scope: scope, whos_working: whos_working) if assigned_group_ids.any?
+      if assigned_group_ids.any?
+        items << open_clocks_category(
+          company: company,
+          scope: scope,
+          whos_working: whos_working,
+          self_employee_ids: self_employee_ids
+        )
+      end
 
       pending_entry, shift_missing_entry = shift_queue_categories(
         company: company,
@@ -273,9 +280,13 @@ module Timekeeping
       items
     end
 
-    # 1. Open clocks (active shifts in viewer's review groups, highlighting stale / auto-clockout risk)
-    def open_clocks_category(company:, scope:, whos_working:)
-      working = Array(whos_working["working"])
+    # 1. Open clocks (active shifts in viewer's review groups, highlighting stale / auto-clockout risk).
+    # Excludes the viewer's own open shifts from actionable attention counts/items while
+    # preserving read-only visibility on the Who's Working board.
+    def open_clocks_category(company:, scope:, whos_working:, self_employee_ids: Set.new)
+      working = Array(whos_working["working"]).reject do |row|
+        row["employee_id"].present? && self_employee_ids.include?(row["employee_id"].to_i)
+      end
       open_count = working.size
       overdue_count = working.count { |row| row["stale_reason"] == "overdue_auto_close" }
       stale_count = working.count { |row| row["stale"] }
