@@ -134,14 +134,18 @@ RSpec.describe CreateCompanyModuleSwitches do
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
         cutoff_tables = CreateTimekeepingCutoffTables.new
         cutoff_key = AddTimekeepingCutoffControlsModuleSwitchKey.new
-        cutoff_carry = KioskPlainIndexMigration.wrap(CreateExternalWorkforceCutoffCarry.new)
-        cutoff_carry.suppress_messages { cutoff_carry.down }
+        # Rehearsal receipts reference the ownership fence.
         rehearsal_tables = CreateTimekeepingHandoffRehearsals.new
         rehearsal_tables.suppress_messages { rehearsal_tables.down }
         fence_tables = CreateTimekeepingPeriodOwnershipFences.new
         fence_tables.suppress_messages { fence_tables.down }
+        # The cutoff carry migration comes off next and goes back before it.
+        cutoff_carry = KioskPlainIndexMigration.wrap(CreateExternalWorkforceCutoffCarry.new)
+        cutoff_carry.suppress_messages { cutoff_carry.down }
+        # The auto-approval migration comes off next and goes back before those.
         auto_approval_batches = KioskPlainIndexMigration.wrap(AddTimekeepingAutoApprovalAndReviewBatches.new)
         auto_approval_batches.suppress_messages { auto_approval_batches.down }
+        # The clock rules migration comes off next and goes back before those.
         clock_rules = CreateTimekeepingClockRulesAndCategorySwitches.new
         clock_rules.suppress_messages { clock_rules.down }
         # The leave requests migration comes off next and goes back before it.

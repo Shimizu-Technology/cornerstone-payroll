@@ -28,7 +28,12 @@ module TimeTracking
       raise ArgumentError, "Enter a reconciliation note of at least 10 characters" if note.length < 10
 
       ids = { batch: [], entries: [] }
-      results = pay_period.with_lock { reconcile_locked!(ids) }
+      # Organization and Company come before the pay period (canonical order),
+      # so the ownership check serializes with a first begin_activation.
+      results = PayPeriod.transaction do
+        Timekeeping::PeriodOwnershipFence.lock_company_for_external_write!(pay_period.company_id)
+        pay_period.with_lock { reconcile_locked!(ids) }
+      end
       AirePayrollAcknowledgement.dispatch_pending!(ids: ids[:batch]) if ids[:batch].any?
       AirePayrollEntryAcknowledgement.dispatch_pending!(ids: ids[:entries]) if ids[:entries].any?
       results

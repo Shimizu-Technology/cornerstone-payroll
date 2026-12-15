@@ -30,12 +30,10 @@ module AirePayrollEvents
           # (p3.16, #889). The check takes the fence row FOR SHARE, so it must
           # share a transaction with the write it guards: a handoff transition
           # then waits for this event to commit and every later event sees it.
-          # A FOR SHARE on an absent row locks nothing, so the Company row is
-          # taken FOR SHARE first (Organization -> Company -> fence, the
-          # transitions' order): it conflicts with the Company FOR NO KEY
-          # UPDATE a first begin_activation holds, so the two serialize.
+          # Organization and Company come first (lock_company_for_external_write!)
+          # so this also serializes with a first begin_activation.
           result = AirePayrollEvent.transaction do
-            lock_company!(calendar_period.company_id)
+            Timekeeping::PeriodOwnershipFence.lock_company_for_external_write!(calendar_period.company_id)
             Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: calendar_period.pay_period)
             validate_contract!(calendar_period, publication)
             persist!(calendar_period, publication, checksum)
@@ -48,12 +46,6 @@ module AirePayrollEvents
     end
 
     private
-
-    def lock_company!(company_id)
-      organization_id = Company.where(id: company_id).pick(:organization_id)
-      OrganizationLock.acquire!(organization_id, mode: "FOR SHARE")
-      Company.lock("FOR SHARE").find(company_id)
-    end
 
     def reconcile_source_state(source)
       # Clear stale cutoff information before acknowledging the callback, even

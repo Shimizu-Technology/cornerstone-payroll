@@ -92,10 +92,14 @@ module Timekeeping
       def complete_activation(request_id:, expected_generation:, external_fence_verification:, reason:, clearance_digest: nil)
         step("complete_activation", request_id, expected_generation, reason) do |ctx|
           fence = require_fence!(ctx)
-          require_state!(fence, "activating_native", "activation_not_in_progress", "No activation is waiting to be completed.")
           inventory = native_inventory(ctx.company, fence.native_effective_on)
-          source = ensure_source_unchanged!(ctx.company, fence)
-          refusal = activation_refusal(ctx.company, fence, source, inventory, external_fence_verification, clearance_digest)
+          # Every refusal with a fence is recorded (event and audit), whether it
+          # comes before the proof (wrong state, changed source, a pay period
+          # created across the date while activating) or from the proof itself.
+          precheck = completion_precheck(ctx.company, fence)
+          next refused(ctx, fence, "activation_refused", precheck, inventory, external_fence_verification) if precheck
+
+          refusal = activation_refusal(ctx.company, fence, fence.time_tracking_source, inventory, external_fence_verification, clearance_digest)
           next refused(ctx, fence, "activation_refused", refusal, inventory, external_fence_verification) if refusal.is_a?(Error)
 
           fence.update!(
@@ -129,8 +133,11 @@ module Timekeeping
       def complete_rollback(request_id:, expected_generation:, reason:)
         step("complete_rollback", request_id, expected_generation, reason) do |ctx|
           fence = require_fence!(ctx)
-          require_state!(fence, "rolling_back_to_legacy", "rollback_not_in_progress", "No rollback is waiting to be completed.")
           inventory = native_inventory(ctx.company, fence.native_effective_on)
+          unless fence.state == "rolling_back_to_legacy"
+            next refused(ctx, fence, "rollback_refused", state_error(fence, "rollback_not_in_progress", "No rollback is waiting to be completed."),
+              inventory, nil)
+          end
           if inventory.fetch("unhandled").positive?
             error = Error.new("native_in_flight_unaccounted",
               "Native Payroll still has open shifts, uncommitted native periods or native shifts no pay period has picked up. Close or commit them before the external writer resumes.",
@@ -138,14 +145,22 @@ module Timekeeping
             next refused(ctx, fence, "rollback_refused", error, inventory, nil)
           end
 
+          # Read before the update clears activated_at: true when this rollback
+          # aborts an activation that never reached native_active.
+          aborted_activation = fence.activated_at.nil?
           fence.update!(
             state: "legacy_only", native_in_flight_accounted_at: @now, rolled_back_at: @now,
             external_fenced_at: nil, external_fence_checksum: nil, external_in_flight_accounted_at: nil,
             activated_at: nil, updated_by_user: ctx.actor
           )
-          result = applied(ctx, fence, "rollback_completed", from: "rolling_back_to_legacy", inventory: inventory)
-          source = fence.time_tracking_source
-          release = ExternalProof.release_payload(fence: fence, source: source, native_inventory: inventory, now: @now)
+          # The issued release is kept on the event, so a replay of this request
+          # returns it byte for byte (same released_at, checksum and signature),
+          # whenever it runs and even after the source's secret is rotated. It
+          # holds no secret: dates, counts, a checksum and an HMAC signature.
+          released_at = @now.iso8601
+          release = release_for(fence, inventory, released_at)
+          result = applied(ctx, fence, "rollback_completed", from: "rolling_back_to_legacy", inventory: inventory,
+            proof: { "released_at" => released_at, "aborted_activation" => aborted_activation, "external_release" => release })
           Result.new(fence: result.fence, event: result.event, replayed: false, release: release)
         end
       end
@@ -165,7 +180,7 @@ module Timekeeping
         end
 
         expected = parse_generation!(raw_generation)
-        outcome = with_transition_locks(name) do |locked_company|
+        outcome = with_transition_locks(name, request_id) do |locked_company|
           actor = @authorize.call(locked_company)
           fence = TimekeepingPeriodOwnershipFence.where(company_id: locked_company.id).lock("FOR UPDATE").first
           replay = replay_result(locked_company, fence, name, request_id)
@@ -173,7 +188,7 @@ module Timekeeping
 
           generation = fence&.activation_generation || 0
           if expected != generation
-            next stale(locked_company, fence, actor, request_id, reason, expected, generation)
+            next stale(locked_company, fence, actor, name, request_id, reason, expected, generation)
           end
 
           yield Context.new(company: locked_company, actor: actor, fence: fence, generation: generation,
@@ -183,7 +198,7 @@ module Timekeeping
 
         outcome
       rescue ActiveRecord::RecordNotUnique
-        replay = with_transition_locks(name) { |locked_company| authorized_replay(locked_company, name, request_id) }
+        replay = with_transition_locks(name, request_id) { |locked_company| authorized_replay(locked_company, name, request_id) }
         return replay if replay
 
         raise Error.new("transition_conflict", "Another handoff step won the concurrent update. Refresh and try again.", status: :conflict)
@@ -194,15 +209,27 @@ module Timekeeping
       # concurrent clock_in! is deciding there is no fence. It stays
       # compatible with FOR KEY SHARE holders and keeps the lock order.
       #
-      # begin_activation for a company whose active external source keeps
-      # Phone clock off (ModuleSwitch.single_clock_conflict?) runs without the
-      # switches but under the Phone clock family advisory lock, in
-      # ModuleSwitch#transition's order, so a concurrent turn-on waits and
-      # then sees the bound fence. Every other step needs the switches.
-      def with_transition_locks(name, &block)
-        if name == "begin_activation" && !Timekeeping::Cutoff.enabled?(@company)
-          return with_armable_company(&block)
-        end
+      # Two steps also run with Phone clock or cutoff controls off, under the
+      # Phone clock family advisory lock in ModuleSwitch#transition's order:
+      # - begin_activation for a company whose active external source keeps
+      #   Phone clock off (ModuleSwitch.single_clock_conflict?), and
+      # - begin_rollback / complete_rollback aborting an activation that never
+      #   completed (PeriodOwnershipFence.abortable?), so an operator is never
+      #   stranded before the client approves the kiosk wording. The rollback
+      #   drain checks still apply. Once that abort has completed, only a
+      #   retry of the very complete_rollback request that finished it may run
+      #   (PeriodOwnershipFence.abort_replayable?), so a lost response can be
+      #   replayed with its release; anything else stays switched off.
+      # Every other step needs both switches.
+      UNSWITCHED_STEPS = {
+        "begin_activation" => :armable?,
+        "begin_rollback" => :abortable?,
+        "complete_rollback" => :abortable?
+      }.freeze
+
+      def with_transition_locks(name, request_id, &block)
+        gate = UNSWITCHED_STEPS[name]
+        return with_unswitched_company(gate, name, request_id, &block) if gate && !Timekeeping::Cutoff.enabled?(@company)
 
         Timekeeping::Cutoff.with_enabled_company(@company, company_lock: "FOR NO KEY UPDATE") do |locked_company|
           raise ModuleSwitch::Off, "This module is off" unless PeriodOwnershipFence.dark_open_company?(locked_company)
@@ -211,15 +238,15 @@ module Timekeeping
         end
       end
 
-      def with_armable_company
+      def with_unswitched_company(gate, name, request_id)
         TimekeepingPeriodOwnershipFence.transaction do
           locked_org = OrganizationLock.acquire!(@company.organization_id, mode: "FOR SHARE")
           locked_company = Company.lock("FOR NO KEY UPDATE").find(@company.id)
           ModuleSwitch.acquire_family_advisory_locks!([ [ locked_company.id, ModuleSwitch::PHONE_CLOCK_KEY ] ])
           locked_company.association(:organization).target = locked_org
-          unless locked_company.organization_id == locked_org.id && PeriodOwnershipFence.armable?(locked_company)
-            raise ModuleSwitch::Off, "This module is off"
-          end
+          allowed = PeriodOwnershipFence.public_send(gate, locked_company) ||
+            (name == "complete_rollback" && PeriodOwnershipFence.abort_replayable?(locked_company, request_id: request_id))
+          raise ModuleSwitch::Off, "This module is off" unless locked_company.organization_id == locked_org.id && allowed
 
           yield locked_company
         end
@@ -245,9 +272,12 @@ module Timekeeping
         event = TimekeepingPeriodOwnershipFenceEvent.find_by(company_id: company.id, request_id: request_id)
         return unless event
 
-        unless STEP_EVENT_TYPES.fetch(name).include?(event.event_type) || event.event_type == "stale_generation_rejected"
-          raise Error.new("request_reused", "This request was already used for a different step.", status: :conflict)
+        same_step = if event.event_type == "stale_generation_rejected"
+          event.external_proof["submitted_step"] == name
+        else
+          STEP_EVENT_TYPES.fetch(name).include?(event.event_type)
         end
+        raise Error.new("request_reused", "This request was already used for a different step.", status: :conflict) unless same_step
         if event.outcome == "refused"
           return Error.new(event.refusal_code, "This request was already refused (#{event.refusal_code}). Use a new request after fixing the cause.",
             status: :conflict, details: { request_id: request_id, replayed: true })
@@ -258,20 +288,29 @@ module Timekeeping
         # recorded event without minting a release for the new generation.
         release = if event.event_type == "rollback_completed" && fence &&
             fence.state == "legacy_only" && fence.activation_generation == event.activation_generation
-          ExternalProof.release_payload(fence: fence, source: fence.time_tracking_source,
-            native_inventory: event.native_inventory, now: event.created_at)
+          # The release as issued, never re-signed with the current secret, in
+          # the same canonical key order as the first response (jsonb reorders).
+          issued = event.external_proof["external_release"]
+          if issued
+            ExternalProof.canonical_release(issued)
+          else
+            release_for(fence, event.native_inventory, event.external_proof["released_at"] || event.created_at.iso8601)
+          end
         end
         Result.new(fence: fence, event: event, replayed: true, release: release)
       end
 
-      def stale(company, fence, actor, request_id, reason, expected, generation)
+      def stale(company, fence, actor, name, request_id, reason, expected, generation)
         error = Error.new("stale_fence_generation",
           "This request is for generation #{expected}, but the fence is at generation #{generation}. Refresh and start again.",
           status: :conflict, details: { current_generation: generation, requested_generation: expected })
         return error unless fence
 
+        # The step is kept so a replay of this request id for another step is
+        # request_reused, not this refusal.
         record_event(company, fence, actor, "stale_generation_rejected", "refused", from: fence.state, to: fence.state,
-          request_id: request_id, reason: reason, refusal_code: error.code, inventory: {}, proof: {}, checksum: nil)
+          request_id: request_id, reason: reason, refusal_code: error.code, inventory: {}, proof: { "submitted_step" => name },
+          checksum: nil)
         error
       end
 
@@ -279,10 +318,28 @@ module Timekeeping
         ctx.fence || raise(Error.new("fence_not_found", "No ownership handoff has been started for this company.", status: :not_found))
       end
 
-      def require_state!(fence, state, code, message)
-        return if fence.state == state
+      def state_error(fence, code, message)
+        Error.new(code, message, status: :conflict, details: { state: fence.state, activation_generation: fence.activation_generation })
+      end
 
-        raise Error.new(code, message, status: :conflict, details: { state: fence.state, activation_generation: fence.activation_generation })
+      # Why completion is refused before the proof is read, or nil: the fence
+      # isn't activating, the active source changed, or a pay period spanning
+      # native_effective_on was created while activating (it would end up
+      # owned by neither writer).
+      def completion_precheck(company, fence)
+        unless fence.state == "activating_native"
+          return state_error(fence, "activation_not_in_progress", "No activation is waiting to be completed.")
+        end
+
+        ensure_source_unchanged!(company, fence)
+        spanning = NativeInventory.boundary_spanning_period_ids(company.id, fence.native_effective_on)
+        return if spanning.empty?
+
+        Error.new("boundary_overlaps_pay_period",
+          "A pay period spans #{fence.native_effective_on.iso8601}. Change its dates or void it before the handoff completes.",
+          status: :conflict, details: { pay_period_ids: spanning.first(25) })
+      rescue Error => e
+        e
       end
 
       def activation_refusal(company, fence, source, inventory, verification, clearance_digest = nil)
@@ -352,6 +409,11 @@ module Timekeeping
             requested_clearance_digest: digest
           }
         )
+      end
+
+      def release_for(fence, inventory, released_at)
+        ExternalProof.release_payload(fence: fence, source: fence.time_tracking_source, native_inventory: inventory,
+          now: Time.iso8601(released_at))
       end
 
       def local_proof(fence)

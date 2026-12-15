@@ -67,7 +67,15 @@ module Timekeeping
         payload["checksum"] = checksum(payload)
         signature = sign(source, payload["checksum"])
         payload["signature"] = signature if signature
-        payload
+        canonical_release(payload)
+      end
+
+      # The release with its keys in one fixed (sorted) order, at every level.
+      # jsonb reorders object keys when it stores the issued release, so both
+      # the first response and a replay go through this and serialize to the
+      # same bytes. The checksum is over the canonical form, so it is unchanged.
+      def canonical_release(payload)
+        TimeTracking::CanonicalPayload.canonicalize(payload)
       end
 
       def normalize(raw)

@@ -1434,7 +1434,8 @@ module Timekeeping
         # native writer owns right now. Taken after the User lock (canonical order).
         fence_block = Timekeeping::PeriodOwnershipFence.native_block(
           company: locked_company.id,
-          work_dates: [ shift.clock_in_work_date, in_cal[:work_date], out_work_date ].compact.uniq,
+          work_dates: [ shift.clock_in_work_date, shift.clock_out_work_date, latest_correction&.corrected_clock_in_work_date,
+                        latest_correction&.corrected_clock_out_work_date, in_cal[:work_date], out_work_date ].compact.uniq,
           kind: :open
         )
         raise ConflictError.new(fence_block.code, fence_block.message, details: fence_block.details) if fence_block

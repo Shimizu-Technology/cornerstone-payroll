@@ -13,8 +13,15 @@ module Timekeeping
         fence = PeriodOwnershipFence.fence_for(company)
         return { fence: nil, state: "unconfigured", contract_version: CONTRACT_VERSION } unless fence
 
+        snapshot(fence)
+      end
+
+      # One fence snapshot, as a transition returned it, so a response's fence
+      # and any external release describe the same generation. Events go up to
+      # the transition's own event.
+      def snapshot(fence, through_event: nil)
         { fence: fence_payload(fence), contract_version: CONTRACT_VERSION,
-          events: events_payload(fence) }
+          events: events_payload(fence, through_event: through_event) }
       end
 
       def inventory(company:)
@@ -61,8 +68,10 @@ module Timekeeping
         }
       end
 
-      def events_payload(fence)
-        fence.events.newest_first.limit(EVENT_LIMIT).map do |event|
+      def events_payload(fence, through_event: nil)
+        scope = fence.events.newest_first
+        scope = scope.where(id: ..through_event.id) if through_event
+        scope.limit(EVENT_LIMIT).map do |event|
           {
             id: event.id, event_type: event.event_type, outcome: event.outcome, refusal_code: event.refusal_code,
             from_state: event.from_state, to_state: event.to_state, activation_generation: event.activation_generation,

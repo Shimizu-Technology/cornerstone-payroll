@@ -80,7 +80,9 @@ module Api
 
         def respond_with_result(result, created: false)
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed
-          payload = Timekeeping::PeriodOwnershipFence::Presenter.show(company: current_company)
+          # The transition's own snapshot, never a second read, so the fence and
+          # external_release always describe the same generation.
+          payload = Timekeeping::PeriodOwnershipFence::Presenter.snapshot(result.fence, through_event: result.event)
           payload[:external_release] = result.release if result.release
           render json: payload, status: created && !result.replayed ? :created : :ok
         end
@@ -88,12 +90,22 @@ module Api
         # show, inventory and begin_activation also open while an active
         # external source keeps Phone clock off, so the handoff can bind that
         # source before Phone clock turns on (PeriodOwnershipFence.armable?).
+        # show, inventory and both rollback steps also open to abort an
+        # activation that never completed, so an operator isn't stranded while
+        # the switches are off (PeriodOwnershipFence.abortable?), and a retry
+        # of the complete_rollback that finished one can replay
+        # (PeriodOwnershipFence.abort_replayable?).
         ARMABLE_ACTIONS = %w[show inventory begin_activation].freeze
+        ABORTABLE_ACTIONS = %w[show inventory begin_rollback complete_rollback].freeze
 
         def require_module_enabled!
           fence = Timekeeping::PeriodOwnershipFence
           return if fence.enabled?(current_company)
           return if ARMABLE_ACTIONS.include?(action_name) && fence.armable?(current_company)
+          return if ABORTABLE_ACTIONS.include?(action_name) && fence.abortable?(current_company)
+          # A retry of the request that completed such an abort, so a lost
+          # response still gets its release.
+          return if action_name == "complete_rollback" && fence.abort_replayable?(current_company, request_id: params[:request_id])
 
           render_module_switched_off
         end
@@ -112,6 +124,7 @@ module Api
         end
 
         def render_fence_error(error)
+          response.headers["X-Idempotent-Replay"] = "true" if error.details[:replayed]
           render json: { code: error.code, error: error.message }.merge(error.details), status: error.status
         end
       end

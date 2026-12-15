@@ -303,6 +303,27 @@ RSpec.describe "AIRE payroll calendar and finalizer intake under the period owne
       expect(source.reload.last_synced_at).to be_nil
     end
 
+    it "locks Organization then Company FOR SHARE before the event and fence in both verification transactions" do
+      event = event_for(legacy_calendar)
+      fence!(state: "legacy_only")
+      locks = []
+      callback = lambda do |*, payload|
+        sql = payload[:sql].to_s
+        table = sql[/FROM "?(organizations|companies|aire_payroll_events|timekeeping_period_ownership_fences)"? .*FOR (NO KEY UPDATE|KEY SHARE|SHARE|UPDATE)/m, 1]
+        locks << table if table
+      end
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { expect(verify(event)).to include(status: "verified") }
+
+      # Each event lock (claim, then mark verified) comes after its own Organization -> Company pair.
+      event_locks = locks.each_index.select { |index| locks[index] == "aire_payroll_events" }
+      expect(event_locks.size).to eq(2)
+      event_locks.each do |index|
+        preceding = locks[0...index]
+        expect(preceding.last(2)).to eq(%w[organizations companies])
+      end
+      expect(locks.index("timekeeping_period_ownership_fences")).to be > locks.index("companies")
+    end
+
     it "still verifies an event for a legacy period" do
       event = event_for(legacy_calendar)
       fence!

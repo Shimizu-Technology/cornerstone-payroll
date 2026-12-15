@@ -70,6 +70,19 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
     with_tenant { TimekeepingPeriodOwnershipFenceEvent.where(company_id: company.id).order(:id).to_a }
   end
 
+  def audit_actions
+    with_tenant { AuditLog.where(company_id: company.id).where("action LIKE 'timekeeping_period_ownership_fence#%'").order(:id).pluck(:action) }
+  end
+
+  # Turns Phone clock (and with it cutoff controls) off, as while the client's
+  # kiosk wording still waits for approval.
+  def switches_off!
+    with_tenant do
+      key = Timekeeping::Cutoff::PARENT_KEY
+      ModuleSwitch.turn_off!(company, key, actor: admin, expected_id: ModuleSwitch.open_activation_id(company, key), reason: "Paused for wording")
+    end
+  end
+
   def open_native_shift!
     native_shift!(status: "working", work_date: Date.new(2026, 12, 10))
   end
@@ -156,6 +169,16 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
 
       with_tenant { native_period.update_columns(correction_status: "voided") }
       expect(inventory).to include("unclosed_native_periods" => 0, "uncovered_native_shifts" => 1)
+    end
+
+    it "never counts an uncommitted boundary-spanning draft as covering native time, while a committed period still does" do
+      # The legacy period, reopened as a draft that runs past the date.
+      with_tenant { committed_legacy.update_columns(status: "draft", end_date: effective_on + 3) }
+      overnight_shift!(in_date: effective_on + 1, out_date: effective_on + 1)
+      expect(inventory).to include("unclosed_native_periods" => 0, "uncovered_native_shifts" => 1, "unhandled" => 1)
+
+      with_tenant { committed_legacy.update_columns(status: "committed") }
+      expect(inventory).to include("uncovered_native_shifts" => 0, "unhandled" => 0)
     end
 
     it "leaves a shift wholly inside the committed legacy period alone" do
@@ -317,11 +340,38 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
       expect(events.size).to eq(2)
     end
 
-    it "refuses an active source that appeared after the handoff began" do
+    it "refuses an active source that appeared after the handoff began, and records the refusal" do
       begin_activation!
       fence_source!(company)
-      expect { complete_activation! }.to raise_error(error_class) { |e| expect(e.code).to eq("external_source_changed") }
+      expect { complete_activation! }.to raise_error(error_class) { |e| expect(e).to have_attributes(code: "external_source_changed", status: :conflict) }
       expect(fence.state).to eq("activating_native")
+      expect(events.last).to have_attributes(event_type: "activation_refused", outcome: "refused", refusal_code: "external_source_changed",
+        from_state: "activating_native", to_state: "activating_native")
+      expect(audit_actions.last).to eq("timekeeping_period_ownership_fence#activation_refused")
+    end
+
+    it "records a completion refused because the fence isn't activating" do
+      begin_activation!
+      complete_activation!
+      expect { complete_activation! }.to raise_error(error_class) { |e| expect(e.code).to eq("activation_not_in_progress") }
+      expect(fence.state).to eq("native_active")
+      expect(events.last).to have_attributes(event_type: "activation_refused", refusal_code: "activation_not_in_progress",
+        from_state: "native_active", to_state: "native_active")
+      expect(audit_actions.last).to eq("timekeeping_period_ownership_fence#activation_refused")
+    end
+
+    it "refuses completion while a pay period created during activation spans the date, until it no longer does" do
+      begin_activation!
+      spanning = create(:pay_period, company: company, start_date: Date.new(2026, 12, 13), end_date: Date.new(2026, 12, 19), pay_date: Date.new(2026, 12, 24))
+      expect { complete_activation! }.to raise_error(error_class) do |error|
+        expect(error).to have_attributes(code: "boundary_overlaps_pay_period", status: :conflict)
+        expect(error.details[:pay_period_ids]).to eq([ spanning.id ])
+      end
+      expect(fence.state).to eq("activating_native")
+      expect(events.last).to have_attributes(event_type: "activation_refused", refusal_code: "boundary_overlaps_pay_period")
+
+      with_tenant { spanning.update_columns(correction_status: "voided") }
+      expect(complete_activation!.fence.state).to eq("native_active")
     end
   end
 
@@ -573,6 +623,136 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
         expect(replay).to have_attributes(replayed: true, release: nil)
         expect(replay.event.activation_generation).to eq(2)
         expect(fence.state).to eq(state)
+      end
+    end
+
+    it "records a rollback completion refused because no rollback is in progress" do
+      activate!
+      expect { complete_rollback! }.to raise_error(error_class) { |e| expect(e.code).to eq("rollback_not_in_progress") }
+      expect(fence.state).to eq("native_active")
+      expect(events.last).to have_attributes(event_type: "rollback_refused", refusal_code: "rollback_not_in_progress",
+        from_state: "native_active", to_state: "native_active")
+      expect(audit_actions.last).to eq("timekeeping_period_ownership_fence#rollback_refused")
+    end
+
+    it "replays the exact release it issued, even when the request ran at a different instant than the event was written" do
+      activate!
+      begin_rollback!
+      request_id = SecureRandom.uuid
+      issued_at = Time.current - 90.seconds
+      first = with_tenant do
+        fence_transitions(company, admin, now: issued_at)
+          .complete_rollback(request_id: request_id, expected_generation: fence.activation_generation, reason: "Rolled back")
+      end
+      expect(first.release["released_at"]).to eq(issued_at.iso8601)
+      expect(first.event.created_at.iso8601).not_to eq(issued_at.iso8601)
+
+      travel 1.day
+      replay = complete_rollback!(request_id: request_id)
+      expect(replay.replayed).to be(true)
+      expect(replay.release).to eq(first.release)
+      expect(JSON.generate(replay.release)).to eq(JSON.generate(first.release))
+    end
+
+    it "replays the release as issued after the source's signing secret is rotated, never re-signing it" do
+      activate!
+      begin_rollback!
+      request_id = SecureRandom.uuid
+      first = complete_rollback!(request_id: request_id)
+      original_secret = source.reload.shared_secret
+
+      rotated = rotate_fence_source_secret!(source)
+      expect(rotated.shared_secret).not_to eq(original_secret)
+      # Re-signing with the new secret would change the signature.
+      expect(described_class::ExternalProof.sign(rotated, first.release["checksum"])).not_to eq(first.release["signature"])
+
+      # The stored release went through a jsonb round trip, which reorders keys.
+      stored = with_tenant { TimekeepingPeriodOwnershipFenceEvent.find(first.event.id).external_proof.fetch("external_release") }
+      expect(stored).to eq(first.release)
+      expect(stored.keys).not_to eq(first.release.keys)
+
+      replay = complete_rollback!(request_id: request_id)
+      expect(replay.replayed).to be(true)
+      expect(replay.release).to eq(first.release)
+      expect(replay.release.values_at("released_at", "checksum", "signature")).to eq(first.release.values_at("released_at", "checksum", "signature"))
+      # Byte for byte, key order included.
+      expect(JSON.generate(replay.release)).to eq(JSON.generate(first.release))
+      expect(first.release.keys).to eq(first.release.keys.sort)
+    end
+
+    it "binds a stale refusal to the step that submitted it" do
+      activate!
+      request_id = SecureRandom.uuid
+      expect { complete_activation!(request_id: request_id, expected_generation: 0) }
+        .to raise_error(error_class) { |e| expect(e.code).to eq("stale_fence_generation") }
+      expect(events.last).to have_attributes(event_type: "stale_generation_rejected", external_proof: { "submitted_step" => "complete_activation" })
+
+      # The same id for another step is reuse, not the recorded refusal, and changes nothing.
+      expect { begin_rollback!(request_id: request_id) }.to raise_error(error_class) { |e| expect(e.code).to eq("request_reused") }
+      expect(fence.state).to eq("native_active")
+      # A retry of the original step still gets its recorded refusal.
+      expect { complete_activation!(request_id: request_id, expected_generation: 0) }.to raise_error(error_class) do |error|
+        expect(error.code).to eq("stale_fence_generation")
+        expect(error.details).to include(replayed: true)
+      end
+    end
+
+    describe "aborting an interrupted activation with Phone clock off" do
+      it "rolls back an activation that never completed without the switches, keeping the drain checks" do
+        begin_activation!
+        # Native time recorded before the switches went off still has to drain.
+        native_shift!(status: "completed", work_date: effective_on + 1)
+        switches_off!
+        expect(described_class.enabled?(company)).to be(false)
+        expect(with_tenant { described_class.abortable?(company) }).to be(true)
+        expect { complete_activation! }.to raise_error(ModuleSwitch::Off)
+
+        expect(begin_rollback!.fence).to have_attributes(state: "rolling_back_to_legacy", activation_generation: 2)
+        expect { complete_rollback! }.to raise_error(error_class) { |e| expect(e.code).to eq("native_in_flight_unaccounted") }
+        committed = create(:pay_period, company: company, start_date: effective_on, end_date: Date.new(2026, 12, 31), pay_date: Date.new(2027, 1, 5))
+        with_tenant { committed.update_columns(status: "committed") }
+        expect(complete_rollback!.fence).to have_attributes(state: "legacy_only", activation_generation: 2)
+      end
+
+      it "replays a lost complete_rollback response with its release, for that request only" do
+        begin_activation!
+        switches_off!
+        begin_rollback!
+        request_id = SecureRandom.uuid
+        first = complete_rollback!(request_id: request_id)
+        expect(first.fence).to have_attributes(state: "legacy_only", activation_generation: 2)
+        expect(events.last.external_proof).to include("aborted_activation" => true, "released_at" => first.release["released_at"],
+          "external_release" => first.release)
+
+        expect(with_tenant { described_class.abort_replayable?(company, request_id: request_id.upcase) }).to be(true)
+        replay = complete_rollback!(request_id: request_id)
+        expect(replay.replayed).to be(true)
+        expect(replay.release).to eq(first.release)
+        expect(JSON.generate(replay.release)).to eq(JSON.generate(first.release))
+
+        expect(with_tenant { described_class.abort_replayable?(company, request_id: SecureRandom.uuid) }).to be(false)
+        expect { complete_rollback!(request_id: SecureRandom.uuid) }.to raise_error(ModuleSwitch::Off)
+        expect(with_tenant { described_class.abort_replayable?(company, request_id: "not-a-uuid") }).to be(false)
+      end
+
+      it "doesn't replay a native_active rollback once the switches are off" do
+        activate!
+        begin_rollback!
+        request_id = SecureRandom.uuid
+        complete_rollback!(request_id: request_id)
+        expect(events.last.external_proof).to include("aborted_activation" => false)
+
+        switches_off!
+        expect(with_tenant { described_class.abort_replayable?(company, request_id: request_id) }).to be(false)
+        expect { complete_rollback!(request_id: request_id) }.to raise_error(ModuleSwitch::Off)
+      end
+
+      it "still needs the switches to roll back a handoff that reached native_active" do
+        activate!
+        switches_off!
+        expect(with_tenant { described_class.abortable?(company) }).to be(false)
+        expect { begin_rollback! }.to raise_error(ModuleSwitch::Off)
+        expect(fence.state).to eq("native_active")
       end
     end
 

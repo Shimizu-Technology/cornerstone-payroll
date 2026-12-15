@@ -119,13 +119,22 @@ RSpec.describe ModuleSwitch, "single clock with a period ownership fence" do
       expect(with_tenant { fence_service.native_block(company: company, work_dates: [ effective_on - 1 ]) }).to be_present
     end
 
-    it "only arms begin_activation: other steps still need the switches" do
+    it "opens only arming and aborting without the switches: completing, and rolling back an active handoff, still need them" do
       source = fence_source!(company)
       force_fence!(company, admin, state: "activating_native", source: source)
-
       expect do
         with_tenant do
-          fence_transitions(company, admin).begin_rollback(request_id: SecureRandom.uuid, expected_generation: 1, reason: "Roll back")
+          fence_transitions(company, admin).complete_activation(request_id: SecureRandom.uuid, expected_generation: 1,
+            external_fence_verification: nil, reason: "Complete")
+        end
+      end.to raise_error(described_class::Off)
+
+      other = fence_demo_company(organization: organization)
+      other_source = fence_source!(other)
+      force_fence!(other, admin, state: "native_active", source: other_source)
+      expect do
+        TenantScope.with_company(other.id) do
+          fence_transitions(other, admin).begin_rollback(request_id: SecureRandom.uuid, expected_generation: 1, reason: "Roll back")
         end
       end.to raise_error(described_class::Off)
     end

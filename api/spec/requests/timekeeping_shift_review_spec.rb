@@ -530,13 +530,13 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
   end
 
   describe "under the dated period ownership fence (p3.16, #889)" do
-    def correct!(ctx, key:, clocked_in_at:, clocked_out_at:, token:)
+    def correct!(ctx, key:, clocked_in_at:, clocked_out_at:, token:, revision: 0)
       travel_to Time.zone.parse("#{ctx[:shift_date]} 23:55:00 +10:00") do
         post "/api/v1/admin/timekeeping_reviews/shifts/#{ctx[:shift_a_id]}/corrections",
           params: {
             action_key: key, corrected_clocked_in_at: clocked_in_at, corrected_clocked_out_at: clocked_out_at,
             corrected_paid_break_seconds: 0, corrected_unpaid_break_seconds: 0, reason: "Worker stayed after the phone battery died.",
-            expected_correction_revision: 0, expected_decision_number: 0, expected_revision_token: token
+            expected_correction_revision: revision, expected_decision_number: 0, expected_revision_token: token
           }.to_json,
           headers: staff_headers(manager_north)
       end
@@ -555,6 +555,23 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
 
       correct!(ctx, key: "fence-stay", clocked_in_at: "#{shift_date}T08:00:00+10:00", clocked_out_at: "#{shift_date}T14:00:00+10:00", token: token)
       expect(response).to have_http_status(:created), response.body
+    end
+
+    it "refuses correcting a shift away from the legacy date its latest correction put it on" do
+      ctx = setup_groups_and_shifts!
+      shift_date = Date.iso8601(ctx[:shift_date])
+      # Before the fence, the shift is corrected onto the day before.
+      correct!(ctx, key: "fence-move-back", clocked_in_at: "#{shift_date - 1}T08:00:00+10:00", clocked_out_at: "#{shift_date - 1}T14:00:00+10:00",
+        token: fetch_shift_revision_token(ctx[:shift_a_id], manager_north))
+      expect(response).to have_http_status(:created), response.body
+
+      force_fence!(company, org_admin, state: "native_active", effective_on: shift_date)
+      # Moving it back onto native dates would supersede effective time on a legacy date.
+      correct!(ctx, key: "fence-move-forward", clocked_in_at: "#{shift_date}T08:00:00+10:00", clocked_out_at: "#{shift_date}T14:00:00+10:00",
+        token: fetch_shift_revision_token(ctx[:shift_a_id], manager_north), revision: 1)
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body).to include("code" => "period_ownership_fence_blocked", "state" => "native_active")
+      expect(TenantScope.with_company(company.id) { TimekeepingShiftCorrection.where(shift_id: ctx[:shift_a_id]).count }).to eq(1)
     end
 
     it "refuses a correction of a shift on a date the external source still owns, in every state" do

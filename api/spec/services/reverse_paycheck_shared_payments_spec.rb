@@ -197,4 +197,48 @@ RSpec.describe ReversePaycheckService, "shared liability payments" do
       .to match_array(captured.map { |entry| [ entry.component_key, -entry.amount ] })
     expect(period_liability_total).to eq(0)
   end
+
+  describe "under a native_active period ownership fence (p4.02, #893)" do
+    include PeriodOwnershipFenceHelpers
+    include LiveLegacyLockTrace
+
+    let(:guard_class) { Timekeeping::Cutover::LegacyContinuityGuard }
+    # A fresh query each time: the ledger grows during an example.
+    def ledger
+      AuditLog.where(company_id: company.id, record_type: guard_class::LEDGER_RECORD_TYPE).order(:id).to_a
+    end
+
+    it "records a prior-period reversal and the check void inside it as cancellations" do
+      force_fence!(company, actor, state: "native_active", effective_on: period.end_date + 1)
+      number = intern_item.check_number
+
+      ReversePaycheckService.call(payroll_item: intern_item, actor: actor, reason: legacy_reason)
+
+      expect(intern_item.reload).not_to be_payroll_included
+      expect(intern_item).to be_voided
+      completed = ledger.select { |row| row.metadata["phase"] == "completed" }
+      expect(completed.map { |row| row.metadata["action_type"] }).to eq(%w[cancellation cancellation])
+      expect(completed.map { |row| row.metadata["target_payment_key_sha256"] }).to contain_exactly(
+        guard_class.key_digest(Timekeeping::Cutover::LiveLegacyWork.payment_key([ intern_item.id, "paycheck" ])),
+        guard_class.key_digest(Timekeeping::Cutover::LiveLegacyWork.payment_key([ intern_item.id, "check", number ])))
+      expect(completed.map { |row| row.metadata.dig("outcome", "status") }.uniq).to eq(%w[cancelled])
+    end
+
+    it "locks Organization and Company before the pay period, the paycheck and the fence" do
+      force_fence!(company, actor, state: "native_active", effective_on: period.end_date + 1)
+
+      trace = row_lock_trace { ReversePaycheckService.call(payroll_item: intern_item, actor: actor, reason: legacy_reason) }
+
+      expect_company_locked_first(trace, "pay_periods", "payroll_items")
+    end
+
+    it "reverses a native-period paycheck exactly as before" do
+      force_fence!(company, actor, state: "native_active", effective_on: period.start_date)
+
+      ReversePaycheckService.call(payroll_item: intern_item, actor: actor, reason: legacy_reason)
+
+      expect(intern_item.reload).not_to be_payroll_included
+      expect(ledger).to be_empty
+    end
+  end
 end

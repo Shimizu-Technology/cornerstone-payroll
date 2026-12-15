@@ -197,6 +197,13 @@ module Timekeeping
       end
 
       group_id_set = assigned_group_ids.to_set
+      # The dated period ownership fence (p3.16, #889): the whole range is
+      # read, so overtime sees the full workweek, but a native record is only
+      # written or superseded for a date native timekeeping owns. With a fence,
+      # dates before its native_effective_on belong to the external writer.
+      # FOR SHARE, as every native writer reads it, under the caller's locks.
+      native_from = Timekeeping::PeriodOwnershipFence.fence_for(company, lock: "FOR SHARE")&.native_effective_on
+      persist_on = ->(work_date) { persist && (native_from.nil? || work_date >= native_from) }
 
       window_start, = Timekeeping::PolicyEvaluator.guam_day_bounds(range.begin - 2.days)
       _, window_end = Timekeeping::PolicyEvaluator.guam_day_bounds(range.end + 2.days)
@@ -304,7 +311,7 @@ module Timekeeping
           work_date: work_date,
           entries: entries,
           accessible_shift_ids: accessible_shift_ids,
-          persist: persist,
+          persist: persist_on.call(work_date),
           now: now
         )
       end
@@ -323,7 +330,7 @@ module Timekeeping
         projected_days: projected_days,
         held_days: held_days,
         inaccessible_dates: inaccessible_dates,
-        persist: persist,
+        persist_on: persist_on,
         now: now
       )
 
@@ -355,7 +362,7 @@ module Timekeeping
       projected_days:,
       held_days:,
       inaccessible_dates:,
-      persist:,
+      persist_on:,
       now:
     )
       stale_current_records = DailyTimeRecord.current.where(
@@ -423,7 +430,7 @@ module Timekeeping
           entries: [],
           accessible_shift_ids: accessible_shift_ids,
           cleared_shift_ids: prior_shift_ids,
-          persist: persist,
+          persist: persist_on.call(stale_record.work_date),
           now: now
         )
       end

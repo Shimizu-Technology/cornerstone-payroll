@@ -171,4 +171,21 @@ RSpec.describe "External time import writers under the period ownership fence" d
     error = outcome_of { TimeTracking::FinancialCorrectionService.new(pay_period: native_period, actor: owner).preview }
     expect(stopped_by_fence?(error)).to be(false)
   end
+
+  it "locks Organization then Company FOR SHARE before the pay period and fence in committed-import reconciliation" do
+    fence!(state: "legacy_only")
+    import_for(legacy_period) # fixture writes take their own locks; keep them out of the capture
+    locks = []
+    callback = lambda do |*, payload|
+      sql = payload[:sql].to_s
+      table = sql[/FROM "?(organizations|companies|pay_periods|timekeeping_period_ownership_fences)"? .*FOR (NO KEY UPDATE|KEY SHARE|SHARE|UPDATE)/m, 1]
+      locks << [ table, sql[/FOR (NO KEY UPDATE|KEY SHARE|SHARE|UPDATE)/] ] if table
+    end
+    ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+      outcome_of { writers.fetch("committed-import reconciliation").call(legacy_period) }
+    end
+
+    expect(locks.first(4).map(&:first)).to eq(%w[organizations companies pay_periods timekeeping_period_ownership_fences])
+    expect(locks.second).to eq([ "companies", "FOR SHARE" ])
+  end
 end

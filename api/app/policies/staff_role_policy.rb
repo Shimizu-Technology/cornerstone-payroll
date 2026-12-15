@@ -134,6 +134,7 @@ class StaffRolePolicy
   CONTROLLER_CAPABILITIES = {
     "api/v1/admin/employee_legal_texts" => :view_employee_legal_text,
     "api/v1/admin/external_workforce_history" => :manage_external_workforce_history,
+    "api/v1/admin/external_workforce_conversions" => :manage_external_workforce_history,
     "api/v1/admin/external_workforce_cutoff_carries" => :manage_external_workforce_history,
     "api/v1/admin/timekeeping_period_ownership_fences" => :manage_period_ownership_fence,
     "api/v1/admin/timekeeping_handoff_rehearsals" => :manage_period_ownership_fence,

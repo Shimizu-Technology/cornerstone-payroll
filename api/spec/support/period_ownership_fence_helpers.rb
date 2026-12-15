@@ -28,6 +28,21 @@ module PeriodOwnershipFenceHelpers
     end
   end
 
+  # Rotates the source's signing secret, lifting the same demo guard as
+  # fence_source! for the moment of the save.
+  def rotate_fence_source_secret!(source, secret: "rotated-#{SecureRandom.hex(8)}")
+    connection = ApplicationRecord.connection
+    connection.execute("ALTER TABLE time_tracking_sources DISABLE TRIGGER time_tracking_sources_refuse_demo_company")
+    begin
+      TenantScope.with_company(source.company_id) do
+        source.reload.tap { |row| row.shared_secret = secret }.save!(validate: false)
+      end
+    ensure
+      connection.execute("ALTER TABLE time_tracking_sources ENABLE TRIGGER time_tracking_sources_refuse_demo_company")
+    end
+    source.reload
+  end
+
   def enable_fence_switches!(company, actor)
     TenantScope.with_company(company.id) do
       ModuleSwitch.turn_on_for_demo!(company, Timekeeping::Cutoff::PARENT_KEY, actor: actor, expected_id: nil)
