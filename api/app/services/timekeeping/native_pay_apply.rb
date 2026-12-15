@@ -64,7 +64,7 @@ module Timekeeping
       authorization = NativeTimePayAuthorization.covering(company.id, pay_period.start_date, pay_period.end_date)
       return { "enabled" => false, "reason" => "not_authorized_for_period" } unless authorization
 
-      run_problem = fence_problem(company) || run_problem(pay_period)
+      run_problem = fence_problem(company, pay_period: pay_period) || run_problem(pay_period)
       latest = NativeTimePayApplication.where(pay_period_id: pay_period.id).order(:id).last
       {
         "enabled" => run_problem.nil?,
@@ -82,7 +82,7 @@ module Timekeeping
     # A demo, or an active real company running live payroll that has opted in.
     # Practice copies never: ModuleSwitch keeps their switches off as well.
     def self.company_eligible?(company, activations: nil)
-      return false unless company.is_a?(Company) && !company.practice_copy?
+      return false unless company.is_a?(Company) && !company.practice_copy? && company.test_workspace_archived_at.nil?
       return true if company.demo?
 
       company.active? && company.operating? && Timekeeping::RealCompanyRollout.opted_in?(company, activations: activations)
@@ -96,8 +96,10 @@ module Timekeeping
     # isn't loaded at all; once it is, any lookup error propagates, so a broken
     # read refuses instead of passing. apply! passes lock: "FOR SHARE" so an
     # ownership or source change waits for the apply, and the apply sees the
-    # state it commits under.
-    def self.fence_problem(company, lock: nil)
+    # state it commits under. Given a pay_period or starts_on, ownership is
+    # also dated: a native_active fence covers only dates on or after its
+    # native_effective_on, never a legacy period or one spanning the boundary.
+    def self.fence_problem(company, lock: nil, pay_period: nil, starts_on: nil)
       return unless defined?(::TimekeepingPeriodOwnershipFence)
 
       scope = ::TimekeepingPeriodOwnershipFence.where(company_id: company.id)
@@ -106,6 +108,17 @@ module Timekeeping
       if fence.nil?
         return unless external_source_active?(company, lock: lock)
       elsif fence.state.to_s == FENCE_NATIVE_STATE
+        if fence.respond_to?(:native_effective_on) && (pay_period || starts_on)
+          effective_on = fence.native_effective_on
+          owned = if pay_period
+            effective_on && pay_period.start_date >= effective_on && pay_period.end_date >= effective_on
+          else
+            effective_on && starts_on >= effective_on
+          end
+          return if owned
+
+          return [ "period_not_native_owned", "This payroll covers dates the external time source still owns, so Payroll time can't be applied." ]
+        end
         return
       end
 
@@ -223,7 +236,7 @@ module Timekeeping
 
     # Lock order inside: ownership fence (FOR SHARE) -> PayPeriod (FOR UPDATE).
     def apply_with_locks!(company:, key:, expected:, fingerprint:)
-      if (problem = self.class.fence_problem(company, lock: "FOR SHARE"))
+      if (problem = self.class.fence_problem(company, lock: "FOR SHARE", pay_period: @pay_period))
         raise Error.new(problem.first, problem.last, status: :conflict)
       end
 

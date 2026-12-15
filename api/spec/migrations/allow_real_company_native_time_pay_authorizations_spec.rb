@@ -107,16 +107,21 @@ RSpec.describe AllowRealCompanyNativeTimePayAuthorizations do
     end
   end
 
-  it "refuses practice copies and inactive companies at the database layer while allowing active real and demo companies" do
+  it "refuses practice copies, inactive companies, and archived live companies at the database layer while allowing active real and demo companies" do
     practice_copy = create(:company, organization: organization, name: "Real Live Sandbox",
       payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox",
       migration_rehearsal_status: "ready", migration_source_company: real)
     inactive = create(:company, organization: organization, name: "Suspended Real Co",
       payroll_environment: "live", active: false)
+    archived = create(:company, organization: organization, name: "Archived Real Co",
+      payroll_environment: "live", active: true)
+    archived.update_columns(test_workspace_archived_at: 1.day.ago)
 
     expect { in_savepoint { insert_raw_authorization!(practice_copy) } }
       .to raise_error(ActiveRecord::CheckViolation, /active operating company/)
     expect { in_savepoint { insert_raw_authorization!(inactive) } }
+      .to raise_error(ActiveRecord::CheckViolation, /active operating company/)
+    expect { in_savepoint { insert_raw_authorization!(archived) } }
       .to raise_error(ActiveRecord::CheckViolation, /active operating company/)
 
     expect { in_savepoint { insert_raw_authorization!(real) } }.not_to raise_error

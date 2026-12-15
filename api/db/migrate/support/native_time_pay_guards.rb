@@ -3,6 +3,11 @@
 module NativeTimePayGuards
   DEMO_ONLY_TRIGGER = "native_time_pay_authorizations_demo_only"
   OPERATING_COMPANY_TRIGGER = "native_time_pay_authorizations_operating_company"
+  AUTHORIZATION_INSERT_FUNCTION_NAME = "guard_native_time_pay_authorization_insert"
+  AUTHORIZATION_INSERT_FUNCTION_ATTRIBUTES = {
+    security_definer: false,
+    config: [ "search_path=pg_catalog, public" ].freeze
+  }.freeze
 
   def self.schema_sql(allow_real_companies: false)
     <<~SQL
@@ -111,16 +116,20 @@ module NativeTimePayGuards
   def self.authorization_insert_guard_sql(allow_real_companies:)
     if allow_real_companies
       <<~SQL
-        CREATE OR REPLACE FUNCTION guard_native_time_pay_authorization_insert() RETURNS trigger
-        LANGUAGE plpgsql AS $$
+        CREATE OR REPLACE FUNCTION #{AUTHORIZATION_INSERT_FUNCTION_NAME}() RETURNS trigger
+        LANGUAGE plpgsql
+        SET search_path = pg_catalog, public
+        AS $$
         BEGIN
-          -- Active live companies (real or Track B demo) and legacy demo companies
-          -- qualify; practice copies (non-demo migration_rehearsal / sourced copies)
-          -- and inactive companies are refused at the database layer.
+          -- Active, unarchived live companies (real or Track B demo) and legacy demo
+          -- companies qualify; practice copies (non-demo migration_rehearsal / sourced
+          -- copies), archived companies, and inactive companies are refused at the
+          -- database layer.
           IF NOT EXISTS (
-            SELECT 1 FROM companies
+            SELECT 1 FROM public.companies
             WHERE id = NEW.company_id
               AND active = TRUE
+              AND test_workspace_archived_at IS NULL
               AND (
                 (payroll_environment = 'live' AND test_workspace_purpose IS NULL AND migration_source_company_id IS NULL)
                 OR (payroll_environment = 'migration_rehearsal' AND test_workspace_purpose = 'demo' AND migration_source_company_id IS NULL)

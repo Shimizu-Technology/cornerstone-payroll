@@ -33,7 +33,7 @@ module Timekeeping
 
         # A real company's cutoff switch, FOR SHARE after the phone clock.
         Timekeeping::RealCompanyRollout.with_opt_in!(locked_company) do
-          if (problem = Timekeeping::NativePayApply.fence_problem(locked_company, lock: "FOR SHARE"))
+          if (problem = Timekeeping::NativePayApply.fence_problem(locked_company, lock: "FOR SHARE", starts_on: starts_on))
             raise Error, problem.last
           end
 
@@ -83,7 +83,8 @@ module Timekeeping
       unless company.name == expected_name.to_s
         raise Error, "Company ##{company.id} is #{company.name.inspect}, not #{expected_name.to_s.inspect}."
       end
-      return unless company.practice_copy? || !company.active? || !company.operating? || company.payroll_environment != "live"
+      return unless company.practice_copy? || !company.active? || !company.operating? ||
+        company.payroll_environment != "live" || company.test_workspace_archived_at.present?
 
       raise Error, "Payroll time can pay workers only at an active company that runs live payroll."
     end

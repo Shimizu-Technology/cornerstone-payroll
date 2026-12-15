@@ -40,7 +40,8 @@ class NativeTimePayAuthorization < ApplicationRecord
   def company_eligible_for_native_pay
     return if company.nil?
 
-    if company.practice_copy? || !company.active? || !company.operating? || company.payroll_environment != "live"
+    if company.practice_copy? || !company.active? || !company.operating? ||
+        company.payroll_environment != "live" || company.test_workspace_archived_at.present?
       errors.add(:company, "must be an active operating company running live payroll")
       return
     end
@@ -57,7 +58,7 @@ class NativeTimePayAuthorization < ApplicationRecord
       end
     end
 
-    if (problem = Timekeeping::NativePayApply.fence_problem(company))
+    if (problem = Timekeeping::NativePayApply.fence_problem(company, starts_on: starts_on))
       errors.add(:company, problem.last)
     end
   end

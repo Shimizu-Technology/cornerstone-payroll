@@ -122,18 +122,68 @@ RSpec.describe NativeTimePayAuthorization, type: :model do
     }.to raise_error(ActiveRecord::CheckViolation, /active operating company/)
   end
 
+  it "refuses an active live real company with test_workspace_archived_at set in the model, ownership service, and database" do
+    enable_phone_clock!(real_company)
+    enable_cutoff_controls!(real_company)
+    real_company.update_columns(test_workspace_archived_at: 1.day.ago)
+
+    auth = build_authorization(real_company)
+    expect(auth).not_to be_valid
+    expect(auth.errors[:company]).to include(/active operating company/)
+
+    expect {
+      TenantScope.with_company(real_company.id) do
+        Timekeeping::NativePayOwnership.new(actor: admin).authorize!(
+          company: real_company,
+          expected_company_name: real_company.name,
+          starts_on: "2027-01-01",
+          reason: "Archived company should never be authorized"
+        )
+      end
+    }.to raise_error(Timekeeping::NativePayOwnership::Error, /active company that runs live payroll/)
+
+    expect {
+      ApplicationRecord.transaction(requires_new: true) { auth.save!(validate: false) }
+    }.to raise_error(ActiveRecord::CheckViolation, /active operating company/)
+  end
+
   describe "TimekeepingPeriodOwnershipFence seam" do
     before do
       enable_phone_clock!(real_company)
       enable_cutoff_controls!(real_company)
     end
 
-    it "allows authorization when the fence is native_active" do
-      stub_ownership_fence!("native_active")
+    it "allows authorization when the fence is native_active and starts_on is on or after native_effective_on" do
+      stub_ownership_fence!("native_active", effective_on: Date.new(2027, 1, 1))
 
       auth = build_authorization(real_company)
       expect(auth).to be_valid
       expect { auth.save! }.not_to raise_error
+    end
+
+    it "refuses authorization when the fence is native_active but starts_on precedes native_effective_on" do
+      stub_ownership_fence!("native_active", effective_on: Date.new(2027, 1, 1))
+
+      early = described_class.new(
+        company: real_company,
+        starts_on: Date.new(2026, 12, 15),
+        reason: "Should refuse dates still owned by external source",
+        authorized_by: admin,
+        authorized_at: Time.current
+      )
+      expect(early).not_to be_valid
+      expect(early.errors[:company]).to include(/external time source still owns/)
+
+      expect {
+        TenantScope.with_company(real_company.id) do
+          Timekeeping::NativePayOwnership.new(actor: admin).authorize!(
+            company: real_company,
+            expected_company_name: real_company.name,
+            starts_on: "2026-12-15",
+            reason: "Should refuse dates still owned by external source"
+          )
+        end
+      }.to raise_error(Timekeeping::NativePayOwnership::Error, /external time source still owns/)
     end
 
     %w[legacy_only activating_native rolling_back_to_legacy].each do |state|
