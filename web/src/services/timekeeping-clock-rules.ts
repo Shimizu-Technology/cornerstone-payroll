@@ -8,6 +8,9 @@ export interface TimekeepingClockRules {
   /** Null: no alert. */
   daily_alert_minutes: number | null;
   weekly_alert_minutes: number | null;
+  /** Off by default. Only completed ordinary shifts within auto_approve_max_minutes auto-approve. */
+  auto_approve_ordinary_shifts: boolean;
+  auto_approve_max_minutes: number | null;
   lock_version: number;
   saved: boolean;
   updated_at: string | null;
@@ -16,6 +19,8 @@ export interface TimekeepingClockRules {
     max_early_clock_in_minutes: number;
     max_daily_alert_minutes: number;
     max_weekly_alert_minutes: number;
+    max_auto_approve_minutes?: number;
+    default_auto_approve_minutes?: number;
   };
 }
 
@@ -24,6 +29,8 @@ export interface TimekeepingClockRulesInput {
   schedule_required: boolean;
   daily_alert_minutes: number | null;
   weekly_alert_minutes: number | null;
+  auto_approve_ordinary_shifts: boolean;
+  auto_approve_max_minutes: number | null;
   /** The version the editor loaded, so a second editor's save is refused instead of overwritten. */
   expected_lock_version: number;
 }

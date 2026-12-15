@@ -33,6 +33,8 @@ vi.mock('@/services/timekeeping-reviews', async () => {
       createDecision: vi.fn(),
       createCorrection: vi.fn(),
       attestException: vi.fn(),
+      listBatches: vi.fn(),
+      undoBatch: vi.fn(),
     },
   };
 });
@@ -246,6 +248,7 @@ describe('TimekeepingShiftReview', () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(timekeepingReviewsApi.listBatches).mockResolvedValue({ batches: [] });
     vi.mocked(timekeepingPeriodLocksApi.list).mockResolvedValue({
       timezone: 'Pacific/Guam',
       can_lock: false,
@@ -3170,21 +3173,249 @@ describe('TimekeepingShiftReview', () => {
       expect(await within(dialog).findByText('1 saved, 0 already saved, 0 not saved.')).toBeTruthy();
     });
 
-    it('hides bulk review and period locks from company time supervisors', async () => {
+    it('offers bulk approval and batch undo to company time supervisors but never period locks', async () => {
       const shift = buildShift();
+      const batch = {
+        id: '42',
+        action_key: 'sup-bulk-1',
+        review_status: 'approved' as const,
+        status: 'active' as const,
+        reversible: true,
+        reason: 'Verified front team shifts',
+        actor_user_id: 7,
+        actor_name: 'Sam Supervisor',
+        actor_role: 'time_supervisor',
+        requested_count: 2,
+        saved_count: 2,
+        refused_count: 0,
+        review_group_ids: [3],
+        created_at: '2026-12-07T09:00:00+10:00',
+        finalized_at: '2026-12-07T09:00:01+10:00',
+        undone_at: null,
+        undone_by_user_id: null,
+        undone_by_name: null,
+        undo_reason: null,
+        reverted_count: 0,
+        preserved_count: 0,
+      };
       const supervisorApi = {
-        getWorkspace: vi.fn().mockResolvedValue(buildWorkspace([shift])),
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true }),
         getShiftDetail: vi.fn().mockResolvedValue({ shift }),
         createDecision: vi.fn(),
         createCorrection: vi.fn(),
         attestException: vi.fn(),
+        bulkDecide: vi.fn(),
+        listBatches: vi.fn().mockResolvedValue({ batches: [batch] }),
+        undoBatch: vi.fn().mockResolvedValue({
+          action: 'undo_batch',
+          already_undone: false,
+          batch: {
+            ...batch,
+            status: 'undone',
+            reversible: false,
+            undone_at: '2026-12-07T09:10:00+10:00',
+            undone_by_user_id: 7,
+            undone_by_name: 'Sam Supervisor',
+            undo_reason: 'Need to recheck meal breaks',
+            reverted_count: 1,
+            preserved_count: 1,
+          },
+          summary: { total: 2, reverted: 1, preserved: 1 },
+          results: [
+            { shift_id: '101', outcome: 'reverted', decision_number: 2, review_status: 'pending' },
+            {
+              shift_id: '102',
+              outcome: 'preserved',
+              code: 'newer_decision_exists',
+              message: 'Preserved newer decision (#2: denied) by Rita Reviewer.',
+            },
+          ],
+        }),
       };
 
       render(<TimekeepingShiftReview audience="supervisor" reviewsApi={supervisorApi} />);
       expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
-      expect(screen.queryByTestId('bulk-review-bar')).toBeNull();
+      expect(screen.getByTestId('bulk-review-bar')).toBeTruthy();
+      await waitFor(() => expect(supervisorApi.listBatches).toHaveBeenCalled());
+      expect(await screen.findByText(/Batch #42/)).toBeTruthy();
       expect(screen.queryByText('Locked periods')).toBeNull();
       expect(timekeepingPeriodLocksApi.list).not.toHaveBeenCalled();
+      expect(timekeepingReviewsApi.getWorkspace).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Undo batch' }));
+      const undoDialog = await screen.findByRole('dialog');
+      fireEvent.change(within(undoDialog).getByLabelText('Undo batch reason'), { target: { value: 'Need to recheck meal breaks' } });
+      fireEvent.click(within(undoDialog).getByRole('button', { name: 'Confirm undo' }));
+      expect(await within(undoDialog).findByText('1 returned to pending, 1 preserved.')).toBeTruthy();
+      expect(within(undoDialog).getByText(/Preserved newer decision \(#2: denied\) by Rita Reviewer/)).toBeTruthy();
+      expect(supervisorApi.undoBatch).toHaveBeenCalledWith('42', expect.objectContaining({ reason: 'Need to recheck meal breaks' }));
+    });
+
+    it('never fetches batches unless the queue says they are available, and never lets a bad reply break the page', async () => {
+      const shift = buildShift();
+      const base = {
+        getShiftDetail: vi.fn().mockResolvedValue({ shift }),
+        createDecision: vi.fn(),
+        createCorrection: vi.fn(),
+        attestException: vi.fn(),
+        bulkDecide: vi.fn(),
+        undoBatch: vi.fn(),
+      };
+
+      // Not available (a real company): no request, no panel.
+      const off = { ...base, getWorkspace: vi.fn().mockResolvedValue(buildWorkspace([shift])), listBatches: vi.fn() };
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={off} />);
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+      expect(off.listBatches).not.toHaveBeenCalled();
+      expect(screen.queryByText('Recent approval batches')).toBeNull();
+      cleanup();
+
+      // Available, but the server answers 404 module_switched_off: the queue still renders.
+      const gone = {
+        ...base,
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true }),
+        listBatches: vi.fn().mockRejectedValue(new ApiError('Off', 404, undefined, { code: 'module_switched_off' })),
+      };
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={gone} />);
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+      await waitFor(() => expect(gone.listBatches).toHaveBeenCalled());
+      expect(screen.queryByText('Recent approval batches')).toBeNull();
+      cleanup();
+
+      // Available, but the reply has the wrong shape: still no crash.
+      const odd = {
+        ...base,
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true }),
+        listBatches: vi.fn().mockResolvedValue({ data: [] }),
+      };
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={odd as never} />);
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+      await waitFor(() => expect(odd.listBatches).toHaveBeenCalled());
+      expect(screen.queryByText('Recent approval batches')).toBeNull();
+      cleanup();
+
+      // A list with a null entry (and a good one) renders the good one and never throws.
+      const mixed = {
+        ...base,
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true }),
+        listBatches: vi.fn().mockResolvedValue({
+          batches: [null, { id: '7', saved_count: 2, created_at: '2026-12-07T09:00:00+10:00', finalized_at: null, reason: 'Checked', actor_name: 'Sam', status: 'active', reversible: true }],
+        }),
+      };
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={mixed as never} />);
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+      expect(await screen.findByText(/Batch #7/)).toBeTruthy();
+      cleanup();
+
+      const onlyNull = {
+        ...base,
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true }),
+        listBatches: vi.fn().mockResolvedValue({ batches: [null] }),
+      };
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={onlyNull as never} />);
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+      await waitFor(() => expect(onlyNull.listBatches).toHaveBeenCalled());
+      expect(screen.queryByText('Recent approval batches')).toBeNull();
+    });
+
+    it('reloads the batch list whenever the queue refreshes, and shows batches without Undo when the API cannot undo', async () => {
+      const shift = buildShift();
+      const batch = {
+        id: '9', saved_count: 1, created_at: '2026-12-07T09:00:00+10:00', finalized_at: null, reason: 'Checked', actor_name: 'Sam',
+        status: 'active', reversible: true,
+      };
+      const listOnly = {
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true }),
+        getShiftDetail: vi.fn().mockResolvedValue({ shift }),
+        createDecision: vi.fn(),
+        createCorrection: vi.fn(),
+        attestException: vi.fn(),
+        bulkDecide: vi.fn(),
+        listBatches: vi.fn().mockResolvedValue({ batches: [batch] }),
+      };
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={listOnly as never} />);
+      expect(await screen.findByText(/Batch #9/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Undo batch' })).toBeNull();
+      const before = listOnly.listBatches.mock.calls.length;
+
+      fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
+      await waitFor(() => expect(listOnly.listBatches.mock.calls.length).toBeGreaterThan(before));
+    });
+
+    it('shows the auto-approved badge in the queue and the provenance in the shift details', async () => {
+      const decision = {
+        id: '501',
+        shift_id: '109',
+        decision_number: 1,
+        supersedes_decision_id: null,
+        shift_correction_id: null,
+        target_source_revision: 0,
+        review_group_id: 3,
+        decision_source: 'auto_approval' as const,
+        review_batch_id: null,
+        actor_user_id: null,
+        actor_name: 'System (auto-approval)',
+        review_status: 'approved' as const,
+        overtime_authorization_status: 'not_applicable' as const,
+        compensable_worked_seconds: 14400,
+        reason: 'Automatically approved as an ordinary shift within the 8h limit.',
+        decided_at: '2026-12-05T12:00:00+10:00',
+        metadata: { decision_source: 'auto_approval', auto_approve_max_minutes: 480 },
+      };
+      const autoShift = buildShift({
+        id: '109',
+        current_review_status: 'approved',
+        auto_approved: true,
+        has_exceptions: false,
+        exceptions: [],
+        current_decision: decision,
+        decisions: [decision],
+      });
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([autoShift]));
+      vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift: autoShift, can_correct_locked_time: false });
+
+      render(<TimekeepingShiftReview />);
+      const row = await screen.findByTestId('shift-row-109');
+      expect(within(row).getByText('Auto-approved')).toBeTruthy();
+
+      const dialog = await openDrawerFor('Ana Cruz', 'Details');
+      const callout = within(dialog).getByTestId('shift-auto-approved-callout');
+      expect(callout.textContent).toContain('Approved automatically as an ordinary shift');
+      expect(callout.textContent).toContain('within the 8h limit');
+      expect(within(dialog).getByText(/\(auto-approved\)/)).toBeTruthy();
+      expect(within(dialog).getByText(/By System \(auto-approval\)/)).toBeTruthy();
+    });
+
+    it('shows a batch-undone shift as waiting again and defaults the decision form from the shift, not the undo', async () => {
+      const undo = {
+        id: '502',
+        shift_id: '110',
+        decision_number: 2,
+        supersedes_decision_id: '501',
+        shift_correction_id: null,
+        target_source_revision: 0,
+        review_group_id: 3,
+        decision_source: 'batch_undo' as const,
+        review_batch_id: '42',
+        actor_user_id: 7,
+        actor_name: 'Sam Supervisor',
+        review_status: 'pending' as const,
+        overtime_authorization_status: 'not_applicable' as const,
+        compensable_worked_seconds: 14400,
+        reason: 'Need to recheck meal breaks',
+        decided_at: '2026-12-05T13:00:00+10:00',
+        metadata: { decision_source: 'batch_undo' },
+      };
+      const undone = buildCleanWaitingShift({ id: '110', current_decision: null, decisions: [undo] });
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([undone]));
+      vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift: undone, can_correct_locked_time: false });
+
+      render(<TimekeepingShiftReview />);
+      const row = await screen.findByTestId('shift-row-110');
+      expect(within(row).getByText('Waiting')).toBeTruthy();
+
+      const dialog = await openDrawerFor('Ana Cruz');
+      expect(within(dialog).getByText(/\(undo batch #42\)/)).toBeTruthy();
     });
 
     it('shows auto-closure notice, locked-period acknowledgement, and full timeline inside ShiftFixDrawer', async () => {

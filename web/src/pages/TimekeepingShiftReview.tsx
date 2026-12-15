@@ -4,7 +4,7 @@ import { AlertCircle, BarChart3, Check, ClipboardCheck, Clock, RefreshCw, Slider
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
-import { BulkReviewDialog, PeriodLocksPanel } from '@/components/timekeeping/ShiftReviewExtras';
+import { BulkReviewDialog, PeriodLocksPanel, ReviewBatchesPanel } from '@/components/timekeeping/ShiftReviewExtras';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -72,10 +72,13 @@ import {
   workerInitials,
 } from './timekeeping-review/review-formatters';
 
+/** Bulk review and reversible batches are optional on a custom reviews API; the page hides what it lacks. */
+type ReviewBatchApiKey = 'bulkDecide' | 'listBatches' | 'undoBatch';
+
 interface TimekeepingShiftReviewProps {
   /** A company-scoped time supervisor (#874) reviews through /supervisor and never records employer attestations. */
   audience?: 'staff' | 'supervisor' | 'client';
-  reviewsApi?: Omit<TimekeepingReviewsApi, 'bulkDecide'> & Partial<Pick<TimekeepingReviewsApi, 'bulkDecide'>>;
+  reviewsApi?: Omit<TimekeepingReviewsApi, ReviewBatchApiKey> & Partial<Pick<TimekeepingReviewsApi, ReviewBatchApiKey>>;
   exportsApi?: TimekeepingWorkforceExportsApi;
   /** The active cutoff and its notice (#879); hidden while the company's cutoff switch is off and in the client portal. */
   cutoffApi?: TimekeepingCutoffApi;
@@ -223,6 +226,8 @@ function TimekeepingShiftReviewContent({
   initialFlag,
 }: TimekeepingShiftReviewContentProps) {
   const canAttest = audience !== 'supervisor';
+  // Period locks and employer attestations stay staff-only; every audience can bulk review and undo approval batches (p3.09).
+  const canBulkReview = typeof reviewsApi.bulkDecide === 'function';
   const showReportTab = audience !== 'supervisor';
   const [workspace, setWorkspace] = useState<TimekeepingReviewWorkspace | null>(null);
   const [selectedShift, setSelectedShift] = useState<TimekeepingShiftReviewItem | null>(null);
@@ -269,6 +274,7 @@ function TimekeepingShiftReviewContent({
   // Bulk review & locked-period state (p2.09 + p1.18c)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkStatus, setBulkStatus] = useState<'approved' | 'needs_correction' | null>(null);
+  const [batchesRefreshToken, setBatchesRefreshToken] = useState(0);
   const [canCorrectLocked, setCanCorrectLocked] = useState(false);
   const [lockAcknowledged, setLockAcknowledged] = useState(false);
   const [periodLockDialogOpen, setPeriodLockDialogOpen] = useState(false);
@@ -367,8 +373,11 @@ function TimekeepingShiftReviewContent({
   });
 
   const hydrateFormsFromShift = useCallback((shift: TimekeepingShiftReviewItem) => {
+    const currentStatus = shift.current_decision?.review_status;
     setDecisionStatus(
-      shift.current_decision?.review_status ?? (shift.status === 'completed' ? 'approved' : 'needs_correction'),
+      currentStatus && currentStatus !== 'pending'
+        ? currentStatus
+        : (shift.status === 'completed' ? 'approved' : 'needs_correction'),
     );
     setOtStatus(
       shift.current_decision?.overtime_authorization_status
@@ -421,6 +430,9 @@ function TimekeepingShiftReviewContent({
       if (silent && (drawerDraftRef.current.open || savingRef.current || approvingIdsRef.current.size > 0)) return;
       const shifts = Array.isArray(data?.shifts) ? data.shifts : [];
       setWorkspace(data);
+      // The batch panel follows every accepted refresh (Refresh button, 30 s poll, filters); its own
+      // sequence check drops an older reply.
+      setBatchesRefreshToken((token) => token + 1);
       setCanCorrectLocked(data?.can_correct_locked_time === true);
       // Keep selected shift IDs across refreshes, pruning only shifts that disappeared or stopped being eligible.
       setSelectedIds((current) => {
@@ -1632,8 +1644,8 @@ function TimekeepingShiftReviewContent({
             </CardContent>
           </Card>
 
-          {/* Bulk Review bar (p1.18c + p2.09; always rendered for staff so selection never jumps layout) */}
-          {canAttest && (
+          {/* Bulk Review bar (p1.18c + p2.09 + p3.09; always rendered so selection never jumps layout) */}
+          {canBulkReview && (
             <div className="min-w-0 rounded-2xl border border-neutral-200 bg-white px-3.5 py-2.5">
               <div
                 data-scroll-row
@@ -1692,6 +1704,13 @@ function TimekeepingShiftReviewContent({
               </div>
             </div>
           )}
+
+          <ReviewBatchesPanel
+            enabled={workspace.review_batches_available === true}
+            reviewsApi={reviewsApi}
+            refreshToken={batchesRefreshToken}
+            onUndone={() => void loadWorkspace({ preserveSelection: true })}
+          />
 
           {/* Shift Queue List */}
           <section aria-label="Shifts list" className="space-y-3">
@@ -1764,7 +1783,7 @@ function TimekeepingShiftReviewContent({
                         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                           {/* Worker + Time Summary */}
                           <div className="flex min-w-0 flex-1 items-start gap-3">
-                            {canAttest && (
+                            {canBulkReview && (
                               <input
                                 type="checkbox"
                                 className="mt-2.5 h-4 w-4 shrink-0"
@@ -1838,6 +1857,7 @@ function TimekeepingShiftReviewContent({
                                 {shift.period_lock && <Badge variant="outline">Locked period</Badge>}
                                 {shift.hours_alert?.triggered && <Badge variant="warning">Hours alert</Badge>}
                                 {(shift.work_category?.switches.length ?? 0) > 0 && <Badge variant="outline">Switched work</Badge>}
+                                {shift.auto_approved && <Badge variant="info">Auto-approved</Badge>}
                                 {shift.effective.corrected && <Badge variant="outline">Edited</Badge>}
                                 {shift.self_review_blocked && <Badge variant="outline">Own shift</Badge>}
                                 {shift.location_flagged && <Badge variant="warning">Location check</Badge>}
@@ -2049,7 +2069,7 @@ function TimekeepingShiftReviewContent({
         isMutationBlocked={isMutationBlocked}
       />
 
-      {canAttest && (
+      {canBulkReview && (
         <BulkReviewDialog
           open={bulkStatus !== null}
           status={bulkStatus ?? 'approved'}
@@ -2059,6 +2079,7 @@ function TimekeepingShiftReviewContent({
             setBulkStatus(null);
             if (changed) {
               setSelectedIds(new Set());
+              setBatchesRefreshToken((token) => token + 1);
               void loadWorkspace({ preserveSelection: true });
             }
           }}
