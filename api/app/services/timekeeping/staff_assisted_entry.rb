@@ -110,6 +110,7 @@ module Timekeeping
 
         Timekeeping::PeriodLocks.assert_unlocked!(company_id: ctx[:company].id, from: PayrollBusinessClock.date_for(parsed_in),
           to: PayrollBusinessClock.date_for(parsed_out), error_class: ConflictError)
+        refuse_fenced_dates!(ctx, [ parsed_in, parsed_out ].map { |at| PayrollBusinessClock.date_for(at) }, kind: :open)
         refused_action = validate_refused_action!(ctx, refused_id, clocked_in_at: parsed_in)
 
         overlapping = ctx[:subject].shifts.where(company_id: ctx[:company].id)
@@ -172,6 +173,7 @@ module Timekeeping
         calendar = resolve_calendar(ctx[:company].id, parsed_in)
         Timekeeping::PeriodLocks.assert_unlocked!(company_id: ctx[:company].id, from: calendar[:work_date], to: [ calendar[:work_date], PayrollBusinessClock.today ].max,
           error_class: ConflictError)
+        refuse_fenced_dates!(ctx, [ calendar[:work_date], PayrollBusinessClock.date_for(parsed_in) ], kind: :open)
 
         subject_shifts = ctx[:subject].shifts.where(company_id: ctx[:company].id)
         if (active = subject_shifts.active.first)
@@ -239,6 +241,7 @@ module Timekeeping
         end
         out_date = PayrollBusinessClock.date_for(parsed_out)
         Timekeeping::PeriodLocks.assert_unlocked!(company_id: ctx[:company].id, from: shift.clock_in_work_date, to: out_date, error_class: ConflictError)
+        refuse_fenced_dates!(ctx, [ shift.clock_in_work_date, out_date ], kind: :close)
         if (overlapping = Timekeeping::ShiftClosure.overlapping_shift(shift, parsed_out))
           raise ConflictError.new("overlapping_shift", "This clock-out overlaps a shift the worker already has. Correct that shift in review instead.",
             details: accessible_shift_details(ctx, overlapping))
@@ -297,6 +300,7 @@ module Timekeeping
         end
 
         raise ValidationError.new("future_switch_time", "A switch can't be in the future.") if parsed_at > Time.current.floor(6)
+        refuse_fenced_dates!(ctx, [ shift.clock_in_work_date, PayrollBusinessClock.date_for(parsed_at) ], kind: :open)
 
         row = Timekeeping::CategorySwitches.record!(
           company: ctx[:company], subject: ctx[:subject], shift: shift, employee: ctx[:employee], work_category_id: requested_category,
@@ -325,6 +329,17 @@ module Timekeeping
         "switch" => Timekeeping::CategorySwitches.serialize_switch(row, fresh.timezone),
         "work_category" => Timekeeping::CategorySwitches.payload(fresh, now: Time.current)
       }
+    end
+
+    # The dated period ownership fence (p3.16, #889): a staff-recorded entry
+    # is a native write like a worker's own punch, so it opens only for dates
+    # native timekeeping owns right now (a rollback lets a clock-out drain an
+    # open native shift). The Company FOR SHARE lock from with_locked_context
+    # orders this against a first fence row. A company without a fence is
+    # untouched.
+    def refuse_fenced_dates!(ctx, work_dates, kind:)
+      block = Timekeeping::PeriodOwnershipFence.native_block(company: ctx[:company].id, work_dates: work_dates.compact.uniq, kind: kind)
+      raise ConflictError.new(block.code, block.message, details: block.details) if block
     end
 
     def refuse_impersonation!(impersonated)

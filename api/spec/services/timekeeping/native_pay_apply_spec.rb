@@ -246,10 +246,19 @@ RSpec.describe Timekeeping::NativePayApply do
     %w[legacy_only activating_native rolling_back_to_legacy].each do |state|
       it "refuses Payroll time while the fence says #{state}" do
         period
+        digest = TenantScope.with_company(company.id) { project_native_time!(company, admin, period).dig("manifest", "manifest_digest") }
         reads = stub_ownership_fence!(state)
         expect(described_class.availability(period)).to include("enabled" => false, "reason" => "ownership_fence_not_native")
+        # The p3.16 fence also closes the hours projection itself, except
+        # while a rollback lets native periods drain.
+        if state == "rolling_back_to_legacy"
+          expect { project_native_time!(company, admin, period) }.not_to raise_error
+        else
+          expect { project_native_time!(company, admin, period) }
+            .to raise_error(Timekeeping::ShiftReview::ConflictError) { |e| expect(e.code).to eq(Timekeeping::PeriodOwnershipFence::BLOCKED_CODE) }
+        end
 
-        error = apply_error(period)
+        error = apply_error(period, digest: digest)
         expect([ error.code, error.status ]).to eq([ "ownership_fence_not_native", :conflict ])
         expect(items(period)).to be_empty
         expect(applications(period)).to be_empty
@@ -266,6 +275,44 @@ RSpec.describe Timekeeping::NativePayApply do
       expect(result.replayed).to be(false)
       expect(items(period).map(&:hours_source_key)).to eq([ "payroll_time" ])
       expect(reads.last).to eq([ company.id, "FOR SHARE" ])
+    end
+
+    describe "dated ownership under a native_active fence" do
+      def read_only_preview(period)
+        TenantScope.with_company(company.id) do
+          Timekeeping::NativeHoursWorksheetPreview.new.preview(company: company, actor: admin, pay_period_id: period.id,
+            persist: false, request_method: "GET", action_name: "show")
+        end
+      end
+
+      {
+        "a legacy period (it ends before the date)" => NativeTimePayFixture::PERIOD_END + 1,
+        "a period spanning the date" => NativeTimePayFixture::PERIOD_START + 3
+      }.each do |label, effective_on|
+        it "refuses #{label}, in apply and in the read-only preview apply uses" do
+          period
+          digest = TenantScope.with_company(company.id) { project_native_time!(company, admin, period).dig("manifest", "manifest_digest") }
+          stub_ownership_fence!("native_active", effective_on: effective_on)
+
+          expect(described_class.availability(period)).to include("enabled" => false, "reason" => "period_not_native_owned")
+          expect { read_only_preview(period) }
+            .to raise_error(Timekeeping::ShiftReview::ConflictError) { |e| expect(e.code).to eq(Timekeeping::PeriodOwnershipFence::BLOCKED_CODE) }
+          error = apply_error(period, digest: digest)
+          expect([ error.code, error.status ]).to eq([ "period_not_native_owned", :conflict ])
+          expect(items(period)).to be_empty
+          expect(applications(period)).to be_empty
+        end
+      end
+
+      it "applies a native period that starts on the date" do
+        period
+        stub_ownership_fence!("native_active", effective_on: NativeTimePayFixture::PERIOD_START)
+
+        expect(described_class.availability(period)).to include("enabled" => true)
+        expect(read_only_preview(period).dig("manifest", "manifest_digest")).to be_present
+        expect(apply_native_time!(period, admin).replayed).to be(false)
+        expect(items(period).map(&:hours_source_key)).to eq([ "payroll_time" ])
+      end
     end
 
     it "re-reads the fence under the apply's locks and refuses an ownership change since the availability check" do

@@ -61,7 +61,8 @@ module Timekeeping
       company.demo? || (company.active? && company.operating?)
     end
 
-    # Locks Organization (FOR SHARE) -> Company (FOR SHARE) -> the open
+    # Locks Organization (FOR SHARE) -> Company (FOR SHARE by default;
+    # company_lock: raises it, e.g. FOR NO KEY UPDATE) -> the open
     # phone clock and cutoff switches (FOR SHARE), the same order
     # ModuleSwitch#transition uses, so a switch-off waits for this to finish.
     # Company FOR SHARE (not FOR KEY SHARE) also makes a status or operating

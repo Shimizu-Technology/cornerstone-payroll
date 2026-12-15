@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261208100010_create_timekeeping_period_ownership_fences")
+require Rails.root.join("db/migrate/20261215090000_create_timekeeping_period_ownership_fences")
 require Rails.root.join("db/migrate/20261215110000_create_timekeeping_handoff_rehearsals")
 
 # p3.16 (#889): the fence tables reverse cleanly while empty, refuse to roll

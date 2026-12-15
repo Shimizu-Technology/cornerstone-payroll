@@ -119,10 +119,10 @@ module Timekeeping
         # After authorization, so an unauthorized caller never learns the
         # fence state, and so the fence row (FOR SHARE) is taken after the
         # User lock: the same User -> Fence order the handshake transitions use.
-        if persist
-          block = Timekeeping::PeriodOwnershipFence.native_period_block(pay_period: pay_period)
-          raise Timekeeping::ShiftReview::ConflictError.new(block.code, block.message, details: block.details) if block
-        end
+        # Read-only previews too (persist: false is what NativePayApply uses),
+        # so a legacy or boundary-spanning period never reaches pay.
+        block = Timekeeping::PeriodOwnershipFence.native_period_block(pay_period: pay_period)
+        raise Timekeeping::ShiftReview::ConflictError.new(block.code, block.message, details: block.details) if block
 
         locked_subjects = if probed_subject_ids.any?
           TimekeepingClockSubject.where(company_id: locked_company.id, id: probed_subject_ids)

@@ -170,6 +170,44 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
     end
   end
 
+  describe "a real company and PAYROLL_PERIOD_OWNERSHIP_FENCE_ENABLED" do
+    let!(:aire_client) { create(:company, organization: organization, name: "AIRE Client", subdomain_slug: "aire-fence-co", payroll_environment: "live") }
+    let!(:aire_source) do
+      create(:time_tracking_source, company: aire_client, source_type: "aire_services", cutoff_enforcement_starts_on: Date.new(2026, 10, 1))
+    end
+
+    def env_gate(value)
+      allow(ENV).to receive(:[]).and_call_original
+      allow(ENV).to receive(:[]).with(Timekeeping::PeriodOwnershipFence::REAL_COMPANY_ENV_KEY).and_return(value)
+    end
+
+    it "is 404 for a real company with an AIRE source while the variable is unset" do
+      env_gate(nil)
+      get base, headers: staff_headers(org_admin, target: aire_client)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+      begin_activation_for(aire_client)
+      expect(response).to have_http_status(:not_found)
+      expect(fence_row(aire_client)).to be_nil
+    end
+
+    it "opens the source-bound handoff to that company once it is \"true\", with Phone clock still off" do
+      env_gate("true")
+      get base, headers: staff_headers(org_admin, target: aire_client)
+      expect(response).to have_http_status(:ok), response.body
+      begin_activation_for(aire_client)
+      expect(response).to have_http_status(:created), response.body
+      expect(fence_row(aire_client)).to have_attributes(state: "activating_native", time_tracking_source_id: aire_source.id)
+      # Every other step still needs Phone clock and cutoff controls on.
+      step("begin_rollback", target: aire_client, expected_generation: 1)
+      expect(response).to have_http_status(:not_found)
+    end
+
+    def begin_activation_for(target)
+      step("begin_activation", target: target, native_effective_on: effective_on, expected_generation: 0)
+    end
+  end
+
   describe "the handshake" do
     it "activates native timekeeping end to end and audits every transition" do
       begin_activation
@@ -495,6 +533,38 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
         expect(TenantScope.with_company(company.id) { TimekeepingShift.find(shift_id).status }).to eq("working")
       end
 
+      it "checks a delayed punch's backdated time, not its arrival, so a post-midnight delivery can't open a legacy-dated shift" do
+        travel_to(guam.local(2026, 12, 15, 23, 59, 0))
+        device_token, session_token = kiosk_session!
+        force_fence!(company, org_admin, state: "native_active")
+
+        # Arrives on the 16th (native) but was counted 60 s earlier, so it is recorded on the 15th (legacy).
+        travel_to(guam.local(2026, 12, 16, 0, 0, 30))
+        kiosk_post("/api/v1/kiosk/clock/in", device_token, { action_key: "pof-kiosk-delayed-in", queued_ms: 60_000 }, session_token: session_token)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq("period_ownership_fence_blocked")
+        expect(TenantScope.with_company(company.id) { TimekeepingShift.where(company_id: company.id).count }).to eq(0)
+
+        # The same punch counted on time is recorded on the 16th and opens.
+        kiosk_post("/api/v1/kiosk/clock/in", device_token, { action_key: "pof-kiosk-ontime-in" }, session_token: session_token)
+        expect(response).to have_http_status(:created), response.body
+      end
+
+      it "refuses to undo a punch on a shift whose own work date the native writer no longer owns" do
+        travel_to(guam.local(2026, 12, 15, 23, 59, 50))
+        device_token, session_token = kiosk_session!
+        kiosk_post("/api/v1/kiosk/clock/in", device_token, { action_key: "pof-kiosk-undo-in" }, session_token: session_token)
+        expect(response).to have_http_status(:created), response.body
+        shift_id = response.parsed_body.dig("shift", "id")
+
+        force_fence!(company, org_admin, state: "native_active")
+        travel_to(guam.local(2026, 12, 16, 0, 0, 5))
+        kiosk_post("/api/v1/kiosk/actions/pof-kiosk-undo-in/undo", device_token, {}, session_token: session_token)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq("period_ownership_fence_blocked")
+        expect(TenantScope.with_company(company.id) { TimekeepingShift.find(shift_id).undone? }).to be(false)
+      end
+
       it "follows the same fence as the phone: closed from the boundary until verified, open once active" do
         at(16)
         device_token, session_token = kiosk_session!
@@ -541,9 +611,11 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
         post "/api/v1/admin/pay_periods/#{native_period.id}/native_hours_preview", params: {}.to_json, headers: staff_headers(org_admin)
         expect(response).to have_http_status(:conflict), response.body
         expect(response.parsed_body["code"]).to eq("period_ownership_fence_blocked")
-        # A read-only preview is not a write.
+        # The read-only preview is refused too: Payroll time apply reads it,
+        # so it must never show hours for a period native doesn't own.
         get "/api/v1/admin/pay_periods/#{native_period.id}/native_hours_preview", headers: staff_headers(org_admin)
-        expect(response).not_to have_http_status(:conflict)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq("period_ownership_fence_blocked")
       end
 
       it "answers an unauthorized caller 403, never a 409 that discloses the fence state" do

@@ -1631,6 +1631,7 @@ module Timekeeping
         end
 
         occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee)))
+        refuse_fenced_punch!(employee, occurred_at, kind: :open)
         calendar = resolve_calendar(locked_company.id, occurred_at)
         Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: calendar[:work_date], to: calendar[:work_date],
           error_class: ConflictError)
@@ -1766,6 +1767,7 @@ module Timekeeping
           .lock("FOR UPDATE")
           .first
         occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee, kind: :close, shift: shift)))
+        refuse_fenced_punch!(employee, occurred_at, kind: :close, shift: shift)
         if shift
           Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: shift.clock_in_work_date,
             to: [ shift.clock_in_work_date, PayrollBusinessClock.date_for(occurred_at) ].max, error_class: ConflictError)
@@ -1930,7 +1932,8 @@ module Timekeeping
           .active
           .lock("FOR UPDATE")
           .first
-        occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee)))
+        occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee, shift: shift)))
+        refuse_fenced_punch!(employee, occurred_at, kind: :open, shift: shift)
         reject = lambda do |code, message|
           record_rejected_outcome!(
             action_type: "break_start",
@@ -2139,7 +2142,8 @@ module Timekeeping
           .active
           .lock("FOR UPDATE")
           .first
-        occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee)))
+        occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee, kind: :close, shift: shift)))
+        refuse_fenced_punch!(employee, occurred_at, kind: :close, shift: shift)
         reject = lambda do |code, message, details = nil|
           record_rejected_outcome!(
             action_type: "break_end",
@@ -2580,7 +2584,9 @@ module Timekeeping
           end
         end
 
-        now = recheck.call(capture_punch_at!(employee))
+        # Undo rewrites the original shift, so its own work dates must still
+        # be ones the native writer owns.
+        now = recheck.call(capture_punch_at!(employee, shift: shift))
         calendar = resolve_calendar(locked_company.id, now)
         policy = PolicySettings.for(locked_company)
         settings = KioskSettings.for(locked_company)
@@ -3840,15 +3846,20 @@ module Timekeeping
         raise ForbiddenError.new("worker_ineligible", "You are not authorized to clock in or out.")
       end
 
-      # The dated period ownership fence (p3.16, #889): native writes for a
-      # date open only once the handoff is verified.
-      block = Timekeeping::PeriodOwnershipFence.native_block(
-        company: employee.company_id,
-        work_dates: [ PayrollBusinessClock.date_for(occurred_at), shift&.clock_in_work_date ].compact.uniq, kind: kind
-      )
-      raise ConflictError.new(block.code, block.message, details: block.details) if block
-
+      refuse_fenced_punch!(employee, occurred_at, kind: kind, shift: shift)
       occurred_at
+    end
+
+    # The dated period ownership fence (p3.16, #889): native writes for a
+    # date open only once the handoff is verified. Checked on arrival, and
+    # again on the recorded time once a delayed punch is backdated
+    # (KioskDelivery.recorded_at), since a punch that arrives just after
+    # midnight can be recorded on the day before. The shift's own Guam work
+    # dates count too.
+    def refuse_fenced_punch!(employee, at, kind:, shift: nil)
+      work_dates = [ PayrollBusinessClock.date_for(at), shift&.clock_in_work_date, shift&.clock_out_work_date ]
+      block = Timekeeping::PeriodOwnershipFence.native_block(company: employee.company_id, work_dates: work_dates.compact.uniq, kind: kind)
+      raise ConflictError.new(block.code, block.message, details: block.details) if block
     end
 
     def invalid_credentials_error

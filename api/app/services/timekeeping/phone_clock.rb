@@ -404,7 +404,7 @@ module Timekeeping
         shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id).active.lock("FOR UPDATE").first
         raise ConflictError.new("not_clocked_in", "You are not currently clocked in.") unless shift
 
-        switched_at = capture_punch_at!(fresh_employee)
+        switched_at = capture_punch_at!(fresh_employee, shift: shift)
         row = Timekeeping::CategorySwitches.record!(
           company: locked_company, subject: subject, shift: shift, employee: fresh_employee, work_category_id: requested_category,
           at: switched_at, channel: "phone", actor: fresh_user, link: fresh_link, key: key, fingerprint: fingerprint,
@@ -1268,8 +1268,7 @@ module Timekeeping
         if kind == "outage_shift"
           refuse_locked_period!(locked_company.id, nil, parsed_out_at, from_instant: parsed_in_at)
         else
-          recovering = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id).find_by(id: requested_shift_id)
-          refuse_locked_period!(locked_company.id, recovering, parsed_out_at)
+          refuse_locked_period!(locked_company.id, recovered_shift, parsed_out_at)
         end
         if parsed_out_at > now
           raise ValidationError.new("future_recovery_time", "Recovered clock-out time cannot be in the future.")

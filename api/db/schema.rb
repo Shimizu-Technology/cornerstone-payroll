@@ -9840,18 +9840,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_110000) do
     t.jsonb "native_inventory", default: {}, null: false
     t.text "reason", null: false
     t.datetime "created_at", null: false
-    t.index ["actor_user_id"], name: "idx_tk_pofe_actor"
-    t.index ["company_id", "request_id"], name: "idx_tk_pofe_request", unique: true
-    t.index ["fence_id", "created_at"], name: "idx_tk_pofe_fence_time"
+    t.index [ "actor_user_id" ], name: "idx_tk_pofe_actor"
+    t.index [ "company_id", "request_id" ], name: "idx_tk_pofe_request", unique: true
+    t.index [ "fence_id", "created_at" ], name: "idx_tk_pofe_fence_time"
     t.check_constraint "(outcome::text = 'refused'::text) = (refusal_code IS NOT NULL)", name: "tk_pofe_refusal_check"
     t.check_constraint "activation_generation >= 0", name: "tk_pofe_generation_check"
     t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_pofe_reason_check"
-    t.check_constraint "event_type::text = ANY (ARRAY['activation_begun'::character varying::text, 'activation_completed'::character varying::text, 'activation_refused'::character varying::text, 'rollback_begun'::character varying::text, 'rollback_completed'::character varying::text, 'rollback_refused'::character varying::text, 'stale_generation_rejected'::character varying::text])", name: "tk_pofe_type_check"
-    t.check_constraint "from_state::text = ANY (ARRAY['legacy_only'::character varying::text, 'activating_native'::character varying::text, 'native_active'::character varying::text, 'rolling_back_to_legacy'::character varying::text])", name: "tk_pofe_from_check"
-    t.check_constraint "outcome::text = ANY (ARRAY['applied'::character varying::text, 'refused'::character varying::text])", name: "tk_pofe_outcome_check"
+    t.check_constraint "event_type::text = ANY (ARRAY['activation_begun'::character varying, 'activation_completed'::character varying, 'activation_refused'::character varying, 'rollback_begun'::character varying, 'rollback_completed'::character varying, 'rollback_refused'::character varying, 'stale_generation_rejected'::character varying]::text[])", name: "tk_pofe_type_check"
+    t.check_constraint "from_state::text = ANY (ARRAY['legacy_only'::character varying, 'activating_native'::character varying, 'native_active'::character varying, 'rolling_back_to_legacy'::character varying]::text[])", name: "tk_pofe_from_check"
+    t.check_constraint "outcome::text = ANY (ARRAY['applied'::character varying, 'refused'::character varying]::text[])", name: "tk_pofe_outcome_check"
     t.check_constraint "proof_checksum IS NULL OR proof_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "tk_pofe_checksum_check"
     t.check_constraint "request_id::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text", name: "tk_pofe_request_check"
-    t.check_constraint "to_state::text = ANY (ARRAY['legacy_only'::character varying::text, 'activating_native'::character varying::text, 'native_active'::character varying::text, 'rolling_back_to_legacy'::character varying::text])", name: "tk_pofe_to_check"
+    t.check_constraint "to_state::text = ANY (ARRAY['legacy_only'::character varying, 'activating_native'::character varying, 'native_active'::character varying, 'rolling_back_to_legacy'::character varying]::text[])", name: "tk_pofe_to_check"
   end
 
   create_table "timekeeping_period_ownership_fences", force: :cascade do |t|
@@ -9873,18 +9873,18 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_110000) do
     t.integer "lock_version", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index ["company_id"], name: "idx_tk_pof_company", unique: true
-    t.index ["id", "company_id"], name: "idx_tk_pof_tenant_key", unique: true
-    t.index ["time_tracking_source_id", "company_id"], name: "idx_tk_pof_source", where: "(time_tracking_source_id IS NOT NULL)"
-    t.index ["updated_by_user_id"], name: "idx_tk_pof_updated_by"
+    t.index [ "company_id" ], name: "idx_tk_pof_company", unique: true
+    t.index [ "id", "company_id" ], name: "idx_tk_pof_tenant_key", unique: true
+    t.index [ "time_tracking_source_id", "company_id" ], name: "idx_tk_pof_source", where: "(time_tracking_source_id IS NOT NULL)"
+    t.index [ "updated_by_user_id" ], name: "idx_tk_pof_updated_by"
     t.check_constraint "activation_generation >= 0", name: "tk_pof_generation_check"
     t.check_constraint "external_fence_checksum IS NULL OR external_fence_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "tk_pof_checksum_check"
     t.check_constraint "external_source_key IS NULL OR external_source_key::text ~ '^[a-z][a-z0-9_]{0,63}$'::text", name: "tk_pof_source_key_check"
     t.check_constraint "external_source_key IS NULL OR time_tracking_source_id IS NOT NULL", name: "tk_pof_source_pair_check"
     t.check_constraint "fence_nonce IS NULL OR fence_nonce::text ~ '^[0-9a-f]{32,64}$'::text", name: "tk_pof_nonce_check"
-    t.check_constraint "state::text <> 'native_active'::text OR external_fenced_at IS NOT NULL AND external_fence_checksum IS NOT NULL AND external_in_flight_accounted_at IS NOT NULL AND native_in_flight_accounted_at IS NOT NULL AND activated_at IS NOT NULL", name: "tk_pof_native_active_proof_check"
-    t.check_constraint "state::text = 'legacy_only'::text OR activation_generation >= 1", name: "tk_pof_generation_started_check"
-    t.check_constraint "state::text = ANY (ARRAY['legacy_only'::character varying::text, 'activating_native'::character varying::text, 'native_active'::character varying::text, 'rolling_back_to_legacy'::character varying::text])", name: "tk_pof_state_check"
+    t.check_constraint "state IS NOT NULL AND (state::text = 'legacy_only'::text OR activation_generation IS NOT NULL AND activation_generation >= 1)", name: "tk_pof_generation_started_check"
+    t.check_constraint "state IS NOT NULL AND state::text <> 'native_active'::text OR external_fenced_at IS NOT NULL AND external_fence_checksum IS NOT NULL AND external_in_flight_accounted_at IS NOT NULL AND native_in_flight_accounted_at IS NOT NULL AND activated_at IS NOT NULL", name: "tk_pof_native_active_proof_check"
+    t.check_constraint "state::text = ANY (ARRAY['legacy_only'::character varying, 'activating_native'::character varying, 'native_active'::character varying, 'rolling_back_to_legacy'::character varying]::text[])", name: "tk_pof_state_check"
   end
 
   create_table "timekeeping_policy_settings", force: :cascade do |t|
@@ -12747,12 +12747,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_110000) do
   add_foreign_key "timekeeping_period_locks", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_period_locks", "users", column: "locked_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_period_locks", "users", column: "unlocked_by_user_id", on_delete: :restrict
-  add_foreign_key "timekeeping_period_ownership_fence_events", "companies", on_delete: :restrict
-  add_foreign_key "timekeeping_period_ownership_fence_events", "timekeeping_period_ownership_fences", column: ["fence_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_pofe_fence", on_delete: :restrict
-  add_foreign_key "timekeeping_period_ownership_fence_events", "users", column: "actor_user_id", on_delete: :restrict
-  add_foreign_key "timekeeping_period_ownership_fences", "companies", on_delete: :restrict
-  add_foreign_key "timekeeping_period_ownership_fences", "time_tracking_sources", column: ["time_tracking_source_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_pof_source", on_delete: :restrict
-  add_foreign_key "timekeeping_period_ownership_fences", "users", column: "updated_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fence_events", "companies", name: "fk_tk_pofe_company", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fence_events", "timekeeping_period_ownership_fences", column: [ "fence_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_pofe_fence", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fence_events", "users", column: "actor_user_id", name: "fk_tk_pofe_actor", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fences", "companies", name: "fk_tk_pof_company", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fences", "time_tracking_sources", column: [ "time_tracking_source_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_pof_source", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fences", "users", column: "updated_by_user_id", name: "fk_tk_pof_updated_by", on_delete: :restrict
   add_foreign_key "timekeeping_policy_settings", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_policy_settings", "users", column: "kiosk_wording_approved_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_policy_settings", "users", column: "updated_by_user_id", on_delete: :restrict

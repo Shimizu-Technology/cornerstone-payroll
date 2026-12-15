@@ -2,7 +2,22 @@
 
 Phase 3 slice `p3.16`, issue #889 (Payroll side). This is how a company hands its pay periods from the legacy external time source (AIRE) to native Payroll timekeeping on a date, with **neither** writer able to claim a period the other owns, even if the handoff stops halfway. The companion `aire-services` change implements the external half of this contract and must match the JSON below exactly.
 
-The feature is dark. Every endpoint returns 404 unless the company is a demo company with `timekeeping.phone_clock` and `timekeeping.cutoff_controls` switched on. A company with no fence row is unchanged: every guard returns before it looks at anything else.
+The feature is dark. Every endpoint returns 404 unless the company is open to it and has `timekeeping.phone_clock` and `timekeeping.cutoff_controls` switched on. Open means a live demo company, or an active real company running live payroll while the environment variable `PAYROLL_PERIOD_OWNERSHIP_FENCE_ENABLED` is `true` (the same name and meaning `aire-services` uses). Unset or anything else keeps every real company dark; only an approved cutover or an isolated rehearsal sets it. Practice copies and inactive organizations are never open. A company with no fence row is unchanged: every guard returns before it looks at anything else.
+
+The one exception is the single-clock case below: `GET` (show and inventory) and `begin_activation` also open for an open company whose active external time source keeps Phone clock off.
+
+## Single clock (Phone clock switch)
+
+`ModuleSwitch.single_clock_conflict?` keeps Phone clock off while a company has an active external time source, so workers can't clock in two systems. A fence bound to that source is the one way past it:
+
+| Company | Phone clock may turn on |
+|---|---|
+| No active external source | yes |
+| Active source, no fence row | no (unfenced overlap) |
+| Active source, fence row not bound to it, or a second active source the fence doesn't bind | no |
+| Every active source bound by the fence, in any state | yes: each work date has exactly one writer (table above) |
+
+The AIRE to native handoff therefore runs in this order: `begin_activation` with Phone clock off (it runs under the Organization, Company `FOR NO KEY UPDATE` and Phone clock family advisory locks, so a concurrent turn-on waits and then sees the bound fence), then turn on Phone clock and cutoff controls (native dates stay closed while `activating_native`), then `complete_activation`. Every other step needs both switches on. Fence rows are never deleted, and a source can't be connected or reactivated while Phone clock is on, so the bound set can't grow behind the check.
 
 ## Ownership by date
 
@@ -28,7 +43,7 @@ legacy_only ──begin_activation──▶ activating_native ──complete_act
 
 `activation_generation` rises by exactly one on every `begin_*` step and never otherwise. The database enforces the transitions, the generation rule, a fixed effective date outside `legacy_only`, and the proof columns `native_active` needs (a trigger plus check constraints), not only application code.
 
-| State | Native clock writes (phone, kiosk, cutoff, hours projection) | External writes (calendar, import, finalizer, batch) |
+| State | Native writes (phone, kiosk incl. backdated deliveries and undo, staff-assisted entries, time-only entries, work lines incl. reviewer corrections and approvals, cutoff, hours preview and projection, Payroll time apply) | External writes (calendar, import, finalizer, batch) |
 |---|---|---|
 | no fence row | untouched | untouched |
 | `legacy_only` | closed for every date and period | open |
@@ -171,7 +186,7 @@ A precreated Payroll draft for a native-owned period cannot be claimed by an ext
 
 Import preview, batch preview and exact-line correction confirm re-check inside their own write transaction (the exact-line check after the User lock), because the first check holds no lock across the external fetch. Authorization always comes before the fence check, so a caller who may not act sees `403`, never fence state.
 
-Writers take the fence row `FOR SHARE` inside their own transaction; transitions take it `FOR UPDATE` under the Organization → Company → switch lock chain. A transition therefore waits for in-flight writes, and a write that starts afterwards sees the new state. The row keeps fencing if a switch is later turned off.
+Writers take the fence row `FOR SHARE` inside their own transaction; transitions take it `FOR UPDATE` under the Organization → Company → switch lock chain. The AIRE finalizer receiver also takes Organization and Company `FOR SHARE` first, so it serializes with the Company `FOR NO KEY UPDATE` a first `begin_activation` holds while no fence row exists yet. Payroll time apply and the hours preview also follow dated ownership: under `native_active` only periods starting on or after `native_effective_on` pay. Rollback inventory counts every effective worked date of a shift (raw clock-in and clock-out dates and its latest correction), so an overnight shift can't slip between periods. A transition therefore waits for in-flight writes, and a write that starts afterwards sees the new state. The row keeps fencing if a switch is later turned off.
 
 ## Storage
 
@@ -180,7 +195,7 @@ Writers take the fence row `FOR SHARE` inside their own transaction; transitions
 | `timekeeping_period_ownership_fences` | One per company | State machine above; never deleted or truncated |
 | `timekeeping_period_ownership_fence_events` | One per transition, refusal and stale retry (`request_id` unique per company) | Append-only |
 
-Both carry `company_id NOT NULL`, forced company RLS, composite tenant keys, and are registered in `api/lib/rls_tables.rb` and `api/lib/database_integrity.rb`. Migration `20261208100000` reverses cleanly while empty and refuses to roll back once any fence or event exists, even with RLS forced and no company scope. Roll back application code instead.
+Both carry `company_id NOT NULL`, forced company RLS, composite tenant keys, and are registered in `api/lib/rls_tables.rb` and `api/lib/database_integrity.rb`. Migration `20261215090000` runs without a DDL transaction: the tables, guards and policies in one brief step under a 5s `lock_timeout`, and each foreign key to an existing table added `NOT VALID` and validated in its own step. It reverses cleanly while empty and refuses to roll back once any fence or event exists, even with RLS forced and no company scope. Roll back application code instead.
 
 ## Rollout notes
 

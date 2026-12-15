@@ -1622,7 +1622,7 @@ module Api
           company = pay_period.company
           Timekeeping::NativePayApply.company_eligible?(company, activations: open_module_switches(company)) &&
             native_hours_preview_available?(pay_period) &&
-            Timekeeping::NativePayApply.fence_problem(company).nil? &&
+            Timekeeping::NativePayApply.fence_problem(company, pay_period: pay_period).nil? &&
             NativeTimePayAuthorization.covering(pay_period.company_id, pay_period.start_date, pay_period.end_date).present?
         end
 

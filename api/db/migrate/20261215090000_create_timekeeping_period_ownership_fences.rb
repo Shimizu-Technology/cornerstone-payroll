@@ -14,7 +14,17 @@ require_relative "support/timekeeping_period_ownership_fence_guards"
 #   writer was fenced and its in-flight writes were accounted for.
 # - timekeeping_period_ownership_fence_events: append-only history of every
 #   transition, refusal and stale retry, with the actor and the proof.
+#
+# Zero-downtime: the two tables, their guards and RLS policies are created in
+# one brief transaction under a 5s lock_timeout. Foreign keys to existing
+# tables (companies, users, time_tracking_sources) are added NOT VALID there
+# and each validated in its own transaction (SHARE ROW EXCLUSIVE on the new
+# table, ROW SHARE on the referenced one, so writers keep working). Every step
+# is skipped when a rerun after an interruption finds it already done. No
+# index is added to an existing table.
 class CreateTimekeepingPeriodOwnershipFences < ActiveRecord::Migration[8.1]
+  disable_ddl_transaction!
+
   FENCE_TABLE = :timekeeping_period_ownership_fences
   EVENT_TABLE = :timekeeping_period_ownership_fence_events
   STATES = %w[legacy_only activating_native native_active rolling_back_to_legacy].freeze
@@ -23,9 +33,55 @@ class CreateTimekeepingPeriodOwnershipFences < ActiveRecord::Migration[8.1]
     rollback_begun rollback_completed rollback_refused stale_generation_rejected
   ].freeze
 
-  def up
-    execute "SET LOCAL lock_timeout = '5s'"
+  # [table, foreign key name] pairs added NOT VALID and validated apart.
+  EXISTING_TABLE_FOREIGN_KEYS = [
+    [ FENCE_TABLE, :fk_tk_pof_company ],
+    [ FENCE_TABLE, :fk_tk_pof_source ],
+    [ FENCE_TABLE, :fk_tk_pof_updated_by ],
+    [ EVENT_TABLE, :fk_tk_pofe_company ],
+    [ EVENT_TABLE, :fk_tk_pofe_actor ]
+  ].freeze
 
+  def up
+    locked_step { create_tables unless table_exists?(FENCE_TABLE) && table_exists?(EVENT_TABLE) }
+    EXISTING_TABLE_FOREIGN_KEYS.each do |table, name|
+      locked_step { validate_foreign_key table, name: name unless foreign_key_validated?(table, name) }
+    end
+  end
+
+  def down
+    locked_step do
+      # Retained fence rows and events are evidence of which writer owned which
+      # period. FORCE RLS would otherwise hide them from the maintenance owner.
+      TimekeepingPeriodOwnershipFenceGuards.refuse_retained_evidence!(connection)
+
+      # Dropping a table drops its triggers, check constraints, foreign keys and
+      # RLS policies with it. Events first: they reference the fence.
+      drop_table EVENT_TABLE if table_exists?(EVENT_TABLE)
+      drop_table FENCE_TABLE if table_exists?(FENCE_TABLE)
+      execute "DROP FUNCTION IF EXISTS protect_timekeeping_period_ownership_fence_events()"
+      execute "DROP FUNCTION IF EXISTS protect_timekeeping_period_ownership_fences()"
+    end
+  end
+
+  private
+
+  def locked_step
+    transaction do
+      execute "SET LOCAL lock_timeout = '5s'"
+      execute "SET LOCAL row_security = off"
+      yield
+    end
+  end
+
+  def foreign_key_validated?(table, name)
+    connection.select_value(<<~SQL)
+      SELECT convalidated FROM pg_constraint
+      WHERE conrelid = #{connection.quote(table.to_s)}::regclass AND conname = #{connection.quote(name.to_s)}
+    SQL
+  end
+
+  def create_tables
     create_table FENCE_TABLE do |t|
       t.bigint :company_id, null: false
       t.date :native_effective_on, null: false
@@ -52,7 +108,8 @@ class CreateTimekeepingPeriodOwnershipFences < ActiveRecord::Migration[8.1]
 
       t.check_constraint "state IN (#{STATES.map { |s| "'#{s}'" }.join(', ')})", name: :tk_pof_state_check
       t.check_constraint "activation_generation >= 0", name: :tk_pof_generation_check
-      t.check_constraint "(state = 'legacy_only') OR activation_generation >= 1", name: :tk_pof_generation_started_check
+      t.check_constraint "state IS NOT NULL AND ((state = 'legacy_only') OR (activation_generation IS NOT NULL AND activation_generation >= 1))",
+        name: :tk_pof_generation_started_check
       t.check_constraint "external_source_key IS NULL OR external_source_key ~ '^[a-z][a-z0-9_]{0,63}$'",
         name: :tk_pof_source_key_check
       t.check_constraint "external_fence_checksum IS NULL OR external_fence_checksum ~ '^[0-9a-f]{64}$'",
@@ -61,7 +118,7 @@ class CreateTimekeepingPeriodOwnershipFences < ActiveRecord::Migration[8.1]
       # native_active is reachable only with the verified external fence, the
       # accounted in-flight writes on both sides, and the activation time.
       t.check_constraint <<~SQL.squish, name: :tk_pof_native_active_proof_check
-        state <> 'native_active' OR (
+        state IS NOT NULL AND state <> 'native_active' OR (
           external_fenced_at IS NOT NULL AND external_fence_checksum IS NOT NULL
           AND external_in_flight_accounted_at IS NOT NULL
           AND native_in_flight_accounted_at IS NOT NULL AND activated_at IS NOT NULL
@@ -70,11 +127,12 @@ class CreateTimekeepingPeriodOwnershipFences < ActiveRecord::Migration[8.1]
       t.check_constraint "(external_source_key IS NULL) OR (time_tracking_source_id IS NOT NULL)",
         name: :tk_pof_source_pair_check
     end
-    add_foreign_key FENCE_TABLE, :companies, on_delete: :restrict
+    add_foreign_key FENCE_TABLE, :companies, name: :fk_tk_pof_company, on_delete: :restrict, validate: false
     add_foreign_key FENCE_TABLE, :time_tracking_sources,
       column: %i[time_tracking_source_id company_id], primary_key: %i[id company_id],
-      name: :fk_tk_pof_source, on_delete: :restrict
-    add_foreign_key FENCE_TABLE, :users, column: :updated_by_user_id, on_delete: :restrict
+      name: :fk_tk_pof_source, on_delete: :restrict, validate: false
+    add_foreign_key FENCE_TABLE, :users, column: :updated_by_user_id,
+      name: :fk_tk_pof_updated_by, on_delete: :restrict, validate: false
 
     create_table EVENT_TABLE do |t|
       t.bigint :company_id, null: false
@@ -109,32 +167,17 @@ class CreateTimekeepingPeriodOwnershipFences < ActiveRecord::Migration[8.1]
         name: :tk_pofe_request_check
       t.check_constraint "proof_checksum IS NULL OR proof_checksum ~ '^[0-9a-f]{64}$'", name: :tk_pofe_checksum_check
     end
-    add_foreign_key EVENT_TABLE, :companies, on_delete: :restrict
+    add_foreign_key EVENT_TABLE, :companies, name: :fk_tk_pofe_company, on_delete: :restrict, validate: false
+    # Both sides are new and empty, so this one is valid from the start.
     add_foreign_key EVENT_TABLE, FENCE_TABLE,
       column: %i[fence_id company_id], primary_key: %i[id company_id],
       name: :fk_tk_pofe_fence, on_delete: :restrict
-    add_foreign_key EVENT_TABLE, :users, column: :actor_user_id, on_delete: :restrict
+    add_foreign_key EVENT_TABLE, :users, column: :actor_user_id,
+      name: :fk_tk_pofe_actor, on_delete: :restrict, validate: false
 
     execute TimekeepingPeriodOwnershipFenceGuards.schema_sql
     install_rls_policies
   end
-
-  def down
-    execute "SET LOCAL lock_timeout = '5s'"
-    # Retained fence rows and events are evidence of which writer owned which
-    # period. FORCE RLS would otherwise hide them from the maintenance owner.
-    execute "SET LOCAL row_security = off"
-    TimekeepingPeriodOwnershipFenceGuards.refuse_retained_evidence!(connection)
-
-    # Dropping a table drops its triggers, check constraints, foreign keys and
-    # RLS policies with it. Events first: they reference the fence.
-    drop_table EVENT_TABLE if table_exists?(EVENT_TABLE)
-    drop_table FENCE_TABLE if table_exists?(FENCE_TABLE)
-    execute "DROP FUNCTION IF EXISTS protect_timekeeping_period_ownership_fence_events()"
-    execute "DROP FUNCTION IF EXISTS protect_timekeeping_period_ownership_fences()"
-  end
-
-  private
 
   def install_rls_policies
     execute File.read(Rails.root.join("db/rls_policies.sql"))
