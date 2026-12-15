@@ -5,7 +5,7 @@ require "rails_helper"
 # p4.02 (#893): live late legacy work goes through LegacyContinuityGuard only
 # while the company's period ownership fence is native_active, and only for
 # prior periods on the check paths. Everything else runs as before.
-RSpec.describe Timekeeping::Cutover::LiveLegacyWork do
+RSpec.describe Timekeeping::Cutover::LiveLegacyWork, :check_write_guard do
   include PeriodOwnershipFenceHelpers
   include LiveLegacyLockTrace
 
@@ -29,8 +29,11 @@ RSpec.describe Timekeeping::Cutover::LiveLegacyWork do
     create(:payroll_item, :with_check, pay_period: period, employee: create(:employee, company: company), check_number: number, net_pay: 960)
   end
 
-  def delivery(on: Date.new(2026, 10, 20))
-    { delivered_on: on.iso8601, delivery_method: "hand_delivery", attestation: true }
+  # A delivery of check as reviewed: its number, amount and fingerprint
+  # (CheckIssueReview), which every delivery sends.
+  def delivery(check:, on: Date.new(2026, 10, 20))
+    { delivered_on: on.iso8601, delivery_method: "hand_delivery", attestation: true,
+      expected_check_number: check.check_number, expected_net_pay: check.net_pay.to_s, expected_fingerprint: check.reload.issue_fingerprint }
   end
 
   def entries(action_type, phase = nil)
@@ -143,8 +146,8 @@ RSpec.describe Timekeeping::Cutover::LiveLegacyWork do
       item = check_item(prior_period, "6001")
       item.mark_printed!(user: actor)
 
-      first = item.mark_delivered!(user: actor, **delivery)
-      repeat = item.mark_delivered!(user: actor, **delivery)
+      first = item.mark_delivered!(user: actor, **delivery(check: item))
+      repeat = item.mark_delivered!(user: actor, **delivery(check: item))
 
       expect(first).to include(already_delivered: false)
       expect(repeat).to include(already_delivered: true, event: first[:event])
@@ -154,9 +157,33 @@ RSpec.describe Timekeeping::Cutover::LiveLegacyWork do
       expect(completed.metadata).to include("target_obligation_key" => "payroll_item:#{item.id}")
       expect(completed.metadata.fetch("outcome")).to include("receipt_id" => first[:event].id, "result_code" => "receipt_recorded")
 
-      expect { item.mark_delivered!(user: actor, **delivery(on: Date.new(2026, 10, 21))) }
+      expect { item.mark_delivered!(user: actor, **delivery(on: Date.new(2026, 10, 21), check: item)) }
         .to raise_error(ArgumentError, guard_class::MESSAGES.fetch("evidence_conflict"))
       expect(ledger.count).to eq(2)
+    end
+
+    it "refuses a stale review on a fenced company instead of replaying the recorded receipt" do
+      fence!
+      item = check_item(prior_period, "6001")
+      item.mark_printed!(user: actor)
+      stale = delivery(check: item)
+      item.employee.update_columns(address_line1: "88 Moved After Review Rd")
+      recorded = item.mark_delivered!(user: actor, **delivery(check: item))
+      expect(recorded).to include(already_delivered: false)
+      ledger_rows = ledger.count
+
+      [ stale, stale.merge(expected_fingerprint: "0" * 64), stale.merge(expected_net_pay: "959.99"),
+        stale.merge(expected_check_number: "6002") ].each do |request|
+        expect { item.mark_delivered!(user: actor, **request) }.to raise_error(PayrollItem::ReviewedCheckChanged)
+      end
+      expect(ledger.count).to eq(ledger_rows)
+      expect(item.check_events.deliveries.count).to eq(1)
+
+      # The recorded review still replays, and a different handoff for it is
+      # still refused by the guard.
+      expect(item.mark_delivered!(user: actor, **delivery(check: item))).to include(already_delivered: true, event: recorded[:event])
+      expect { item.mark_delivered!(user: actor, **delivery(on: Date.new(2026, 10, 21), check: item)) }
+        .to raise_error(ArgumentError, guard_class::MESSAGES.fetch("evidence_conflict"))
     end
 
     it "refuses and undoes a prior-period receipt whose work would move the clock" do
@@ -165,7 +192,7 @@ RSpec.describe Timekeeping::Cutover::LiveLegacyWork do
       item.mark_printed!(user: actor)
       allow(guard_class).to receive(:clock_fingerprint).and_return("before", "after")
 
-      expect { item.mark_delivered!(user: actor, **delivery) }
+      expect { item.mark_delivered!(user: actor, **delivery(check: item)) }
         .to raise_error(ArgumentError, guard_class::MESSAGES.fetch("legacy_clock_reopen_forbidden"))
       expect(item.check_events.deliveries).to be_empty
     end
@@ -174,7 +201,7 @@ RSpec.describe Timekeeping::Cutover::LiveLegacyWork do
       fence!
       native_item = check_item(native_period, "6002")
       native_item.mark_printed!(user: actor)
-      expect(native_item.mark_delivered!(user: actor, **delivery(on: Date.new(2026, 11, 5)))).to include(already_delivered: false)
+      expect(native_item.mark_delivered!(user: actor, **delivery(on: Date.new(2026, 11, 5), check: native_item))).to include(already_delivered: false)
       expect(ledger).to be_empty
 
       other = create(:company, next_check_number: 7001)
@@ -182,8 +209,8 @@ RSpec.describe Timekeeping::Cutover::LiveLegacyWork do
       plain = create(:payroll_item, :with_check, pay_period: period, employee: create(:employee, company: other), check_number: "7001", net_pay: 960)
       other_actor = create(:user, company: other, organization: other.organization, role: "admin")
       plain.mark_printed!(user: other_actor)
-      expect(plain.mark_delivered!(user: other_actor, **delivery)).to include(already_delivered: false)
-      expect(plain.mark_delivered!(user: other_actor, **delivery(on: Date.new(2026, 10, 21)))).to include(already_delivered: true)
+      expect(plain.mark_delivered!(user: other_actor, **delivery(check: plain))).to include(already_delivered: false)
+      expect(plain.mark_delivered!(user: other_actor, **delivery(on: Date.new(2026, 10, 21), check: plain))).to include(already_delivered: true)
       expect(AuditLog.where(company_id: other.id, record_type: guard_class::LEDGER_RECORD_TYPE)).to be_empty
     end
 
@@ -192,8 +219,8 @@ RSpec.describe Timekeeping::Cutover::LiveLegacyWork do
         fence!(state: state)
         item = check_item(prior_period, "6003")
         item.mark_printed!(user: actor)
-        expect(item.mark_delivered!(user: actor, **delivery)).to include(already_delivered: false)
-        expect(item.mark_delivered!(user: actor, **delivery(on: Date.new(2026, 10, 21)))).to include(already_delivered: true)
+        expect(item.mark_delivered!(user: actor, **delivery(check: item))).to include(already_delivered: false)
+        expect(item.mark_delivered!(user: actor, **delivery(on: Date.new(2026, 10, 21), check: item))).to include(already_delivered: true)
         expect(ledger).to be_empty
       end
     end
@@ -244,7 +271,7 @@ RSpec.describe Timekeeping::Cutover::LiveLegacyWork do
     it "locks Organization and Company before the paycheck and the fence on check delivery" do
       item = check_item(prior_period, "6001")
       item.mark_printed!(user: actor)
-      trace = row_lock_trace { item.mark_delivered!(user: actor, **delivery) }
+      trace = row_lock_trace { item.mark_delivered!(user: actor, **delivery(check: item)) }
       expect_company_locked_first(trace, "payroll_items")
       expect(ledger.size).to eq(2)
     end

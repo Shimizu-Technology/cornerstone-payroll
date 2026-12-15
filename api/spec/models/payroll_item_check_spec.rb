@@ -147,9 +147,9 @@ RSpec.describe PayrollItem, type: :model do
         [ "payment_prepared", "1508" ]
       )
 
-      delivery = { delivered_on: Date.current.iso8601, delivery_method: "hand_delivery", attestation: true }
-      first_delivery = item.mark_delivered!(user: admin_user, **delivery)
-      repeated_delivery = item.mark_delivered!(user: admin_user, **delivery)
+      delivery = { delivered_on: item.pay_period.pay_date.iso8601, delivery_method: "hand_delivery", attestation: true }
+      first_delivery = item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay, user: admin_user, **delivery)
+      repeated_delivery = item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay, user: admin_user, **delivery)
 
       expect(first_delivery.fetch(:already_delivered)).to be(false)
       expect(repeated_delivery.fetch(:already_delivered)).to be(true)
@@ -198,9 +198,9 @@ RSpec.describe PayrollItem, type: :model do
         source_protocol_version: "1.0", identity_verified_at: Time.current,
         source_capabilities: TimeTracking::Connector::AIRE_CAPABILITIES + [ "payment_cancellation_v1" ])
       item.mark_printed!(user: admin_user)
-      item.mark_delivered!(
+      item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay,
         user: admin_user,
-        delivered_on: Date.current.iso8601,
+        delivered_on: item.pay_period.pay_date.iso8601,
         delivery_method: "hand_delivery",
         attestation: true
       )
@@ -225,7 +225,7 @@ RSpec.describe PayrollItem, type: :model do
         payroll_item_id: item.id
       )
       item.mark_printed!(user: admin_user)
-      item.mark_delivered!(user: admin_user, delivered_on: Date.current.iso8601,
+      item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay, user: admin_user, delivered_on: item.pay_period.pay_date.iso8601,
         delivery_method: "hand_delivery", attestation: true)
       money = item.attributes.slice("gross_pay", "net_pay", "withholding_tax", "social_security_tax", "medicare_tax", "loan_payment")
       expect(PayrollCalculator).not_to receive(:for)

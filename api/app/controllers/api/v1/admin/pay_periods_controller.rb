@@ -1158,8 +1158,9 @@ module Api
         # POST /api/v1/admin/pay_periods/:id/generate_fit_check
         def generate_fit_check
           Company.transaction do
-            Company.lock.find(@pay_period.company_id)
-            @pay_period.lock!
+            # The check write lock first: this creates or renumbers the FIT check.
+            CheckWriteLock.lock!(company_id: @pay_period.company_id, pay_period_ids: [ @pay_period.id ])
+            @pay_period.reload
             generate_locked_fit_check
           end
         rescue PayrollLiabilityCheckAllocationService::Error, PayrollLiabilityPostingService::Error => e
@@ -1418,12 +1419,11 @@ module Api
 
         # Older generated FIT checks may predate automatic numbering. Repair
         # those records only when the operator explicitly asks to generate the
-        # FIT check again. Lock company first, then the check, matching the
-        # canonical numbering lock order used everywhere else.
+        # FIT check again. The check write lock first, then the check.
         def assign_check_number_if_missing!(check)
           assigned = false
           NonEmployeeCheck.transaction do
-            check.company.lock!
+            check.lock_check_write!
             check.lock!
             next if check.check_number.present?
 

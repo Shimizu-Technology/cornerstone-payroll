@@ -20,8 +20,15 @@ class CheckNumberCorrectionService
     return payroll_item if old_check_number == new_check_number
 
     ApplicationRecord.transaction do
-      company.lock!
+      CheckWriteLock.lock!(company_id: company.id, pay_period_ids: [ pay_period.id ])
+      company.reload
       payroll_item.lock!
+      # The number this correction was asked from must still be the check's
+      # number now that it is locked; a reissue or another correction in
+      # between would make the audit trail name the wrong number.
+      unless payroll_item.check_number.to_s == old_check_number
+        raise Error, "This check's number changed to ##{payroll_item.check_number} since it was opened. Refresh and try again."
+      end
 
       validate_state!
       validate_uniqueness!
@@ -63,13 +70,13 @@ class CheckNumberCorrectionService
     raise Error, "No check number assigned to this payroll item" if payroll_item.check_number.blank?
   end
 
+  # By number identity (CheckNumberIdentity): a padded copy of a used or
+  # retired number is the same number.
   def validate_uniqueness!
-    if PayrollItem.where(company_id: company.id, check_number: new_check_number).where.not(id: payroll_item.id).exists?
-      raise Error, "Check number #{new_check_number} is already used by another payroll check"
-    end
-
-    if NonEmployeeCheck.where(company_id: company.id, check_number: new_check_number).exists?
-      raise Error, "Check number #{new_check_number} is already used by a non-employee check"
+    case company.check_number_conflicts([ new_check_number ], excluding_payroll_item_ids: [ payroll_item.id ])[new_check_number]
+    when :retired then raise Error, Company.retired_check_number_message(new_check_number)
+    when :payroll then raise Error, "Check number #{new_check_number} is already used by another payroll check"
+    when :standalone then raise Error, "Check number #{new_check_number} is already used by a non-employee check"
     end
   end
 

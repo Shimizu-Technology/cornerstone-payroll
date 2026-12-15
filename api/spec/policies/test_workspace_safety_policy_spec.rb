@@ -43,6 +43,13 @@ RSpec.describe TestWorkspaceSafetyPolicy do
       .to eq(:manage_client_administration)
   end
 
+  it "treats recording several checks issued like recording one: closed in test workspaces, open in a demo" do
+    %w[mark_delivered mark_all_delivered].each do |action|
+      expect(described_class.blocked?(controller_path: "api/v1/admin/checks", action_name: action, request_method: "POST", demo: false)).to be(true)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/checks", action_name: action, request_method: "POST", demo: true)).to be(false)
+    end
+  end
+
   it "blocks organization entitlement writes in contained workspaces while allowing organization reads and company entitlement endpoints" do
     [ false, true ].each do |demo|
       expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/entitlements", action_name: "update",

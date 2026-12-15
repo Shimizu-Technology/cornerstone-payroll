@@ -408,9 +408,14 @@ PAYROLL_ITEM_ID="$(ruby -rjson -e 'print JSON.parse(File.read(ARGV[0])).dig("pay
 PRINT_RESPONSE="$TEMP_DIR/print.json"
 api_call 200 "record the synthetic paper check as prepared" POST \
   "$CORNERSTONE_BASE_URL/api/v1/admin/payroll_items/$PAYROLL_ITEM_ID/check/mark_printed" "$PRINT_RESPONSE"
+REVIEW_RESPONSE="$TEMP_DIR/issue-review.json"
+api_call 200 "review the prepared check before recording it issued" GET \
+  "$CORNERSTONE_BASE_URL/api/v1/admin/pay_periods/$PAY_PERIOD_ID/checks/issue_review?payroll_item_ids%5B%5D=$PAYROLL_ITEM_ID" "$REVIEW_RESPONSE"
 DELIVERY_BODY="$TEMP_DIR/delivery.json"
-ruby -rjson -e 'File.write(ARGV[0], JSON.generate(delivered_on: ARGV.fetch(1), delivery_method: "hand_delivery", attestation: true, evidence_reference: "LOCAL-CERTIFICATION-ONLY", note: "Synthetic local delivery proof"))' "$DELIVERY_BODY" \
-  "$(json_value "$CERTIFICATION_POLICY_FIXTURE_PATH" delivery_date)"
+# Issuing attests to the exact reviewed check: its number, net amount and fingerprint. A check dated in
+# one year and handed out in the next needs that confirmed.
+ruby -rjson -rdate -e 'review = JSON.parse(File.read(ARGV.fetch(2))).dig("data", "checks", 0); delivered_on = ARGV.fetch(1); File.write(ARGV[0], JSON.generate(delivered_on: delivered_on, delivery_method: "hand_delivery", attestation: true, expected_check_number: review.fetch("check_number"), expected_net_pay: review.fetch("net_pay"), expected_fingerprint: review.fetch("fingerprint"), year_change_confirmed: Date.iso8601(delivered_on).year != Date.iso8601(review.fetch("check_date")).year, evidence_reference: "LOCAL-CERTIFICATION-ONLY", note: "Synthetic local delivery proof"))' "$DELIVERY_BODY" \
+  "$(json_value "$CERTIFICATION_POLICY_FIXTURE_PATH" delivery_date)" "$REVIEW_RESPONSE"
 DELIVERY_RESPONSE="$TEMP_DIR/delivery-response.json"
 api_call 200 "record synthetic check delivery as the payment event" POST \
   "$CORNERSTONE_BASE_URL/api/v1/admin/payroll_items/$PAYROLL_ITEM_ID/check/mark_delivered" \

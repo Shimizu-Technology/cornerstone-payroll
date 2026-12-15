@@ -4820,6 +4820,19 @@ export const payStubsApi = {
 // ============================================================
 // CPR-66: Check Printing API
 // ============================================================
+/** One paycheck as "Record issued" reviews it. The fingerprint covers what is shown here and the check's issuance. */
+export interface CheckIssueReviewRow {
+  payroll_item_id: number;
+  check_number: string;
+  net_pay: string;
+  payee: string | null;
+  payee_address: string | null;
+  check_date: string | null;
+  fingerprint: string;
+}
+
+export type CheckDeliveryMethod = 'hand_delivery' | 'mail' | 'courier' | 'other';
+
 export const checksApi = {
   // List all checks for a committed pay period
   list: (payPeriodId: number) =>
@@ -4901,14 +4914,40 @@ export const checksApi = {
   markPrinted: (payrollItemId: number) =>
     api.post<{ payroll_item: CheckItem; already_printed: boolean }>(`/admin/payroll_items/${payrollItemId}/check/mark_printed`),
 
+  // What "Record issued" shows for each paycheck, with the fingerprint that records it.
+  issueReview: (payPeriodId: number, payrollItemIds: number[]) => {
+    const params = new URLSearchParams();
+    payrollItemIds.forEach((id) => params.append('payroll_item_ids[]', String(id)));
+    return api.get<{ data: { checks: CheckIssueReviewRow[] } }>(`/admin/pay_periods/${payPeriodId}/checks/issue_review?${params.toString()}`);
+  },
+
   markDelivered: (payrollItemId: number, data: {
     delivered_on: string;
-    delivery_method: 'hand_delivery' | 'mail' | 'courier' | 'other';
+    delivery_method: CheckDeliveryMethod;
     attestation: boolean;
+    expected_check_number: string;
+    expected_net_pay: string;
+    expected_fingerprint: string;
+    year_change_confirmed?: boolean;
     evidence_reference?: string;
     note?: string;
   }): Promise<{ data: { payroll_item: CheckItem }; meta: { already_delivered: boolean } }> =>
     api.post<{ data: { payroll_item: CheckItem }; meta: { already_delivered: boolean } }>(`/admin/payroll_items/${payrollItemId}/check/mark_delivered`, data),
+
+  // Record one handoff for several prepared or printed paychecks. All or nothing.
+  // Each check carries the number and net amount the person reviewed; a changed check refuses the batch.
+  markAllDelivered: (payPeriodId: number, data: {
+    checks: Array<{ payroll_item_id: number; check_number: string; net_pay: string; fingerprint: string }>;
+    delivered_on: string;
+    delivery_method: CheckDeliveryMethod;
+    attestation: boolean;
+    year_change_confirmed?: boolean;
+    evidence_reference?: string;
+    note?: string;
+  }) =>
+    api.post<{ data: { payroll_items: CheckItem[] }; meta: { recorded_count: number; already_delivered_count: number } }>(
+      `/admin/pay_periods/${payPeriodId}/checks/mark_all_delivered`, data
+    ),
 
   confirmDirectDepositPayment: (payrollItemId: number, data: {
     settled_on: string; bank_reference: string; attestation: boolean; note?: string;

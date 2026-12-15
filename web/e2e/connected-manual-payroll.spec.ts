@@ -116,7 +116,10 @@ test('assigned accountant enters manual hours, commits an existing check and lin
   const delivery = page.getByRole('dialog');
   await delivery.getByLabel('Issue date').fill(policy.delivery_date);
   await delivery.getByLabel('Reference (optional)').fill('Synthetic certification handoff');
-  await delivery.getByRole('checkbox').check();
+  await delivery.getByRole('checkbox', { name: /I confirm this check was released/ }).check();
+  // A check dated in one year and handed out in the next asks to confirm the year.
+  const yearConfirmation = delivery.getByRole('checkbox', { name: 'Confirm the issue year' });
+  if (await yearConfirmation.count()) await yearConfirmation.check();
   await delivery.getByRole('button', { name: 'Record Issued', exact: true }).click();
   await expect(delivery).toHaveCount(0);
   // Test queues do not run a hosted worker: exercise the operator's durable retry.

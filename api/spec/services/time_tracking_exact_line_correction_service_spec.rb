@@ -3,7 +3,7 @@
 require 'rails_helper'
 require "timeout"
 
-RSpec.describe TimeTracking::ExactLineCorrectionService do
+RSpec.describe TimeTracking::ExactLineCorrectionService, :check_write_guard do
   include_context "exact source correction fixtures"
 
   it 'commits once, preserves original and frozen proof, and reports accounting coverage separately from paid' do

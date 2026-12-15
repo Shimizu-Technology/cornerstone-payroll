@@ -5,7 +5,7 @@ require "rails_helper"
 # Staging item 289: a $175 contractor paycheck with no tax, deduction,
 # contribution or loan, legacy-voided in a committed period that still has an
 # unpaid FIT deposit check and an unrelated reimbursement check.
-RSpec.describe ReversePaycheckService, "shared liability payments" do
+RSpec.describe ReversePaycheckService, "shared liability payments", :check_write_guard do
   let!(:tax_table) { create(:tax_table) }
   let(:company) { create(:company, auto_create_fit_check: false) }
   let(:actor) { create(:user, company: company, role: "admin") }

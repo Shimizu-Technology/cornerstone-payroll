@@ -111,7 +111,7 @@ class CheckPrintRunGenerationService
       .includes(:payroll_item_earnings, :payroll_item_field_entries,
                 { payroll_item_deductions: :deduction_type, employee: :department, pay_period: :company,
                   loan_schedule_lines: :employee_loan })
-    scope = scope.lock if lock
+    scope = scope.order(:id).lock if lock
     scope.to_a
   end
 
@@ -119,7 +119,7 @@ class CheckPrintRunGenerationService
     scope = NonEmployeeCheck
       .where(id: non_employee_check_ids, pay_period_id: period.id, company_id: period.company_id)
       .includes(:company, :pay_period, :line_items)
-    scope = scope.lock if lock
+    scope = scope.order(:id).lock if lock
     scope.to_a
   end
 
@@ -239,11 +239,9 @@ class CheckPrintRunGenerationService
     run = nil
 
     PayPeriod.transaction do
-      # Organization, then company, then period, then paychecks, as every
-      # payroll change takes them.
-      OrganizationLock.acquire!(pay_period.company.organization_id, mode: "FOR KEY SHARE")
-      Company.lock.find(pay_period.company_id)
-      locked_period = PayPeriod.lock.find(pay_period.id)
+      # The check write protocol, then paychecks and standalone checks by id.
+      CheckWriteLock.lock!(company_id: pay_period.company_id, pay_period_ids: [ pay_period.id ])
+      locked_period = PayPeriod.find(pay_period.id)
       with_source_freshness(locked_period, fence: true) do
         locked_generation = CheckPrintGeneration.lock.find(generation.id) if generation
         locked_generation&.assert_worker_lease!(job_id: generation_worker_job_id)

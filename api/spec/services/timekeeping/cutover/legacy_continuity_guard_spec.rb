@@ -5,7 +5,7 @@ require "rails_helper"
 # p4.02 (#893): late legacy correction, cancellation and receipt across the
 # cutover keep their prior-period scope, repeat and retry safely, cannot reopen
 # the legacy clock and cannot pay twice. Live paths: live_legacy_work_spec.rb.
-RSpec.describe Timekeeping::Cutover::LegacyContinuityGuard do
+RSpec.describe Timekeeping::Cutover::LegacyContinuityGuard, :check_write_guard do
   let(:company) { create(:company) }
   let(:native_on) { Date.new(2026, 12, 21) }
   let(:guard) { described_class.new(company: company, native_effective_on: native_on) }

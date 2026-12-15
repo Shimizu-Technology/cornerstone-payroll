@@ -2,7 +2,7 @@
 
 require "rails_helper"
 
-RSpec.describe ReplaceCheckService do
+RSpec.describe ReplaceCheckService, :check_write_guard do
   let!(:tax_table) { create(:tax_table) }
   let(:company)    { create(:company, auto_create_fit_check: false, next_check_number: 1001) }
   let(:department) { create(:department, company: company) }

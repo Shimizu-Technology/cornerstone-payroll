@@ -298,7 +298,10 @@ class Company < ApplicationRecord
 
     assigned = 0
     self.class.transaction do
-      lock!  # SELECT … FOR UPDATE on this company row
+      # The check write lock (organization, company, the paychecks' pay
+      # periods), then the company's current next number.
+      CheckWriteLock.lock!(company_id: id, pay_period_ids: items.map(&:pay_period_id))
+      reload
       next_number = next_check_number
       window_size = [ items.size * 2, 100 ].max
       window_end = next_number + window_size - 1
@@ -355,10 +358,53 @@ class Company < ApplicationRecord
 
   # Reserve exactly one check number (for reprint flow).
   # @return [String] the newly reserved check number string
+  # Identities (CheckNumberIdentity) among numbers whose paper check was
+  # voided: voided, reissued, replaced, or retired for direct deposit. Each
+  # names a dead instrument, so no check may carry it again, padded or not.
+  def retired_check_numbers(numbers)
+    numbers = Array(numbers).compact
+    return Set.new if numbers.empty?
+
+    CheckNumberIdentity.identities(CheckEvent.where(company_id: id, event_type: "voided"), :check_number, numbers) +
+      CheckNumberIdentity.identities(PayrollItem.where(company_id: id), :reprint_of_check_number, numbers) +
+      CheckNumberIdentity.identities(PayrollItem.where(company_id: id), :replaced_check_number, numbers)
+  end
+
+  def retired_check_number?(number)
+    retired_check_numbers([ number ]).include?(CheckNumberIdentity.normalize(number))
+  end
+
+  # Why each of numbers can't be given to a check of this company, by
+  # identity: :retired (it belongs to a voided or replaced check), :payroll or
+  # :standalone (another paycheck or standalone check carries it, padded or
+  # not). Numbers that are fine are left out; the checks being renumbered are
+  # excluded.
+  def check_number_conflicts(numbers, excluding_payroll_item_ids: [], excluding_non_employee_check_ids: [])
+    numbers = Array(numbers).compact.reject { |number| number.to_s.strip.empty? }
+    return {} if numbers.empty?
+
+    retired = retired_check_numbers(numbers)
+    payroll = CheckNumberIdentity.identities(PayrollItem.where(company_id: id).where.not(id: excluding_payroll_item_ids), :check_number, numbers)
+    standalone = CheckNumberIdentity.identities(NonEmployeeCheck.where(company_id: id).where.not(id: excluding_non_employee_check_ids), :check_number, numbers)
+    numbers.each_with_object({}) do |number, conflicts|
+      identity = CheckNumberIdentity.normalize(number)
+      reason = if retired.include?(identity) then :retired
+      elsif payroll.include?(identity) then :payroll
+      elsif standalone.include?(identity) then :standalone
+      end
+      conflicts[number.to_s] = reason if reason
+    end
+  end
+
+  def self.retired_check_number_message(number)
+    "Check number #{number} belongs to a check that was voided or replaced. Use a new number."
+  end
+
   def next_check_number!
     reserved = nil
     self.class.transaction do
-      lock!
+      CheckWriteLock.lock!(company_id: id)
+      reload
       next_number = next_check_number
       window_size = 100
       window_end = next_number + window_size - 1
@@ -662,16 +708,14 @@ class Company < ApplicationRecord
     end
   end
 
+  # Identities in the range already taken: by a paycheck or standalone check
+  # (padded or not), by any check history, or by a voided or replaced check.
   def issued_check_numbers_in_range(start_number, end_number)
     numbers = (start_number..end_number).map(&:to_s)
-    payroll_numbers = PayrollItem.where(company_id: id, check_number: numbers).pluck(:check_number)
-    non_employee_numbers = NonEmployeeCheck.where(company_id: id, check_number: numbers).pluck(:check_number)
-
-    historical_numbers = CheckEvent.joins(:payroll_item)
-      .where(payroll_items: { company_id: id }, check_number: numbers)
-      .pluck(:check_number)
-
-    Set.new(payroll_numbers + non_employee_numbers + historical_numbers)
+    taken = CheckNumberIdentity.identities(PayrollItem.where(company_id: id), :check_number, numbers)
+    taken += CheckNumberIdentity.identities(NonEmployeeCheck.where(company_id: id), :check_number, numbers)
+    taken += CheckNumberIdentity.identities(CheckEvent.joins(:payroll_item).where(payroll_items: { company_id: id }), :check_number, numbers)
+    taken + retired_check_numbers(numbers)
   end
   def purge_test_workspace_compensation_history
     EmployeeCompensationChangeService.purge_test_workspace_history!(self)
