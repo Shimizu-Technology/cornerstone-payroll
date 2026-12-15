@@ -4,12 +4,10 @@ module Timekeeping
   # Records or revokes the dated ownership that lets a company pay reviewed
   # native time through a payable run (p2.11). Off by default: without an
   # active authorization covering a pay period, Payroll time stays
-  # preview-only. A demo company with the phone clock on can be authorized.
-  # This service also accepts an active real company running live payroll
-  # that has opted in with Cutoff notices (Timekeeping::RealCompanyRollout),
-  # but NativeTimePayAuthorization's validation and the database trigger
-  # native_time_pay_authorizations_demo_only still refuse it until a
-  # follow-up migration lifts them.
+  # preview-only. A live demo company with the phone clock on, or an active
+  # real company running live payroll opted into Phone clock + Cutoff notices
+  # (Timekeeping::RealCompanyRollout) whose period ownership fence (when
+  # deployed) is native_active, can be authorized.
   class NativePayOwnership
     class Error < StandardError; end
 
@@ -35,6 +33,10 @@ module Timekeeping
 
         # A real company's cutoff switch, FOR SHARE after the phone clock.
         Timekeeping::RealCompanyRollout.with_opt_in!(locked_company) do
+          if (problem = Timekeeping::NativePayApply.fence_problem(locked_company, lock: "FOR SHARE"))
+            raise Error, problem.last
+          end
+
           authorization = NativeTimePayAuthorization.create!(
             company: locked_company, starts_on: starts_on, ends_on: ends_on, reason: reason.to_s.strip,
             authorized_by: @actor, authorized_at: Time.current
@@ -81,7 +83,7 @@ module Timekeeping
       unless company.name == expected_name.to_s
         raise Error, "Company ##{company.id} is #{company.name.inspect}, not #{expected_name.to_s.inspect}."
       end
-      return unless company.practice_copy? || !company.active? || !company.operating?
+      return unless company.practice_copy? || !company.active? || !company.operating? || company.payroll_environment != "live"
 
       raise Error, "Payroll time can pay workers only at an active company that runs live payroll."
     end

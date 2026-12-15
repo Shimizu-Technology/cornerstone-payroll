@@ -183,10 +183,8 @@ RSpec.describe "Timekeeping Phase 3 rollout for real companies", type: :request 
       expect(link.email_status).to eq("captured")
     end
 
-    # The authorization model and the native_time_pay_authorizations_demo_only
-    # trigger still refuse a real company; lifting them needs a migration.
-    it "opens Payroll time pay up to the authorization, which the model and database still keep demo-only" do
-      period = create(:pay_period, company: opted_in)
+    it "opens Payroll time pay and allows authorizing an opted-in real company" do
+      period = create(:pay_period, company: opted_in, start_date: Date.new(2027, 1, 3), end_date: Date.new(2027, 1, 16), pay_date: Date.new(2027, 1, 22))
       expect(Timekeeping::NativePayApply.company_eligible?(opted_in)).to be(true)
       TenantScope.with_company(opted_in.id) do
         group = TimekeepingReviewGroup.create!(company: opted_in, name: "Managers", code: "MGRS", status: "active", created_by_user: org_admin)
@@ -204,13 +202,17 @@ RSpec.describe "Timekeeping Phase 3 rollout for real companies", type: :request 
       expect(response).to have_http_status(:forbidden), response.body
       expect(response.parsed_body["code"]).to eq("not_authorized_for_period")
 
-      expect do
-        TenantScope.with_company(opted_in.id) do
-          Timekeeping::NativePayOwnership.new(actor: org_admin).authorize!(company: opted_in, expected_company_name: opted_in.name,
-            starts_on: "2027-01-01", reason: "AIRE cutover")
-        end
-      end.to raise_error(Timekeeping::NativePayOwnership::Error, /demo company/)
-      expect(NativeTimePayAuthorization.where(company_id: opted_in.id)).to be_empty
+      authorization = TenantScope.with_company(opted_in.id) do
+        Timekeeping::NativePayOwnership.new(actor: org_admin).authorize!(company: opted_in, expected_company_name: opted_in.name,
+          starts_on: "2027-01-01", reason: "AIRE cutover")
+      end
+      expect(authorization).to be_persisted
+      expect(authorization.company_id).to eq(opted_in.id)
+
+      get "/api/v1/admin/pay_periods/#{period.id}/native_time_pay", headers: headers_for(opted_in)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["native_time_pay"]).to include("enabled" => true,
+        "authorization" => include("id" => authorization.id, "starts_on" => "2027-01-01"))
     end
 
     it "opens workforce history mapping after cutover" do
