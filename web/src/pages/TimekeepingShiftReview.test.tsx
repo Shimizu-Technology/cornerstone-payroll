@@ -3302,5 +3302,24 @@ describe('TimekeepingShiftReview', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Lock period' }));
       await waitFor(() => expect(timekeepingPeriodLocksApi.lock).toHaveBeenCalledTimes(1));
     });
+
+    it('hydrates status=needs_review and flag=missing_category from Today review links', async () => {
+      const shift = buildShift({ id: '202', current_review_status: 'needs_correction' });
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+
+      render(
+        <MemoryRouter initialEntries={['/companies/14/timekeeping-review?status=needs_review&flag=missing_category']}>
+          <TimekeepingShiftReview />
+        </MemoryRouter>,
+      );
+
+      expect(await screen.findByText('Ana Cruz')).toBeTruthy();
+      const chipRow = screen.getByTestId('review-filter-chips');
+      expect(within(chipRow).getByRole('button', { name: /^Needs review/ }).getAttribute('aria-pressed')).toBe('true');
+      expect((screen.getByLabelText('Filter by flag') as HTMLSelectElement).value).toBe('missing_category');
+      expect(timekeepingReviewsApi.getWorkspace).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'needs_review', flag: 'missing_category' }),
+      );
+    });
   });
 });

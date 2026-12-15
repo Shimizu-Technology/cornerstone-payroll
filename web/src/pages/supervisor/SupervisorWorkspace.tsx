@@ -12,6 +12,7 @@ import { useSignOutToLogin } from '@/hooks/useSignOutToLogin';
 import TimekeepingActivityHistory from '@/pages/TimekeepingActivityHistory';
 import TimekeepingLeave from '@/pages/TimekeepingLeave';
 import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
+import TimekeepingToday from '@/pages/TimekeepingToday';
 import TimekeepingWorkforceExports from '@/pages/TimekeepingWorkforceExports';
 import api from '@/services/api';
 import { supervisorActivityHistoryApi } from '@/services/timekeeping-activity-history';
@@ -19,6 +20,7 @@ import { supervisorKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
 import { timekeepingLocationRulesApi, type LocationRules } from '@/services/timekeeping-location-rules';
 import { supervisorTimekeepingLeaveApi } from '@/services/timekeeping-leave';
 import { supervisorStatementsApi } from '@/services/timekeeping-statements';
+import { supervisorTimekeepingTodayApi } from '@/services/timekeeping-today';
 import {
   supervisorTimekeepingReviewsApi,
   timekeepingRolesAccessApi,
@@ -88,6 +90,7 @@ function singleView(url: string | null | undefined): EmployeeViewLink[] {
 const navLinkClass = ({ isActive }: { isActive: boolean }): string =>
   `inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold ${isActive ? 'bg-primary-50 text-primary-800' : 'text-neutral-700 hover:bg-neutral-100'}`;
 
+const TODAY_PATH = '/supervisor/today';
 const KIOSK_PINS_PATH = '/supervisor/kiosk-pins';
 
 function SupervisorKioskPins(): ReactElement {
@@ -158,8 +161,10 @@ export default function SupervisorWorkspace(): ReactElement {
 
   const hasCompanies = context !== null && context.companies.length > 0;
   const company = context?.companies.find((item) => item.id === companyId) ?? null;
-  // Leave requests (#878) are demo-only, even where the phone clock is open for a real company.
+  // Leave requests (#878) and Today attention (#881) follow Phase 3 rollout:
+  // demo companies, or real companies opted into cutoff controls.
   const leaveOpen = company?.leave_requests_available === true;
+  const todayOpen = company?.today_available === true;
   // The auth payload's URL only stands in until the context loads; after that
   // the context is the answer, including "none".
   const employeeViews: EmployeeViewLink[] = context
@@ -193,6 +198,7 @@ export default function SupervisorWorkspace(): ReactElement {
           {hasCompanies && (
             <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 pb-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
               <nav aria-label="Supervisor" data-scroll-row className="-mx-1 flex min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap px-1">
+                {todayOpen && <NavLink to={TODAY_PATH} className={navLinkClass}>Today</NavLink>}
                 <NavLink to="/supervisor" end className={navLinkClass}>Review shifts</NavLink>
                 {leaveOpen && <NavLink to="/supervisor/leave" className={navLinkClass}>Leave requests</NavLink>}
                 <NavLink to="/supervisor/hours" className={navLinkClass}>Team hours</NavLink>
@@ -223,14 +229,20 @@ export default function SupervisorWorkspace(): ReactElement {
           {context && context.companies.length === 0 && (
             <Alert tone="info">No company has team time review switched on for you yet. Your firm administrator turns it on.</Alert>
           )}
-          {context && companyId !== null && pathname !== KIOSK_PINS_PATH && (
+          {context && companyId !== null && pathname !== KIOSK_PINS_PATH && !(todayOpen && pathname === TODAY_PATH) && (
             <KioskLockedBanner key={companyId} helpApi={supervisorKioskPinHelpApi} to={KIOSK_PINS_PATH} />
           )}
-          {context && companyId !== null && pathname !== PAY_STUBS_PATH && (
+          {context && companyId !== null && pathname !== PAY_STUBS_PATH && !(todayOpen && pathname === TODAY_PATH) && (
             <StatementRequestsBanner key={`stubs-${companyId}`} statementsApi={supervisorStatementsApi} to={PAY_STUBS_PATH} />
           )}
           {context && companyId !== null && (
             <Routes>
+              {todayOpen && (
+                <Route
+                  path={TODAY_PATH}
+                  element={<TimekeepingToday key={companyId} audience="supervisor" todayApi={supervisorTimekeepingTodayApi} />}
+                />
+              )}
               <Route
                 path="/supervisor"
                 element={<TimekeepingShiftReview key={companyId} audience="supervisor" reviewsApi={supervisorTimekeepingReviewsApi} />}
