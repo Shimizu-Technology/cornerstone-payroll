@@ -392,7 +392,10 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
     try {
       const [rows, periodsResult] = await Promise.all([
         finalPayRehearsalsApi.list(employee.id, companyId, signal),
-        payPeriodsApi.list(undefined, companyId).catch(() => ({ pay_periods: [] as PayPeriod[] })),
+        payPeriodsApi.list(undefined, companyId).catch((periodsFailure: unknown) => {
+          if (shouldHidePanelOnError(periodsFailure, false)) throw periodsFailure;
+          return { pay_periods: [] as PayPeriod[] };
+        }),
       ]);
       if (!isCurrentScope()) return;
 

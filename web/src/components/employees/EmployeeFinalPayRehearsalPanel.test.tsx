@@ -343,6 +343,27 @@ describe('EmployeeFinalPayRehearsalPanel strict dark gate', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('fails closed and clears state when payPeriodsApi.list returns 403 or 404 module_switched_off while rehearsals list succeeds', async () => {
+    const base = calculatedRehearsal();
+    apiMocks.list.mockResolvedValueOnce([base]);
+    apiMocks.listPayPeriods.mockRejectedValueOnce(new ApiError('Authorization required.', 403, undefined, { code: 'forbidden' }));
+    const first = render(<EmployeeFinalPayRehearsalPanel employee={sampleEmployee} companyId={10} />);
+    await waitFor(() => expect(apiMocks.listPayPeriods).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(first.container.firstChild).toBeNull());
+    expect(screen.queryByTestId('selected-rehearsal-detail')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    first.unmount();
+
+    apiMocks.list.mockResolvedValueOnce([base]);
+    apiMocks.listPayPeriods.mockRejectedValueOnce(new ApiError('Module switched off.', 404, undefined, { code: 'module_switched_off' }));
+    const second = render(<EmployeeFinalPayRehearsalPanel employee={sampleEmployee} companyId={10} />);
+    await waitFor(() => expect(apiMocks.listPayPeriods).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(second.container.firstChild).toBeNull());
+    expect(screen.queryByTestId('selected-rehearsal-detail')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    second.unmount();
+  });
+
   it('keeps panel hidden until initial detail completes and fails closed on initial detail 403', async () => {
     const base = calculatedRehearsal();
     const detailDeferred = deferred<FinalPayRehearsal>();
@@ -636,16 +657,41 @@ describe('EmployeeFinalPayRehearsalPanel J5 workflows & edge cases', () => {
     fireEvent.change(screen.getByLabelText('Notice recorded at (Guam time)'), { target: { value: '2026-12-14T12:00' } });
     fireEvent.change(screen.getByLabelText('Notice reference'), { target: { value: 'Letter-Worker-1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Record notice' }));
-    await waitFor(() => expect(apiMocks.recordNotice).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiMocks.recordNotice).toHaveBeenCalledWith(
+      22,
+      77,
+      { recipient: 'worker', recorded_at: '2026-12-14T12:00:00+10:00', reference: 'Letter-Worker-1' },
+      10,
+    ));
 
     fireEvent.change(screen.getByLabelText('Notice recorded at (Guam time)'), { target: { value: '2026-12-14T12:15' } });
     fireEvent.change(screen.getByLabelText('Notice reference'), { target: { value: 'Letter-GDOL-1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Record notice' }));
-    await waitFor(() => expect(apiMocks.recordNotice).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(apiMocks.recordNotice).toHaveBeenLastCalledWith(
+      22,
+      77,
+      { recipient: 'director_of_labor', recorded_at: '2026-12-14T12:15:00+10:00', reference: 'Letter-GDOL-1' },
+      10,
+    ));
 
     fireEvent.change(screen.getByLabelText('Conceded payment delivered at (Guam time)'), { target: { value: '2026-12-16T13:00' } });
     fireEvent.change(screen.getByLabelText('Conceded payment reference'), { target: { value: 'CHK-2001' } });
     fireEvent.click(screen.getByRole('button', { name: 'Record conceded payment' }));
+
+    await waitFor(() => expect(apiMocks.recordConcededPayment).toHaveBeenCalledWith(
+      22,
+      77,
+      {
+        amount_cents: 80000,
+        method: 'paper_check',
+        delivered_at: '2026-12-16T13:00:00+10:00',
+        reference: 'CHK-2001',
+        proof_reference: undefined,
+        unconditional: true,
+        release_required: false,
+      },
+      10,
+    ));
 
     // Verify late conceded payment copy NEVER says "0 step(s) remaining"
     expect(await screen.findByText('Missed statutory deadline (conceded payment late)')).toBeTruthy();
@@ -657,6 +703,17 @@ describe('EmployeeFinalPayRehearsalPanel J5 workflows & edge cases', () => {
       target: { value: 'Remaining disputed wages paid after payroll audit.' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Record resolution' }));
+
+    await waitFor(() => expect(apiMocks.resolveDispute).toHaveBeenCalledWith(
+      22,
+      77,
+      {
+        resolution_kind: 'paid_in_full',
+        reference: 'Case 55',
+        note: 'Remaining disputed wages paid after payroll audit.',
+      },
+      10,
+    ));
 
     const resolutionSummary = await screen.findByTestId('rehearsal-resolution-summary');
     expect(within(resolutionSummary).getByText('Resolution: Paid in full')).toBeTruthy();
