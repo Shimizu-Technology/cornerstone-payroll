@@ -54,6 +54,24 @@ describe('emailed pay stub link (#880)', () => {
     expect(screen.getByRole('button', { name: /Download pay stub/ })).toBeTruthy();
   });
 
+  it('treats a link that is still finishing as retryable, not as unusable', async () => {
+    window.history.replaceState(null, '', `/pay-stub#link=${TOKEN}`);
+    takeStatementLinkToken(window.location);
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => json({ state: 'pending', uses_left: 0, message: "This link isn't active. Ask your employer to send a new one." }))
+      .mockImplementation(async () => json(ACTIVE));
+    render(<StatementLinkScreen />);
+    expect(await screen.findByText('Your link is still finishing. Try again in a moment.')).toBeTruthy();
+    expect(screen.queryByText(/Ask your employer to send a new one/)).toBeNull();
+    // Not terminal: the token is kept so the retry can look it up again.
+    expect(currentStatementLinkToken()).toBe(TOKEN);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(/Hi Kai\./)).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: /Download pay stub/ })).toBeTruthy();
+  });
+
   it('explains a used-up link without leaking employer/pay-date metadata, and forgets the token', async () => {
     window.history.replaceState(null, '', `/pay-stub#link=${TOKEN}`);
     takeStatementLinkToken(window.location);

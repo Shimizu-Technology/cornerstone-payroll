@@ -745,7 +745,7 @@ export function CheckSettingsPage() {
   if (loading) {
     return (
       <div className="min-h-screen bg-gray-50">
-        <Header title="Check Settings" />
+        <Header title="My printer & checks" />
         <div className="p-8 text-center text-gray-500">Loading…</div>
       </div>
     );
@@ -754,7 +754,7 @@ export function CheckSettingsPage() {
   return (
     <div className="min-h-screen bg-gray-50">
       <Header
-        title="My Printer & Check Settings"
+        title="My printer & checks"
         description={canManageClientCheckSettings
           ? 'Choose your personal printer calibration and manage check controls for the active payroll client.'
           : 'Choose and calibrate the printer profile you use. Client-wide check controls stay protected.'}

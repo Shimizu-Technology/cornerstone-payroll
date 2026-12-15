@@ -53,6 +53,7 @@ class PlatformConfigResolver
   def inherits?(key)
     return false unless applies?(key)
     return false if explicit?(key)
+    return false if payday_baseline?(key)
 
     !(workbook_pair?(key) && profile.inherits_legacy_workbook_defaults?)
   end
@@ -65,6 +66,9 @@ class PlatformConfigResolver
     if workbook_pair?(key) && profile.inherits_legacy_workbook_defaults?
       return Resolution.new(key: key, value: stored(key), provenance: :workbook)
     end
+    # A company that predates the payday rule keeps its stored baseline until
+    # staff choose a rule for it, even when it inherits firm defaults.
+    return Resolution.new(key: key, value: company.payday_rule_baseline_on(as_of), provenance: :legacy_pinned) if payday_baseline?(key)
 
     inherited(key)
   end
@@ -93,6 +97,10 @@ class PlatformConfigResolver
   end
 
   private
+
+  def payday_baseline?(key)
+    key.to_s == PaydayRule::RULE_SETTING && company.payday_rule_baseline_on(as_of).present?
+  end
 
   def workbook_pair?(key)
     PlatformConfigCatalog::OVERTIME_PAIR.include?(key)

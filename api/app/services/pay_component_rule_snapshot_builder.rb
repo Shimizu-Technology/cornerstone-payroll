@@ -132,9 +132,22 @@ class PayComponentRuleSnapshotBuilder
     "insurance_employee" => standard_non_tax_rule("Employee insurance deduction", "deduction")
   }.freeze
 
-  def initialize(company:, effective_on:)
+  # The global cash fringe rule is shown only to companies that use certified
+  # payroll (docs/certified-payroll/CALCULATION_DESIGN.md §4.2 D13); a
+  # company's own override row for that key is always kept.
+  CERTIFIED_COMPONENT_KEYS = %w[prevailing_wage_cash_fringe].freeze
+
+  def initialize(company:, effective_on:, include_certified_payroll: false)
     @company = company
     @effective_on = effective_on
+    @include_certified_payroll = include_certified_payroll
+  end
+
+  # Drops the global certified rows unless the caller includes them.
+  def self.visible(rules, include_certified_payroll:)
+    return rules if include_certified_payroll
+
+    rules.reject { |rule| rule.company_id.nil? && CERTIFIED_COMPONENT_KEYS.include?(rule.component_key) }
   end
 
   def call
@@ -176,11 +189,12 @@ class PayComponentRuleSnapshotBuilder
   end
 
   def configured_rules
-    PayComponentTaxRule.active
+    rules = PayComponentTaxRule.active
       .for_company_or_global(company.id)
       .effective_on(effective_on)
       .order(Arel.sql("company_id NULLS FIRST"), effective_from: :asc, id: :asc)
       .to_a
+    self.class.visible(rules, include_certified_payroll: @include_certified_payroll)
   end
 
   def custom_payroll_field_rules

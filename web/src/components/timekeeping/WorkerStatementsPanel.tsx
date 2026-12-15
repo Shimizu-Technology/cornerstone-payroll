@@ -89,13 +89,24 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
   useEffect(() => { void load(); }, [load]);
   useEffect(() => () => { loadSeq.current += 1; }, []);
 
+  // One chooser at a time: bumped on every open and close, so a late answer
+  // for one worker can never land in another worker's chooser.
+  const chooserSeq = useRef(0);
+  const closeDialogue = (): void => {
+    chooserSeq.current += 1;
+    setDialogue(null);
+  };
+
   const openChooser = async (worker: StatementWorker, requestId: string | null): Promise<void> => {
     setActionError(null);
+    const seq = ++chooserSeq.current;
     setDialogue({ step: 'choose', worker, requestId, data: null, error: null, sent: null });
     try {
       const data = await statementsApi.getWorker(worker.employee_id);
+      if (seq !== chooserSeq.current) return;
       setDialogue((current) => (current?.step === 'choose' && current.worker.employee_id === worker.employee_id ? { ...current, data } : current));
     } catch (error) {
+      if (seq !== chooserSeq.current) return;
       const message = failureMessage(error, `${worker.full_name}'s pay stubs did not load.`);
       setDialogue((current) => (current?.step === 'choose' ? { ...current, error: message } : current));
     }
@@ -104,10 +115,15 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
   const send = async (statement: SendableStatement): Promise<void> => {
     if (dialogue?.step !== 'choose') return;
     const { worker, requestId } = dialogue;
+    const seq = chooserSeq.current;
     setBusy(statement.id);
     try {
       await statementsApi.send(worker.employee_id, { statementId: statement.id, requestId: requestId ?? undefined });
       const data = await statementsApi.getWorker(worker.employee_id).catch(() => null);
+      if (seq !== chooserSeq.current) {
+        void load();
+        return;
+      }
       setDialogue((current) => (current?.step === 'choose' ? {
         ...current,
         // A fulfilled request is closed, so later sends from here are ordinary ones.
@@ -118,6 +134,7 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
       } : current));
       void load();
     } catch (error) {
+      if (seq !== chooserSeq.current) return;
       const message = failureMessage(error, `Could not send ${worker.full_name}'s pay stub.`);
       setDialogue((current) => (current?.step === 'choose' ? { ...current, error: message, sent: null } : current));
     } finally {
@@ -135,7 +152,7 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
     setBusy(dialogue.request.id);
     try {
       await statementsApi.dismiss(dialogue.request.id, reason);
-      setDialogue(null);
+      closeDialogue();
       void load();
     } catch (error) {
       setDialogue({ ...dialogue, error: failureMessage(error, 'Could not close the request.') });
@@ -263,7 +280,7 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
         </div>
       )}
 
-      <Dialog open={dialogue !== null} onOpenChange={(open) => { if (!open && busy === null) setDialogue(null); }}>
+      <Dialog open={dialogue !== null} onOpenChange={(open) => { if (!open && busy === null) closeDialogue(); }}>
         {dialogue?.step === 'choose' && (
           <DialogContent className="w-full max-w-lg">
             <DialogHeader>
@@ -311,7 +328,7 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
               </>
             )}
             <DialogFooter>
-              <Button type="button" variant="ghost" disabled={busy !== null} onClick={() => setDialogue(null)}>Done</Button>
+              <Button type="button" variant="ghost" disabled={busy !== null} onClick={closeDialogue}>Done</Button>
             </DialogFooter>
           </DialogContent>
         )}
@@ -332,7 +349,7 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
             />
             <p role="status" aria-live="polite" className="min-h-5 text-sm text-danger-700">{dialogue.error ?? ''}</p>
             <DialogFooter>
-              <Button type="button" variant="ghost" disabled={busy !== null} onClick={() => setDialogue(null)}>Cancel</Button>
+              <Button type="button" variant="ghost" disabled={busy !== null} onClick={closeDialogue}>Cancel</Button>
               <Button type="button" loading={busy === dialogue.request.id} onClick={() => { void dismiss(); }}>Close request</Button>
             </DialogFooter>
           </DialogContent>

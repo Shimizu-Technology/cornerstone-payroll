@@ -586,6 +586,31 @@ RSpec.describe "Api::V1::Admin::EmployeeLoans", type: :request do
     end
   end
 
+  describe "DELETE /api/v1/admin/employee_loans/:id with loan schedule history (R2-S5)" do
+    let!(:loan) { scheduled_loan!(employee, actor: admin_user) }
+
+    it "refuses a loan with only a schedule line with the usual message, not a server error" do
+      period = create(:pay_period, company: company)
+      item = create(:payroll_item, company: company, employee: employee, pay_period: period)
+      schedule_line!(item: item, loan: loan, activation: schedule_activation!(company, admin_user))
+
+      delete "/api/v1/admin/employee_loans/#{loan.id}"
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq("Cannot delete a loan used by payroll or with payment history; suspend it instead")
+      expect(EmployeeLoan.exists?(loan.id)).to be(true)
+    end
+
+    it "refuses a loan with only a schedule ledger entry" do
+      due_entry!(loan, pay_period: create(:pay_period, company: company))
+
+      delete "/api/v1/admin/employee_loans/#{loan.id}"
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(EmployeeLoan.exists?(loan.id)).to be(true)
+    end
+  end
+
   describe "POST /api/v1/admin/employee_loans/:id/stop" do
     let!(:loan) do
       EmployeeLoan.create!(

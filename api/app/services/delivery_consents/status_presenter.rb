@@ -60,6 +60,7 @@ module DeliveryConsents
         paper_chosen_at: (Answers.paper_chosen_at(withdrawn_consent: last_withdrawn, preference: preference)&.iso8601 unless active_consent),
         active_consent: serialize_active_consent(active_consent, disclosure),
         last_withdrawn_at: last_withdrawn&.withdrawn_at&.iso8601,
+        withdrawal_confirmation: (WithdrawalConfirmation.state_for(last_withdrawn) unless active_consent),
         disclosure: serialize_disclosure(disclosure),
         requires_access_proof: kind == "w2gu",
         email_notice_locked_on: kind == "w2gu" && active_consent.present?,

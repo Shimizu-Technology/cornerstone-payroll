@@ -1,0 +1,14 @@
+# Hand-computed in expected_workings.md (CALCULATION_DESIGN.md §7.21).
+A:
+  gross_pay: "320.00"
+  hours_worked: "40.00"
+  overtime_hours: "0.00"
+  lines:
+    - ["2026-06-08", "8.0000", "8.0000", "64.00", "0.0000", "0.00"]
+    - ["2026-06-09", "8.0000", "8.0000", "64.00", "0.0000", "0.00"]
+    - ["2026-06-10", "8.0000", "8.0000", "64.00", "0.0000", "0.00"]
+    - ["2026-06-11", "8.0000", "8.0000", "64.00", "0.0000", "0.00"]
+    - ["2026-06-12", "8.0000", "8.0000", "64.00", "0.0000", "0.00"]
+  earnings:
+    - [regular, "Private work", "40.00", "8.0000", "320.00"]
+  approval: { blocked: "Joaquin Cruz's pay rate 8.00 on June 8, 2026 is below the 9.25 minimum wage. Choose a different pay rate for these hours." }

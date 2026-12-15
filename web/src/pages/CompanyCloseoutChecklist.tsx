@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } f
 import { Link, useParams } from 'react-router';
 import { ArrowDown, ArrowUp, Plus, Trash2, Undo2 } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
+import { FulfillmentStepDefaultsCard } from '@/components/payroll/fulfillment/FulfillmentStepDefaultsCard';
 import { BODY_CELL, STICKY_CORNER_CELL, STICKY_HEADER_CELL, STICKY_ROW_HEADER } from '@/components/platform/layered/stickyTable';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { Alert } from '@/components/ui/alert';
@@ -157,8 +158,8 @@ function CompanyChecklistLoader({ companyId }: { companyId: number }) {
     setAttempt((value) => value + 1);
   }, []);
 
-  const header = <Header title="Close-out checklist" contextValue={data?.company_name ?? (activeCompany?.id === companyId ? activeCompany.name : undefined)} contextLabel="Client"
-    description="The custom items each committed pay run gets for this client: the firm’s items, this client’s changes to them, and its own." />;
+  const header = <Header title="Pay-run checklist" contextValue={data?.company_name ?? (activeCompany?.id === companyId ? activeCompany.name : undefined)} contextLabel="Client"
+    description="The core steps and custom items each committed pay run gets for this client." />;
 
   // Until the client list loads, whether this login may change the checklist isn't known yet.
   if (companyLoading || (!data && !loadError)) return <>{header}<WorkspaceLoader label="Loading close-out checklist" /></>;
@@ -182,9 +183,9 @@ function CompanyChecklistLoader({ companyId }: { companyId: number }) {
           </p>
           <p className="flex flex-wrap gap-x-4 gap-y-1">
             {hasCapability('manage_organization_modules')
-              ? <Link className="font-medium text-primary-800 underline underline-offset-4" to={organizationPackagePath(FIRM_CHECKLISTS_TAB)}>Firm close-out checklist defaults</Link>
+              ? <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to={organizationPackagePath(FIRM_CHECKLISTS_TAB)}>Firm checklists</Link>
               : <span>An organization admin manages the firm’s items.</span>}
-            <Link className="font-medium text-primary-800 underline underline-offset-4" to={companyOperatingProfilePath(companyId)}>How this client runs</Link>
+            <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to={companyOperatingProfilePath(companyId)}>How this client runs</Link>
           </p>
         </div>
         {!data.generation.active && (
@@ -194,6 +195,8 @@ function CompanyChecklistLoader({ companyId }: { companyId: number }) {
         {!viewAs && !canConfigure && <Alert tone="info">You can review this checklist. Changing it needs Client configuration access for this client.</Alert>}
         {!viewAs && canConfigure && !canWrite && <Alert tone="info">{companyReadOnlyMessage(activeCompany)}</Alert>}
         {saved && <Alert tone="success" role="status">{saved}</Alert>}
+        {/* Core fulfillment steps appear above custom checklist items, mirroring Firm checklists. */}
+        {canConfigure && <FulfillmentStepDefaultsCard key={companyId} companyId={companyId} canEdit={canEdit} />}
         {/* Remounts when access changes too: read only never shows a saved draft, and the draft comes back with access. */}
         <ChecklistEditor key={`${baseOf(data)}:${canEdit}:${saves}`} data={data} canEdit={canEdit} userId={user?.id ?? 0} companyId={companyId}
           onSaved={(next) => {

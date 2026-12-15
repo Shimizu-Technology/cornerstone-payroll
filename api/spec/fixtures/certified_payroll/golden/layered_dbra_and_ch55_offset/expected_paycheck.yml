@@ -1,0 +1,12 @@
+# Hand-computed in expected_workings.md (CALCULATION_DESIGN.md §7.5).
+A:
+  gross_pay: "136.00"
+  hours_worked: "8.00"
+  overtime_hours: "0.00"
+  lines:
+    - ["2026-06-08", "8.0000", "16.0000", "128.00", "1.0000", "8.00"]
+  binding_regime_keys: [federal_dbra, govguam_ch55]
+  earnings:
+    - [regular, "PROJ-E Electrician", "8.00", "16.0000", "128.00"]
+    - [prevailing_wage_cash_fringe, "PROJ-E Electrician cash fringe", "8.00", "1.0000", "8.00"]
+  approval: allowed

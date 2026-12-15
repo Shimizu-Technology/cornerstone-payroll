@@ -3,6 +3,10 @@
 module ClientProfitability
   # Every Tax client and Tax user seen in stored hours, how each is linked in
   # Payroll, and a suggested match for the ones that aren't linked yet.
+  #
+  # Once the organization's Tax Practice timekeeping master is on (p4.05),
+  # each client and person is matched the way the report matches their
+  # hours (LinkResolver), by native Tax ID, and carries that native ID.
   class LinkQueue
     COMPANY_WORDS = %w[inc incorporated llc ltd limited corp corporation co company the dba pllc pc].freeze
 
@@ -24,7 +28,7 @@ module ClientProfitability
     def recipients
       @recipients ||= begin
         book = @settings.effective_finance_book
-        book ? InvoiceRecipient.where(organization_id: @organization.id, finance_book_id: book.id, company_id: nil, active: true).order(:name).to_a : []
+        book ? InvoiceRecipient.payroll_visible.where(organization_id: @organization.id, finance_book_id: book.id, company_id: nil, active: true).order(:name).to_a : []
       end
     end
 
@@ -42,24 +46,30 @@ module ClientProfitability
       WorkHourRow.where(organization_id: @organization.id)
     end
 
+    def native_ids?
+      return @native_ids unless @native_ids.nil?
+
+      @native_ids = TaxPracticeNativeMaster.enabled?(@organization)
+    end
+
     def clients
-      links = WorkHourClientLink.active.where(organization_id: @organization.id).includes(:invoice_recipient)
-                                .where("company_id IS NULL OR company_id IN (?)", Company.where(organization_id: @organization.id).live_payroll.select(:id))
-                                .where("invoice_recipient_id IS NULL OR invoice_recipient_id IN (?)",
-                                       InvoiceRecipient.eligible_for_firm_reports(@organization)
-                                                       .where(finance_book_id: @settings.effective_finance_book&.id).select(:id))
-                                .index_by(&:tax_client_id)
-      stats = rows.where(unassigned: false).where.not(tax_client_id: nil).group(:tax_client_id)
-                  .pluck(:tax_client_id, Arel.sql("SUM(hours)"), Arel.sql("MAX(work_date)"), Arel.sql("BOOL_OR(system_kind = 'internal')"))
+      all_links = WorkHourClientLink.reportable(@organization, @settings.effective_finance_book).includes(:invoice_recipient).to_a
+      links = all_links.index_by(&:tax_client_id)
+      resolver = LinkResolver.new(client_links: all_links, staff_links: [], native: native_ids?)
+      columns = [ :tax_client_id, Arel.sql("SUM(hours)"), Arel.sql("MAX(work_date)"), Arel.sql("BOOL_OR(system_kind = 'internal')") ]
+      # Every row of one legacy client carries the same native ID, or none.
+      columns << Arel.sql("MAX(native_tax_client_id)") if native_ids?
+      stats = rows.where(unassigned: false).where.not(tax_client_id: nil).group(:tax_client_id).pluck(*columns)
       names = latest_names
       company_names = companies.to_h { |company| [ company.id, company.name ] }
       ids = (stats.map(&:first) + links.keys).uniq
 
       ids.map do |tax_client_id|
-        _id, hours, last_worked_on, internal = stats.find { |stat| stat.first == tax_client_id }
-        link = links[tax_client_id]
+        _id, hours, last_worked_on, internal, native_id = stats.find { |stat| stat.first == tax_client_id }
+        native_id ||= links[tax_client_id]&.native_tax_client_id if native_ids?
+        link = resolver.client_link(tax_client_id, native_id)
         name = names[tax_client_id] || link&.tax_client_name || "Tax client ##{tax_client_id}"
-        {
+        entry = {
           tax_client_id: tax_client_id,
           name: name,
           hours: format("%.2f", hours.to_d),
@@ -70,6 +80,7 @@ module ClientProfitability
           handled_automatically: link.nil? && internal == true,
           suggestion: link ? nil : client_suggestion(name, internal == true)
         }
+        native_ids? ? entry.merge(native_tax_client_id: native_id) : entry
       end.sort_by { |client| [ client[:link] || client[:handled_automatically] ? 1 : 0, client[:name].downcase ] }
     end
 
@@ -105,17 +116,23 @@ module ClientProfitability
 
     def staff
       practice_id = @settings.effective_practice_company&.id
-      links = WorkHourStaffLink.active.where(organization_id: @organization.id).includes(:employee)
-                               .select { |link| link.disposition == "no_payroll" || link.employee&.company_id == practice_id }
-                               .index_by(&:tax_user_id)
-      stats = rows.group(:tax_user_id).pluck(:tax_user_id, Arel.sql("SUM(hours)"), Arel.sql("MAX(email)"))
+      all_links = WorkHourStaffLink.active.where(organization_id: @organization.id).includes(:employee)
+                                   .select { |link| link.disposition == "no_payroll" || link.employee&.company_id == practice_id }
+      links = all_links.index_by(&:tax_user_id)
+      resolver = LinkResolver.new(client_links: [], staff_links: all_links, native: native_ids?)
+      columns = [ :tax_user_id, Arel.sql("SUM(hours)"), Arel.sql("MAX(email)") ]
+      columns << Arel.sql("MAX(native_user_id)") if native_ids?
+      stats = rows.group(:tax_user_id).pluck(*columns)
       ids = (stats.map(&:first) + links.keys).uniq
 
       ids.map do |tax_user_id|
-        _id, hours, email = stats.find { |stat| stat.first == tax_user_id }
-        link = links[tax_user_id]
+        _id, hours, email, native_user_id = stats.find { |stat| stat.first == tax_user_id }
+        native_user_id ||= links[tax_user_id]&.native_user_id if native_ids?
+        # A terminated or unlinked person (native_user_id nil) keeps the link
+        # for their own Tax user ID, exactly as before.
+        link = resolver.staff_link(tax_user_id, native_user_id)
         email ||= link&.email
-        {
+        entry = {
           tax_user_id: tax_user_id,
           email: email,
           hours: format("%.2f", hours.to_d),
@@ -123,6 +140,7 @@ module ClientProfitability
                           in_practice_company: true },
           suggestion: link ? nil : staff_suggestion(email)
         }
+        native_ids? ? entry.merge(native_user_id: native_user_id) : entry
       end.sort_by { |person| [ person[:link] ? 1 : 0, person[:email].to_s ] }
     end
 

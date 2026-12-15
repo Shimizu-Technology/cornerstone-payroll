@@ -1,0 +1,65 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# docs/certified-payroll/CALCULATION_DESIGN.md §5.2 (paycheck chains, orphan
+# supplementals, no negative hours), §7.19 and §10 E5 and E7: supplemental
+# corrections count with their original, orphans count netted, and negative
+# hours never offset hours on another paycheck.
+RSpec.describe "Certified payroll supplemental chains (CP-1.3a §10 E5, E7)" do
+  let(:setup) { certified_setup! }
+  let(:company) { setup.fetch(:company) }
+  let(:admin) { setup.fetch(:admin) }
+  let(:worker) { joaquin!(company) }
+  let(:rollback) { AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION) }
+  let(:gate_error) { PayPeriodLifecycleService::InvalidTransitionError }
+
+  def ordinary_run!(hours, start_date = "2026-06-07", end_date = "2026-06-08")
+    run = weekly_run!(company, start_date, end_date, "2026-06-12", run_purpose: "bonus")
+    certified_calculate!(run, worker, hours_worked: hours)
+    certified_commit!(run, admin)
+  end
+
+  def correct!(run, hours)
+    IssueCorrectivePaycheckService.issue!(original_pay_period: run, employee: worker, corrected_inputs: { hours_worked: hours },
+      pay_date: Date.new(2026, 6, 26), reason: "Corrected worked hours", actor: admin).first
+  end
+
+  def void!(run)
+    PayPeriodCorrectionService.void!(authorization: rollback, pay_period: run.reload, actor: admin, reason: "Synthetic void",
+      acknowledge_later_runs: true)
+  end
+
+  def certified_private_run!(hours_per_day, days)
+    run = weekly_run!(company)
+    certified_entries!(run, worker, admin, days.map { |day| [ format("2026-06-%02d", day), hours_per_day, nil, nil ] })
+    certified_calculate!(run, worker)
+    run
+  end
+
+  before { open_certified_switch!(company, admin) }
+
+  it "E5 counts an orphan supplemental as its own netted member (7.19): 35 + 8 = 43 blocks" do
+    original = ordinary_run!(2)
+    supplemental = correct!(original, 10)
+    expect(supplemental.reload).to be_committed
+    void!(original)
+    certified = certified_private_run!(7, 8..12)
+    expect { certified_approve!(certified, admin) }.to raise_error(gate_error, /worked 43.00 hours in the week of June 7, 2026/)
+  end
+
+  it "E7 refuses voiding a -5 supplemental that would bring a certified week back over 40" do
+    original = ordinary_run!(10)
+    supplemental = correct!(original, 5)
+    certified_commit!(certified_private_run!(7, 8..12), admin)
+    expect { void!(supplemental) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /worked 45.00 hours in the week of June 7, 2026/)
+  end
+
+  it "E7 refuses a correction that leaves a chain below zero in a week with certified evidence" do
+    original = ordinary_run!(10)
+    positive = correct!(original, 20)
+    correct!(original, 1)
+    certified_commit!(certified_private_run!(6, 8..12), admin)
+    expect { void!(positive) }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /negative hours on the June 7–8 payroll/)
+  end
+end

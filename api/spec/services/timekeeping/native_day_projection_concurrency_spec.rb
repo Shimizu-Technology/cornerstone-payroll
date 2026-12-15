@@ -271,6 +271,7 @@ RSpec.describe "Timekeeping::NativeDayProjection concurrency and canonical lock 
           DELETE FROM timekeeping_review_group_reviewers WHERE company_id = #{company.id};
           DELETE FROM timekeeping_worker_assignments WHERE company_id = #{company.id};
           DELETE FROM timekeeping_review_groups WHERE company_id = #{company.id};
+          DELETE FROM timekeeping_shift_attendances WHERE company_id = #{company.id};
           DELETE FROM timekeeping_shifts WHERE company_id = #{company.id};
           DELETE FROM timekeeping_clock_subjects WHERE company_id = #{company.id};
           DELETE FROM employee_work_profiles WHERE company_id = #{company.id};

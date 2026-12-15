@@ -1,21 +1,21 @@
 # Client Password and Email Policy + Security Training Record (WISP Gap G-11)
 
-**Status:** **DRAFT for Dafne and counsel review** (not yet adopted).
+**Status:** **DRAFT for Cornerstone's CPA / Qualified Individual and counsel review** (not yet adopted).
 **Date:** December 6, 2026.
 **Covers:** Cornerstone Accounting and Business Management staff, Shimizu Technology personnel, and client-facing guidance for Cornerstone Payroll.
-**Related docs:** [WISP Platform Security Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_DRAFT_2026-12-06.md) (§3.1, §11, §12 G-11) · [Guam Legal Compliance Research](../GUAM_PAYROLL_HR_LEGAL_COMPLIANCE_RESEARCH_2026-11-19.md) (Q6, Q8, Part 5) · [Technical Recovery Drill Runbook](../runbooks/RECOVERY_DRILL.md) (§7–8)
+**Related docs:** [WISP Platform Security Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) (§3.1, §11, §12 G-11) · [Guam Legal Compliance Research](../GUAM_PAYROLL_HR_LEGAL_COMPLIANCE_RESEARCH_2026-11-19.md) (Q6, Q8, Part 5) · [Technical Recovery Drill Runbook](../runbooks/RECOVERY_DRILL.md) (§7–8)
 
-This is an operational policy draft, not legal advice. Once Dafne and Leon adopt it (and counsel reviews any client-facing notices), it closes WISP Gap G-11.
+This is an operational policy draft, not legal advice. Once Cornerstone's CPA / Qualified Individual and Shimizu Technology's Qualified Individual adopt it (and counsel reviews any client-facing notices), it closes WISP Gap G-11.
 
 ---
 
 ## 1. Client password and credential rules
 
-Cornerstone Payroll has **no database column** for client bank, EFTPS, GuamTax, or other agency passwords (`api/db/schema.rb`; [WISP Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_DRAFT_2026-12-06.md) §3.1). Because the software does not technically block someone from typing a password into a free-text note or portal message, every staff member must follow these rules:
+Cornerstone Payroll has **no database column** for client bank, EFTPS, GuamTax, or other agency passwords (`api/db/schema.rb`; [WISP Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) §3.1). Because the software does not technically block someone from typing a password into a free-text note or portal message, every staff member must follow these rules:
 
 1. **Never put passwords in Cornerstone Payroll:** Do not type, paste, or upload client bank logins, EFTPS passwords/PINs, GuamTax logins, SSA BSO credentials, or email passwords into Payroll employee notes, client notes, portal messages, file uploads, or support tickets.
 2. **Never send or request passwords by email, text, or chat:** Do not email or text client agency/bank passwords, Payroll passwords, two-step verification codes, or single-use backup codes (remediating the email-exchange risk flagged in [Guam Legal Compliance Research](../GUAM_PAYROLL_HR_LEGAL_COMPLIANCE_RESEARCH_2026-11-19.md) Part 5, "Logins and passwords"). If a client emails a password unprompted, move it into the firm password manager (or ask the client to reset it after secure handoff), delete the email, and remind the client not to email passwords.
-3. **Store agency credentials in an MFA-protected password manager:** Keep authorized client EFTPS, GuamTax, and SSA BSO logins only in Cornerstone's MFA-protected firm password manager (`docs/runbooks/RECOVERY_DRILL.md` §7), scoped to staff who need them — never in spreadsheets, Word documents, sticky notes, or email folders. Where agencies offer firm-level processor or reporting-agent access (such as a GuamTax payroll processor account or IRS Form 8655), review transition options with Dafne and counsel (research Part 4A/4B).
+3. **Store agency credentials in an MFA-protected password manager:** Keep authorized client EFTPS, GuamTax, and SSA BSO logins only in Cornerstone's MFA-protected firm password manager (`docs/runbooks/RECOVERY_DRILL.md` §7), scoped to staff who need them — never in spreadsheets, Word documents, sticky notes, or email folders. Where agencies offer firm-level processor or reporting-agent access (such as a GuamTax payroll processor account or IRS Form 8655), review transition options with Cornerstone's CPA / Qualified Individual and counsel (research Part 4A/4B).
 4. **Never ask employees for personal account passwords:** Guam's Right to Privacy in the Workplace Act (22 GCA § 3501) prohibits employers from asking employees or applicants for personal email or social-media passwords (research Q6 `[Confirmed]`).
 
 ---
@@ -51,10 +51,10 @@ Share this plain-language checklist with Cornerstone staff, client admins, and e
    - Watch for lookalike domains: Shimizu Technology's domain has a hyphen (`shimizu-technology.com`; `shimizutechnology.com` is not ours).
 2. **Know what real notices look like:**
    - Official W-2GU availability emails use the subject line `IMPORTANT TAX RETURN DOCUMENT AVAILABLE`, show **no** SSNs or dollar amounts, and link only to the employer's `.shimizu-technology.com` address (`api/app/services/employee_documents/tax_form_notice.rb:19,147-160`).
-   - Two-step sign-in resets require a live out-of-band identity check (in person or callback to a phone number already on file — never email or text alone, `api/app/services/two_step_sign_in_reset.rb`, [WISP Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_DRAFT_2026-12-06.md) §6.2).
+   - Two-step sign-in resets require a live out-of-band identity check (in person or callback to a phone number already on file — never email or text alone, `api/app/services/two_step_sign_in_reset.rb`, [WISP Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) §6.2).
 3. **Report suspicious requests immediately:**
-   - As Leon told Dafne, **whenever anything looks off** — an unexpected password reset, an SMS two-step code you did not trigger, a spoofed email claiming to be from Cornerstone, Shimizu Technology, Clerk, IRS/DRT, or a client owner asking for W-2s or bank changes — **stop**: do not click links, do not download attachments, and do not reply.
-   - Report it right away by phone or verified in-person/direct channel to **Cornerstone's Qualified Individual (Dafne)** and **Shimizu Technology's Qualified Individual (Leon)**. If an account or link may have been touched, follow [WISP Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_DRAFT_2026-12-06.md) §10 (Sign out everywhere, reset two-step sign-in, or revoke the employee link immediately).
+   - **Whenever anything looks off** — an unexpected password reset, an SMS two-step code you did not trigger, a spoofed email claiming to be from Cornerstone, Shimizu Technology, Clerk, IRS/DRT, or a client owner asking for W-2s or bank changes — **stop**: do not click links, do not download attachments, and do not reply.
+   - Report it right away by phone or verified in-person/direct channel to **Cornerstone's CPA / Qualified Individual** and **Shimizu Technology's Qualified Individual**. If an account or link may have been touched, follow [WISP Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) §10 (Sign out everywhere, reset two-step sign-in, or revoke the employee link immediately).
 
 ---
 
@@ -62,7 +62,7 @@ Share this plain-language checklist with Cornerstone staff, client admins, and e
 
 Both organizations maintain annual documented security training:
 
-- **Cornerstone staff:** Annual training covering IRS Pubs 4557, 5708 (WISP), 5709, and 5417 (scheduled March 2026 — Dafne to confirm completion and annual repeat month in [WISP Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_DRAFT_2026-12-06.md) §13), plus this policy (client passwords, secure file sharing, phishing/impersonation, out-of-band MFA reset checks, and breach reporting).
+- **Cornerstone staff:** Annual training covering IRS Pubs 4557, 5708 (WISP), 5709, and 5417 (scheduled March 2026 — Cornerstone's CPA / Qualified Individual to confirm completion and annual repeat month in [WISP Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) §13), plus this policy (client passwords, secure file sharing, phishing/impersonation, out-of-band MFA reset checks, and breach reporting).
 - **Shimizu Technology personnel:** Annual developer and operator security training covering FTC Safeguards Rule / Guam breach duties (9 GCA § 48.30), secure coding and OWASP web/API risks, key/credential handling ([G-3](G3_KEY_AND_CREDENTIAL_PROCEDURE_DRAFT.md)), developer-machine data rules ([G-14](G14_PRODUCTION_DATA_ON_DEVELOPER_MACHINES_DRAFT.md)), phishing resistance, and incident/recovery runbooks.
 - **Timing:** Required during onboarding before production access is granted, annually thereafter, and after any material security incident or policy update.
 

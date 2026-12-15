@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261208090000_create_external_workforce_statement_obligations")
+require Rails.root.join("db/migrate/20261215080000_create_external_workforce_statement_obligations")
 
 RSpec.describe CreateExternalWorkforceStatementObligations do
   include ExternalWorkforceHistoryHelpers
@@ -59,6 +59,16 @@ RSpec.describe CreateExternalWorkforceStatementObligations do
             "ext_wf_obligations_mismatch_consistency_check")
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
+        # Every foreign key to existing tables must end validated (convalidated = true)
+        tables.each do |table|
+          unvalidated = connection.select_values(<<~SQL.squish)
+            SELECT conname FROM pg_constraint
+            WHERE conrelid = #{connection.quote(table)}::regclass AND contype = 'f' AND NOT convalidated
+          SQL
+          expect(unvalidated).to be_empty
+        end
+        # Rerun-safe idempotency under disable_ddl_transaction!
+        expect { migrate(:up) }.not_to raise_error
         status = RlsDatabase.table_status(connection).index_by { |row| row.fetch("table") }
         tables.each do |table|
           expect(status.fetch(table)).to include("policy" => true, "enabled" => enforced, "forced" => enforced)

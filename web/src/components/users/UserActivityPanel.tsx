@@ -127,7 +127,7 @@ export function UserActivityPanel({ user, onClose }: UserActivityPanelProps): Re
         </div>
 
         <div className="border-b border-neutral-200 px-4 pt-4 sm:px-6">
-          <div className="overflow-x-auto pb-1">
+          <div data-scroll-row className="overflow-x-auto pb-1">
             <div className="grid min-w-[33rem] grid-cols-3 rounded-xl bg-neutral-100 p-1 sm:min-w-0" role="tablist" aria-label="User history views">
               <Tab active={view === 'performed'} onClick={() => setView('performed')} icon={<Activity className="h-4 w-4" />} label="Actions performed" />
               <Tab active={view === 'sign_ins'} onClick={() => setView('sign_ins')} icon={<LogIn className="h-4 w-4" />} label="Sign-in history" />

@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261208040000_create_worker_statement_delivery")
+require Rails.root.join("db/migrate/20261214064901_create_worker_statement_delivery")
 
 RSpec.describe CreateWorkerStatementDelivery do
   def savepoint(&block)
@@ -43,9 +43,33 @@ RSpec.describe CreateWorkerStatementDelivery do
     end
   end
 
+  it "refuses to roll back while a request or a link is retained" do
+    company = create(:company)
+    employee = TenantScope.as_system(reason: "Fixture") { create(:employee, company: company) }
+    staff = create(:user, role: :admin, company: company, organization: company.organization)
+
+    ApplicationRecord.with_connection do |connection|
+      TenantScope.with_company(company.id) do
+        WorkerStatementRequest.create!(company: company, employee: employee)
+        expect { savepoint { migrate(:down) } }.to raise_error(ActiveRecord::IrreversibleMigration, /delivery history must be retained/)
+        expect(connection.table_exists?(:worker_statement_requests)).to be(true)
+
+        WorkerStatementRequest.delete_all
+        WorkerStatementLink.create!(
+          company_id: company.id, employee_id: employee.id, origin: "self", sent_by_user_id: staff.id,
+          statement_ref: "12", pay_date: Date.new(2026, 11, 27), recipient_digest: "c" * 64, token_digest: "d" * 64,
+          expires_at: 1.day.from_now, max_uses: 3
+        )
+        expect { savepoint { migrate(:down) } }.to raise_error(ActiveRecord::IrreversibleMigration, /delivery history must be retained/)
+        expect(connection.table_exists?(:worker_statement_links)).to be(true)
+      end
+    end
+  end
+
   it "holds one open request per worker, a reason on every dismissal and only token digests" do
     company = create(:company)
     employee = TenantScope.as_system(reason: "Fixture") { create(:employee, company: company) }
+    other = TenantScope.as_system(reason: "Fixture") { create(:employee, company: company) }
     staff = create(:user, role: :admin, company: company, organization: company.organization)
 
     TenantScope.with_company(company.id) do
@@ -55,6 +79,12 @@ RSpec.describe CreateWorkerStatementDelivery do
       expect do
         savepoint do
           request.update_columns(status: "dismissed", resolved_by_user_id: staff.id, resolved_at: Time.current, resolution_reason: "  ")
+        end
+      end.to raise_error(ActiveRecord::StatementInvalid, /worker_statement_requests_resolution_check/)
+      # A missing reason must not slip through SQL's three-valued logic.
+      expect do
+        savepoint do
+          request.update_columns(status: "dismissed", resolved_by_user_id: staff.id, resolved_at: Time.current, resolution_reason: nil)
         end
       end.to raise_error(ActiveRecord::StatementInvalid, /worker_statement_requests_resolution_check/)
 
@@ -70,6 +100,14 @@ RSpec.describe CreateWorkerStatementDelivery do
         .to raise_error(ActiveRecord::StatementInvalid, /worker_statement_links_uses_check/)
       expect { savepoint { WorkerStatementLink.create!(attributes.merge(token_digest: "f" * 64, origin: "self", request_id: request.id)) } }
         .to raise_error(ActiveRecord::StatementInvalid, /worker_statement_links_self_request_check/)
+
+      # A link can only name a request for its own worker.
+      others_request = WorkerStatementRequest.create!(company: company, employee: other)
+      expect { savepoint { WorkerStatementLink.create!(attributes.merge(token_digest: "a" * 64, request_id: others_request.id)) } }
+        .to raise_error(ActiveRecord::InvalidForeignKey, /fk_worker_statement_links_request/)
+      expect { savepoint { WorkerStatementLink.create!(attributes.merge(token_digest: "b" * 64, request_id: request.id)) } }
+        .not_to raise_error
+      expect { savepoint { WorkerStatementLink.create!(attributes.merge(token_digest: "9" * 64)) } }.not_to raise_error
     end
   end
 end

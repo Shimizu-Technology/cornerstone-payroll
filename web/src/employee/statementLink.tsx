@@ -72,6 +72,12 @@ export function StatementLinkScreen(): ReactElement {
 
   useEffect(() => { void lookup(); }, [lookup]);
 
+  const retry = (): void => {
+    setProblem('');
+    setView({ status: 'loading' });
+    void lookup();
+  };
+
   const download = async (link: LinkSummary): Promise<void> => {
     if (!token) return;
     setDownloading(true);
@@ -118,6 +124,11 @@ export function StatementLinkScreen(): ReactElement {
                   <Download aria-hidden="true" className="size-6" />
                   {downloading ? 'Downloading…' : 'Download pay stub (PDF)'}
                 </EmpButton>
+              </>
+            ) : view.link.state === 'pending' ? (
+              <>
+                <FormMessage tone="info">Your link is still finishing. Try again in a moment.</FormMessage>
+                <EmpButton block variant="secondary" onClick={retry}>Try again</EmpButton>
               </>
             ) : (
               <FormMessage tone="info">{view.link.message ?? "This link isn't active. Ask your employer to send a new one."}</FormMessage>

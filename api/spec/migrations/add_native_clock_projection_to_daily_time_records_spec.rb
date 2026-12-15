@@ -153,7 +153,8 @@ RSpec.describe "AddNativeClockProjectionToDailyTimeRecords migration integrity",
         end
       }.to raise_error(ActiveRecord::RecordNotUnique, /idx_daily_time_records_revision_lineage/)
 
-      # payroll_time_allocations DB constraint rejects native_clock ledger/source
+      # payroll_time_allocations rejects native_clock time on an item that does
+      # not hold applied Payroll time (p2.11 allows it only through that path)
       pay_period = create(:pay_period, company: company, start_date: Date.new(2026, 12, 6), end_date: Date.new(2026, 12, 19), pay_date: Date.new(2026, 12, 24))
       payroll_item = create(:payroll_item, company: company, pay_period: pay_period, employee: employee)
       expect {
@@ -175,7 +176,7 @@ RSpec.describe "AddNativeClockProjectionToDailyTimeRecords migration integrity",
             updated_at: Time.current
           })
         end
-      }.to raise_error(ActiveRecord::StatementInvalid, /payroll_time_allocations_(ledger|source)_check/)
+      }.to raise_error(ActiveRecord::StatementInvalid, /paid only through applied Payroll time/)
     end
   end
 end

@@ -24,17 +24,22 @@ module WorkerStatements
 
       own_ids = own_employee_ids(company, actor)
       group_ids = supervisor?(scope) ? Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: actor) : nil
-      assigned = TimekeepingWorkerAssignment.active.where(company_id: company.id)
-      assigned = assigned.where(review_group_id: group_ids) if group_ids
-      assigned_ids = assigned.pluck(:employee_id).to_set - own_ids
+      # A supervisor reaches only workers assigned to their review groups; staff
+      # reach every current worker in the company, assigned or not, as the
+      # worker and deliver endpoints do.
+      reachable_ids = if group_ids
+        TimekeepingWorkerAssignment.active.where(company_id: company.id, review_group_id: group_ids).pluck(:employee_id).to_set - own_ids
+      end
 
       requests = WorkerStatementRequest.open.where(company_id: company.id).includes(:employee).order(:created_at, :id).to_a
         .reject { |request| own_ids.include?(request.employee_id) }
-      requests.select! { |request| assigned_ids.include?(request.employee_id) } if group_ids
+      requests.select! { |request| reachable_ids.include?(request.employee_id) } if group_ids
       open_by_employee = requests.index_by(&:employee_id)
 
       now = Time.current
-      workers = Employee.where(company_id: company.id, id: (assigned_ids | open_by_employee.keys.to_set).to_a).to_a
+      people = Employee.where(company_id: company.id)
+      people = people.where(id: (reachable_ids | open_by_employee.keys.to_set).to_a) if group_ids
+      workers = people.where.not(id: own_ids.to_a).to_a
         .select { |employee| WorkerStatements.current_worker?(employee, now) }
         .map { |employee| serialize_worker(employee, open_by_employee[employee.id]) }
         .sort_by { |row| [ row[:open_request_id] ? 0 : 1, row[:full_name].downcase, row[:employee_id].to_i ] }
@@ -67,8 +72,11 @@ module WorkerStatements
       entries = WorkerStatements.sendable(company.id, employee.id)
       links = WorkerStatementLink.where(company_id: company.id, employee_id: employee.id)
       recent = links.where("created_at > ?", now - LIMITS.dig(:per_statement, :window))
-      sent_today = recent.where(statement_ref: entries.map(&:id)).group(:statement_ref).count
-      sent_total = links.where(statement_ref: entries.map(&:id)).group(:statement_ref).count
+      # Quota counts every saved attempt; what's shown counts only emails that went out.
+      quota_today = recent.where(statement_ref: entries.map(&:id)).group(:statement_ref).count
+      delivered = links.where(email_status: %w[sent captured], statement_ref: entries.map(&:id))
+      sent_today = delivered.where("created_at > ?", now - LIMITS.dig(:per_statement, :window)).group(:statement_ref).count
+      sent_total = delivered.group(:statement_ref).count
       worker_today = links.where.not(origin: "self").where("created_at > ?", now - LIMITS.dig(:sends_to_worker, :window)).count
       open_request = WorkerStatementRequest.open.find_by(company_id: company.id, employee_id: employee.id)
 
@@ -79,7 +87,7 @@ module WorkerStatements
           WorkerStatements.serialize_entry(entry).merge(
             sent_today: sent_today.fetch(entry.id, 0),
             sent_total: sent_total.fetch(entry.id, 0),
-            can_send: sent_today.fetch(entry.id, 0) < LIMITS.dig(:per_statement, :max)
+            can_send: quota_today.fetch(entry.id, 0) < LIMITS.dig(:per_statement, :max)
           )
         end,
         recent_links: links.order(created_at: :desc, id: :desc).limit(5).map { |link| WorkerStatements.serialize_link(link) }
@@ -117,9 +125,13 @@ module WorkerStatements
 
         employee = lock_reachable_worker!(locked_company, actor, employee_id, scope, require_current: false)
         WorkerStatements.lock_worker!(employee.id)
+        recover_stale_reservations!(locked_company, employee, actor, scope)
         request = WorkerStatementRequest.where(company_id: locked_company.id, id: parsed).lock("FOR UPDATE").first
         raise ConflictError.new("request_closed", "That request was already handled.") unless request.open?
 
+        # A send saves its link as pending before the email goes out; closing
+        # the request now would leave an active link on a dismissed request.
+        assert_no_delivery_in_flight!(locked_company, request)
         request.update!(status: "dismissed", resolved_by_user: actor, resolved_at: Time.current, resolution_reason: text)
         AuditLog.record!(
           user: actor, organization_id: locked_company.organization_id, company_id: locked_company.id,
@@ -170,6 +182,7 @@ module WorkerStatements
       unless statement_id.nil? || (statement_id.is_a?(String) && STATEMENT_ID.match?(statement_id))
         raise ValidationError.new("invalid_statement", "Choose a pay stub to send.")
       end
+      raise ModuleSwitch::Off, "This module is off" unless WorkerStatements.available?(company)
       raise UnavailableError unless PortalNotifications.delivery_enabled? && PortalNotifications::Transport.configured?
 
       app_url = EmployeeLinks::AppUrl.origin_for(company)
@@ -180,6 +193,7 @@ module WorkerStatements
         actor, employee = yield(locked_company)
         WorkerStatements.lock_sender!(actor.id) unless origin == "self"
         WorkerStatements.lock_worker!(employee.id)
+        recover_stale_reservations!(locked_company, employee, actor, actor_scope)
         request = lock_open_request!(locked_company, employee, request_id) if request_id
         recipient = recipient_for!(locked_company, employee, origin)
         entry = if statement_id
@@ -211,12 +225,30 @@ module WorkerStatements
       raise NotFoundError.new("request_not_found", "That request isn't for this worker.") unless request
       raise ConflictError.new("request_closed", "That request was already handled.") unless request.open?
 
-      if WorkerStatementLink.where(company_id: locked_company.id, request_id: request.id, revoked_at: nil)
-          .where(email_status: %w[pending sent captured]).exists?
-        raise ConflictError.new("request_in_progress", "A pay stub for this request is already on its way.")
-      end
-
+      assert_no_delivery_in_flight!(locked_company, request)
       request
+    end
+
+    # A process that died after saving a pending link and before mailing it
+    # would block this worker's request for good. Past the lease the link is
+    # marked failed (audited) under the worker lock; finalize! refuses to
+    # activate a link that is no longer pending, so a slow original can't
+    # revive it afterwards.
+    def recover_stale_reservations!(locked_company, employee, actor, actor_scope)
+      stale = WorkerStatementLink.where(company_id: locked_company.id, employee_id: employee.id, revoked_at: nil, email_status: "pending")
+        .where("created_at < ?", Time.current - WorkerStatements::PENDING_RESERVATION_TTL).lock("FOR UPDATE").to_a
+      stale.each do |link|
+        link.update_columns(email_status: "failed", updated_at: Time.current)
+        audit_link!(:failed, link, actor: actor, employee: employee, company: locked_company, actor_scope: actor_scope,
+          error_class: "StaleReservation")
+      end
+    end
+
+    def assert_no_delivery_in_flight!(locked_company, request)
+      return unless WorkerStatementLink.where(company_id: locked_company.id, request_id: request.id, revoked_at: nil)
+        .where(email_status: %w[pending sent captured]).exists?
+
+      raise ConflictError.new("request_in_progress", "A pay stub for this request is already on its way.")
     end
 
     def recipient_for!(locked_company, employee, origin)
@@ -229,13 +261,22 @@ module WorkerStatements
         end
         raise ValidationError.new("no_email_on_file", message)
       end
-      # Every company here is a demo: only allow-listed addresses, and only
-      # while its employee app is on (DemoOutbound).
-      unless DemoOutbound.allowed?(recipient) && DemoOutbound.employee_app_open?(locked_company)
+      # Only while the company's employee app is on. A demo company, or any
+      # company in a demo organization, emails only allow-listed addresses
+      # (DemoOutbound); a real company that opted in emails the worker's own
+      # address on file.
+      unless DemoOutbound.employee_app_open?(locked_company)
+        raise ForbiddenError.new("employee_app_off", "The employee app is off for this company, so pay stubs can't be emailed.")
+      end
+      if demo_contained?(locked_company) && !DemoOutbound.allowed?(recipient)
         raise ForbiddenError.new("recipient_not_allowed", "This demo company can't email that address.")
       end
 
       recipient
+    end
+
+    def demo_contained?(company)
+      company.demo? || DemoOutbound.demo_organization?(company.organization)
     end
 
     def check_limits!(locked_company, employee, actor, entry, origin, now)
@@ -267,22 +308,26 @@ module WorkerStatements
 
       if response["suppressed"]
         cancel!(sent, "suppressed")
-        raise ForbiddenError.new("recipient_not_allowed", "This demo company can't email that address.")
+        raise ForbiddenError.new("recipient_not_allowed", "This company can't email that address.")
       end
 
-      finalize!(sent, response["captured"] || response["staging_captured"] ? "captured" : "sent")
+      finalize!(sent, response["captured"] || response["staging_captured"] || response["local_captured"] ? "captured" : "sent")
     end
 
-    # worker advisory lock -> request -> link, the order the send took.
+    # Company and switches (WorkerStatements.with_locked_company) -> worker
+    # advisory lock -> request -> link, the order the send took, so a
+    # switch-off during the send cancels the link instead of activating it.
     def finalize!(sent, status)
       link = sent[:link]
-      WorkerStatementLink.transaction do
+      WorkerStatements.with_locked_company(sent[:company]) do
         WorkerStatements.lock_worker!(link.employee_id)
-        if link.request_id
-          request = WorkerStatementRequest.where(company_id: link.company_id, id: link.request_id).lock("FOR UPDATE").first
-          request.update!(status: "fulfilled", resolved_by_user: sent[:actor], resolved_at: Time.current) if request&.open?
-        end
+        request = WorkerStatementRequest.where(company_id: link.company_id, id: link.request_id).lock("FOR UPDATE").first if link.request_id
         locked = WorkerStatementLink.where(company_id: link.company_id, id: link.id).lock("FOR UPDATE").first
+        # A slow send that lost its reservation (recovered as failed, maybe
+        # retried) must not bring the old link to life.
+        raise DeliveryFailedError unless locked && locked.email_status == "pending" && locked.revoked_at.nil?
+
+        request.update!(status: "fulfilled", resolved_by_user: sent[:actor], resolved_at: Time.current) if request&.open?
         locked.update!(email_status: status, emailed_at: Time.current)
         audit_link!(:sent, locked, actor: sent[:actor], employee: sent[:employee], company: sent[:company],
           actor_scope: sent[:actor_scope])

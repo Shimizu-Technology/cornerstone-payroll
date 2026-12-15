@@ -1,9 +1,9 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261207230000_create_external_workforce_snapshots")
-require Rails.root.join("db/migrate/20261207230100_create_external_workforce_identity_mappings")
-require Rails.root.join("db/migrate/20261208090000_create_external_workforce_statement_obligations")
+require Rails.root.join("db/migrate/20261214050517_create_external_workforce_snapshots")
+require Rails.root.join("db/migrate/20261214050519_create_external_workforce_identity_mappings")
+require Rails.root.join("db/migrate/20261215080000_create_external_workforce_statement_obligations")
 
 RSpec.describe "External workforce history migrations" do
   include ExternalWorkforceHistoryHelpers

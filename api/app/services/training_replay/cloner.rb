@@ -119,17 +119,24 @@ module TrainingReplay
       target = create_period!(source, maps, role: "practice", status: "draft")
       source.payroll_items.financially_reportable.reportable.order(:id).each do |source_item|
         attributes = source_item.attributes.slice(*PRACTICE_INPUT_COLUMNS)
+        # The floor-cut record is calculation output and names live loans.
+        attributes["custom_columns_data"] = attributes["custom_columns_data"].to_h.except(PayrollItem::FLOOR_CAPPED_LOANS_KEY)
         target_item = PayrollItem.create!(attributes.merge(
           company: company,
           pay_period: target,
           employee: maps.fetch(:employees).fetch(source_item.employee_id)
         ))
         source_item.payroll_item_field_entries.order(:id).each do |entry|
+          # The copy's loans deduct every payday; a field entry the live run
+          # set for a scheduled loan would act as a hidden override here
+          # (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8, R2-B4).
+          reset = LoanSchedules.reset_copied_field_entry(entry.attributes.slice("source", "metadata"), source_scheduled_loan_ids)
           copy_record!(
             entry,
             payroll_item: target_item,
             payroll_field_definition: entry.payroll_field_definition_id &&
-              maps.fetch(:payroll_field_definitions).fetch(entry.payroll_field_definition_id)
+              maps.fetch(:payroll_field_definitions).fetch(entry.payroll_field_definition_id),
+            **reset.symbolize_keys
           )
         end
       end
@@ -138,6 +145,10 @@ module TrainingReplay
       end
       BenchmarkSnapshot.capture!(company: company, pay_period: target, source_pay_period: source, actor: actor)
       target
+    end
+
+    def source_scheduled_loan_ids
+      @source_scheduled_loan_ids ||= LoanSchedules.scheduled_loan_ids(source_company.id)
     end
 
     def create_period!(source, maps, role:, status:)

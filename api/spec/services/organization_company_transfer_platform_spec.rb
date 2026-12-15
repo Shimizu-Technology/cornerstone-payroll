@@ -71,7 +71,7 @@ RSpec.describe OrganizationCompanyTransfer do
       assigner.assign_organization!(organization: source, enforcement_mode: "enforced", enabled_module_keys: %w[org.firm_ops])
       stub_open_switch_keys(%w[payroll.register_import])
 
-      expect(preview.fetch(:blockers)).to include(a_string_matching(/starts without it\): Register import\z/))
+      expect(preview.fetch(:blockers)).to include(a_string_matching(/starts without it\): Register import across tax years\z/))
       expect { transfer! }.to raise_error(described_class::Conflict, firm_ops_blocker)
 
       assigner.assign_company!(company: company, plan_key: "base", addon_module_keys: %w[company.register_import],
@@ -338,6 +338,64 @@ RSpec.describe OrganizationCompanyTransfer do
       expect(firm_defaults.reload.organization_id).to eq(source.id)
       expect(AuditLog.find_by!(organization_id: source.id, action: "organizations#company_transferred_out").metadata)
         .to include("removed_checklist_overrides" => 2)
+    end
+  end
+
+  describe "fulfillment step cleanup" do
+    let(:pay_period) { create(:pay_period, company: company) }
+    let!(:staff_default) do
+      CompanyFulfillmentStepDefault.create!(company: company, step_key: "drop_tax_checks", enabled: true,
+        due_offset_days_from_payday: 1, proof_required: true, default_assignee: staff, updated_by: staff)
+    end
+    let!(:client_default) do
+      CompanyFulfillmentStepDefault.create!(company: company, step_key: "prep_tax_checks", enabled: true,
+        due_offset_days_from_payday: 0, proof_required: false)
+        .tap { |row| row.update_columns(default_assignee_id: client_user.id, updated_by_id: client_user.id) }
+    end
+    let!(:done_step) do
+      PayPeriodFulfillmentStep.create!(company: company, pay_period: pay_period, step_key: "prep_tax_checks", position: 1,
+        status: "done", assigned_to: staff, completed_by: staff, completed_at: Time.current)
+    end
+    let!(:client_step) do
+      PayPeriodFulfillmentStep.create!(company: company, pay_period: pay_period, step_key: "drop_tax_checks", position: 2)
+        .tap { |row| row.update_columns(assigned_to_id: client_user.id, completed_by_id: client_user.id) }
+    end
+    let!(:event) do
+      PayPeriodFulfillmentStepEvent.create!(company: company, pay_period_fulfillment_step: done_step, actor: staff,
+        event_type: "completed", from_status: "in_progress", to_status: "done", occurred_at: Time.current)
+    end
+
+    it "clears source-firm users from step defaults and run steps and keeps step history as written" do
+      destination = transfer!
+
+      expect(staff_default.reload).to have_attributes(default_assignee_id: nil, updated_by_id: nil)
+      expect(client_default.reload).to have_attributes(default_assignee_id: client_user.id, updated_by_id: client_user.id)
+      expect(done_step.reload).to have_attributes(assigned_to_id: nil, completed_by_id: nil, status: "done", lock_version: 2)
+      expect(client_step.reload).to have_attributes(assigned_to_id: client_user.id, completed_by_id: client_user.id, lock_version: 0)
+      expect(event.reload.actor_id).to eq(staff.id)
+
+      destination_users = User.where(organization_id: destination.id).pluck(:id)
+      default_users = CompanyFulfillmentStepDefault.where(company_id: company.id).pluck(:default_assignee_id, :updated_by_id)
+      step_users = PayPeriodFulfillmentStep.where(company_id: company.id).pluck(:assigned_to_id, :completed_by_id)
+      expect((default_users + step_users).flatten.compact - destination_users).to be_empty
+    end
+
+    it "never shows the name of a user from another organization" do
+      transfer!
+      moved = company.reload
+      staff_default.update_columns(default_assignee_id: staff.id)
+      # Reload first: the transfer moved lock_version, which update_columns matches on.
+      done_step.reload.update_columns(assigned_to_id: staff.id)
+
+      status = FulfillmentSteps::DefaultsService.status_for(moved)
+      drop = status.fetch(:steps).find { |step| step["step_key"] == "drop_tax_checks" }
+      expect(drop.fetch("default_assignee")).to eq("id" => staff.id, "name" => nil, "eligible" => false)
+      expect(status.to_json).not_to include("Source Staffer")
+
+      step = PayPeriodFulfillmentStep.find(done_step.id)
+      expect(step.assigned_to_id).to eq(staff.id), step.attributes.inspect
+      presented = FulfillmentSteps::Initializer.present(step, company: moved)
+      expect(presented.fetch(:assigned_to)).to eq(id: staff.id, name: nil)
     end
   end
 

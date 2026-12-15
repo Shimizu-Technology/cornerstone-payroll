@@ -114,11 +114,11 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
     activate_employee_app!(target)
   end
 
-  def post_stub!(employee, pay_date, net: 1234.56)
+  def post_stub!(employee, pay_date, net: BigDecimal("1234.56"))
     period = create(:pay_period, :committed, company: employee.company, start_date: pay_date - 13, end_date: pay_date - 6,
       pay_date: pay_date, committed_at: pay_date.to_time - 2.days)
     item = create(:payroll_item, pay_period: period, employee: employee, gross_pay: net + 400, net_pay: net, hours_worked: 80,
-      pay_rate: 23.45, payment_delivery_method: "direct_deposit")
+      pay_rate: BigDecimal("23.45"), payment_delivery_method: "direct_deposit")
     bytes = "%PDF-1.4 stub #{item.id}"
     key = "employee_documents/test/#{item.id}-1.pdf"
     stored[key] = bytes.b
@@ -205,7 +205,7 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       expect(response.parsed_body.dig("features", "statement_email")).to be(true)
 
       expect(email_own(stub_a.id.to_s)).to have_http_status(:created), response.body
-      expect(response.headers["Cache-Control"]).to eq("no-store")
+      expect(response.headers["Cache-Control"]).to eq("private, no-store")
       expect(response.parsed_body.fetch("link")).to include("statement_id" => stub_a.id.to_s, "pay_date" => "2026-11-27",
         "origin" => "self", "email_status" => "captured", "state" => "active", "max_uses" => 3, "uses_left" => 3)
       expect(response.body).not_to include("ana.stub@", "1234.56")
@@ -244,6 +244,28 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       expect(denied.map { |row| row.metadata["reason"] }).to eq(%w[used_up used_up])
       expect(denied.map(&:ip_address)).to all(be_present)
       expect(denied.map(&:user_agent)).to all(be_present)
+    end
+
+    it "gives a download use back when anything after reserving it fails, the audit write included" do
+      email_own(stub_a.id.to_s)
+      link = links.last
+      access = WorkerStatements::LinkAccess.new(link_id: link.id)
+      uses = -> { TenantScope.with_company(company.id) { WorkerStatementLink.find(link.id).use_count } }
+      expect(uses.call).to eq(0)
+
+      allow(AuditLog).to receive(:record!).and_wrap_original do |original, **args|
+        raise ActiveRecord::StatementInvalid, "audit store down" if args[:action] == WorkerStatements::LinkAccess::DOWNLOAD_ACTION
+
+        original.call(**args)
+      end
+      2.times do
+        expect { TenantScope.with_company(company.id) { access.download! } }.to raise_error(ActiveRecord::StatementInvalid, /audit store down/)
+      end
+      expect(uses.call).to eq(0)
+
+      allow(AuditLog).to receive(:record!).and_call_original
+      expect(TenantScope.with_company(company.id) { access.download! }.fetch(:body)).to start_with("%PDF")
+      expect(uses.call).to eq(1)
     end
 
     it "never sends a coworker's stub, an unknown one, or to an unverified address" do
@@ -440,16 +462,146 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       expect(response).to have_http_status(:conflict)
     end
 
+    it "lists every current worker whether or not they are assigned, but never the viewer's own record" do
+      unassigned = create(:employee, company: company, department: nil, first_name: "Una", last_name: "Wells", email: "una.stub@demo-stub.example")
+      own = create(:employee, company: company, department: nil, first_name: "Rosa", last_name: "Admin", email: "rosa.stub@demo-stub.example")
+      EmployeeAccountLink.create!(user: admin, company: company, employee: own, status: "active")
+
+      get "/api/v1/admin/timekeeping_statements", headers: staff_headers
+      expect(response).to have_http_status(:ok), response.body
+      names = response.parsed_body.fetch("workers").map { |row| row["full_name"] }
+      expect(names).to include("Una Wells", "Ana Cruz", "Ben Santos", "Kai Reyes", "Sam Supervisor")
+      expect(names).not_to include("Rosa Admin")
+
+      # The direct endpoint agrees, and a supervisor's list still needs an assignment in their groups.
+      get "/api/v1/admin/timekeeping_statements/workers/#{unassigned.id}", headers: staff_headers
+      expect(response).to have_http_status(:ok)
+      get "/api/v1/supervisor/statements", headers: supervisor_headers
+      expect(response.parsed_body.fetch("workers").map { |row| row["full_name"] }).not_to include("Una Wells")
+    end
+
+    it "shows only emails that went out, while failed attempts still count toward the daily limit" do
+      attributes = lambda do |status, ref_suffix|
+        {
+          company_id: company.id, employee_id: employee_k.id, origin: "staff", sent_by_user_id: admin.id, statement_ref: stub_k.id.to_s,
+          pay_date: Date.new(2026, 11, 27), recipient_digest: "c" * 64, token_digest: ref_suffix * 64, expires_at: 1.day.from_now,
+          max_uses: 3, email_status: status, emailed_at: (Time.current if %w[sent captured].include?(status))
+        }
+      end
+      TenantScope.with_company(company.id) do
+        WorkerStatementLink.create!(attributes.call("captured", "a"))
+        2.times { |index| WorkerStatementLink.create!(attributes.call("failed", (index + 1).to_s)) }
+      end
+
+      get "/api/v1/admin/timekeeping_statements/workers/#{employee_k.id}", headers: staff_headers
+      shown = response.parsed_body.fetch("statements").sole
+      expect(shown).to include("sent_today" => 1, "sent_total" => 1, "can_send" => false)
+    end
+
+    it "recovers a stale pending reservation so a send or a dismissal can go ahead, and leaves a fresh one alone" do
+      request_row = open_kiosk_request!
+      reservation = TenantScope.with_company(company.id) do
+        WorkerStatementLink.create!(
+          company_id: company.id, employee_id: employee_k.id, request_id: request_row.id, origin: "staff", sent_by_user_id: admin.id,
+          statement_ref: stub_k.id.to_s, pay_date: Date.new(2026, 11, 27), recipient_digest: "c" * 64, token_digest: "d" * 64,
+          expires_at: 1.day.from_now, max_uses: 3, email_status: "pending"
+        )
+      end
+      status = -> { TenantScope.with_company(company.id) { WorkerStatementLink.find(reservation.id).email_status } }
+
+      travel WorkerStatements::PENDING_RESERVATION_TTL - 1.minute
+      expect(deliver("/api/v1/admin/timekeeping_statements", employee_k, headers: staff_headers, request_id: request_row.id.to_s))
+        .to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("request_in_progress")
+      expect(status.call).to eq("pending")
+
+      travel 2.minutes
+      expect(deliver("/api/v1/admin/timekeeping_statements", employee_k, headers: staff_headers, request_id: request_row.id.to_s))
+        .to have_http_status(:created), response.body
+      expect(status.call).to eq("failed")
+      expect(response.parsed_body.dig("request", "status")).to eq("fulfilled")
+      expect(audits("worker_statement#link_failed").map { |row| row.metadata["error_class"] }).to include("StaleReservation")
+    end
+
+    it "lets a stale pending reservation be dismissed past its lease" do
+      request_row = open_kiosk_request!
+      reservation = TenantScope.with_company(company.id) do
+        WorkerStatementLink.create!(
+          company_id: company.id, employee_id: employee_k.id, request_id: request_row.id, origin: "staff", sent_by_user_id: admin.id,
+          statement_ref: stub_k.id.to_s, pay_date: Date.new(2026, 11, 27), recipient_digest: "c" * 64, token_digest: "d" * 64,
+          expires_at: 1.day.from_now, max_uses: 3, email_status: "pending"
+        )
+      end
+      travel WorkerStatements::PENDING_RESERVATION_TTL + 1.minute
+      post "/api/v1/admin/timekeeping_statements/requests/#{request_row.id}/dismiss", params: { reason: "Handed a paper copy" }.to_json,
+        headers: staff_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(TenantScope.with_company(company.id) { WorkerStatementLink.find(reservation.id).email_status }).to eq("failed")
+    end
+
+    it "refuses to bring an abandoned reservation to life when a slow send finishes after it was recovered" do
+      request_row = open_kiosk_request!
+      allow(PortalNotifications::Transport).to receive(:deliver).and_wrap_original do |original, *args, **options|
+        # While this email is on the wire, the reservation is recovered as failed.
+        TenantScope.with_company(company.id) { WorkerStatementLink.where(request_id: request_row.id).update_all(email_status: "failed") }
+        original.call(*args, **options)
+      end
+
+      expect(deliver("/api/v1/admin/timekeeping_statements", employee_k, headers: staff_headers, request_id: request_row.id.to_s).status)
+        .to be >= 500
+      TenantScope.with_company(company.id) do
+        expect(WorkerStatementLink.where(request_id: request_row.id).pluck(:email_status, :emailed_at)).to eq([ [ "failed", nil ] ])
+        expect(request_row.reload.status).to eq("open")
+      end
+    end
+
+    it "refuses to dismiss a request while its pay stub email is in flight" do
+      request_row = open_kiosk_request!
+      in_flight = TenantScope.with_company(company.id) do
+        WorkerStatementLink.create!(
+          company_id: company.id, employee_id: employee_k.id, request_id: request_row.id, origin: "staff", sent_by_user_id: admin.id,
+          statement_ref: stub_k.id.to_s, pay_date: Date.new(2026, 11, 27), recipient_digest: "c" * 64, token_digest: "d" * 64,
+          expires_at: 1.day.from_now, max_uses: 3, email_status: "pending"
+        )
+      end
+
+      post "/api/v1/admin/timekeeping_statements/requests/#{request_row.id}/dismiss", params: { reason: "Gave a printed copy" }.to_json,
+        headers: staff_headers
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("request_in_progress")
+      expect(TenantScope.with_company(company.id) { request_row.reload.status }).to eq("open")
+      expect(audits("worker_statement#request_dismissed")).to be_empty
+
+      # Once the email failed, nothing is on its way and the request can be closed.
+      TenantScope.with_company(company.id) { in_flight.update_columns(email_status: "failed") }
+      post "/api/v1/admin/timekeeping_statements/requests/#{request_row.id}/dismiss", params: { reason: "Gave a printed copy" }.to_json,
+        headers: staff_headers
+      expect(response).to have_http_status(:ok), response.body
+    end
+
     it "refuse roles without client configuration access and Clerk sign-in-as writes" do
       request_row = open_kiosk_request!
       get "/api/v1/admin/timekeeping_statements", headers: staff_headers(accountant)
       expect(response).to have_http_status(:forbidden)
 
       impersonated = staff_headers(act: { sub: "user_support" })
+      # Sign in as can neither read the lists nor send.
+      get "/api/v1/admin/timekeeping_statements", headers: impersonated
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to eq("code" => "impersonated", "error" => "Exit Sign in as before using pay stub requests.")
+      get "/api/v1/admin/timekeeping_statements/workers/#{employee_k.id}", headers: impersonated
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to eq("impersonated")
       expect(deliver("/api/v1/admin/timekeeping_statements", employee_k, headers: impersonated)).to have_http_status(:forbidden)
       expect(response.parsed_body.fetch("code")).to eq("impersonated")
       post "/api/v1/admin/timekeeping_statements/requests/#{request_row.id}/dismiss", params: { reason: "x" }.to_json, headers: impersonated
       expect(response).to have_http_status(:forbidden)
+      # Support view-as fails closed, for a read and a send alike.
+      viewing = staff_headers.merge(ViewAsGrant::HEADER => "grant-token")
+      get "/api/v1/admin/timekeeping_statements", headers: viewing
+      expect(response.status).to be_in([ 403, 404 ])
+      expect(response.parsed_body).not_to have_key("workers")
+      expect(deliver("/api/v1/admin/timekeeping_statements", employee_k, headers: viewing).status).to be_in([ 403, 404 ])
       expect(links).to be_empty
     end
   end
@@ -528,6 +680,15 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       post "#{base}/requests/#{kai_request.id}/dismiss", params: { reason: "Gave a paper copy" }.to_json,
         headers: supervisor_headers(act: { sub: "user_support" })
       expect(response).to have_http_status(:forbidden)
+      # Sign in as is refused on reads too (the supervisor base or this concern answers first).
+      get base, headers: supervisor_headers(act: { sub: "user_support" })
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to be_in(%w[impersonated view_as_forbidden])
+      expect(response.parsed_body).not_to have_key("workers")
+      get "#{base}/workers/#{employee_k.id}", headers: supervisor_headers(act: { sub: "user_support" })
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.fetch("code")).to be_in(%w[impersonated view_as_forbidden])
+      expect(response.parsed_body).not_to have_key("statements")
       # Support view-as fails closed (ViewAsEnforcement answers first for an unusable grant).
       get base, headers: supervisor_headers.merge(ViewAsGrant::HEADER => "grant-token")
       expect(response.status).to be_in([ 403, 404 ])
@@ -567,6 +728,31 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       expect(deliver("/api/v1/admin/timekeeping_statements", employee_k, headers: staff_headers)).to have_http_status(:too_many_requests)
       expect(response.parsed_body.fetch("code")).to eq("statement_send_limited")
       expect(response.parsed_body.fetch("error")).to include("30 pay stub links in the last hour")
+    end
+  end
+
+  describe "feature and mail availability" do
+    it "says the module is off (404) before it says mail is unavailable (503)" do
+      stub_a = post_stub!(employee_a, Date.new(2026, 11, 27))
+      allow(PortalNotifications).to receive(:delivery_enabled?).and_return(false)
+      expect(deliver("/api/v1/admin/timekeeping_statements", employee_a, headers: staff_headers, statement_id: stub_a.id.to_s))
+        .to have_http_status(:service_unavailable)
+      expect(response.parsed_body.fetch("code")).to eq("email_unavailable")
+
+      TenantScope.with_company(company.id) do
+        open_id = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY).id
+        ModuleSwitch.turn_off!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: open_id, reason: "Spec pause")
+      end
+      expect(deliver("/api/v1/admin/timekeeping_statements", employee_a, headers: staff_headers, statement_id: stub_a.id.to_s))
+        .to have_http_status(:not_found)
+      expect(response.parsed_body.fetch("code")).to eq("module_switched_off")
+    end
+
+    it "records a locally captured email as captured" do
+      stub_a = post_stub!(employee_a, Date.new(2026, 11, 27))
+      allow(PortalNotifications::Transport).to receive(:deliver).and_return("id" => "local-1", "local_captured" => true)
+      expect(email_own(stub_a.id.to_s)).to have_http_status(:created), response.body
+      expect(response.parsed_body.dig("link", "email_status")).to eq("captured")
     end
   end
 

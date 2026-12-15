@@ -2,7 +2,7 @@
 
 Phase 3 slice `p3.12`, issue #885. This is how Payroll keeps AIRE's workforce history as original, checksummed evidence and how operators map AIRE workers to Payroll employees. Converting that history into Payroll time, schedules and leave is `p3.13`; this slice only stores and maps.
 
-The feature is dark. Every endpoint and the admin page return 404 unless the company is a demo company with the phone clock (`timekeeping.phone_clock`) switched on. Live companies cannot turn that switch on, so merging this changes nothing for them.
+The feature is dark. Every endpoint and the admin page return 404 unless the company is a demo company with the phone clock (`timekeeping.phone_clock`) switched on, or an active real company running live payroll that is in its AIRE cutover: either its AIRE source (`aire_services`) is still active (import and verify before cutover), or the phone clock and cutoff notices (`timekeeping.cutoff_controls`) are both on (mapping after cutover). A real company with only the phone clock on, and practice copies, stay at 404.
 
 ## What is stored
 
@@ -113,6 +113,8 @@ Two AIRE tables are deliberately **not** record types because they hold only sig
 
 Secrets do not belong in a bundle. Leave out `users.kiosk_pin_digest` and `users.kiosk_pin_lookup_hash`, and `pay_document_deliveries.token_digest`; the rest of the row is kept. Payroll refuses a record that carries a credential-looking key at any depth, in any record type: `password`, `secret`, `credential(s)`, `api_key`, `private_key`, `*_token_digest`, `*_pin_digest`, `*_pin_lookup_hash`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `bearer_token`, or a name starting `encrypted_`. Only key names are checked, so ordinary fields such as `request_digest` and `payroll_integration_uuid` are fine.
 
+Payroll PII does not belong in a bundle either. Payroll refuses a record, at any depth and in any record type, that carries a Social Security number or bank-detail key: `ssn` (including `ssn_encrypted`, `ssn_last4`), `social_security`, `social_security_number`, `bank_account`, `bank_account_number`, `bank_routing`, `bank_routing_number`, `routing_number`, `account_number`, `account_no`, `iban` or `aba`. Names are matched case-insensitively and camelCase is read as snake_case (`socialSecurityNumber`). The refusal happens in the whole-bundle check, so nothing is stored and the record endpoint can never return these values. Leave such fields out of the export.
+
 ## Import, retry and verification
 
 Imports run from the server with rake. The default is a dry run that reads and checks the whole bundle and writes nothing.
@@ -136,8 +138,13 @@ bin/rails workforce_history:verify_snapshot COMPANY_ID=14 SNAPSHOT_KEY=aire-full
 Each chunk is committed in its own transaction, under the canonical lock order (organization, company, phone clock switch, then the actor's access is checked again).
 
 - **Checked before anything is written.** The import first reads the whole bundle: every checksum, duplicate, secret key, count and the bundle checksum. A bundle that fails any check stops with nothing stored, and no snapshot is created.
+- **Each chunk is rechecked right before it is stored.** The bundle check also records one digest per chunk (its record types, source IDs and payload checksums, in file order), all derived from checksums that add up to the manifest's `bundle_sha256`. Before a chunk's records are stored, the chunk is read again and compared with that digest. If the file changed on disk in between, the import stops with `chunk_changed` (409) before storing any record from that chunk, and the snapshot is marked `failed`. Restore the original bundle and run the same import again to resume.
 - **Interrupted import.** Chunks already committed stay (this includes Ctrl-C). The snapshot is marked `failed` with the reason (`interrupted` for a crash or lost connection). Run the same command again: the snapshot resumes (`attempt_count` goes up), records already stored with the same checksum are skipped, and the rest are added. The final counts, bytes and checksums equal an uninterrupted import.
-- **Different bytes on retry.** If a chunk now carries different bytes for a `(record_type, source_id)` already stored, the import stops with `payload_conflict`, lists both checksums, and keeps the stored original. Nothing is overwritten.
+- **Edited bytes on a re-run.** The whole bundle is checked before anything is written, and nothing is stored when a check fails. What you see depends on the edit:
+  - A payload byte changed without recomputing that record's `payload_sha256`: `payload_checksum_mismatch` (422), naming the record.
+  - Payloads and record checksums changed together, but the manifest's `bundle_sha256` or counts were not: `bundle_mismatch` (422).
+  - The manifest was changed to match the edit while reusing the snapshot key: `manifest_conflict` (409) (see below).
+- **`payload_conflict` (409).** The same `(record_type, source_id)` arrives with different bytes. This happens in two places: inside one bundle that lists a record twice with different bytes (caught in the whole-bundle check, nothing stored), and at chunk ingestion when the snapshot already stores that record with a different checksum under a matching manifest (for example, records offered straight to the snapshot by a second operator or a bug). Either way the error's `conflicts` list gives the record type, source ID and both checksums (`stored_payload_sha256`, `offered_payload_sha256`; for a duplicate inside one bundle, "stored" is the first copy read). The stored original is kept and nothing is overwritten. Against a stored snapshot, that snapshot is marked `failed` with `payload_conflict`.
 - **Different manifest.** Re-using a snapshot key with a different manifest stops with `manifest_conflict`.
 - **Completion.** The snapshot completes only when stored counts by type, the total and the recomputed bundle checksum all match the manifest. Otherwise it is marked `failed` with `inventory_mismatch` and the import can be retried.
 - **Already complete.** Running a completed bundle again changes nothing.

@@ -63,9 +63,14 @@ RSpec.describe CloseoutChecklists::FulfillmentStepDefaultsResolver do
     expect(resolved).to include("enabled" => false, "due_offset_days_from_payday" => 1, "proof_required" => true, "source" => "company")
   end
 
-  it "reads no company rows while the company step-default model does not exist" do
-    expect("CompanyFulfillmentStepDefault".safe_constantize).to be_nil
+  it "reads the company's CompanyFulfillmentStepDefault rows when none are passed in" do
     expect(described_class.call(company).pluck("source").uniq).to eq([ "platform" ])
+
+    CompanyFulfillmentStepDefault.create!(company: company, step_key: "prep_payroll_checks", enabled: false,
+      due_offset_days_from_payday: 2, proof_required: true)
+
+    expect(step(described_class.call(company), "prep_payroll_checks")).to include("enabled" => false,
+      "due_offset_days_from_payday" => 2, "proof_required" => true, "default_assignee_id" => nil, "source" => "company")
   end
 
   it "refuses unknown step keys" do

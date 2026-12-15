@@ -157,7 +157,7 @@ export function FirmDefaultsPanel({ access }: OrganizationPanelProps) {
   }, []);
 
   const profileLink = liveCompany && (
-    <Link className="font-medium text-primary-800 underline underline-offset-4" to={companyOperatingProfilePath(liveCompany.id)}>
+    <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to={companyOperatingProfilePath(liveCompany.id)}>
       See how {liveCompany.name} inherits them
     </Link>
   );
@@ -187,12 +187,12 @@ export function FirmDefaultsPanel({ access }: OrganizationPanelProps) {
       <div className="space-y-2 text-sm leading-6 text-neutral-700">
         <p>
           Firm defaults set a value for every client that inherits it. A client’s own override always wins, and clients kept at their
-          earlier values (Legacy pinned) ignore firm defaults until someone adopts them. {inheriting === 1 ? '1 client inherits' : `${inheriting} clients inherit`} firm defaults today.
+          earlier values (Pinned to client) ignore firm defaults until someone adopts them. {inheriting === 1 ? '1 client inherits' : `${inheriting} clients inherit`} firm defaults today.
           Dates are Guam calendar days (ChST).
         </p>
         <p className="flex flex-wrap gap-x-4 gap-y-1">
           {profileLink}
-          <Link className="font-medium text-primary-800 underline underline-offset-4" to={`?tab=${FIRM_CHECKLISTS_TAB}`}>Close-out checklist defaults</Link>
+          <Link className="inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0" to={`?tab=${FIRM_CHECKLISTS_TAB}`}>Close-out checklist defaults</Link>
         </p>
       </div>
 
