@@ -22,6 +22,9 @@ class PayStubGenerator
     "pto" => "PTO",
     "tips" => "Reported Tips"
   }.freeze
+  # Most row orders tried when matching a fingerprint from before #1334.
+  ROW_ORDER_LIMIT = 5_040
+  FINGERPRINT_YTD_LISTS = %i[deductions other_pay employer_contributions].freeze
 
   attr_reader :payroll_item, :employee, :pay_period, :company
 
@@ -105,32 +108,69 @@ class PayStubGenerator
     digest.present? && (digest == employee_payroll_facts_sha256 || digest == employee_payroll_fingerprint(legacy: true))
   end
 
+  # Before #1334 deduction and field-entry rows read back in the database's
+  # physical order, so a stub posted then could list them in another order.
+  # True when digest is this paycheck's fingerprint with only rows reordered
+  # within their lists: every label, amount, YTD figure and other fact is the
+  # same. Gives up (false) past ROW_ORDER_LIMIT candidate orders.
+  def matches_employee_payroll_facts_in_any_order?(digest)
+    return false if digest.blank?
+
+    ytd_source_items
+    components = fingerprint_components
+    [ false, true ].any? do |legacy|
+      ytd_facts = printed_ytd_facts(legacy: legacy)
+      lists = components + ytd_facts.values_at(*FINGERPRINT_YTD_LISTS)
+      next false if lists.sum(0) { |rows| Math.lgamma(rows.size + 1).first } > Math.log(ROW_ORDER_LIMIT)
+
+      orders = lists.map { |rows| rows.permutation.to_a.uniq }
+      orders.first.product(*orders.drop(1)).any? do |candidate|
+        reordered_ytd = ytd_facts.merge(FINGERPRINT_YTD_LISTS.zip(candidate.drop(components.size)).to_h)
+        fingerprint_digest(legacy, candidate.first(components.size), reordered_ytd) == digest
+      end
+    end
+  end
+
   private
 
   # Reproduce the old tax payload to compare existing frozen PDFs. The legacy
   # comparison includes combined Medicare, the only Medicare figure they printed.
   def employee_payroll_fingerprint(legacy: false)
     ytd_source_items
-    Digest::SHA256.hexdigest([ employee.legal_name, *employee_payroll_current_facts(legacy: legacy), printed_ytd_facts(legacy: legacy) ].to_json)
+    fingerprint_digest(legacy, fingerprint_components, printed_ytd_facts(legacy: legacy))
   end
 
-  def employee_payroll_current_facts(legacy:)
-    earnings = unitemized_earning_lines(source_labels: PayrollSourceEarningLabel.new(payroll_item), include_ytd: false)
-      .map { |line| line.except(:ytd) }
-    components = PayrollStatementYtdBreakdown::KINDS.map do |kind|
-      statement_ytd_breakdown.current_rows(kind).map { |row| [ row.label, row.current, row.semantic ] }
-    end
-    amounts = payroll_item.attributes.slice(
-      "gross_pay", "net_pay", "withholding_tax", "withholding_tax_override", "withholding_tax_adjustment",
-      "social_security_tax", "medicare_tax", "additional_withholding"
-    )
-    amounts["additional_medicare_tax"] = payroll_item.additional_medicare_tax.to_d unless legacy || payroll_item.contractor?
-    facts = [
-      pay_period.start_date, pay_period.end_date, pay_period.pay_date, payroll_item.check_date,
-      PayrollPaymentLabel.statement_line(payroll_item), amounts, earnings, components
-    ]
+  def fingerprint_digest(legacy, components, ytd_facts)
+    Digest::SHA256.hexdigest([ employee.legal_name, *employee_payroll_current_facts(legacy: legacy, components: components), ytd_facts ].to_json)
+  end
+
+  def employee_payroll_current_facts(legacy:, components: fingerprint_components)
+    facts = [ *employee_payroll_paycheck_facts(legacy: legacy), components ]
     facts << loan_schedule_notes.fingerprint_facts if loan_schedule_notes&.any?
     facts
+  end
+
+  def fingerprint_components
+    PayrollStatementYtdBreakdown::KINDS.map do |kind|
+      statement_ytd_breakdown.current_rows(kind).map { |row| [ row.label, row.current, row.semantic ] }
+    end
+  end
+
+  def employee_payroll_paycheck_facts(legacy:)
+    @employee_payroll_paycheck_facts ||= {}
+    @employee_payroll_paycheck_facts[legacy] ||= begin
+      earnings = unitemized_earning_lines(source_labels: PayrollSourceEarningLabel.new(payroll_item), include_ytd: false)
+        .map { |line| line.except(:ytd) }
+      amounts = payroll_item.attributes.slice(
+        "gross_pay", "net_pay", "withholding_tax", "withholding_tax_override", "withholding_tax_adjustment",
+        "social_security_tax", "medicare_tax", "additional_withholding"
+      )
+      amounts["additional_medicare_tax"] = payroll_item.additional_medicare_tax.to_d unless legacy || payroll_item.contractor?
+      [
+        pay_period.start_date, pay_period.end_date, pay_period.pay_date, payroll_item.check_date,
+        PayrollPaymentLabel.statement_line(payroll_item), amounts, earnings
+      ]
+    end
   end
 
   def printed_ytd_facts(legacy:)

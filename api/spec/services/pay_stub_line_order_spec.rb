@@ -8,6 +8,11 @@ require "pdf/reader"
 # order they were written (id), so a stub, its fingerprint and the statement
 # rows never depend on where PostgreSQL happens to keep a row.
 RSpec.describe "Pay stub line order" do
+  include ActiveSupport::Testing::TimeHelpers
+
+  # The PDF footer prints the minute it was generated.
+  around { |example| travel_to(Time.utc(2026, 4, 20, 2)) { example.run } }
+
   let(:company) { create(:company, name: "Stub Company") }
   let(:employee) { create(:employee, company: company, first_name: "Pat", last_name: "Stub", employment_type: "hourly", pay_rate: 20) }
   let(:pay_period) do

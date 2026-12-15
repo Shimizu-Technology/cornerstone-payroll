@@ -2,7 +2,7 @@
 
 module EmployeeDocuments
   class PostPayStub
-    Posting = Data.define(:latest, :original, :predecessor, :fingerprint, :payment_line) do
+    Posting = Data.define(:latest, :original, :predecessor, :fingerprint, :payment_line, :reordered) do
       def revision
         (latest&.revision || 0) + 1
       end
@@ -12,7 +12,7 @@ module EmployeeDocuments
       end
 
       def signature
-        [ latest&.id, original&.id, predecessor&.id, revision, fingerprint, payment_line, predecessor&.status, predecessor&.withdrawal_reason ]
+        [ latest&.id, original&.id, predecessor&.id, revision, fingerprint, payment_line, reordered, predecessor&.status, predecessor&.withdrawal_reason ]
       end
     end
 
@@ -110,8 +110,11 @@ module EmployeeDocuments
         return
       end
 
+      # A stub posted before #1334 may differ only in the order of its lines.
+      # It is reissued in the fixed order, as an ordinary revision.
+      reordered = !!latest&.posted? && !repairing_link && generator.matches_employee_payroll_facts_in_any_order?(latest.payroll_facts_sha256)
       Posting.new(latest: latest, original: original, predecessor: repairing_link ? original : (latest || original),
-        fingerprint: fingerprint, payment_line: PayrollPaymentLabel.statement_line(@item))
+        fingerprint: fingerprint, payment_line: PayrollPaymentLabel.statement_line(@item), reordered: reordered)
     end
 
     def predecessor_figures(predecessor)
@@ -122,12 +125,14 @@ module EmployeeDocuments
 
     def record_posting(staged, posting, period, checked_at, figures, previous_figures)
       classification = RevisionClassification.compare(figures: figures, previous_figures: previous_figures,
-        predecessor: posting.predecessor, same_item: posting.same_item_predecessor?, prior_label: posting.latest&.correction_label?)
+        predecessor: posting.predecessor, same_item: posting.same_item_predecessor?, prior_label: posting.latest&.correction_label?,
+        reordered: posting.reordered)
       document = FreezePdf.record_staged!(staged, source: @item, posted_at: Time.current, revision: posting.revision,
         predecessor: posting.predecessor, payment_line: posting.payment_line,
         payroll_facts: { payroll_facts_sha256: posting.fingerprint, payroll_facts_checked_at: checked_at,
           **figures.attributes, **classification })
       posting.latest&.update!(status: :replaced)
+      record_reordering(document, posting.latest) if posting.reordered
       # A delta correction is a separate payment. Its original stays active
       # while the underlying original payroll obligation remains in force.
       posting.original&.update!(status: :replaced) unless @item.correction_entry?
@@ -138,6 +143,13 @@ module EmployeeDocuments
         dispatch_after_commit
       end
       document
+    end
+
+    def record_reordering(document, previous)
+      AuditLog.record!(actor: AuditActor.system_job(self.class.name), company_id: document.company_id,
+        action: "employee_documents#pay_stub_lines_reordered", record_type: "EmployeeDocument", record_id: document.id,
+        metadata: { payroll_item_id: @item.id, replaces_document_id: previous.id, money_changed: false,
+          reason: "Same labels, amounts and YTD figures as the previous revision, reissued in a fixed line order (#1334); no correction notice." })
     end
 
     def withdrawal_reason(period)

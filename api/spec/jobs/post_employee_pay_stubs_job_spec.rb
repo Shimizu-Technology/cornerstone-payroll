@@ -143,6 +143,85 @@ RSpec.describe PostEmployeePayStubsJob do
     expect(notice.reload).to have_attributes(employee_document: documents.last, status: "failed", attempts: 2, updated_at: retry_at)
   end
 
+  context "when a stub posted before #1334 printed the same lines in another order" do
+    let(:uploads) { {} }
+    let(:reordered_logs) { AuditLog.where(action: "employee_documents#pay_stub_lines_reordered") }
+
+    before { allow(storage).to receive(:upload) { |key, bytes, **| uploads[key] = bytes } }
+
+    def add_deductions
+      { "Tool loan" => 120, "Wage garnishment" => 18.52 }.each do |label, amount|
+        type = company.deduction_types.find_or_create_by!(name: label) { |deduction_type| deduction_type.category = "post_tax" }
+        PayrollItemDeduction.create!(payroll_item: item, deduction_type: type, label: label, category: "post_tax", amount: amount)
+      end
+    end
+
+    # The old physical-order read could print these rows the other way round.
+    # Swapping their ids reproduces a stub posted that way.
+    def swap_line_order
+      first, second = item.payroll_item_deductions.reload.ids
+      PayrollItemDeduction.where(id: first).update_all(id: -first)
+      PayrollItemDeduction.where(id: second).update_all(id: first)
+      PayrollItemDeduction.where(id: -first).update_all(id: second)
+    end
+
+    def printed_lines(document)
+      PDF::Reader.new(StringIO.new(uploads.fetch(document.storage_key))).pages.map(&:text).join
+        .lines.filter_map { |line| line.strip[/\A(Tool loan|Wage garnishment)/] }
+    end
+
+    it "posts the fixed order as an ordinary revision without a correction notice" do
+      item
+      add_deductions
+      run_at(cutoff)
+      original = documents.sole
+      swap_line_order
+      item.update_columns(updated_at: cutoff + 1.minute)
+
+      expect { run_at(cutoff + 5.minutes) }.to change(EmployeeDocument, :count).by(1)
+        .and not_change(EmployeeDocumentNotice, :count)
+        .and change(reordered_logs, :count).by(1)
+      replacement = documents.reload.last
+      expect(printed_lines(replacement)).to eq(printed_lines(original).reverse)
+      expect(replacement.current_figures_sha256).not_to eq(original.current_figures_sha256)
+      expect(replacement).to have_attributes(revision: 2, money_changed: false, ytd_changed: false,
+        correction_label?: false, replaces_document: original)
+      expect(reordered_logs.sole).to have_attributes(record_id: replacement.id, company_id: company.id, actor_type: "system_job")
+      expect(storage).not_to have_received(:download)
+      item.update_columns(updated_at: cutoff + 6.minutes)
+      expect { run_at(cutoff + 10.minutes) }.not_to change(EmployeeDocument, :count)
+    end
+
+    {
+      "an amount" => -> { item.payroll_item_deductions.find_by!(label: "Wage garnishment").update_columns(amount: 19.52) },
+      "a label" => -> { item.payroll_item_deductions.find_by!(label: "Wage garnishment").update_columns(label: "Child support") },
+      "a YTD total" => lambda do
+        earlier = create(:pay_period, :committed, company: company, start_date: Date.new(2026, 7, 1),
+          end_date: Date.new(2026, 7, 14), pay_date: Date.new(2026, 7, 20))
+        earlier_item = create(:payroll_item, pay_period: earlier, employee: employee, gross_pay: 1_200, net_pay: 960,
+          payment_delivery_method: "direct_deposit")
+        PayrollItemDeduction.create!(payroll_item: earlier_item, deduction_type: company.deduction_types.find_by!(name: "Tool loan"),
+          label: "Tool loan", category: "post_tax", amount: 120)
+      end
+    }.each do |change, apply|
+      it "still flags #{change} change that comes with the new line order" do
+        item
+        add_deductions
+        run_at(cutoff)
+        original = documents.sole
+        swap_line_order
+        instance_exec(&apply)
+        item.update_columns(updated_at: cutoff + 1.minute)
+
+        expect { run_at(cutoff + 5.minutes) }.to change(EmployeeDocument, :count).by(1).and not_change(reordered_logs, :count)
+        replacement = documents.reload.last
+        expect(replacement.printed_figures_sha256).not_to eq(original.printed_figures_sha256)
+        expect(replacement).to have_attributes(revision: 2, correction_label?: true)
+        expect([ replacement.money_changed, replacement.ytd_changed ]).to include(true)
+      end
+    end
+  end
+
   it "posts with a correction notice when the legacy predecessor PDF is missing" do
     item
     run_at(cutoff)
