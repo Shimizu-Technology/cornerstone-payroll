@@ -34,6 +34,16 @@ module ExternalWorkforceHistory
   # already has its own change for that pay period is skipped, never merged: a
   # rerun can never overwrite a native change or acknowledgment.
   #
+  # An older revision never overtakes a newer one. A revision is carried only
+  # when its schedule version is above every revision of that pay period the
+  # ledger already settled, from this snapshot or any earlier one, so a
+  # snapshot that turns up late with a revision nobody has seen cannot push the
+  # effective cutoff back; it is skipped as superseded_revision. An
+  # acknowledgment of the period's current publication is carried only when its
+  # publication_version is the period's current lock_version, as in AIRE, where
+  # the version is part of the acknowledgment's identity; a stale one stays
+  # unresolved instead of becoming current.
+  #
   # A source record is carried once. The ledger (one row per source record)
   # makes reruns, including reruns from a refreshed snapshot, no-ops for what
   # is already settled.
@@ -233,6 +243,8 @@ module ExternalWorkforceHistory
     # the native notice it maps to so an acknowledgment of it can be placed.
     def walk_revisions!(revisions, pay_period)
       @publications = {}
+      # Read before anything this run writes, so only earlier runs count.
+      highest_settled_version(pay_period)
       state = WalkState.new(nil, nil, 0)
       entries = revisions.filter_map do |record, payload|
         [ record, Source.revision(record.source_id, payload) ]
@@ -249,6 +261,17 @@ module ExternalWorkforceHistory
     def walk_revision!(record, revision, pay_period, state)
       existing = ledger_for(record)
       settled = settled?(record, existing)
+      if !settled && superseded?(revision, pay_period)
+        skipped!(record, "superseded_revision",
+          "Payroll already settled a newer AIRE revision of this pay period (schedule version #{highest_settled_version(pay_period)}), " \
+          "so schedule version #{revision.schedule_version} cannot change the effective cutoff.",
+          pay_period: pay_period, existing: existing)
+        @publications[revision.publication_id] = Publication.new(
+          source_id: record.source_id, schedule_version: revision.schedule_version, notice_version: nil, cutoff_at: revision.cutoff_at
+        )
+        return
+      end
+
       kind = revision_kind(revision, state)
       if %i[change reset].include?(kind)
         state.notice_version = if settled
@@ -266,6 +289,27 @@ module ExternalWorkforceHistory
         source_id: record.source_id, schedule_version: revision.schedule_version, notice_version: state.notice_version,
         cutoff_at: revision.cutoff_at
       )
+    end
+
+    # True when the ledger already settled (carried, or skipped as a repeat) a
+    # revision of this pay period at or above this schedule version, whichever
+    # snapshot it came from.
+    def superseded?(revision, pay_period)
+      highest = highest_settled_version(pay_period)
+      highest.present? && revision.schedule_version <= highest
+    end
+
+    # The highest AIRE schedule version of this pay period's revisions that an
+    # earlier run settled, read once per pay period before this run writes.
+    def highest_settled_version(pay_period)
+      @highest_settled ||= {}
+      return @highest_settled[pay_period.id] if @highest_settled.key?(pay_period.id)
+
+      ids = @ledger.values.select do |row|
+        row.record_type == REVISION && row.pay_period_id == pay_period.id && !row.unresolved? && !@created.include?(row.id)
+      end.map(&:snapshot_record_id)
+      versions = ExternalWorkforceSnapshotRecord.where(company_id: @company.id, id: ids).map { |row| row.payload["schedule_version"] }
+      @highest_settled[pay_period.id] = versions.grep(Integer).max
     end
 
     # A publication brings a new override (change), drops the active one back
@@ -471,6 +515,9 @@ module ExternalWorkforceHistory
         return [ nil, "publication_not_found",
                  "AIRE acknowledged publication #{ack.publication_id}, which is not among this snapshot's publications of the period." ]
       end
+      if (stale = stale_publication_version(period_source_id, ack))
+        return [ nil, *stale ]
+      end
       unless publication.notice_version
         return [ nil, "notice_not_carried",
                  "AIRE publication #{ack.publication_id} (schedule version #{publication.schedule_version}) did not become a native notice." ]
@@ -484,6 +531,24 @@ module ExternalWorkforceHistory
       end
 
       [ Notice.new(version: publication.notice_version, cutoff_at: cutoff), nil, nil ]
+    end
+
+    # AIRE counts an acknowledgment only while its publication_id and its
+    # publication_version (the period's lock_version) are both the period's
+    # current ones. The period row names the current publication, so an
+    # acknowledgment of it must carry the row's lock_version; any other version
+    # is stale there and must not become current here. Acknowledgments of
+    # earlier publications are placed on their own notice. [code, detail] or nil.
+    def stale_publication_version(period_source_id, ack)
+      payload = @periods_by_source[period_source_id]
+      return unless payload && payload["publication_id"].to_s.strip.downcase == ack.publication_id
+
+      current = payload["lock_version"]
+      return if current.is_a?(Integer) && current == ack.publication_version
+
+      [ "publication_version_mismatch",
+        "AIRE acknowledged publication #{ack.publication_id} at version #{ack.publication_version}, but the period's current version is " \
+        "#{current.is_a?(Integer) ? current : 'not in the snapshot'}, so AIRE does not count it as current." ]
     end
 
     # The period row is AIRE's current publication. It has a revision row too,

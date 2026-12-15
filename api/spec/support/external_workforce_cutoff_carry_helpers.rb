@@ -12,9 +12,15 @@ module ExternalWorkforceCutoffCarryHelpers
     POLICY_CUTOFF
   end
 
-  def aire_calendar_period(id, start_date: "2026-12-01", end_date: "2026-12-15", pay_date: "2026-12-20")
-    { "id" => id, "start_date" => start_date, "end_date" => end_date, "pay_date" => pay_date,
-      "created_at" => "2026-11-20T08:00:00.000Z" }
+  # publication names the revision (by id) the period row currently points at,
+  # and lock_version is AIRE's counter that an acknowledgment of that
+  # publication has to carry. Both are left off unless given.
+  def aire_calendar_period(id, start_date: "2026-12-01", end_date: "2026-12-15", pay_date: "2026-12-20", publication: nil, lock_version: nil)
+    period = { "id" => id, "start_date" => start_date, "end_date" => end_date, "pay_date" => pay_date,
+               "created_at" => "2026-11-20T08:00:00.000Z" }
+    period["publication_id"] = aire_publication_id(publication) if publication
+    period["lock_version"] = lock_version unless lock_version.nil?
+    period
   end
 
   # A deterministic UUID, so a publication or override can be named by a number.
@@ -162,7 +168,7 @@ RSpec.shared_context "cutoff carry fixture" do
       bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz")),
       bundle_record("worker", aire_worker(12, first_name: "Marge", last_name: "Manager", role: "manager", kiosk: dual_role)),
       bundle_record("worker", aire_worker(13, first_name: "Ben", last_name: "Santos")),
-      bundle_record("payroll_calendar_period", aire_calendar_period(301)),
+      bundle_record("payroll_calendar_period", aire_calendar_period(301, publication: 402, lock_version: 1)),
       bundle_record("payroll_calendar_period_revision", aire_calendar_revision(401, period_id: 301, version: 2,
         cutoff_at: "2026-12-17T20:00:00+10:00",
         override: aire_override(action: "change", previous: aire_policy_cutoff, set_at: "2026-12-10T09:00:00+10:00"))),
