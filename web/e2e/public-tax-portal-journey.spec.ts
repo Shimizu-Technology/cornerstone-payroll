@@ -16,6 +16,7 @@ type Json = Record<string, unknown>;
 const PORTAL_HOST = 'sample-firm.portal.example.test';
 const FILE_HOST = 'https://files.example.test';
 const TOKEN = 'f'.repeat(64);
+const EMAIL_RELEASED = { held: false, released: true, reason: 'released' };
 const VIEWPORTS = [
   { name: 'phone', viewport: { width: 390, height: 844 }, mobile: true },
   { name: 'desktop', viewport: { width: 1280, height: 800 }, mobile: false },
@@ -79,7 +80,7 @@ async function mockStaffApi(page: Page) {
       return json({ documents: [{ id: 601, tax_return_id: 71, filename: 'signed-form-2848.pdf', category: 'other', downloadable: true, scan_status: 'clean' }], meta: { per_page: 100, next_after_id: null } });
     }
     if (path === '/tax_practice/clients/11/consents') return json({ consents: [], meta: { per_page: 100, next_after_id: null } });
-    if (path === '/tax_practice/clients/11/portal_access') return json({ links: state.links });
+    if (path === '/tax_practice/clients/11/portal_access') return json({ links: state.links, email_hold: EMAIL_RELEASED });
     if (path === '/tax_practice/clients/11/portal_access/invitations' && request.method() === 'POST') {
       const invitation = (request.postDataJSON() as { invitation: Json }).invitation;
       state.invitations.push(invitation);
@@ -88,7 +89,7 @@ async function mockStaffApi(page: Page) {
         authorization_basis: invitation.authorization_basis ?? 'self', authority_document_id: invitation.authority_document_id ?? null,
       });
       state.links.push(link);
-      return json({ link, invite_token: TOKEN, invite_url: `https://${PORTAL_HOST}/invite#token=${TOKEN}` }, 201);
+      return json({ link, invite_token: TOKEN, invite_url: `https://${PORTAL_HOST}/invite#token=${TOKEN}`, email_hold: EMAIL_RELEASED }, 201);
     }
     const revoke = /^\/tax_practice\/clients\/11\/portal_access\/(\d+)\/revoke$/.exec(path);
     if (revoke && request.method() === 'POST') {
