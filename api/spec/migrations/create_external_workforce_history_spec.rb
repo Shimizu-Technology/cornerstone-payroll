@@ -4,6 +4,7 @@ require "rails_helper"
 require Rails.root.join("db/migrate/20261214050517_create_external_workforce_snapshots")
 require Rails.root.join("db/migrate/20261214050519_create_external_workforce_identity_mappings")
 require Rails.root.join("db/migrate/20261215070000_create_external_workforce_cutoff_carry")
+require Rails.root.join("db/migrate/20261215080000_create_external_workforce_statement_obligations")
 
 RSpec.describe "External workforce history migrations" do
   include ExternalWorkforceHistoryHelpers
@@ -19,8 +20,9 @@ RSpec.describe "External workforce history migrations" do
     migration.suppress_messages { migration.public_send(direction) }
   end
 
-  # The cutoff carry (p3.15) references snapshot records, so it rolls back first and returns last.
+  # Remove both snapshot dependents before exercising the history migrations.
   def roll_back_both
+    migrate(CreateExternalWorkforceStatementObligations, :down)
     migrate(CreateExternalWorkforceCutoffCarry, :down)
     migrate(CreateExternalWorkforceIdentityMappings, :down)
     migrate(CreateExternalWorkforceSnapshots, :down)
@@ -30,6 +32,7 @@ RSpec.describe "External workforce history migrations" do
     migrate(CreateExternalWorkforceSnapshots, :up)
     migrate(CreateExternalWorkforceIdentityMappings, :up)
     migrate(CreateExternalWorkforceCutoffCarry, :up)
+    migrate(CreateExternalWorkforceStatementObligations, :up)
   end
 
   [ false, true ].each do |enforced|

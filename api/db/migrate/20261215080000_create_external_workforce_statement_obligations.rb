@@ -7,14 +7,177 @@ require_relative "support/external_workforce_statement_obligation_guards"
 # (p3.14, #887). Every converted row preserves original source IDs, original
 # checksums, explicit disposition and reconciliation status, and database-level
 # non-payable (payment_authority = false) read-only provenance.
+#
+# Zero-downtime DDL: disable_ddl_transaction! with short lock_timeout=5s
+# transactions per table, NOT VALID foreign keys to existing tables validated
+# in separate transactions so parent writers are never blocked across DDL, and
+# rerun-safe existence checks throughout.
 class CreateExternalWorkforceStatementObligations < ActiveRecord::Migration[8.1]
+  disable_ddl_transaction!
+
   SHA256_FORMAT = "'^[0-9a-f]{64}$'"
   SOURCE_RECORD_ID_FORMAT = "'^[a-z][a-z0-9_]{1,63}:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'"
   SOURCE_ID_FORMAT = "'^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'"
 
-  def up
-    execute "SET LOCAL lock_timeout = '5s'"
+  FOREIGN_KEYS = [
+    { from: :external_workforce_statement_imports, to: :companies, options: { on_delete: :restrict } },
+    {
+      from: :external_workforce_statement_imports,
+      to: :external_workforce_snapshots,
+      options: {
+        column: %i[external_workforce_snapshot_id company_id source_system],
+        primary_key: %i[id company_id source_system],
+        name: :fk_ext_wf_stmt_imports_snapshot,
+        on_delete: :restrict
+      }
+    },
+    {
+      from: :external_workforce_statement_imports,
+      to: :users,
+      options: { column: :converted_by_user_id, on_delete: :restrict }
+    },
+    { from: :external_workforce_statement_records, to: :companies, options: { on_delete: :restrict } },
+    {
+      from: :external_workforce_statement_records,
+      to: :external_workforce_snapshots,
+      options: {
+        column: %i[external_workforce_snapshot_id company_id source_system],
+        primary_key: %i[id company_id source_system],
+        name: :fk_ext_wf_stmt_records_snapshot,
+        on_delete: :restrict
+      }
+    },
+    {
+      from: :external_workforce_statement_records,
+      to: :external_workforce_snapshot_records,
+      options: {
+        column: %i[snapshot_record_id company_id],
+        primary_key: %i[id company_id],
+        name: :fk_ext_wf_stmt_records_snapshot_record,
+        on_delete: :restrict
+      }
+    },
+    {
+      from: :external_workforce_statement_records,
+      to: :employees,
+      options: {
+        column: %i[employee_id company_id],
+        primary_key: %i[id company_id],
+        name: :fk_ext_wf_stmt_records_employee,
+        on_delete: :restrict
+      }
+    },
+    {
+      from: :external_workforce_statement_records,
+      to: :pay_periods,
+      options: {
+        column: %i[pay_period_id company_id],
+        primary_key: %i[id company_id],
+        name: :fk_ext_wf_stmt_records_pay_period,
+        on_delete: :restrict
+      }
+    },
+    { from: :external_workforce_payroll_obligations, to: :companies, options: { on_delete: :restrict } },
+    {
+      from: :external_workforce_payroll_obligations,
+      to: :external_workforce_snapshots,
+      options: {
+        column: %i[external_workforce_snapshot_id company_id source_system],
+        primary_key: %i[id company_id source_system],
+        name: :fk_ext_wf_obligations_snapshot,
+        on_delete: :restrict
+      }
+    },
+    {
+      from: :external_workforce_payroll_obligations,
+      to: :external_workforce_snapshot_records,
+      options: {
+        column: %i[snapshot_record_id company_id],
+        primary_key: %i[id company_id],
+        name: :fk_ext_wf_obligations_snapshot_record,
+        on_delete: :restrict
+      }
+    },
+    {
+      from: :external_workforce_payroll_obligations,
+      to: :employees,
+      options: {
+        column: %i[employee_id company_id],
+        primary_key: %i[id company_id],
+        name: :fk_ext_wf_obligations_employee,
+        on_delete: :restrict
+      }
+    },
+    {
+      from: :external_workforce_payroll_obligations,
+      to: :pay_periods,
+      options: {
+        column: %i[pay_period_id company_id],
+        primary_key: %i[id company_id],
+        name: :fk_ext_wf_obligations_pay_period,
+        on_delete: :restrict
+      }
+    },
+    {
+      from: :external_workforce_payroll_obligations,
+      to: :pay_periods,
+      options: {
+        column: %i[target_pay_period_id company_id],
+        primary_key: %i[id company_id],
+        name: :fk_ext_wf_obligations_target_pay_period,
+        on_delete: :restrict
+      }
+    }
+  ].freeze
 
+  def up
+    locked_step { create_statement_imports unless table_exists?(:external_workforce_statement_imports) }
+    locked_step { create_statement_records unless table_exists?(:external_workforce_statement_records) }
+    locked_step { create_payroll_obligations unless table_exists?(:external_workforce_payroll_obligations) }
+
+    FOREIGN_KEYS.each do |fk|
+      locked_step do
+        add_foreign_key(fk[:from], fk[:to], **fk[:options], validate: false) unless find_foreign_key(fk)
+      end
+    end
+
+    FOREIGN_KEYS.each do |fk|
+      locked_step do
+        existing = find_foreign_key(fk)
+        validate_foreign_key(fk[:from], name: existing.name) if existing && !constraint_validated?(fk[:from], existing.name)
+      end
+    end
+
+    locked_step do
+      execute ExternalWorkforceStatementObligationGuards.schema_sql
+      install_rls_policies(ExternalWorkforceStatementObligationGuards::TABLES)
+    end
+  end
+
+  def down
+    locked_step(bypass_rls: true) do
+      ExternalWorkforceStatementObligationGuards.refuse_retained_evidence!(connection)
+
+      drop_table :external_workforce_payroll_obligations, if_exists: true
+      drop_table :external_workforce_statement_records, if_exists: true
+      drop_table :external_workforce_statement_imports, if_exists: true
+      execute "DROP FUNCTION IF EXISTS protect_external_workforce_payroll_obligations()"
+      execute "DROP FUNCTION IF EXISTS protect_external_workforce_statement_records()"
+      execute "DROP FUNCTION IF EXISTS protect_external_workforce_statement_imports()"
+    end
+  end
+
+  private
+
+  def locked_step(bypass_rls: false)
+    transaction do
+      execute "SET LOCAL lock_timeout = '5s'"
+      execute "SET LOCAL row_security = off" if bypass_rls
+      yield
+    end
+  end
+
+  def create_statement_imports
     create_table :external_workforce_statement_imports do |t|
       t.bigint :company_id, null: false
       t.bigint :external_workforce_snapshot_id, null: false
@@ -50,15 +213,9 @@ class CreateExternalWorkforceStatementObligations < ActiveRecord::Migration[8.1]
       t.check_constraint "jsonb_typeof(reconciliation_summary) = 'object'",
         name: :ext_wf_stmt_imports_summary_json_check
     end
+  end
 
-    add_foreign_key :external_workforce_statement_imports, :companies, on_delete: :restrict
-    add_foreign_key :external_workforce_statement_imports, :external_workforce_snapshots,
-      column: %i[external_workforce_snapshot_id company_id source_system],
-      primary_key: %i[id company_id source_system],
-      name: :fk_ext_wf_stmt_imports_snapshot, on_delete: :restrict
-    add_foreign_key :external_workforce_statement_imports, :users,
-      column: :converted_by_user_id, on_delete: :restrict
-
+  def create_statement_records
     create_table :external_workforce_statement_records do |t|
       t.bigint :company_id, null: false
       t.bigint :external_workforce_snapshot_id, null: false
@@ -132,25 +289,9 @@ class CreateExternalWorkforceStatementObligations < ActiveRecord::Migration[8.1]
       t.check_constraint "payment_authority = false", name: :ext_wf_stmt_records_no_pay_authority_check
       t.check_constraint "read_only_evidence = true", name: :ext_wf_stmt_records_read_only_check
     end
+  end
 
-    add_foreign_key :external_workforce_statement_records, :companies, on_delete: :restrict
-    add_foreign_key :external_workforce_statement_records, :external_workforce_snapshots,
-      column: %i[external_workforce_snapshot_id company_id source_system],
-      primary_key: %i[id company_id source_system],
-      name: :fk_ext_wf_stmt_records_snapshot, on_delete: :restrict
-    add_foreign_key :external_workforce_statement_records, :external_workforce_snapshot_records,
-      column: %i[snapshot_record_id company_id],
-      primary_key: %i[id company_id],
-      name: :fk_ext_wf_stmt_records_snapshot_record, on_delete: :restrict
-    add_foreign_key :external_workforce_statement_records, :employees,
-      column: %i[employee_id company_id],
-      primary_key: %i[id company_id],
-      name: :fk_ext_wf_stmt_records_employee, on_delete: :restrict
-    add_foreign_key :external_workforce_statement_records, :pay_periods,
-      column: %i[pay_period_id company_id],
-      primary_key: %i[id company_id],
-      name: :fk_ext_wf_stmt_records_pay_period, on_delete: :restrict
-
+  def create_payroll_obligations
     create_table :external_workforce_payroll_obligations do |t|
       t.bigint :company_id, null: false
       t.bigint :external_workforce_snapshot_id, null: false
@@ -235,47 +376,27 @@ class CreateExternalWorkforceStatementObligations < ActiveRecord::Migration[8.1]
       t.check_constraint "payment_authority = false", name: :ext_wf_obligations_no_pay_authority_check
       t.check_constraint "read_only_evidence = true", name: :ext_wf_obligations_read_only_check
     end
-
-    add_foreign_key :external_workforce_payroll_obligations, :companies, on_delete: :restrict
-    add_foreign_key :external_workforce_payroll_obligations, :external_workforce_snapshots,
-      column: %i[external_workforce_snapshot_id company_id source_system],
-      primary_key: %i[id company_id source_system],
-      name: :fk_ext_wf_obligations_snapshot, on_delete: :restrict
-    add_foreign_key :external_workforce_payroll_obligations, :external_workforce_snapshot_records,
-      column: %i[snapshot_record_id company_id],
-      primary_key: %i[id company_id],
-      name: :fk_ext_wf_obligations_snapshot_record, on_delete: :restrict
-    add_foreign_key :external_workforce_payroll_obligations, :employees,
-      column: %i[employee_id company_id],
-      primary_key: %i[id company_id],
-      name: :fk_ext_wf_obligations_employee, on_delete: :restrict
-    add_foreign_key :external_workforce_payroll_obligations, :pay_periods,
-      column: %i[pay_period_id company_id],
-      primary_key: %i[id company_id],
-      name: :fk_ext_wf_obligations_pay_period, on_delete: :restrict
-    add_foreign_key :external_workforce_payroll_obligations, :pay_periods,
-      column: %i[target_pay_period_id company_id],
-      primary_key: %i[id company_id],
-      name: :fk_ext_wf_obligations_target_pay_period, on_delete: :restrict
-
-    execute ExternalWorkforceStatementObligationGuards.schema_sql
-    install_rls_policies(ExternalWorkforceStatementObligationGuards::TABLES)
   end
 
-  def down
-    execute "SET LOCAL lock_timeout = '5s'"
-    execute "SET LOCAL row_security = off"
-    ExternalWorkforceStatementObligationGuards.refuse_retained_evidence!(connection)
-
-    drop_table :external_workforce_payroll_obligations
-    drop_table :external_workforce_statement_records
-    drop_table :external_workforce_statement_imports
-    execute "DROP FUNCTION IF EXISTS protect_external_workforce_payroll_obligations()"
-    execute "DROP FUNCTION IF EXISTS protect_external_workforce_statement_records()"
-    execute "DROP FUNCTION IF EXISTS protect_external_workforce_statement_imports()"
+  def find_foreign_key(fk)
+    expected_name = fk[:options][:name]&.to_s
+    expected_columns = Array(fk[:options][:column] || :"#{fk[:to].to_s.singularize}_id").map(&:to_s)
+    connection.foreign_keys(fk[:from]).find do |existing|
+      if expected_name
+        existing.name == expected_name
+      else
+        existing.to_table == fk[:to].to_s && Array(existing.column).map(&:to_s) == expected_columns
+      end
+    end
   end
 
-  private
+  def constraint_validated?(table, name)
+    connection.select_value(<<~SQL.squish) == true
+      SELECT convalidated FROM pg_constraint
+      WHERE conrelid = #{connection.quote(table.to_s)}::regclass
+        AND conname = #{connection.quote(name.to_s)}
+    SQL
+  end
 
   def install_rls_policies(tables)
     execute File.read(Rails.root.join("db/rls_policies.sql"))
