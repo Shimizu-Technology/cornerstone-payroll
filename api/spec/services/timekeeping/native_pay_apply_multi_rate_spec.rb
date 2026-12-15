@@ -611,6 +611,20 @@ RSpec.describe Timekeeping::NativePayApply do
       end
     end
 
+    {
+      "only Flight Hours" => ->(buckets) { buckets.reject { |entry| entry["label"] == "Admin Duties" } },
+      "Flight Hours twice beside Admin Duties" => ->(buckets) { buckets + buckets.select { |entry| entry["label"] == "Flight Hours" } }
+    }.each do |label, edit|
+      it "holds a copy holding #{label}, which no longer matches its origin one to one" do
+        kai, _twin, replacement = committed_weighted_run!
+        TenantScope.with_company(company.id) do
+          copy = replacement.payroll_items.find_by!(employee_id: kai.id)
+          copy.update_columns(custom_columns_data: copy.custom_columns_data.merge("wage_rate_hours" => edit.call(copy.wage_rate_hours)))
+          expect { copy.reload.calculate! }.to raise_error(StandardError, /weighted regular rate/)
+        end
+      end
+    end
+
     it "never prices an ordinary entry from saved cents" do
       _kai, twin, replacement = committed_weighted_run!
       TenantScope.with_company(company.id) do
@@ -696,6 +710,51 @@ RSpec.describe Timekeeping::NativePayApply do
         with_bucket!(item, ->(entry) { entry.merge("rate" => 12) })
         expect { gross_only!(item, kai) }.to raise_error(ArgumentError, /pay rate changed/)
         expect(PayrollSourceFreshness.new(item.pay_period.reload).applied_time_problem&.first).to eq("payroll_time_stale")
+      end
+    end
+
+    def copy_of!(origin, period_start:, employee:)
+      other = native_pay_period!(company, start_date: period_start, end_date: period_start + 14, pay_date: period_start + 19)
+      other.payroll_items.create!(company_id: company.id, employee: employee, employment_type: "hourly",
+        pay_rate: origin.pay_rate, hours_worked: origin.hours_worked, overtime_hours: origin.overtime_hours,
+        wage_rate_hours: origin.wage_rate_hours, timekeeping_source: "correction_reference", financial_correction_origin_item: origin)
+    end
+
+    it "holds a copy whose Payroll time origin lost its exact cents, rather than pricing it at hours x rate" do
+      kai, _january, item = applied_january!
+      TenantScope.with_company(company.id) do
+        copy = copy_of!(item, period_start: Date.new(2027, 1, 16), employee: kai)
+        with_bucket!(item, ->(entry) { entry.except("regular_pay", "overtime_pay") })
+        expect { gross_only!(copy.reload, kai) }.to raise_error(ArgumentError, /weighted regular rate/)
+      end
+    end
+
+    it "holds a copy whose correction lineage runs out before reaching its source" do
+      kai, _january, item = applied_january!
+      TenantScope.with_company(company.id) do
+        first = copy_of!(item, period_start: Date.new(2027, 1, 16), employee: kai)
+        second = copy_of!(first, period_start: Date.new(2027, 2, 1), employee: kai)
+        stub_const("Timekeeping::NativeExactPay::MAX_GENERATIONS", 1)
+        expect { gross_only!(second, kai) }.to raise_error(ArgumentError, /can't be traced back/)
+      end
+    end
+
+    it "prices an ordinary multi-rate paycheck, and its correction, at hours x rate" do
+      _kai, january, _item = applied_january!
+      TenantScope.with_company(company.id) do
+        twin = Employee.find_by!(company_id: company.id, first_name: "KaiTwin")
+        rate = twin.wage_rates_on(january.end_date).find { |row| row.label == "Admin Duties" }
+        flight = twin.wage_rates_on(january.end_date).find { |row| row.label == "Flight Hours" }
+        manual = january.payroll_items.create!(company_id: company.id, employee: twin, employment_type: "hourly", pay_rate: 30)
+        manual.wage_rate_hours = [
+          { "employee_wage_rate_id" => flight.id, "label" => "Flight Hours", "rate" => 30, "regular_hours" => 2, "overtime_hours" => 0 },
+          { "employee_wage_rate_id" => rate.id, "label" => "Admin Duties", "rate" => 10, "regular_hours" => 0, "overtime_hours" => 1 }
+        ]
+        manual.save!
+        expect(gross_only!(manual, twin).gross_pay.to_d).to eq(75) # 2 x $30 + 1 x $10 x 1.5
+        copy = copy_of!(manual.reload, period_start: Date.new(2027, 1, 16), employee: twin)
+        expect(Timekeeping::NativeExactPay.lineage(copy).first).to eq(:non_native)
+        expect(gross_only!(copy, twin).gross_pay.to_d).to eq(75)
       end
     end
 

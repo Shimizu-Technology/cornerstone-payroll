@@ -81,6 +81,23 @@ RSpec.describe "Worksheet saves on Payroll time rate buckets", type: :request do
       end
     end
 
+    {
+      "only Flight Hours" => ->(buckets) { buckets.reject { |entry| entry["label"] == "Admin Duties" } },
+      "Flight Hours twice beside Admin Duties" => ->(buckets) { buckets + buckets.select { |entry| entry["label"] == "Flight Hours" } }
+    }.each do |label, edit|
+      it "refuses a save holding #{label}" do
+        replacement, copy = replacement_copy!
+        save_row!(replacement, copy, buckets: edit.call(worksheet_buckets(copy)))
+
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["errors"].join).to include("weighted regular rate")
+        TenantScope.with_company(company.id) do
+          copy.calculate!
+          expect(copy.reload.gross_pay.to_d).to eq(BigDecimal("1022.32"))
+        end
+      end
+    end
+
     it "refuses a save that changes the hours, and keeps the copy as it was" do
       replacement, copy = replacement_copy!
       changed = worksheet_buckets(copy).map do |entry|

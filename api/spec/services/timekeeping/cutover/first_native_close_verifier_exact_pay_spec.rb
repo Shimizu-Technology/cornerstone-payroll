@@ -79,6 +79,27 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       end
     end
 
+    it "rejects a void-and-redo copy whose buckets no longer match its origin one to one" do
+      item = weighted_item!
+      TenantScope.with_company(company.id) do
+        period = item.pay_period
+        native_lifecycle(period.reload, admin).approve!
+        native_lifecycle(period.reload, admin).commit!
+        PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION),
+          pay_period: period.reload, actor: admin, reason: "Void and redo the rehearsal run", acknowledge_later_runs: true)
+        replacement = PayPeriodCorrectionService.create_correction_run!(source_pay_period: period.reload, actor: admin,
+          reason: "Redo the run")
+        copy = replacement.payroll_items.find_by!(employee_id: item.employee_id)
+        expect(reconcile(copy).last).to be_empty
+
+        flight_only = with_buckets!(copy) { |entry| entry }
+        flight_only.update_columns(custom_columns_data: flight_only.custom_columns_data.merge(
+          "wage_rate_hours" => flight_only.wage_rate_hours.reject { |entry| entry["label"] == "Admin Duties" }
+        ))
+        expect(reconcile(flight_only.reload).last).to include("native_exact_pay_invalid")
+      end
+    end
+
     it "rejects a bucket missing its exact cents" do
       item = weighted_item!
       TenantScope.with_company(company.id) do

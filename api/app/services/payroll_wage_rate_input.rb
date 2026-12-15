@@ -135,35 +135,32 @@ class PayrollWageRateInput
       refusal: native ? Timekeeping::NativePayApply::REPLACEMENT_HOLD : Timekeeping::NativeExactPay::CHANGED)
   end
 
-  # The trusted exact-pay buckets a save keeps, by wage rate: a Payroll time
-  # paycheck's own, or for a correction copy, those of the Payroll time
-  # paycheck it descends from (never the copy's, which a request can't set).
+  # The trusted worked buckets a save must keep, from
+  # Timekeeping::NativeExactPay.trusted_source: a Payroll time paycheck's own,
+  # or for a correction copy, those of the Payroll time paycheck it descends
+  # from (never the copy's, which a request can't set). Nil for ordinary pay;
+  # raises when the source can't be trusted.
   def self.native_exact_entries(payroll_item)
-    if payroll_item.hours_source_key == Timekeeping::NativePayApply::SOURCE_KEY
-      payroll_item.wage_rate_hours.select { |entry| Timekeeping::NativeExactPay.carries_keys?(entry) }
-        .index_by { |entry| entry["employee_wage_rate_id"].to_s }.presence
-    else
-      Timekeeping::NativeExactPay.origin_entries(payroll_item)
-    end
+    Timekeeping::NativeExactPay.trusted_source(payroll_item)
   end
 
   # Saving such a paycheck again (unchanged hours, or holiday and PTO only)
   # keeps each bucket's exact pay and the rate it was computed at, so it still
   # pays the weighted overtime; NativeExactPay holds it if the rate moved.
-  # Changed worked hours are refused: Payroll time hours change only by
-  # applying Payroll time, and a correction can't reprice weighted overtime.
-  def self.keep_native_exact_pay(entries, saved_by_id, refusal:)
-    worked = ->(row) { row.values_at("regular_hours", "overtime_hours").map { |hours| BigDecimal(hours.to_s).round(2) } }
+  # The submitted worked buckets must be the source's one to one: none left
+  # out, none repeated and none added. Changed worked hours are refused too:
+  # Payroll time hours change only by applying Payroll time, and a correction
+  # can't reprice weighted overtime.
+  def self.keep_native_exact_pay(entries, source, refusal:)
+    worked = ->(row) { [ row["employee_wage_rate_id"].to_s, *row.values_at("regular_hours", "overtime_hours").map { |hours| BigDecimal(hours.to_s).round(2) } ] }
+    relevant = Timekeeping::NativeExactPay.relevant_entries(entries, source)
+    raise ArgumentError, refusal unless relevant.map(&worked).sort == source.map(&worked).sort
+
+    saved_by_id = source.index_by { |entry| entry["employee_wage_rate_id"].to_s }
     entries.map do |entry|
-      saved = saved_by_id[entry["employee_wage_rate_id"].to_s]
-      unless saved
-        raise ArgumentError, refusal if worked.call(entry).any?(&:nonzero?)
+      next entry.except(*Timekeeping::NativeExactPay::KEYS, "exact_rate") unless relevant.any? { |row| row.equal?(entry) }
 
-        next entry.except(*Timekeeping::NativeExactPay::KEYS, "exact_rate")
-      end
-      raise ArgumentError, refusal unless worked.call(entry) == worked.call(saved)
-
-      entry.merge(saved.slice(*Timekeeping::NativeExactPay::KEYS, "exact_rate"))
+      entry.merge(saved_by_id.fetch(entry["employee_wage_rate_id"].to_s).slice(*Timekeeping::NativeExactPay::KEYS, "exact_rate"))
     end
   end
 

@@ -22,59 +22,112 @@ module Timekeeping
       "changed in the correction, so they can't be repriced here. Enter the corrected hours again in the worksheet, " \
       "or keep the original hours."
 
+    UNRESOLVED = "This correction's original paycheck can't be traced back to a confirmed source, so its pay can't be " \
+      "checked. Redo the payroll from the original run."
+
     module_function
 
     # One true/false per wage_rate_hours entry, or raises ArgumentError when
     # the saved cents can't be trusted. Trust comes from where the paycheck's
-    # hours came from, never from a bucket's own keys: Payroll time writes
-    # exact cents on every bucket it prices, so a Payroll time paycheck, or a
-    # correction copy of one that had rate buckets, must carry them on every
-    # bucket. A bucket that lost them (one key or both) is held, not priced at
-    # hours x rate.
+    # hours came from (trusted_source), never from a bucket's own keys. A
+    # Payroll time paycheck, or a correction copy of one that had rate
+    # buckets, must carry complete cents on every worked bucket, and a copy's
+    # worked buckets must match its origin's one to one. Anything else is
+    # held, not priced at hours x rate.
     def honored(item)
       entries = item.wage_rate_hours
       return [] if entries.empty?
 
+      source = trusted_source(item)
+      return entries.map { false } unless source
+
       if item.hours_source_key == NativePayApply::SOURCE_KEY
-        raise ArgumentError, INCOMPLETE unless entries.all? { |entry| complete?(entry) }
+        raise ArgumentError, INCOMPLETE unless entries.all? { |entry| complete?(entry) } && unique_rates?(entries)
         raise ArgumentError, RATE_CHANGED unless entries.all? { |entry| priced_at_saved_rate?(entry) }
 
         return entries.map { true }
       end
 
-      saved = origin_entries(item)
-      return entries.map { false } unless saved
+      relevant = relevant_entries(entries, source)
+      unless relevant.all? { |entry| complete?(entry) && priced_at_saved_rate?(entry) } &&
+          relevant.map { |entry| fingerprint(entry) }.sort == source.map { |entry| fingerprint(entry) }.sort
+        raise ArgumentError, CHANGED
+      end
 
-      entries.map do |entry|
-        source = saved[entry["employee_wage_rate_id"].to_s]
-        raise ArgumentError, CHANGED unless source && complete?(entry) && priced_at_saved_rate?(entry) &&
-          fingerprint(entry) == fingerprint(source)
+      entries.map { |entry| relevant.any? { |row| row.equal?(entry) } }
+    end
 
-        true
+    # The worked buckets this paycheck's exact cents must come from, or nil
+    # when its hours have a confirmed non-native source and ordinary pricing
+    # applies:
+    # - a Payroll time paycheck: its own saved buckets;
+    # - a correction copy: the worked buckets of the Payroll time paycheck
+    #   it descends from, which must all be complete;
+    # - a correction whose lineage ends at a paycheck that is not Payroll
+    #   time: nil.
+    # A lineage that runs past MAX_GENERATIONS or loops, or a Payroll time
+    # ancestor with incomplete buckets, is held. So is a copy with a broken
+    # link that still carries exact cents.
+    def trusted_source(item)
+      if item.hours_source_key == NativePayApply::SOURCE_KEY
+        worked = item.wage_rate_hours.select { |entry| worked?(entry) }
+        return worked.presence && worked
+      end
+      return unless item.timekeeping_source == "correction_reference"
+
+      kind, origin = lineage(item)
+      case kind
+      when :native
+        worked = origin.wage_rate_hours.select { |entry| worked?(entry) }
+        return if worked.empty?
+        raise ArgumentError, CHANGED unless worked.all? { |entry| complete?(entry) } && unique_rates?(worked)
+
+        worked
+      when :non_native
+        nil
+      when :broken
+        raise ArgumentError, UNRESOLVED if item.wage_rate_hours.any? { |entry| carries_keys?(entry) }
+
+        nil
+      else
+        raise ArgumentError, UNRESOLVED
       end
     end
 
-    # The exact-pay buckets of the Payroll time paycheck a correction copy
-    # descends from, by wage rate, or nil when it has none to keep.
-    def origin_entries(item)
-      origin = native_origin(item)
-      return unless origin
-
-      origin.wage_rate_hours.select { |entry| complete?(entry) }.index_by { |entry| entry["employee_wage_rate_id"].to_s }.presence
-    end
-
-    # The Payroll time paycheck a correction copy descends from, through
-    # earlier correction generations, or nil.
-    def native_origin(item)
+    # Where a correction copy's hours came from: [:native, paycheck],
+    # [:non_native, paycheck], [:broken, nil] (a missing link) or
+    # [:unresolved, nil] (too many generations, or a loop).
+    def lineage(item)
       current = item
+      seen = Set[item.id]
       MAX_GENERATIONS.times do
-        return nil unless current.timekeeping_source == "correction_reference"
+        return [ :non_native, current ] unless current.timekeeping_source == "correction_reference"
 
         current = current.financial_correction_origin_item
-        return nil unless current
-        return current if current.hours_source_key == NativePayApply::SOURCE_KEY
+        return [ :broken, nil ] unless current
+        return [ :unresolved, nil ] unless seen.add?(current.id)
+        return [ :native, current ] if current.hours_source_key == NativePayApply::SOURCE_KEY
       end
-      nil
+      current.timekeeping_source == "correction_reference" ? [ :unresolved, nil ] : [ :non_native, current ]
+    end
+
+    # The entries that must match the trusted source: every worked bucket,
+    # plus any bucket for a rate the source worked (so a zero-hour bucket that
+    # still holds cents can't vanish).
+    def relevant_entries(entries, source)
+      rates = source.map { |entry| entry["employee_wage_rate_id"].to_s }.to_set
+      entries.select { |entry| worked?(entry) || rates.include?(entry["employee_wage_rate_id"].to_s) }
+    end
+
+    # Hours or exact pay on the bucket.
+    def worked?(entry)
+      values = entry.values_at("regular_hours", "overtime_hours") + KEYS.filter_map { |key| entry[key] if entry.key?(key) }
+      values.any? { |value| BigDecimal(value.to_s, exception: false)&.nonzero? }
+    end
+
+    def unique_rates?(entries)
+      ids = entries.map { |entry| entry["employee_wage_rate_id"].to_s }
+      ids.uniq.size == ids.size
     end
 
     def carries_keys?(entry)
