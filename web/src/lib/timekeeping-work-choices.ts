@@ -55,7 +55,7 @@ export type ResolvedWorkChoices =
       allowedWorkCategories: [];
     };
 
-const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:([Zz])|([+-])(\d{2}):?(\d{2}))$/;
+const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(?:([Zz])|([+-])(\d{2}):?(\d{2}))$/;
 
 /**
  * Exact UTC microsecond parser for ISO-8601 timestamps (supporting `Z`,
@@ -101,7 +101,7 @@ export function parseIsoToUtcMicros(iso: string): bigint | null {
   const offsetMinutes = isUtc
     ? 0
     : (offsetSign === '+' ? 1 : -1) * (offsetHour * 60 + offsetMinute);
-  const microsPart = BigInt(fracRaw.slice(0, 6).padEnd(6, '0'));
+  const microsPart = BigInt(fracRaw.padEnd(6, '0'));
   return (BigInt(baseMs) - BigInt(offsetMinutes) * 60_000n) * 1000n + microsPart;
 }
 

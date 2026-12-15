@@ -1955,9 +1955,8 @@ function ManualRecoveryCard({
   const lastChoiceContextRef = useRef<{ shiftStartIso: string | null; windowKey: string } | null>(null);
 
   const readyWorkChoices = state.status === 'ready' ? state.data.workChoices : undefined;
-  const readyLocalDate = state.status === 'ready' ? state.data.localDate : '';
   const recoveryShiftStartIso = recoveryKind === 'outage_shift'
-    ? guamLocalToIso(startDate || readyLocalDate, startTime)
+    ? guamLocalToIso(startDate, startTime)
     : null;
   const resolvedChoices = useMemo(
     () => resolveWorkChoicesAt(readyWorkChoices, recoveryShiftStartIso),
@@ -1993,6 +1992,12 @@ function ManualRecoveryCard({
       setSelectedWorkCategoryId(defaults.workCategoryId);
       setChoicesRefreshWarning(null);
       setUnconfirmedRefresh(false);
+      return;
+    }
+
+    if (recoveryKind === 'outage_shift' && recoveryShiftStartIso === null) {
+      // Start date/time is temporarily blank/incomplete while retyping: keep
+      // prior windowKey and pending refresh confirmation intact until valid again.
       return;
     }
 
@@ -2036,7 +2041,7 @@ function ManualRecoveryCard({
       );
       setUnconfirmedRefresh(true);
     }
-  }, [open, state.status, recoveryShiftStartIso, resolvedChoices, selectedSiteId, selectedWorkCategoryId]);
+  }, [open, state.status, recoveryKind, recoveryShiftStartIso, resolvedChoices, selectedSiteId, selectedWorkCategoryId]);
 
   if (state.status !== 'ready') return null;
   const data = state.data;

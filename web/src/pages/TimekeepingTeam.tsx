@@ -269,15 +269,12 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
     }
     const prev = lastRecordContextRef.current;
     const employeeChanged = !prev || prev.employeeId !== recordTarget.employeeId;
-    const shiftStartChanged = !prev || prev.shiftStartIso !== recordShiftStartIso;
-    const windowChanged = !prev || prev.windowKey !== resolvedRecordChoices.windowKey;
-    lastRecordContextRef.current = {
-      employeeId: recordTarget.employeeId,
-      shiftStartIso: recordShiftStartIso,
-      windowKey: resolvedRecordChoices.windowKey,
-    };
-
     if (employeeChanged) {
+      lastRecordContextRef.current = {
+        employeeId: recordTarget.employeeId,
+        shiftStartIso: recordShiftStartIso,
+        windowKey: resolvedRecordChoices.windowKey,
+      };
       const defaults = singleChoiceDefaults(resolvedRecordChoices);
       setRecordSiteId(defaults.siteId);
       setRecordWorkCategoryId(defaults.workCategoryId);
@@ -285,6 +282,20 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
       setRecordUnconfirmedRefresh(false);
       return;
     }
+
+    if (recordShiftStartIso === null && prev.shiftStartIso !== null) {
+      // Start date/time is temporarily blank/incomplete while retyping: keep
+      // prior windowKey and pending refresh confirmation intact until valid again.
+      return;
+    }
+
+    const shiftStartChanged = prev.shiftStartIso !== recordShiftStartIso;
+    const windowChanged = prev.windowKey !== resolvedRecordChoices.windowKey;
+    lastRecordContextRef.current = {
+      employeeId: recordTarget.employeeId,
+      shiftStartIso: recordShiftStartIso,
+      windowKey: resolvedRecordChoices.windowKey,
+    };
 
     // Only clear refresh confirmation / re-seed single choices when the user
     // moved the shift start into a different assignment window.

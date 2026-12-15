@@ -2724,6 +2724,117 @@ describe('employee phone clock UI', () => {
     expect(submitted[0]).toMatchObject({ site_id: '101', work_category_id: '202', assignment_version: 5 });
   });
 
+  it('preserves historical window context and pending refresh warning when clearing and retyping start date/time', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+    let clockReads = 0;
+    const submitted: Array<Record<string, unknown> | null> = [];
+    const savedShift = {
+      id: '1237', status: 'completed', entry_source: 'manual_recovery', timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T08:01:00+10:00', clocked_out_at: '2026-12-05T16:00:00+10:00',
+      clock_in_work_date: '2026-12-05', clock_out_work_date: '2026-12-05', workweek_started_on: '2026-11-29',
+      crosses_midnight: false, worked_seconds: 28_740, punches: [], breaks: [], exceptions: [],
+      recoveries: [{
+        id: '1337', recovery_kind: 'outage_shift', recovery_source: 'outage', reason: 'Historical retype check',
+        occurred_at: '2026-12-06T12:30:00+10:00', work_date: '2026-12-05', workweek_started_on: '2026-11-29',
+        timezone: 'Pacific/Guam', actor_name: 'Ana Cruz', changes_summary: { summary: 'Saved', before: null, after: {} },
+      }],
+    };
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 27, company_name: 'Harbor Finch Kitchen Demo', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => {
+        clockReads += 1;
+        const v4Sites = clockReads === 1
+          ? [
+            { id: '101', name: 'Main Hangar', code: 'MH', timezone: 'Pacific/Guam', is_primary: true },
+            { id: '103', name: 'South Dock', code: 'SD', timezone: 'Pacific/Guam', is_primary: false },
+          ]
+          : [{ id: '103', name: 'South Dock', code: 'SD', timezone: 'Pacific/Guam', is_primary: true }];
+        return Response.json({
+          status: 'clocked_out',
+          can_clock: true,
+          timezone: 'Pacific/Guam',
+          server_now: '2026-12-06T12:30:00+10:00',
+          local_date: '2026-12-06',
+          active_shift: null,
+          recent_shifts: [],
+          practice_choices: {
+            catalog: { revision: '1', synced_at: '2026-12-06T08:00:00+10:00', stale: false },
+            clients: [{ id: '1', name: 'Client A', internal: false }],
+            categories: [],
+            tasks: [],
+          },
+          work_choices: {
+            assignment_version: 5,
+            allowed_sites: [{ id: '102', name: 'North Ramp', code: 'NR', timezone: 'Pacific/Guam', is_primary: true }],
+            allowed_work_categories: [{ id: '202', name: 'Admin Duties', code: 'ADM' }],
+            history: [
+              {
+                assignment_version: 5,
+                effective_from: '2026-12-06T00:00:00.000000+10:00',
+                effective_to: null,
+                allowed_sites: [{ id: '102', name: 'North Ramp', code: 'NR', timezone: 'Pacific/Guam', is_primary: true }],
+                allowed_work_categories: [{ id: '202', name: 'Admin Duties', code: 'ADM' }],
+              },
+              {
+                assignment_version: 4,
+                effective_from: '2026-12-01T00:00:00.000000+10:00',
+                effective_to: '2026-12-06T00:00:00.000000+10:00',
+                allowed_sites: v4Sites,
+                allowed_work_categories: [{ id: '201', name: 'Flight Hours', code: 'FLT' }],
+              },
+            ],
+          },
+        });
+      },
+      'POST /employee/clock/recoveries': ({ body }) => {
+        submitted.push(body);
+        return Response.json({
+          action: 'manual_recovery', action_key: body?.action_key, saved: true, status: 'completed',
+          timezone: 'Pacific/Guam', recovery: savedShift.recoveries[0], shift: savedShift,
+        }, { status: 201 });
+      },
+    }));
+
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
+    const card = screen.getByRole('region', { name: 'Manual time recovery' });
+
+    // Move to yesterday (historical v4) and pick Site 101 + Category 201.
+    fireEvent.change(within(card).getByLabelText(/Clock-in date/i), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(card).getByLabelText(/Clock-out date/i), { target: { value: '2026-12-05' } });
+    await userEvent.selectOptions(within(card).getByLabelText('Recovery work site'), '101');
+    await userEvent.selectOptions(within(card).getByLabelText('Recovery work category'), '201');
+    await userEvent.type(within(card).getByLabelText(/Reason for recovery/i), 'Historical retype check');
+
+    // Background refresh removes Site 101 from v4 (leaving only Site 103).
+    await userEvent.click(screen.getByRole('button', { name: /Reload list/i }));
+    await waitFor(() => expect(clockReads).toBe(2));
+    expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('');
+    expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
+
+    // Clear Clock-in date & Clock-in time (temporarily blank while retyping), then retype yesterday 08:01 (still v4).
+    fireEvent.change(within(card).getByLabelText(/Clock-in date/i), { target: { value: '' } });
+    fireEvent.change(within(card).getByLabelText(/Clock-in time/i), { target: { value: '' } });
+    expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
+    fireEvent.change(within(card).getByLabelText(/Clock-in date/i), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(card).getByLabelText(/Clock-in time/i), { target: { value: '08:01' } });
+
+    // Warning must stay visible, Site 103 must NOT be auto-selected, and submission stays blocked!
+    expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('');
+    expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
+    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    expect(submitted).toHaveLength(0);
+
+    // Explicitly selecting Site 103 resolves warning and submits cleanly with historical v4.
+    await userEvent.selectOptions(within(card).getByLabelText('Recovery work site'), '103');
+    expect(within(card).queryByTestId('recovery-choices-refresh-warning')).toBeNull();
+    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    await waitFor(() => expect(submitted).toHaveLength(1));
+    expect(submitted[0]).toMatchObject({ site_id: '103', work_category_id: '201', assignment_version: 4 });
+  });
+
   it('validates overlapping breaks, enforces the 10-break limit, and supports overnight breaks and on-duty meals without fully_relieved', async () => {
     signedIn();
     window.history.replaceState(null, '', '/clock');

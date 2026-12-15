@@ -813,6 +813,92 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     });
   });
 
+  it('preserves historical window context and pending refresh warning when clearing and retyping Started', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const makeActivity = (v4Sites: Array<{ id: string; name: string; is_primary: boolean }>): TeamActivity => ({
+      ...activity,
+      recordable_workers: [{
+        employee_id: 55,
+        full_name: 'Ana Cruz',
+        work_choices: {
+          assignment_version: 5,
+          allowed_sites: [{ id: '11', name: 'North Ramp', is_primary: true }],
+          allowed_work_categories: [{ id: '21', name: 'Admin Duties' }],
+          history: [
+            {
+              assignment_version: 5,
+              effective_from: '2026-12-08T00:00:00.000000+10:00',
+              effective_to: null,
+              allowed_sites: [{ id: '11', name: 'North Ramp', is_primary: true }],
+              allowed_work_categories: [{ id: '21', name: 'Admin Duties' }],
+            },
+            {
+              assignment_version: 4,
+              effective_from: '2026-12-01T00:00:00.000000+10:00',
+              effective_to: '2026-12-08T00:00:00.000000+10:00',
+              allowed_sites: v4Sites,
+              allowed_work_categories: [{ id: '20', name: 'Flight Hours' }],
+            },
+          ],
+        },
+      }],
+    });
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity')
+      .mockResolvedValueOnce(makeActivity([
+        { id: '10', name: 'Main Hangar', is_primary: true },
+        { id: '12', name: 'South Dock', is_primary: false },
+      ]))
+      .mockResolvedValue(makeActivity([{ id: '12', name: 'South Dock', is_primary: true }]));
+    const createEntry = vi.spyOn(timekeepingScheduleApi, 'createStaffAssistedEntry').mockResolvedValue({
+      saved: true,
+      employee_id: 55,
+      shift: { id: '627', clocked_in_at: '2026-12-07T08:01:00+10:00', clocked_out_at: '2026-12-07T12:00:00+10:00', worked_seconds: 14_340 },
+      attendance: null,
+    });
+
+    render(<TimekeepingTeam />);
+    await user.click((await screen.findAllByRole('button', { name: 'Record work' }))[0]);
+    const dialog = await screen.findByRole('dialog');
+
+    await user.selectOptions(within(dialog).getByLabelText('Worker'), '55');
+    await user.type(within(dialog).getByLabelText('Started'), '2026-12-07T08:00');
+    await user.type(within(dialog).getByLabelText('Stopped'), '2026-12-07T12:00');
+    await user.selectOptions(within(dialog).getByLabelText('Work site'), '10');
+    await user.selectOptions(within(dialog).getByLabelText('Work category / job'), '20');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Historical retype check');
+
+    // Background refresh removes Site 10 from historical v4 (leaving only Site 12).
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect((within(dialog).getByLabelText('Work site') as HTMLSelectElement).value).toBe('');
+    expect(within(dialog).getByTestId('staff-choices-refresh-warning')).toBeTruthy();
+
+    // Clear Started (temporarily blank while retyping), then retype 2026-12-07T08:01 (still v4).
+    const startInput = within(dialog).getByLabelText('Started') as HTMLInputElement;
+    await user.clear(startInput);
+    expect(within(dialog).getByTestId('staff-choices-refresh-warning')).toBeTruthy();
+    await user.type(startInput, '2026-12-07T08:01');
+
+    // Warning must stay visible, Site 12 must NOT be auto-selected, and submission stays blocked!
+    expect((within(dialog).getByLabelText('Work site') as HTMLSelectElement).value).toBe('');
+    expect(within(dialog).getByTestId('staff-choices-refresh-warning')).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+    expect(createEntry).not.toHaveBeenCalled();
+
+    // Explicitly re-selecting Site 12 clears warning and submits with historical v4.
+    await user.selectOptions(within(dialog).getByLabelText('Work site'), '12');
+    expect(within(dialog).queryByTestId('staff-choices-refresh-warning')).toBeNull();
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+    await waitFor(() => expect(createEntry).toHaveBeenCalledTimes(1));
+    expect(createEntry.mock.calls[0][0]).toMatchObject({
+      employee_id: 55,
+      site_id: '12',
+      work_category_id: '20',
+      assignment_version: 4,
+    });
+  });
+
   it('validates overlapping breaks, enforces the 10-break limit, and serializes overnight breaks and on-duty meals without fully_relieved', async () => {
     const user = userEvent.setup();
     vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);

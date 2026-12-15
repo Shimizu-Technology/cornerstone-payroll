@@ -76,10 +76,11 @@ describe('resolveWorkChoicesAt', () => {
     expect(atExactMicro.assignmentVersion).toBe(5);
     expect(atExactMicro.allowedSites.map((s) => s.name)).toEqual(['North Ramp']);
 
-    // Verify Z vs +10:00 equivalence and invalid calendar rejection.
+    // Verify Z vs +10:00 equivalence, >6 fractional digit rejection, and invalid calendar rejection.
     expect(parseIsoToUtcMicros('2026-12-14T09:00:00.0005+10:00')).toBe(
       parseIsoToUtcMicros('2026-12-13T23:00:00.000500Z'),
     );
+    expect(parseIsoToUtcMicros('2026-12-14T09:00:00.0000009+10:00')).toBeNull();
     expect(parseIsoToUtcMicros('2026-02-30T09:00:00+10:00')).toBeNull();
   });
 
