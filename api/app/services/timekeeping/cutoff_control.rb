@@ -75,7 +75,7 @@ module Timekeeping
     end
 
     def initialize(company:, actor:, pay_period_id:, action:, reason:, request_id:, expected_notice_version:,
-                   cutoff_at: nil, now: Time.current)
+                   cutoff_at: nil, now: nil)
       @company = company
       @actor = actor
       @pay_period_id = pay_period_id
@@ -117,10 +117,15 @@ module Timekeeping
         resolved = Cutoff.resolve(pay_period, row: row)
         raise Error.new("cutoff_unavailable", "Confirm this pay period's pay schedule before changing its cutoff.") unless resolved
 
-        reason = self.class.unavailable_reason(resolved, now: @now)
+        # The write window is judged now, after the lock waits and the replay
+        # checks: a request that waited behind another change must not be
+        # accepted on the clock reading from before it queued. An injected now
+        # (tests) is used as is.
+        now = @now || Time.current
+        reason = self.class.unavailable_reason(resolved, now: now)
         raise Error.new("cutoff_unavailable", reason, status: :conflict) if reason
 
-        target = target_cutoff_at(resolved)
+        target = target_cutoff_at(resolved, now)
         previous = resolved.cutoff_at
         if @action == "reset"
           row.update!(cutoff_source: "policy", override_cutoff_at: nil, notice_version: row.notice_version + 1)
@@ -176,20 +181,20 @@ module Timekeeping
       Result.new(event: event, resolved: Cutoff.resolve(event.pay_period), replayed: true)
     end
 
-    def target_cutoff_at(resolved)
+    def target_cutoff_at(resolved, now)
       window = Cutoff.window(resolved.pay_period)
       case @action
       when "lock_now"
-        if @now < window[:earliest_at]
+        if now < window[:earliest_at]
           raise Error.new("lock_now_unavailable", "Lock now is available after the period ends (#{window[:earliest_at].strftime('%b %-d')})")
         end
 
-        @now.in_time_zone(resolved.time_zone).change(usec: 0)
+        now.in_time_zone(resolved.time_zone).change(usec: 0)
       when "change"
         time = requested_change_time
         raise Error.new("cutoff_outside_window", "Choose a time after the period ends") if time < window[:earliest_at]
         raise Error.new("cutoff_outside_window", "Choose a time at least two days before payday") if time > window[:latest_at]
-        raise Error.new("cutoff_too_soon", "Choose a time at least 15 minutes from now") if time < @now + MIN_LEAD
+        raise Error.new("cutoff_too_soon", "Choose a time at least 15 minutes from now") if time < now + MIN_LEAD
         raise Error.new("cutoff_unchanged", "That is already the cutoff") if time == resolved.cutoff_at
 
         time
@@ -197,7 +202,7 @@ module Timekeeping
         raise Error.new("cutoff_already_default", "This pay period already uses the schedule's cutoff") unless resolved.source == "override"
         policy = resolved.policy_cutoff_at
         raise Error.new("cutoff_unavailable", "Confirm this pay period's pay schedule before resetting its cutoff.") unless policy
-        raise Error.new("cutoff_too_soon", "The schedule's cutoff is less than 15 minutes away. Use Lock now instead.") if policy < @now + MIN_LEAD
+        raise Error.new("cutoff_too_soon", "The schedule's cutoff is less than 15 minutes away. Use Lock now instead.") if policy < now + MIN_LEAD
 
         policy
       end

@@ -27,6 +27,11 @@ module DemoCompany
       "payroll.remittance_client_view" => "Reserved for future client-facing remittance view (requires a full pay period on payroll.remittance_recording first).",
       "payroll.remittance_queue" => "Reserved for upcoming cross-client remittance queue.",
       "timekeeping.phone_clock" => "Phone clock stays off by default until explicitly enabled for a test fixture company.",
+      ModuleSwitch::LOAN_DEDUCTION_SCHEDULES_KEY => "Scheduled loan deductions are turned on per demo company for the " \
+        "docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §10 test payroll script, not by demo setup.",
+      ModuleSwitch::REGISTER_IMPORT_KEY => "Register import stays off on Harbor Finch; DemoCompany::MultiYearHistory enables it on its own demo company.",
+      ModuleSwitch::WEBSITE_PUBLISHING_KEY => "Company website publishing stays off by default until explicitly enabled for a website demo.",
+      ModuleSwitch::CERTIFIED_PAYROLL_KEY => "Certified payroll is turned on per demo company for its demo script, not by demo setup.",
       "timekeeping.cutoff_controls" => "Cutoff notices and approver reminders stay off until explicitly enabled for a test fixture company."
     }.freeze
 
@@ -590,6 +595,14 @@ module DemoCompany
 
       seed_contractor_for_w9!
       seed_remittance_data!
+      seed_harbor_finch_kiosk_settings!
+    end
+
+    def seed_harbor_finch_kiosk_settings!
+      return unless company.test_workspace_manifest["demo_fixture_key"] == Roster::KITCHEN
+
+      outcome = Timekeeping::KioskSettings.ensure_demo_pin_only!(company)
+      @seeded_items[:kiosk_settings_mode] = outcome.to_s
     end
 
     def assign_demo_personas!

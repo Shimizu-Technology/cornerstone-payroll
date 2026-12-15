@@ -1,6 +1,6 @@
 # Employee site and service: setup runbook (M4-10)
 
-**Who does this:** Leon or the lead, with Render, Netlify, Cloudflare and Clerk logins.
+**Who does this:** The owner or the lead, with Render, Netlify, Cloudflare and Clerk logins.
 **When:** after Clerk production is live (M3-0b). Plan: [M4-10](../MILESTONE_4_EMPLOYEE_APP_BUILD_PLAN_2026-11-24.md), gate G5.
 **What it sets up:** one new Render service (the employee API), one new Netlify site (the employee website), and two employee addresses: `mosas.shimizu-technology.com` and one for Cornerstone's own test sign-ups.
 
@@ -18,12 +18,12 @@ Each step has a ✅ check. Do the check before the next step. If a check fails, 
   `bundle exec rails runner 'puts ActiveRecord::Base.connection.select_value("SHOW max_connections")'`
   Write the number down. Part 1 uses it.
 
-Names used below. Change them only if the name is taken.
+Production already uses the Oregon employee API. Verify its settings and skip creation for existing resources.
 
 | Thing | Value |
 |---|---|
-| Render service | `cornerstone-payroll-employee-api` |
-| Employee API URL | `https://cornerstone-payroll-employee-api.onrender.com` |
+| Render service | `cornerstone-payroll-usw-employee-api` |
+| Employee API URL | `https://cornerstone-payroll-usw-employee-api.onrender.com` |
 | Netlify site | `cornerstone-payroll-employee` |
 | Employee site URL | `https://cornerstone-payroll-employee.netlify.app` |
 | MoSa's address | `mosas.shimizu-technology.com` (company 6) |
@@ -41,8 +41,8 @@ Render → New → Web Service → the `cornerstone-payroll` repo.
 
 | Field | Value |
 |---|---|
-| Name | `cornerstone-payroll-employee-api` |
-| Region | Singapore (same as the database) |
+| Name | `cornerstone-payroll-usw-employee-api` |
+| Region | Oregon, alongside Neon (`aws-us-west-2`) since the [Dec 12, 2026 region move](../runbooks/REGION_MOVE_US_WEST_PLAN.md) |
 | Branch | `main` |
 | Root directory | `api` |
 | Language | Ruby |
@@ -74,7 +74,7 @@ Don't change anything on the Payroll services.
 Wait for the first deploy to go live, then:
 
 ```bash
-API=https://cornerstone-payroll-employee-api.onrender.com
+API=https://cornerstone-payroll-usw-employee-api.onrender.com
 curl -si $API/up | head -1                                    # HTTP/2 200
 curl -s  $API/health/dependencies                             # {"status":"ok"}
 curl -s -o /dev/null -w '%{http_code}\n' $API/api/v1/admin/companies   # 404
@@ -143,7 +143,7 @@ Both Netlify sites read the same `web/netlify.toml`. What makes this one the emp
 | Variable | Value |
 |---|---|
 | `VITE_APP_SURFACE` | `employee` |
-| `VITE_API_URL` | `https://cornerstone-payroll-employee-api.onrender.com/api/v1` |
+| `VITE_API_URL` | `https://cornerstone-payroll-usw-employee-api.onrender.com/api/v1` |
 | `VITE_CLERK_PUBLISHABLE_KEY` | The production `pk_live_` key |
 | `VITE_AUTH_ENABLED` | `true` |
 | `DEPLOYMENT_ENV` and `VITE_DEPLOYMENT_ENV` | `production` (both) |
@@ -235,7 +235,7 @@ Wait until Netlify shows the certificate as issued (a few minutes).
 
 ```bash
 HOST=mosas.shimizu-technology.com
-API=https://cornerstone-payroll-employee-api.onrender.com
+API=https://cornerstone-payroll-usw-employee-api.onrender.com
 
 # TLS: certificate is valid for the host
 curl -sv https://$HOST/ -o /dev/null 2>&1 | grep -E 'subject:|expire date|SSL certificate verify ok'
@@ -248,7 +248,9 @@ curl -si "$API/api/v1/public/tenant_branding?host=$HOST" -H "Origin: https://$HO
 curl -si -X OPTIONS "$API/api/v1/public/tenant_branding?host=$HOST" \
   -H "Origin: https://$HOST" -H "Access-Control-Request-Method: GET"
 curl -si "$API/api/v1/public/tenant_branding?host=other-client.shimizu-technology.com" \
-  -H "Origin: https://other-client.shimizu-technology.com" | head -3
+  -H "Origin: https://other-client.shimizu-technology.com" | grep -iE 'HTTP/|access-control|vary'
+curl -si -X OPTIONS "$API/api/v1/public/tenant_branding?host=other-client.shimizu-technology.com" \
+  -H "Origin: https://other-client.shimizu-technology.com" -H "Access-Control-Request-Method: GET" | grep -iE 'HTTP/|access-control'
 
 # Credentialed CORS (sign-in calls): preflight for the auth endpoint
 curl -si -X OPTIONS "$API/api/v1/auth/me" \
@@ -258,14 +260,17 @@ curl -si -X OPTIONS "$API/api/v1/auth/me" \
 Expected, **while `subdomain_enabled` is still off** (the state before M4-9):
 
 - TLS valid, headers present.
-- Branding: `404`. The branding preflight has **no** `access-control-allow-origin`. The unknown client also gets `404` and no CORS header.
+- Branding: `404` with an empty body. The `GET` **does** carry `access-control-allow-origin: https://$HOST` (and `Vary: Origin`, no `access-control-allow-credentials`). This is on purpose: a branding `404` for a client-shaped address carries the header so the employee site can read it and show its neutral "This employee app isn't available yet" screen instead of a network error (`branding_not_found` in `api/app/controllers/api/v1/public/tenant_branding_controller.rb`).
+- The branding preflight (`OPTIONS`) has **no** `access-control-allow-origin`.
+- The unknown client behaves the same way: the `GET` returns `404` with an empty body and `access-control-allow-origin: https://other-client.shimizu-technology.com`, and its preflight has no `access-control-allow-origin`. It never returns another client's branding.
+- An `Origin` that isn't client-shaped (another domain, or a reserved name such as `payroll.` or `api.`) gets `404` and **no** `access-control-allow-origin` on either request.
 
 Expected **after M4-9 turns the company on** (re-run the same block, wait 45 seconds after the switch):
 
 - Branding: `200` with `{"name":…,"logo_url":…,"primary_color":…,"accent_color":…}` for **this** company only.
 - The branding preflight has `access-control-allow-origin: https://mosas.shimizu-technology.com` and **no** `access-control-allow-credentials` header. The branding endpoint is credential-free (`api/config/initializers/cors.rb`).
 - The `/api/v1/auth/me` preflight has `access-control-allow-origin: https://mosas.shimizu-technology.com` **and** `access-control-allow-credentials: true`. This one carries sign-in, so it is credentialed.
-- The unknown client still gets `404` and no CORS header.
+- The unknown client still gets `404` with an empty body: the `GET` carries `access-control-allow-origin` for its own address (so the site can show "isn't available yet"), and its preflight carries none.
 
 While `subdomain_enabled` is off, the `/api/v1/auth/me` preflight has no `access-control-allow-origin` either.
 
@@ -324,7 +329,7 @@ If Redis is down, the API falls back to per-process counters and keeps serving. 
 | Neon | $0 extra (3 more direct connections) |
 | Clerk Pro | $25 a month, bought at the M4 gate (not part of this slice) |
 
-The M4 plan's gate total is $32 a month. Don't change billing, plans or credit purchases without Leon's OK.
+The M4 plan's gate total is $32 a month. Don't change billing, plans or credit purchases without the owner's OK.
 
 ## Open questions
 

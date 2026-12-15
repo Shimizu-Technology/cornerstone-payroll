@@ -1,4 +1,4 @@
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Dialog,
@@ -149,6 +149,7 @@ export function ReplaceCheckModal({
   const [previewError, setPreviewError, previewErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError, submitErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
 
   // Reset on open / item change so previous submissions don't leak in.
   useEffect(() => {
@@ -290,6 +291,7 @@ export function ReplaceCheckModal({
         reason: form.reason.trim(),
       });
       onReplaced(result);
+      notify({ tone: 'success', message: 'Replacement check created.' });
       onOpenChange(false);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Failed to replace check');
@@ -309,7 +311,7 @@ export function ReplaceCheckModal({
 
   return (
     <Dialog open={open} onOpenChange={handleDialogOpenChange} dismissOnEscape={!submitting}>
-      <DialogContent className="dialog-wide max-h-[90vh] overflow-y-auto">
+      <DialogContent className="dialog-wide max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Replace check (uncashed)</DialogTitle>
           <DialogDescription>

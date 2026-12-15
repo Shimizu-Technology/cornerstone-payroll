@@ -36,6 +36,50 @@ module Api
           render json: { error: error.message }, status: :unprocessable_entity
         end
 
+        # C-03 Payroll Run Board. Answers enabled: false (no rows, zero counts)
+        # when none of the user's accessible companies has payroll.firm_ops on.
+        def run_board
+          return head :not_found if Current.view_as_grant
+          unless StaffRolePolicy.allowed?(current_user, :payroll_operations)
+            return render(json: { error: StaffRolePolicy.error_message(:payroll_operations) }, status: :forbidden)
+          end
+
+          response.headers["Cache-Control"] = "private, no-store"
+          payload = nil
+          ApplicationRecord.with_connection do |connection|
+            connection.transaction(requires_new: true) do
+              connection.execute("SET LOCAL statement_timeout = '5s'")
+              payload = FirmPayrollRunBoardQuery.new(user: current_user).call
+              raise ActiveRecord::Rollback
+            end
+          end
+          render json: payload
+        rescue ActiveRecord::QueryCanceled, FirmPayrollRunBoardQuery::TimeBudgetExceeded
+          render json: { error: "The payroll run board took too long to load. Try again." }, status: :service_unavailable
+        end
+
+        # Clients whose next regular pay period is not ready before its time
+        # cutoff (PayPeriodReadiness::Check). Optional company_id narrows it to
+        # one accessible client (the pay-runs list).
+        def pay_period_readiness
+          return head :not_found if Current.view_as_grant
+          unless StaffRolePolicy.allowed?(current_user, :payroll_operations)
+            return render(json: { error: StaffRolePolicy.error_message(:payroll_operations) }, status: :forbidden)
+          end
+
+          response.headers["Cache-Control"] = "private, no-store"
+          companies = ClientInboxQuery.new(user: current_user).companies.where(Company::OPERATING_SQL)
+          companies = companies.where(id: params[:company_id]) if params[:company_id].present?
+          by_id = companies.to_a.index_by(&:id)
+          alerts = PayPeriodReadiness::Check.for_companies(by_id.values).map do |alert|
+            company = by_id.fetch(alert[:company_id])
+            can_publish = alert[:state] == "needs_publication" && alert[:connected_payroll_enabled] && alert[:publish_blocker].nil? &&
+              StaffRolePolicy.allowed?(current_user, :manage_client_configuration, company: company)
+            alert.merge(can_publish: can_publish)
+          end
+          render json: { data: alerts, meta: { lead_days: PayPeriodReadiness::Check::LEAD_TIME.in_days.to_i } }
+        end
+
         private
 
         def rls_system_reason

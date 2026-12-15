@@ -49,11 +49,18 @@ class ClientOperatingProfile < ApplicationRecord
     if OperatingProfileCatalog::WORKBOOK_DEFAULT_KEYS.include?(key) && inherits_legacy_workbook_defaults?
       return OperatingProfileCatalog.option_value(resolved_options(on: on), key)
     end
+    if OperatingProfileCatalog::FOLLOWS_DEFAULT_IDS.include?(key.to_s) && !OperatingProfileCatalog.option_stored?(options, key)
+      return PaydayRule.unset_rule_for(company, on: on)
+    end
     OperatingProfileCatalog.option_value(options, key)
   end
 
   def resolved_options(on: effective_on)
     resolved = OperatingProfileCatalog.resolve_options(options)
+    OperatingProfileCatalog::FOLLOWS_DEFAULT_IDS.each do |key|
+      *path, leaf = key.split(".")
+      (path.reduce(resolved) { |node, segment| node[segment] ||= {} })[leaf] = option_value(key, on: on)
+    end
     return resolved unless inherits_legacy_workbook_defaults?
 
     defaults = PayrollIntake::EffectiveSettings.legacy_workbook_defaults(company: company, start_date: on)

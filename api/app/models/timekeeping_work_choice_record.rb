@@ -20,8 +20,9 @@ class TimekeepingWorkChoiceRecord < ApplicationRecord
   scope :recent_first, -> { order(recorded_at: :desc, id: :desc) }
 
   validates :punch_type, inclusion: { in: %w[clock_in] }
-  validates :capture_channel, inclusion: { in: %w[phone kiosk] }
+  validates :capture_channel, inclusion: { in: %w[phone kiosk manual_recovery] }
   validates :actor_user, :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
+  validates :actor_user, presence: true, if: -> { capture_channel == "manual_recovery" }
   validates :kiosk_device, :kiosk_session, presence: true, if: -> { capture_channel == "kiosk" }
   validates :client_action_key, presence: true, length: { maximum: 128 }
   validates :assignment_version, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
@@ -33,9 +34,9 @@ class TimekeepingWorkChoiceRecord < ApplicationRecord
   private
 
   def channel_actor_fields_consistent
-    if capture_channel == "phone"
-      errors.add(:kiosk_device, "must be blank for phone records") if kiosk_device_id.present?
-      errors.add(:kiosk_session, "must be blank for phone records") if kiosk_session_id.present?
+    if capture_channel.in?(%w[phone manual_recovery])
+      errors.add(:kiosk_device, "must be blank for #{capture_channel.humanize(capitalize: false)} records") if kiosk_device_id.present?
+      errors.add(:kiosk_session, "must be blank for #{capture_channel.humanize(capitalize: false)} records") if kiosk_session_id.present?
     elsif capture_channel == "kiosk"
       errors.add(:actor_user, "must be blank for kiosk records") if actor_user_id.present?
       errors.add(:employee_account_link, "must be blank for kiosk records") if employee_account_link_id.present?
@@ -51,6 +52,12 @@ class TimekeepingWorkChoiceRecord < ApplicationRecord
     end
     if punch && (punch.company_id != company_id || punch.clock_subject_id != clock_subject_id || punch.shift_id != shift_id || punch.punch_type != punch_type || punch.client_action_key != client_action_key)
       errors.add(:punch, "must match the same company, subject, shift, punch type, and action key")
+    end
+    # The database's punch foreign keys hold these too; checked here so a
+    # mismatch is a validation error, not a constraint failure.
+    if punch && (punch.capture_channel != capture_channel || punch.actor_user_id != actor_user_id ||
+        punch.employee_account_link_id != employee_account_link_id)
+      errors.add(:punch, "must match the same capture channel, actor, and account link")
     end
     if worker_assignment && company_id && (worker_assignment.company_id != company_id || worker_assignment.clock_subject_id != clock_subject_id || (assignment_version && worker_assignment.version != assignment_version))
       errors.add(:worker_assignment, "must match the same company, clock subject, and assignment version")

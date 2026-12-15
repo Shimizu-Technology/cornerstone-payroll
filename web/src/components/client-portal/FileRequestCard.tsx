@@ -9,6 +9,7 @@ import { MessageComposer } from './MessageComposer';
 import { CATEGORY_LABELS, type PortalDocumentsApi } from './portalFiles';
 import { ViewOnlyNotice } from './ViewOnlyNotice';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { useFeedback } from '@/components/ui/action-feedback';
 
 function badgeVariant(status: PortalFileRequest['status']): 'warning' | 'info' | 'success' | 'default' {
   if (status === 'requested') return 'warning';
@@ -33,7 +34,7 @@ export function FileRequestCard({ request, audience, draftScope, documentsApi, o
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const { notify } = useFeedback();
   const keys = useRef(new Map<string, { identity: string; key: string }>());
   const outstanding = request.status === 'requested' || request.status === 'responded';
 
@@ -49,8 +50,9 @@ export function FileRequestCard({ request, audience, draftScope, documentsApi, o
   const refresh = async (saved: string): Promise<void> => {
     try {
       await onChanged();
+      notify({ tone: 'success', message: saved });
     } catch {
-      setNotice(`${saved} The conversation could not refresh. Reload to see the latest state.`);
+      notify({ tone: 'warning', message: `${saved} The conversation could not refresh. Reload to see the latest state.` });
     }
   };
 
@@ -58,7 +60,7 @@ export function FileRequestCard({ request, audience, draftScope, documentsApi, o
     const body = note.trim();
     if (action === 'ask_again' && !body) { setError('Say what is still needed.'); return; }
     const responseId = request.last_response_message_id ?? 0;
-    setBusy(true); setError(null); setNotice(null);
+    setBusy(true); setError(null);
     let saved = false;
     let stale = false;
     try {
@@ -71,11 +73,11 @@ export function FileRequestCard({ request, audience, draftScope, documentsApi, o
       setNote(''); setAskingAgain(false);
       window.dispatchEvent(new Event('portal-work-changed'));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'That did not save. Try again.');
+      notify({ tone: 'error', message: err instanceof Error ? err.message : 'That did not save. Try again.' });
       stale = Boolean(err && typeof err === 'object' && 'status' in err && err.status === 409);
     }
     try {
-      if (saved) await refresh('Saved.');
+      if (saved) await refresh({ accept: 'File accepted. The request is closed.', ask_again: 'Asked the client again. They can see your note.', withdraw: 'Request withdrawn.' }[action]);
       // A newer file or someone else's decision: show the current state.
       else if (stale) await Promise.resolve(onChanged()).catch(() => undefined);
     } finally { setBusy(false); }
@@ -101,21 +103,19 @@ export function FileRequestCard({ request, audience, draftScope, documentsApi, o
       {request.responded_at && <p className="mt-2 text-xs text-neutral-700">Last file sent by {request.responded_by_name || 'the client'} on {formatGuam(request.responded_at)}</p>}
       {request.resolved_at && <p className="mt-2 text-xs text-neutral-700">{request.status === 'accepted' ? 'Accepted' : 'Closed'} by {request.resolved_by_name || 'Cornerstone'} on {formatGuam(request.resolved_at)}</p>}
       {error && <p role="alert" className="mt-2 text-sm text-danger-700">{error}</p>}
-      {notice && <p role="status" className="mt-2 text-sm text-neutral-700">{notice}</p>}
 
       {audience === 'client' && outstanding && viewOnly && <ViewOnlyNotice className="mt-4" />}
       {audience === 'client' && outstanding && !viewOnly && (
         answering ? (
           <div className="mt-4 rounded-lg border border-neutral-200 bg-white p-4">
             <MessageComposer draftKey={`${draftScope}:request:${request.id}`} documentsApi={documentsApi} label="Note for Cornerstone (optional)"
-              requireAttachment rows={2} submitLabel="Send requested file"
+              requireAttachment rows={2} submitLabel="Send requested file" sentMessage=""
               uploadFields={{ category: request.category, ...(request.employee_id ? { employee_id: String(request.employee_id) } : {}) }}
               onSend={async payload => {
                 await clientPortalFileRequestsApi.respond(request.id, { body: payload.body || undefined, document_ids: payload.document_ids, idempotency_key: payload.idempotency_key });
-                setNotice(null);
                 setAnswering(false);
                 window.dispatchEvent(new Event('portal-work-changed'));
-                await refresh('Your file was sent.');
+                await refresh('Your file was sent to Cornerstone.');
               }}
               actions={<Button type="button" variant="ghost" onClick={() => setAnswering(false)}>Cancel</Button>} />
           </div>

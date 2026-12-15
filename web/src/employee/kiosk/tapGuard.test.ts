@@ -180,7 +180,7 @@ describe('attachTapGuard on the document (4.22 §5, 9)', () => {
     // The screen changes; an answer now sits where the finger was.
     first.el.remove();
     guard.screenChanged(now);
-    const answer = button('No, I did no work', { 'data-lock': 'fwd' });
+    const answer = button('Yes, completely off duty', { 'data-lock': 'fwd' });
     const cancel = button('Cancel', { 'data-guard': 'off' }, { left: 100, top: 100, right: 300, bottom: 188 });
     for (const gap of [200, 500, 1_000, 1_200, 1_500]) {
       now += gap;

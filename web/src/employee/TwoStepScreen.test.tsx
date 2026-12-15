@@ -52,7 +52,7 @@ describe('TwoStepScreen', () => {
 
     // The API still said "set up" (a stale token): show the steps, don't loop.
     const again = renderScreen('setup', auth({ secondStepSetUp: true, getToken }), auto);
-    expect(await screen.findByRole('heading', { name: 'Add your phone to keep your pay secure' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Set up two-step sign-in to keep your pay secure' })).toBeTruthy();
     expect(again.onRetry).not.toHaveBeenCalled();
   });
 

@@ -67,6 +67,12 @@ const STATUS_CODES = new Set([
   'already_clocked_in', 'not_clocked_in', 'shift_on_break', 'already_on_break', 'not_on_break', 'shift_mismatch', 'break_mismatch',
 ]);
 const TIME_CODES = new Set(['overlapping_shift', 'overlapping_break', 'invalid_clock_out_time', 'invalid_break_time']);
+/** Scheduled clocking refusals (p3.02): nothing was saved, and the body says why. */
+const SCHEDULE_CODE_BODIES = {
+  clock_in_too_early: 'notice.tooEarly.b',
+  scheduled_shift_ended: 'notice.shiftEnded.b',
+  schedule_required: 'notice.scheduleRequired.b',
+} as const;
 const ASSIGNMENT_CODES = new Set(['assignment_changed', 'work_category_archived', 'work_category_not_assigned']);
 const DELIVERY_STOP_CODES = new Set(['commit_grant_used', 'commit_grant_expired', 'invalid_queued_ms']);
 
@@ -74,7 +80,7 @@ const DELIVERY_STOP_CODES = new Set(['commit_grant_used', 'commit_grant_expired'
 export const KNOWN_ERROR_CODES = [
   'invalid_credentials', 'invalid_credentials_format', 'pin_retry_delay', 'kiosk_paused', 'pin_attempts_limited',
   'identification_mode_changed', 'kiosk_session_expired', 'kiosk_session_unauthorized', 'session_extension_limit',
-  ...ASSIGNMENT_CODES, ...STATUS_CODES, ...TIME_CODES, 'clock_action_key_reused', 'meal_relief_required',
+  ...ASSIGNMENT_CODES, ...STATUS_CODES, ...TIME_CODES, ...Object.keys(SCHEDULE_CODE_BODIES), 'clock_action_key_reused', 'meal_relief_required',
   'long_break_check_required', 'shift_check_required', ...DELIVERY_STOP_CODES, 'intent_not_found',
   'leaving_report_not_allowed', 'break_type_not_allowed', 'invalid_break_relief', 'worker_ineligible',
   'site_access_denied', 'kiosk_device_unauthorized', 'kiosk_device_expired', 'module_switched_off', 'site_archived',
@@ -153,6 +159,9 @@ export function mapErrorCode(code: string, ctx: ErrorContext = {}): ErrorMapping
       break;
   }
 
+  if (code in SCHEDULE_CODE_BODIES) {
+    return { titleKey: notSaved, bodyKey: SCHEDULE_CODE_BODIES[code as keyof typeof SCHEDULE_CODE_BODIES], next: 'worker' };
+  }
   if (ASSIGNMENT_CODES.has(code)) return { titleKey: 'notSaved.clock_in', bodyKey: 'notice.workListChanged.b', next: 'workerNewTiles' };
   if (STATUS_CODES.has(code)) return { titleKey: notSaved, bodyKey: 'notice.statusChanged.b', next: 'workerStatusCorrected' };
   if (TIME_CODES.has(code)) return { titleKey: notSaved, bodyKey: 'notice.generic.b', next: 'worker' };

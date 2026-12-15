@@ -145,13 +145,13 @@ describe('kiosk cutoff notice (#879)', () => {
     expect(document.querySelector('[data-kiosk-zone="action"] [data-kiosk-cutoff]')).toBeNull();
   });
 
-  it('remembers the acknowledgment across the break screens, and never carries it to the next worker', async () => {
+  it('remembers the acknowledgment across the screens that replace the worker screen, and never carries it to the next worker', async () => {
     vi.spyOn(kioskApi, 'acknowledgeCutoffNotice').mockResolvedValue({ cutoff_notice: { ...NOTICE, acknowledged: true } });
     const working = session();
     working.worker = {
       ...working.worker, status: 'working', allowed_work_categories: [], break_types: ['paid_rest', 'unpaid_meal'],
       active_shift: {
-        id: '201', status: 'working', timezone: TZ, clocked_in_at: '2026-12-17T05:00:00+10:00', clocked_out_at: null,
+        id: '201', status: 'working', timezone: TZ, clocked_in_at: '2026-12-17T08:48:00+10:00', clocked_out_at: null,
         clock_in_work_date: '2026-12-17', clock_out_work_date: null, workweek_started_on: '2026-12-13', crosses_midnight: false,
         worked_seconds: null, open_check: { state: 'ok' },
       },
@@ -161,10 +161,11 @@ describe('kiosk cutoff notice (#879)', () => {
     await flush();
     expect(screen.getByText('Thanks. You saw this.')).toBeTruthy();
 
-    await tap('Start break');
-    expect(document.querySelector('main')?.getAttribute('data-kiosk-screen')).toBe('breakType');
+    // A short shift asks its own question before clocking out, which replaces the worker screen.
+    await tap('Clock out');
+    expect(screen.getByRole('heading', { name: 'This shift is only 12 min.' })).toBeTruthy();
     expect(document.querySelector('[data-kiosk-cutoff]')).toBeNull();
-    await tap('Back');
+    await tap('Go back');
     expect(screen.getByText('Thanks. You saw this.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Got it' })).toBeNull();
 

@@ -45,6 +45,8 @@ class EmployeeContactChanges
   # Normalizes email and phone in attributes in place, dropping unchanged ones
   # on an update. Raises EmployeeContactValidator::ValidationError.
   def apply!
+    # A pasted "mailto:" link or "<address>" counts as the address alone.
+    @attributes[:email] = EmailInput.clean(@attributes[:email]) if @attributes.key?(:email)
     drop_unchanged_contact! unless @creation
     @attributes[:email] = nil if @attributes.key?(:email) && @attributes[:email].blank?
     @attributes[:phone] = nil if @attributes.key?(:phone) && @attributes[:phone].blank?

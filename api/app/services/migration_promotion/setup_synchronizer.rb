@@ -79,6 +79,7 @@ module MigrationPromotion
       end
 
       loan_ids = target_company.employee_loans.where(employee_id: all_employee_ids).select(:id)
+      refuse_scheduled_loans!(loan_ids)
       LoanTransaction.where(employee_loan_id: loan_ids).delete_all
       EmployeePayrollField.where(employee_id: all_employee_ids).delete_all
       EmployeeDeduction.where(employee_id: all_employee_ids).delete_all
@@ -97,6 +98,20 @@ module MigrationPromotion
       target_company.company_pay_schedules.delete_all
       target_company.company_workweeks.delete_all
       target_company.departments.delete_all
+    end
+
+    # docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8 (N3, R2-S5, R3-S1). The
+    # rehearsal's copies are always every payday, so replacing a live loan that
+    # deducts on a schedule, or has schedule history, would silently change it.
+    def refuse_scheduled_loans!(loan_ids)
+      if EmployeeLoanScheduleEntry.where(employee_loan_id: loan_ids).exists? ||
+          PayrollItemLoanScheduleLine.where(employee_loan_id: loan_ids).exists?
+        raise ArgumentError, "These loans have scheduled-deduction history and can't be replaced by a setup sync."
+      end
+      return unless EmployeeLoan.where(id: loan_ids).where.not(deduction_schedule: LoanSchedules::EVERY_PAYDAY).exists?
+
+      raise ArgumentError, "These loans deduct on the second payday of each month and can't be replaced by a setup sync. " \
+        "Switch them to every payday first."
     end
 
     def sync_roles!

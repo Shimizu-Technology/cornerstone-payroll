@@ -32,6 +32,13 @@ vi.mock('@clerk/react', () => ({
   }),
 }));
 
+// Error reports still waiting for Sentry to load belong to the account that made them.
+const sentry = vi.hoisted(() => ({ clear: vi.fn() }));
+vi.mock('@/lib/sentry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/sentry')>()),
+  clearPendingSentryReports: sentry.clear,
+}));
+
 const api = vi.hoisted(() => ({
   setAuthToken: vi.fn(),
   setAuthTokenProvider: vi.fn(),
@@ -133,6 +140,7 @@ describe('AuthProvider + useClientBrandLogo mounted account switch', () => {
     });
     expect(screen.getByTestId('user-id').textContent).toBe('1');
     expect(api.getBlobWithParams).toHaveBeenCalledTimes(1);
+    sentry.clear.mockClear();
 
     await act(async () => {
       reqA.resolve({ blob: new Blob(['logo-for-a'], { type: 'image/png' }) });
@@ -158,6 +166,7 @@ describe('AuthProvider + useClientBrandLogo mounted account switch', () => {
       await triggerRefresh();
     });
     expect(screen.getByTestId('user-id').textContent).toBe('2');
+    expect(sentry.clear).toHaveBeenCalledTimes(1);
     expect(revokeSpy).toHaveBeenCalledWith('blob:auth-logo-1');
     expect(api.getBlobWithParams).toHaveBeenCalledTimes(2);
 

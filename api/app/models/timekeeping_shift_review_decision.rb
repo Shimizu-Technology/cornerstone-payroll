@@ -19,24 +19,44 @@ class TimekeepingShiftReviewDecision < ApplicationRecord
   scope :latest_first, -> { order(decision_number: :desc, id: :desc) }
 
   before_validation :assign_employee_from_subject
+  before_validation :normalize_reason
 
   validates :decision_number, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
   validates :target_source_revision, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
   validates :review_status, inclusion: { in: REVIEW_STATUSES }
   validates :overtime_authorization_status, inclusion: { in: OVERTIME_AUTHORIZATION_STATUSES }
   validates :compensable_worked_seconds, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
-  validates :reason, :action_key, :request_fingerprint, :decided_at, presence: true
-  validates :reason, length: { maximum: 1000 }
+  validates :action_key, :request_fingerprint, :decided_at, presence: true
+  validates :reason, presence: true, if: :reason_required?
+  validates :reason, length: { maximum: 1000 }, allow_nil: true
   validates :action_key, length: { maximum: 128 }
   validates :request_fingerprint, format: { with: DIGEST_PATTERN }
   validate :lineage_consistent
   validate :source_revision_consistent
   validate :tenant_relations_match
 
+  def self.reason_required_for?(review_status:, overtime_authorization_status:)
+    review_status.to_s != "approved" || overtime_authorization_status.to_s == "denied_unauthorized"
+  end
+
+  def reason_required?
+    self.class.reason_required_for?(
+      review_status: review_status,
+      overtime_authorization_status: overtime_authorization_status
+    )
+  end
+
   private
 
   def assign_employee_from_subject
     self.employee_id ||= clock_subject&.employee_id
+  end
+
+  def normalize_reason
+    return unless reason.is_a?(String)
+
+    stripped = reason.strip
+    self.reason = stripped.empty? ? nil : stripped
   end
 
   def lineage_consistent

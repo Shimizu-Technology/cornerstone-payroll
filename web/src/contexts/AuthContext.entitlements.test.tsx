@@ -14,35 +14,60 @@ const summary = (companyId: number) => ({ organization_id: 1, company_id: compan
 let auth: ReturnType<typeof useAuth> | undefined;
 function Probe() {
   auth = useAuth();
-  return <output>{JSON.stringify({ user: auth.user?.name ?? null, company: (auth.entitlements as { company_id?: number } | null)?.company_id ?? null })}</output>;
+  return <output>{JSON.stringify({
+    user: auth.user?.name ?? null,
+    company: (auth.entitlements as { company_id?: number } | null)?.company_id ?? null,
+    entitlementsCompanyId: auth.entitlementsCompanyId ?? null,
+  })}</output>;
 }
 afterEach(() => { cleanup(); mocks.me.mockReset(); auth = undefined; });
 
 it('keeps /auth/me entitlements and re-reads them for a newly selected client', async () => {
   mocks.me.mockResolvedValueOnce({ user, entitlements: summary(1) });
   render(<AuthProvider><Probe /></AuthProvider>);
-  expect(await screen.findByText('{"user":"Example Admin","company":1}')).toBeTruthy();
+  expect(await screen.findByText('{"user":"Example Admin","company":1,"entitlementsCompanyId":1}')).toBeTruthy();
 
   mocks.me.mockResolvedValueOnce({ user, entitlements: summary(2) });
   await act(() => auth!.refreshEntitlements!(2));
   expect(mocks.me).toHaveBeenLastCalledWith(undefined, 2);
-  expect(screen.getByText('{"user":"Example Admin","company":2}')).toBeTruthy();
+  expect(screen.getByText('{"user":"Example Admin","company":2,"entitlementsCompanyId":2}')).toBeTruthy();
 });
 
 it('keeps the user signed in and the last summary when the refresh fails', async () => {
   mocks.me.mockResolvedValueOnce({ user, entitlements: summary(1) });
   render(<AuthProvider><Probe /></AuthProvider>);
-  await screen.findByText('{"user":"Example Admin","company":1}');
+  await screen.findByText('{"user":"Example Admin","company":1,"entitlementsCompanyId":1}');
 
   mocks.me.mockRejectedValueOnce(new Error('offline'));
-  await act(() => auth!.refreshEntitlements!(2));
-  expect(screen.getByText('{"user":"Example Admin","company":1}')).toBeTruthy();
+  const ok = await act(() => auth!.refreshEntitlements!(2));
+  expect(ok).toBe(false);
+  expect(screen.getByText('{"user":"Example Admin","company":1,"entitlementsCompanyId":1}')).toBeTruthy();
+});
+
+it('tags limited client summaries with the company they were fetched for and keeps the previous tag on refresh failure', async () => {
+  const clientUser = { id: 9, role: 'client', name: 'Client Manager', email: 'client@example.test', company_id: 1, capabilities: [] };
+  mocks.me.mockResolvedValueOnce({ user: clientUser, entitlements: { company_modules: ['core.payroll'], enforcement_mode: 'enforced' } });
+  render(<AuthProvider><Probe /></AuthProvider>);
+  expect(await screen.findByText('{"user":"Client Manager","company":null,"entitlementsCompanyId":1}')).toBeTruthy();
+
+  mocks.me.mockRejectedValueOnce(new Error('offline'));
+  const failed = await act(() => auth!.refreshEntitlements!(2));
+  expect(failed).toBe(false);
+  expect(screen.getByText('{"user":"Client Manager","company":null,"entitlementsCompanyId":1}')).toBeTruthy();
+
+  mocks.me.mockResolvedValueOnce({
+    user: { ...clientUser, company_id: 2 },
+    entitlements: { company_modules: ['core.payroll', 'company.portals_and_hr'], enforcement_mode: 'enforced' },
+  });
+  const succeeded = await act(() => auth!.refreshEntitlements!(2));
+  expect(succeeded).toBe(true);
+  expect(screen.getByText('{"user":"Client Manager","company":null,"entitlementsCompanyId":2}')).toBeTruthy();
 });
 
 it('lets the newest client win when two refreshes overlap', async () => {
   mocks.me.mockResolvedValueOnce({ user, entitlements: summary(1) });
   render(<AuthProvider><Probe /></AuthProvider>);
-  await screen.findByText('{"user":"Example Admin","company":1}');
+  await screen.findByText('{"user":"Example Admin","company":1,"entitlementsCompanyId":1}');
 
   let finishFirst: (value: unknown) => void = () => undefined;
   mocks.me.mockReturnValueOnce(new Promise((resolve) => { finishFirst = resolve; }));
@@ -53,5 +78,5 @@ it('lets the newest client win when two refreshes overlap', async () => {
     finishFirst({ user, entitlements: summary(2) });
     await first;
   });
-  expect(screen.getByText('{"user":"Example Admin","company":3}')).toBeTruthy();
+  expect(screen.getByText('{"user":"Example Admin","company":3,"entitlementsCompanyId":3}')).toBeTruthy();
 });

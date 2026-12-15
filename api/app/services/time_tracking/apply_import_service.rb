@@ -2,8 +2,13 @@
 
 module TimeTracking
   class ApplyImportService
-    def initialize(import:, mappings:, applied_by:, acknowledge_negative_adjustments: false, negative_adjustment_note: nil, hours_write: nil)
+    def initialize(import:, mappings:, applied_by:, acknowledge_negative_adjustments: false, negative_adjustment_note: nil, hours_write: nil,
+      worksheet_expectation: nil)
       @import = import
+      # Staff applying an import answer draft overlap prompts. The late-hours
+      # service applies a verified batch with nobody to ask, so it confirms.
+      @worksheet_expectation = worksheet_expectation
+      @confirm_worksheet_overlap = hours_write.nil?
       @mappings = Array(mappings)
       @applied_by = applied_by
       # Interactive finalized imports supply a writer. The late-hours service
@@ -18,7 +23,11 @@ module TimeTracking
 
     def call
       acknowledgement_ids = { batch: [], entries: [] }
-      results = @pay_period.with_financial_lock(lock: "FOR NO KEY UPDATE") { apply_locked!(acknowledgement_ids) }
+      results = PayPeriodWorksheetDrafts.with_lock(@pay_period, actor: @applied_by, lock: "FOR NO KEY UPDATE") do |drafts|
+        @worksheet_drafts = drafts
+        @worksheet_expectation = @worksheet_drafts.confirmed_expectation if @confirm_worksheet_overlap
+        apply_locked!(acknowledgement_ids)
+      end
       AirePayrollAcknowledgement.dispatch_pending!(ids: acknowledgement_ids[:batch]) if acknowledgement_ids[:batch].any?
       AirePayrollEntryAcknowledgement.dispatch_pending!(ids: acknowledgement_ids[:entries]) if acknowledgement_ids[:entries].any?
       results
@@ -57,17 +66,32 @@ module TimeTracking
           raise ArgumentError, "Map each source employee exactly once"
         end
         mapping_by_source_id = @mappings.index_by { |m| (m[:source_user_id] || m["source_user_id"]).to_s }
-        employee_ids = rows.filter_map do |row|
+        excluded_employee_ids = @pay_period.pay_period_excluded_employees.pluck(:employee_id).to_set
+        current_import_source = import_source_key
+        source_key = current_import_source.split(":").first(3).join(":")
+        included_employee_ids = rows.filter_map do |row|
           source_user_id = row["source_user_id"].to_s
           override = mapping_by_source_id[source_user_id] || {}
+          include_value = override.key?(:include) || override.key?("include") ? (override[:include] || override["include"]) : true
+          next unless ActiveModel::Type::Boolean.new.cast(include_value)
+
           (override[:employee_id] || override["employee_id"] || row["employee_id"]).presence&.to_i
         end.uniq
+        employees_by_id = Employee.active.preload(:employee_wage_rates, :employee_wage_rate_versions, :employee_compensation_changes).where(id: included_employee_ids, company_id: @company.id).index_by(&:id)
+        existing_items = @pay_period.payroll_items.where(employee_id: included_employee_ids).index_by(&:employee_id)
+        worksheet_touched = included_employee_ids.each_with_object({}) do |eid, touched|
+          employee = employees_by_id[eid]
+          next unless employee
+          next if !finalized_batch? && excluded_employee_ids.include?(eid)
+          item = existing_items[eid]
+          next if !finalized_batch? && PayrollReadinessPolicy.readiness_blocker_for(pay_period: @pay_period, employee: employee, payroll_item: item)
+          next if @hours_write&.will_keep?(item, source: source_key, can_keep: !finalized_batch?)
+
+          touched[eid] = PayPeriodWorksheetDrafts::HOURS_FIELDS
+        end
+        @worksheet_drafts.check_change!(touched: worksheet_touched, expectation: @worksheet_expectation)
         results = { applied: [], skipped: [], errors: [] }
         seen_employee_ids = Set.new
-        current_import_source = import_source_key
-        excluded_employee_ids = @pay_period.pay_period_excluded_employees.pluck(:employee_id).to_set
-
-        employees_by_id = Employee.active.preload(:employee_wage_rates, :employee_wage_rate_versions, :employee_compensation_changes).where(id: employee_ids, company_id: @company.id).index_by(&:id)
 
         rows.each do |row|
           source_user_id = row["source_user_id"].to_s
@@ -234,6 +258,8 @@ module TimeTracking
           applied_by: @applied_by,
           negative_adjustment_acknowledgement: finalized_batch? && negative_adjustment_count.positive? ? @negative_adjustment_note : nil
         )
+        applied_ids = results[:applied].map { |row| row[:employee_id] }.to_set
+        @worksheet_drafts.preserve_through_change!(touched: worksheet_touched.slice(*applied_ids), expectation: @worksheet_expectation)
         if finalized_batch?
           acknowledgement = AirePayrollAcknowledgement.record!(
             time_tracking_import: @import,

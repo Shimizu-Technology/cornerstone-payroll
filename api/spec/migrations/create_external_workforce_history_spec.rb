@@ -1,9 +1,9 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261207230000_create_external_workforce_snapshots")
-require Rails.root.join("db/migrate/20261207230100_create_external_workforce_identity_mappings")
-require Rails.root.join("db/migrate/20261208080000_create_external_workforce_cutoff_carry")
+require Rails.root.join("db/migrate/20261214050517_create_external_workforce_snapshots")
+require Rails.root.join("db/migrate/20261214050519_create_external_workforce_identity_mappings")
+require Rails.root.join("db/migrate/20261215070000_create_external_workforce_cutoff_carry")
 
 RSpec.describe "External workforce history migrations" do
   include ExternalWorkforceHistoryHelpers
@@ -15,7 +15,7 @@ RSpec.describe "External workforce history migrations" do
   end
 
   def migrate(klass, direction)
-    migration = klass.new
+    migration = KioskPlainIndexMigration.wrap(klass.new)
     migration.suppress_messages { migration.public_send(direction) }
   end
 

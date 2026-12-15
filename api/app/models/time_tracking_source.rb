@@ -44,6 +44,8 @@ class TimeTrackingSource < ApplicationRecord
 
   validate :valid_lock_rollout
 
+  validate :phone_clock_must_be_off_to_activate, if: -> { active? && (new_record? || active_changed?) }
+
   scope :active, -> { where(active: true) }
 
   def connector
@@ -64,9 +66,28 @@ class TimeTrackingSource < ApplicationRecord
     return true unless historical_reconciliation_required?
     return false unless remote_identity_pinned?
 
-    aire_verified_history_rollout_receipts.where(company_id: company_id,
-      source_instance_id: expected_source_instance_id, coverage_verified: true)
-      .where("accepted_manifest_sha256 = manifest_sha256").where.not(approved_by_id: nil).where.not(release_owner: nil).exists?
+    self.class.approved_history_receipts.where(time_tracking_source_id: id, company_id: company_id,
+      source_instance_id: expected_source_instance_id).exists?
+  end
+
+  # Ids of the given sources whose history is approved, in one query.
+  def self.historical_reconciliation_complete_ids(sources)
+    pending = sources.select { |source| source.historical_reconciliation_required? && source.remote_identity_pinned? }
+    approved = if pending.any?
+      approved_history_receipts.where(time_tracking_source_id: pending.map(&:id))
+        .pluck(:time_tracking_source_id, :company_id, :source_instance_id).to_set
+    else
+      Set.new
+    end
+    sources.filter_map do |source|
+      source.id if !source.historical_reconciliation_required? ||
+        approved.include?([ source.id, source.company_id, source.expected_source_instance_id ])
+    end
+  end
+
+  def self.approved_history_receipts
+    AireVerifiedHistoryRolloutReceipt.where(coverage_verified: true)
+      .where("accepted_manifest_sha256 = manifest_sha256").where.not(approved_by_id: nil).where.not(release_owner: nil)
   end
 
   def shared_secret_configured?
@@ -97,6 +118,25 @@ class TimeTrackingSource < ApplicationRecord
     end
     if persisted? && will_save_change_to_cutoff_enforcement_starts_on?
       errors.add(:cutoff_enforcement_starts_on, "is immutable after configuration")
+    end
+  end
+
+  # One clock per company: a source can't be connected or reactivated while Phone clock is on.
+  # SourceConfigurationService holds the module switch family lock around the save, so this
+  # check can't race a concurrent turn-on (ModuleSwitch.with_phone_clock_family_lock).
+  def phone_clock_must_be_off_to_activate
+    return unless company
+
+    # Validations run inside the save's transaction, so the lock taken here (the same order
+    # ModuleSwitch.turn_on! uses: Organization, Company, the Phone clock advisory lock) is held
+    # until the source row commits. Taking it again when SourceConfigurationService already holds it
+    # changes nothing. The read is uncached so it sees what a turn-on committed while we waited.
+    # A company that isn't saved, or has no organization, can't have Phone clock on (turning it on locks the organization).
+    return unless company.persisted? && company.organization_id
+
+    ModuleSwitch.with_phone_clock_family_lock(company) do
+      phone_clock_on = ActiveRecord::Base.uncached { ModuleSwitch.on?(company, ModuleSwitch::PHONE_CLOCK_KEY) }
+      errors.add(:base, ModuleSwitch::PHONE_CLOCK_SOURCE_BLOCKER) if phone_clock_on
     end
   end
 

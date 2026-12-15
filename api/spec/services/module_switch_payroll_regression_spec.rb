@@ -65,6 +65,10 @@ RSpec.describe "Payroll with the module switches off", :portal_notifications do
             cred_type = EmployeeCredentials::Manager.create_type!(
               company: company, actor: actor, attrs: { name: "Example Health Certificate" }
             )
+            # Phone clock is generally available, so a real company needs the client's wording approval first.
+            Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: actor, note: "Client approved the wording",
+              expected_version: Timekeeping::PolicySettings.for(company).version,
+              expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
             deferred_keys = [ "hr.pto_handoff", "hr.w4_assisted_signing" ]
             deferred_keys += ModuleSwitch::DEMO_ONLY_KEYS unless demo
             activations = ModuleSwitch::KEYS.excluding(*deferred_keys).map do |key|

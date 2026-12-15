@@ -1,0 +1,240 @@
+# frozen_string_literal: true
+
+# B-04 client dashboard while payroll.firm_ops is on: one server-chosen next
+# action, what is waiting on the client, and the firm schedule dates (Files
+# due, Approve by, Pay date) for the cycle the action is about. Firm dates are
+# Cornerstone's working deadlines in Guam time, never statutory tax deposit
+# dates. Read only: it takes no locks and writes nothing.
+#
+# The next action is the first that applies:
+#   approve_payroll        a published payroll preview awaits client approval
+#   send_files             Cornerstone requested files for a period, or portal
+#                          payroll files are on and an open period waits for files
+#   waiting_on_cornerstone the client's files are with Cornerstone ("Files sent"),
+#                          or Cornerstone is preparing payroll without them ("Being prepared")
+#   schedule_only          the next period has not opened yet: dates only, no upload link
+#   none                   nothing active or scheduled
+#
+# A client viewer, or anyone signed in through View As, gets the same answer
+# with can_act false; the client namespace refuses their writes anyway.
+class ClientDashboardSummary
+  TIME_ZONE = PayrollSubmissions::Catalog::TIME_ZONE
+  TIME_ZONE_LABEL = "ChST"
+  SEND_FILES_STATUSES = %w[waiting_for_files changes_requested].freeze
+
+  def initialize(company:, user:, catalog: nil)
+    @company = company
+    @user = user
+    @catalog = catalog || PayrollSubmissions::Catalog.new(company: company)
+  end
+
+  def enabled?
+    return @enabled if defined?(@enabled)
+
+    @enabled = ModuleSwitch.on?(@company, ModuleSwitch::FIRM_OPS_KEY)
+  end
+
+  # counts_only: just pending_changes and attention_items, for the portal
+  # badge refresh, without walking the pay period catalog.
+  def call(counts_only: false)
+    return { enabled: false } unless enabled?
+
+    items = attention_items
+    payload = { enabled: true, can_act: can_act?, pending_changes: items.sum { |item| item[:count] }, attention_items: items }
+    return payload if counts_only
+
+    payload.merge(
+      next_action: next_action,
+      accepts_files: files_enabled?,
+      time_zone: TIME_ZONE,
+      time_zone_label: TIME_ZONE_LABEL
+    )
+  end
+
+  private
+
+  # Matches PayrollReview::RevisionService.client_can_decide?: View As reads only.
+  def can_act?
+    !@user.client_viewer? && Current.view_as_grant.nil?
+  end
+
+  def files_enabled?
+    @company.portal_payroll_files_enabled?
+  end
+
+  def attention_items
+    approvals = pending_approvals
+    items = []
+    if approvals.any?
+      items << { kind: "payroll_approvals", count: approvals.size, can_act: approvals.any? { |_, package| can_decide?(package) },
+                 pay_period_id: approvals.first.first.id }
+    end
+    changes = decidable_change_requests
+    items << { kind: "employee_change_requests", count: changes, can_act: can_act? } if changes.positive?
+    returned = returned_employee_updates
+    items << { kind: "returned_employee_updates", count: returned, can_act: can_act? } if returned.positive?
+    items
+  end
+
+  # Only the pending requests a client manager can decide: employee address
+  # requests while Employee App profile requests are on (the same rule as
+  # Client::EmployeeChangeRequestsController#decide). Other requests and W-4s
+  # are Cornerstone's to review, so they never count against the client.
+  def decidable_change_requests
+    return 0 unless CompanyFeatures.for(@company).employee_portal_feature?(:profile_requests)
+
+    EmployeeChangeRequest.for_company(@company.id).profile_addresses.where(status: :pending).count
+  end
+
+  # Client-managed lifecycle readiness: employee updates Cornerstone sent back
+  # for the client to fix (the Employees "Needs attention" filter).
+  def returned_employee_updates
+    return 0 unless CompanyFeatures.for(@company).client_managed_employee_lifecycle?
+
+    EmployeeVerificationItem.where(company_id: @company.id).returned_to_client.count
+  end
+
+  # Approved runs whose current published preview is still pending, with no
+  # change request: the same runs the client pay period list offers for a
+  # decision. Oldest pay date first.
+  def pending_approvals
+    @pending_approvals ||= begin
+      periods = PayPeriod.reportable_periods.includes(:company).where(company_id: @company.id, status: "approved")
+        .order(:pay_date, :id).to_a.select(&:client_payroll_approval_required?)
+      packages = PayrollReviewPackage.summary.current.where(pay_period_id: periods.map(&:id)).where.not(published_at: nil)
+        .order(:revision).index_by(&:pay_period_id)
+      periods.filter_map do |period|
+        package = packages[period.id]
+        [ period, package ] if package&.pending? && package.changes_requested_at.nil?
+      end
+    end
+  end
+
+  def can_decide?(package)
+    PayrollReview::RevisionService.client_can_decide?(package, @user) == true
+  end
+
+  def next_action
+    if (approval = pending_approvals.first)
+      return approve_payroll(*approval)
+    end
+
+    pairs = active_pairs
+    requested = pairs.find { |entry, _| requested_files(entry).any? }
+    return files_requested(*requested) if requested
+
+    open_pairs, upcoming_pairs = pairs.partition { |_, row| row[:open_for_files] }
+    if files_enabled?
+      waiting = open_pairs.find { |_, row| SEND_FILES_STATUSES.include?(row[:status]) && row[:client_payroll_status] != "changes_requested" }
+      return send_files(waiting.last) if waiting
+    end
+    return waiting_on_cornerstone(open_pairs.first.last) if open_pairs.any?
+    return schedule_only(upcoming_pairs.first.last) if upcoming_pairs.any?
+
+    { kind: "none" }
+  end
+
+  # Regular periods that still need work, soonest first, each with its client
+  # summary row. Voided and finished periods drop out. A past payday drops
+  # only a period nothing has started on (no run, and no files sent or
+  # requested); a live run or files with Cornerstone stay until committed.
+  def active_pairs
+    entries = @catalog.entries
+    @catalog.preload_live_pay_periods(entries)
+    ActiveRecord::Associations::Preloader.new(records: entries.filter_map(&:record), associations: :file_requests).call
+    entries = entries.reject do |entry|
+      live = @catalog.live_pay_period(entry)
+      next true if @catalog.voided_pay_period?(entry)
+      next true if live ? live.client_finished? : entry.record&.status == "paid"
+
+      untouched = live.nil? && (entry.record.nil? || (entry.record.status == "waiting_for_files" && entry.record.file_requests.none?(&:outstanding?)))
+      untouched && (@catalog.pay_date_for(entry) || entry.end_date) < @catalog.today
+    end.sort_by { |entry| [ entry.end_date, entry.start_date ] }
+    rows = PayrollSubmissions::Serializer.new(current_user: @user, catalog: @catalog).summaries(entries)
+    entries.zip(rows)
+  end
+
+  # Staff file requests still waiting on the client, oldest first. A
+  # "responded" request is with Cornerstone, so it no longer asks anything of
+  # the client (it still keeps an overdue period on the dashboard above).
+  def requested_files(entry)
+    return [] unless entry.record
+
+    entry.record.file_requests.select { |request| request.status == "requested" }.sort_by(&:id)
+  end
+
+  def approve_payroll(period, package)
+    can_decide = can_decide?(package)
+    {
+      kind: "approve_payroll", status: "awaiting_approval",
+      status_label: can_decide ? "Ready for your approval" : "Waiting for approval",
+      can_act: can_decide,
+      start_date: period.start_date, end_date: period.end_date, pay_date: period.pay_date,
+      run_purpose: period.run_purpose, pay_period_id: period.id, period_ref: nil,
+      firm_schedule: approval_firm_schedule(period)
+    }
+  end
+
+  # Cornerstone is waiting on requested files, whatever the period status, so
+  # the client is never told nothing is needed. Requests are answered in the
+  # period's conversation in Messages.
+  def files_requested(entry, row)
+    requests = requested_files(entry)
+    {
+      kind: "send_files", status: "files_requested",
+      status_label: requests.one? ? "Requested file needed" : "Requested files needed",
+      can_act: can_act?, requested_count: requests.size, thread_id: requests.first.client_portal_thread_id,
+      **period_fields(row), period_ref: row[:ref]
+    }
+  end
+
+  def send_files(row)
+    updated = row[:status] == "changes_requested"
+    {
+      kind: "send_files", status: row[:status],
+      status_label: updated ? "Updated files needed" : "Nothing sent yet",
+      can_act: can_act?,
+      **period_fields(row), period_ref: row[:ref]
+    }
+  end
+
+  def waiting_on_cornerstone(row)
+    status, label = case row[:client_payroll_status]
+    when "approved" then [ "approved", "Payroll approved" ]
+    when "changes_requested" then [ "changes_requested", "Changes requested" ]
+    else
+      row[:current_revision] ? [ "files_sent", "Files sent" ] : [ "being_prepared", "Being prepared" ]
+    end
+    {
+      kind: "waiting_on_cornerstone", status: status, status_label: label, can_act: false,
+      **period_fields(row), period_ref: row[:ref], last_submitted_at: row[:last_submitted_at]
+    }
+  end
+
+  # The period has not ended, so it is not taking files yet. No link: there
+  # is nothing to upload until it opens.
+  def schedule_only(row)
+    { kind: "schedule_only", status: "not_open", status_label: "Not open yet", can_act: false, **period_fields(row), period_ref: nil }
+  end
+
+  def period_fields(row)
+    {
+      start_date: row[:start_date], end_date: row[:end_date], pay_date: row[:pay_date], opens_on: row[:opens_on],
+      pay_period_id: row[:review_pay_period_id], firm_schedule: row[:firm_schedule]
+    }
+  end
+
+  # A regular run's firm dates honor its portal period's overrides. Off-cycle
+  # runs have no files cycle, so they get no firm dates.
+  def approval_firm_schedule(period)
+    return unless period.cycle == "regular" && period.run_purpose == "regular"
+
+    # Unique per (company, start_date, end_date), so at most a linked row and a same-dates row.
+    records = PayrollSubmissionPeriod.where(company_id: @company.id)
+      .where("pay_period_id = :id OR (start_date = :start AND end_date = :end)", id: period.id, start: period.start_date, end: period.end_date).to_a
+    record = records.find { |candidate| candidate.pay_period_id == period.id } || records.first
+    schedule = record&.company_pay_schedule || period.company_pay_schedule || CompanyPaySchedule.for_date(@company.id, period.end_date)
+    PayrollOperationalDeadlines.call(end_date: period.end_date, pay_date: period.pay_date, schedule: schedule,
+      files_due_on: record&.files_due_on, approval_due_on: record&.approval_due_on).as_json
+  end
+end

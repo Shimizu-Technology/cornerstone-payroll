@@ -457,7 +457,9 @@ function MappingCard({
   onSaved: (mapping: WorkforceMapping, message: string) => void;
   onError: (message: string) => void;
 }) {
-  const suggested = mapping.employee?.id ?? mapping.proposed_employee?.id ?? mapping.candidates[0]?.id;
+  // Only a decided match or the system's own proposal is preselected. For an ambiguous worker the
+  // system withholds a proposal on purpose, so the person must pick the employee themselves.
+  const suggested = mapping.employee?.id ?? mapping.proposed_employee?.id;
   const [decision, setDecision] = useState<OperatorDisposition>(
     mapping.disposition === 'proposed' || mapping.disposition === 'ambiguous' ? 'matched'
       : mapping.disposition === 'matched' ? 'matched'

@@ -64,6 +64,14 @@ RSpec.describe TestWorkspaceSafetyPolicy do
     end
   end
 
+  it "blocks compliance clearance grants and revokes in any contained workspace while allowing the list (#970)" do
+    [ false, true ].each do |demo|
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/compliance_clearances", action_name: "create", request_method: "POST", demo: demo)).to be(true)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/compliance_clearances", action_name: "revoke", request_method: "POST", demo: demo)).to be(true)
+      expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/compliance_clearances", action_name: "index", request_method: "GET", demo: demo)).to be(false)
+    end
+  end
+
   it "blocks organization checklist default changes in any contained workspace and keeps company and run checklists usable" do
     [ false, true ].each do |demo|
       expect(described_class.blocked?(controller_path: "api/v1/admin/organizations/checklist_defaults", action_name: "update", request_method: "PATCH", demo: demo)).to be(true)

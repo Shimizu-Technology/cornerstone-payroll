@@ -31,8 +31,16 @@ class InvoiceSendDispatchJob < ApplicationJob
     # Schedules of an organization enforced without Firm Operations stay
     # pending, unsent, and resume if the module returns.
     blocked = PlatformEntitlements::FirmOperations.blocked_organization_ids
+    # A due schedule on a Tax Practice invoice or recipient (#976) is
+    # cancelled unsent, with no invoice event, before the claim: claiming it
+    # would fail validation and roll back every other due send. The database
+    # refuses such a schedule, so this only stops one that predates the guard.
+    InvoiceSendSchedule.due.where.not(invoice_id: Invoice.payroll_visible.select(:id))
+                       .update_all(status: "cancelled", last_error: "Tax Practice invoices are never emailed on a schedule",
+                                   updated_at: Time.current)
     ids = InvoiceSendSchedule.transaction do
-      schedules = InvoiceSendSchedule.due.where.not(organization_id: blocked).order(:send_at, :id).limit(100)
+      schedules = InvoiceSendSchedule.due.where.not(organization_id: blocked)
+                                     .where(invoice_id: Invoice.payroll_visible.select(:id)).order(:send_at, :id).limit(100)
                                      .lock("FOR UPDATE SKIP LOCKED").to_a
       schedules.each { |schedule| schedule.update!(status: "queued") }
       schedules.map(&:id)

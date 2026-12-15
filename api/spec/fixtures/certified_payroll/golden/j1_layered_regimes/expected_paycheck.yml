@@ -1,0 +1,12 @@
+# Hand-computed in expected_workings.md (CALCULATION_DESIGN.md §7.6).
+A:
+  gross_pay: "180.00"
+  hours_worked: "8.00"
+  overtime_hours: "0.00"
+  lines:
+    - ["2026-06-08", "8.0000", "18.0000", "144.00", "4.5000", "36.00"]
+  binding_regime_keys: [govguam_5gca_5801]
+  earnings:
+    - [regular, "PROJ-J Carpenter", "8.00", "18.0000", "144.00"]
+    - [prevailing_wage_cash_fringe, "PROJ-J Carpenter cash fringe", "8.00", "4.5000", "36.00"]
+  approval: allowed

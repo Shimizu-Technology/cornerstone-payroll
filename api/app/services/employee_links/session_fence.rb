@@ -3,9 +3,10 @@
 module EmployeeLinks
   # Compatibility shim preserving the portal_employee-scoped session fence
   # contract (M4-2, D12) while delegating deactivation cutoff and Clerk session
-  # lookup to SharedIdentity::SessionFence. A dual-role time_supervisor login
-  # (#874) is fenced on the employee app and PhoneClock too, so a
-  # pre-deactivation session never works there after reactivation.
+  # lookup to SharedIdentity::SessionFence. Dual-role time_supervisor (#874) and
+  # tax_only (p2.12) logins are fenced on the employee app, PhoneClock, and
+  # TimeOnly too, so a pre-deactivation session never works there after
+  # reactivation.
   module SessionFence
     SESSION_SKEW_ALLOWANCE = SharedIdentity::SessionFence::SESSION_SKEW_ALLOWANCE
     CACHE_PREFIX = SharedIdentity::SessionFence::CACHE_PREFIX
@@ -43,7 +44,7 @@ module EmployeeLinks
     end
 
     def fenced_role?(user)
-      user.present? && (user.portal_employee? || user.time_supervisor?)
+      user.present? && (user.portal_employee? || user.time_supervisor? || user.tax_only?)
     end
 
     def cutoff(closed_at)
