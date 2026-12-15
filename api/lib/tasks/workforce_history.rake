@@ -39,7 +39,7 @@ module WorkforceHistoryTask
     warn JSON.pretty_generate({ code: error.code, error: error.message }.merge(error.details))
     abort "FAILED: #{error.code}"
   rescue ModuleSwitch::Off
-    abort "FAILED: the phone clock is switched off for this company (or it is not a demo company)."
+    abort "FAILED: workforce history is off for this company (a demo needs the phone clock on; a real company needs an active AIRE source, or the phone clock and cutoff notices on)."
   end
 end
 
@@ -54,7 +54,7 @@ namespace :workforce_history do
       importer = ExternalWorkforceHistory::SnapshotImporter.new
       result = TenantScope.with_company(company.id) do
         if ENV["APPLY"] == "true"
-          abort "FAILED: the phone clock is not on for this company." unless ExternalWorkforceHistory::Gate.enabled?(company)
+          abort "FAILED: workforce history is off for this company." unless ExternalWorkforceHistory::Gate.enabled?(company)
 
           importer.import!(company: company, reader: reader, authorize: WorkforceHistoryTask.authorizer)
         else
@@ -88,7 +88,7 @@ namespace :workforce_history do
         end
 
         result = if ENV["APPLY"] == "true"
-          abort "FAILED: the phone clock is not on for this company." unless ExternalWorkforceHistory::Gate.enabled?(company)
+          abort "FAILED: workforce history is off for this company." unless ExternalWorkforceHistory::Gate.enabled?(company)
 
           verifier.verify!(company: company, snapshot_id: snapshot.id, authorize: WorkforceHistoryTask.authorizer)
         else

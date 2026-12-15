@@ -8,8 +8,9 @@ require "set"
 # app, or by staff or a time supervisor, often for a request the worker made
 # at a kiosk. Senders see only blind facts (worker name, pay dates, how many
 # times a stub was sent); never an amount, a rate, a PDF, a link token or the
-# address. Like the kiosk it is demo-only and behind the phone clock switch,
-# and the company's pay stubs switch must be on.
+# address. It is behind the phone clock switch, the company's pay stubs
+# switch must be on, and a real company must also have opted in with Cutoff
+# notices (Timekeeping::RealCompanyRollout).
 module WorkerStatements
   SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
   CHANNEL = "employee_statement_link"
@@ -79,19 +80,22 @@ module WorkerStatements
   module_function
 
   def available?(company)
-    company.present? && company.demo? && !company.practice_copy? && company.active? &&
+    company.present? && !company.practice_copy? && company.active? &&
       company.operating? && company.organization&.active? &&
-      ModuleSwitch.on?(company, SWITCH_KEY) && CompanyFeatures.for(company).employee_portal_feature?(:stubs)
+      ModuleSwitch.on?(company, SWITCH_KEY) && Timekeeping::RealCompanyRollout.opted_in?(company) &&
+      CompanyFeatures.for(company).employee_portal_feature?(:stubs)
   end
 
   def company_usable?(locked_org, locked_company)
     locked_company.organization_id == locked_org.id && locked_org.active? && locked_company.active? &&
-      locked_company.operating? && locked_company.demo? && !locked_company.practice_copy? &&
+      locked_company.operating? && !locked_company.practice_copy? &&
+      Timekeeping::RealCompanyRollout.opted_in?(locked_company) &&
       CompanyFeatures.for(locked_company).employee_portal_feature?(:stubs)
   end
 
-  # Organization -> Company -> CompanyModuleSwitch (all FOR SHARE), the
-  # kiosk's parent order, then the caller's own locks.
+  # Organization -> Company -> CompanyModuleSwitch (all FOR SHARE; a real
+  # company's cutoff switch after the phone clock), the kiosk's parent order,
+  # then the caller's own locks.
   def with_locked_company(company)
     WorkerStatementLink.transaction do
       ActiveRecord::Base.uncached do
@@ -101,7 +105,9 @@ module WorkerStatements
           raise ModuleSwitch::Off, "This module is off" unless company_usable?(locked_org, locked_company)
 
           locked_company.association(:organization).target = locked_org
-          ModuleSwitch.with_open!(locked_company, SWITCH_KEY) { yield locked_company }
+          ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do
+            Timekeeping::RealCompanyRollout.with_opt_in!(locked_company) { yield locked_company }
+          end
         end
       end
     end

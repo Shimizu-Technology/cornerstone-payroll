@@ -34,6 +34,13 @@ module ModuleSwitch
   # The only whitespace a readiness result may consist of while still counting as blank.
   # Mirrored exactly in CompanyModuleSwitch.phone_clock_go_live_ready (SQL btrim).
   READINESS_BLANK_CHARACTERS = " \t\n\r\f\v"
+  # Cutoff notices left the demo-only list for AIRE's Jan 1 cutover. A real
+  # company opts in per company, and the switch also opens leave requests and
+  # worker statements there (Timekeeping::RealCompanyRollout), so a company
+  # with only Phone clock on keeps none of Phase 3.
+  CUTOFF_CONTROLS_KEY = "timekeeping.cutoff_controls"
+  CUTOFF_CONTROLS_READINESS_BLOCKER =
+    "Cutoff notices can be turned on only for an active company that runs live payroll."
   PHONE_CLOCK_REHEARSAL_ONLY_ERROR = "Rehearsal activation is allowed only for the practice company in the isolated rehearsal"
 
   KEYS = %w[
@@ -106,9 +113,9 @@ module ModuleSwitch
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
   LOAN_SCHEDULES_PAY_SCHEDULE_BLOCKER =
     "Confirm an automatic pay schedule for this client before turning on scheduled loan deductions."
-  # Phone clock left this list at GA; its gates are in #validate_turn_on_prerequisites!.
+  # Phone clock and cutoff notices left this list at GA; their gates are in
+  # #validate_turn_on_prerequisites!.
   DEMO_ONLY_KEY_BLOCKERS = {
-    "timekeeping.cutoff_controls" => "Timekeeping cutoff notices are available for demo companies only during Phase 1.",
     CERTIFIED_PAYROLL_KEY => "Certified payroll is available for demo companies only until release."
   }.freeze
   DEMO_ONLY_KEYS = DEMO_ONLY_KEY_BLOCKERS.keys.freeze
@@ -596,6 +603,14 @@ module ModuleSwitch
       PHONE_CLOCK_SINGLE_CLOCK_BLOCKER if single_clock_conflict?(company)
     end
 
+    # A real company needs to be active and running live payroll; Phone clock
+    # being open is the parent check every child key already gets.
+    def cutoff_controls_activation_blocker(company)
+      return if company.demo?
+
+      CUTOFF_CONTROLS_READINESS_BLOCKER unless company.active? && company.operating? && !company.practice_copy?
+    end
+
     def website_publishing_activation_blocker(company)
       return "Modules stay off in practice copies." if company.practice_copy?
 
@@ -792,6 +807,9 @@ module ModuleSwitch
       raise Invalid, demo_only_blocker(key) if demo_only_refused?(company, key)
       raise Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER unless kiosk_wording_ready?(company, key)
       if key == PHONE_CLOCK_KEY && (blocker = phone_clock_single_clock_blocker(company))
+        raise Invalid, blocker
+      end
+      if key == CUTOFF_CONTROLS_KEY && (blocker = cutoff_controls_activation_blocker(company))
         raise Invalid, blocker
       end
 

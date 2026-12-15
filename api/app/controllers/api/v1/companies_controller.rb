@@ -142,6 +142,7 @@ module Api
         if @time_menu_company_ids
           summary[:timekeeping_used] = @time_menu_company_ids[:timekeeping].include?(company.id)
           summary[:phone_clock_on] = @time_menu_company_ids[:phone_clock_on].include?(company.id)
+          summary[:cutoff_controls_on] = @time_menu_company_ids[:cutoff_controls_on].include?(company.id)
           summary[:timekeeping_practice_company] = @time_menu_company_ids[:practice].include?(company.id)
           summary[:aire_source_active] = @time_menu_company_ids[:aire].include?(company.id)
         end
@@ -289,8 +290,10 @@ module Api
 
       # Display hint for the staff Time & shifts menu: the timekeeping pages
       # once the phone clock has ever been on (its history stays reviewable),
-      # pages that need the clock on right now (phone_clock_on), and time
-      # history review while an AIRE connection is active.
+      # pages that need the clock on right now (phone_clock_on), the leave and
+      # pay stub pages a real company opts into with cutoff notices
+      # (cutoff_controls_on, Timekeeping::RealCompanyRollout), and time history
+      # review while an AIRE connection is active.
       def time_menu_company_ids(companies)
         return nil if current_user.client? || Current.view_as_grant
 
@@ -298,6 +301,7 @@ module Api
         {
           timekeeping: ModuleSwitch.ever_activated_company_ids(companies, key).to_set,
           phone_clock_on: ModuleSwitch.enabled_company_ids(companies, key).to_set,
+          cutoff_controls_on: ModuleSwitch.enabled_company_ids(companies, Timekeeping::RealCompanyRollout::SWITCH_KEY).to_set,
           # Client & task choices and Tax time history answer only the organization's practice company.
           practice: practice_company_ids(companies),
           aire: TimeTrackingSource.active.where(company_id: companies.map(&:id), source_type: "aire_services").distinct.pluck(:company_id).to_set

@@ -240,7 +240,7 @@ export default function TimekeepingLeave({ audience = 'staff', leaveApi = timeke
   if (switchedOff) {
     return (
       <div className="p-6">
-        <Alert tone="warning">Phone clock is switched off for this company. Leave requests are part of the demo Phone clock module.</Alert>
+        <Alert tone="warning">Leave requests are off for this company. They need Phone clock on, and for a live client, cutoff notices too.</Alert>
       </div>
     );
   }

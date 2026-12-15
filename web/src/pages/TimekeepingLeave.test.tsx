@@ -205,7 +205,7 @@ describe('TimekeepingLeave review', () => {
   it('explains a switched-off Phone clock', async () => {
     vi.spyOn(timekeepingLeaveApi, 'getWorkspace').mockRejectedValue(new ApiError('Not found', 404, undefined, { code: 'module_switched_off' }));
     render(<TimekeepingLeave />);
-    expect(await screen.findByText(/Phone clock is switched off for this company/)).toBeTruthy();
+    expect(await screen.findByText(/Leave requests are off for this company/)).toBeTruthy();
   });
 
   it('shows "Clear N shifts and approve" CTA in the change-decision dialog when switching to approved with conflicts', async () => {

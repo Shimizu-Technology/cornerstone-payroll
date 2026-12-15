@@ -5106,6 +5106,8 @@ export interface CompanyListItem {
   timekeeping_used?: boolean;
   /** Staff only: the phone clock is switched on for this client right now. */
   phone_clock_on?: boolean;
+  /** Staff only: cutoff notices are on, which opens leave and pay stub requests for a real client. */
+  cutoff_controls_on?: boolean;
   /** Staff only: this client is its organization's practice company, the only one with practice choices and Tax time history. */
   timekeeping_practice_company?: boolean;
   manage_client_timekeeping?: boolean;

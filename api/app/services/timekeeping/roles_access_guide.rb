@@ -108,8 +108,9 @@ module Timekeeping
       }
     ].freeze
 
-    # Leave requests (#878) are demo-only, so a real company's guide never
-    # describes them, even where the phone clock is open.
+    # The guide describes leave requests (#878) for a demo, and for a real
+    # company only where they are available (Timekeeping::LeaveRequests), so a
+    # real company with just the phone clock open never sees them.
     LEAVE_ONLY_ITEM = /\A(?:Ask for time off|Approve or decline leave requests)/
     LEAVE_CLAUSE = ", or decide their own leave requests"
     LEAVE_AND_SCHEDULE_ITEM = "Decide leave requests for any worker at companies they configure, and build the weekly schedule " \
@@ -118,10 +119,11 @@ module Timekeeping
     module_function
 
     def payload(company:, viewer:)
+      leave = company.demo? || Timekeeping::LeaveRequests.available?(company)
       {
         company: { id: company.id, name: company.name },
-        self_review: company.demo? ? SELF_REVIEW_RULE : without_leave_rule(SELF_REVIEW_RULE),
-        roles: company.demo? ? ROLES : ROLES.map { |role| without_leave_role(role) },
+        self_review: leave ? SELF_REVIEW_RULE : without_leave_rule(SELF_REVIEW_RULE),
+        roles: leave ? ROLES : ROLES.map { |role| without_leave_role(role) },
         viewer: viewer_payload(company: company, viewer: viewer)
       }
     end

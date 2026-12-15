@@ -2,7 +2,7 @@
 
 Phase 3 slice `p3.12`, issue #885. This is how Payroll keeps AIRE's workforce history as original, checksummed evidence and how operators map AIRE workers to Payroll employees. Converting that history into Payroll time, schedules and leave is `p3.13`; this slice only stores and maps.
 
-The feature is dark. Every endpoint and the admin page return 404 unless the company is a demo company with the phone clock (`timekeeping.phone_clock`) switched on. Live companies cannot turn that switch on, so merging this changes nothing for them.
+The feature is dark. Every endpoint and the admin page return 404 unless the company is a demo company with the phone clock (`timekeeping.phone_clock`) switched on, or an active real company running live payroll that is in its AIRE cutover: either its AIRE source (`aire_services`) is still active (import and verify before cutover), or the phone clock and cutoff notices (`timekeeping.cutoff_controls`) are both on (mapping after cutover). A real company with only the phone clock on, and practice copies, stay at 404.
 
 ## What is stored
 
