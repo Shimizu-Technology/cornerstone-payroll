@@ -23,7 +23,7 @@ interface UnifiedCheckPrintDialogProps {
   payPeriodId: number;
   onOpenChange: (open: boolean) => void;
   onPackageGenerated: () => void;
-  /** How long each step of a printer switch may take before it counts as failed. */
+  /** How long a printer switch (all its requests together) or a check-list reload may take before it counts as failed. */
   printerStepTimeoutMs?: number;
 }
 
@@ -35,12 +35,8 @@ interface ApplyQueueOptions {
   renumbered?: ReadonlyMap<string, string>;
 }
 
-// find: a creation whose answer never came. It looks the printer up and
-// never sends the creation again.
-type PrinterRequest =
-  | { kind: 'select'; profile: PrinterProfile }
-  | { kind: 'create'; input: Partial<PrinterProfile> }
-  | { kind: 'find'; input: Partial<PrinterProfile> };
+// Print checks only chooses existing printers; they are added on the Check printing setup page.
+type PrinterRequest = { kind: 'select'; profile: PrinterProfile };
 // A printer switch is one short, blocking step. The worksheet is read-only
 // from the moment a printer is chosen or created until a fresh check list
 // confirms it, or the switch fails (each request is time-limited). Every
@@ -51,14 +47,13 @@ type PrinterSwitch =
   | { status: 'checking'; label: string; text: string }
   | { status: 'failed'; label: string; message: string; request: PrinterRequest };
 
-// The server answered (an ApiError carries its HTTP status), so the request's outcome is known.
-const serverAnswered = (err: unknown): boolean => typeof (err as { status?: unknown } | null)?.status === 'number';
 
+// A whole printer switch, and a check-list reload, each get this long.
 const PRINTER_STEP_TIMEOUT_MS = 20_000;
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error('The printer did not answer in time.')), ms);
+    const timer = window.setTimeout(() => reject(new Error('The printer did not answer in time.')), Math.max(0, ms));
     promise.then(
       (value) => { window.clearTimeout(timer); resolve(value); },
       (reason: unknown) => { window.clearTimeout(timer); reject(reason); },
@@ -134,8 +129,6 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const [announcement, setAnnouncement] = useState('');
   // Waits until no printer manager holds the screen, so screen readers hear it.
   const [queuedAnnouncement, setQueuedAnnouncement] = useState<{ text: string } | null>(null);
-  // What was typed for a printer the server refused to create, for the next manager form.
-  const [createDraft, setCreateDraft] = useState<Partial<PrinterProfile> | null>(null);
   // The check list is reloading after "Create another package"; the worksheet
   // waits for it, and stays paused if it fails.
   const [queueLoad, setQueueLoad] = useState<'loading' | 'failed' | null>(null);
@@ -173,6 +166,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const printerSelectRef = useRef<HTMLSelectElement>(null);
   const printerRetryRef = useRef<HTMLButtonElement>(null);
   const checksStatusRef = useRef<HTMLDivElement>(null);
+  const checksReloadRef = useRef(0);
   const generationRequestRef = useRef(false);
   const pendingGenerationKeyRef = useRef<{ signature: string; key: string } | null>(null);
 
@@ -256,12 +250,15 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     }
   }, []);
 
+  // applied: whether this response became the list on screen. A newer load
+  // or another dialog session makes it false, and the response is dropped.
   const loadQueue = useCallback(async (options?: ApplyQueueOptions) => {
     const workspaceToken = workspaceRequestRef.current;
     const queueToken = ++queueRequestRef.current;
     const data = await checksApi.printQueue(payPeriodId);
-    if (workspaceToken === workspaceRequestRef.current && queueToken === queueRequestRef.current) applyQueue(data, options);
-    return data;
+    const applied = workspaceToken === workspaceRequestRef.current && queueToken === queueRequestRef.current;
+    if (applied) applyQueue(data, options);
+    return { data, applied };
   }, [applyQueue, payPeriodId]);
 
   // Only the newest printer-list request of this dialog session may update the list.
@@ -367,7 +364,6 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     setPrinterSwitch(null);
     setAnnouncement('');
     setQueuedAnnouncement(null);
-    setCreateDraft(null);
     setQueueLoad(null);
     setPackageRefreshing(false);
     setSelectionNotice(null);
@@ -635,19 +631,27 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   // Reloads the checks with the worksheet read-only, so a quick selection isn't
   // wiped by the fresh list. A failed or stalled reload (time-limited) keeps
   // it paused with Try again, never unlocking the older list.
+  // The lock clears only when this reload's own list is the one on screen; a
+  // superseded, failed or stalled reload leaves the checks paused with Try again.
   const loadCurrentChecks = useCallback(async () => {
     const workspaceToken = workspaceRequestRef.current;
+    const reloadToken = ++checksReloadRef.current;
+    const current = (): boolean => workspaceToken === workspaceRequestRef.current && reloadToken === checksReloadRef.current;
     setQueueLoad('loading');
     try {
-      await withTimeout(loadQueue(), printerStepTimeoutMs);
-      if (workspaceToken === workspaceRequestRef.current) setQueueLoad(null);
+      const { applied } = await withTimeout(loadQueue(), printerStepTimeoutMs);
+      if (!current()) return;
+      setQueueLoad(applied ? null : 'failed');
     } catch {
-      if (workspaceToken !== workspaceRequestRef.current) return;
+      if (!current()) return;
       queueRequestRef.current += 1; // a late answer must not land after the failure
       setQueueLoad('failed');
     }
   }, [loadQueue, printerStepTimeoutMs]);
 
+  // Not while a package is opening or its preview is loading: their own list
+  // loads would race this one.
+  const packageBusy = packageRefreshing || busyAction === 'preview' || queueLoading;
   const prepareNewPackage = useCallback(async (replacement: boolean) => {
     previewRequestRef.current += 1;
     setSelected(new Set());
@@ -750,15 +754,6 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     }
   };
 
-  // A newly created printer of this name and stock, for a creation whose answer never came.
-  const findCreatedPrinter = async (input: Partial<PrinterProfile>, knownIds: ReadonlySet<number>): Promise<PrinterProfile | null> => {
-    const name = (input.name || '').trim().toLowerCase();
-    const response = await withTimeout(printerProfilesApi.list(), printerStepTimeoutMs);
-    const matches = response.printer_profiles.filter((profile) =>
-      profile.name.trim().toLowerCase() === name && profile.check_stock_type === input.check_stock_type);
-    return matches.find((profile) => !knownIds.has(profile.id)) ?? matches[0] ?? null;
-  };
-
   const runPrinterSwitch = async (request: PrinterRequest): Promise<void> => {
     const stockType = queueRef.current?.meta.check_stock_type;
     if (!stockType || editingLocked || savingNumbers || queueLoading || printerWorking) return;
@@ -766,51 +761,20 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     const workspaceToken = workspaceRequestRef.current;
     // False once a newer switch or dialog session owns the printer state.
     const stillCurrent = (): boolean => switchToken === printerSwitchRef.current && workspaceToken === workspaceRequestRef.current;
-    const label = request.kind === 'select' ? request.profile.name : request.input.name?.trim() || 'the new printer';
-    const knownIds = new Set(printerProfiles.map((profile) => profile.id));
-    let retryRequest = request;
+    // One time limit for the whole switch, however its requests split it.
+    const deadline = Date.now() + printerStepTimeoutMs;
+    const remaining = (): number => deadline - Date.now();
+    const { profile } = request;
+    const label = profile.name;
     holdPrinterFocus();
-    // A refused printer's typing belongs to one form; a new attempt replaces it.
-    if (request.kind !== 'select') setCreateDraft(null);
     setPrinterSwitch({ status: 'switching', label });
     announce(`Switching printer to ${label}…`);
     setError(null);
     try {
-      let profile: PrinterProfile | null;
-      if (request.kind === 'select') {
-        profile = request.profile;
-      } else {
-        profile = null;
-        if (request.kind === 'create') {
-          try {
-            profile = (await withTimeout(printerProfilesApi.create(request.input), printerStepTimeoutMs)).printer_profile;
-          } catch (err) {
-            if (serverAnswered(err)) throw err; // refused: nothing was created, so a retry may create it
-            // No answer: it may have been created. Never send it again; look for it.
-            retryRequest = { kind: 'find', input: request.input };
-          }
-          if (!stillCurrent()) return;
-        }
-        if (!profile) {
-          setPrinterSwitch({ status: 'checking', label, text: 'We\'re checking whether the printer was added…' });
-          announce('We\'re checking whether the printer was added…');
-          profile = await findCreatedPrinter(request.input, knownIds);
-          if (!stillCurrent()) return;
-          if (!profile) {
-            throw new Error(`We couldn't find ${label} in the printer list yet. Try again checks the list again; if it still isn't there, add it again from Change or add a printer.`);
-          }
-          setPrinterSwitch({ status: 'switching', label });
-        }
-        // Created: a retry only chooses it, never creates a second one.
-        const created = profile;
-        retryRequest = { kind: 'select', profile: created };
-        setPrinterProfiles((current) => [...current.filter((candidate) => candidate.id !== created.id), created].sort((x, y) => x.name.localeCompare(y.name)));
-        setCreateDraft(null);
-      }
-      await withTimeout(printerProfilesApi.selectForMe(stockType, profile.id), printerStepTimeoutMs);
+      await withTimeout(printerProfilesApi.selectForMe(stockType, profile.id), remaining());
       if (!stillCurrent()) return;
       const queueToken = ++queueRequestRef.current;
-      const data = await withTimeout(checksApi.printQueue(payPeriodId), printerStepTimeoutMs);
+      const data = await withTimeout(checksApi.printQueue(payPeriodId), remaining());
       if (!stillCurrent()) return;
       // The list was fetched after the printer was saved, so it settles the
       // switch even if a newer list load is on its way.
@@ -826,10 +790,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       if (!stillCurrent()) return;
       setQueuedAnnouncement(null);
       setAnnouncement('');
-      const detail = err instanceof Error && err.message ? err.message : 'The printer could not be saved.';
-      if (retryRequest.kind === 'create') setCreateDraft(retryRequest.input);
-      setPrinterSwitch({ status: 'failed', label, request: retryRequest,
-        message: retryRequest.kind === 'create' ? `The printer wasn't added. ${detail}` : detail });
+      setPrinterSwitch({ status: 'failed', label, request,
+        message: err instanceof Error && err.message ? err.message : 'The printer could not be saved.' });
     }
   };
 
@@ -1070,9 +1032,9 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                           </div>
                         )}
                         <p className="mt-2 text-xs leading-5 text-neutral-500">Printers are shared by your organization. Your choice applies only to you.</p>
-                        <Button variant="outline" className="mt-3 w-full gap-1.5" onClick={() => setProfileManagerOpen(true)} disabled={!queue || generationInProgress || savingNumbers}><Settings2 className="h-4 w-4" />{printerName ? 'Change or add a printer' : 'Choose or add a printer'}</Button>
+                        <Button variant="outline" className="mt-3 w-full gap-1.5" onClick={() => setProfileManagerOpen(true)} disabled={!queue || generationInProgress || savingNumbers}><Settings2 className="h-4 w-4" />{printerName ? 'Change printer' : 'Choose a printer'}</Button>
                         {profileLoadError && <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900"><p>{profileLoadError}</p><Button className="mt-2" size="sm" variant="outline" loading={retryingProfiles} loadingLabel="Retrying…" onClick={() => { const workspaceToken = workspaceRequestRef.current; setRetryingProfiles(true); void loadPrinterProfiles().catch(() => undefined).finally(() => { if (workspaceToken === workspaceRequestRef.current) setRetryingProfiles(false); }); }}>Retry printer profiles</Button></div>}
-                        {!queue?.meta.printer_profile && <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">Choose or add a printer before you save the package.</p>}
+                        {!queue?.meta.printer_profile && <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">Choose a printer before you save the package. To add one, use Check printing setup below.</p>}
                       </>
                     )}
                     <CheckPrintingSetupLink className="mt-3 w-full" onBeforeNavigate={confirmLeaveWithNumbers} />
@@ -1116,7 +1078,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                   {runs.length > 0 && (
                     <section className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
                       <div className="border-b border-neutral-100 px-4 py-3"><div className="flex items-center gap-2 text-sm font-semibold text-neutral-900"><Clock3 className="h-4 w-4" />Saved package history</div><p className="mt-1 text-xs text-neutral-500">Every package is retained as an immutable payroll record.</p></div>
-                      <div className="divide-y divide-neutral-100">{runs.map((savedRun) => <button key={savedRun.id} type="button" onClick={() => requestOpenSavedRun(savedRun)} disabled={busyAction === 'preview' || savingNumbers || printerBusy || queueLoading} className={`flex w-full items-center justify-between gap-2 px-4 py-4 text-left transition-colors hover:bg-neutral-50 ${run?.id === savedRun.id ? 'bg-blue-50' : ''}`}><span><span className="block text-sm font-semibold text-neutral-900">Package #{savedRun.id} · {savedRun.selected_count} checks</span><span className="mt-1 block text-xs text-neutral-600">{formatGuamDateTime(savedRun.generated_at)}</span></span>{packageBadge(savedRun)}</button>)}</div>
+                      <div className="divide-y divide-neutral-100">{runs.map((savedRun) => <button key={savedRun.id} type="button" onClick={() => requestOpenSavedRun(savedRun)} disabled={packageBusy || savingNumbers || printerBusy} className={`flex w-full items-center justify-between gap-2 px-4 py-4 text-left transition-colors hover:bg-neutral-50 ${run?.id === savedRun.id ? 'bg-blue-50' : ''}`}><span><span className="block text-sm font-semibold text-neutral-900">Package #{savedRun.id} · {savedRun.selected_count} checks</span><span className="mt-1 block text-xs text-neutral-600">{formatGuamDateTime(savedRun.generated_at)}</span></span>{packageBadge(savedRun)}</button>)}</div>
                     </section>
                   )}
                 </aside>
@@ -1130,14 +1092,14 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
             <Button variant="outline" onClick={requestClose}>Close</Button>
             {!run && !generationActive && <Button loading={startingGeneration} loadingLabel="Starting generation…" onClick={() => void generate()} disabled={selectedItems.length === 0 || !queue?.meta.printer_profile || Boolean(generateBlockedReason)}>{replacementMode ? 'Generate replacement package' : 'Generate and save package'}</Button>}
             {generationActive && <Button loading loadingLabel="Generating package…">Generating package…</Button>}
-            {run && run.confirmation_state !== 'outdated' && <Button variant="outline" onClick={() => void prepareNewPackage(false)} className="gap-2"><Plus className="h-4 w-4" />Create another package</Button>}
-            {run?.confirmation_state === 'outdated' && <Button onClick={() => void prepareNewPackage(true)}>Generate replacement package</Button>}
+            {run && run.confirmation_state !== 'outdated' && <Button variant="outline" onClick={() => void prepareNewPackage(false)} disabled={packageBusy} className="gap-2"><Plus className="h-4 w-4" />Create another package</Button>}
+            {run?.confirmation_state === 'outdated' && <Button onClick={() => void prepareNewPackage(true)} disabled={packageBusy}>Generate replacement package</Button>}
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       {/* Mounted only while open: closing releases Escape and focus at once, and each opening is a new form. */}
-      {queue && profileManagerOpen && <PrinterProfileManagerDialog open stockType={queue.meta.check_stock_type} profiles={compatibleProfiles} selectedProfileId={queue.meta.printer_profile?.id ?? null} busy={editingLocked || printerWorking || savingNumbers || queueLoading} draft={createDraft} onOpenChange={setProfileManagerOpen} onSelected={(profile) => void runPrinterSwitch({ kind: 'select', profile })} onCreate={(input) => void runPrinterSwitch({ kind: 'create', input })} onBeforeNavigate={confirmLeaveWithNumbers} />}
+      {queue && profileManagerOpen && <PrinterProfileManagerDialog open stockType={queue.meta.check_stock_type} profiles={compatibleProfiles} selectedProfileId={queue.meta.printer_profile?.id ?? null} busy={editingLocked || printerWorking || savingNumbers || queueLoading} onOpenChange={setProfileManagerOpen} onSelected={(profile) => void runPrinterSwitch({ kind: 'select', profile })} onBeforeNavigate={confirmLeaveWithNumbers} />}
 
       <Dialog open={previewExpanded && Boolean(previewUrl)} onOpenChange={setPreviewExpanded} dismissOnEscape={busyAction !== 'download'}>
         <DialogContent className="dialog-wide flex h-[94dvh] max-h-[94dvh] flex-col overflow-hidden p-0">

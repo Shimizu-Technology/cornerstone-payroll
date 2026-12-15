@@ -284,14 +284,17 @@ export function CheckSettingsPage() {
     return !hasUnsavedCheckSettings || window.confirm(message);
   }, [hasUnsavedCheckSettings]);
 
-  const loadProfiles = useCallback(async () => {
+  // Returns the printers it loaded, or null when the list couldn't be read.
+  const loadProfiles = useCallback(async (): Promise<PrinterProfile[] | null> => {
     try {
       const data = await printerProfilesApi.list();
       setProfiles(data.printer_profiles);
       setProfileSelections(data.selections);
       setActivePrinterProfileId(data.active_printer_profile_id ?? null);
+      return data.printer_profiles;
     } catch {
       // Non-critical — profiles section just stays empty
+      return null;
     }
   }, []);
 
@@ -522,9 +525,11 @@ export function CheckSettingsPage() {
       setProfileSaving(false);
       return;
     }
+    const name = newProfileName.trim();
+    let response: Awaited<ReturnType<typeof printerProfilesApi.create>>;
     try {
-      const response = await printerProfilesApi.create({
-        name: newProfileName.trim(),
+      response = await printerProfilesApi.create({
+        name,
         description: newProfileDescription.trim() || null,
         notes: newProfileNotes.trim() || null,
         check_stock_type: stockType,
@@ -532,6 +537,32 @@ export function CheckSettingsPage() {
         check_offset_y: parseOffsetInput(offsetY),
         check_layout_config: layoutConfig,
       });
+    } catch (err) {
+      const status = (err as { status?: unknown } | null)?.status;
+      // A refusal (4xx) means nothing was saved. Without an answer (no
+      // connection, 0, 5xx) it may have been: read the list and say what's
+      // there, and never send the save again on our own.
+      if (typeof status === 'number' && status > 0 && status < 500) {
+        setError(err instanceof Error ? err.message : 'Failed to save profile');
+      } else {
+        const saved = await loadProfiles();
+        const match = saved?.find((profile) => profile.name.trim().toLowerCase() === name.toLowerCase() && profile.check_stock_type === stockType);
+        if (match) {
+          setNewProfileName('');
+          setNewProfileDescription('');
+          setNewProfileNotes('');
+          setShowAddProfile(false);
+          setSuccess(`We didn't get an answer, but “${match.name}” is saved in Your printers. Choose Use This Profile on it to start using it.`);
+        } else if (saved) {
+          setError(`We didn't get an answer, and “${name}” isn't in Your printers, so it wasn't saved. Check your connection, then save it again.`);
+        } else {
+          setError(`We didn't get an answer and couldn't check Your printers. Reload this page to see whether “${name}” was saved before you save it again.`);
+        }
+      }
+      setProfileSaving(false);
+      return;
+    }
+    try {
       await printerProfilesApi.selectForMe(stockType, response.printer_profile.id);
       setNewProfileName('');
       setNewProfileDescription('');
@@ -563,7 +594,13 @@ export function CheckSettingsPage() {
       setSuccess(`Saved and selected “${response.printer_profile.name}” for you.`);
       await loadProfiles();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save profile');
+      // Saved, but not chosen: say so, so nobody saves it a second time.
+      setNewProfileName('');
+      setNewProfileDescription('');
+      setNewProfileNotes('');
+      setShowAddProfile(false);
+      await loadProfiles();
+      setError(`Saved “${response.printer_profile.name}”, but couldn't select it for you${err instanceof Error && err.message ? ` (${err.message})` : ''}. Choose Use This Profile on it in Your printers.`);
     } finally {
       setProfileSaving(false);
     }
@@ -819,7 +856,7 @@ export function CheckSettingsPage() {
           <p className="font-semibold">Start here</p>
           <p className="mt-1 text-sm">Do these once for each printer. After that, print checks from the pay period&apos;s <strong>Checks</strong> tab.</p>
           <ol className="mt-3 grid gap-2 sm:grid-cols-3">
-            <li><a href="#printer-profiles" className="flex min-h-11 items-center gap-2 rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm font-semibold hover:border-blue-400"><span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs text-white">1</span>Choose your printer</a></li>
+            <li><a href="#printer-profiles" className="flex min-h-11 items-center gap-2 rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm font-semibold hover:border-blue-400"><span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs text-white">1</span>Add or choose your printer</a></li>
             <li><a href="#line-up-checks" className="flex min-h-11 items-center gap-2 rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm font-semibold hover:border-blue-400"><span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs text-white">2</span>Print a test page and line it up</a></li>
             <li><a href={canManageClientCheckSettings ? '#check-numbers' : '#how-check-printing-works'} className="flex min-h-11 items-center gap-2 rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm font-semibold hover:border-blue-400"><span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs text-white">3</span>{canManageClientCheckSettings ? 'Check the next check number' : 'See how printing works'}</a></li>
           </ol>
@@ -1376,6 +1413,7 @@ export function CheckSettingsPage() {
           </div>
           <CardContent className="p-4">
             <ol className="text-sm text-gray-700 space-y-2 list-decimal list-inside">
+              <li>Add your printer here once, under <strong>Your printers</strong>, and print a test page to line it up. <strong>Print checks</strong> only lets you choose from the printers added here.</li>
               <li>Run and commit a payroll — check numbers are automatically assigned.</li>
               <li>Open the pay run and go to its <strong>Checks</strong> section.</li>
               <li>Select <strong>Print checks</strong>, check the numbers against your paper (use <strong>Number checks starting from</strong> to fill them in order), and save a package. The checks are then marked prepared.</li>
