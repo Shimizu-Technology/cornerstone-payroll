@@ -42,7 +42,8 @@ RSpec.describe "Clock rules stay demo-only for a real Phone clock company", type
 
     TenantScope.with_company(company.id) do
       Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: org_admin, note: "Client approved the wording",
-        expected_version: Timekeeping::PolicySettings.for(company).version)
+        expected_version: Timekeeping::PolicySettings.for(company).version,
+        expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
       CompanyWorkweek.create!(
         company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam", source: "operator_confirmed",
         confirmation_status: "confirmed", confirmed_by: org_admin, confirmed_at: Time.current,

@@ -121,7 +121,7 @@ export interface EmployeeContextInfo {
    * The Terms and Privacy Notice in effect, and whether this employee agreed to
    * them. Absent in a support view and before any terms are published.
    */
-  terms?: EmployeeTerms & { accepted: boolean };
+  terms?: EmployeeTerms & { accepted: boolean; changedDocuments?: ('terms' | 'privacy')[] };
 }
 
 export function parseContext(data: unknown): EmployeeContextInfo {
@@ -180,7 +180,17 @@ export function parseEmployeeTerms(terms: unknown): EmployeeTerms | null {
 function termsStatus(value: unknown): { terms?: EmployeeContextInfo['terms'] } {
   const status = record(value);
   const terms = status && parseEmployeeTerms(status);
-  return terms ? { terms: { ...terms, accepted: status.accepted === true } } : {};
+  if (!terms) return {};
+  const changedDocuments = Array.isArray(status.changed_documents)
+    ? status.changed_documents.filter((item): item is 'terms' | 'privacy' => item === 'terms' || item === 'privacy')
+    : [];
+  return {
+    terms: {
+      ...terms,
+      accepted: status.accepted === true,
+      ...(changedDocuments.length > 0 ? { changedDocuments } : {}),
+    },
+  };
 }
 
 function httpsOrLocalUrl(value: unknown): string | null {

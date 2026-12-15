@@ -241,7 +241,7 @@ export const STRINGS = {
   'cd.forgotOut': 'Your manager will fix the clock-out time.',
   'cd.mealThenOut': '{type}: {dur}, then clock out',
   'cd.breakAnswer.true': 'You were completely off duty',
-  'cd.breakAnswer.false': 'You were not completely off duty',
+  'cd.breakAnswer.false': 'Full relief wasn’t confirmed',
 
   // Saving and failures (4.11, 4.15)
   'saving.t.clock_in': 'Saving your clock-in…',
@@ -293,7 +293,7 @@ export const STRINGS = {
   'success.newShiftBtn': 'Clock in for a new shift',
   'pay.paid': 'paid',
   'pay.unpaid': 'unpaid',
-  'pay.workedPaid': 'paid because you were not off duty',
+  'pay.workedPaid': 'paid because full relief wasn’t confirmed',
   'pay.underMinimum': 'paid (under {minutes} minutes)',
   'pay.onDuty': 'paid (on-duty meal)',
   'pay.mealStart': 'unpaid if off duty for {minutes}+ min',

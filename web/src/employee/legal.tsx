@@ -64,6 +64,35 @@ export function LegalDocumentScreen(): ReactElement {
   );
 }
 
+function reacceptanceCopy(terms: NonNullable<EmployeeContextInfo['terms']>): { heading: string; summary: string } {
+  const changed = new Set(terms.changedDocuments ?? []);
+  const termsChanged = changed.has('terms');
+  const privacyChanged = changed.has('privacy');
+
+  if (privacyChanged && !termsChanged) {
+    return {
+      heading: 'Updated Privacy Notice',
+      summary: 'An updated Privacy Notice is now in effect (covering what we collect and how it’s used, including phone clock-in location checks when enabled), so we’re asking you to review and accept again.',
+    };
+  }
+  if (termsChanged && !privacyChanged) {
+    return {
+      heading: 'Updated Terms of Use',
+      summary: `An updated version of the ${terms.title} is now in effect, so we’re asking you to review and accept again.`,
+    };
+  }
+  if (termsChanged && privacyChanged) {
+    return {
+      heading: 'Updated Terms and Privacy Notice',
+      summary: `An updated version of the ${terms.title} and Privacy Notice is now in effect, so we’re asking you to review and accept again.`,
+    };
+  }
+  return {
+    heading: 'Please review and accept again',
+    summary: `An updated version of the ${terms.title} or Privacy Notice is now in effect, so we’re asking you to review and accept again.`,
+  };
+}
+
 /**
  * Asked once after a new Terms or Privacy Notice version takes effect, before
  * the app opens. The answer is recorded for this employer's link (its staff
@@ -75,7 +104,8 @@ export function TermsUpdateScreen({ terms, onSignOut }: { terms: NonNullable<Emp
   const [agreed, setAgreed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  useDocumentTitle('Updated Terms and Privacy Notice');
+  const { heading, summary } = reacceptanceCopy(terms);
+  useDocumentTitle(heading);
   const linkId = state.status === 'ready' ? state.link.id : null;
   const employer = state.status === 'ready' ? state.link.companyName : '';
   const otherEmployers = state.status === 'ready' ? state.links.filter((link) => link.id !== linkId && link.companyName) : [];
@@ -104,10 +134,8 @@ export function TermsUpdateScreen({ terms, onSignOut }: { terms: NonNullable<Emp
   return (
     <main className="emp-auth">
       <form className="emp-auth-grow emp-form" onSubmit={(event) => { void submit(event); }} noValidate>
-        <h1 className="emp-h1">Updated Terms and Privacy Notice</h1>
-        <p className="emp-lead">
-          An updated version of the {terms.title} or Privacy Notice is now in effect, so we’re asking you to review and accept again.
-        </p>
+        <h1 className="emp-h1">{heading}</h1>
+        <p className="emp-lead">{summary}</p>
         <p className="emp-lead">
           Nothing is wrong with your account. Open the links below to review what changed, then check the box to keep using the app
           {employer ? <> with <strong>{employer}</strong></> : null}.

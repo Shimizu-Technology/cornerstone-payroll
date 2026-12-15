@@ -136,7 +136,8 @@ RSpec.describe "Timekeeping policy settings", type: :request do
     expect(TimekeepingPolicySetting.where(company_id: company.id)).to be_empty
 
     sign_in(org_admin)
-    post "#{path}/wording_approval", params: { expected_version: 1, note: "Dafne confirmed by email" }, headers: headers, as: :json
+    post "#{path}/wording_approval", params: { expected_version: 1, expected_wording_revision: "revision-6", note: "Dafne confirmed by email" },
+      headers: headers, as: :json
     expect(response).to have_http_status(:ok), response.body
     expect(body.fetch("kiosk_wording")).to include("approved" => true, "note" => "Dafne confirmed by email",
       "approved_revision" => "revision-6", "can_manage" => true,
@@ -149,9 +150,24 @@ RSpec.describe "Timekeeping policy settings", type: :request do
     expect(body.fetch("version")).to eq(3)
   end
 
+  it "rejects missing or stale expected_wording_revision with 409 without recording approval" do
+    sign_in(org_admin)
+    post "#{path}/wording_approval", params: { expected_version: 1, note: "Missing revision" }, headers: headers, as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(body).to include("code" => "wording_revision_changed")
+
+    post "#{path}/wording_approval", params: { expected_version: 1, expected_wording_revision: "revision-5", note: "Stale tab" },
+      headers: headers, as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(body).to include("code" => "wording_revision_changed")
+
+    expect(TimekeepingPolicySetting.where(company_id: company.id)).to be_empty
+    expect(AuditLog.where(company_id: company.id, action: "timekeeping_policy#kiosk_wording_approved")).to be_empty
+  end
+
   it "shows an approval of an earlier wording revision as not approved, and lets it be withdrawn" do
     sign_in(org_admin)
-    post "#{path}/wording_approval", params: { expected_version: 1 }, headers: headers, as: :json
+    post "#{path}/wording_approval", params: { expected_version: 1, expected_wording_revision: "revision-6" }, headers: headers, as: :json
     expect(response).to have_http_status(:ok), response.body
 
     stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-7")

@@ -423,7 +423,8 @@ RSpec.describe "Staff module switches", type: :request do
 
     def approve!
       Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: admin,
-        expected_version: Timekeeping::PolicySettings.for(company).version)
+        expected_version: Timekeeping::PolicySettings.for(company).version,
+        expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
     end
 
     it "lists Phone clock as default-off for a real company with its readiness checks and step-up flag, and no demo-only blocker" do

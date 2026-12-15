@@ -359,14 +359,14 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     expect(screen.getByText('Meal break: 34 min · unpaid')).toBeTruthy();
   });
 
-  it('"No, or I’m unsure" sends fully_relieved: false immediately; success says paid because you were not off duty', async () => {
+  it('"No, or I’m unsure" sends fully_relieved: false immediately; success says paid because full relief wasn’t confirmed', async () => {
     await boot();
     api.endBreak.mockResolvedValue(endResult({ fully_relieved: false, qualifying_unpaid_meal: false, paid: true }));
     await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00')));
     await tap('Back to work, End my break');
     await tap('No, or I’m unsure');
     expect(api.endBreak.mock.calls[0][2]).toMatchObject({ fullyRelieved: false });
-    expect(screen.getByText('Meal break: 34 min · paid because you were not off duty')).toBeTruthy();
+    expect(screen.getByText('Meal break: 34 min · paid because full relief wasn’t confirmed')).toBeTruthy();
   });
 
   it('Go home asks the same question, then saves the break end and the clock-out in one request immediately (12 #7)', async () => {

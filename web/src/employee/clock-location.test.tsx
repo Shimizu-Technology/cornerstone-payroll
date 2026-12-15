@@ -318,6 +318,49 @@ describe('phone clock site location rules', () => {
       expect(sent[0].action_key).toBe('saved-when-on');
       expect(sent[0]).not.toHaveProperty('location');
     });
+
+    it('never persists precise coordinates in sessionStorage during submission or after a retryable failure and reload', async () => {
+      const getCurrentPosition = stubGeolocation('sequence');
+      const sent: Record<string, unknown>[] = [];
+      const storedDuringSubmit: (string | null)[] = [];
+      vi.stubGlobal('fetch', respond(clockRoutes(RULES, ({ body }) => {
+        storedDuringSubmit.push(sessionStorage.getItem('emp-clock-pending:11'));
+        sent.push(body ?? {});
+        if (sent.length === 1) throw new TypeError('Failed to fetch');
+        return Response.json({ action: 'clock_in', action_key: body?.action_key, saved: true, status: 'working', timezone: 'Pacific/Guam', punch: shift.punches[0], shift }, { status: 201 });
+      })));
+
+      const first = render(<EmployeeApp />);
+      const card = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+      await userEvent.click(await within(card).findByRole('button', { name: 'Clock in' }));
+      expect(await within(card).findByRole('button', { name: /Retry clock in/i })).toBeTruthy();
+
+      const storedAfterFailure = sessionStorage.getItem('emp-clock-pending:11');
+      for (const raw of [storedDuringSubmit[0], storedAfterFailure]) {
+        expect(raw).toBeTruthy();
+        expect(raw).toContain(String(sent[0].action_key));
+        expect(raw).not.toContain('latitude');
+        expect(raw).not.toContain('longitude');
+        expect(raw).not.toContain('accuracyMeters');
+        expect(raw).not.toContain('13.474');
+        expect(raw).not.toContain('144.750');
+        const parsed = JSON.parse(raw!) as Record<string, unknown>;
+        expect(parsed).not.toHaveProperty('location');
+        expect(parsed).not.toHaveProperty('locationCapturedAt');
+      }
+
+      // Simulate a full page reload after the retryable network failure.
+      first.unmount();
+      render(<EmployeeApp />);
+      const reloadedCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+      await userEvent.click(await within(reloadedCard).findByRole('button', { name: /Retry clock in/i }));
+      expect(await within(reloadedCard).findByText(/Clocked in — saved at/)).toBeTruthy();
+
+      expect(getCurrentPosition).toHaveBeenCalledTimes(2);
+      expect(sent[1].action_key).toBe(sent[0].action_key);
+      expect(sent[1].location).toMatchObject({ status: 'captured' });
+      expect(sessionStorage.getItem('emp-clock-pending:11')).toBeNull();
+    });
   });
 
   it('keeps an open recovery draft intact across a transient clock status reload', async () => {

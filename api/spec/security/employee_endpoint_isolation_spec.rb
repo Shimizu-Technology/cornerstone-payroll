@@ -2019,7 +2019,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     def go_live!(company)
       TenantScope.with_company(company.id) do
         Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: staff, note: "Client approved the wording",
-          expected_version: Timekeeping::PolicySettings.for(company).version)
+          expected_version: Timekeeping::PolicySettings.for(company).version,
+          expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
         CompanyWorkweek.create!(
           company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam", source: "operator_confirmed",
           confirmation_status: "confirmed", confirmed_by: staff, confirmed_at: Time.current,

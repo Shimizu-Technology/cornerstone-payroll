@@ -22,7 +22,8 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
 
   def approve_wording!(target = company, by: actor)
     Timekeeping::PolicySettings.record_wording_approval!(company: target, actor: by, note: "Client approved the wording",
-      expected_version: Timekeeping::PolicySettings.for(target).version)
+      expected_version: Timekeeping::PolicySettings.for(target).version,
+      expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
   end
 
   def turn_on(target = company, user: actor, checks: readiness, session_claims: claims)
