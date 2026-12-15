@@ -16,7 +16,7 @@ Have all of these ready before Step A. Any missing item means the window doesn't
 - **Organization.** The firm's Payroll organization is active and not a demo. `org.tax_practice.workspace` is on. An active `tax_practice_counsel` compliance clearance exists (the p4.08 runbook records it as Step 5, immediately before Step 9, not days ahead). The firm has a `portal_host_label`.
 - **People.** At least one firm admin holds an active Tax admin grant (`tax_role: "admin"`). This is the `actor` for the campaign below.
 - **Website.** Website publishing is on for the organization. `WEBSITE_PUBLISHER`, `TENANT_SITES_BASE_DOMAIN`, `WEBSITE_PUBLIC_API_ORIGIN` and `FRONTEND_URL` are set on the Payroll web service. Each origin is a plain `https://` origin.
-- **Email.** Verify the sender configuration in advance. `PORTAL_EMAIL_NOTIFICATIONS_ENABLED` is deployment-wide: on a production deployment shared with other firms, do not set it to `false` for this cutover, because that skips their live notifications. Hold Tax onboarding email with the Tax-specific email hold (`#1313`, deployed before Step 5 and therefore Step 10 in the p4.08 runbook) through Step 11. Release the hold only in Step 12 after the staff and portal smoke checks pass.
+- **Email.** Verify the sender configuration in advance. `PORTAL_EMAIL_NOTIFICATIONS_ENABLED` is deployment-wide: on a production deployment shared with other firms, do not set it to `false` for this cutover, because that skips their live notifications. Tax client-portal email has its own hold, `TaxPortal::EmailHold` (#1313), deployed before Step 5 and therefore Step 10 in the p4.08 runbook. It fails closed: a firm's Tax email is held unless its organization ID is listed in `TAX_PORTAL_EMAIL_RELEASED_ORGANIZATION_IDS` (comma-separated IDs, for example `1` or `1,3`; unset, blank or any malformed entry holds every firm). Keep this firm's ID out of the list through Step 11, and check `TaxPortal::EmailHold.status_for(organization)` reports `held: true` with `reason` `env_unset` or `organization_not_released` (`invalid_configuration` means the list is malformed and holds every firm: fix it). Release the hold only in Step 12 after the staff and portal smoke checks pass.
 - **Notice.** The firm's staff know when the window starts and that the old app becomes read-only.
 
 ## Isolated rehearsal
@@ -28,14 +28,14 @@ The rehearsal (p4.07) runs only in the throwaway Oregon rehearsal job, never aga
 
 Both tasks refuse unless `DEPLOYMENT_ENV=rehearsal` and `TAX_REHEARSAL_MODE=isolated_oregon`. `rehearse_time_history` also needs `PRODUCTION_DATABASE_HOSTS` set, and none of Payroll's database settings or its connected database (pooled or direct) may be on that list. A refusal exits non-zero with nothing on stdout.
 
-Phone clock is normally available only on demo companies. Those same three conditions are the one exception: under them, the practice company can turn Phone clock on. Anywhere else, Phone clock stays demo-only.
+Phone clock is generally available for real companies (#1308), but turning it on through `ModuleSwitch.turn_on!` needs a live second factor, which the rehearsal job doesn't have. Under those same three conditions, `bin/rails operations:tax_migration:enable_rehearsal_phone_clock` turns it on for the organization's practice company only. It keeps the plan, wording approval and single-clock gates and records the second-factor waiver. Its row reads as off anywhere those conditions don't hold. In production, Phone clock goes on only through the company's Modules switch with its full readiness gates (p4.08 Step 8).
 
 Before step 1, in the rehearsal database:
 
 - The practice company is set in Client profitability settings, and it is a live (not demo) payroll company.
 - The client's approval of the time clock rules and worker wording is recorded in Timekeeping policy.
 - The organization's plan includes Phone clock.
-- Staff with admin access (`super_admin`, `org_admin` or `admin`) turn Phone clock on for the practice company.
+- Phone clock is on for the practice company: run `bin/rails operations:tax_migration:enable_rehearsal_phone_clock` (same environment variables as `rehearse_time_history`) before step 1.
 - `OPERATOR_USER_ID` is active firm staff with payroll access who can administer that company. That means a `super_admin`, `org_admin`, `admin` or `manager`, or an `accountant` with an active client-management assignment to the practice company (delegated access). For `rehearse`, the same person also needs an active Tax admin grant.
 
 `rehearse_time_history` also refuses a snapshot that lacks any table the export reads (`time_entries`, `time_entry_allocations`, `time_entry_breaks`, `time_categories`, `report_exports`, `users`, `audit_logs`, `clients`, `tax_returns`, `operation_tasks`). An empty table is fine.
@@ -127,7 +127,7 @@ All of these answers are `302`, so a later fix takes effect for visitors right a
 
 The migration stages each legacy portal login as an invited self link with no token. It never matches a link to a login by email. `TaxMigration::PortalOnboardingCampaign` sends each staged link a fresh single-use invitation. It converts the link in place, so no second link is created.
 
-Always start with a dry run. It changes nothing, sends nothing and writes no audit entry:
+Always start with a dry run. It changes nothing, sends nothing and writes no audit entry. It works while the Tax email hold is on and reports it as `report.email_held`:
 
 ```ruby
 admin = User.find(<Tax admin user id>)
@@ -135,7 +135,13 @@ report = TaxMigration::PortalOnboardingCampaign.new(organization: organization, 
 report.counts   # e.g. { "ready" => N, "no_email" => N, "staged" => N }
 ```
 
-Only in Step 12, after smoke checks pass, release the Tax email hold (deployment-wide `PORTAL_EMAIL_NOTIFICATIONS_ENABLED` must already be `true`), repeat the dry run and verify the counts before sending.
+Only in Step 12, after smoke checks pass and the reviewer approves, release the Tax email hold for this firm as a deliberate, recorded step (the p4.08 runbook's [Step 12](TAX_LIVE_CUTOVER_P4_08.md#step-12--onboard-clients-after-smoke) has the full procedure): add its organization ID to `TAX_PORTAL_EMAIL_RELEASED_ORGANIZATION_IDS` on every Payroll service that runs the campaign (keep any IDs already listed, no trailing comma), apply the change and wait for every instance to restart on it. The deployment-wide `PORTAL_EMAIL_NOTIFICATIONS_ENABLED` must already be `true`; don't change it. Confirm the release (below) in a console on each restarted service that sends, then record `email_hold_released_at` (UTC), the organization ID, the full released-ID list, the services changed, and the operator's and approving reviewer's user IDs in the cutover log (IDs and timestamps only). Repeat the dry run (`report.email_held` is now `false`) and verify the counts before sending. To hold the firm's email again afterwards, follow the p4.08 runbook's [Step 12R](TAX_LIVE_CUTOVER_P4_08.md#step-12r--hold-the-firms-tax-email-again-only-if-needed): remove only this firm's ID, keep every other released ID, and on each restarted service confirm `held: true` with `reason` `env_unset` or `organization_not_released`, never `invalid_configuration`.
+
+```ruby
+TaxPortal::EmailHold.status_for(organization)
+# => { organization_id: <id>, held: false, released: true, reason: "released" }
+TaxPortal::InviteEmail.delivery_allowed_for?(organization)   # => true
+```
 
 ```ruby
 report = TaxMigration::PortalOnboardingCampaign.new(
@@ -144,7 +150,7 @@ report = TaxMigration::PortalOnboardingCampaign.new(
 report.counts
 ```
 
-The campaign refuses to send for a live firm unless the counsel clearance is active and you pass `confirm_live_onboarding: true`. It also refuses without the client portal switch, a portal host label, portal email delivery, an active Tax admin grant for `actor`, and a verified isolated runtime. In a demo organization, only allow-listed addresses get an invitation. Every other address is refused and recorded in the Tax audit log.
+The campaign refuses to send for a live firm unless the counsel clearance is active and you pass `confirm_live_onboarding: true`. While the Tax email hold is on for the firm it refuses before converting any link, and records the refusal in the Tax audit log (`tax_portal_onboarding_campaign#held`, IDs and a reason code only). It also refuses without the client portal switch, a portal host label, portal email delivery, an active Tax admin grant for `actor`, and a verified isolated runtime. In a demo organization, only allow-listed addresses get an invitation. Every other address is refused and recorded in the Tax audit log.
 
 Record the counts. Each invitation gets its own Tax audit entry and the run gets one summary entry. Neither holds an email address or a token. A client in `no_email` or `invite_refused` needs a staff invite from the client's Portal Access page. Running the campaign again only picks up links that are still staged.
 

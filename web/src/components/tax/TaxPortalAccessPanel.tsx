@@ -15,7 +15,9 @@ import { safeExternalUrl } from '@/lib/safe-url';
 import { formatGuamDate } from '@/lib/utils';
 import type { TaxClientDetail, TaxConsent } from '@/services/tax-practice';
 import { taxPracticeApi } from '@/services/tax-practice';
-import { taxPortalAccessApi, type StaffPortalInvitation, type StaffPortalInvitationInput, type StaffPortalLink } from '@/services/tax-portal-access';
+import {
+  taxPortalAccessApi, type StaffPortalInvitation, type StaffPortalInvitationInput, type StaffPortalLink, type TaxPortalEmailHold,
+} from '@/services/tax-portal-access';
 import type { TaxPortalAuthorizationBasis, TaxPortalRelationship } from '@/services/tax-portal';
 import { ConfirmDialog, TaxDialog } from './TaxFormParts';
 import { loadEvidence, type EvidenceOption } from './vaultDocuments';
@@ -226,6 +228,9 @@ function InvitationReady({ invitation, onClose }: { invitation: StaffPortalInvit
     >
       {invitation && (
         <div className="space-y-3 text-sm leading-6 text-neutral-800">
+          {invitation.email_hold?.held && (
+            <p className="font-semibold text-neutral-950">Client emails are on hold for this firm, so the portal didn’t email this invitation.</p>
+          )}
           {url ? (
             <>
               <p>
@@ -251,6 +256,7 @@ function InvitationReady({ invitation, onClose }: { invitation: StaffPortalInvit
 
 export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClientDetail; portalActive: boolean }): ReactElement {
   const [links, setLinks] = useState<StaffPortalLink[]>();
+  const [emailHold, setEmailHold] = useState<TaxPortalEmailHold>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [inviting, setInviting] = useState(false);
@@ -265,7 +271,11 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
     const controller = new AbortController();
     setFailed(false);
     taxPortalAccessApi.list(client.id, controller.signal)
-      .then((value) => { if (!controller.signal.aborted) setLinks(value); })
+      .then((value) => {
+        if (controller.signal.aborted) return;
+        setLinks(value.links);
+        setEmailHold(value.email_hold);
+      })
       .catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, [client.id, attempt]);
@@ -303,6 +313,12 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
         )}
       </div>
 
+      {emailHold?.held && (
+        <Alert tone="warning">
+          <strong className="font-semibold">Client emails are on hold for this firm.</strong>{' '}
+          The tax portal isn’t emailing any client, including invitations. An invitation you create here is a link you send yourself.
+        </Alert>
+      )}
       {!portalActive && <Alert tone="info">The tax portal is off for your firm. You can still see and end access here; new invitations wait until it’s on.</Alert>}
       {notice && <Alert tone="success">{notice}</Alert>}
 
@@ -354,6 +370,7 @@ export function TaxPortalAccessPanel({ client, portalActive }: { client: TaxClie
         onInvited={(result) => {
           setInviting(false);
           setLinks((current) => [...(current ?? []), result.link]);
+          if (result.email_hold) setEmailHold(result.email_hold);
           setInvitation(result);
         }}
       />

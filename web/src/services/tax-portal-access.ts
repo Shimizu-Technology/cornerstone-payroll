@@ -27,6 +27,21 @@ export interface StaffPortalLink {
   revocation_reason: string | null;
 }
 
+/**
+ * The firm's Tax client-portal email hold (#1313). While held, the portal
+ * emails no client; an invitation is only the link staff send themselves.
+ */
+export interface TaxPortalEmailHold {
+  held: boolean;
+  released: boolean;
+  reason: 'env_unset' | 'invalid_configuration' | 'missing_organization' | 'organization_not_released' | 'released';
+}
+
+export interface StaffPortalAccess {
+  links: StaffPortalLink[];
+  email_hold: TaxPortalEmailHold;
+}
+
 export interface StaffPortalInvitationInput {
   relationship: TaxPortalRelationship;
   invited_email: string;
@@ -42,13 +57,14 @@ export interface StaffPortalInvitation {
   invite_token: string;
   /** Null when the firm's portal address isn't set up. */
   invite_url: string | null;
+  email_hold: TaxPortalEmailHold;
 }
 
 const accessPath = (clientId: number) => `/tax_practice/clients/${clientId}/portal_access`;
 
 export const taxPortalAccessApi = {
   list: (clientId: number, signal?: AbortSignal) =>
-    api.get<{ links: StaffPortalLink[] }>(accessPath(clientId), undefined, { signal }).then((response) => response.links),
+    api.get<StaffPortalAccess>(accessPath(clientId), undefined, { signal }),
   invite: (clientId: number, invitation: StaffPortalInvitationInput) =>
     api.post<StaffPortalInvitation>(`${accessPath(clientId)}/invitations`, { invitation }),
   revoke: (clientId: number, linkId: number, reason?: string) =>

@@ -20,13 +20,14 @@ RSpec.describe "Api::V1::TaxPractice::PortalAccess", type: :request do
   let(:base_path) { "/api/v1/tax_practice/clients/#{client.id}/portal_access" }
 
   around do |example|
-    previous = ENV.to_h.slice("REQUIRE_MFA", "TAX_PORTAL_BASE_DOMAIN")
+    previous = ENV.to_h.slice("REQUIRE_MFA", "TAX_PORTAL_BASE_DOMAIN", TaxPortal::EmailHold::ENV_KEY)
+    ENV.delete(TaxPortal::EmailHold::ENV_KEY)
     ENV["REQUIRE_MFA"] = "false"
     ENV["TAX_PORTAL_BASE_DOMAIN"] = "portal-base.example.test"
     TaxPortalOriginRegistry.invalidate!
     example.run
   ensure
-    %w[REQUIRE_MFA TAX_PORTAL_BASE_DOMAIN].each { |key| previous.key?(key) ? ENV[key] = previous[key] : ENV.delete(key) }
+    [ "REQUIRE_MFA", "TAX_PORTAL_BASE_DOMAIN", TaxPortal::EmailHold::ENV_KEY ].each { |key| previous.key?(key) ? ENV[key] = previous[key] : ENV.delete(key) }
     TaxPortalOriginRegistry.invalidate!
   end
 
@@ -193,6 +194,22 @@ RSpec.describe "Api::V1::TaxPractice::PortalAccess", type: :request do
     expect(response).to have_http_status(:unprocessable_content)
     expect(response.parsed_body["code"]).to eq("tax_client_archived")
     expect(stored_links).to be_empty
+  end
+
+  it "reports the firm's Tax email hold with no raw configuration or address" do
+    invite!({ relationship: "self", invited_email: "taxpayer@example.test" })
+    expect(response).to have_http_status(:created), response.body
+    expect(response.parsed_body["email_hold"]).to eq("held" => true, "released" => false, "reason" => "env_unset")
+
+    ENV[TaxPortal::EmailHold::ENV_KEY] = "#{other_org.id}, #{organization.id}"
+    get base_path, headers: tax_sign_in(tax_admin)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body["email_hold"]).to eq("held" => false, "released" => true, "reason" => "released")
+
+    ENV[TaxPortal::EmailHold::ENV_KEY] = other_org.id.to_s
+    get base_path, headers: tax_sign_in(tax_admin)
+    expect(response.parsed_body["email_hold"]).to eq("held" => true, "released" => false, "reason" => "organization_not_released")
+    expect(response.parsed_body["email_hold"].to_json).not_to include(other_org.id.to_s, "taxpayer@example.test")
   end
 
   it "lists every link without digests and revokes one at once" do
