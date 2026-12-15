@@ -7,7 +7,7 @@ import type { CompanyListItem } from '@/services/api';
 import { CheckSettingsPage } from './CheckSettings';
 const mocks = vi.hoisted(() => ({
   company: null as CompanyListItem | null, id: 1,
-  get: vi.fn(), update: vi.fn(), layout: vi.fn(), profiles: vi.fn(), next: vi.fn(), select: vi.fn(),
+  get: vi.fn(), update: vi.fn(), layout: vi.fn(), profiles: vi.fn(), next: vi.fn(), select: vi.fn(), create: vi.fn(),
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { role: 'accountant' }, hasCapability: () => false }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: mocks.company, activeCompanyId: mocks.id }) }));
@@ -16,7 +16,7 @@ vi.mock('@/components/documents/PdfPreview', () => ({ PdfPreview: () => null }))
 vi.mock('@/components/checks/CheckLayoutEditor', () => ({ CheckLayoutEditor: () => null }));
 vi.mock('@/services/api', () => ({
   checksApi: { getSettings: mocks.get, updateSettings: mocks.update, getLayout: mocks.layout, updateNextCheckNumber: mocks.next },
-  printerProfilesApi: { list: mocks.profiles, selectForMe: mocks.select },
+  printerProfilesApi: { list: mocks.profiles, selectForMe: mocks.select, create: mocks.create },
 }));
 const BANK_LABEL = 'Bank Name (printed on check face)';
 const settings = { check_stock_type: 'top_check', check_offset_x: 0, check_offset_y: 0, bank_name: 'Synthetic bank', bank_address: '', check_layout_config: {}, next_check_number: 1001 };
@@ -120,5 +120,61 @@ describe('selected client check controls', () => {
     await screen.findByRole('button', { name: 'Save Calibration as New Profile' });
     expect(screen.queryByRole('button', { name: 'Save Client Check Settings' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Update Next Number' })).toBeNull();
+  });
+  it('tells staff to start another package before selecting all checks for a reprint', async () => {
+    render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+    const step = (await screen.findByText(/If you need another copy/)).closest('li')!;
+    expect(step.textContent).toBe('If you need another copy, open Print checks, choose Create another package, then Select all checks, and save the new package.');
+  });
+
+  describe('saving a new printer when the answer is lost', () => {
+    const saved = { id: 31, name: 'Office HP', check_stock_type: 'top_check', check_offset_x: 0, check_offset_y: 0, check_layout_config: {}, lock_version: 0 };
+    // jsdom has no scrolling; the form scrolls itself into view when it opens.
+    beforeEach(() => { Element.prototype.scrollIntoView = vi.fn(); });
+    const saveNewPrinter = async () => {
+      const user = userEvent.setup();
+      render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+      await user.click(await screen.findByRole('button', { name: '+ Save Current as Profile' }));
+      await user.type(screen.getByPlaceholderText('e.g., Office HP LaserJet'), 'Office HP');
+      await user.click(screen.getByRole('button', { name: 'Save Profile' }));
+    };
+
+    it.each([[0], [504], [undefined]])('reads the list and shows a printer that was saved, without saving it again (status %s)', async (status) => {
+      mocks.profiles.mockResolvedValueOnce({ printer_profiles: [], selections: [] }).mockResolvedValue({ printer_profiles: [saved], selections: [] });
+      mocks.create.mockRejectedValue(Object.assign(new Error('No answer'), status === undefined ? {} : { status }));
+      await saveNewPrinter();
+
+      expect(await screen.findByText('We didn\'t get an answer, but “Office HP” is saved in Your printers. Choose Use This Profile on it to start using it.')).toBeTruthy();
+      expect(mocks.create).toHaveBeenCalledOnce();
+      expect(mocks.select).not.toHaveBeenCalled();
+    });
+
+    it('says plainly when an unanswered save did not land, and keeps the name to save again', async () => {
+      mocks.profiles.mockResolvedValue({ printer_profiles: [], selections: [] });
+      mocks.create.mockRejectedValue(Object.assign(new Error('Gateway timeout'), { status: 504 }));
+      await saveNewPrinter();
+
+      expect(await screen.findByText('We didn\'t get an answer, and “Office HP” isn\'t in Your printers, so it wasn\'t saved. Check your connection, then save it again.')).toBeTruthy();
+      expect((screen.getByPlaceholderText('e.g., Office HP LaserJet') as HTMLInputElement).value).toBe('Office HP');
+      expect(mocks.create).toHaveBeenCalledOnce();
+    });
+
+    it('says a printer was saved when only choosing it failed, so nobody saves it twice', async () => {
+      mocks.profiles.mockResolvedValueOnce({ printer_profiles: [], selections: [] }).mockResolvedValue({ printer_profiles: [saved], selections: [] });
+      mocks.create.mockResolvedValue({ printer_profile: saved });
+      mocks.select.mockRejectedValue(new Error('Selection unavailable'));
+      await saveNewPrinter();
+
+      expect(await screen.findByText('Saved “Office HP”, but couldn\'t select it for you (Selection unavailable). Choose Use This Profile on it in Your printers.')).toBeTruthy();
+      expect(screen.queryByPlaceholderText('e.g., Office HP LaserJet')).toBeNull();
+    });
+
+    it('shows a refusal as it is, without reading the list for it', async () => {
+      mocks.create.mockRejectedValue(Object.assign(new Error('Name has already been taken'), { status: 422 }));
+      await saveNewPrinter();
+
+      expect(await screen.findByText('Name has already been taken')).toBeTruthy();
+      expect(mocks.profiles).toHaveBeenCalledOnce();
+    });
   });
 });

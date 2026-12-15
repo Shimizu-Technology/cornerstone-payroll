@@ -173,6 +173,44 @@ RSpec.describe "Unified check printing workflow" do
     expect(second_run.storage_key).not_to eq(first_run.storage_key)
   end
 
+  # Print checks can show an outdated list. The server builds every package
+  # from the checks as they are now, refuses checks that can't be printed,
+  # and never records payment evidence, so an outdated screen can cause at
+  # most an extra print, never a wrong issue or payment record.
+  it "builds a package from the current checks and refuses ones that can't be printed, whatever the screen showed" do
+    generate = lambda do |ids|
+      CheckPrintRunGenerationService.new(pay_period: pay_period, actor: actor, payroll_item_ids: ids, non_employee_check_ids: [],
+        starting_slot: 1, printer_profile_id: printer_profile.id, printer_profile_lock_version: printer_profile.lock_version,
+        storage: storage).call
+    end
+    voided = create(:payroll_item, :with_check, company: company, pay_period: pay_period,
+      employee: create(:employee, company: company), check_number: "1003", net_pay: 400)
+    voided.void!(user: actor, reason: "Damaged in the printer tray")
+    no_pay = create(:payroll_item, :with_check, company: company, pay_period: pay_period,
+      employee: create(:employee, company: company), check_number: "1004", net_pay: 0)
+
+    expect { generate.call([ employee_check.id, voided.id ]) }
+      .to raise_error(CheckPrintRunGenerationService::InvalidSelectionError, "Employee check #1003 is no longer printable")
+    expect { generate.call([ employee_check.id, no_pay.id ]) }
+      .to raise_error(CheckPrintRunGenerationService::InvalidSelectionError, "Employee check #1004 is no longer printable")
+    expect(CheckPrintRun.where(pay_period: pay_period)).to be_empty
+
+    # Renumbered and recalculated after the screen loaded: the package uses today's values.
+    employee_check.update!(check_number: "1777", net_pay: 955.25)
+    run = generate.call([ employee_check.id ])
+    expect(run.manifest.sole).to include("check_number" => "1777", "amount" => "955.25")
+
+    # An issued check can be printed again as a copy; its issue record is untouched.
+    employee_check.reload.mark_delivered!(user: actor, delivered_on: PayrollBusinessClock.today,
+      delivery_method: "hand_delivery", attestation: true)
+    delivery = employee_check.check_events.find_by!(event_type: "delivered")
+    copy = generate.call([ employee_check.id ])
+    expect(copy.manifest.sole).to include("check_number" => "1777", "amount" => "955.25")
+    expect(employee_check.check_events.where(event_type: "delivered").to_a).to eq([ delivery ])
+    expect(CheckReconciliationStatus.for(employee_check.reload)).to eq("issued")
+    expect(employee_check.check_events.where(event_type: %w[delivered]).count).to eq(1)
+  end
+
   it "requires a new package if a prepared check changes" do
     run = CheckPrintRunGenerationService.new(
       pay_period: pay_period,
