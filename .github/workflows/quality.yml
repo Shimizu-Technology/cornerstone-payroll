@@ -142,6 +142,12 @@ jobs:
         run: bash .github/scripts/check-operator-artifact-safety.sh
       - if: needs.changes.outputs.backend != 'false'
         run: python3 -m unittest discover -s .github/scripts/tests -v
+      # Not required yet: ops/local-prod's shell suite (stubbed pg_ctl, psql, curl,
+      # dev-lifecycle and lsof). Becomes required once it has been stable.
+      - name: Local production copy shell tests (not required yet)
+        if: needs.changes.outputs.backend != 'false'
+        continue-on-error: true
+        run: bash ops/local-prod/test/run.sh
       - name: Download backend spec results
         if: needs.changes.outputs.backend != 'false'
         env:

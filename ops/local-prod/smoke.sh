@@ -83,10 +83,12 @@ fi
 
 echo "== Employee app switch readiness (computed by staff web)"
 if out="$(cd "$API_DIR" && with_env "$ENVS/staff.env" bundle exec rails runner "$LP_DIR/readiness.rb" 2>"$LOGS/smoke-readiness.err")"; then
-  pass "every readiness check passes for every demo company (only mfa may be waived)"
+  pass "every readiness check passes for every employee-app employer in fixtures.lock (only mfa may be waived)"
 else
   fail "readiness checks" "see below and $LOGS/smoke-readiness.err"
 fi
+demo_companies="$(sed -n 's/^DEMO_COMPANIES //p' <<<"$out")"
+echo "    demo companies: ${demo_companies:-none}"
 python3 -I - "$out" <<'PY' || true
 import json, sys
 for line in sys.argv[1].splitlines():
@@ -99,8 +101,19 @@ for line in sys.argv[1].splitlines():
             print("      ", c["key"] + ":", c["detail"])
 PY
 
-echo "== Browser (real Clerk sign-in)"
-clean_env node "$LP_DIR/smoke_browser.mjs" "$WEB_DIR" "$SECRETS" "$STATE/clerk.json" "$STAFF_ORIGIN" "$API_ORIGIN" "$tenant" || failures=$((failures + 1))
+if [[ "$(cat "$STATE/clerk-mode" 2>/dev/null)" == stub ]]; then
+  echo "== Clerk stub mode (LOCAL_PROD_CLERK_MODE=stub)"
+  if python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if r.get("mode") == "stub" and r.get("clerk_requests") == [] else 1)' \
+      "$STATE/clerk-stub.json" 2>/dev/null; then
+    pass "the Clerk stub recorded zero Clerk requests"
+  else
+    fail "the Clerk stub recorded zero Clerk requests" "see $STATE/clerk-stub.json"
+  fi
+  echo "SKIP  browser sign-in (Clerk stub mode: no Clerk instance to sign in to)"
+else
+  echo "== Browser (real Clerk sign-in)"
+  clean_env node "$LP_DIR/smoke_browser.mjs" "$WEB_DIR" "$SECRETS" "$STATE/clerk.json" "$STAFF_ORIGIN" "$API_ORIGIN" "$tenant" || failures=$((failures + 1))
+fi
 
 echo
 if ((failures == 0)); then echo "All smoke checks passed."; else echo "$failures smoke check(s) failed."; exit 1; fi

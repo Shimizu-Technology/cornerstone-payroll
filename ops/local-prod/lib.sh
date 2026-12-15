@@ -30,10 +30,23 @@ normalize_state() {
 normalize_state
 STATE_MARKER=".cornerstone-local-prod"
 CLERK_ENV_FILE="${LOCAL_PROD_CLERK_ENV:-$HOME/.config/shimizu/clerk-payroll-local.env}"
+# LOCAL_PROD_CLERK_MODE=stub swaps clerk_setup.py for clerk_stub.py, which
+# makes no Clerk request; unset keeps the real Clerk development instance.
+CLERK_MODE="${LOCAL_PROD_CLERK_MODE:-}"
+# Audit runs (ops/local-prod/audit.sh) set LOCAL_PROD_AUDIT_RUN to the run id
+# in the home's run.json, and live in short homes under ~/.cplp/<8 hex>.
+AUDIT_RUN="${LOCAL_PROD_AUDIT_RUN:-}"
+CPLP_ROOT="$(cd "$HOME" && pwd -P)/.cplp"
+# macOS's sun_path holds 104 bytes with its terminator; keep a margin.
+SOCKET_PATH_LIMIT=100
 
 ROOT_DOMAIN="cornerstone.localhost"
 HTTPS_PORT=8443
 PG_PORT=55432
+# What preflight and cluster identity require, whatever PG_PORT and DB_NAME say.
+MIRROR_PG_HOST=127.0.0.1
+MIRROR_PG_PORT=55432
+MIRROR_DB_NAME=cornerstone_payroll
 REDIS_PORT=56379
 STAFF_PORT=3110
 EMPLOYEE_PORT=3111
@@ -60,7 +73,69 @@ require_tools() {
     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
   done
   ((${#missing[@]} == 0)) || die "missing tools: ${missing[*]} (brew install postgresql@16 redis caddy mkcert node)"
-  [[ -r "$CLERK_ENV_FILE" ]] || die "missing Clerk development keys file $CLERK_ENV_FILE"
+  [[ "$CLERK_MODE" == stub || -r "$CLERK_ENV_FILE" ]] || die "missing Clerk development keys file $CLERK_ENV_FILE"
+}
+
+check_clerk_mode() {
+  [[ -z "$CLERK_MODE" || "$CLERK_MODE" == stub ]] || die "LOCAL_PROD_CLERK_MODE must be stub or unset"
+}
+
+# An audit run takes every path from its home and the repo: no overrides.
+refuse_audit_overrides() {
+  [[ -n "$AUDIT_RUN" ]] || return 0
+  local name
+  for name in LOCAL_PROD_CLERK_ENV LOCAL_PROD_PG_BIN; do
+    [[ -z "${!name:-}" ]] || die "$name is refused in audit mode (LOCAL_PROD_AUDIT_RUN is set)"
+  done
+  [[ -n "${LOCAL_PROD_HOME:-}" ]] || die "audit mode needs LOCAL_PROD_HOME=~/.cplp/<id> (audit.sh sets it)"
+}
+
+# Database routing comes only from the generated env files. A caller's
+# *DATABASE_URL, PGSERVICE, PGHOSTADDR or non-local PGHOST stops the run.
+refuse_inherited_routing() {
+  local name bad=()
+  while IFS= read -r name; do
+    case "$name" in
+      *DATABASE_URL | PGSERVICE | PGSERVICEFILE | PGHOSTADDR) [[ -z "${!name}" ]] || bad+=("$name") ;;
+      PGHOST) case "${!name}" in "" | 127.0.0.1 | localhost | ::1 | /*) ;; *) bad+=("$name") ;; esac ;;
+    esac
+  done < <(compgen -e)
+  ((${#bad[@]} == 0)) || die "refusing to run with ${bad[*]} set: the mirror's database settings come only from $ENVS"
+}
+
+# The full path of the PostgreSQL socket must fit macOS's sun_path.
+check_socket_path() {
+  local socket="$STATE/pg/run/.s.PGSQL.$PG_PORT" bytes
+  bytes="$(printf '%s' "$socket" | LC_ALL=C wc -c | tr -d ' ')"
+  ((bytes < SOCKET_PATH_LIMIT)) ||
+    die "the PostgreSQL socket path would be $bytes bytes (limit $((SOCKET_PATH_LIMIT - 1))): use a short LOCAL_PROD_HOME such as ~/.cplp/<8 hex>"
+}
+
+# Homes under ~/.cplp are named by 8 lowercase hex characters; audit runs use
+# nothing else.
+check_home_layout() {
+  if [[ "$STATE" == "$CPLP_ROOT"/* ]]; then
+    [[ "$(dirname "$STATE")" == "$CPLP_ROOT" && "$(basename "$STATE")" =~ ^[0-9a-f]{8}$ ]] ||
+      die "refusing $STATE: homes under $CPLP_ROOT are $CPLP_ROOT/<8 lowercase hex>"
+  elif [[ -n "$AUDIT_RUN" ]]; then
+    die "refusing $STATE: an audit run's home is $CPLP_ROOT/<8 lowercase hex>"
+  fi
+}
+
+# The home's run.json must name this audit run, this home and this checkout.
+check_run_json() {
+  [[ -n "$AUDIT_RUN" ]] || return 0
+  local file="$STATE/run.json" sha
+  [[ -f "$file" && ! -L "$file" ]] || die "audit run $AUDIT_RUN: $file is missing (audit.sh writes it before up.sh)"
+  sha="$(git -C "$REPO_DIR" rev-parse HEAD)"
+  python3 -I - "$file" "$AUDIT_RUN" "$STATE" "$sha" <<'PY' || die "audit run $AUDIT_RUN: $file does not name this run, home and SHA"
+import json, sys
+path, run, home, sha = sys.argv[1:5]
+data = json.load(open(path, encoding="utf-8"))
+problems = [name for name, want in (("run_id", run), ("home", home), ("sha", sha)) if data.get(name) != want]
+if problems:
+    sys.exit("run.json: " + ", ".join(f"{name} differs" for name in problems))
+PY
 }
 
 real_dir() { [[ -d "$1" ]] && (cd "$1" && pwd -P) || printf '%s' "$1"; }
@@ -74,7 +149,7 @@ check_state_path() {
   [[ ! -L "$target/$STATE_MARKER" ]] || die "refusing $target: its marker is a symlink"
   [[ -e "$target" ]] && target="$(real_dir "$target")"
   for bad in / /Users /tmp /private/tmp /var /private/var "${TMPDIR:-/tmp}" "$HOME" "$HOME/.local" "$HOME/.local/share" \
-      "$HOME/.config" "$HOME/Desktop" "$HOME/Documents" "$HOME/Downloads" "$HOME/Library"; do
+      "$HOME/.config" "$HOME/Desktop" "$HOME/Documents" "$HOME/Downloads" "$HOME/Library" "$HOME/.cplp"; do
     [[ "$target" != "$(real_dir "${bad%/}")" ]] || die "refusing $target as the local-prod data directory"
   done
   repo="$REPO_DIR"
@@ -180,14 +255,19 @@ require_free_port() {
 }
 
 claim() {
-  # Register a started process with dev-lifecycle when an agent session is set.
-  # It declines postgres and redis-server by design; their validated pid files
-  # and down.sh cover those two.
-  local pid="$1" reason="$2"
-  if [[ -n "${DEV_LIFECYCLE_SESSION:-}" ]] && command -v dev-lifecycle >/dev/null 2>&1; then
-    dev-lifecycle claim --session "$DEV_LIFECYCLE_SESSION" --owner local-prod --reason "$reason" process "$pid" >/dev/null 2>&1 && return 0
-    [[ "$reason" == *postgres* || "$reason" == *redis* ]] || warn "dev-lifecycle did not claim pid $pid ($reason); claim it by hand"
+  # Register a started process with dev-lifecycle when an agent session is set,
+  # under the session's own owner (DEV_LIFECYCLE_OWNER for a subagent, else the
+  # session's). It declines postgres and redis-server by design; their validated
+  # pid files and down.sh cover those two. Any other refusal stops the run.
+  local pid="$1" reason="$2" owner=()
+  [[ -n "${DEV_LIFECYCLE_SESSION:-}" ]] || return 0
+  [[ -z "${DEV_LIFECYCLE_OWNER:-}" ]] || owner=(--owner "$DEV_LIFECYCLE_OWNER")
+  if command -v dev-lifecycle >/dev/null 2>&1 &&
+    dev-lifecycle claim --session "$DEV_LIFECYCLE_SESSION" ${owner[@]+"${owner[@]}"} --reason "$reason" process "$pid" >/dev/null 2>&1; then
+    return 0
   fi
+  [[ "$reason" == *postgres* || "$reason" == *redis* ]] && return 0
+  die "dev-lifecycle did not claim pid $pid ($reason) for session $DEV_LIFECYCLE_SESSION; stop it with down.sh"
 }
 
 release() {
@@ -206,6 +286,53 @@ owner_psql() {
   clean_env PGPASSFILE="$PGPASS" "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -v VERBOSITY=terse \
     -h 127.0.0.1 -p "$PG_PORT" -U "$DB_OWNER" -d "$DB_NAME" "$@"
 }
+
+# The last port setting in a postgresql.conf (up.sh appends port = 55432).
+conf_port() {
+  sed -nE 's/^[[:space:]]*port[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$1" 2>/dev/null | tail -1
+}
+
+# Cluster identity, stage 1: before any bootstrap DDL, prove the server on the
+# private socket is this home's own cluster. Reads files and asks the server
+# itself; never trusts a port or path from the environment.
+verify_cluster_stage1() {
+  local data="$STATE/pg/data" pidfile pid pid_data pid_port command settings auto_port
+  [[ -d "$STATE" && ! -L "$STATE" && "$(real_dir "$STATE")" == "$STATE" ]] || die "cluster identity: $STATE is not a canonical directory"
+  [[ -f "$STATE/$STATE_MARKER" && ! -L "$STATE/$STATE_MARKER" ]] || die "cluster identity: $STATE has no $STATE_MARKER marker"
+  check_home_layout
+  check_run_json
+  [[ ! -L "$STATE/pg" && ! -L "$data" && -d "$data" && "$(real_dir "$data")" == "$data" ]] ||
+    die "cluster identity: $data is not the canonical data directory (reached through a symlink?)"
+  pidfile="$data/postmaster.pid"
+  [[ -f "$pidfile" && ! -L "$pidfile" ]] || die "cluster identity: $pidfile is missing"
+  pid="$(sed -n 1p "$pidfile" | tr -d '[:space:]')"
+  pid_data="$(sed -n 2p "$pidfile")"
+  pid_port="$(sed -n 4p "$pidfile" | tr -d '[:space:]')"
+  [[ "$pid_data" == "$data" ]] || die "cluster identity: postmaster.pid names another data directory"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null || die "cluster identity: postmaster.pid names no running process"
+  command="$(ps -ww -p "$pid" -o command= 2>/dev/null || true)"
+  [[ "$command" == *postgres* && "$command" == *"-D $data"* ]] || die "cluster identity: pid $pid is not postgres -D $data"
+  [[ "$(conf_port "$data/postgresql.conf")" == "$MIRROR_PG_PORT" ]] || die "cluster identity: $data/postgresql.conf does not set port = $MIRROR_PG_PORT"
+  auto_port="$(conf_port "$data/postgresql.auto.conf")"
+  [[ -z "$auto_port" || "$auto_port" == "$MIRROR_PG_PORT" ]] || die "cluster identity: postgresql.auto.conf overrides the port"
+  [[ "$pid_port" == "$MIRROR_PG_PORT" ]] || die "cluster identity: postmaster.pid says port ${pid_port:-unset}, not $MIRROR_PG_PORT"
+  settings="$(psql_super -tA -F '|' -c "SELECT current_setting('data_directory'), current_setting('port'), current_setting('unix_socket_directories')")" ||
+    die "cluster identity: no answer on the private socket $STATE/pg/run"
+  [[ "$settings" == "$data|$MIRROR_PG_PORT|$STATE/pg/run" ]] || die "cluster identity: the server on $STATE/pg/run is another cluster"
+}
+
+# Stage 2: before schema load and before every later mutation. Stage 1, plus
+# a live TCP connection to 127.0.0.1:55432 as the owner, to the mirror database.
+verify_cluster_stage2() {
+  verify_cluster_stage1
+  local row want="$MIRROR_DB_NAME|$MIRROR_PG_HOST|$MIRROR_PG_PORT|$DB_OWNER|$DB_OWNER|$STATE/pg/data"
+  row="$(owner_psql -tA -F '|' -c "SELECT current_database(), host(inet_server_addr()), inet_server_port(), current_user,
+    (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()), current_setting('data_directory')")" ||
+    die "cluster identity: can't reach $DB_NAME on $MIRROR_PG_HOST:$MIRROR_PG_PORT as $DB_OWNER"
+  [[ "$row" == "$want" ]] || die "cluster identity: $MIRROR_PG_HOST:$MIRROR_PG_PORT is not this mirror's $DB_NAME owned by $DB_OWNER"
+}
+
+verify_cluster_identity() { verify_cluster_stage2; }
 
 # Polls a check; with a service name, also fails as soon as that service dies.
 wait_for() {
