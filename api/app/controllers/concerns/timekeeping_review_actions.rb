@@ -7,19 +7,17 @@
 module TimekeepingReviewActions
   extend ActiveSupport::Concern
 
-  include RecentVerification
-
   included do
     rescue_from ModuleSwitch::Off, with: :render_module_switched_off
     rescue_from Timekeeping::ShiftReview::Error, with: :render_review_error
+    rescue_from Timekeeping::HoursReport::Error, with: :render_review_error
     rescue_from Timekeeping::PhoneClock::Error, with: :render_clock_error
 
-    prepend_before_action :set_no_store_cache_headers
     before_action :require_module_enabled!
-    before_action :forbid_impersonated_writes!, except: %i[index show_shift batches]
   end
 
   def index
+    response.headers["Cache-Control"] = "private, no-store"
     render json: review_service.workspace_payload(
       company: current_company,
       actor: current_user,
@@ -28,6 +26,7 @@ module TimekeepingReviewActions
   end
 
   def show_shift
+    response.headers["Cache-Control"] = "private, no-store"
     render json: review_service.shift_detail_payload(
       company: current_company,
       actor: current_user,
@@ -112,6 +111,7 @@ module TimekeepingReviewActions
       corrected_paid_break_seconds: input["corrected_paid_break_seconds"],
       corrected_unpaid_break_seconds: input["corrected_unpaid_break_seconds"],
       unpaid_meal_intervals: input["unpaid_meal_intervals"],
+      export_acknowledged: input["export_acknowledged"],
       reason: input["reason"],
       expected_correction_revision: input["expected_correction_revision"],
       expected_decision_number: input["expected_decision_number"],
@@ -125,11 +125,7 @@ module TimekeepingReviewActions
   private
 
   def review_service
-    @review_service ||= Timekeeping::ShiftReview.new
-  end
-
-  def set_no_store_cache_headers
-    response.headers["Cache-Control"] = "private, no-store"
+    @review_service ||= Timekeeping::ShiftReview.new(audience: timekeeping_audience)
   end
 
   def require_module_enabled!
@@ -157,16 +153,6 @@ module TimekeepingReviewActions
     end
 
     body_value.presence || header_value
-  end
-
-  # View As keeps its own refusal; a Clerk "Sign in as" (an "act" claim)
-  # session is read-only here, like locking and unlocking periods.
-  def forbid_impersonated_writes!
-    return unless impersonated_session?
-    return render_view_as_forbidden if Current.view_as_grant.present?
-
-    render json: { code: "impersonation_forbidden", error: "Exit Sign in as before reviewing or correcting time." },
-      status: :forbidden
   end
 
   def render_view_as_forbidden

@@ -8,7 +8,8 @@ import { timekeepingRolesAccessApi, type RolesAccessGuide } from '@/services/tim
 
 const auth = vi.hoisted(() => ({ capabilities: ['manage_organization'] as string[] }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ hasCapability: (capability: string) => auth.capabilities.includes(capability) }) }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 14 }) }));
+const companyContext = vi.hoisted(() => ({ companies: [] as { id: number; demo?: boolean }[] }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 14, companies: companyContext.companies }) }));
 vi.mock('@/services/timekeeping-roles-access', async () => {
   const actual = await vi.importActual<typeof import('@/services/timekeeping-roles-access')>('@/services/timekeeping-roles-access');
   return {
@@ -50,6 +51,7 @@ describe('TimekeepingRolesAccess', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     auth.capabilities = ['manage_organization'];
+    companyContext.companies = [];
   });
   afterEach(cleanup);
 
@@ -102,6 +104,34 @@ describe('TimekeepingRolesAccess', () => {
     expect(notice.textContent).toContain(expectedMessage);
     expect(notice.textContent).not.toContain('Invitation sent to');
     expect(within(notice).queryByRole('link', { name: 'Open Users' })).toBeNull();
+  });
+
+  it('says plainly what a demo supervisor login means, and keeps only the address from a pasted mailto link', async () => {
+    const note = 'This person will see demo data and get emails from the demo.';
+    vi.mocked(timekeepingRolesAccessApi.getAdminGuide).mockResolvedValue(sampleGuide);
+    const invite = vi.mocked(timekeepingRolesAccessApi.inviteTimeSupervisor).mockResolvedValue(delivered('submitted'));
+    companyContext.companies = [{ id: 14, demo: true }];
+    renderPage();
+    expect((await screen.findByRole('note')).textContent).toBe(note);
+
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'mailto:sam+demo@example.test?subject=Hi' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+    await waitFor(() => expect(invite).toHaveBeenCalledWith({ email: 'sam+demo@example.test', name: '', companyId: 14 }));
+  });
+
+  it('shows no demo note for a live company and one line per server refusal', async () => {
+    vi.mocked(timekeepingRolesAccessApi.getAdminGuide).mockResolvedValue(sampleGuide);
+    companyContext.companies = [{ id: 14, demo: false }];
+    vi.mocked(timekeepingRolesAccessApi.inviteTimeSupervisor).mockRejectedValue(
+      new ApiError('Email is invalid', 422, undefined, { error: ['Email is invalid', 'Name can\'t be blank'] }),
+    );
+    renderPage();
+    await screen.findByLabelText('Name');
+    expect(screen.queryByRole('note')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'sam@example.test' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+    expect((await screen.findByRole('alert')).textContent).toBe("Email is invalid.\nName can't be blank.");
   });
 
   it('shows a send error below the button and keeps the button label stable', async () => {

@@ -41,7 +41,8 @@ module Timekeeping
       rules ||= Timekeeping::ClockRules.for(company)
       return {} if shifts.empty? || !rules.hours_alerts_on?
 
-      keyed = shifts.to_h { |shift| [ shift.id, effective_dates(shift) ] }
+      week_starts = {}
+      keyed = shifts.to_h { |shift| [ shift.id, effective_dates(shift, week_starts) ] }
       from = keyed.values.map { |dates| dates[:week_start] }.min
       to = keyed.values.map { |dates| dates[:week_start] }.max + 6
       totals = totals_for(
@@ -96,19 +97,21 @@ module Timekeeping
     # { date => seconds }. The visible pair counts only shifts in the
     # reviewer's groups when `assigned_group_ids` is given.
     def totals_for(company:, subject_ids:, from:, to:, now:, assigned_group_ids: nil, historical_assignments_by_subject: nil)
-      # A correction can move a shift's work date by up to a day either way.
+      # Selected by the raw or latest-corrected interval, so a shift a
+      # reviewer moved onto these dates from any earlier date still counts.
       zone = ActiveSupport::TimeZone[PayrollBusinessClock::TIME_ZONE]
       window_start = zone.local(from.year, from.month, from.day) - 2.days
       window_end = zone.local(to.year, to.month, to.day) + 3.days
-      shifts = TimekeepingShift.where(company_id: company.id, clock_subject_id: subject_ids)
-        .where(clocked_in_at: window_start...window_end)
+      shifts = TimekeepingShift.not_undone.where(company_id: company.id, clock_subject_id: subject_ids)
+        .overlapping_raw_or_effective_interval(window_start, window_end)
         .includes(:breaks, :corrections, :review_decisions, :work_choice_record)
         .to_a
 
+      week_starts = {}
       shifts.each_with_object({}) do |shift, totals|
         next if denied?(shift)
 
-        dates = effective_dates(shift)
+        dates = effective_dates(shift, week_starts)
         next unless dates[:work_date].between?(from, to) || dates[:week_start].between?(from, to)
 
         seconds = effective_worked_seconds(shift, now)
@@ -133,13 +136,15 @@ module Timekeeping
       )
     end
 
-    def effective_dates(shift)
+    # The effective work date (the latest correction's, else the shift's) and
+    # the workweek that holds it under the company's workweek rule for that
+    # date, the same rule worker_payload uses, so a workweek-start change
+    # never splits one week's buckets. `week_starts` caches by date.
+    def effective_dates(shift, week_starts = {})
       correction = latest_correction(shift)
-      if correction
-        { work_date: correction.corrected_clock_in_work_date, week_start: correction.corrected_workweek_started_on }
-      else
-        { work_date: shift.clock_in_work_date, week_start: shift.workweek_started_on }
-      end
+      work_date = correction ? correction.corrected_clock_in_work_date : shift.clock_in_work_date
+      week_start = week_starts[work_date] ||= workweek_start(shift.company_id, work_date)
+      { work_date: work_date, week_start: week_start }
     end
 
     def effective_worked_seconds(shift, now)

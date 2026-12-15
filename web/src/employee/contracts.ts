@@ -108,9 +108,20 @@ export interface EmployeeContextInfo {
     withholding?: boolean;
     w4Drafts?: boolean;
     phoneClock?: boolean;
+    /** Email one of your own pay stubs to your verified address as a link (#880). */
+    statementEmail?: boolean;
+    /** Time off requests (#878): demo companies only, even where the phone clock is open. */
+    leaveRequests?: boolean;
+    /** Clock rules, hours alerts and work category switches (p3.02): demo companies only, like leaveRequests. */
+    clockRules?: boolean;
   };
   /** Present only for a time supervisor who also works here: their team review, same sign-in (#874). */
   supervisorWorkspaceUrl?: string;
+  /**
+   * The Terms and Privacy Notice in effect, and whether this employee agreed to
+   * them. Absent in a support view and before any terms are published.
+   */
+  terms?: EmployeeTerms & { accepted: boolean };
 }
 
 export function parseContext(data: unknown): EmployeeContextInfo {
@@ -133,11 +144,43 @@ export function parseContext(data: unknown): EmployeeContextInfo {
       ...(features.withholding === true ? { withholding: true } : {}),
       ...(features.w4_drafts === true ? { w4Drafts: true } : {}),
       ...(features.phone_clock === true ? { phoneClock: true } : {}),
+      ...(features.statement_email === true ? { statementEmail: true } : {}),
+      ...(features.leave_requests === true ? { leaveRequests: true } : {}),
+      ...(features.clock_rules === true ? { clockRules: true } : {}),
       profileRequests: bool(features.profile_requests),
       deliveryConsent: bool(features.delivery_consent),
     },
     ...(supervisorWorkspaceUrl ? { supervisorWorkspaceUrl } : {}),
+    ...termsStatus(body.terms),
   };
+}
+
+// GET /public/employee_terms (Public::EmployeeTermsController), and the
+// terms in GET /employee/context.
+export interface EmployeeTerms {
+  version: string;
+  title: string;
+  termsUrl: string;
+  privacyUrl: string;
+}
+
+function safeDocumentUrl(value: unknown): value is string {
+  return typeof value === 'string' && !/[\\\s]/.test(value) && /^(https:\/\/[^/]+|\/[^/])/.test(value);
+}
+
+export function parseEmployeeTerms(terms: unknown): EmployeeTerms | null {
+  const body = record(terms);
+  if (!body) return null;
+  const { version, title, terms_url: termsUrl, privacy_url: privacyUrl } = body;
+  if (typeof version !== 'string' || !version || typeof title !== 'string' ||
+      !safeDocumentUrl(termsUrl) || !safeDocumentUrl(privacyUrl)) return null;
+  return { version, title, termsUrl, privacyUrl };
+}
+
+function termsStatus(value: unknown): { terms?: EmployeeContextInfo['terms'] } {
+  const status = record(value);
+  const terms = status && parseEmployeeTerms(status);
+  return terms ? { terms: { ...terms, accepted: status.accepted === true } } : {};
 }
 
 function httpsOrLocalUrl(value: unknown): string | null {
@@ -326,6 +369,14 @@ export interface EarlierVersion {
   ytdChanged: boolean;
 }
 
+export interface LoanNote {
+  employeeLoanId: number | null;
+  loanName: string;
+  deductionLabel: string | null;
+  kind: 'deduction' | 'statement';
+  lines: string[];
+}
+
 export interface StatementDetail extends StatementSummary {
   ytdChanged: boolean;
   earnings: EarningLine[];
@@ -334,6 +385,8 @@ export interface StatementDetail extends StatementSummary {
   otherPay: AmountLine[];
   /** Paid by the employer on top of pay, as the PDF prints them; never part of take-home pay. */
   employerContributions: AmountLine[];
+  /** Scheduled loan carry/short/skipped notes from frozen calculation lines. */
+  loanNotes: LoanNote[];
   ytdGross: Money | null;
   ytdNet: Money | null;
   /** Set while an earlier paycheck's place in the year-to-date is being reviewed. */
@@ -380,6 +433,26 @@ function amountLines(value: unknown): AmountLine[] {
   });
 }
 
+function loanNotes(value: unknown): LoanNote[] {
+  return (Array.isArray(value) ? value : []).flatMap((item) => {
+    const entry = record(item);
+    const loanName = text(entry?.loan_name);
+    const kind = oneOf(entry?.kind, ['deduction', 'statement'] as const);
+    const lines = (Array.isArray(entry?.lines) ? entry.lines : [])
+      .map((line) => text(line))
+      .filter((line): line is string => Boolean(line));
+    if (!entry || !loanName || !kind || lines.length === 0) return [];
+    const rawLoanId = Number(entry.employee_loan_id);
+    return [{
+      employeeLoanId: Number.isInteger(rawLoanId) && rawLoanId > 0 ? rawLoanId : null,
+      loanName,
+      deductionLabel: text(entry.deduction_label),
+      kind,
+      lines,
+    }];
+  });
+}
+
 export function parseStatementDetail(data: unknown): StatementDetail | null {
   const body = record(data);
   const summary = parseStatementSummary(body);
@@ -397,6 +470,7 @@ export function parseStatementDetail(data: unknown): StatementDetail | null {
     deductions: amountLines(body.deductions),
     otherPay: amountLines(body.other_pay),
     employerContributions: amountLines(body.employer_contributions),
+    loanNotes: loanNotes(body.loan_notes),
     ytdGross: money(ytd.gross),
     ytdNet: money(ytd.net),
     ytdNote: text(body.ytd_note),
@@ -784,6 +858,16 @@ export interface ActiveDeliveryConsent {
   matchesCurrentDisclosure: boolean;
 }
 
+/**
+ * The email confirming a withdrawal: being sent, sent, or not sent (reason
+ * "email_not_verified" when there's no verified email on file). Null when
+ * none is owed.
+ */
+export interface WithdrawalConfirmation {
+  status: 'sending' | 'sent' | 'not_sent';
+  reason: string | null;
+}
+
 export interface DeliveryConsentItem {
   kind: DeliveryConsentKind;
   status: DeliveryConsentStatus;
@@ -791,6 +875,7 @@ export interface DeliveryConsentItem {
   paperChosenAt: string | null;
   activeConsent: ActiveDeliveryConsent | null;
   lastWithdrawnAt: string | null;
+  withdrawalConfirmation: WithdrawalConfirmation | null;
   disclosure: DeliveryDisclosure | null;
   requiresAccessProof: boolean;
   emailNoticeLockedOn: boolean;
@@ -827,6 +912,13 @@ function parseDisclosure(value: unknown): DeliveryDisclosure | null {
   };
 }
 
+function parseWithdrawalConfirmation(value: unknown): WithdrawalConfirmation | null {
+  const row = record(value);
+  const status = oneOf(row?.status, ['sending', 'sent', 'not_sent'] as const);
+  if (!row || !status) return null;
+  return { status, reason: text(row.reason) };
+}
+
 function parseActiveConsent(value: unknown): ActiveDeliveryConsent | null {
   const row = record(value);
   const consentId = id(row?.id);
@@ -861,6 +953,7 @@ export function parseDeliveryConsents(data: unknown): DeliveryConsentsState {
       paperChosenAt: text(row.paper_chosen_at),
       activeConsent: parseActiveConsent(row.active_consent),
       lastWithdrawnAt: text(row.last_withdrawn_at),
+      withdrawalConfirmation: parseWithdrawalConfirmation(row.withdrawal_confirmation),
       disclosure: parseDisclosure(row.disclosure),
       requiresAccessProof: kind === 'w2gu' || bool(row.requires_access_proof),
       emailNoticeLockedOn: bool(row.email_notice_locked_on),
@@ -899,8 +992,46 @@ export type ClockStatusKind = 'clocked_out' | 'working' | 'on_break';
 export type ClockPunchType = 'clock_in' | 'clock_out';
 export type ClockBreakType = 'paid_rest' | 'unpaid_meal' | 'on_duty_meal';
 export type ClockExceptionType = 'meal_waiver' | 'split_shift_emergency';
+// Records the server writes for a manager to check (kiosk spec 8.14); a worker never submits one.
+export type ClockReviewExceptionType = 'long_break_review' | 'stale_shift_review' | 'late_delivery_review';
+export type ClockRecordedExceptionType = ClockExceptionType | ClockReviewExceptionType;
+export const CLOCK_REVIEW_EXCEPTION_TYPES: readonly ClockReviewExceptionType[] = [
+  'long_break_review',
+  'stale_shift_review',
+  'late_delivery_review',
+];
+
+export function isClockReviewException(type: ClockRecordedExceptionType): type is ClockReviewExceptionType {
+  return (CLOCK_REVIEW_EXCEPTION_TYPES as readonly string[]).includes(type);
+}
 export type ClockRecoveryKind = 'outage_shift' | 'missed_clock_out';
-export type ClockRecoverySource = 'outage' | 'missed_punch' | 'device_offline';
+export type ClockRecoverySource = 'outage' | 'missed_punch' | 'device_offline' | 'location_blocked';
+
+/**
+ * Site location rules (p3.03): what the phone sends with a clock-in while the
+ * employer's rules are on. One reading at the punch, never tracked otherwise.
+ */
+export type ClockLocationReading =
+  | { status: 'captured'; latitude: number; longitude: number; accuracyMeters: number }
+  | { status: 'refused' }
+  | { status: 'unavailable'; reason: 'timeout' | 'position_unavailable' | 'unsupported' };
+
+/** Employee::ClockController#show location_rules; null while the rules are off. */
+export interface ClockLocationRules {
+  enforcement: 'flag' | 'require';
+  unavailableAction: 'block' | 'flag';
+  pinnedSiteIds: string[];
+  notice: string;
+}
+
+/** The stored result of one clock-in location check: never coordinates. */
+export interface ClockLocationCheck {
+  result: 'inside' | 'outside' | 'refused' | 'unavailable' | 'no_site_pin';
+  decision: 'allowed' | 'allowed_flagged' | 'blocked';
+  siteName: string | null;
+  distanceMeters: number | null;
+  radiusMeters: number | null;
+}
 export type ClockActionType =
   | 'clock_in'
   | 'clock_out'
@@ -917,9 +1048,11 @@ export interface ClockPunch {
   workDate: string;
   workweekStartedOn: string;
   timezone: string;
+  locationCheck?: ClockLocationCheck | null;
 }
 
 export interface ClockBreak {
+  minimumUnpaidMealSeconds?: number;
   id: string;
   breakType: ClockBreakType;
   captureChannel: string;
@@ -957,7 +1090,7 @@ export type ClockExceptionAuthorizationStatus =
 
 export interface ClockShiftException {
   id: string;
-  exceptionType: ClockExceptionType;
+  exceptionType: ClockRecordedExceptionType;
   authorityKind: ClockExceptionAuthorityKind;
   captureChannel: string;
   relatedShiftId: string | null;
@@ -971,8 +1104,14 @@ export interface ClockShiftException {
   reason: string;
   evidenceSummary: string;
   actorName: string;
+  actorLabel: string | null;
   authorizationStatus: ClockExceptionAuthorizationStatus;
   effectiveEligible: boolean;
+}
+
+export interface ClockReviewExceptionRef {
+  id: string;
+  exceptionType: ClockReviewExceptionType;
 }
 
 export interface ClockRecoveryEvent {
@@ -1130,16 +1269,24 @@ export interface ClockShift {
 }
 
 export interface PhoneClockState {
+  restBreakMinutes?: number;
+  minimumUnpaidMealMinutes?: number;
+  breakTypes?: ClockBreakType[];
   status: ClockStatusKind;
   canClock: boolean;
+  /** True only while timekeeping.cutoff_controls is enabled for this company; false/omitted skips GET /employee/clock/cutoff_notice. */
+  cutoffControlsEnabled?: boolean;
   timezone: string;
   serverNow: string;
+  /** Browser time (ms) when this response was received; pairs with `serverNow` so a cached remount still reads the right offset. */
+  observedAtMs: number;
   localDate: string;
   activeShift: ClockShift | null;
   recentShifts: ClockShift[];
   workChoices?: ClockAvailableWorkChoices;
-  practiceChoices?: ClockPracticeChoices | null;
   scheduleWindow?: ClockScheduleWindow | null;
+  practiceChoices?: ClockPracticeChoices | null;
+  locationRules?: ClockLocationRules | null;
   /** The company's scheduled clocking rules (p3.02). */
   clockRules?: ClockRulesInfo;
   /** Today's and this workweek's hours against the company's alerts; null when none is set. */
@@ -1159,6 +1306,7 @@ export interface PhoneClockActionResult {
   exception: ClockShiftException | null;
   recovery: ClockRecoveryEvent | null;
   shift: ClockShift;
+  reviewExceptions: ClockReviewExceptionRef[];
   replayed: boolean;
 }
 
@@ -1170,6 +1318,46 @@ function isoInstant(value: unknown): string | null {
 
 function nonNegativeInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+export function parseClockLocationCheck(value: unknown): ClockLocationCheck | null {
+  const row = record(value);
+  const result = oneOf(row?.result, ['inside', 'outside', 'refused', 'unavailable', 'no_site_pin'] as const);
+  const decision = oneOf(row?.decision, ['allowed', 'allowed_flagged', 'blocked'] as const);
+  if (!row || !result || !decision) return null;
+  return {
+    result,
+    decision,
+    siteName: text(row.site_name),
+    distanceMeters: nonNegativeInt(row.distance_meters),
+    radiusMeters: nonNegativeInt(row.radius_meters),
+  };
+}
+
+export function parseClockLocationRules(value: unknown): ClockLocationRules | null {
+  const row = record(value);
+  const enforcement = oneOf(row?.enforcement, ['flag', 'require'] as const);
+  const unavailableAction = oneOf(row?.unavailable_action, ['block', 'flag'] as const);
+  if (!row || !enforcement || !unavailableAction) return null;
+  return {
+    enforcement,
+    unavailableAction,
+    pinnedSiteIds: list(row.pinned_site_ids, 'pinned_site_ids').flatMap((item) => id(item) ?? []),
+    notice: text(row.notice) ?? 'Your employer checks your location once, when you clock in.',
+  };
+}
+
+/** The request shape Employee::ClockController#clock_in reads as location. */
+export function locationBody(reading: ClockLocationReading): Record<string, unknown> {
+  if (reading.status === 'captured') {
+    return {
+      status: 'captured',
+      latitude: reading.latitude,
+      longitude: reading.longitude,
+      accuracy_meters: reading.accuracyMeters,
+    };
+  }
+  return reading.status === 'unavailable' ? { status: 'unavailable', reason: reading.reason } : { status: 'refused' };
 }
 
 export function parseClockPunch(value: unknown): ClockPunch | null {
@@ -1189,6 +1377,7 @@ export function parseClockPunch(value: unknown): ClockPunch | null {
     workDate,
     workweekStartedOn,
     timezone,
+    locationCheck: parseClockLocationCheck(row.location_check),
   };
 }
 
@@ -1204,6 +1393,7 @@ export function parseClockBreak(value: unknown): ClockBreak | null {
   if (!row || !breakId || !breakType || !status || !startedAt || !startWorkDate || !workweekStartedOn) return null;
   return {
     id: breakId,
+    minimumUnpaidMealSeconds: Math.max(1800, nonNegativeInt(row.minimum_unpaid_meal_seconds) ?? 1800),
     breakType,
     captureChannel: text(row.capture_channel) ?? 'phone',
     status,
@@ -1237,7 +1427,11 @@ export function parseClockBreakTotals(value: unknown, fallbackPaid = 0, fallback
 export function parseClockException(value: unknown): ClockShiftException | null {
   const row = record(value);
   const exceptionId = id(row?.id);
-  const exceptionType = oneOf(row?.exception_type, ['meal_waiver', 'split_shift_emergency'] as const);
+  const exceptionType = oneOf(row?.exception_type, [
+    'meal_waiver',
+    'split_shift_emergency',
+    ...CLOCK_REVIEW_EXCEPTION_TYPES,
+  ] as const);
   const recordedAt = isoInstant(row?.recorded_at);
   const workDate = isoDate(row?.work_date);
   const workweekStartedOn = isoDate(row?.workweek_started_on);
@@ -1250,7 +1444,9 @@ export function parseClockException(value: unknown): ClockShiftException | null 
   const authorizationStatus = oneOf(
     row.authorization_status,
     ['effective', 'pending_employer_attestation', 'pending_employer_approval', 'ineligible', 'not_applicable'] as const,
-  ) ?? (bool(row.effective_eligible) ? 'effective' : exceptionType === 'meal_waiver' ? 'pending_employer_attestation' : 'pending_employer_approval');
+  ) ?? (isClockReviewException(exceptionType)
+    ? 'not_applicable'
+    : bool(row.effective_eligible) ? 'effective' : exceptionType === 'meal_waiver' ? 'pending_employer_attestation' : 'pending_employer_approval');
   return {
     id: exceptionId,
     exceptionType,
@@ -1266,7 +1462,8 @@ export function parseClockException(value: unknown): ClockShiftException | null 
     extraordinaryEmergency: bool(row.extraordinary_emergency),
     reason,
     evidenceSummary,
-    actorName: text(row.actor_name) ?? 'Recorded user',
+    actorName: text(row.actor_name) ?? text(row.actor_label) ?? 'Recorded user',
+    actorLabel: text(row.actor_label),
     authorizationStatus,
     effectiveEligible: bool(row.effective_eligible),
   };
@@ -1276,7 +1473,7 @@ export function parseClockRecovery(value: unknown): ClockRecoveryEvent | null {
   const row = record(value);
   const recoveryId = id(row?.id);
   const recoveryKind = oneOf(row?.recovery_kind, ['outage_shift', 'missed_clock_out'] as const);
-  const recoverySource = oneOf(row?.recovery_source, ['outage', 'missed_punch', 'device_offline'] as const);
+  const recoverySource = oneOf(row?.recovery_source, ['outage', 'missed_punch', 'device_offline', 'location_blocked'] as const);
   const reason = text(row?.reason);
   const occurredAt = isoInstant(row?.occurred_at);
   const workDate = isoDate(row?.work_date);
@@ -1537,14 +1734,22 @@ export function parseClockState(data: unknown): PhoneClockState | null {
   return {
     status,
     canClock: bool(body.can_clock),
+    cutoffControlsEnabled: bool(body.cutoff_controls_enabled),
+    restBreakMinutes: nonNegativeInt(body.rest_break_minutes) || 15,
+    minimumUnpaidMealMinutes: Math.max(30, nonNegativeInt(body.minimum_unpaid_meal_minutes) ?? 30),
+    breakTypes: Array.isArray(body.break_types)
+      ? (['paid_rest', 'unpaid_meal', 'on_duty_meal'] as const).filter((type) => list(body.break_types, 'break_types').includes(type))
+      : ['paid_rest', 'unpaid_meal'],
     timezone: text(body.timezone) ?? 'Pacific/Guam',
     serverNow,
+    observedAtMs: Date.now(),
     localDate,
     activeShift: parseClockShift(body.active_shift),
     recentShifts: list(body.recent_shifts, 'recent_shifts').flatMap((item) => parseClockShift(item) ?? []),
     workChoices: parseClockAvailableWorkChoices(body.work_choices),
-    practiceChoices: parseClockPracticeChoices(body.practice_choices),
     scheduleWindow: parseScheduleWindow(body.schedule_window),
+    practiceChoices: parseClockPracticeChoices(body.practice_choices),
+    locationRules: parseClockLocationRules(body.location_rules),
     clockRules: parseClockRules(body.clock_rules),
     hoursAlerts: parseHoursAlerts(body.hours_alerts),
     workCategory: parseWorkCategory(body.work_category),
@@ -1575,6 +1780,17 @@ export function parseClockActionResult(data: unknown, replayed: boolean): PhoneC
     exception,
     recovery,
     shift,
+    reviewExceptions: parseReviewExceptionRefs(body.review_exceptions),
     replayed,
   };
+}
+
+function parseReviewExceptionRefs(value: unknown): ClockReviewExceptionRef[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const row = record(item);
+    const refId = id(row?.id);
+    const exceptionType = oneOf(row?.exception_type, CLOCK_REVIEW_EXCEPTION_TYPES);
+    return refId && exceptionType ? [{ id: refId, exceptionType }] : [];
+  });
 }

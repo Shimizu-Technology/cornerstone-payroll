@@ -4,9 +4,8 @@ import { Banknote, Briefcase, Building2, CircleHelp, ClipboardCheck, FileText, H
 import { useBrand, useEmployeeSession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { useSignOut } from './hooks';
-import { SECURITY_PATH } from './security';
 import { NO_DESTINATIONS, type WorkspaceDestinations } from './time-only-contracts';
-import { TIME_ONLY_PATH } from './time-only';
+import { SECURITY_PATH, TIME_ONLY_PATH } from './routing';
 import { useOnline } from './useOnline';
 import { BrandMark, DemoPill } from './ui';
 import { ViewOnlyBanner, type ViewOnlyGrant } from './ViewOnlyBanner';
@@ -201,44 +200,62 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
   const online = useOnline();
   const { switchFailure, state, isViewOnly } = useEmployeeSession();
   const signOut = useSignOut();
-  const supervisorWorkspaceUrl = !isViewOnly && state.status === 'ready' ? state.info.supervisorWorkspaceUrl : undefined;
   const destinations = useWorkspaceDestinations();
   const hasSwitch = destinations.timeOnlyGrants.length > 0 || Boolean(destinations.staffConsoleUrl);
+  const supervisorWorkspaceUrl = !isViewOnly && state.status === 'ready' ? state.info.supervisorWorkspaceUrl : undefined;
+  const top = useRef<HTMLDivElement>(null);
+
+  // The banner and status bars change the sticky top's height; anchor jumps land below it.
+  useEffect(() => {
+    const node = top.current;
+    if (!node) return;
+    const root = document.documentElement;
+    const update = () => root.style.setProperty('--emp-top-height', `${node.offsetHeight}px`);
+    update();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    observer?.observe(node);
+    return () => {
+      observer?.disconnect();
+      root.style.removeProperty('--emp-top-height');
+    };
+  }, []);
 
   return (
     <div className="emp-shell" data-banner={viewAs ? 'true' : undefined} data-nav={showNav ? undefined : 'hidden'} data-switch={hasSwitch ? 'true' : undefined}>
-      {viewAs && <ViewOnlyBanner {...viewAs} />}
-      <header className="emp-header">
-        <div className="emp-header-inner">
-          <span className="emp-brand">
-            <BrandMark />
-            <span className="emp-brand-text">
-              <span className="emp-brand-name-row">
-                <span className="emp-brand-name">{brand.appName ?? brand.name}</span>
-                {brand.demo && <DemoPill />}
+      <div ref={top} className="emp-top">
+        {viewAs && <ViewOnlyBanner {...viewAs} />}
+        <header className="emp-header">
+          <div className="emp-header-inner">
+            <span className="emp-brand">
+              <BrandMark />
+              <span className="emp-brand-text">
+                <span className="emp-brand-name-row">
+                  <span className="emp-brand-name">{brand.appName ?? brand.name}</span>
+                  {brand.demo && <DemoPill />}
+                </span>
+                <span className="emp-brand-sub">{brand.appName ? brand.name : 'Employee pay'}</span>
               </span>
-              <span className="emp-brand-sub">{brand.appName ? brand.name : 'Employee pay'}</span>
             </span>
-          </span>
-          {showNav && <MainNav />}
-          <PhoneAccountMenu destinations={destinations} />
-          <div className="emp-header-signout">
-            {supervisorWorkspaceUrl && (
-              <a href={supervisorWorkspaceUrl} className="emp-btn emp-btn-quiet">Supervisor view</a>
-            )}
-            <button type="button" className="emp-btn emp-btn-quiet" onClick={() => { void signOut(); }}>
-              Sign out
-            </button>
+            {showNav && <MainNav />}
+            <PhoneAccountMenu destinations={destinations} />
+            <div className="emp-header-signout">
+              {supervisorWorkspaceUrl && (
+                <a href={supervisorWorkspaceUrl} className="emp-btn emp-btn-quiet">Supervisor view</a>
+              )}
+              <button type="button" className="emp-btn emp-btn-quiet" onClick={() => { void signOut(); }}>
+                Sign out
+              </button>
+            </div>
           </div>
-        </div>
-      </header>
-      {!online && (
-        <div className="emp-offline-bar" role="status">
-          <WifiOff aria-hidden="true" className="size-5 shrink-0" />
-          You're offline
-        </div>
-      )}
-      {switchFailure && <div className="emp-offline-bar" role="alert">We couldn’t clear this employer’s W-4 draft. Try switching employers again.</div>}
+        </header>
+        {!online && (
+          <div className="emp-offline-bar" role="status">
+            <WifiOff aria-hidden="true" className="size-5 shrink-0" />
+            You're offline
+          </div>
+        )}
+        {switchFailure && <div className="emp-offline-bar" role="alert">We couldn’t clear this employer’s W-4 draft. Try switching employers again.</div>}
+      </div>
       <main id="emp-main" className="emp-main">
         <div className="emp-container">{children}</div>
       </main>

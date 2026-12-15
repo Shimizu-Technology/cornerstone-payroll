@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261208070000_add_timekeeping_auto_approval_and_review_batches")
+require Rails.root.join("db/migrate/20261215063000_add_timekeeping_auto_approval_and_review_batches")
 
 RSpec.describe AddTimekeepingAutoApprovalAndReviewBatches do
   let(:migration) { described_class.new }

@@ -10,7 +10,8 @@ import { useReadySession } from './contexts';
  */
 export function isSessionError(error: unknown): error is EmployeeApiError {
   return error instanceof EmployeeApiError
-    && (error.kind === 'not_found' || error.kind === 'unauthorized' || error.kind === 'mfa_enrollment_required' || error.kind === 'mfa_required');
+    && (error.kind === 'not_found' || error.kind === 'unauthorized' || error.kind === 'mfa_enrollment_required' || error.kind === 'mfa_required'
+      || error.kind === 'terms_acceptance_required');
 }
 
 export type LoadErrorKind = 'offline' | 'network' | 'rate_limited' | 'employee_app_unavailable' | 'server';

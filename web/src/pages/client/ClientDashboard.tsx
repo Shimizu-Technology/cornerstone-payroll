@@ -6,8 +6,9 @@ import { Header } from '@/components/layout/Header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ListRowsSkeleton, LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { PayrollFilesEntry } from '@/components/payroll-submissions/PayrollFilesEntry';
-import { clientDocumentsApi, clientPayPeriodsApi, clientReportsApi, type ClientPayrollHistoryResponse } from '@/services/api';
+import { clientDashboardApi, clientDocumentsApi, clientPayPeriodsApi, clientReportsApi, type ClientDashboardSummary, type ClientPayrollHistoryResponse } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useCompany } from '@/contexts/CompanyContext';
@@ -16,14 +17,23 @@ import { employeesPath, importedPayRunPath, newEmployeePath, payRunPath, payRuns
 
 import { supportToken } from '@/support/grant';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { ClientAttentionCard, ClientNextActionCard } from './ClientDashboardNextAction';
 
 type ClientDashboardStats = Awaited<ReturnType<typeof clientReportsApi.dashboard>>['stats'];
+/** Companies whose dashboard came back with no recent payrolls this session, so a return visit doesn't reserve the card. */
+const withoutRecentPayrolls = new Set<number | null>();
 
 interface ClientDashboardPayload {
   companyId: number | null;
   stats: ClientDashboardStats;
   documentCount: number;
 }
+
+// summary null: the request failed, so the existing dashboard shows.
+type SummaryResult = {
+  companyId: number | null;
+  summary: ClientDashboardSummary | null;
+};
 
 type PayrollResult = {
   companyId: number | null;
@@ -75,6 +85,12 @@ export function ClientDashboard(): ReactElement {
     ? payrollResult
     : null;
   const payroll = currentPayroll?.payroll;
+  const [summaryResult, setSummaryResult] = useState<SummaryResult | null>(null);
+  const currentSummary = summaryResult?.companyId === activeCompanyId ? summaryResult : null;
+  // payroll.firm_ops on: one server-chosen next action replaces the approval
+  // card and the files card, so the two can never disagree.
+  const firmOps = currentSummary?.summary?.enabled === true ? currentSummary.summary : null;
+  const summaryPending = activeCompanyId != null && !currentSummary;
   const attention = payroll?.pay_periods.filter(period => period.can_decide_payroll_review === true) ?? [];
   const open = payroll?.open_period;
   const openReview = payroll?.pay_periods.find(period => period.id === open?.review_pay_period_id);
@@ -99,6 +115,8 @@ export function ClientDashboard(): ReactElement {
           clientDocumentsApi.list({ per_page: 1 }),
         ]);
         if (cancelled) return;
+        if (dashboard.stats?.recent_payrolls?.length) withoutRecentPayrolls.delete(requestedCompanyId);
+        else withoutRecentPayrolls.add(requestedCompanyId);
         setDashboardPayload({
           companyId: requestedCompanyId,
           stats: dashboard.stats,
@@ -136,6 +154,35 @@ export function ClientDashboard(): ReactElement {
     return (): void => { cancelled = true; };
   }, [activeCompanyId, payrollAttempt]);
 
+  useEffect((): (() => void) => {
+    if (activeCompanyId == null) return () => {};
+    let cancelled = false;
+    let version = 0;
+    const requestedCompanyId = activeCompanyId;
+    const loadSummary = async (): Promise<void> => {
+      const request = ++version;
+      try {
+        const summary = (await clientDashboardApi.summary(undefined, requestedCompanyId)).data;
+        if (!cancelled && request === version) setSummaryResult({ companyId: requestedCompanyId, summary });
+      } catch {
+        // First load falls back to the existing dashboard; a failed refresh keeps what is shown.
+        if (!cancelled && request === version) {
+          setSummaryResult(current => current?.companyId === requestedCompanyId ? current : { companyId: requestedCompanyId, summary: null });
+        }
+      }
+    };
+    void loadSummary();
+    // Same live triggers as the portal counts: new portal work, or coming back to the tab.
+    const refresh = (): void => { void loadSummary(); };
+    window.addEventListener('focus', refresh);
+    window.addEventListener('portal-work-changed', refresh);
+    return (): void => {
+      cancelled = true;
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('portal-work-changed', refresh);
+    };
+  }, [activeCompanyId]);
+
   return (
     <div>
       <Header
@@ -154,12 +201,35 @@ export function ClientDashboard(): ReactElement {
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />
         )}
 
+        {summaryPending ? (
+          <Card aria-busy="true">
+            <CardHeader>
+              <h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Needs your attention</h2>
+            </CardHeader>
+            <CardContent className="min-h-24 text-sm">
+              <LoadingRegion label="Checking for payroll approvals…" className="space-y-2">
+                <Skeleton className="h-4 w-3/4" /><Skeleton className="h-4 w-1/2" /><Skeleton className="h-4 w-40" />
+              </LoadingRegion>
+            </CardContent>
+          </Card>
+        ) : firmOps && activeCompanyId != null ? (
+          <div className="grid gap-4 sm:gap-6 lg:grid-cols-5">
+            <div className="lg:col-span-3">
+              <ClientNextActionCard action={firmOps.next_action ?? { kind: 'none' }} companyId={activeCompanyId} acceptsFiles={firmOps.accepts_files === true} readOnly={!firmOps.can_act} />
+            </div>
+            <div className="lg:col-span-2">
+              <ClientAttentionCard items={firmOps.attention_items} pendingChanges={firmOps.pending_changes} companyId={activeCompanyId} />
+            </div>
+          </div>
+        ) : (<>
         <Card>
           <CardHeader>
             <h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Needs your attention</h2>
           </CardHeader>
           <CardContent className="space-y-3 text-sm">
-            {!currentPayroll && <p role="status">Checking for payroll approvals…</p>}
+            {!currentPayroll && <LoadingRegion label="Checking for payroll approvals…" className="space-y-2">
+              <Skeleton className="h-4 w-3/4" /><Skeleton className="h-4 w-1/2" />
+            </LoadingRegion>}
             {currentPayroll && !payroll && (
               <div>
                 <p role="alert">Couldn't check for payroll approvals.</p>
@@ -202,6 +272,7 @@ export function ClientDashboard(): ReactElement {
         </Card>
 
         <PayrollFilesEntry />
+        </>)}
 
         {!supportToken && !viewOnly && (
           <div className="sm:hidden">
@@ -212,25 +283,29 @@ export function ClientDashboard(): ReactElement {
         <div className="grid grid-cols-2 gap-3 sm:gap-6 xl:grid-cols-4">
           <PortalStat
             label="Active employees"
-            value={loading ? '—' : String(stats?.active_employees ?? 0)}
+            loading={loading}
+            value={String(stats?.active_employees ?? 0)}
             sublabel={loading ? undefined : `${stats?.total_employees ?? 0} total records`}
             icon={<Users className="h-5 w-5" />}
           />
           <PortalStat
             label="YTD net pay"
-            value={loading ? '—' : formatCurrency(stats?.ytd_totals?.net_pay ?? 0)}
+            loading={loading}
+            value={formatCurrency(stats?.ytd_totals?.net_pay ?? 0)}
             sublabel={loading ? undefined : `${stats?.ytd_totals?.payroll_count ?? 0} pay periods`}
             icon={<CalendarDays className="h-5 w-5" />}
           />
           <PortalStat
             label="Uploaded documents"
-            value={loading ? '—' : String(documentCount)}
+            loading={loading}
+            value={String(documentCount)}
             sublabel="Stored for payroll review"
             icon={<FolderOpen className="h-5 w-5" />}
           />
           <PortalStat
             label="Recent payrolls"
-            value={loading ? '—' : String(stats?.recent_payrolls?.length ?? 0)}
+            loading={loading}
+            value={String(stats?.recent_payrolls?.length ?? 0)}
             sublabel={loading
               ? undefined
               : stats?.ytd_totals?.payroll_count && stats.ytd_totals.payroll_count > (stats?.recent_payrolls?.length ?? 0)
@@ -261,7 +336,16 @@ export function ClientDashboard(): ReactElement {
           />
         </div>
 
-        {stats?.recent_payrolls?.length ? (
+        {loading && !withoutRecentPayrolls.has(activeCompanyId) ? (
+          <Card>
+            <CardHeader>
+              <CardTitle>Recent payrolls</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <LoadingRegion label="Loading recent payrolls"><ListRowsSkeleton rows={3} /></LoadingRegion>
+            </CardContent>
+          </Card>
+        ) : stats?.recent_payrolls?.length ? (
           <Card>
             <CardHeader>
               <CardTitle>Recent payrolls</CardTitle>
@@ -302,6 +386,7 @@ interface PortalStatProps {
   value: string;
   sublabel?: string;
   icon: React.ReactNode;
+  loading?: boolean;
 }
 
 function PortalStat({
@@ -309,6 +394,7 @@ function PortalStat({
   value,
   sublabel,
   icon,
+  loading = false,
 }: PortalStatProps): ReactElement {
   return (
     <Card>
@@ -317,8 +403,13 @@ function PortalStat({
           <p className="text-xs font-medium text-neutral-500 sm:text-sm">{label}</p>
           <div className="shrink-0 rounded-xl bg-primary-50 p-2 text-primary-700">{icon}</div>
         </div>
-        <p className="mt-2 break-words text-xl font-semibold tracking-tight text-neutral-900 tabular-nums sm:mt-3 sm:text-3xl">{value}</p>
-        {sublabel && <p className="mt-1 text-xs text-neutral-500 sm:mt-1.5 sm:text-sm">{sublabel}</p>}
+        {loading ? <div aria-hidden="true">
+          <Skeleton className="mt-2 h-7 w-20 sm:mt-3 sm:h-9" />
+          <Skeleton className="mt-1.5 h-3 w-24 sm:mt-2 sm:h-4" />
+        </div> : <>
+          <p className="mt-2 break-words text-xl font-semibold tracking-tight text-neutral-900 tabular-nums sm:mt-3 sm:text-3xl">{value}</p>
+          {sublabel && <p className="mt-1 text-xs text-neutral-500 sm:mt-1.5 sm:text-sm">{sublabel}</p>}
+        </>}
       </CardContent>
     </Card>
   );

@@ -9,6 +9,7 @@ import { formatGuamInstant, readableSummary } from '@/lib/guam-instant';
 import { ApiError } from '@/services/api';
 import {
   timekeepingPeriodLocksApi,
+  clientTimekeepingPeriodLocksApi,
   type TimekeepingPeriodLock,
   type TimekeepingPeriodLocksWorkspace,
 } from '@/services/timekeeping-period-locks';
@@ -43,33 +44,51 @@ const CHANNEL_LABEL: Record<string, string> = {
 };
 
 /** Everything that happened to a shift, oldest first, with who and why. */
-export function ShiftHistory({ events }: { events: TimekeepingShiftHistoryEvent[] }) {
+export function ShiftHistory({
+  events,
+  embedded = false,
+}: {
+  events: TimekeepingShiftHistoryEvent[];
+  embedded?: boolean;
+}) {
+  const items = Array.isArray(events) ? events : [];
+  const list = items.length === 0 ? (
+    <p className="text-neutral-500">Nothing recorded yet.</p>
+  ) : (
+    <ol className="space-y-2 text-xs" aria-label="Shift history">
+      {items.map((event, index) => (
+        <li key={`${event.kind}-${index}`} className="rounded-lg border border-neutral-200 bg-white p-2 break-words">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-neutral-900">{readableSummary(event.summary)}</span>
+            <Badge variant={event.channel === 'system' ? 'warning' : 'default'}>
+              {CHANNEL_LABEL[event.channel] ?? event.channel}
+            </Badge>
+          </div>
+          <p className="mt-0.5 text-neutral-500">
+            {event.occurred_at && <time dateTime={event.occurred_at}>{formatGuamInstant(event.occurred_at)}</time>}
+            {' · '}{event.actor}
+          </p>
+          {event.reason && <p className="mt-0.5 text-neutral-700">Reason: {event.reason}</p>}
+        </li>
+      ))}
+    </ol>
+  );
+
+  if (embedded) {
+    return (
+      <section aria-label="Shift timeline" className="space-y-1.5">
+        <h4 className="font-semibold text-neutral-900">Full timeline ({items.length})</h4>
+        {list}
+      </section>
+    );
+  }
+
   return (
     <Card>
       <CardHeader>
         <CardTitle>Shift history</CardTitle>
       </CardHeader>
-      <CardContent>
-        {events.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Nothing recorded yet.</p>
-        ) : (
-          <ol className="space-y-2 text-xs" aria-label="Shift history">
-            {events.map((event, index) => (
-              <li key={`${event.kind}-${index}`} className="rounded border p-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium">{readableSummary(event.summary)}</span>
-                  <Badge variant={event.channel === 'system' ? 'warning' : 'default'}>{CHANNEL_LABEL[event.channel] ?? event.channel}</Badge>
-                </div>
-                <p className="text-muted-foreground">
-                  {event.occurred_at && <time dateTime={event.occurred_at}>{formatGuamInstant(event.occurred_at)}</time>}
-                  {' · '}{event.actor}
-                </p>
-                {event.reason && <p>Reason: {event.reason}</p>}
-              </li>
-            ))}
-          </ol>
-        )}
-      </CardContent>
+      <CardContent>{list}</CardContent>
     </Card>
   );
 }
@@ -78,12 +97,12 @@ interface BulkReviewDialogProps {
   open: boolean;
   status: 'approved' | 'needs_correction';
   items: (BulkDecisionItem & { label: string })[];
-  reviewsApi?: TimekeepingReviewsApi;
+  bulkDecide?: typeof timekeepingReviewsApi.bulkDecide;
   onClose: (changed: boolean) => void;
 }
 
 /** One reason for every selected shift; shows what happened to each. */
-export function BulkReviewDialog({ open, status, items, reviewsApi = timekeepingReviewsApi, onClose }: BulkReviewDialogProps) {
+export function BulkReviewDialog({ open, status, items, bulkDecide, onClose }: BulkReviewDialogProps) {
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -106,7 +125,8 @@ export function BulkReviewDialog({ open, status, items, reviewsApi = timekeeping
     setSaving(true);
     setError('');
     try {
-      const response = await reviewsApi.bulkDecide({
+      const executeBulkDecide = bulkDecide ?? timekeepingReviewsApi.bulkDecide;
+      const response = await executeBulkDecide({
         action_key: actionKeyRef.current,
         review_status: status,
         reason: reason.trim(),
@@ -126,14 +146,19 @@ export function BulkReviewDialog({ open, status, items, reviewsApi = timekeeping
     }
   };
 
-  const verb = status === 'approved' ? 'Approve' : 'Send back';
+  const verb = status === 'approved' ? 'Approve' : 'Send back for a fix';
+  const actionButtonLabel = status === 'approved' ? `Approve ${items.length}` : `Send back ${items.length}`;
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next && !saving) onClose(result !== null); }}>
       <DialogContent className="w-full max-w-lg">
         <DialogHeader>
-          <DialogTitle>{verb} {items.length} selected {items.length === 1 ? 'shift' : 'shifts'}</DialogTitle>
+          <DialogTitle>
+            {status === 'approved'
+              ? `Approve ${items.length} selected ${items.length === 1 ? 'shift' : 'shifts'}`
+              : `${verb}: ${items.length} selected ${items.length === 1 ? 'shift' : 'shifts'}`}
+          </DialogTitle>
           <DialogDescription>
-            Each shift gets its own decision with your reason. Shifts that changed since you loaded them, or that you can&apos;t review, are skipped and listed.
+            Each shift gets its own decision with your note. Shifts that changed since you loaded them, or that you can&apos;t review, are skipped and listed.
           </DialogDescription>
         </DialogHeader>
         {result ? (
@@ -145,10 +170,10 @@ export function BulkReviewDialog({ open, status, items, reviewsApi = timekeeping
               {result.results.map((row) => (
                 <li key={row.shift_id} className="py-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span>{labels.get(row.shift_id) ?? `Shift #${row.shift_id}`}</span>
+                    <span className="min-w-0 break-words">{labels.get(row.shift_id) ?? `Shift #${row.shift_id}`}</span>
                     <Badge variant={OUTCOME_BADGE[row.outcome]}>{OUTCOME_LABEL[row.outcome]}</Badge>
                   </div>
-                  {row.outcome === 'refused' && <p className="text-xs text-muted-foreground">{row.message}</p>}
+                  {row.outcome === 'refused' && <p className="text-xs text-neutral-600">{row.message}</p>}
                 </li>
               ))}
             </ul>
@@ -160,12 +185,12 @@ export function BulkReviewDialog({ open, status, items, reviewsApi = timekeeping
           <form className="space-y-3" onSubmit={(event) => void submit(event)}>
             {error && <Alert tone="error">{error}</Alert>}
             <label className="block space-y-1 text-sm">
-              <span className="font-medium">Reason (required)</span>
+              <span className="font-medium text-neutral-800">Reason (required)</span>
               <Input aria-label="Bulk review reason" value={reason} maxLength={1000} onChange={(event) => setReason(event.target.value)} />
             </label>
             <DialogFooter>
               <Button type="button" variant="outline" disabled={saving} onClick={() => onClose(false)}>Cancel</Button>
-              <Button type="submit" disabled={saving || !reason.trim()}>{verb} {items.length}</Button>
+              <Button type="submit" disabled={saving || !reason.trim()}>{actionButtonLabel}</Button>
             </DialogFooter>
           </form>
         )}
@@ -175,7 +200,7 @@ export function BulkReviewDialog({ open, status, items, reviewsApi = timekeeping
 }
 
 interface ReviewBatchesPanelProps {
-  reviewsApi: TimekeepingReviewsApi;
+  reviewsApi: Partial<Pick<TimekeepingReviewsApi, 'listBatches' | 'undoBatch'>>;
   refreshToken: number;
   onUndone: () => void;
 }
@@ -235,7 +260,7 @@ export function ReviewBatchesPanel({ reviewsApi, refreshToken, onUndone }: Revie
 
   const submitUndo = async (event: FormEvent) => {
     event.preventDefault();
-    if (!undoTarget || !undoReason.trim()) return;
+    if (!undoTarget || !undoReason.trim() || typeof reviewsApi.undoBatch !== 'function') return;
     setUndoSaving(true);
     setUndoError('');
     try {
@@ -363,7 +388,16 @@ export function ReviewBatchesPanel({ reviewsApi, refreshToken, onUndone }: Revie
 }
 
 /** Locked periods, locking a reviewed range, and the audited unlock. */
-export function PeriodLocksPanel({ onChanged }: { onChanged: () => void }) {
+export function PeriodLocksPanel({
+  audience = 'staff',
+  onChanged,
+  onDialogOpenChange,
+}: {
+  audience?: 'staff' | 'client';
+  onChanged: () => void;
+  onDialogOpenChange?: (open: boolean) => void;
+}) {
+  const locks = audience === 'client' ? clientTimekeepingPeriodLocksApi : timekeepingPeriodLocksApi;
   const [workspace, setWorkspace] = useState<TimekeepingPeriodLocksWorkspace | null>(null);
   const [hidden, setHidden] = useState(false);
   const [startsOn, setStartsOn] = useState('');
@@ -382,18 +416,22 @@ export function PeriodLocksPanel({ onChanged }: { onChanged: () => void }) {
   const load = useCallback(async () => {
     const seq = ++loadSeqRef.current;
     try {
-      const next = await timekeepingPeriodLocksApi.list();
-      if (seq === loadSeqRef.current) setWorkspace(next);
+      const next = await locks.list();
+      if (seq === loadSeqRef.current) setWorkspace(next && Array.isArray(next.locks) ? next : null);
     } catch (err) {
       if (seq === loadSeqRef.current && err instanceof ApiError && (err.status === 403 || err.status === 404)) setHidden(true);
     }
-  }, []);
+  }, [locks]);
 
   useEffect(() => {
     void load();
     // A load still in flight when the panel goes away must not set state.
     return () => { loadSeqRef.current += 1; };
   }, [load]);
+
+  useEffect(() => {
+    onDialogOpenChange?.(unlockTarget !== null);
+  }, [onDialogOpenChange, unlockTarget]);
 
   if (hidden || !workspace) return null;
 
@@ -403,7 +441,7 @@ export function PeriodLocksPanel({ onChanged }: { onChanged: () => void }) {
     setSaving(true);
     setError('');
     try {
-      await timekeepingPeriodLocksApi.lock({ action_key: lockKeyRef.current, starts_on: startsOn, ends_on: endsOn, reason: reason.trim() });
+      await locks.lock({ action_key: lockKeyRef.current, starts_on: startsOn, ends_on: endsOn, reason: reason.trim() });
       lockKeyRef.current = generateReviewActionKey('lock');
       setStartsOn('');
       setEndsOn('');
@@ -424,7 +462,7 @@ export function PeriodLocksPanel({ onChanged }: { onChanged: () => void }) {
     setSaving(true);
     setUnlockError('');
     try {
-      await timekeepingPeriodLocksApi.unlock(unlockTarget.id, { action_key: unlockKeyRef.current, reason: unlockReason.trim() });
+      await locks.unlock(unlockTarget.id, { action_key: unlockKeyRef.current, reason: unlockReason.trim() });
       setUnlockTarget(null);
       await load();
       onChanged();
@@ -436,25 +474,27 @@ export function PeriodLocksPanel({ onChanged }: { onChanged: () => void }) {
     }
   };
 
-  const active = workspace.locks.filter((lock) => lock.status === 'locked');
+  const active = (workspace.locks ?? []).filter((lock) => lock.status === 'locked');
   return (
-    <Card>
+    <Card className="min-w-0">
       <CardHeader>
         <CardTitle>Locked periods</CardTitle>
-        <p className="text-sm text-muted-foreground">
-          Only days that have ended can be locked, and not while someone is still clocked in. Time in a locked period can&apos;t be clocked, split, recorded, corrected or approved. An organization admin can still correct it here by acknowledging the lock, or unlock it with a reason.
+        <p className="text-sm text-neutral-600">
+          Lock past dates once shifts are checked so routine edits stop. {audience === 'client'
+            ? 'Give a reason to unlock a period or correct a locked shift. Both changes are recorded.'
+            : 'Only an organization admin can unlock a period or record an audited override inside it.'}
         </p>
       </CardHeader>
-      <CardContent className="space-y-3">
+      <CardContent className="min-w-0 space-y-3">
         {active.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No periods are locked.</p>
+          <p className="text-sm text-neutral-500">No periods are locked.</p>
         ) : (
           <ul className="divide-y text-sm" aria-label="Locked periods">
             {active.map((lock) => (
-              <li key={lock.id} className="flex items-center justify-between gap-2 py-2">
-                <span>
-                  <span className="font-medium">{lock.starts_on} to {lock.ends_on}</span>
-                  <span className="block text-xs text-muted-foreground">{lock.lock_reason} · Locked by {lock.locked_by}</span>
+              <li key={lock.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <span className="min-w-0">
+                  <span className="font-medium text-neutral-900">{lock.starts_on} to {lock.ends_on}</span>
+                  <span className="block break-words text-xs text-neutral-500">{lock.lock_reason} · Locked by {lock.locked_by}</span>
                 </span>
                 {workspace.can_unlock && (
                   <Button
@@ -477,21 +517,21 @@ export function PeriodLocksPanel({ onChanged }: { onChanged: () => void }) {
           </ul>
         )}
         {workspace.can_lock && (
-          <form className="grid gap-3 sm:grid-cols-4" onSubmit={(event) => void lockPeriod(event)}>
-            {error && <div className="sm:col-span-4"><Alert tone="error">{error}</Alert></div>}
-            <label className="space-y-1 text-sm">
-              <span>From</span>
-              <Input type="date" aria-label="Lock from" value={startsOn} onChange={(event) => setStartsOn(event.target.value)} />
+          <form className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-4" onSubmit={(event) => void lockPeriod(event)}>
+            {error && <div className="min-w-0 sm:col-span-4"><Alert tone="error">{error}</Alert></div>}
+            <label className="min-w-0 space-y-1 text-sm">
+              <span className="text-neutral-700">From</span>
+              <Input type="date" aria-label="Lock from" className="min-w-0 w-full max-w-full box-border" value={startsOn} onChange={(event) => setStartsOn(event.target.value)} />
             </label>
-            <label className="space-y-1 text-sm">
-              <span>Through</span>
-              <Input type="date" aria-label="Lock through" value={endsOn} onChange={(event) => setEndsOn(event.target.value)} />
+            <label className="min-w-0 space-y-1 text-sm">
+              <span className="text-neutral-700">Through</span>
+              <Input type="date" aria-label="Lock through" className="min-w-0 w-full max-w-full box-border" value={endsOn} onChange={(event) => setEndsOn(event.target.value)} />
             </label>
-            <label className="space-y-1 text-sm sm:col-span-2">
-              <span>Reason</span>
-              <Input aria-label="Lock reason" value={reason} maxLength={1000} onChange={(event) => setReason(event.target.value)} />
+            <label className="min-w-0 space-y-1 text-sm sm:col-span-2">
+              <span className="text-neutral-700">Reason</span>
+              <Input aria-label="Lock reason" className="min-w-0 w-full max-w-full box-border" value={reason} maxLength={1000} onChange={(event) => setReason(event.target.value)} />
             </label>
-            <div className="sm:col-span-4">
+            <div className="min-w-0 sm:col-span-4">
               <Button type="submit" variant="outline" disabled={saving || !startsOn || !endsOn || !reason.trim()}>Lock period</Button>
             </div>
           </form>

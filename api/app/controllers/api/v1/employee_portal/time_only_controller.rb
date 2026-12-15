@@ -8,8 +8,10 @@ module Api
       # link, and the route opens no pay, stub or staff data.
       class TimeOnlyController < BaseController
         include RecentVerification
+        include WorkSummaryResponses
 
         rescue_from Timekeeping::TimeOnly::Error, with: :render_time_only_error
+        rescue_from Timekeeping::WorkSummary::Error, with: :render_work_summary_error
         rescue_from Timekeeping::TimeOnly::AuthorizationError, with: :render_unavailable
         rescue_from Timekeeping::TimeOnly::SessionFencedError, with: :render_session_fenced
         rescue_from ModuleSwitch::Off, with: :render_unavailable
@@ -33,7 +35,35 @@ module Api
           render json: result.payload, status: result.status_code
         end
 
+        # GET /api/v1/employee/time_only/summary?period=2026-11-16..2026-11-29:
+        # the contributor's own entries on this grant for a pay period (p2.04).
+        def summary
+          service.authorize_read!
+          render_work_summary(work_summary)
+        end
+
+        # GET /api/v1/employee/time_only/summary/csv
+        def summary_csv
+          service.authorize_read!
+          send_work_summary(work_summary, "csv", audit: method(:audit_summary_download!))
+        end
+
+        # GET /api/v1/employee/time_only/summary/pdf
+        def summary_pdf
+          service.authorize_read!
+          send_work_summary(work_summary, "pdf", audit: method(:audit_summary_download!))
+        end
+
         private
+
+        def work_summary
+          Timekeeping::WorkSummary.for_time_only(grant: @time_only_grant, user: current_user)
+        end
+
+        def audit_summary_download!(action:, metadata:)
+          Timekeeping::TimeOnly.audit!(user: current_user, company: @time_only_grant.company, action: action, grant: @time_only_grant,
+            event_category: "employee_portal", metadata: metadata)
+        end
 
         # Takes the place of the link lookup in BaseController's callback chain,
         # so the grant is resolved before the company RLS scope is entered.

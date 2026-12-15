@@ -34,23 +34,25 @@ class StatementYtdFigures
     pay_date = period.pay_date || Date.current
     employee_ids = items.map(&:employee_id).uniq
     balances = opening_balances(company.id, employee_ids, pay_date)
-    prior = prior_rows(company, employee_ids, period, pay_date)
-    decisions = PayrollBridgeOverlap.new(company_id: company.id, year: pay_date.year, employee_ids: employee_ids)
-      .resolved.group_by { |overlap| overlap.payroll_item.id }
+    prior = prior_items(company, employee_ids, period, pay_date)
+    # An overlap decision only applies to its matching opening balance.
+    # Without one, every earlier reportable check counts.
+    if balances.empty?
+      decisions = {}
+      totals = grouped_totals(prior)
+    else
+      decisions = PayrollBridgeOverlap.new(company_id: company.id, year: pay_date.year, employee_ids: employee_ids)
+        .resolved.group_by { |overlap| overlap.payroll_item.id }
+      totals = reviewed_totals(prior, balances, decisions)
+    end
 
     items.each do |item|
       balance = balances[item.employee_id]
-      counted = ->(id, row_pay_date) do
-        PayrollStatementYtdSources.counts_item?(pay_date: row_pay_date, balance: balance, decisions: decisions.fetch(id, []))
-      end
       opening = balance&.ytd_aggregate_totals || {}
-      sums = FIELDS.to_h { |key, field| [ key, opening.fetch(field, 0).to_d ] }
-      prior.fetch(item.employee_id, []).each do |row|
-        next unless counted.call(row[:id], row[:pay_date])
-
-        FIELDS.each_key { |key| sums[key] += row.fetch(key) }
-      end
-      if item.payroll_included? && period.correction_status.in?([ nil, "correction" ]) && counted.call(item.id, pay_date)
+      earlier = totals.fetch(item.employee_id, {})
+      sums = FIELDS.to_h { |key, field| [ key, opening.fetch(field, 0).to_d + earlier.fetch(key, 0).to_d ] }
+      if item.payroll_included? && period.correction_status.in?([ nil, "correction" ]) &&
+          PayrollStatementYtdSources.counts_item?(pay_date: pay_date, balance: balance, decisions: decisions.fetch(item.id, []))
         FIELDS.each { |key, field| sums[key] += item.public_send(field).to_d }
       end
       sums[:gross] -= balance.non_taxable_pay.to_d if balance
@@ -69,13 +71,28 @@ class StatementYtdFigures
   end
 
   # PayrollStatementYtdSources#items before the current paycheck, per employee.
-  def prior_rows(company, employee_ids, period, pay_date)
+  def prior_items(company, employee_ids, period, pay_date)
     periods = PayPeriod.reportable_for_company(company).where(pay_date: Date.new(pay_date.year, 1, 1)..pay_date)
       .where("pay_date < :pay_date OR (pay_date = :pay_date AND id < :period_id)", pay_date: pay_date, period_id: period.id)
-    PayrollItem.financially_reportable.reportable.joins(:pay_period)
+    PayrollItem.financially_reportable.reportable
       .where(company_id: company.id, employee_id: employee_ids, pay_period_id: periods.select(:id))
-      .pluck(:id, :employee_id, "pay_periods.pay_date", *FIELDS.values)
-      .map { |id, employee_id, row_pay_date, *amounts| { id: id, employee_id: employee_id, pay_date: row_pay_date, **FIELDS.keys.zip(amounts.map(&:to_d)).to_h } }
-      .group_by { |row| row[:employee_id] }
+  end
+
+  def grouped_totals(prior)
+    sums = FIELDS.values.map { |field| PayrollItem.arel_table[field].sum }
+    prior.group(:employee_id).pluck(:employee_id, *sums).to_h do |id, *amounts|
+      [ id, FIELDS.keys.zip(amounts).to_h ]
+    end
+  end
+
+  def reviewed_totals(prior, balances, decisions)
+    totals = {}
+    prior.joins(:pay_period).pluck(:id, :employee_id, "pay_periods.pay_date", *FIELDS.values).each do |id, employee_id, date, *amounts|
+      next unless PayrollStatementYtdSources.counts_item?(pay_date: date, balance: balances[employee_id], decisions: decisions.fetch(id, []))
+
+      sums = totals[employee_id] ||= Hash.new(0.to_d)
+      FIELDS.each_key.with_index { |key, i| sums[key] += amounts[i].to_d }
+    end
+    totals
   end
 end

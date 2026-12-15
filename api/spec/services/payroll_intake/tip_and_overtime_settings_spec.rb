@@ -602,7 +602,7 @@ RSpec.describe "Track C B7: per-company tip and overtime intake settings" do
       )
       daily_row = daily_result.fetch(:rows).sole
       expect(daily_row[:warnings].pluck(:code)).to include("single_week_exceeds_40_hours")
-      expect(OperatingProfileCatalog.find("overtime.mode").effect).to include("total_as_regular_warn_over_80 cannot detect weekly overtime")
+      expect(OperatingProfileCatalog.find("overtime.mode").effect).to include("Total as regular (warn over 80 hours) cannot detect weekly overtime when a biweekly total is 80 hours or less")
     end
 
     it "warns when explicit zero overtime accompanies above-threshold hours, while keeping positive overtime splits clear" do

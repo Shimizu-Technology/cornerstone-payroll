@@ -12,10 +12,15 @@ module Timekeeping
     module_function
 
     # The earliest instant the shift can close: after its clock-in, the start
-    # of an open break and the end of every completed break.
+    # of an open break, the end of every completed break and its latest work
+    # category switch (p3.02), so no recorded switch falls after the close.
     def earliest_close_at(shift)
       breaks = shift.breaks.where(company_id: shift.company_id).to_a
-      [ shift.clocked_in_at, *breaks.map(&:started_at), *breaks.filter_map(&:ended_at) ].max
+      [ shift.clocked_in_at, *breaks.map(&:started_at), *breaks.filter_map(&:ended_at), latest_switch_at(shift) ].compact.max
+    end
+
+    def latest_switch_at(shift)
+      TimekeepingWorkCategorySwitch.where(company_id: shift.company_id, shift_id: shift.id).maximum(:switched_at)
     end
 
     # Another shift of the worker's in [clocked_in_at, clocked_out_at), raw or
@@ -30,6 +35,7 @@ module Timekeeping
       active_break = shift.breaks.where(company_id: shift.company_id).active.lock("FOR UPDATE").first
       if active_break
         comp = TimekeepingBreak.evaluate_compensation(
+          minimum_unpaid_meal_seconds: active_break.minimum_unpaid_meal_seconds,
           break_type: active_break.break_type, started_at: active_break.started_at, ended_at: clocked_out_at, fully_relieved: nil
         )
         active_break.update!(

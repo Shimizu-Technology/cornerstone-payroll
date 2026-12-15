@@ -44,6 +44,20 @@ RSpec.describe EmployeeLinks::SessionFence do
     expect(described_class.fenced_for_locked_user?(supervisor, verified_session: verified)).to be(true)
   end
 
+  it "fences a tax_only login on the employee app, PhoneClock, and TimeOnly too" do
+    tax_staff = build(:user, role: :tax_only, organization: build(:organization), company: nil, clerk_id: "user_riley", deactivated_at: closed_at)
+    allow(clerk).to receive(:fetch_session).with("sess_now")
+      .and_return(session(closed_at - 1.minute))
+
+    expect(described_class.fenced?(tax_staff, payload, clerk: clerk)).to be(true)
+
+    verified = SharedIdentity::SessionFence::Evaluation.new(
+      fenced: false, user_id: tax_staff.id, deactivated_at: closed_at,
+      session_created_at: closed_at - 1.minute, session_id: "sess_now"
+    )
+    expect(described_class.fenced_for_locked_user?(tax_staff, verified_session: verified)).to be(true)
+  end
+
   describe "the clock-skew allowance" do
     let(:allowance) { described_class::SESSION_SKEW_ALLOWANCE }
 

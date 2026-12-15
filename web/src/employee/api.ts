@@ -15,16 +15,18 @@ import {
   type TimeOnlyEntry, type TimeOnlyState, type WorkspaceDestinations,
 } from './time-only-contracts';
 import { parseWorkLinesState, parseWorkLog, type SavedWorkLog, type WorkLinesState } from './work-lines-contracts';
+import { parseWorkSummary, type WorkSummaryState } from './work-summary-contracts';
 import { parseClockCategorySwitchResult, type ClockCategorySwitchResult } from './clock-rules-contracts';
 import type { WorkLineInput } from '@/lib/work-lines';
 import {
   parseWorkerScheduleState,
   type WorkerScheduleState,
 } from './schedule-contracts';
+import { parseWorkerLeaveRequest, parseWorkerLeaveState, type LeaveRequestInput, type WorkerLeaveRequest, type WorkerLeaveState } from './leave-contracts';
 import {
-  accessDay, addressBody, identityBody, isoDate, parseActivation, parseClockActionResult, parseClockState, parseContext, parseDeliveryConsents, parseHelpContacts, parseJob,
+  accessDay, addressBody, identityBody, isoDate, locationBody, parseActivation, parseClockActionResult, parseClockState, parseContext, parseDeliveryConsents, parseHelpContacts, parseJob,
   parseProfile, parseStatementDetail, parseStatementPage, parseTaxForms, parseW2GuAccessProof, verificationIdFrom,
-  type ActivationOutcome, type Address, type ClockBreakType, type ClockExceptionType, type ClockRecoveryKind,
+  type ActivationOutcome, type Address, type ClockBreakType, type ClockExceptionType, type ClockLocationReading, type ClockRecoveryKind,
   type ClockRecoverySource, type DeliveryConsentKind, type DeliveryConsentsState, type EmployeeContextInfo,
   type EmployeeJob, type EmployeeProfile, type HelpContact, type IdentityCheck, type PhoneClockActionResult, type PhoneClockState,
   type StatementDetail, type StatementPage, type TaxForm, type W2GuAccessProofChallenge,
@@ -44,7 +46,7 @@ export type EmployeeApiErrorKind =
   | 'not_found' | 'resource_not_found' | 'unauthorized' | 'rate_limited' | 'offline' | 'network' | 'server' | 'invalid' | 'conflict'
   | 'mfa_enrollment_required' | 'mfa_required' | 'employee_app_unavailable'
   | 'email_code_daily_limit' | 'emergency_contact_limit' | 'personal_email_required' | 'address_on_file_changed'
-  | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated'
+  | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated' | 'terms_acceptance_required'
   | 'email_mismatch' | 'code_retired'
   | 'already_clocked_in' | 'not_clocked_in' | 'shift_on_break' | 'shift_mismatch' | 'overlapping_shift'
   | 'already_on_break' | 'not_on_break' | 'break_mismatch' | 'overlapping_break'
@@ -58,12 +60,15 @@ export type EmployeeApiErrorKind =
   | 'assignment_changed' | 'site_not_assigned' | 'site_archived'
   | 'work_category_not_assigned' | 'work_category_archived' | 'no_active_assignment'
   | 'incomplete_work_choice'
+  | 'clock_in_too_early' | 'scheduled_shift_ended'
+  | 'leave_overlap' | 'leave_request_changed' | 'leave_request_not_cancellable' | 'undo_cancel_unavailable'
+  | 'other_description_required' | 'leave_too_long' | 'employee_terminated'
   | 'work_choice_retired' | 'work_choice_merged' | 'work_choices_unavailable'
   | 'invalid_work_choice' | 'client_required' | 'category_required_for_task' | 'category_not_for_client'
   | 'invalid_minutes' | 'invalid_description' | 'time_entry_key_reused'
   | 'work_details_required' | 'invalid_service_period' | 'invalid_lines' | 'split_total_mismatch' | 'session_too_old'
   | 'session_too_short' | 'work_lines_unavailable' | 'shift_already_split' | 'shift_not_completed' | 'work_log_key_reused'
-  | 'clock_in_too_early' | 'scheduled_shift_ended'
+  | 'location_outside_site' | 'location_refused' | 'location_unavailable' | 'invalid_location' | 'location_rules_off'
   | 'schedule_required' | 'on_break' | 'segment_too_short' | 'same_work_category' | 'too_many_switches' | 'period_locked';
 
 /** Work line refusals whose body says which line and what it needs (p2.03). */
@@ -214,6 +219,10 @@ export function errorForStatus(
     || code === 'work_category_archived'
     || code === 'no_active_assignment'
     || code === 'incomplete_work_choice'
+    || code === 'undo_cancel_unavailable'
+    || code === 'other_description_required'
+    || code === 'leave_too_long'
+    || code === 'employee_terminated'
     || code === 'invalid_work_choice'
     || code === 'client_required'
     || code === 'category_required_for_task'
@@ -226,6 +235,8 @@ export function errorForStatus(
     || code === 'split_total_mismatch'
     || code === 'session_too_old'
     || code === 'session_too_short'
+    || code === 'invalid_location'
+    || code === 'location_rules_off'
     || code === 'segment_too_short'
     || code === 'same_work_category'
     || code === 'too_many_switches'
@@ -235,6 +246,7 @@ export function errorForStatus(
   if (status === 429) return new EmployeeApiError('rate_limited', status, retryAfter(retryAfterHeader));
   if (status === 409 && (
     code === 'terms_updated'
+    || code === 'terms_acceptance_required'
     || code === 'address_on_file_changed'
     || code === 'already_clocked_in'
     || code === 'not_clocked_in'
@@ -260,6 +272,11 @@ export function errorForStatus(
     || code === 'work_date_not_covered_by_shift'
     || code === 'clock_action_key_reused'
     || code === 'assignment_changed'
+    || code === 'clock_in_too_early'
+    || code === 'scheduled_shift_ended'
+    || code === 'leave_overlap'
+    || code === 'leave_request_changed'
+    || code === 'leave_request_not_cancellable'
     || code === 'work_choice_retired'
     || code === 'work_choice_merged'
     || code === 'work_choices_unavailable'
@@ -268,8 +285,9 @@ export function errorForStatus(
     || code === 'shift_already_split'
     || code === 'shift_not_completed'
     || code === 'work_log_key_reused'
-    || code === 'clock_in_too_early'
-    || code === 'scheduled_shift_ended'
+    || code === 'location_outside_site'
+    || code === 'location_refused'
+    || code === 'location_unavailable'
     || code === 'schedule_required'
     || code === 'on_break'
     || code === 'period_locked'
@@ -367,6 +385,12 @@ function statementsQuery(year: number | null, page: number): string {
   const query = new URLSearchParams({ page: String(page) });
   if (year) query.set('year', String(year));
   return query.toString();
+}
+
+function leaveResult(data: unknown): WorkerLeaveRequest {
+  const parsed = parseWorkerLeaveRequest(record(data)?.leave_request);
+  if (!parsed) throw new EmployeeApiError('server');
+  return parsed;
 }
 
 function pathId(value: string): string {
@@ -469,6 +493,23 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     const data = await request<T>(path, options);
     if (!data || typeof data !== 'object') throw new EmployeeApiError('server');
     return data;
+  }
+
+  /** The pay-period work summary path, with the chosen period (or none for the current one). */
+  function summaryPath(path: string, period: string | null): string {
+    return period ? `${path}?${new URLSearchParams({ period }).toString()}` : path;
+  }
+
+  async function summary(path: string, options: RequestOptions): Promise<WorkSummaryState> {
+    const parsed = parseWorkSummary(await request<unknown>(path, options));
+    if (!parsed) throw new EmployeeApiError('server');
+    return parsed;
+  }
+
+  /** A work summary CSV or PDF, held only in memory as a Blob. */
+  async function summaryFile(path: string, format: WorkSummaryFormat, options: RequestOptions): Promise<Blob> {
+    const response = await send(employeeUrl(base, path), options, format === 'csv' ? 'text/csv' : 'application/pdf');
+    return response.blob();
   }
 
   /** A PDF, held only in memory as a Blob. */
@@ -633,6 +674,31 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       if (!parsed) throw new EmployeeApiError('server');
       return { workLog: parsed, replayed: response.headers.get('X-Idempotent-Replay') === 'true' };
     },
+    /** The worker's own hours for a pay period by client, category and task (p2.04). */
+    workSummary(linkId: string, period: string | null, signal?: AbortSignal): Promise<WorkSummaryState> {
+      return summary(summaryPath('/employee/work_summary', period), { linkId, signal });
+    },
+    workSummaryFile(linkId: string, period: string, format: WorkSummaryFormat): Promise<Blob> {
+      return summaryFile(summaryPath(`/employee/work_summary/${format}`, period), format, { linkId });
+    },
+    /** A time-only contributor's own entries on this grant for a pay period (p2.04). */
+    timeOnlySummary(grantId: string, period: string | null, signal?: AbortSignal): Promise<WorkSummaryState> {
+      return summary(summaryPath('/employee/time_only/summary', period), { timeOnlyGrantId: grantId, signal });
+    },
+    timeOnlySummaryFile(grantId: string, period: string, format: WorkSummaryFormat): Promise<Blob> {
+      return summaryFile(summaryPath(`/employee/time_only/summary/${format}`, period), format, { timeOnlyGrantId: grantId });
+    },
+    /** #879: null while the employer's cutoff notices are off or nothing is due yet. */
+    async cutoffNotice(linkId: string, signal?: AbortSignal): Promise<PhoneCutoffNotice | null> {
+      const data = await request<{ cutoff_notice?: unknown }>('/employee/clock/cutoff_notice', { linkId, signal });
+      return parseCutoffNotice(data?.cutoff_notice);
+    },
+    async acknowledgeCutoffNotice(linkId: string, notice: Pick<PhoneCutoffNotice, 'noticeId' | 'stage'>): Promise<PhoneCutoffNotice | null> {
+      const data = await request<{ cutoff_notice?: unknown }>('/employee/clock/cutoff_notice/acknowledge', {
+        linkId, method: 'POST', body: { notice_id: notice.noticeId, stage: notice.stage },
+      });
+      return parseCutoffNotice(data?.cutoff_notice);
+    },
     async clockStatus(linkId: string, signal?: AbortSignal): Promise<PhoneClockState> {
       const parsed = parseClockState(await request<unknown>('/employee/clock', { linkId, signal }));
       if (!parsed) throw new EmployeeApiError('server');
@@ -643,6 +709,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       actionKey: string,
       workChoice?: { siteId?: string | null; workCategoryId?: string | null; assignmentVersion?: number | null },
       practiceChoice?: { clientId: string; categoryId?: string | null; taskId?: string | null },
+      location?: ClockLocationReading | null,
     ): Promise<PhoneClockActionResult> {
       const body: Record<string, unknown> = { action_key: actionKey };
       if (practiceChoice?.clientId) {
@@ -652,6 +719,7 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
           ...(practiceChoice.taskId ? { task_id: practiceChoice.taskId } : {}),
         };
       }
+      if (location) body.location = locationBody(location);
       if (workChoice?.siteId) body.site_id = workChoice.siteId;
       if (workChoice?.workCategoryId) body.work_category_id = workChoice.workCategoryId;
       if (workChoice?.assignmentVersion !== undefined && workChoice?.assignmentVersion !== null) {
@@ -864,6 +932,36 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       if (!parsed) throw new EmployeeApiError('server');
       return parsed;
     },
+    async leaveRequests(linkId: string, signal?: AbortSignal): Promise<WorkerLeaveState> {
+      const parsed = parseWorkerLeaveState(await request<unknown>('/employee/leave_requests', { linkId, signal }));
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async requestLeave(linkId: string, input: LeaveRequestInput): Promise<WorkerLeaveRequest> {
+      const body: Record<string, unknown> = {
+        leave_type: input.leaveType,
+        start_date: input.startDate,
+        end_date: input.endDate,
+        partial_day: input.partialDay,
+      };
+      if (input.leaveType === 'other') body.other_description = input.otherDescription.trim();
+      if (input.note.trim()) body.note = input.note.trim();
+      if (input.partialDay) {
+        body.start_time_minutes = input.startTimeMinutes;
+        body.end_time_minutes = input.endTimeMinutes;
+      }
+      return leaveResult(await request<unknown>('/employee/leave_requests', { linkId, method: 'POST', body }));
+    },
+    async cancelLeave(linkId: string, requestId: string, expectedVersion: number): Promise<WorkerLeaveRequest> {
+      return leaveResult(await request<unknown>('/employee/leave_requests/cancel', {
+        linkId, method: 'POST', body: { id: pathId(requestId), expected_version: expectedVersion },
+      }));
+    },
+    async undoCancelLeave(linkId: string, requestId: string, expectedVersion: number): Promise<WorkerLeaveRequest> {
+      return leaveResult(await request<unknown>('/employee/leave_requests/undo_cancel', {
+        linkId, method: 'POST', body: { id: pathId(requestId), expected_version: expectedVersion },
+      }));
+    },
     async startW2GuAccessProof(linkId: string): Promise<W2GuAccessProofChallenge> {
       const challenge = parseW2GuAccessProof(await request<unknown>('/employee/delivery_consents/w2gu_access_proof/pdf', { linkId, method: 'POST' }));
       if (!challenge) throw new EmployeeApiError('server');
@@ -893,6 +991,10 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       return parseDeliveryConsents(await request<unknown>('/employee/delivery_consents/withdraw', { linkId, method: 'POST', body: { kind } }));
     },
     /** Records "keep paper" as the answer; delivery doesn't change. */
+    /** Agree to the Terms and Privacy Notice now in effect. A 409 terms_updated means a newer version took effect. */
+    async acceptTerms(linkId: string, termsVersion: string): Promise<void> {
+      await request<unknown>('/employee/terms_acceptance', { linkId, method: 'POST', body: { terms_version: termsVersion } });
+    },
     async keepPaperDelivery(linkId: string, kind: DeliveryConsentKind): Promise<DeliveryConsentsState> {
       return parseDeliveryConsents(await request<unknown>('/employee/delivery_consents/keep_paper', { linkId, method: 'POST', body: { kind } }));
     },
@@ -930,6 +1032,8 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
 }
 
 export type EmployeeApi = ReturnType<typeof createEmployeeApi>;
+
+export type WorkSummaryFormat = 'csv' | 'pdf';
 
 /** What the signed-in shell shows when it can't open the employee's pay. */
 export type EmployeeProblem = 'unavailable' | 'unlinked' | 'ended' | 'signed_out' | 'rate_limited' | 'offline' | 'network' | 'error' | 'mfa_setup' | 'mfa_required' | 'employee_app_unavailable';
@@ -981,4 +1085,31 @@ export function chooseLink(links: EmployeeLink[], today: string, tenantSlug: str
   if (chosen) return chosen;
   if (!tenantSlug && usable.length > 1) return 'choose';
   return usable[0];
+}
+
+/** The employer's active timekeeping cutoff notice (#879). Dates only. */
+export interface PhoneCutoffNotice {
+  noticeId: string;
+  stage: '24h' | '4h' | 'locked';
+  cutoffAt: string;
+  timeZone: string;
+  period: { startDate: string; endDate: string };
+  acknowledged: boolean;
+}
+
+export function parseCutoffNotice(raw: unknown): PhoneCutoffNotice | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Record<string, unknown>;
+  const period = value.period && typeof value.period === 'object' ? value.period as Record<string, unknown> : null;
+  if (typeof value.notice_id !== 'string' || typeof value.cutoff_at !== 'string' || typeof value.time_zone !== 'string') return null;
+  if (value.stage !== '24h' && value.stage !== '4h' && value.stage !== 'locked') return null;
+  if (!period || typeof period.start_date !== 'string' || typeof period.end_date !== 'string') return null;
+  return {
+    noticeId: value.notice_id,
+    stage: value.stage,
+    cutoffAt: value.cutoff_at,
+    timeZone: value.time_zone,
+    period: { startDate: period.start_date, endDate: period.end_date },
+    acknowledged: value.acknowledged === true,
+  };
 }

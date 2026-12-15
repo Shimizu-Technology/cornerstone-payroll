@@ -61,6 +61,7 @@ class PayrollSubmissionPeriod < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
   validates :source, inclusion: { in: %w[pay_period schedule] }
   validate :end_after_start
+  validate :firm_deadline_overrides_ordered
   validate :related_records_share_company
 
   def self.ref_for(start_date, end_date)
@@ -165,6 +166,21 @@ class PayrollSubmissionPeriod < ApplicationRecord
     # corrected source files while that linked live run is still open.
     event.to_s == "submit" && status == "paid" && pay_period &&
       pay_period.correction_status != "voided" && !pay_period.client_finished?
+  end
+
+  # C-01: end_date <= files_due_on <= approval_due_on <= pay_date.
+  def firm_deadline_overrides_ordered
+    return if end_date.blank?
+
+    { "Files due" => files_due_on, "Approve by" => approval_due_on }.each do |label, date|
+      next if date.nil?
+
+      errors.add(:base, "#{label} can't be before the period ends") if date < end_date
+      errors.add(:base, "#{label} can't be after the pay date") if pay_date && date > pay_date
+    end
+    if files_due_on && approval_due_on && files_due_on > approval_due_on
+      errors.add(:base, "Approve by can't be before files are due")
+    end
   end
 
   def end_after_start

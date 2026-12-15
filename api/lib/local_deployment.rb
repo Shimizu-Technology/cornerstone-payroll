@@ -22,6 +22,9 @@ module LocalDeployment
   REMOTE_CREDENTIALS = %w[
     RESEND_API_KEY R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_PUBLIC_URL R2_ENDPOINT
     BACKUP_S3_BUCKET BACKUP_S3_ACCESS_KEY_ID BACKUP_S3_SECRET_ACCESS_KEY BACKUP_S3_ENDPOINT
+    TAX_DOCUMENTS_BUCKET TAX_QUARANTINE_BUCKET TAX_STORAGE_ACCESS_KEY_ID TAX_STORAGE_SECRET_ACCESS_KEY TAX_STORAGE_ENDPOINT
+    TAX_BACKUP_S3_BUCKET TAX_BACKUP_S3_ACCESS_KEY_ID TAX_BACKUP_S3_SECRET_ACCESS_KEY TAX_BACKUP_S3_ENDPOINT
+    UPLOAD_SCAN_BUCKET UPLOAD_SCAN_ACCESS_KEY_ID UPLOAD_SCAN_SECRET_ACCESS_KEY UPLOAD_SCAN_ENDPOINT UPLOAD_SCAN_CLAMAV_HOST
     AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY OPENROUTER_API_KEY CST_INGEST_URL CST_API_TOKEN CST_SHARED_SECRET
     WORKOS_API_KEY WORKOS_CLIENT_ID
   ].freeze
@@ -54,6 +57,10 @@ module LocalDeployment
     fail!("DEPLOYMENT_ENV=local is refused with live keys (#{live.join(', ')})") if live.any?
     remote = REMOTE_CREDENTIALS.select { |name| env[name].to_s.strip != "" }
     fail!("Remove #{remote.join(', ')} for DEPLOYMENT_ENV=local") if remote.any?
+    scanner = env["UPLOAD_SCANNER"].to_s.strip.downcase
+    unless scanner.empty? || scanner == "noop"
+      fail!("Remove UPLOAD_SCANNER or set UPLOAD_SCANNER=noop for DEPLOYMENT_ENV=local")
+    end
 
     fail!("DEPLOYMENT_ENV=local requires AUTH_ENABLED=true") unless env.fetch("AUTH_ENABLED", "true") == "true"
     fail!("DEPLOYMENT_ENV=local requires CLERK_SECRET_KEY (sk_test_)") unless env["CLERK_SECRET_KEY"].to_s.start_with?("sk_test_")

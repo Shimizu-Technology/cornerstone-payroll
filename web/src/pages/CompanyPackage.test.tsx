@@ -64,7 +64,7 @@ const catalog: PlatformCatalog = {
       { key: 'core.payroll', scope: 'company', label: 'Core Payroll', kind: 'base', description: 'Payroll engine and filings.', always_entitled: true, placeholder: false, requires: [], implies: [], surfaces: [], switch_keys: [] },
       { key: 'company.portals_and_hr', scope: 'company', label: 'Portals & HR', kind: 'tier', description: 'Client Portal, Employee App, and HR tools.', always_entitled: false, placeholder: false, requires: [], implies: [], surfaces: [], switch_keys: ['hr.checklists'] },
       { key: 'company.timekeeping', scope: 'company', label: 'Timekeeping', kind: 'tier', description: 'Phone clock and kiosk.', always_entitled: false, placeholder: false, requires: [], implies: [], surfaces: [], switch_keys: [] },
-      { key: 'company.certified_payroll', scope: 'company', label: 'Certified Payroll', kind: 'addon', description: 'Reserved.', always_entitled: false, placeholder: true, requires: [], implies: [], surfaces: [], switch_keys: [] },
+      { key: 'company.certified_payroll', scope: 'company', label: 'Certified Payroll', kind: 'addon', description: 'Prevailing-wage projects and weekly certified payroll reports.', always_entitled: false, placeholder: false, requires: [], implies: [], surfaces: [], switch_keys: ['payroll.certified_payroll'] },
     ],
     switches: [],
   },
@@ -408,6 +408,9 @@ describe('CompanyPackage changes by a platform admin', () => {
     api.sendCompanyWithToken.mockResolvedValue(Response.json({ ...portals, plan_key: 'workforce_suite', conflicts: noConflicts }));
     renderPackage('/companies/7/package?tab=change');
     const form = within(await screen.findByRole('form', { name: 'Change package' }));
+    // The catalog's placeholder flag drives the add-on card; Certified Payroll is a real add-on.
+    expect(form.getByRole('checkbox', { name: 'Certified Payroll' })).toBeTruthy();
+    expect(form.queryByText('Reserved. No features use it yet.')).toBeNull();
     await user.type(form.getByLabelText('Reason for this change'), 'Adding timekeeping');
     await user.click(form.getByRole('radio', { name: /^Workforce Suite/ }));
     await user.click(form.getByRole('button', { name: 'Save package' }));

@@ -223,4 +223,74 @@ RSpec.describe "Work lines concurrency", :postgres_concurrency do
     expect(outcome(submitter)).to eq("work_details_required")
     expect(TenantScope.with_company(@company.id) { TimekeepingWorkLog.count }).to eq(0)
   end
+
+  # A reviewer's correction racing an export being saved: the export holds its
+  # lock until it commits, the correction waits at the exported-time check and
+  # then sees the export, so it can't slip through unconfirmed.
+  describe "a correction racing an export" do
+    let(:guam) { Time.find_zone!("Pacific/Guam") }
+
+    before do
+      TenantScope.with_company(@company.id) do
+        subject = TimekeepingClockSubject.find_by!(company_id: @company.id, employee_id: @employee.id)
+        group_id = TimekeepingWorkerAssignment.active.find_by!(company_id: @company.id, clock_subject_id: subject.id).review_group_id
+        TimekeepingReviewGroupReviewer.create!(company: @company, review_group_id: group_id, user: @admin, status: "active", assigned_by_user: @admin,
+          assigned_at: 3.days.ago)
+        activation = CompanyModuleSwitch.open.find_by!(company_id: @company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
+        in_at = guam.local(today.year, today.month, today.day, 0, 5)
+        out_at = in_at + 2.hours
+        @shift = TimekeepingShift.create!(
+          company: @company, clock_subject: subject, module_switch: activation, status: "completed", entry_source: "phone",
+          clocked_in_at: in_at.utc, clocked_out_at: out_at.utc, clock_in_work_date: today, clock_out_work_date: today,
+          workweek_started_on: today - today.wday, timezone: "Pacific/Guam", worked_seconds: 7200
+        )
+      end
+    end
+
+    def correct(acknowledged)
+      Timekeeping::WorkLines::Review.new.correct_shift!(
+        company: @company, actor: @admin, shift_id: @shift.id.to_s, reason: "Client confirmed", action_key: "race-#{SecureRandom.hex(3)}", expected_version: 0,
+        lines: [ { "minutes" => 120, "client_id" => @client_id.to_s, "category_id" => practice_choice(@company, "category", 10).id.to_s } ],
+        export_acknowledged: acknowledged
+      )
+    rescue Timekeeping::HoursReport::Error => error
+      error.code
+    end
+
+    it "makes the correction wait for the export, then asks for the confirmation" do
+      holding = Queue.new
+      release = Queue.new
+      allow(AuditLog).to receive(:record!).and_wrap_original do |original, **kwargs|
+        result = original.call(**kwargs)
+        if kwargs[:action] == "timekeeping_hours_report_exported"
+          holding << pg_pid
+          pop(release)
+        end
+        result
+      end
+
+      exporter = worker do
+        Timekeeping::HoursReport::Workspace.new(company: @company, actor: @admin).create_export!(kind: "detail_csv", from: today.iso8601, to: today.iso8601)
+      end
+      exporter_pid = pop(holding)
+      corrector_pid = Queue.new
+      corrector = worker do
+        corrector_pid << pg_pid
+        correct(false)
+      end
+      wait_until_blocked(pop(corrector_pid), exporter_pid)
+      release << true
+
+      expect(outcome(exporter).dig("export", "reference")).to start_with("HR-")
+      expect(outcome(corrector)).to eq("export_acknowledgement_required")
+      expect(TenantScope.with_company(@company.id) { TimekeepingWorkLog.where(shift_id: @shift.id).count }).to eq(0)
+    end
+
+    it "lets a correction that finished first stand, and an export saved after it is current" do
+      result = worker { correct(false) }
+      expect(outcome(result)).to be_a(Timekeeping::WorkLines::Review::Result)
+      saved = worker { Timekeeping::HoursReport::Workspace.new(company: @company, actor: @admin).create_export!(kind: "detail_csv", from: today.iso8601, to: today.iso8601) }
+      expect(outcome(saved).dig("export", "status", "stale")).to be(false)
+    end
+  end
 end

@@ -68,6 +68,7 @@ RSpec.describe "Track B demo company negative security gates", type: :request do
     # request exercises real X-Company-Id resolution.
     allow_any_instance_of(ApplicationController).to receive(:current_user) { User.find(super_admin.id) }
     allow_any_instance_of(ApplicationController).to receive(:current_user_id).and_return(super_admin.id)
+    allow(MfaPolicy).to receive(:recently_verified_second_factor?).and_return(true)
   end
 
   def headers_for(company, extra = {})

@@ -18,10 +18,10 @@ module WorkspaceDestinations
   end
 
   # The destination may be the only origin where the link opens (for a demo),
-  # so this looks past the current request's origin. With several employers,
-  # the preferred company's entrance when it is one of them (#874).
-  def employee_app_url(user, preferred_company_id: nil)
-    EmployeeLinks::AppUrl.origin_for_login(user, preferred_company_id: preferred_company_id)
+  # so this looks past the current request's origin.
+  def employee_app_url(user)
+    companies = EmployeeLinks::AppUrl.employee_companies_for_login(user)
+    EmployeeLinks::AppUrl.origin_for(companies.first) if companies.one?
   end
 
   # Time entry lives in the employee app of the granting company. Like the

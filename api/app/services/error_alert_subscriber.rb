@@ -62,7 +62,7 @@ class ErrorAlertSubscriber
       environment = extract_environment
       release_sha = extract_release_sha
       request_id = extract_request_id(context)
-      scrubbed_message = ErrorAlertScrubber.scrub(error.message)
+      scrubbed_message = scrub_message(error)
       occurred_at = @now.call.utc.iso8601
 
       payload = {
@@ -92,6 +92,15 @@ class ErrorAlertSubscriber
   end
 
   private
+
+  # Scrubbing must never suppress an alert: on any scrubber error the email
+  # still goes out, without the message.
+  def scrub_message(error)
+    ErrorAlertScrubber.scrub(error.message, db_error: SensitiveTextPatterns.db_error_in_chain?(error))
+  rescue StandardError => e
+    Rails.logger.error("[ErrorAlert] Scrubber failed: #{e.class}")
+    ErrorAlertScrubber::SCRUBBER_ERROR_MESSAGE
+  end
 
   def parse_recipients
     @env["ERROR_ALERT_RECIPIENTS"].to_s

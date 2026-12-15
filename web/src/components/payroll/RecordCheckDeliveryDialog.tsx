@@ -1,4 +1,5 @@
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useRunWithFeedback } from '@/components/ui/run-with-feedback';
 import { useState } from 'react';
 import { checksApi } from '@/services/api';
 import type { CheckItem } from '@/types';
@@ -23,25 +24,22 @@ export function RecordCheckDeliveryDialog({ item, readOnly = false, onClose, onC
   const [attested, setAttested] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const run = useRunWithFeedback();
 
   const submit = async (): Promise<void> => {
     if (readOnly) return;
     setSaving(true);
     setError(null);
-    try {
-      await checksApi.markDelivered(item.id, {
-        delivered_on: deliveredOn,
-        delivery_method: deliveryMethod,
-        attestation: attested,
-        evidence_reference: evidenceReference.trim() || undefined,
-        note: note.trim() || undefined,
-      });
-      await onComplete();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not record check delivery.');
-    } finally {
-      setSaving(false);
-    }
+    // The dialog keeps its own error line; a failed reload after saving is a warning.
+    const outcome = await run(() => checksApi.markDelivered(item.id, {
+      delivered_on: deliveredOn,
+      delivery_method: deliveryMethod,
+      attestation: attested,
+      evidence_reference: evidenceReference.trim() || undefined,
+      note: note.trim() || undefined,
+    }), { success: 'Check delivery recorded.', error: 'Could not record check delivery.', silent: () => true, refresh: () => onComplete() });
+    if (!outcome.ok) setError(outcome.message);
+    setSaving(false);
   };
 
   return (

@@ -7,7 +7,7 @@ RSpec.describe "employee_terms:publish" do
   let(:task) { Rake::Task["employee_terms:publish"] }
   let(:settings) do
     { "VERSION" => "2026-12-01-draft", "STATUS" => "draft", "TERMS_URL" => "https://example.com/terms",
-      "PRIVACY_URL" => "/legal/privacy", "TERMS_FILE" => __FILE__ }
+      "PRIVACY_URL" => "/legal/privacy", "TERMS_FILE" => __FILE__, "FORCE" => nil }
   end
 
   before do
@@ -34,6 +34,23 @@ RSpec.describe "employee_terms:publish" do
     task.reenable
     expect { task.invoke }.to output(/approved/).to_stdout
     expect(EmployeeTermsVersion.current.version).to eq("2026-12-01")
+  end
+
+  it "won't replace approved terms in effect with a draft unless forced" do
+    ENV["VERSION"] = "2026-12-01"
+    ENV["STATUS"] = "approved"
+    expect { task.invoke }.to output(/approved/).to_stdout
+
+    ENV["VERSION"] = "2026-12-05-draft"
+    ENV["STATUS"] = "draft"
+    task.reenable
+    expect { task.invoke }.to raise_error(SystemExit).and output(/Approved Employee App Terms 2026-12-01 are in effect/).to_stderr
+    expect(EmployeeTermsVersion.current.version).to eq("2026-12-01")
+
+    ENV["FORCE"] = "1"
+    task.reenable
+    expect { task.invoke }.to output(/2026-12-05-draft \(draft\)/).to_stdout
+    expect(EmployeeTermsVersion.current).to have_attributes(version: "2026-12-05-draft", status: "draft")
   end
 
   it "refuses an address that isn't https or a site path" do

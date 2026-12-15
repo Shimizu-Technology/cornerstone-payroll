@@ -58,7 +58,7 @@ module Api
         end
 
         def recipients
-          rows = InvoiceRecipient.where(finance_book_id: @book.id, organization_id: @token.organization_id).active.alphabetical
+          rows = InvoiceRecipient.payroll_visible.where(finance_book_id: @book.id, organization_id: @token.organization_id).active.alphabetical
           render_scoped(recipients: rows.as_json(only: %i[id name email active]))
         end
 
@@ -184,8 +184,10 @@ module Api
           [ attributes, items ]
         end
 
+        # A Tax Practice recipient reads as not found (#976).
         def validate_party!(model, id, label, current_id: nil)
-          party = model.find_by(id: id, organization_id: @token.organization_id, finance_book_id: @book.id)
+          relation = model == InvoiceRecipient ? InvoiceRecipient.payroll_visible : model
+          party = relation.find_by(id: id, organization_id: @token.organization_id, finance_book_id: @book.id)
           raise ArgumentError, "#{label} not found in this book" unless party
           raise ArgumentError, "#{label} is archived" unless party.active? || party.id == current_id
         end
@@ -281,8 +283,10 @@ module Api
           render json: data.merge(scope: { organization_id: @token.organization_id, finance_book_id: @book.id })
         end
 
+        # Finance API tokens never see a Tax Practice invoice (#976): a guessed
+        # ID is a 404.
         def invoice_scope
-          Invoice.where(organization_id: @token.organization_id, finance_book_id: @book.id)
+          Invoice.payroll_visible.where(organization_id: @token.organization_id, finance_book_id: @book.id)
         end
 
         def expense_scope

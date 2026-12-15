@@ -47,7 +47,7 @@ Payroll web can't read the employee service's process settings, so each readines
 
 **Set on both Payroll web and the employee service:** `EMPLOYEE_SERVICE_ATTESTATION_SECRET`, the same random value of at least 32 characters (for example `openssl rand -hex 32`). Without it the guard, MFA, authorized-party and employee service checks fail.
 
-**Set on Payroll web:** `EMPLOYEE_API_URL` = the employee service's base URL, for example `https://cornerstone-payroll-employee-api.onrender.com`. It is read from configuration only, must be HTTPS in production, and redirects are never followed. Without it the employee service check fails with "EMPLOYEE_API_URL isn't set on Payroll".
+**Set on Payroll web:** `EMPLOYEE_API_URL` = the employee service's base URL, for example `https://cornerstone-payroll-usw-employee-api.onrender.com`. It is read from configuration only, must be HTTPS in production, and redirects are never followed. Without it the employee service check fails with "EMPLOYEE_API_URL isn't set on Payroll".
 
 The screen shows the observed guard state and the database state side by side, as separate facts.
 
@@ -60,11 +60,13 @@ Sign-up and claim use the current server-published Terms. Publish each immutable
 The employee site's Netlify rules serve the versioned HTML directly at `/terms` and `/privacy`. Publish root-relative versioned URLs so every client subdomain resolves them on its own employee host and recorded versions keep pointing to the same bytes after the friendly routes change. These paths pass `safeDocumentUrl`. After deploying the employee site, verify that the SHA-256 of the versioned Terms response matches the checked-in Terms HTML. From `api/` in the matching checkout, publish the draft:
 
 ```bash
-VERSION=2026-12-01-draft STATUS=draft TERMS_URL=/legal/employee-terms-2026-12-01-draft.html \
-  PRIVACY_URL=/legal/employee-privacy-2026-12-01-draft.html \
-  TERMS_FILE=../web/deploy/employee/legal/employee-terms-2026-12-01-draft.html \
+VERSION=2026-12-11 STATUS=approved TERMS_URL=/legal/employee-terms-2026-12-11.html \
+  PRIVACY_URL=/legal/employee-privacy-2026-12-11.html \
+  TERMS_FILE=../web/deploy/employee/legal/employee-terms-2026-12-11.html \
   bin/rails employee_terms:publish
 ```
+
+The newest version in effect is the one employees are asked to accept, approved or not. A new row replaces the live one at once, and every signed-in employee is asked to agree again at their next sign-in. Because of that, the task refuses `STATUS=draft` while an approved version is in effect: a draft would replace the approved terms for everyone and mark them as awaiting counsel again. Set `FORCE=1` only when that is really intended. For wording changes, prefer Settings → Employee app legal text, which keeps the text, the effective date and the review notes with each version.
 
 Rows can't be edited or deleted. For counsel's approved release, add new versioned HTML files, set their version and effective date, set `data-status="approved"` on each document, and point the employee redirects at the new files. Keep the draft files at their original locations for audit. Deploy the approved pages before publishing a new row with `STATUS=approved` and the matching approved Terms file. Counsel must review both documents before any real employee is invited.
 

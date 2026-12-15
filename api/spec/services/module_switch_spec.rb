@@ -201,6 +201,55 @@ RSpec.describe ModuleSwitch do
     end
   end
 
+  describe "payroll.firm_ops Phase 2 switch" do
+    let(:firm_ops_key) { ModuleSwitch::FIRM_OPS_KEY }
+
+    it "is default OFF, toggles on live and new-shape demo companies, and is rejected on practice copies and legacy demos" do
+      expect(described_class::KEYS).to include(firm_ops_key)
+      expect(described_class::LABELS.fetch(firm_ops_key)).to eq("Run deadlines & cycle reminders")
+      expect(described_class::PARENTS).not_to have_key(firm_ops_key)
+      expect(described_class::SECOND_FACTOR_KEYS).not_to include(firm_ops_key)
+      expect(described_class.on?(company, firm_ops_key)).to be(false)
+
+      activation = turn_on(key: firm_ops_key)
+      expect(described_class.on?(company, firm_ops_key)).to be(true)
+      turn_off(activation, reason: "Pause firm deadlines")
+      expect(described_class.on?(company, firm_ops_key)).to be(false)
+
+      new_shape_demo = create(:company, organization: company.organization, name: "New Shape Demo Co", payroll_environment: "live",
+        demo: true, test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "new-shape-demo" })
+      # A fresh actor: accessible company ids are memoized per user object.
+      demo_actor = User.find(actor.id)
+      demo_activation = described_class.turn_on_for_demo!(new_shape_demo, firm_ops_key, actor: demo_actor, expected_id: nil)
+      expect(demo_activation).to be_open
+      expect(described_class.on?(new_shape_demo, firm_ops_key)).to be(true)
+
+      legacy_demo = create(:company, organization: company.organization, name: "Legacy Shape Demo Co",
+        payroll_environment: "migration_rehearsal", test_workspace_purpose: "demo", migration_rehearsal_status: "ready", demo: false,
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "legacy-shape-demo" })
+      expect { described_class.turn_on!(legacy_demo, firm_ops_key, actor: User.find(actor.id), expected_id: nil) }
+        .to raise_error(described_class::Forbidden, /new-shape demo company/)
+
+      practice = create(:company, organization: company.organization, payroll_environment: "migration_rehearsal",
+        test_workspace_purpose: "sandbox", migration_source_company: company, migration_rehearsal_status: "ready")
+      practice_actor = create(:user, company: practice, organization: company.organization, role: "org_admin")
+      expect { described_class.turn_on!(practice, firm_ops_key, actor: practice_actor, expected_id: nil) }
+        .to raise_error(described_class::Invalid, /practice copies/)
+      expect(described_class.on?(practice, firm_ops_key)).to be(false)
+    end
+
+    it "leaves the organization Firm Operations switch and entitlement module untouched" do
+      expect(OrganizationModuleSwitch::FIRM_OPS_KEY).to eq("org.firm_ops.enabled")
+      expect(PlatformEntitlements::FirmOperations::MODULE_KEY).to eq("org.firm_ops")
+      # payroll.firm_ops joins the payroll lifecycle lock chain for fulfillment step generation,
+      # and payroll.loan_deduction_schedules for scheduled loan commits and voids
+      # (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8), and payroll.certified_payroll for the certified
+      # money gate (docs/certified-payroll/CALCULATION_DESIGN.md D5).
+      expect(described_class::PAYROLL_LIFECYCLE_LOCK_KEYS).to eq([ described_class::CERTIFIED_PAYROLL_KEY,
+        described_class::FILING_CORRECTIONS_AND_NOTICES_KEY, firm_ops_key, described_class::LOAN_DEDUCTION_SCHEDULES_KEY ].sort)
+    end
+  end
+
   describe ".with_open_locks" do
     it "acquires Organization FOR KEY SHARE -> Company FOR UPDATE -> sorted open CompanyModuleSwitch FOR SHARE" do
       w4 = turn_on(key: "hr.w4_summary")
@@ -490,19 +539,34 @@ RSpec.describe ModuleSwitch do
 
     it "leaves every other key's turn-on unchanged without session claims" do
       (described_class::KEYS - described_class::SECOND_FACTOR_KEYS - described_class::DEMO_ONLY_KEYS - %w[hr.w4_summary hr.pto_handoff hr.credentials
-        payroll.remittance_estimates payroll.remittance_tax_dates payroll.remittance_queue]).each do |module_key|
+        payroll.remittance_estimates payroll.remittance_tax_dates payroll.remittance_queue
+        payroll.loan_deduction_schedules timekeeping.cutoff_controls]).each do |module_key|
         checks = described_class::CHECKS.fetch(module_key, {}).transform_values { "Verified fixture" }
         expect(described_class.turn_on!(company, module_key, actor: actor, expected_id: nil, checks: checks)).to be_persisted
       end
-      expect(described_class::SECOND_FACTOR_KEYS).to eq(%w[hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads])
+      expect(described_class::SECOND_FACTOR_KEYS).to eq(
+        %w[hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads payroll.certified_payroll timekeeping.phone_clock]
+      )
     end
 
-    it "keeps timekeeping.phone_clock demo-only in Phase 1 even if a stray activation row exists on a real company" do
-      expect do
-        described_class.turn_on!(company, "timekeeping.phone_clock", actor: actor, expected_id: nil)
-      end.to raise_error(described_class::Invalid, described_class::DEMO_ONLY_KEY_BLOCKER)
+    it "asks for the second factor before turning on timekeeping.phone_clock" do
+      Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: actor, note: "Client approved",
+        expected_version: Timekeeping::PolicySettings.for(company).version)
+      phone_clock_checks = described_class::CHECKS.fetch("timekeeping.phone_clock").transform_values { "Verified fixture" }
 
-      # Even a stray persisted row in a real company stays switched off.
+      expect do
+        described_class.turn_on!(company, "timekeeping.phone_clock", actor: actor, expected_id: nil, checks: phone_clock_checks)
+      end.to raise_error(described_class::StepUpRequired, /Phone clock/)
+      expect(CompanyModuleSwitch.where(company: company, key: "timekeeping.phone_clock")).to be_empty
+
+      activation = described_class.turn_on!(company, "timekeeping.phone_clock", actor: actor, expected_id: nil,
+        checks: phone_clock_checks, session_claims: claims(fva: [ 30, 0 ]))
+      expect(activation).to be_open
+      expect(described_class.on?(company, "timekeeping.phone_clock")).to be(true)
+    end
+
+    it "keeps a pre-GA Phone clock row on a real company inert, while a demo company's row still counts" do
+      # A stray open row without go-live readiness results (written before general availability).
       CompanyModuleSwitch.create!(company: company, key: "timekeeping.phone_clock", turned_on_at: Time.current, turned_on_by: actor)
       expect(described_class.on?(company, "timekeeping.phone_clock")).to be(false)
       expect(described_class.enabled_company_ids([ company ], "timekeeping.phone_clock")).to be_empty
@@ -511,8 +575,7 @@ RSpec.describe ModuleSwitch do
         .to raise_error(described_class::Off)
 
       demo = create_live_demo_company(organization: company.organization)
-      activation = described_class.turn_on!(demo, "timekeeping.phone_clock", actor: actor, expected_id: nil)
-      expect(activation).to be_open
+      CompanyModuleSwitch.create!(company: demo, key: "timekeeping.phone_clock", turned_on_at: Time.current, turned_on_by: actor)
       expect(described_class.on?(demo, "timekeeping.phone_clock")).to be(true)
       expect(described_class.enabled_company_ids([ company, demo ], "timekeeping.phone_clock")).to eq([ demo.id ])
     end
@@ -619,6 +682,78 @@ RSpec.describe ModuleSwitch do
         end
       end.to raise_error(described_class::OrganizationChanged, /organization changed/)
       expect(block_ran).to be(false)
+    end
+  end
+
+  # p1.08 B5 (defaults-policy-research-memo 5.2): a real company needs the
+  # client's recorded wording approval before the kiosk or phone clock is
+  # turned on. Demo companies don't. The rest of the Phone clock go-live gates
+  # are in module_switch_phone_clock_ga_spec.rb.
+  describe "kiosk wording approval before switch-on" do
+    let(:phone_clock) { Timekeeping::PhoneClock::SWITCH_KEY }
+    let(:phone_clock_checks) { described_class::CHECKS.fetch(phone_clock).transform_values { "Verified fixture" } }
+    let(:session_claims) { { "sub" => "user_admin", "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true } }
+
+    def approve!(target)
+      Timekeeping::PolicySettings.record_wording_approval!(company: target, actor: actor, note: "Dafne confirmed",
+        expected_version: Timekeeping::PolicySettings.for(target).version)
+    end
+
+    def turn_on_phone_clock(target = company)
+      described_class.turn_on!(target, phone_clock, actor: actor, expected_id: nil, checks: phone_clock_checks,
+        session_claims: session_claims)
+    end
+
+    it "lets a demo company turn on the phone clock without an approval" do
+      demo = create_live_demo_company(organization: company.organization)
+      expect(Timekeeping::PolicySettings.for(demo).kiosk_wording_approved?).to be(false)
+      expect(turn_on_phone_clock(demo)).to be_open
+    end
+
+    it "refuses a real company without a recorded approval, then turns on once it is recorded" do
+      expect { turn_on_phone_clock }
+        .to raise_error(described_class::Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
+      expect(CompanyModuleSwitch.where(company: company, key: phone_clock)).to be_empty
+
+      approve!(company)
+      expect(turn_on_phone_clock).to be_open
+    end
+
+    it "refuses once the wording revision changes after the approval, until the new revision is approved" do
+      approve!(company)
+      stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-6")
+      expect { turn_on_phone_clock }
+        .to raise_error(described_class::Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
+      expect(CompanyModuleSwitch.where(company: company, key: phone_clock)).to be_empty
+
+      approve!(company)
+      expect(turn_on_phone_clock).to be_open
+    end
+
+    it "refuses again after the approval is withdrawn" do
+      approve!(company)
+      Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: actor, approved: false,
+        expected_version: Timekeeping::PolicySettings.for(company).version)
+      expect { turn_on_phone_clock }
+        .to raise_error(described_class::Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
+    end
+
+    it "reads the approval under a share lock so a withdrawal in flight can't race the switch-on" do
+      approve!(company)
+      locks = []
+      subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+        locks << payload[:sql] if payload[:sql].include?("timekeeping_policy_settings") && payload[:sql].include?("FOR SHARE")
+      end
+      begin
+        turn_on_phone_clock
+      ensure
+        ActiveSupport::Notifications.unsubscribe(subscriber)
+      end
+      expect(locks).not_to be_empty
+    end
+
+    it "doesn't ask other modules for it" do
+      expect(described_class.turn_on!(company, "hr.checklists", actor: actor, expected_id: nil)).to be_open
     end
   end
 end

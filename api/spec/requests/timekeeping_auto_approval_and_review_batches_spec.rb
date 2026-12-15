@@ -443,6 +443,8 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
 
       # 10. On-duty meal break keeps shift pending even within max length.
       TenantScope.with_company(company.id) do
+        # New companies offer paid rest and unpaid meal only (p2.17c); this one also offers on-duty meals.
+        TimekeepingKioskSetting.find_or_create_by!(company_id: company.id) { |row| row.break_types = TimekeepingBreak::BREAK_TYPES }
         setting = TimekeepingWorkDetailSetting.find_by!(company_id: company.id)
         setting.update!(required_from: nil, version: setting.version + 1)
       end
@@ -532,10 +534,22 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
         headers: staff_headers(org_admin)
       expect(response).to have_http_status(:created)
 
-      # Impersonated supervisor write is forbidden.
+      # The supervisor workspace refuses Sign in as and View as sessions outright.
       post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions",
         params: { action_key: "sup-imp-1", review_status: "approved", reason: "No", items: [ bulk_item(s1, user: supervisor_front, base: "supervisor") ] }.to_json,
         headers: impersonated_headers(supervisor_front)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("view_as_forbidden")
+
+      # A Sign in as staff session can read batches but never bulk approve or undo one.
+      post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+        params: { action_key: "admin-imp-1", review_status: "approved", reason: "No", items: [ bulk_item(s1) ] }.to_json,
+        headers: impersonated_headers(org_admin)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+      post "/api/v1/admin/timekeeping_reviews/batches/1/undo",
+        params: { action_key: "admin-imp-undo-1", reason: "No" }.to_json,
+        headers: impersonated_headers(org_admin)
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
 
@@ -625,12 +639,12 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body["batches"].map { |b| b["id"] }).to eq([ batch_id ])
 
-      # Impersonation on undo is forbidden.
+      # Sign in as is refused on undo too.
       post "/api/v1/supervisor/timekeeping_reviews/batches/#{batch_id}/undo",
         params: { action_key: "imp-undo", reason: "No" }.to_json,
         headers: impersonated_headers(supervisor_front)
       expect(response).to have_http_status(:forbidden)
-      expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+      expect(response.parsed_body["code"]).to eq("view_as_forbidden")
 
       # Front supervisor undoes the batch:
       # - s1 (untouched) returns to pending via append-only batch_undo decision.

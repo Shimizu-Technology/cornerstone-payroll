@@ -8,7 +8,7 @@ module Timekeeping
   # time is reviewed; routine writes dated in it are then refused with
   # period_locked: clock actions, breaks, recovery, staff-assisted time, work
   # lines, time-only entries, review decisions and corrections. An
-  # organization-level admin can still amend locked time through the shift
+  # organization-level admin or the company's client manager can amend locked time through the shift
   # review correction route by acknowledging the lock, which records the
   # override, or unlock the period with a reason. Both are audited.
   #
@@ -18,6 +18,8 @@ module Timekeeping
   # so a lock or unlock waits for writes already in flight and every later
   # write reads the new state. Foreign key checks (FOR KEY SHARE) don't wait.
   class PeriodLocks
+    include ManagementAudience
+
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     CONTROLLER_PATH = "api/v1/admin/timekeeping_period_locks"
     LOCKED_CODE = "period_locked"
@@ -25,7 +27,7 @@ module Timekeeping
     # Locking only narrows what can change, so a company reviewer can do it.
     LOCK_CAPABILITY = :manage_client_administration
     # Unlocking and amending locked time reopen reviewed totals: platform and
-    # organization admins only, like moving an AIRE pay period's lock.
+    # organization admins for staff, assigned managers for the client portal.
     OVERRIDE_CAPABILITY = :manage_time_tracking_lock
     LIST_LIMIT = 100
 
@@ -65,14 +67,14 @@ module Timekeeping
         dates.compact.minmax
       end
 
-      def can_lock?(user:, company:)
-        Timekeeping::ShiftReview.can_review_company?(user: user, company: company, request_method: "POST", action_name: "create",
-          controller_path: CONTROLLER_PATH) && StaffRolePolicy.allowed?(user, LOCK_CAPABILITY, company: company)
+      def can_lock?(user:, company:, audience: :staff)
+        Timekeeping::ShiftReview.can_review_company?(audience: audience, user: user, company: company, request_method: "POST", action_name: "create",
+          controller_path: CONTROLLER_PATH) && (audience == :client || StaffRolePolicy.allowed?(user, LOCK_CAPABILITY, company: company))
       end
 
-      def can_override?(user:, company:)
-        Timekeeping::ShiftReview.can_review_company?(user: user, company: company, request_method: "POST", action_name: "unlock",
-          controller_path: CONTROLLER_PATH) && StaffRolePolicy.allowed?(user, OVERRIDE_CAPABILITY, company: company)
+      def can_override?(user:, company:, audience: :staff)
+        Timekeeping::ShiftReview.can_review_company?(audience: audience, user: user, company: company, request_method: "POST", action_name: "unlock",
+          controller_path: CONTROLLER_PATH) && (audience == :client || StaffRolePolicy.allowed?(user, OVERRIDE_CAPABILITY, company: company))
       end
 
       def serialize_brief(lock)
@@ -108,7 +110,7 @@ module Timekeeping
 
     def workspace_payload(company:, actor:)
       require_module_on!(company)
-      unless Timekeeping::ShiftReview.can_review_company?(user: actor, company: company, request_method: "GET", action_name: "index",
+      unless Timekeeping::ShiftReview.can_review_company?(audience: @audience, user: actor, company: company, request_method: "GET", action_name: "index",
           controller_path: CONTROLLER_PATH)
         raise ForbiddenError.new("review_unauthorized", "You are not authorized to see timekeeping period locks for this company.")
       end
@@ -117,9 +119,9 @@ module Timekeeping
         .order(starts_on: :desc, id: :desc).limit(LIST_LIMIT).to_a
       {
         "timezone" => PayrollBusinessClock::TIME_ZONE,
-        "can_lock" => self.class.can_lock?(user: actor, company: company),
-        "can_unlock" => self.class.can_override?(user: actor, company: company),
-        "can_correct_locked_time" => self.class.can_override?(user: actor, company: company),
+        "can_lock" => self.class.can_lock?(audience: @audience, user: actor, company: company),
+        "can_unlock" => self.class.can_override?(audience: @audience, user: actor, company: company),
+        "can_correct_locked_time" => self.class.can_override?(audience: @audience, user: actor, company: company),
         "locks" => locks.map { |lock| self.class.serialize(lock) }
       }
     end
@@ -138,7 +140,7 @@ module Timekeeping
       end
 
       with_lock_writes(company: company, actor: actor, action_name: "create") do |locked_company, fresh_actor|
-        unless self.class.can_lock?(user: fresh_actor, company: locked_company)
+        unless self.class.can_lock?(audience: @audience, user: fresh_actor, company: locked_company)
           raise ForbiddenError.new("period_lock_unauthorized", "You are not authorized to lock timekeeping periods for this company.")
         end
 
@@ -195,7 +197,7 @@ module Timekeeping
       normalized_reason = normalize_reason!(reason, "Give the reason you are unlocking this period.")
 
       with_lock_writes(company: company, actor: actor, action_name: "unlock") do |locked_company, fresh_actor|
-        unless self.class.can_override?(user: fresh_actor, company: locked_company)
+        unless self.class.can_override?(audience: @audience, user: fresh_actor, company: locked_company)
           raise ForbiddenError.new("period_unlock_unauthorized", "Only an organization admin can unlock a timekeeping period.")
         end
 
@@ -248,7 +250,7 @@ module Timekeeping
               locked_company.company_assignments.where(user_id: fresh_actor.id).lock("FOR SHARE").load
               fresh_actor.association(:organization).target = locked_organization if fresh_actor.organization_id == locked_organization.id
               fresh_actor.association(:company).target = locked_company if fresh_actor.company_id == locked_company.id
-              unless Timekeeping::ShiftReview.can_review_company?(user: fresh_actor, company: locked_company, request_method: "POST",
+              unless Timekeeping::ShiftReview.can_review_company?(audience: @audience, user: fresh_actor, company: locked_company, request_method: "POST",
                   action_name: action_name, controller_path: CONTROLLER_PATH)
                 raise ForbiddenError.new("review_unauthorized", "You are not authorized to manage timekeeping period locks for this company.")
               end

@@ -51,7 +51,7 @@ module Timekeeping
       return nil if TimekeepingShiftCorrection.exists?(company_id: company.id, shift_id: shift.id)
       return nil if TimekeepingShiftReviewDecision.exists?(company_id: company.id, shift_id: shift.id)
 
-      breaks = shift.breaks.where(company_id: company.id).chronological.to_a
+      breaks = shift.breaks.not_undone.where(company_id: company.id).chronological.to_a
       return nil if breaks.any? { |brk| !brk.completed? || brk.on_duty_meal? }
 
       from_date, to_date = Timekeeping::PeriodLocks.shift_dates(shift)

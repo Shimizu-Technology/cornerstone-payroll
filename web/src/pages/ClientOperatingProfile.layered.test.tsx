@@ -34,7 +34,7 @@ const catalog: CatalogEntry[] = [
 
 const LABELS: Record<ProvenanceKey, string> = {
   platform: 'Platform default', workbook: 'Workbook default', adapter: 'Adapter/Legacy settings', plan: 'Plan default',
-  firm: 'Firm default', client: 'Client override', legacy_pinned: 'Legacy pinned',
+  firm: 'Firm default', client: 'Client override', legacy_pinned: 'Pinned to client',
 };
 function layered(key: string, value: LayeredSetting['value'], provenance: ProvenanceKey, overrides: Partial<LayeredSetting> = {}): LayeredSetting {
   const field = catalog.find((item) => item.id === key)!;
@@ -86,6 +86,26 @@ afterEach(cleanup);
 
 // Typing-heavy journeys; leave room on a busy CI runner.
 describe('Operating profile layered settings', { timeout: 15_000 }, () => {
+  it('links each section from the top of the page, in page order', async () => {
+    open();
+    const nav = within(await screen.findByRole('navigation', { name: 'Sections on this page' }));
+    const links = nav.getAllByRole('link');
+    expect(links.map((link) => link.textContent)).toEqual(['Firm defaults', 'Payroll intake', 'Client portal', 'Employee portal', 'Modules', 'Version history']);
+    for (const link of links) expect(document.getElementById(link.getAttribute('href')!.slice(1))).toBeTruthy();
+  });
+
+  it('names Kind of Employer codes in plain English', async () => {
+    const kind: CatalogEntry = { ...entry, id: 'year_end.kind_of_employer', label: 'Year-end kind of employer (W-3SS / EFW2)', section: 'year_end', storage: 'option',
+      type: 'enum', default: 'N', allowed: ['N', 'F', 'S', 'T', 'Y'] };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue(fixture({ catalog: [...catalog, kind], editable_keys: [...catalog.map((item) => item.id), kind.id] }));
+    open();
+    const select = await screen.findByRole('combobox', { name: 'Year-end kind of employer (W-3SS / EFW2)' });
+    expect(within(select).getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'N — None apply (most private employers)', 'F — Federal government', 'S — State or local government',
+      'T — Tax-exempt 501(c), not government', 'Y — State or local government 501(c)',
+    ]);
+  });
+
   it('starts inherited settings from layered_settings and sends only real edits', async () => {
     vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...fixture(), saved: version });
     open();
@@ -124,9 +144,9 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     expect(screen.getAllByText('Firm default').length).toBeGreaterThanOrEqual(3);
     cleanup();
     vi.mocked(operatingProfileApi.get).mockResolvedValue(fixture({ layered_settings: { ...fixture().layered_settings!, legacy_pinned: true,
-      settings: settings.map((setting) => ({ ...setting, provenance: 'Legacy pinned', provenance_key: 'legacy_pinned' as const, explicit_override: false, inherits: false })) } }));
+      settings: settings.map((setting) => ({ ...setting, provenance: 'Pinned to client', provenance_key: 'legacy_pinned' as const, explicit_override: false, inherits: false })) } }));
     open();
-    expect((await screen.findAllByText('Legacy pinned')).length).toBe(5);
+    expect((await screen.findAllByText('Pinned to client')).length).toBe(5);
   });
 
   it('names the layers inherited settings come from in the summary', async () => {
@@ -224,14 +244,15 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
 
   it('adopts firm defaults for a legacy-pinned client and links to the firm defaults', async () => {
     const pinned = fixture({ layered_settings: { ...fixture().layered_settings!, legacy_pinned: true,
-      settings: settings.map((setting) => ({ ...setting, provenance: 'Legacy pinned', provenance_key: 'legacy_pinned' as const, explicit_override: false, inherits: false, value: setting.inherited_value })) } });
+      settings: settings.map((setting) => ({ ...setting, provenance: 'Pinned to client', provenance_key: 'legacy_pinned' as const, explicit_override: false, inherits: false, value: setting.inherited_value })) } });
     vi.mocked(operatingProfileApi.get).mockResolvedValue(pinned);
     vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...fixture(), saved: version });
     open();
     const user = userEvent.setup();
-    expect(await screen.findByText(/This client is kept at its earlier values \(Legacy pinned\)/)).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Firm configuration defaults' }).getAttribute('href')).toBe('/settings/organization-package?tab=firm-defaults');
-    expect(screen.getByRole('link', { name: 'Close-out checklist' }).getAttribute('href')).toBe('/companies/34/closeout-checklist');
+    expect(await screen.findByText(/This client is kept at its earlier values \(Pinned to client\)/)).toBeTruthy();
+    const card = within(document.getElementById('profile-firm-defaults')!);
+    expect(card.getByRole('link', { name: 'Firm defaults' }).getAttribute('href')).toBe('/settings/organization-package?tab=firm-defaults');
+    expect(card.getByRole('link', { name: 'Close-out checklist' }).getAttribute('href')).toBe('/companies/34/closeout-checklist');
     await user.click(screen.getByRole('button', { name: 'Adopt firm defaults' }));
     const dialog = screen.getByRole('dialog', { name: 'Adopt firm defaults for Example Client B?' });
     // No resolved value moves, so adopting can start today.
@@ -246,7 +267,7 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     actor.orgAdmin = false;
     open();
     expect(await screen.findByText('An organization admin manages the firm defaults.')).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'Firm configuration defaults' })).toBeNull();
+    expect(within(document.getElementById('profile-firm-defaults')!).queryByRole('link', { name: 'Firm defaults' })).toBeNull();
     expect(screen.getByRole('link', { name: 'Close-out checklist' })).toBeTruthy();
     cleanup();
     actor.clientConfiguration = false;
@@ -260,7 +281,7 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
       layered('tips.default', 'paid_in_check', 'adapter', { explicit_override: false, inherits: false }),
       layered('overtime.mode', 'source_reports', 'workbook', { explicit_override: false, inherits: false, inherited_value: 'weekly_split' }),
       layered('workweek.alignment', 'warn_if_offset', 'workbook', { explicit_override: false, inherits: false, inherited_value: 'aligned' }),
-      ...settings.slice(3).map((setting) => ({ ...setting, provenance: 'Legacy pinned', provenance_key: 'legacy_pinned' as const, explicit_override: false, inherits: false })),
+      ...settings.slice(3).map((setting) => ({ ...setting, provenance: 'Pinned to client', provenance_key: 'legacy_pinned' as const, explicit_override: false, inherits: false })),
     ] } }));
     open();
     expect(await screen.findByRole('button', { name: 'Reset Overtime calculation mode to inherited' })).toBeTruthy();

@@ -2,6 +2,8 @@
 
 module Timekeeping
   class Assignments
+    include ManagementAudience
+
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     DEFAULT_EVIDENCE_PER_PAGE = 50
     MAX_EVIDENCE_PER_PAGE = 50
@@ -56,12 +58,25 @@ module Timekeeping
       # canonical locked clock transaction (after TimekeepingClockSubject FOR UPDATE).
       # Locks assignment and referenced catalog rows FOR SHARE so concurrent
       # reassignment or archival (FOR UPDATE) serializes cleanly.
-      def validate_selection!(company:, clock_subject:, site_id:, work_category_id:, expected_assignment_version: nil)
-        assignment = TimekeepingWorkerAssignment.active
-          .where(company_id: company.id, clock_subject_id: clock_subject.id)
-          .lock("FOR SHARE")
-          .first
+      #
+      # `at` is for recorded past work (a recovery or a staff-assisted entry):
+      # the choice must come from the assignment in force when the work began,
+      # so a later reassignment can't change the site, review group or the
+      # category that prices it.
+      def validate_selection!(company:, clock_subject:, site_id:, work_category_id:, expected_assignment_version: nil, at: nil)
+        scope = TimekeepingWorkerAssignment.where(company_id: company.id, clock_subject_id: clock_subject.id)
+        scope = if at
+          scope.where("assigned_at <= ? AND (superseded_at IS NULL OR superseded_at > ?)", at, at)
+            .order(version: :desc, assigned_at: :desc, id: :desc)
+        else
+          scope.active
+        end
+        assignment = scope.lock("FOR SHARE").first
         unless assignment
+          if at
+            raise ValidationError.new("no_assignment_at_time", "This worker had no schedule or work choices assigned when this work began.")
+          end
+
           raise ValidationError.new(
             "no_active_assignment",
             "No active schedule or work choices are assigned to you yet."
@@ -124,6 +139,39 @@ module Timekeeping
           work_category: category,
           schedule: schedule&.active? ? schedule : nil,
           review_group: review_group&.active? ? review_group : nil
+        )
+      end
+
+      # Records the site and work category of a recovered shift (a worker's
+      # outage recovery or a reviewer's staff-assisted entry) against its
+      # manual_recovery clock-in punch, as a live clock-in records them.
+      # `selection` comes from validate_selection! under the same locks.
+      def record_recovered_choice!(selection:, shift:, punch:, activation:)
+        TimekeepingWorkChoiceRecord.create!(
+          company_id: shift.company_id,
+          clock_subject_id: shift.clock_subject_id,
+          employee_id: punch.employee_id,
+          shift: shift,
+          punch: punch,
+          punch_type: punch.punch_type,
+          capture_channel: punch.capture_channel,
+          client_action_key: punch.client_action_key,
+          worker_assignment: selection.assignment,
+          assignment_version: selection.assignment.version,
+          module_switch: activation,
+          site: selection.site,
+          work_category: selection.work_category,
+          schedule: selection.schedule,
+          review_group: selection.review_group,
+          actor_user_id: punch.actor_user_id,
+          employee_account_link_id: punch.employee_account_link_id,
+          site_name_snapshot: selection.site.name,
+          work_category_name_snapshot: selection.work_category.name,
+          schedule_name_snapshot: selection.schedule&.name,
+          review_group_name_snapshot: selection.review_group&.name,
+          recorded_at: punch.occurred_at,
+          work_date: punch.work_date,
+          timezone: punch.timezone
         )
       end
 
@@ -201,16 +249,17 @@ module Timekeeping
       require_module_on!(company)
 
       sites = TimekeepingSite.where(company_id: company.id).ordered.to_a
-      review_groups = TimekeepingReviewGroup.where(company_id: company.id).ordered.to_a
-      active_reviewers_by_group = TimekeepingReviewGroupReviewer.active
-        .where(company_id: company.id)
-        .includes(:user, :assigned_by_user)
-        .order(:id)
-        .group_by(&:review_group_id)
+      review_groups = TimekeepingReviewGroup.catalog.where(company_id: company.id).ordered.to_a
+      active_reviewers_by_group = if client_manager_company_scope?
+        {}
+      else
+        TimekeepingReviewGroupReviewer.active.where(company_id: company.id)
+          .includes(:user, :assigned_by_user).order(:id).group_by(&:review_group_id)
+      end
       work_categories = TimekeepingWorkCategory.where(company_id: company.id).ordered.to_a
       schedules = TimekeepingSchedule.where(company_id: company.id).ordered.to_a
 
-      eligible_reviewers = eligible_reviewers_for(company, exclude_user_id: actor&.id)
+      eligible_reviewers = client_manager_company_scope? ? [] : eligible_reviewers_for(company, exclude_user_id: actor&.id)
 
       employees = Employee.where(company_id: company.id)
         .order(Arel.sql("lower(last_name) ASC, lower(first_name) ASC, id ASC"))
@@ -231,7 +280,7 @@ module Timekeeping
         company_id: company.id,
         timezone: workweek&.timezone || PayrollBusinessClock::TIME_ZONE,
         workweek_starts_on_weekday: workweek&.starts_on_weekday || 0,
-        can_manage_reviewers: actor.present? && StaffRolePolicy.allowed?(actor, :manage_organization),
+        can_manage_reviewers: !client_manager_company_scope? && actor.present? && StaffRolePolicy.allowed?(actor, :manage_organization),
         sites: sites.map { |s| serialize_site(s) },
         review_groups: review_groups.map { |g| serialize_review_group(g, reviewers: active_reviewers_by_group[g.id] || []) },
         eligible_reviewers: eligible_reviewers,
@@ -296,10 +345,63 @@ module Timekeeping
       end
     end
 
+    def update_site!(company:, id:, params:, authorize:)
+      with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
+        site = find_catalog_record!(TimekeepingSite, locked_company, id, "site")
+        if site.archived?
+          raise ValidationError.new("site_archived", "Restore this archived site before renaming it.")
+        end
+
+        before = { name: site.name, code: site.code, timezone: site.timezone }
+        site.name = params[:name] if params.key?(:name)
+        site.code = params[:code] if params.key?(:code)
+        site.timezone = params[:timezone].presence || site.timezone if params.key?(:timezone)
+        save_catalog_record!(site, "site")
+
+        after = { name: site.name, code: site.code, timezone: site.timezone }
+        if before != after
+          audit_catalog!(
+            locked_company,
+            locked_actor,
+            site,
+            action: "timekeeping_site#update",
+            metadata: { before: before, after: after }
+          )
+        end
+        serialize_site(site)
+      end
+    end
+
     def archive_site!(company:, id:, authorize:)
       with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
         site = find_catalog_record!(TimekeepingSite, locked_company, id, "site")
+        next serialize_site(site) if site.archived?
+
+        if Timekeeping::SiteLocationRules.last_active_pin?(locked_company, site)
+          raise ValidationError.new("last_site_pin", "Turn location rules off before archiving the last pinned site.")
+        end
+        if TimekeepingKioskDevice.where(company_id: locked_company.id, site_id: site.id)
+            .where(status: %w[paired pending_pairing])
+            .exists?
+          raise ValidationError.new(
+            "site_has_active_kiosks",
+            "Move or revoke the kiosks at this site before archiving it."
+          )
+        end
+
         archive_catalog_record!(site, locked_company, locked_actor, action: "timekeeping_site#archive")
+        serialize_site(site)
+      end
+    end
+
+    def unarchive_site!(company:, id:, authorize:)
+      with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
+        site = find_catalog_record!(TimekeepingSite, locked_company, id, "site")
+        next serialize_site(site) if site.active?
+
+        site.assign_attributes(status: "active", archived_at: nil, archived_by_user: nil)
+        save_catalog_record!(site, "site")
+        audit_catalog!(locked_company, locked_actor, site, action: "timekeeping_site#unarchive")
         serialize_site(site)
       end
     end
@@ -321,7 +423,7 @@ module Timekeeping
 
     def archive_review_group!(company:, id:, authorize:)
       with_operator_write_lock(company: company, authorize: authorize) do |locked_company, locked_actor|
-        group = find_catalog_record!(TimekeepingReviewGroup, locked_company, id, "review_group")
+        group = find_catalog_record!(TimekeepingReviewGroup.catalog, locked_company, id, "review_group")
         archive_catalog_record!(group, locked_company, locked_actor, action: "timekeeping_review_group#archive")
         serialize_review_group(group)
       end
@@ -346,7 +448,7 @@ module Timekeeping
           )
         end
 
-        group = find_catalog_record!(TimekeepingReviewGroup, locked_company, review_group_id, "review_group")
+        group = find_catalog_record!(TimekeepingReviewGroup.catalog, locked_company, review_group_id, "review_group")
         if group.archived?
           raise ValidationError.new("review_group_archived", "Archived review groups cannot accept new reviewer assignments.")
         end
@@ -402,7 +504,7 @@ module Timekeeping
           )
         end
 
-        group = find_catalog_record!(TimekeepingReviewGroup, locked_company, review_group_id, "review_group")
+        group = find_catalog_record!(TimekeepingReviewGroup.catalog, locked_company, review_group_id, "review_group")
         row = TimekeepingReviewGroupReviewer.active
           .where(company_id: locked_company.id, review_group_id: group.id, user_id: parsed_user_id)
           .lock("FOR UPDATE")
@@ -779,14 +881,14 @@ module Timekeeping
       record
     end
 
-    def audit_catalog!(company, actor, record, action:)
+    def audit_catalog!(company, actor, record, action:, metadata: {})
       AuditLog.create!(
         company_id: company.id,
         user_id: actor.id,
         action: action,
         record_type: record.class.name,
         record_id: record.id,
-        metadata: { name: record.name, status: record.status }
+        metadata: { name: record.name, status: record.status }.merge(metadata)
       )
     end
 

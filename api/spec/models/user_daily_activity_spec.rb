@@ -113,7 +113,7 @@ RSpec.describe UserDailyActivity, type: :model do
     end
 
     it "forbids direct UserDailyActivity reads in app/ and lib/ outside the model and ActivityOverview::Builder" do
-      non_read_methods = %w[record_hit! role_group_for]
+      non_read_methods = %w[record_hit! role_group_for move_current_day!]
       builder_allowed_methods = %w[for_organization for_platform]
 
       offenders = []

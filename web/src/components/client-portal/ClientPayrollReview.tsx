@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useRunWithFeedback } from '@/components/ui/run-with-feedback';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
@@ -9,11 +10,15 @@ import { formatCurrency } from '@/lib/utils';
 import { formatGuam } from '@/lib/payrollSubmissionFormat';
 import type { PayPeriod } from '@/types';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { apiErrorCode } from '@/lib/api-error-code';
+
+const TIME_CHANGED_MESSAGE = 'Employee time changed after this payroll was prepared. Cornerstone needs to recheck the updated time before you can approve it.';
 
 export function ClientPayrollReview({ payPeriod, companyId, onDone }: {
   payPeriod: PayPeriod; companyId: number; onDone: () => Promise<void>;
 }) {
   const viewOnly = useClientViewOnly();
+  const run = useRunWithFeedback();
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   const [note, setNote] = useState('');
@@ -29,8 +34,15 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone }: {
 
   const handleFailure = async (cause: unknown, fallback: string) => {
     if (!active.current) return;
-    const stale = cause instanceof Error && 'data' in cause && !!cause.data && typeof cause.data === 'object' &&
-      'code' in cause.data && cause.data.code === 'stale_payroll_review_revision';
+    const code = apiErrorCode(cause);
+    // Employee time changed after Cornerstone prepared this payroll. Cornerstone
+    // rechecks it; reloading here would only show the same preview again.
+    if (code === 'payroll_time_changed') {
+      setConfirmed(false);
+      setError(cause instanceof Error && cause.message ? cause.message : TIME_CHANGED_MESSAGE);
+      return;
+    }
+    const stale = code === 'stale_payroll_review_revision';
     if (stale) {
       setConfirmed(false); setArtifact(null);
       setError('This payroll was updated. Review the latest preview.');
@@ -60,15 +72,25 @@ export function ClientPayrollReview({ payPeriod, companyId, onDone }: {
   const decide = async (approve: boolean) => {
     if (!review || !canDecide || (approve ? !confirmed : !note.trim())) return;
     setBusy(true); setError(null);
-    try {
+    // The decision is saved before the page reloads; a failed reload is a warning, not a failed decision.
+    const outcome = await run(async () => {
       if (approve) await clientPayPeriodsApi.approveReview(payPeriod.id, companyId, {
         revision_id: review.id, acknowledgement: review.acknowledgement, notes: note.trim() || undefined,
       });
       else await clientPayPeriodsApi.requestChanges(payPeriod.id, companyId, { revision_id: review.id, note: note.trim() });
-      if (!active.current) return;
-      setConfirmed(false); setNote(''); await onDone();
-    } catch (cause) { await handleFailure(cause, 'Could not send your decision. Your note is still here.'); }
-    finally { setBusy(false); }
+    }, {
+      success: approve
+        ? `Payroll approved. Cornerstone has your approval of revision ${review.revision}.`
+        : 'Change request sent to Cornerstone. They will post an updated preview.',
+      error: 'Could not send your decision. Your note is still here.',
+      silent: () => true,
+      refresh: async () => {
+        if (!active.current) return;
+        setConfirmed(false); setNote(''); await onDone();
+      },
+    });
+    if (!outcome.ok) await handleFailure(outcome.error, 'Could not send your decision. Your note is still here.');
+    setBusy(false);
   };
   if (payPeriod.client_payroll_approval_required === false || (!review?.published_at && !payPeriod.payroll_review_history?.length)) return null;
   const decisionNotificationCopy = review?.notification_status === 'sent'
