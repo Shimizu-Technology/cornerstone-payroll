@@ -7,6 +7,7 @@ RSpec.describe Timekeeping::Cutover::LastLegacyCloseVerifier do
   include ActiveSupport::Testing::TimeHelpers
   include AirePayrollContractFixture
   include ExternalWorkforceHistoryHelpers
+  include PeriodOwnershipFenceHelpers
 
   let(:company) { create(:company, client_payroll_approval_required: false) }
   let(:actor) { create(:user, company: company) }
@@ -55,6 +56,8 @@ RSpec.describe Timekeeping::Cutover::LastLegacyCloseVerifier do
     audit("commit", period.committed_at)
     check_event("delivered") if deliver
     archive(entry)
+    # With p3.16 deployed the fence is required: native_active from the boundary, bound to the source.
+    force_fence!(company, actor, state: "native_active", effective_on: boundary, source: source)
   end
 
   def audit(action, at)
@@ -309,6 +312,15 @@ RSpec.describe Timekeeping::Cutover::LastLegacyCloseVerifier do
     report = verify(remaining_obligations: [ "private-value" ])
     expect(report[:blockers]).to eq([ "invalid_input" ])
     expect(report.to_json).not_to include("private-value")
+  end
+
+  it "blocks a company whose recorded fence is not native_active from the boundary" do
+    expect(verify[:passed]).to be(true)
+    TenantScope.with_company(company.id) do
+      fence = TimekeepingPeriodOwnershipFence.find_by!(company_id: company.id)
+      fence.update!(state: "rolling_back_to_legacy", activation_generation: 2, fence_nonce: SecureRandom.hex(16))
+    end
+    expect(verify[:blockers]).to include("ownership_fence_mismatch")
   end
 
   it "checks the optional ownership fence against the supplied activation date" do

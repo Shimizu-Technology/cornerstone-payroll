@@ -134,6 +134,7 @@ module Timekeeping
           raise ConflictError.new("shift_not_completed", "This session is still open.") unless shift.completed?
           lock_from, lock_to = WorkLines.session_lock_range(shift, session)
           Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: lock_from, to: lock_to, error_class: ConflictError)
+          WorkLines.refuse_fenced_dates!(locked_company, [ lock_from, lock_to ])
           raise ValidationError.new("session_too_short", "This session is under a minute, so there's nothing to allocate.") if session[:minutes] < 1
 
           log = TimekeepingWorkLog.lock("FOR UPDATE").find_by(company_id: locked_company.id, shift_id: shift.id)
@@ -185,6 +186,7 @@ module Timekeeping
           require_enabled!(locked_company)
           require_version!(log, expected)
           Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: log.work_date, to: log.work_date, error_class: ConflictError)
+          WorkLines.refuse_fenced_dates!(locked_company, [ log.work_date ])
           total = parsed.sum(&:minutes)
           unless total == log.total_minutes
             raise ValidationError.new(
@@ -218,6 +220,7 @@ module Timekeeping
           require_enabled!(locked_company)
           require_version!(log, expected)
           Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: log.work_date, to: log.work_date, error_class: ConflictError)
+          WorkLines.refuse_fenced_dates!(locked_company, [ log.work_date ])
           setting = WorkLines.settings_for(locked_company, lock: "FOR SHARE")
           # The task rule reads the choices, so hold the refresh ledger the way a correction does.
           TimekeepingPracticeChoiceSync.where(company_id: locked_company.id, source_instance: Timekeeping::PracticeChoices::SOURCE)

@@ -247,3 +247,37 @@ test('check printing blocks dismissal only while saving check-number mutations',
     await saveRequest.cleanup();
   }
 });
+
+test('a payment release hold is explained above the fold on desktop and phone', async ({ page }): Promise<void> => {
+  const hold = 'This payroll was committed without a time record for its native hours. Review the native hours with an admin before releasing payment.';
+  await routeWorkspace(page);
+  await page.route(queuePattern, (route) => fulfillJson(route, {
+    ...queueResponse,
+    items: [
+      { ...queueResponse.items[0], eligible: false, disabled_reason: hold },
+      { ...queueResponse.items[0], key: 'payroll_item:902', source_id: 902, check_number: '1002', payee: 'Sample Worker', amount: 250, eligible: false, disabled_reason: hold },
+    ],
+    meta: { ...queueResponse.meta, total: 2, eligible: 0, unprinted: 2 },
+  }));
+  await mountHarness(page);
+  const workspace = page.getByRole('dialog', { name: 'Print checks' });
+
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    const banner = workspace.getByRole('alert', { name: /Printing is paused: payment is on hold for 2 paychecks/ });
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText('Ask an administrator to review those hours. Printing can resume once the hold is cleared.');
+    const bounds = await banner.boundingBox();
+    // The sticky footer must not cover the banner.
+    const footer = await workspace.locator('#check-print-hold-footer').locator('..').boundingBox();
+    expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(footer!.y);
+    const selectAll = workspace.getByRole('button', { name: 'Select all checks (0 of 2 can print)' });
+    await expect(selectAll).toBeDisabled();
+    await expect(selectAll).toHaveAccessibleDescription(/committed without a saved time record/);
+    const generate = workspace.getByRole('button', { name: 'Generate and save package' });
+    await expect(generate).toBeDisabled();
+    await expect(generate).toHaveAccessibleDescription(/Payment is on hold, so no checks can print yet/);
+    await expect(workspace.getByText('Payment is on hold, so no checks can print yet. See the note at the top.')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
+});

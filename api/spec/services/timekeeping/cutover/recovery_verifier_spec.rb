@@ -28,6 +28,8 @@ RSpec.describe Timekeeping::Cutover::RecoveryVerifier do
 
   describe "the rehearsal report" do
     it "passes every check on an empty company and persists nothing" do
+      # p3.16 now defines the model; hide it to keep a Payroll without p3.16 covered.
+      hide_const("TimekeepingPeriodOwnershipFence")
       report = rehearse
 
       expect(report["passed"]).to be(true)
@@ -318,6 +320,24 @@ RSpec.describe Timekeeping::Cutover::RecoveryVerifier do
       expect(report["rehearsal_mode"]).to eq("live_fence_driver")
       expect(report["passed"]).to be(false)
       expect(check(report, "never_two_clocks_open")["passed"]).to be(false)
+    end
+  end
+
+  describe "with the real p3.16 fence model" do
+    include PeriodOwnershipFenceHelpers
+
+    it "matches the rehearsal state machine and verifies a recorded fence with nothing in flight" do
+      report = rehearse
+      expect(report["fence_seam"]).to eq("deployed")
+      expect(check(report, "fence_state_machine_parity")).to include("passed" => true, "evidence" => "live_fence")
+      expect(report["live_fence"]).to eq("status" => "deployed_no_recorded_fence", "verified" => false)
+
+      actor = create(:user, role: :org_admin, organization: organization, company: company)
+      force_fence!(company, actor, state: "native_active", effective_on: effective_on)
+      report = rehearse
+      expect(check(report, "live_fence_recoverable")).to include("passed" => true)
+      expect(report["live_fence"]).to include("status" => "deployed_recorded", "verified" => true, "recorded_state" => "native_active")
+      expect(report["passed"]).to be(true)
     end
   end
 

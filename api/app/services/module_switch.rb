@@ -598,7 +598,8 @@ module ModuleSwitch
 
     # The one single-clock blocker for the switch screen and turning on, nil
     # when it passes. A company with no active external time source (a
-    # practice company, a demo) always passes.
+    # practice company, a demo) always passes, and so does one whose active
+    # source is bound by a period ownership fence (#single_clock_conflict?).
     def phone_clock_single_clock_blocker(company)
       PHONE_CLOCK_SINGLE_CLOCK_BLOCKER if single_clock_conflict?(company)
     end
@@ -862,11 +863,23 @@ module ModuleSwitch
 
     # Workers must never be able to clock in two systems. A company with an
     # active external time source (AIRE, Tax, custom) keeps that source as its
-    # one clock, so Phone clock stays off for it. A dated, source-bound period
-    # ownership fence (p3.16, #1116) will be the only way past this, once its
-    # contract is integrated here.
+    # one clock, so Phone clock stays off for it, unless a dated period
+    # ownership fence (p3.16, #889) is bound to that source. Once a fence row
+    # exists, in any state, every work date has exactly one writer: legacy
+    # dates stay with the external source, native dates open to Phone clock
+    # only in native_active, and the external receiver refuses native dates.
+    # The fence must bind every active source; a second, unbound source is
+    # still a second clock. Fence rows are never deleted, and a source can't
+    # be connected or reactivated while Phone clock is on, so the bound set
+    # can't grow behind this check.
     def single_clock_conflict?(company)
-      ActiveRecord::Base.uncached { TimeTrackingSource.active.where(company_id: company.id).exists? }
+      ActiveRecord::Base.uncached do
+        source_ids = TimeTrackingSource.active.where(company_id: company.id).pluck(:id)
+        next false if source_ids.empty?
+
+        bound_id = TimekeepingPeriodOwnershipFence.where(company_id: company.id).pick(:time_tracking_source_id)
+        source_ids != [ bound_id ]
+      end
     end
 
     # Demo setup supplies the walkthrough answers itself, as

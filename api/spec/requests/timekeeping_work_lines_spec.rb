@@ -5,6 +5,7 @@ require "rails_helper"
 RSpec.describe "Timekeeping work lines: Log my day, split sessions and required details", type: :request do
   include ActiveSupport::Testing::TimeHelpers
   include EmployeeLinkHelpers
+  include PeriodOwnershipFenceHelpers
 
   let!(:organization) { create(:organization) }
   let!(:company) do
@@ -475,6 +476,50 @@ RSpec.describe "Timekeeping work lines: Log my day, split sessions and required 
                                                                       updated_by_user_id: reviewer.id)
         expect(AuditLog.where(action: "timekeeping_work_detail_settings_updated").count).to eq(1)
       end
+    end
+  end
+
+  describe "reviewer writes under the period ownership fence (p3.16)" do
+    # A native_active fence from Dec 16 leaves Dec 7 with the external writer.
+    def fence_from_dec16!
+      force_fence!(company, org_admin, state: "native_active", effective_on: Date.new(2026, 12, 16))
+    end
+
+    it "refuses a reviewer's shift correction on a date the native writer doesn't own" do
+      shift_id = clock_session!("fenced", guam.local(2026, 12, 7, 8, 0), guam.local(2026, 12, 7, 11, 0))
+      travel_to(guam.local(2026, 12, 7, 15, 0)) do
+        set_rules!(required_from: "2026-12-07", task_required: true)
+        fence_from_dec16!
+        post "/api/v1/admin/timekeeping_work_details/shifts/#{shift_id}/lines",
+          params: { action_key: "fenced-fix", expected_version: 0, reason: "Worker confirmed the client",
+                    lines: [ alpha_bookkeeping(120, task_id: choice_id("task", 20)), internal_meeting(60) ] }.to_json,
+          headers: staff_headers(reviewer)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq("period_ownership_fence_blocked")
+      end
+      in_company { expect(TimekeepingWorkLog.where(shift_id: shift_id)).to be_empty }
+    end
+
+    it "refuses a reviewer's day-log correction and approval on a date the native writer doesn't own" do
+      travel_to(guam.local(2026, 12, 7, 9, 0)) do
+        submit_day_log("fenced-day", "2026-12-07", [ alpha_bookkeeping(60), internal_meeting(30) ])
+        expect(response).to have_http_status(:created), response.body
+      end
+      log_id = response.parsed_body.dig("work_log", "id")
+
+      travel_to(guam.local(2026, 12, 7, 10, 0)) do
+        fence_from_dec16!
+        post "/api/v1/admin/timekeeping_work_details/day_logs/#{log_id}/lines",
+          params: { action_key: "fenced-day-fix", expected_version: 1, reason: "Swap", lines: [ internal_meeting(60), alpha_bookkeeping(30) ] }.to_json,
+          headers: staff_headers(reviewer)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq("period_ownership_fence_blocked")
+
+        post "/api/v1/admin/timekeeping_work_details/day_logs/#{log_id}/approve", params: { expected_version: 1 }.to_json, headers: staff_headers(reviewer)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq("period_ownership_fence_blocked")
+      end
+      in_company { expect(TimekeepingWorkLog.find(log_id)).to have_attributes(current_revision_number: 1, reviewed_by_user_id: nil) }
     end
   end
 

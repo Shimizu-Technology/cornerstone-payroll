@@ -3325,6 +3325,64 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_100000) do
     t.check_constraint "status::text = ANY (ARRAY['in_progress'::character varying, 'completed'::character varying, 'completed_with_exceptions'::character varying, 'failed'::character varying, 'superseded'::character varying]::text[])", name: "ext_conversion_runs_status_check"
   end
 
+  create_table "external_workforce_cutoff_carry_records", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_system", null: false
+    t.string "record_type", null: false
+    t.string "source_id", null: false
+    t.string "payload_sha256", null: false
+    t.bigint "snapshot_id", null: false
+    t.bigint "snapshot_record_id", null: false
+    t.bigint "first_run_id", null: false
+    t.bigint "last_run_id", null: false
+    t.integer "attempts", default: 1, null: false
+    t.string "disposition", null: false
+    t.string "reason_code", null: false
+    t.text "reason_detail"
+    t.bigint "pay_period_id"
+    t.string "native_type"
+    t.bigint "native_id"
+    t.integer "notice_version"
+    t.string "notice_digest"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "disposition"], name: "idx_ext_cutoff_carry_records_disposition"
+    t.index ["company_id", "source_system", "record_type", "source_id"], name: "idx_ext_cutoff_carry_records_source", unique: true
+    t.index ["first_run_id", "company_id"], name: "idx_ext_cutoff_carry_records_first_run"
+    t.index ["id", "company_id"], name: "idx_ext_cutoff_carry_records_identity", unique: true
+    t.index ["last_run_id", "company_id"], name: "idx_ext_cutoff_carry_records_last_run"
+    t.index ["native_type", "native_id"], name: "idx_ext_cutoff_carry_records_native", where: "(native_id IS NOT NULL)"
+    t.index ["pay_period_id", "company_id"], name: "idx_ext_cutoff_carry_records_period", where: "(pay_period_id IS NOT NULL)"
+    t.index ["snapshot_id", "company_id", "source_system"], name: "idx_ext_cutoff_carry_records_snapshot"
+    t.index ["snapshot_record_id", "company_id"], name: "idx_ext_cutoff_carry_records_snapshot_record"
+    t.check_constraint "disposition::text = 'carried'::text AND native_type IS NOT NULL AND native_id IS NOT NULL AND pay_period_id IS NOT NULL AND notice_version IS NOT NULL AND notice_digest IS NOT NULL AND (record_type::text = 'payroll_calendar_period_revision'::text AND native_type::text = 'TimekeepingCutoffEvent'::text OR record_type::text = 'payroll_cutoff_acknowledgement'::text AND native_type::text = 'TimekeepingCutoffAcknowledgement'::text) OR disposition::text <> 'carried'::text AND native_type IS NULL AND native_id IS NULL AND notice_digest IS NULL", name: "ext_cutoff_carry_records_native_check"
+    t.check_constraint "attempts >= 1", name: "ext_cutoff_carry_records_attempts_check"
+    t.check_constraint "disposition::text = ANY (ARRAY['carried'::character varying, 'unresolved'::character varying, 'skipped'::character varying]::text[])", name: "ext_cutoff_carry_records_disposition_check"
+    t.check_constraint "length(btrim(reason_code::text)) >= 1 AND length(btrim(reason_code::text)) <= 80", name: "ext_cutoff_carry_records_reason_check"
+    t.check_constraint "notice_digest IS NULL OR notice_digest::text ~ '^[0-9a-f]{64}$'::text", name: "ext_cutoff_carry_records_digest_check"
+    t.check_constraint "notice_version IS NULL OR notice_version >= 0", name: "ext_cutoff_carry_records_notice_version_check"
+    t.check_constraint "payload_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "ext_cutoff_carry_records_sha_check"
+    t.check_constraint "record_type::text = ANY (ARRAY['payroll_calendar_period_revision'::character varying, 'payroll_cutoff_acknowledgement'::character varying]::text[])", name: "ext_cutoff_carry_records_type_check"
+    t.check_constraint "source_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_cutoff_carry_records_source_id_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_cutoff_carry_records_source_check"
+  end
+  create_table "external_workforce_cutoff_carry_runs", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_system", null: false
+    t.bigint "snapshot_id", null: false
+    t.bigint "actor_user_id", null: false
+    t.string "input_sha256", null: false
+    t.jsonb "counts", default: {}, null: false
+    t.jsonb "manifest", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.index ["actor_user_id"], name: "idx_ext_cutoff_carry_runs_actor"
+    t.index ["company_id", "created_at"], name: "idx_ext_cutoff_carry_runs_company_time"
+    t.index ["id", "company_id"], name: "idx_ext_cutoff_carry_runs_identity", unique: true
+    t.index ["snapshot_id", "company_id", "source_system"], name: "idx_ext_cutoff_carry_runs_snapshot"
+    t.check_constraint "input_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "ext_cutoff_carry_runs_sha_check"
+    t.check_constraint "jsonb_typeof(counts) = 'object'::text AND jsonb_typeof(manifest) = 'object'::text", name: "ext_cutoff_carry_runs_json_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_cutoff_carry_runs_source_check"
+  end
   create_table "external_workforce_identity_mappings", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.string "source_system", null: false
@@ -3375,6 +3433,71 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_100000) do
     t.check_constraint "source_system::text = 'aire'::text", name: "ext_workforce_mappings_source_check"
     t.check_constraint "source_worker_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_workforce_mappings_worker_id_check"
     t.check_constraint "worker_status::text = ANY (ARRAY['current'::character varying, 'former'::character varying]::text[])", name: "ext_workforce_mappings_worker_status_check"
+  end
+
+  create_table "external_workforce_payroll_obligations", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "external_workforce_snapshot_id", null: false
+    t.bigint "snapshot_record_id", null: false
+    t.string "source_system", null: false
+    t.string "obligation_kind", null: false
+    t.string "source_record_type", null: false
+    t.string "source_record_id", null: false
+    t.string "raw_source_id", null: false
+    t.string "source_worker_id"
+    t.bigint "employee_id"
+    t.bigint "pay_period_id"
+    t.bigint "target_pay_period_id"
+    t.date "work_period_start"
+    t.date "work_period_end"
+    t.date "original_work_date"
+    t.date "action_due_on"
+    t.string "obligation_status", null: false
+    t.string "destination_kind"
+    t.decimal "hours", precision: 10, scale: 2
+    t.integer "amount_cents"
+    t.string "original_checksum", null: false
+    t.string "source_embedded_checksum"
+    t.string "recomputed_checksum", null: false
+    t.string "checksum_status", null: false
+    t.string "disposition", null: false
+    t.string "reconciliation_status", null: false
+    t.text "disposition_reason"
+    t.jsonb "evidence_summary", default: {}, null: false
+    t.boolean "payment_authority", default: false, null: false
+    t.boolean "read_only_evidence", default: true, null: false
+    t.datetime "reconciled_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "checksum_status"], name: "idx_ext_wf_obligations_checksum_status"
+    t.index ["company_id", "disposition"], name: "idx_ext_wf_obligations_disposition"
+    t.index ["company_id", "employee_id", "pay_period_id"], name: "idx_ext_wf_obligations_employee_period", where: "(employee_id IS NOT NULL)"
+    t.index ["company_id", "employee_id", "work_period_start", "work_period_end"], name: "idx_ext_wf_obligations_employee_dates", where: "(employee_id IS NOT NULL)"
+    t.index ["company_id", "external_workforce_snapshot_id", "obligation_kind"], name: "idx_ext_wf_obligations_snapshot_kind"
+    t.index ["company_id", "obligation_status"], name: "idx_ext_wf_obligations_status"
+    t.index ["company_id", "source_system", "source_record_id"], name: "idx_ext_wf_obligations_idempotency", unique: true
+    t.index ["snapshot_record_id", "company_id"], name: "idx_ext_wf_obligations_snapshot_record"
+    t.check_constraint "(checksum_status::text = 'mismatch'::text) = (disposition::text = 'checksum_mismatch'::text AND reconciliation_status::text = 'checksum_mismatch'::text)", name: "ext_wf_obligations_mismatch_consistency_check"
+    t.check_constraint "checksum_status::text = ANY (ARRAY['verified'::character varying, 'mismatch'::character varying]::text[])", name: "ext_wf_obligations_checksum_status_check"
+    t.check_constraint "destination_kind IS NULL OR (destination_kind::text = ANY (ARRAY['unassigned'::character varying, 'regular'::character varying, 'supplemental'::character varying, 'not_payable'::character varying]::text[]))", name: "ext_wf_obligations_destination_check"
+    t.check_constraint "disposition::text <> 'unresolved_employee'::text OR employee_id IS NULL", name: "ext_wf_obligations_unresolved_employee_check"
+    t.check_constraint "disposition::text = ANY (ARRAY['converted'::character varying, 'unresolved_employee'::character varying, 'excluded'::character varying, 'pending_review'::character varying, 'checksum_mismatch'::character varying]::text[])", name: "ext_wf_obligations_disposition_check"
+    t.check_constraint "hours IS NULL OR hours >= 0::numeric", name: "ext_wf_obligations_hours_check"
+    t.check_constraint "jsonb_typeof(evidence_summary) = 'object'::text", name: "ext_wf_obligations_summary_json_check"
+    t.check_constraint "obligation_kind::text = ANY (ARRAY['open_settlement_case'::character varying, 'pending_payment_attestation'::character varying, 'unissued_manual_allocation'::character varying, 'excluded_hours_obligation'::character varying, 'open_statement_request'::character varying]::text[])", name: "ext_wf_obligations_kind_check"
+    t.check_constraint "obligation_status::text = ANY (ARRAY['open'::character varying, 'routed_to_next_period'::character varying, 'pending_evidence'::character varying, 'committed_unissued'::character varying, 'pending_review'::character varying, 'settled'::character varying, 'not_payable'::character varying, 'superseded'::character varying]::text[])", name: "ext_wf_obligations_status_check"
+    t.check_constraint "original_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_obligations_orig_sha_check"
+    t.check_constraint "payment_authority = false", name: "ext_wf_obligations_no_pay_authority_check"
+    t.check_constraint "raw_source_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_wf_obligations_raw_id_check"
+    t.check_constraint "read_only_evidence = true", name: "ext_wf_obligations_read_only_check"
+    t.check_constraint "recomputed_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_obligations_recomp_sha_check"
+    t.check_constraint "reconciliation_status::text = ANY (ARRAY['reconciled'::character varying, 'pending_review'::character varying, 'checksum_mismatch'::character varying]::text[])", name: "ext_wf_obligations_reconciliation_check"
+    t.check_constraint "source_embedded_checksum IS NULL OR source_embedded_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_obligations_embedded_sha_check"
+    t.check_constraint "source_record_id::text ~ '^[a-z][a-z0-9_]{1,63}:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_wf_obligations_source_id_check"
+    t.check_constraint "source_record_type::text ~ '^[a-z][a-z0-9_]{1,63}$'::text", name: "ext_wf_obligations_type_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_wf_obligations_source_check"
+    t.check_constraint "source_worker_id IS NULL OR source_worker_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_wf_obligations_worker_id_check"
+    t.check_constraint "work_period_start IS NULL OR work_period_end IS NULL OR work_period_end >= work_period_start", name: "ext_wf_obligations_period_order_check"
   end
 
   create_table "external_workforce_snapshot_records", force: :cascade do |t|
@@ -3440,6 +3563,93 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_100000) do
     t.check_constraint "status::text <> 'failed'::text OR failed_at IS NOT NULL AND failure_code IS NOT NULL", name: "ext_workforce_snapshots_failed_check"
     t.check_constraint "status::text <> 'verified'::text OR verified_at IS NOT NULL AND verified_by_user_id IS NOT NULL", name: "ext_workforce_snapshots_verified_check"
     t.check_constraint "status::text = ANY (ARRAY['in_progress'::character varying, 'completed'::character varying, 'failed'::character varying, 'verified'::character varying]::text[])", name: "ext_workforce_snapshots_status_check"
+  end
+
+  create_table "external_workforce_statement_imports", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "external_workforce_snapshot_id", null: false
+    t.string "source_system", null: false
+    t.string "status", null: false
+    t.boolean "payment_authority", default: false, null: false
+    t.integer "created_record_count", default: 0, null: false
+    t.integer "preserved_record_count", default: 0, null: false
+    t.integer "updated_record_count", default: 0, null: false
+    t.integer "checksum_verified_count", default: 0, null: false
+    t.integer "checksum_mismatch_count", default: 0, null: false
+    t.jsonb "record_counts", default: {}, null: false
+    t.jsonb "reconciliation_summary", default: {}, null: false
+    t.bigint "converted_by_user_id", null: false
+    t.datetime "started_at", null: false
+    t.datetime "completed_at", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "created_at"], name: "idx_ext_wf_stmt_imports_company_time"
+    t.index ["company_id", "external_workforce_snapshot_id", "created_at"], name: "idx_ext_wf_stmt_imports_snapshot_time"
+    t.index ["converted_by_user_id"], name: "idx_ext_wf_stmt_imports_actor"
+    t.check_constraint "checksum_verified_count >= 0 AND checksum_mismatch_count >= 0", name: "ext_wf_stmt_imports_checksum_counts_check"
+    t.check_constraint "created_record_count >= 0 AND preserved_record_count >= 0 AND updated_record_count >= 0", name: "ext_wf_stmt_imports_counts_check"
+    t.check_constraint "jsonb_typeof(reconciliation_summary) = 'object'::text", name: "ext_wf_stmt_imports_summary_json_check"
+    t.check_constraint "jsonb_typeof(record_counts) = 'object'::text", name: "ext_wf_stmt_imports_record_counts_json_check"
+    t.check_constraint "payment_authority = false", name: "ext_wf_stmt_imports_no_pay_authority_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_wf_stmt_imports_source_check"
+    t.check_constraint "status::text = ANY (ARRAY['completed'::character varying, 'completed_with_mismatches'::character varying, 'failed'::character varying]::text[])", name: "ext_wf_stmt_imports_status_check"
+  end
+
+  create_table "external_workforce_statement_records", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "external_workforce_snapshot_id", null: false
+    t.bigint "snapshot_record_id", null: false
+    t.string "source_system", null: false
+    t.string "record_kind", null: false
+    t.string "source_record_type", null: false
+    t.string "source_record_id", null: false
+    t.string "raw_source_id", null: false
+    t.string "source_worker_id"
+    t.bigint "employee_id"
+    t.bigint "pay_period_id"
+    t.date "work_period_start"
+    t.date "work_period_end"
+    t.date "pay_date"
+    t.string "source_batch_public_id"
+    t.string "artifact_reference"
+    t.string "original_checksum", null: false
+    t.string "source_embedded_checksum"
+    t.string "recomputed_checksum", null: false
+    t.string "checksum_status", null: false
+    t.string "disposition", null: false
+    t.string "reconciliation_status", null: false
+    t.text "disposition_reason"
+    t.jsonb "summary_evidence", default: {}, null: false
+    t.boolean "payment_authority", default: false, null: false
+    t.boolean "read_only_evidence", default: true, null: false
+    t.datetime "reconciled_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "checksum_status"], name: "idx_ext_wf_stmt_records_checksum_status"
+    t.index ["company_id", "employee_id", "pay_period_id"], name: "idx_ext_wf_stmt_records_employee_period", where: "(employee_id IS NOT NULL)"
+    t.index ["company_id", "employee_id", "work_period_start", "work_period_end"], name: "idx_ext_wf_stmt_records_employee_dates", where: "(employee_id IS NOT NULL)"
+    t.index ["company_id", "external_workforce_snapshot_id", "record_kind"], name: "idx_ext_wf_stmt_records_snapshot_kind"
+    t.index ["company_id", "record_kind", "disposition"], name: "idx_ext_wf_stmt_records_kind_disposition"
+    t.index ["company_id", "source_batch_public_id"], name: "idx_ext_wf_stmt_records_batch", where: "(source_batch_public_id IS NOT NULL)"
+    t.index ["company_id", "source_system", "record_kind", "source_record_id"], name: "idx_ext_wf_stmt_records_idempotency", unique: true
+    t.index ["snapshot_record_id", "company_id"], name: "idx_ext_wf_stmt_records_snapshot_record"
+    t.check_constraint "(checksum_status::text = 'mismatch'::text) = (disposition::text = 'checksum_mismatch'::text AND reconciliation_status::text = 'checksum_mismatch'::text)", name: "ext_wf_stmt_records_mismatch_consistency_check"
+    t.check_constraint "checksum_status::text = ANY (ARRAY['verified'::character varying, 'mismatch'::character varying]::text[])", name: "ext_wf_stmt_records_checksum_status_check"
+    t.check_constraint "disposition::text <> 'unresolved_employee'::text OR employee_id IS NULL", name: "ext_wf_stmt_records_unresolved_employee_check"
+    t.check_constraint "disposition::text = ANY (ARRAY['converted'::character varying, 'unresolved_employee'::character varying, 'excluded'::character varying, 'pending_review'::character varying, 'checksum_mismatch'::character varying]::text[])", name: "ext_wf_stmt_records_disposition_check"
+    t.check_constraint "jsonb_typeof(summary_evidence) = 'object'::text", name: "ext_wf_stmt_records_summary_json_check"
+    t.check_constraint "original_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_stmt_records_orig_sha_check"
+    t.check_constraint "payment_authority = false", name: "ext_wf_stmt_records_no_pay_authority_check"
+    t.check_constraint "raw_source_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_wf_stmt_records_raw_id_check"
+    t.check_constraint "read_only_evidence = true", name: "ext_wf_stmt_records_read_only_check"
+    t.check_constraint "recomputed_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_stmt_records_recomp_sha_check"
+    t.check_constraint "reconciliation_status::text = ANY (ARRAY['reconciled'::character varying, 'pending_review'::character varying, 'checksum_mismatch'::character varying]::text[])", name: "ext_wf_stmt_records_reconciliation_check"
+    t.check_constraint "record_kind::text = ANY (ARRAY['original_statement'::character varying, 'payroll_batch'::character varying, 'payroll_receipt'::character varying, 'batch_exclusion'::character varying, 'late_correction'::character varying]::text[])", name: "ext_wf_stmt_records_kind_check"
+    t.check_constraint "source_embedded_checksum IS NULL OR source_embedded_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "ext_wf_stmt_records_embedded_sha_check"
+    t.check_constraint "source_record_id::text ~ '^[a-z][a-z0-9_]{1,63}:[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_wf_stmt_records_source_id_check"
+    t.check_constraint "source_record_type::text ~ '^[a-z][a-z0-9_]{1,63}$'::text", name: "ext_wf_stmt_records_type_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_wf_stmt_records_source_check"
+    t.check_constraint "source_worker_id IS NULL OR source_worker_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_wf_stmt_records_worker_id_check"
+    t.check_constraint "work_period_start IS NULL OR work_period_end IS NULL OR work_period_end >= work_period_start", name: "ext_wf_stmt_records_period_order_check"
   end
 
   create_table "federal_deposit_schedule_determinations", force: :cascade do |t|
@@ -8934,7 +9144,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_100000) do
     t.bigint "company_id", null: false
     t.bigint "timekeeping_cutoff_id", null: false
     t.bigint "pay_period_id", null: false
-    t.bigint "actor_user_id", null: false
+    t.bigint "actor_user_id"
     t.string "action", null: false
     t.datetime "previous_cutoff_at", null: false
     t.datetime "cutoff_at", null: false
@@ -8943,10 +9153,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_100000) do
     t.string "request_id", null: false
     t.integer "notice_version", null: false
     t.datetime "created_at", null: false
+    t.string "external_actor_label", limit: 200
+    t.bigint "external_carry_record_id"
     t.index ["actor_user_id"], name: "idx_tk_cutoff_events_actor"
     t.index ["company_id", "request_id"], name: "idx_tk_cutoff_events_request", unique: true
+    t.index ["external_carry_record_id"], name: "idx_tk_cutoff_events_carry_record", unique: true, where: "(external_carry_record_id IS NOT NULL)"
     t.index ["timekeeping_cutoff_id", "created_at"], name: "idx_tk_cutoff_events_cutoff_time"
     t.check_constraint "action::text = ANY (ARRAY['lock_now'::character varying, 'change'::character varying, 'reset'::character varying]::text[])", name: "tk_cutoff_events_action_check"
+    t.check_constraint "actor_user_id IS NOT NULL OR external_carry_record_id IS NOT NULL AND length(btrim(COALESCE(external_actor_label, ''::character varying)::text)) >= 1 AND length(btrim(COALESCE(external_actor_label, ''::character varying)::text)) <= 200", name: "tk_cutoff_events_actor_check"
+    t.check_constraint "external_carry_record_id IS NOT NULL OR external_actor_label IS NULL", name: "tk_cutoff_events_actor_label_check"
     t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_cutoff_events_reason_check"
     t.check_constraint "notice_version >= 1", name: "tk_cutoff_events_notice_version_check"
     t.check_constraint "request_id::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text", name: "tk_cutoff_events_request_check"
@@ -9619,6 +9834,70 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_100000) do
     t.check_constraint "status::text = 'locked'::text AND unlock_reason IS NULL AND unlocked_by_user_id IS NULL AND unlocked_at IS NULL AND unlock_action_key IS NULL OR status::text = 'unlocked'::text AND unlocked_by_user_id IS NOT NULL AND unlocked_at IS NOT NULL AND unlock_reason IS NOT NULL AND char_length(btrim(unlock_reason)) >= 1 AND char_length(btrim(unlock_reason)) <= 1000 AND unlock_action_key IS NOT NULL AND char_length(btrim(unlock_action_key::text)) >= 1 AND char_length(btrim(unlock_action_key::text)) <= 128", name: "tk_period_locks_lifecycle_check"
     t.check_constraint "status::text = ANY (ARRAY['locked'::character varying, 'unlocked'::character varying]::text[])", name: "tk_period_locks_status_check"
     t.exclusion_constraint "company_id WITH =, daterange(starts_on, ends_on, '[]'::text) WITH &&", where: "(status)::text = 'locked'::text", using: :gist, name: "tk_period_locks_no_overlap"
+  end
+
+  create_table "timekeeping_period_ownership_fence_events", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "fence_id", null: false
+    t.bigint "actor_user_id", null: false
+    t.string "event_type", null: false
+    t.string "outcome", null: false
+    t.string "refusal_code"
+    t.string "from_state", null: false
+    t.string "to_state", null: false
+    t.integer "activation_generation", null: false
+    t.date "native_effective_on", null: false
+    t.string "request_id", null: false
+    t.string "proof_checksum"
+    t.jsonb "external_proof", default: {}, null: false
+    t.jsonb "native_inventory", default: {}, null: false
+    t.text "reason", null: false
+    t.datetime "created_at", null: false
+    t.index [ "actor_user_id" ], name: "idx_tk_pofe_actor"
+    t.index [ "company_id", "request_id" ], name: "idx_tk_pofe_request", unique: true
+    t.index [ "fence_id", "created_at" ], name: "idx_tk_pofe_fence_time"
+    t.check_constraint "(outcome::text = 'refused'::text) = (refusal_code IS NOT NULL)", name: "tk_pofe_refusal_check"
+    t.check_constraint "activation_generation >= 0", name: "tk_pofe_generation_check"
+    t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_pofe_reason_check"
+    t.check_constraint "event_type::text = ANY (ARRAY['activation_begun'::character varying, 'activation_completed'::character varying, 'activation_refused'::character varying, 'rollback_begun'::character varying, 'rollback_completed'::character varying, 'rollback_refused'::character varying, 'stale_generation_rejected'::character varying]::text[])", name: "tk_pofe_type_check"
+    t.check_constraint "from_state::text = ANY (ARRAY['legacy_only'::character varying, 'activating_native'::character varying, 'native_active'::character varying, 'rolling_back_to_legacy'::character varying]::text[])", name: "tk_pofe_from_check"
+    t.check_constraint "outcome::text = ANY (ARRAY['applied'::character varying, 'refused'::character varying]::text[])", name: "tk_pofe_outcome_check"
+    t.check_constraint "proof_checksum IS NULL OR proof_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "tk_pofe_checksum_check"
+    t.check_constraint "request_id::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text", name: "tk_pofe_request_check"
+    t.check_constraint "to_state::text = ANY (ARRAY['legacy_only'::character varying, 'activating_native'::character varying, 'native_active'::character varying, 'rolling_back_to_legacy'::character varying]::text[])", name: "tk_pofe_to_check"
+  end
+
+  create_table "timekeeping_period_ownership_fences", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.date "native_effective_on", null: false
+    t.string "state", default: "legacy_only", null: false
+    t.integer "activation_generation", default: 0, null: false
+    t.bigint "time_tracking_source_id"
+    t.string "external_source_key"
+    t.string "fence_nonce"
+    t.datetime "external_fenced_at"
+    t.string "external_fence_checksum"
+    t.datetime "external_in_flight_accounted_at"
+    t.datetime "native_fenced_at"
+    t.datetime "native_in_flight_accounted_at"
+    t.datetime "activated_at"
+    t.datetime "rolled_back_at"
+    t.bigint "updated_by_user_id", null: false
+    t.integer "lock_version", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index [ "company_id" ], name: "idx_tk_pof_company", unique: true
+    t.index [ "id", "company_id" ], name: "idx_tk_pof_tenant_key", unique: true
+    t.index [ "time_tracking_source_id", "company_id" ], name: "idx_tk_pof_source", where: "(time_tracking_source_id IS NOT NULL)"
+    t.index [ "updated_by_user_id" ], name: "idx_tk_pof_updated_by"
+    t.check_constraint "activation_generation >= 0", name: "tk_pof_generation_check"
+    t.check_constraint "external_fence_checksum IS NULL OR external_fence_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "tk_pof_checksum_check"
+    t.check_constraint "external_source_key IS NULL OR external_source_key::text ~ '^[a-z][a-z0-9_]{0,63}$'::text", name: "tk_pof_source_key_check"
+    t.check_constraint "external_source_key IS NULL OR time_tracking_source_id IS NOT NULL", name: "tk_pof_source_pair_check"
+    t.check_constraint "fence_nonce IS NULL OR fence_nonce::text ~ '^[0-9a-f]{32,64}$'::text", name: "tk_pof_nonce_check"
+    t.check_constraint "state IS NOT NULL AND (state::text = 'legacy_only'::text OR activation_generation IS NOT NULL AND activation_generation >= 1)", name: "tk_pof_generation_started_check"
+    t.check_constraint "state IS NOT NULL AND state::text <> 'native_active'::text OR external_fenced_at IS NOT NULL AND external_fence_checksum IS NOT NULL AND external_in_flight_accounted_at IS NOT NULL AND native_in_flight_accounted_at IS NOT NULL AND activated_at IS NOT NULL", name: "tk_pof_native_active_proof_check"
+    t.check_constraint "state::text = ANY (ARRAY['legacy_only'::character varying, 'activating_native'::character varying, 'native_active'::character varying, 'rolling_back_to_legacy'::character varying]::text[])", name: "tk_pof_state_check"
   end
 
   create_table "timekeeping_policy_settings", force: :cascade do |t|
@@ -11636,6 +11915,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_100000) do
   add_foreign_key "external_workforce_conversion_runs", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_conversion_runs_snapshot", on_delete: :restrict
   add_foreign_key "external_workforce_conversion_runs", "users", column: "last_attempt_by_user_id", on_delete: :restrict
   add_foreign_key "external_workforce_conversion_runs", "users", column: "started_by_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_cutoff_carry_records", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_cutoff_carry_records", "external_workforce_cutoff_carry_runs", column: ["first_run_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_cutoff_carry_records_first_run", on_delete: :restrict, deferrable: :deferred
+  add_foreign_key "external_workforce_cutoff_carry_records", "external_workforce_cutoff_carry_runs", column: ["last_run_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_cutoff_carry_records_last_run", on_delete: :restrict, deferrable: :deferred
+  add_foreign_key "external_workforce_cutoff_carry_records", "external_workforce_snapshot_records", column: ["snapshot_record_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_cutoff_carry_records_snapshot_record", on_delete: :restrict
+  add_foreign_key "external_workforce_cutoff_carry_records", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_cutoff_carry_records_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_cutoff_carry_records", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_cutoff_carry_records_pay_period", on_delete: :restrict
+  add_foreign_key "external_workforce_cutoff_carry_runs", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_cutoff_carry_runs", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_cutoff_carry_runs_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_cutoff_carry_runs", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "companies", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_workforce_mappings_employee", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "employees", column: ["proposed_employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_workforce_mappings_proposed_employee", on_delete: :restrict
@@ -11643,11 +11931,25 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_100000) do
   add_foreign_key "external_workforce_identity_mappings", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_workforce_mappings_snapshot", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "users", column: "decided_by_user_id", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "users", column: "login_link_verified_by_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_payroll_obligations", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_payroll_obligations", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_wf_obligations_employee", on_delete: :restrict
+  add_foreign_key "external_workforce_payroll_obligations", "external_workforce_snapshot_records", column: ["snapshot_record_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_wf_obligations_snapshot_record", on_delete: :restrict
+  add_foreign_key "external_workforce_payroll_obligations", "external_workforce_snapshots", column: ["external_workforce_snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_wf_obligations_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_payroll_obligations", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_wf_obligations_pay_period", on_delete: :restrict
+  add_foreign_key "external_workforce_payroll_obligations", "pay_periods", column: ["target_pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_wf_obligations_target_pay_period", on_delete: :restrict
   add_foreign_key "external_workforce_snapshot_records", "companies", on_delete: :restrict
   add_foreign_key "external_workforce_snapshot_records", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_workforce_records_snapshot", on_delete: :restrict
   add_foreign_key "external_workforce_snapshots", "companies", on_delete: :restrict
   add_foreign_key "external_workforce_snapshots", "users", column: "started_by_user_id", on_delete: :restrict
   add_foreign_key "external_workforce_snapshots", "users", column: "verified_by_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_statement_imports", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_statement_imports", "external_workforce_snapshots", column: ["external_workforce_snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_wf_stmt_imports_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_statement_imports", "users", column: "converted_by_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_statement_records", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_statement_records", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_wf_stmt_records_employee", on_delete: :restrict
+  add_foreign_key "external_workforce_statement_records", "external_workforce_snapshot_records", column: ["snapshot_record_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_wf_stmt_records_snapshot_record", on_delete: :restrict
+  add_foreign_key "external_workforce_statement_records", "external_workforce_snapshots", column: ["external_workforce_snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_wf_stmt_records_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_statement_records", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_wf_stmt_records_pay_period", on_delete: :restrict
   add_foreign_key "federal_deposit_schedule_determinations", "companies", on_delete: :restrict
   add_foreign_key "federal_deposit_schedule_determinations", "users", column: "last_edited_by_id", on_delete: :nullify
   add_foreign_key "federal_deposit_schedule_determinations", "users", column: "reviewed_by_id", on_delete: :nullify
@@ -12388,6 +12690,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_100000) do
   add_foreign_key "timekeeping_cutoff_acknowledgements", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_cutoff_acks_pay_period", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_acknowledgements", "users", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_events", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_cutoff_events", "external_workforce_cutoff_carry_records", column: ["external_carry_record_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_cutoff_events_carry_record", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_events", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_cutoff_events_pay_period", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_events", "timekeeping_cutoffs", column: ["timekeeping_cutoff_id", "company_id", "pay_period_id"], primary_key: ["id", "company_id", "pay_period_id"], name: "fk_tk_cutoff_events_cutoff", on_delete: :restrict
   add_foreign_key "timekeeping_cutoff_events", "users", column: "actor_user_id", on_delete: :restrict
@@ -12463,6 +12766,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_100000) do
   add_foreign_key "timekeeping_period_locks", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_period_locks", "users", column: "locked_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_period_locks", "users", column: "unlocked_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fence_events", "companies", name: "fk_tk_pofe_company", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fence_events", "timekeeping_period_ownership_fences", column: [ "fence_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_pofe_fence", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fence_events", "users", column: "actor_user_id", name: "fk_tk_pofe_actor", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fences", "companies", name: "fk_tk_pof_company", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fences", "time_tracking_sources", column: [ "time_tracking_source_id", "company_id" ], primary_key: [ "id", "company_id" ], name: "fk_tk_pof_source", on_delete: :restrict
+  add_foreign_key "timekeeping_period_ownership_fences", "users", column: "updated_by_user_id", name: "fk_tk_pof_updated_by", on_delete: :restrict
   add_foreign_key "timekeeping_policy_settings", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_policy_settings", "users", column: "kiosk_wording_approved_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_policy_settings", "users", column: "updated_by_user_id", on_delete: :restrict

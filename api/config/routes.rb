@@ -1211,11 +1211,21 @@ Rails.application.routes.draw do
         get "external_workforce_history", to: "external_workforce_history#index"
         get "external_workforce_history/snapshots/:id", to: "external_workforce_history#show_snapshot"
         post "external_workforce_history/snapshots/:id/verify", to: "external_workforce_history#verify_snapshot"
+        post "external_workforce_history/snapshots/:id/convert_statements_obligations/preview",
+          to: "external_workforce_history#preview_statement_obligation_conversion"
+        post "external_workforce_history/snapshots/:id/convert_statements_obligations",
+          to: "external_workforce_history#convert_statements_obligations"
         get "external_workforce_history/snapshots/:id/records", to: "external_workforce_history#records"
         get "external_workforce_history/records/:id", to: "external_workforce_history#show_record"
         get "external_workforce_history/identity_mappings", to: "external_workforce_history#identity_mappings"
         post "external_workforce_history/identity_mappings/:id/disposition", to: "external_workforce_history#record_disposition"
         post "external_workforce_history/identity_mappings/:id/login_link", to: "external_workforce_history#record_login_link"
+        get "external_workforce_history/statements_obligations", to: "external_workforce_history#statements_obligations"
+        get "external_workforce_history/employees/:employee_id/period_evidence",
+          to: "external_workforce_history#employee_period_evidence"
+        get "external_workforce_history/cutoff_carry", to: "external_workforce_cutoff_carries#index"
+        post "external_workforce_history/snapshots/:id/cutoff_carry/preview", to: "external_workforce_cutoff_carries#preview"
+        post "external_workforce_history/snapshots/:id/cutoff_carry", to: "external_workforce_cutoff_carries#create"
         get "external_workforce_conversions", to: "external_workforce_conversions#index"
         post "external_workforce_conversions/snapshots/:snapshot_id/convert", to: "external_workforce_conversions#convert"
         get "external_workforce_conversions/snapshots/:snapshot_id/reconciliation", to: "external_workforce_conversions#reconciliation"
@@ -1237,6 +1247,12 @@ Rails.application.routes.draw do
         get  "timekeeping_today/whos_working", to: "timekeeping_today#whos_working"
 
         get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
+        get "timekeeping_period_ownership_fence", to: "timekeeping_period_ownership_fences#show", format: false
+        get "timekeeping_period_ownership_fence/inventory", to: "timekeeping_period_ownership_fences#inventory", format: false
+        post "timekeeping_period_ownership_fence/begin_activation", to: "timekeeping_period_ownership_fences#begin_activation", format: false
+        post "timekeeping_period_ownership_fence/complete_activation", to: "timekeeping_period_ownership_fences#complete_activation", format: false
+        post "timekeeping_period_ownership_fence/begin_rollback", to: "timekeeping_period_ownership_fences#begin_rollback", format: false
+        post "timekeeping_period_ownership_fence/complete_rollback", to: "timekeeping_period_ownership_fences#complete_rollback", format: false
         get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"
         post "timekeeping_cutoff/changes", to: "timekeeping_cutoffs#change", format: false
         post "timekeeping_cutoff/acknowledge", to: "timekeeping_cutoffs#acknowledge", format: false

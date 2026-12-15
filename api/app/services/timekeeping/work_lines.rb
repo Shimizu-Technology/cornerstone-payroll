@@ -301,6 +301,14 @@ module Timekeeping
         }
       end
 
+      # The dated period ownership fence (p3.16, #889) closes native time on
+      # dates native timekeeping doesn't own right now, for worker and
+      # reviewer writes alike. A company without a fence is untouched.
+      def refuse_fenced_dates!(company, work_dates)
+        block = Timekeeping::PeriodOwnershipFence.native_block(company: company.id, work_dates: work_dates.compact.uniq)
+        raise ConflictError.new(block.code, block.message, details: block.details) if block
+      end
+
       # Every work date a session counts on: its raw dates and its effective
       # (corrected) dates, so an overnight session touching a locked day is caught.
       def session_lock_range(shift, session)
