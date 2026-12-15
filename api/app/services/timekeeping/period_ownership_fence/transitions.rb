@@ -131,18 +131,23 @@ module Timekeeping
             next refused(ctx, fence, "rollback_refused", error, inventory, nil)
           end
 
+          # Read before the update clears activated_at: true when this rollback
+          # aborts an activation that never reached native_active.
+          aborted_activation = fence.activated_at.nil?
           fence.update!(
             state: "legacy_only", native_in_flight_accounted_at: @now, rolled_back_at: @now,
             external_fenced_at: nil, external_fence_checksum: nil, external_in_flight_accounted_at: nil,
             activated_at: nil, updated_by_user: ctx.actor
           )
-          # The release instant is kept on the event, so a replay of this
-          # request signs the identical payload (same released_at, checksum and
-          # signature), whenever it runs.
+          # The issued release is kept on the event, so a replay of this request
+          # returns it byte for byte (same released_at, checksum and signature),
+          # whenever it runs and even after the source's secret is rotated. It
+          # holds no secret: dates, counts, a checksum and an HMAC signature.
           released_at = @now.iso8601
+          release = release_for(fence, inventory, released_at)
           result = applied(ctx, fence, "rollback_completed", from: "rolling_back_to_legacy", inventory: inventory,
-            proof: { "released_at" => released_at })
-          Result.new(fence: result.fence, event: result.event, replayed: false, release: release_for(fence, inventory, released_at))
+            proof: { "released_at" => released_at, "aborted_activation" => aborted_activation, "external_release" => release })
+          Result.new(fence: result.fence, event: result.event, replayed: false, release: release)
         end
       end
 
@@ -161,7 +166,7 @@ module Timekeeping
         end
 
         expected = parse_generation!(raw_generation)
-        outcome = with_transition_locks(name) do |locked_company|
+        outcome = with_transition_locks(name, request_id) do |locked_company|
           actor = @authorize.call(locked_company)
           fence = TimekeepingPeriodOwnershipFence.where(company_id: locked_company.id).lock("FOR UPDATE").first
           replay = replay_result(locked_company, fence, name, request_id)
@@ -179,7 +184,7 @@ module Timekeeping
 
         outcome
       rescue ActiveRecord::RecordNotUnique
-        replay = with_transition_locks(name) { |locked_company| authorized_replay(locked_company, name, request_id) }
+        replay = with_transition_locks(name, request_id) { |locked_company| authorized_replay(locked_company, name, request_id) }
         return replay if replay
 
         raise Error.new("transition_conflict", "Another handoff step won the concurrent update. Refresh and try again.", status: :conflict)
@@ -197,7 +202,10 @@ module Timekeeping
       # - begin_rollback / complete_rollback aborting an activation that never
       #   completed (PeriodOwnershipFence.abortable?), so an operator is never
       #   stranded before the client approves the kiosk wording. The rollback
-      #   drain checks still apply.
+      #   drain checks still apply. Once that abort has completed, only a
+      #   retry of the very complete_rollback request that finished it may run
+      #   (PeriodOwnershipFence.abort_replayable?), so a lost response can be
+      #   replayed with its release; anything else stays switched off.
       # Every other step needs both switches.
       UNSWITCHED_STEPS = {
         "begin_activation" => :armable?,
@@ -205,9 +213,9 @@ module Timekeeping
         "complete_rollback" => :abortable?
       }.freeze
 
-      def with_transition_locks(name, &block)
+      def with_transition_locks(name, request_id, &block)
         gate = UNSWITCHED_STEPS[name]
-        return with_unswitched_company(gate, &block) if gate && !Timekeeping::Cutoff.enabled?(@company)
+        return with_unswitched_company(gate, name, request_id, &block) if gate && !Timekeeping::Cutoff.enabled?(@company)
 
         Timekeeping::Cutoff.with_enabled_company(@company, company_lock: "FOR NO KEY UPDATE") do |locked_company|
           raise ModuleSwitch::Off, "This module is off" unless PeriodOwnershipFence.dark_open_company?(locked_company)
@@ -216,15 +224,15 @@ module Timekeeping
         end
       end
 
-      def with_unswitched_company(gate)
+      def with_unswitched_company(gate, name, request_id)
         TimekeepingPeriodOwnershipFence.transaction do
           locked_org = OrganizationLock.acquire!(@company.organization_id, mode: "FOR SHARE")
           locked_company = Company.lock("FOR NO KEY UPDATE").find(@company.id)
           ModuleSwitch.acquire_family_advisory_locks!([ [ locked_company.id, ModuleSwitch::PHONE_CLOCK_KEY ] ])
           locked_company.association(:organization).target = locked_org
-          unless locked_company.organization_id == locked_org.id && PeriodOwnershipFence.public_send(gate, locked_company)
-            raise ModuleSwitch::Off, "This module is off"
-          end
+          allowed = PeriodOwnershipFence.public_send(gate, locked_company) ||
+            (name == "complete_rollback" && PeriodOwnershipFence.abort_replayable?(locked_company, request_id: request_id))
+          raise ModuleSwitch::Off, "This module is off" unless locked_company.organization_id == locked_org.id && allowed
 
           yield locked_company
         end
@@ -266,7 +274,9 @@ module Timekeeping
         # recorded event without minting a release for the new generation.
         release = if event.event_type == "rollback_completed" && fence &&
             fence.state == "legacy_only" && fence.activation_generation == event.activation_generation
-          release_for(fence, event.native_inventory, event.external_proof["released_at"] || event.created_at.iso8601)
+          # The release as issued; never re-signed with the current secret.
+          event.external_proof["external_release"]&.deep_dup ||
+            release_for(fence, event.native_inventory, event.external_proof["released_at"] || event.created_at.iso8601)
         end
         Result.new(fence: fence, event: event, replayed: true, release: release)
       end

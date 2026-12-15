@@ -90,7 +90,9 @@ module Api
         # source before Phone clock turns on (PeriodOwnershipFence.armable?).
         # show, inventory and both rollback steps also open to abort an
         # activation that never completed, so an operator isn't stranded while
-        # the switches are off (PeriodOwnershipFence.abortable?).
+        # the switches are off (PeriodOwnershipFence.abortable?), and a retry
+        # of the complete_rollback that finished one can replay
+        # (PeriodOwnershipFence.abort_replayable?).
         ARMABLE_ACTIONS = %w[show inventory begin_activation].freeze
         ABORTABLE_ACTIONS = %w[show inventory begin_rollback complete_rollback].freeze
 
@@ -99,6 +101,9 @@ module Api
           return if fence.enabled?(current_company)
           return if ARMABLE_ACTIONS.include?(action_name) && fence.armable?(current_company)
           return if ABORTABLE_ACTIONS.include?(action_name) && fence.abortable?(current_company)
+          # A retry of the request that completed such an abort, so a lost
+          # response still gets its release.
+          return if action_name == "complete_rollback" && fence.abort_replayable?(current_company, request_id: params[:request_id])
 
           render_module_switched_off
         end

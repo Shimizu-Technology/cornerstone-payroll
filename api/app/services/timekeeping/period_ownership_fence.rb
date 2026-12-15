@@ -97,6 +97,25 @@ module Timekeeping
       fence.state == "activating_native" || (fence.state == "rolling_back_to_legacy" && fence.activated_at.nil?)
     end
 
+    # Whether request_id is the complete_rollback that aborted the company's
+    # last activation (one that never reached native_active), so a retry after
+    # a lost response can replay its release with Phone clock and cutoff
+    # controls off. Only that exact recorded request, for the fence's current
+    # generation, while it is still legacy_only; anything else stays off.
+    def abort_replayable?(company, request_id:)
+      return false unless dark_open_company?(company)
+
+      fence = fence_for(company)
+      return false unless fence && fence.state == "legacy_only" && fence.activated_at.nil?
+
+      normalized = request_id.to_s.strip.downcase
+      return false unless normalized.match?(Transitions::UUID_FORMAT)
+
+      event = TimekeepingPeriodOwnershipFenceEvent.find_by(company_id: company.id, request_id: normalized,
+        event_type: "rollback_completed", activation_generation: fence.activation_generation)
+      event.present? && event.external_proof["aborted_activation"] == true
+    end
+
     # A live demo company, or, only while REAL_COMPANY_ENV_KEY is "true", an
     # active real company running live payroll. Never a practice copy, and
     # never outside an active organization.

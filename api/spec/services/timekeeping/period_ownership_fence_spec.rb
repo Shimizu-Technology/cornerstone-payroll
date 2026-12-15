@@ -653,6 +653,24 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
       expect(replay.release).to eq(first.release)
     end
 
+    it "replays the release as issued after the source's signing secret is rotated, never re-signing it" do
+      activate!
+      begin_rollback!
+      request_id = SecureRandom.uuid
+      first = complete_rollback!(request_id: request_id)
+      original_secret = source.reload.shared_secret
+
+      rotated = rotate_fence_source_secret!(source)
+      expect(rotated.shared_secret).not_to eq(original_secret)
+      # Re-signing with the new secret would change the signature.
+      expect(described_class::ExternalProof.sign(rotated, first.release["checksum"])).not_to eq(first.release["signature"])
+
+      replay = complete_rollback!(request_id: request_id)
+      expect(replay.replayed).to be(true)
+      expect(replay.release).to eq(first.release)
+      expect(replay.release.values_at("released_at", "checksum", "signature")).to eq(first.release.values_at("released_at", "checksum", "signature"))
+    end
+
     it "binds a stale refusal to the step that submitted it" do
       activate!
       request_id = SecureRandom.uuid
@@ -685,6 +703,38 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
         committed = create(:pay_period, company: company, start_date: effective_on, end_date: Date.new(2026, 12, 31), pay_date: Date.new(2027, 1, 5))
         with_tenant { committed.update_columns(status: "committed") }
         expect(complete_rollback!.fence).to have_attributes(state: "legacy_only", activation_generation: 2)
+      end
+
+      it "replays a lost complete_rollback response with its release, for that request only" do
+        begin_activation!
+        switches_off!
+        begin_rollback!
+        request_id = SecureRandom.uuid
+        first = complete_rollback!(request_id: request_id)
+        expect(first.fence).to have_attributes(state: "legacy_only", activation_generation: 2)
+        expect(events.last.external_proof).to include("aborted_activation" => true, "released_at" => first.release["released_at"],
+          "external_release" => first.release)
+
+        expect(with_tenant { described_class.abort_replayable?(company, request_id: request_id.upcase) }).to be(true)
+        replay = complete_rollback!(request_id: request_id)
+        expect(replay.replayed).to be(true)
+        expect(replay.release).to eq(first.release)
+
+        expect(with_tenant { described_class.abort_replayable?(company, request_id: SecureRandom.uuid) }).to be(false)
+        expect { complete_rollback!(request_id: SecureRandom.uuid) }.to raise_error(ModuleSwitch::Off)
+        expect(with_tenant { described_class.abort_replayable?(company, request_id: "not-a-uuid") }).to be(false)
+      end
+
+      it "doesn't replay a native_active rollback once the switches are off" do
+        activate!
+        begin_rollback!
+        request_id = SecureRandom.uuid
+        complete_rollback!(request_id: request_id)
+        expect(events.last.external_proof).to include("aborted_activation" => false)
+
+        switches_off!
+        expect(with_tenant { described_class.abort_replayable?(company, request_id: request_id) }).to be(false)
+        expect { complete_rollback!(request_id: request_id) }.to raise_error(ModuleSwitch::Off)
       end
 
       it "still needs the switches to roll back a handoff that reached native_active" do

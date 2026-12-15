@@ -294,6 +294,59 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
       expect(response).to have_http_status(:not_found)
     end
 
+    describe "replaying a lost complete_rollback response" do
+      def switches_off!
+        TenantScope.with_company(company.id) do
+          key = Timekeeping::Cutoff::PARENT_KEY
+          ModuleSwitch.turn_off!(company, key, actor: org_admin, expected_id: ModuleSwitch.open_activation_id(company, key), reason: "Wording not approved yet")
+        end
+      end
+
+      def complete_rollback_with(request_id)
+        post "#{base}/complete_rollback", params: { request_id: request_id, reason: "Rolled back", expected_generation: 2 }.to_json,
+          headers: staff_headers(org_admin)
+      end
+
+      it "answers a retry of an aborted activation's complete_rollback with the exact release while the switches are off, and nothing else" do
+        source = fence_source!(company)
+        begin_activation
+        switches_off!
+        step("begin_rollback", expected_generation: 1)
+        expect(response).to have_http_status(:created), response.body
+        request_id = SecureRandom.uuid
+        complete_rollback_with(request_id)
+        expect(response).to have_http_status(:ok), response.body
+        release = response.parsed_body.fetch("external_release")
+        expect(response.headers).not_to have_key("X-Idempotent-Replay")
+
+        # The response was lost; the same request comes back after the secret was rotated.
+        rotate_fence_source_secret!(source)
+        complete_rollback_with(request_id)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        expect(response.parsed_body.fetch("external_release")).to eq(release)
+        expect(response.parsed_body.dig("fence", "state")).to eq("legacy_only")
+
+        complete_rollback_with(SecureRandom.uuid)
+        expect(response).to have_http_status(:not_found)
+        expect(response.parsed_body["code"]).to eq("module_switched_off")
+      end
+
+      it "doesn't open a native_active rollback's complete_rollback once the switches are off" do
+        begin_activation
+        step("complete_activation", expected_generation: 1)
+        step("begin_rollback", expected_generation: 1)
+        request_id = SecureRandom.uuid
+        complete_rollback_with(request_id)
+        expect(response).to have_http_status(:ok), response.body
+
+        switches_off!
+        complete_rollback_with(request_id)
+        expect(response).to have_http_status(:not_found)
+        expect(response.parsed_body["code"]).to eq("module_switched_off")
+      end
+    end
+
     it "forwards a valid signed proof from the request body and completes the activation" do
       source = fence_source!(company)
       begin_activation
