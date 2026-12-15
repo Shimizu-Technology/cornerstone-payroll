@@ -246,10 +246,19 @@ RSpec.describe Timekeeping::NativePayApply do
     %w[legacy_only activating_native rolling_back_to_legacy].each do |state|
       it "refuses Payroll time while the fence says #{state}" do
         period
+        digest = TenantScope.with_company(company.id) { project_native_time!(company, admin, period).dig("manifest", "manifest_digest") }
         reads = stub_ownership_fence!(state)
         expect(described_class.availability(period)).to include("enabled" => false, "reason" => "ownership_fence_not_native")
+        # The p3.16 fence also closes the hours projection itself, except
+        # while a rollback lets native periods drain.
+        if state == "rolling_back_to_legacy"
+          expect { project_native_time!(company, admin, period) }.not_to raise_error
+        else
+          expect { project_native_time!(company, admin, period) }
+            .to raise_error(Timekeeping::ShiftReview::ConflictError) { |e| expect(e.code).to eq(Timekeeping::PeriodOwnershipFence::BLOCKED_CODE) }
+        end
 
-        error = apply_error(period)
+        error = apply_error(period, digest: digest)
         expect([ error.code, error.status ]).to eq([ "ownership_fence_not_native", :conflict ])
         expect(items(period)).to be_empty
         expect(applications(period)).to be_empty

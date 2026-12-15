@@ -309,9 +309,33 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
     fence_module = Module.new do
       module_function
 
-      def fence_for(company)
+      def fence_for(company, lock: nil)
         cid = company.respond_to?(:id) ? company.id : company
         ::TimekeepingPeriodOwnershipFence.where(company_id: cid).first
+      end
+
+      # The native writers' guards (phone clock, kiosk, staff entries, hours
+      # projection) call these, with the same rules as p3.16's real module.
+      def native_block(company:, work_dates:, kind: :open)
+        fence = fence_for(company)
+        return unless fence
+
+        open = Array(work_dates).all? do |date|
+          native = date >= fence.native_effective_on
+          case fence.state
+          when "native_active" then native
+          when "rolling_back_to_legacy" then native && kind == :close
+          else false
+          end
+        end
+        return if open
+
+        ::Timekeeping::PeriodOwnershipFence::Block.new(code: "period_ownership_fence_blocked", message: "Closed by the ownership fence.",
+          details: { state: fence.state, activation_generation: fence.activation_generation })
+      end
+
+      def native_period_block(pay_period:, kind: :close)
+        native_block(company: pay_period.company_id, work_dates: [ pay_period.start_date, pay_period.end_date ], kind: kind)
       end
 
       def require_external_writable!(pay_period:)
@@ -322,6 +346,7 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
         raise ::Timekeeping::PeriodOwnershipFence::PeriodOwnedByNative.new("Native Payroll timekeeping owns this period.")
       end
     end
+    fence_module.const_set(:Block, Data.define(:code, :message, :details))
     fence_module.const_set(:Error, error_class)
     fence_module.const_set(:PeriodOwnedByNative, owned_error_class)
     fence_module.const_set(:Transitions, transitions_class)
@@ -391,6 +416,8 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
     end
 
     it "fails closed when p3.16 fence is absent, in legacy_only/activating_native/rolling_back_to_legacy, unknown state, or missing activation_generation" do
+      # p3.16 now defines the model; hide it to keep a Payroll without p3.16 covered.
+      hide_const("TimekeepingPeriodOwnershipFence")
       expect(defined?(TimekeepingPeriodOwnershipFence)).to be_nil
       expect(build_preflight(demo_company).evaluate.readiness_checks["period_ownership_fence_ready"]).to include(
         "passed" => false, "code" => "period_ownership_fence_missing", "fence_installed" => false

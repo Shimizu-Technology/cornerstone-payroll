@@ -1,12 +1,16 @@
 # frozen_string_literal: true
 
-# TimekeepingPeriodOwnershipFence (p3.16, #889) isn't on main yet. This stands
-# in for it with the one query NativePayApply.fence_problem makes:
-# where(company_id:), optionally .lock(mode), then .first. Each read is
+# Stands in for TimekeepingPeriodOwnershipFence (p3.16, #889) with the one
+# query NativePayApply.fence_problem and Timekeeping::PeriodOwnershipFence
+# make: where(company_id:), optionally .lock(mode), then .first. The row has
+# the columns those read; its native_effective_on is far in the past, so the
+# state alone decides whether native time is open. Each read is
 # recorded as [company_id, lock], and states are served in order (the last
 # one repeats), so a spec can change the fence between two reads. A nil state
 # is "no fence row".
 module OwnershipFenceStub
+  Row = Struct.new(:state, :native_effective_on, :activation_generation, :time_tracking_source_id, keyword_init: true)
+
   def stub_ownership_fence!(*states, error: nil)
     reads = []
     queue = states.dup
@@ -21,7 +25,8 @@ module OwnershipFenceStub
         raise error if error
 
         state = queue.length > 1 ? queue.shift : queue.first
-        state && Struct.new(:state).new(state)
+        state && OwnershipFenceStub::Row.new(state: state, native_effective_on: Date.new(2000, 1, 1),
+          activation_generation: state == "legacy_only" ? 0 : 1, time_tracking_source_id: nil)
       end
     end
     fence = Class.new

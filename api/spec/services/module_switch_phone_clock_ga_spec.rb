@@ -8,6 +8,7 @@ require "rails_helper"
 # apply features stay demo-only.
 RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
   include ActiveSupport::Testing::TimeHelpers
+  include PeriodOwnershipFenceHelpers
 
   let(:key) { Timekeeping::PhoneClock::SWITCH_KEY }
   let(:organization) { create(:organization) }
@@ -113,16 +114,23 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
       expect(turn_on).to be_open
     end
 
-    context "when a period ownership fence row exists (p3.16, not integrated yet)" do
-      it "still refuses, because only a dated, source-bound fence will lift the single-clock rule" do
+    context "with a period ownership fence (p3.16)" do
+      it "still refuses while the fence row is not bound to the active source" do
         approve_wording!
         connect_aire!
-        fence_model = double("TimekeepingPeriodOwnershipFence", where: double("scope", exists?: true))
-        stub_const("TimekeepingPeriodOwnershipFence", fence_model)
+        force_fence!(company, actor, state: "legacy_only", generation: 0, source: nil)
 
         expect(described_class.phone_clock_single_clock_blocker(company)).to eq(described_class::PHONE_CLOCK_SINGLE_CLOCK_BLOCKER)
         expect { turn_on }.to raise_error(described_class::Invalid, described_class::PHONE_CLOCK_SINGLE_CLOCK_BLOCKER)
-        expect(fence_model).not_to have_received(:where)
+      end
+
+      it "lets Phone clock on once the fence binds the active source, which keeps one writer per date" do
+        approve_wording!
+        source = connect_aire!
+        force_fence!(company, actor, state: "activating_native", source: source)
+
+        expect(described_class.phone_clock_single_clock_blocker(company)).to be_nil
+        expect(turn_on).to be_open
       end
     end
 
