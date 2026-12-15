@@ -8,6 +8,8 @@ import { ApiError, MFA_REQUIRED_EVENT } from '@/services/api';
 import { moduleSwitchesApi, type CompanyModule, type ModuleSwitchStatus } from '@/services/module-switches';
 import { CompanyModules } from './CompanyModules';
 
+const refreshCompanies = vi.hoisted(() => vi.fn());
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ refreshCompanies }) }));
 vi.mock('@/services/module-switches', () => ({
   moduleSwitchesApi: { get: vi.fn(), update: vi.fn(), previewCatchUp: vi.fn(), sendWithToken: vi.fn() },
 }));
@@ -96,6 +98,33 @@ describe('CompanyModules', () => {
     });
     expect(await screen.findByText('Staff checklists turned on.')).toBeTruthy();
     expect(screen.getByText(/Dec 2, 2026.*by Example Administrator/)).toBeTruthy();
+    // Menu hints (Time & shifts after the phone clock, for one) come from the companies list.
+    expect(refreshCompanies).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads the companies list after turning on the phone clock, so Time & shifts appears', async () => {
+    const phoneClock: CompanyModule = { ...off, key: 'timekeeping.phone_clock', label: 'Phone clock' };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [phoneClock] });
+    vi.mocked(moduleSwitchesApi.update).mockResolvedValue({ ...defaultStatus, modules: [{ ...phoneClock, on: true, latest_id: 9 }] });
+    const user = userEvent.setup();
+    render(<CompanyModules companyId={7} canManage />);
+    await user.click(await screen.findByRole('button', { name: 'Turn on Phone clock' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm turn on' }));
+    expect(await screen.findByText('Phone clock turned on.')).toBeTruthy();
+    expect(refreshCompanies).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows switch-on warnings in the turn-on form without blocking it', async () => {
+    const certified: CompanyModule = {
+      ...off, key: 'payroll.certified_payroll', label: 'Certified payroll',
+      activation_warnings: ['Pay periods on this schedule split workweeks. Overtime is checked across both payrolls.'],
+    };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [certified] });
+    const user = userEvent.setup();
+    render(<CompanyModules companyId={7} canManage />);
+    await user.click(await screen.findByRole('button', { name: 'Turn on Certified payroll' }));
+    expect(screen.getByText('Pay periods on this schedule split workweeks. Overtime is checked across both payrolls.')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Confirm turn on' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it.each(['Client', 'Cornerstone'])('requires selecting %s as the Guam new-hire report submitter before saving', async submitter => {
@@ -461,6 +490,30 @@ describe('CompanyModules', () => {
 
       expect(await screen.findByText('This timekeeping module is available for demo companies only during Phase 1.')).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Turn on Phone clock' })).toBeNull();
+    });
+
+    it('renders "paid on period end" for remittance readiness when days after period end is 0', async () => {
+      const remittanceZero: CompanyModule = {
+        ...off,
+        key: 'payroll.remittance_estimates',
+        label: 'Remittance estimates',
+        remittance_readiness: {
+          schedule_id: 31,
+          schedule_frequency: 'semimonthly',
+          pay_date_rule: 'days_after_period_end',
+          pay_date_offset_days: 0,
+          statutory_cap_warning: false,
+          recipients: [],
+          generic_order_recipients: [],
+        },
+      };
+      vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [remittanceZero] });
+      const user = userEvent.setup();
+      render(<CompanyModules companyId={7} canManage />);
+
+      await user.click(await screen.findByRole('button', { name: 'Turn on Remittance estimates' }));
+      expect(screen.getByText('Confirmed semimonthly schedule · paid on period end')).toBeTruthy();
+      expect(screen.queryByText(/payday 0 days after period end/)).toBeNull();
     });
   });
 });

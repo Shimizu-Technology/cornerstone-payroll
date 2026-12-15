@@ -38,11 +38,19 @@ describe('errors.ts', () => {
     expect(mapErrorCode('clock_action_key_reused').logged).toBe(true);
     expect(mapErrorCode('meal_relief_required')).toMatchObject({ titleKey: 'meal.over30', next: 'mealQuestion' });
     expect(mapErrorCode('worker_ineligible')).toMatchObject({ titleKey: 'error.noAccess.t', next: 'idleNoAccess' });
-    expect(mapErrorCode('period_ownership_fence_blocked', { kind: 'clock_in' })).toMatchObject({ titleKey: 'notSaved.clock_in', bodyKey: 'notice.generic.b', next: 'sameScreen' });
     expect(mapErrorCode('kiosk_device_unauthorized')).toMatchObject({ stop: 'revoked', removeToken: true });
     expect(mapErrorCode('kiosk_device_expired')).toMatchObject({ stop: 'expired', removeToken: true });
     expect(mapErrorCode('module_switched_off')).toMatchObject({ stop: 'switchedOff', removeToken: true });
     expect(mapErrorCode('site_archived')).toMatchObject({ stop: 'siteClosed', removeToken: false, next: 'stopTokenKept' });
+  });
+
+  it.each([
+    ['clock_in_too_early', 'notice.tooEarly.b'],
+    ['scheduled_shift_ended', 'notice.shiftEnded.b'],
+    ['schedule_required', 'notice.scheduleRequired.b'],
+  ] as const)('explains the scheduled clocking refusal %s without the server text', (code, bodyKey) => {
+    expect(mapErrorCode(code, { kind: 'clock_in' })).toEqual({ titleKey: 'notSaved.clock_in', bodyKey, next: 'worker' });
+    expect(STRINGS[bodyKey]).not.toBe(STRINGS['notice.generic.b']);
   });
 
   it('gives an unknown code the generic copy, never the server text', () => {

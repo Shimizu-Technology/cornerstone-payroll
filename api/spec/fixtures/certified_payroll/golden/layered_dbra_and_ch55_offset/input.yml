@@ -1,0 +1,19 @@
+# CALCULATION_DESIGN.md §7.5. Synthetic data; workweek Sunday to Saturday, Pacific/Guam.
+employee: { pay_rate: "12.00" }
+projects:
+  - code: PROJ-E
+    layers:
+      - regime: federal_dbra
+        effective_on: "2026-01-01"
+        wds:
+          - { number: GU20260099, modification: "0", effective_on: "2026-01-01", rates: [ { classification: ELEC, basic: "16.00", fringe: "0.00" } ] }
+      - regime: govguam_ch55
+        effective_on: "2026-01-01"
+        wds:
+          - { number: CH55-2026-01, modification: "0", effective_on: "2026-01-01", rates: [ { classification: ELEC, basic: "14.00", fringe: "3.00" } ] }
+classifications:
+  - { code: ELEC, name: Electrician }
+runs:
+  - { key: A, start_date: "2026-06-07", end_date: "2026-06-13", pay_date: "2026-06-19" }
+entries:
+  - { run: A, date: "2026-06-08", hours: "8", project: PROJ-E, classification: ELEC }

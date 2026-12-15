@@ -268,4 +268,148 @@ RSpec.describe ReleaseNote, type: :model do
       end.to raise_error(ActiveRecord::StatementInvalid, /release_note_reads_state_present_check/)
     end
   end
+
+  describe "external_key, unpublish!, and ReleaseNoteScreenshot" do
+    it "enforces external_key format and per-organization uniqueness" do
+      other_org = create(:organization)
+      first = create(:release_note, organization: organization, external_key: "pr-1121")
+      expect(first.external_key).to eq("pr-1121")
+
+      dup_same_org = build(:release_note, organization: organization, external_key: "pr-1121")
+      expect(dup_same_org).not_to be_valid
+
+      same_key_other_org = build(:release_note, organization: other_org, external_key: "pr-1121")
+      expect(same_key_other_org).to be_valid
+
+      invalid_key = build(:release_note, organization: organization, external_key: "bad key with spaces")
+      expect(invalid_key).not_to be_valid
+    end
+
+    it "clears publication and approval fields on unpublish!" do
+      note = create(:release_note, :published_client_portal, organization: organization, approver: admin)
+      note.unpublish!(by: admin)
+
+      expect(note).to be_draft
+      expect(note.published_at).to be_nil
+      expect(note.published_by).to be_nil
+      expect(note.approved_at).to be_nil
+      expect(note.approved_by).to be_nil
+    end
+
+    it "preserves original published_at and published_by when publish! is called on an already-published note" do
+      original_time = 3.hours.ago.change(usec: 0)
+      note = create(:release_note, :published, organization: organization, published_at: original_time, published_by: admin)
+      other_admin = create(:user, organization: organization, company: company, role: "org_admin")
+
+      note.publish!(by: other_admin, at: Time.current)
+      expect(note.reload.published_at).to eq(original_time)
+      expect(note.published_by).to eq(admin)
+    end
+
+    it "keeps Presenter.gate_options capability audience_label aligned with Presenter.as_json who_it_affects" do
+      gate_caps = ReleaseNotes::Presenter.gate_options[:required_capabilities].index_by { |c| c[:key] }
+
+      ReleaseNote::ALLOWED_CAPABILITIES.each do |capability|
+        note = build(:release_note, organization: organization, audience: "firm_staff", required_capability: capability)
+        live_label = ReleaseNotes::Presenter.as_json(note, unread: false)[:who_it_affects]
+        expect(gate_caps.dig(capability, :audience_label)).to eq(live_label),
+          "expected gate_options audience_label for #{capability} to match #{live_label}"
+      end
+    end
+
+    it "validates ReleaseNoteScreenshot caption, content type, size, sha256, and organization consistency" do
+      other_org = create(:organization)
+      note = create(:release_note, organization: organization)
+
+      valid = ReleaseNoteScreenshot.new(
+        organization: organization,
+        release_note: note,
+        caption: "Demo dashboard view",
+        storage_key: "release-notes/org-#{organization.id}/note-#{note.id}/shot.png",
+        content_type: "image/png",
+        byte_size: 1234,
+        sha256: "a" * 64,
+        original_filename: "shot.png"
+      )
+      expect(valid).to be_valid
+
+      expect(ReleaseNoteScreenshot.new(valid.attributes.merge("caption" => "   "))).not_to be_valid
+      expect(ReleaseNoteScreenshot.new(valid.attributes.merge("content_type" => "image/svg+xml"))).not_to be_valid
+      expect(ReleaseNoteScreenshot.new(valid.attributes.merge("byte_size" => ReleaseNoteScreenshot::MAX_BYTES + 1))).not_to be_valid
+      expect(ReleaseNoteScreenshot.new(valid.attributes.merge("organization_id" => other_org.id))).not_to be_valid
+    end
+
+    it "advances updated_at and lock_version in touch_for_media_change! even at the same clock instant and uploader" do
+      note = create(:release_note, organization: organization, updated_by: admin)
+      frozen_time = note.updated_at
+      initial_version = note.lock_version
+
+      allow(Time).to receive(:current).and_return(frozen_time)
+      note.touch_for_media_change!(by: admin)
+
+      note.reload
+      expect(note.lock_version).to eq(initial_version + 1)
+      expect(note.updated_at).to be > frozen_time
+    end
+
+    it "archives drafts, excludes them from active/published scopes, and rejects archiving published notes" do
+      draft = create(:release_note, organization: organization, status: "draft")
+      draft.archive!(by: admin)
+      expect(draft.reload).to be_archived
+      expect(described_class.active).not_to include(draft)
+      expect(described_class.published).not_to include(draft)
+
+      published = create(:release_note, :published, organization: organization)
+      published.archived_at = Time.current
+      expect(published).not_to be_valid
+      expect(published.errors[:archived_at]).to be_present
+    end
+  end
+
+  describe ReleaseNoteScreenshotCleanup do
+    it "deletes unreferenced keys, skips committed keys, and retries after R2 failure" do
+      storage = R2StorageService.new
+      note = create(:release_note, organization: organization)
+      orphan_key = "release-notes/organization-#{organization.id}/note-#{note.id}/orphan-#{SecureRandom.uuid}.png"
+      committed_key = "release-notes/organization-#{organization.id}/note-#{note.id}/committed-#{SecureRandom.uuid}.png"
+
+      storage.upload_immutable_private(orphan_key, StringIO.new("orphan"), content_type: "image/png")
+      storage.upload_immutable_private(committed_key, StringIO.new("committed"), content_type: "image/png")
+      ReleaseNoteScreenshot.create!(
+        organization: organization,
+        release_note: note,
+        caption: "Committed screenshot",
+        storage_key: committed_key,
+        content_type: "image/png",
+        byte_size: 9,
+        sha256: Digest::SHA256.hexdigest("committed"),
+        original_filename: "committed.png"
+      )
+
+      # First attempt fails; cleanup stays pending for retry
+      cleanup = described_class.create!(organization: organization, storage_key: orphan_key)
+      allow_any_instance_of(R2StorageService).to receive(:delete).with(orphan_key).and_raise(R2StorageService::UploadError, "R2 timeout")
+      expect(cleanup.process_now!).to be(false)
+      expect(cleanup.reload.completed_at).to be_nil
+      expect(cleanup.attempts).to eq(1)
+      expect(cleanup.last_error_class).to eq("R2StorageService::UploadError")
+      expect(storage.exists?(orphan_key)).to be(true)
+
+      # Retry via background job succeeds
+      allow_any_instance_of(R2StorageService).to receive(:delete).and_call_original
+      ReleaseNoteScreenshotCleanupJob.perform_now(cleanup.id)
+      expect(cleanup.reload.completed_at).to be_present
+      expect(cleanup.last_error_class).to be_nil
+      expect(storage.exists?(orphan_key)).to be(false)
+
+      # Committed screenshot key is never deleted even if a cleanup row exists
+      protected_cleanup = described_class.create!(organization: organization, storage_key: committed_key)
+      ReleaseNoteScreenshotCleanupJob.perform_now(protected_cleanup.id)
+      expect(protected_cleanup.reload.completed_at).to be_present
+      expect(storage.exists?(committed_key)).to be(true)
+    ensure
+      storage&.delete(committed_key) if defined?(committed_key) && committed_key
+      storage&.delete(orphan_key) if defined?(orphan_key) && orphan_key
+    end
+  end
 end

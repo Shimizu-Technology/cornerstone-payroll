@@ -1,10 +1,8 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261207230010_create_external_workforce_snapshots")
-require Rails.root.join("db/migrate/20261207230100_create_external_workforce_identity_mappings")
-require Rails.root.join("db/migrate/20261208090000_create_external_workforce_statement_obligations")
-require Rails.root.join("db/migrate/20261208080000_create_external_workforce_cutoff_carry")
+require Rails.root.join("db/migrate/20261214050517_create_external_workforce_snapshots")
+require Rails.root.join("db/migrate/20261214050519_create_external_workforce_identity_mappings")
 
 RSpec.describe "External workforce history migrations" do
   include ExternalWorkforceHistoryHelpers
@@ -20,10 +18,7 @@ RSpec.describe "External workforce history migrations" do
     migration.suppress_messages { migration.public_send(direction) }
   end
 
-  # The cutoff carry (p3.15) references snapshot records, so it rolls back first and returns last.
   def roll_back_both
-    migrate(CreateExternalWorkforceStatementObligations, :down)
-    migrate(CreateExternalWorkforceCutoffCarry, :down)
     migrate(CreateExternalWorkforceIdentityMappings, :down)
     migrate(CreateExternalWorkforceSnapshots, :down)
   end
@@ -31,8 +26,6 @@ RSpec.describe "External workforce history migrations" do
   def reinstall_both
     migrate(CreateExternalWorkforceSnapshots, :up)
     migrate(CreateExternalWorkforceIdentityMappings, :up)
-    migrate(CreateExternalWorkforceCutoffCarry, :up)
-    migrate(CreateExternalWorkforceStatementObligations, :up)
   end
 
   [ false, true ].each do |enforced|

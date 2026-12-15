@@ -11,6 +11,13 @@ class InvoiceScheduledSender
       begin
         schedule.with_lock do
           return unless schedule.status.in?(%w[pending queued]) && schedule.send_at <= Time.current
+          # Never email a Tax Practice invoice (#976); the database refuses such
+          # a schedule, so this only stops one that predates the guard.
+          if schedule.invoice.tax_practice_restricted?
+            schedule.update_columns(status: "cancelled", last_error: "Tax Practice invoices are never emailed on a schedule",
+                                    updated_at: Time.current)
+            return
+          end
           unless schedule.invoice.open? && schedule.invoice.balance_due.positive?
             schedule.update!(status: "cancelled", last_error: "Invoice is no longer unpaid and open")
             return

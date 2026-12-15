@@ -45,7 +45,7 @@ RSpec.describe "Admin fulfillment step defaults", type: :request do
     expect(body.fetch("firm_ops_enabled")).to be(false)
     expect(body.fetch("steps").pluck("step_key")).to eq(CloseoutChecklists::Catalog::CORE_STEP_KEYS)
     expect(step(body, "prep_tax_checks")).to include("source" => "platform", "enabled" => true, "due_offset_days_from_payday" => 0,
-      "proof_required" => false, "default_assignee_id" => nil, "label" => "Prepare FIT/GRT checks")
+      "proof_required" => false, "default_assignee_id" => nil, "label" => "Prepare tax checks")
     expect(step(body, "drop_tax_checks")).to include("source" => "organization", "due_offset_days_from_payday" => 2, "proof_required" => true)
     expect(body.fetch("eligible_assignees").pluck("name")).to contain_exactly("Avery Operator", "Morgan Lead", "Blair Preparer")
     expect(response.headers["Cache-Control"]).to include("no-store")

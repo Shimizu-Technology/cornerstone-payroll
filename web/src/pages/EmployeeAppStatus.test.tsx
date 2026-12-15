@@ -42,7 +42,7 @@ function report(employees: AppStatusRow[]): AppStatusReport {
     enabled: true, delivery_consent_enabled: true, current_terms_version: 'terms-2026-11', opens_recorded_since: '2026-11-25',
     summary: {
       total: 3, signed_up: 1, opened: 1, not_signed_up: 2, signed_up_no_opens: 0,
-      invite_expired: 1, terms_not_accepted: 2, no_paperless_answer: 2, kept_paper: 1,
+      invite_expired: 1, terms_not_accepted: 1, no_paperless_answer: 2, kept_paper: 1,
     },
     departments: [{ id: 3, name: 'Kitchen' }], roles: ['Cook', 'Server'], employees,
   };
@@ -85,6 +85,10 @@ describe('Employee app status report', () => {
     expect(benRow.textContent).toContain('Invite expired');
     expect(benRow.textContent).toMatch(/Sent Nov 1, 2026 · expired Nov 20, 2026/);
     expect(benRow.textContent).toContain('Not accepted');
+    // Cy was never invited: nobody asked him, so it can't read as a refusal.
+    const cyRow = within(table).getByRole('row', { name: /Cy Placeholder/ });
+    expect(cyRow.textContent).toContain('Not asked yet');
+    expect(cyRow.textContent).not.toContain('Not accepted');
     expect(within(table).getByRole('link', { name: 'Ana Sample' }).getAttribute('href')).toContain('/companies/7/employees/1');
     // The phone layout has the same people as cards.
     expect(within(screen.getByRole('list', { name: 'Employees' })).getAllByRole('listitem')).toHaveLength(3);
@@ -95,7 +99,7 @@ describe('Employee app status report', () => {
     const chip = await screen.findByRole('button', { name: 'Not signed up 2' });
     expect(screen.getByRole('button', { name: 'Kept paper (needs paper copies) 1' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Signed up, no recorded opens 0' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Hasn’t accepted terms 2' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Hasn’t accepted terms 1' })).toBeTruthy();
     await user.click(chip);
     await waitFor(() => expect(lastQuery()).toEqual({ filter: 'not_signed_up' }));
     expect(chip.getAttribute('aria-pressed')).toBe('true');

@@ -18,16 +18,20 @@ module Api
 
         audit_actions :approve, :commit, :run_payroll, :record_client_approval,
                       :create_correction_run, :refresh_setup, :generate_fit_check,
-                      :corrective_paychecks, :adopt_confirmed_workweek, :connect_corrected_hours
+                      :corrective_paychecks, :adopt_confirmed_workweek, :connect_corrected_hours,
+                      :discard_worksheet_draft
         before_action :set_pay_period, only: [
           :show, :review_wage_warning, :update, :destroy, :run_payroll, :adopt_confirmed_workweek, :approve, :unapprove, :commit,
           :promoted_payment_preview, :prepare_promoted_payment,
           :correct_pay_date, :void, :create_correction_run, :reopen_unpaid, :refresh_setup, :correction_preflight, :correction_history, :generate_fit_check, :complete_rollback_review,
           :corrective_paycheck_preview, :corrective_paychecks, :supplemental_pay_periods,
           :comparison, :payroll_field_inputs, :client_review, :record_client_approval, :override_client_approval, :corrected_hours, :connect_corrected_hours,
-          :supplemental_withholding_method
+          :supplemental_withholding_method, :save_worksheet_draft, :discard_worksheet_draft, :discard_certified_hours
         ]
-        around_action :with_financial_pay_period_lock, only: [ :review_wage_warning, :update, :destroy, :run_payroll, :refresh_setup, :generate_fit_check, :supplemental_withholding_method ]
+        around_action :with_financial_pay_period_lock, only: [
+          :review_wage_warning, :update, :destroy, :run_payroll, :refresh_setup, :generate_fit_check,
+          :supplemental_withholding_method, :save_worksheet_draft, :discard_worksheet_draft
+        ]
 
         # GET /api/v1/admin/pay_periods
         def index
@@ -152,10 +156,13 @@ module Api
           unless @pay_period.can_edit? && %w[draft calculated approved].include?(@pay_period.status)
             raise ArgumentError, "Only draft, calculated, or approved payroll can refresh setup"
           end
+          @worksheet_drafts.ensure_no_pending!("Refresh setup")
           scope_attributes = refresh_scope_attributes
           ids = @pay_period.payroll_items.pluck(:employee_id)
           return unless ids.empty? || source_coverage_acknowledged?
 
+          @worksheet_drafts.guard_pending!("Refresh setup")
+          @refreshing_setup = true
           @pay_period.invalidate_calculation!(reason: "Employee/client setup refreshed; previous approval is no longer valid")
           @pay_period.update!(scope_attributes)
           if ids.empty?
@@ -253,6 +260,7 @@ module Api
               @pay_period.save!
               payday_guard.record_confirmation!(actor: current_user)
               dates_changed = start_date_was != @pay_period.start_date || end_date_was != @pay_period.end_date || pay_date_was != @pay_period.pay_date
+              refuse_stranded_certified_hours! if start_date_was != @pay_period.start_date || end_date_was != @pay_period.end_date
 
               inputs_changed = @pay_period.previous_changes.keys.intersect?(PayrollReview::CalculationSnapshot::PAY_PERIOD_FIELDS)
               if !was_draft && (dates_changed || inputs_changed)
@@ -265,7 +273,27 @@ module Api
             render json: { error: e.message, errors: [ e.message ], payday_decision: e.decision.as_json }, status: :unprocessable_entity
           rescue ActiveRecord::RecordInvalid
             render json: { errors: @pay_period.errors.full_messages }, status: :unprocessable_entity
+          rescue ::CertifiedPayroll::CalculationError => e
+            render json: { error: e.message, errors: [ e.message ] }, status: :unprocessable_entity
           end
+        end
+
+        # POST /api/v1/admin/pay_periods/:id/discard_certified_hours
+        # Removes the named workers' certified hours from a draft or calculated
+        # run, with the certified switch on or off, so the run can be paid
+        # ordinarily or deleted (docs/certified-payroll/CALCULATION_DESIGN.md
+        # §1.4 step 8). Paychecks stay; a certified paycheck still needs Reset.
+        def discard_certified_hours
+          employee_ids = requested_employee_ids
+          unless employee_ids
+            return render json: { error: "Choose the workers whose certified hours to remove, each once." }, status: :unprocessable_entity
+          end
+
+          removed = ::CertifiedPayroll::TimeEntries.discard!(pay_period: @pay_period, employee_ids: employee_ids, actor: current_user,
+            reason: params[:reason])
+          render json: { removed: removed, pay_period: pay_period_json(@pay_period.reload) }
+        rescue ::CertifiedPayroll::Setup::Invalid => e
+          render json: { error: e.message }, status: :unprocessable_entity
         end
 
         # DELETE /api/v1/admin/pay_periods/:id
@@ -285,6 +313,7 @@ module Api
               if @pay_period.source_pay_period_id.blank?
                 return render json: { error: "Cannot delete orphaned correction run without source linkage" }, status: :unprocessable_entity
               end
+              @worksheet_drafts.before_delete!(worksheet_expectation)
 
               deleted_run_id = @pay_period.id
               source_period  = nil
@@ -364,11 +393,16 @@ module Api
             return render json: { error: "Cannot delete a committed pay period" }, status: :unprocessable_entity
           end
 
+          @worksheet_drafts.before_delete!(worksheet_expectation)
           # The action rescues below, inside the financial-lock transaction. A
           # savepoint must roll back child deletes before that rescue renders 422.
           @pay_period.with_lock(requires_new: true) do
             @pay_period.ensure_deletable!
             PayrollImportRecord.where(pay_period_id: @pay_period.id).delete_all
+            # A "next pay period not ready" reminder is keyed by its cycle
+            # dates, so it keeps its delivery history without the draft.
+            PayrollReminderLog.where(pay_period_id: @pay_period.id, reminder_type: PayrollReminderService::PAY_PERIOD_NOT_READY_TYPE)
+              .update_all(pay_period_id: nil, updated_at: Time.current)
             @pay_period.destroy!
           end
           head :no_content
@@ -388,6 +422,8 @@ module Api
           unless @pay_period.draft? || @pay_period.calculated?
             return render json: { error: "Can only run payroll on draft or calculated pay periods" }, status: :unprocessable_entity
           end
+          # refresh_setup already refused pending draft edits and passes no worksheet.
+          @worksheet_drafts.before_calculate!(worksheet_expectation) unless @refreshing_setup
           return unless source_coverage_acknowledged?
 
           if params.key?(:named_loan_payments) && !params[:named_loan_payments].respond_to?(:to_unsafe_h)
@@ -515,12 +551,26 @@ module Api
               if params[:hours] && params[:hours][employee_id.to_s]
                 hours_data = params[:hours][employee_id.to_s]
                 wage_rate_hours = hours_data[:wage_rates] || hours_data["wage_rates"]
+                # Leave on a Payroll time paycheck priced by rate bucket must
+                # agree with the buckets, checked as the worksheet row does.
+                requested_leave = { "holiday_hours" => :holiday, "pto_hours" => :pto }
+                  .select { |_field, key| hours_data.key?(key) }.transform_values { |key| hours_data[key] }
+                changed_leave = requested_leave.select { |field, value| value.to_d != payroll_item[field].to_d }.keys
+                if (leave_problem = PayrollWageRateInput.scalar_leave_edit_problem(payroll_item, changed_leave,
+                    allocations: wage_rate_hours, requested: requested_leave))
+                  raise ArgumentError, leave_problem
+                end
 
                 manual_change = HoursSources::Write.manual_change?(payroll_item, regular: hours_data[:regular],
                   overtime: hours_data[:overtime], allocations: wage_rate_hours)
                 use_manual_hours = !manual_change || hours_source_write.accept?(payroll_item, source: "manual")
                 if use_manual_hours && wage_rate_hours.present?
                   apply_wage_rate_hours(payroll_item, wage_rate_hours, employee)
+                elsif use_manual_hours && Timekeeping::NativeExactPay.requires_buckets?(payroll_item)
+                  # Payroll time priced these hours by rate bucket. As on the
+                  # worksheet row, sending no buckets keeps them, and new
+                  # scalar hours can't replace them.
+                  raise ArgumentError, Timekeeping::NativeExactPay::CHANGED if manual_change
                 elsif use_manual_hours
                   payroll_item.clear_wage_rate_hours!
                   sync_pay_rate_from_employee(payroll_item, employee) unless @preserve_entered_pay_rates || preserve_correction_rate
@@ -682,6 +732,10 @@ module Api
               reason: "Payroll calculation returned employee errors. Resolve them and calculate again before approval."
             )
           end
+          @worksheet_drafts.after_calculate!(
+            failed_employee_ids: results[:errors].map { |error| error[:employee_id] },
+            processed_employee_ids: employee_ids
+          )
 
           # Preserve the request outcome for the after-action audit hook. The
           # review revision service reloads the pay period, so saved_changes is
@@ -694,6 +748,24 @@ module Api
           }
         rescue PayrollGoLiveGate::BlockedError => e
           render json: { error: e.message }, status: :unprocessable_entity
+        end
+
+        # PATCH /api/v1/admin/pay_periods/:id/worksheet_draft
+        # Autosave and Save draft. Both expected_lock_version (blank when no
+        # draft exists yet) and expected_worksheet_revision must match.
+        def save_worksheet_draft
+          return render_worksheet_drafts_off unless @worksheet_drafts.firm_ops_on?
+
+          @worksheet_drafts.save!(params[:payload], worksheet_expectation)
+          render json: PayPeriodWorksheetDrafts.json(@pay_period, firm_ops_on: true)
+        end
+
+        # DELETE /api/v1/admin/pay_periods/:id/worksheet_draft
+        def discard_worksheet_draft
+          return render_worksheet_drafts_off unless @worksheet_drafts.firm_ops_on?
+
+          @worksheet_drafts.discard!(worksheet_expectation)
+          render json: PayPeriodWorksheetDrafts.json(@pay_period, firm_ops_on: true)
         end
 
         # GET /api/v1/admin/pay_periods/:id/comparison
@@ -1242,7 +1314,18 @@ module Api
         end
 
         def with_financial_pay_period_lock
-          @pay_period.with_financial_lock(requires_new: true) { yield }
+          PayPeriodWorksheetDrafts.with_lock(@pay_period, actor: current_user, requires_new: true) do |drafts|
+            @worksheet_drafts = drafts
+            yield
+          end
+        end
+
+        def worksheet_expectation
+          PayPeriodWorksheetDrafts.expectation(params)
+        end
+
+        def render_worksheet_drafts_off
+          render json: { error: "Saved worksheet drafts are not turned on for this client.", code: "module_off" }, status: :forbidden
         end
 
         def lifecycle_service
@@ -1505,10 +1588,22 @@ module Api
           HoursSources::Configuration.new(pay_period.company).payload(primary: source) if source.present?
         end
 
+        # Display reads of module switches share one query per company for the request, so a
+        # detail read doesn't ask once per key (the detail query count is bounded in its spec).
+        def module_switch_on?(company, key)
+          ModuleSwitch.on_among?(company, key, open_module_switches(company))
+        end
+
+        # One read of the company's open switches per request.
+        def open_module_switches(company)
+          @open_module_switches ||= {}
+          @open_module_switches[company.id] ||= ModuleSwitch.open_activations(company)
+        end
+
         def native_hours_preview_available?(pay_period)
           company = pay_period.company
-          return false unless company&.demo?
-          return false unless ModuleSwitch.on?(company, Timekeeping::NativeHoursWorksheetPreview::SWITCH_KEY)
+          return false unless company&.active? && company.operating? && !company.practice_copy?
+          return false unless module_switch_on?(company, Timekeeping::NativeHoursWorksheetPreview::SWITCH_KEY)
           return false unless Timekeeping::ShiftReview.can_review_company?(
             user: current_user,
             company: company,
@@ -1520,16 +1615,29 @@ module Api
           Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: current_user).any?
         end
 
-        # Payroll time can pay this run only with dated pay authorization.
+        # Payroll time can pay this run only with dated pay authorization, at a company
+        # Timekeeping::NativePayApply accepts (a demo, or a real company that opted in),
+        # while any recorded ownership fence says native_active: the same checks as apply.
         def native_time_pay_available?(pay_period)
-          native_hours_preview_available?(pay_period) &&
+          company = pay_period.company
+          Timekeeping::NativePayApply.company_eligible?(company, activations: open_module_switches(company)) &&
+            native_hours_preview_available?(pay_period) &&
+            Timekeeping::NativePayApply.fence_problem(company).nil? &&
             NativeTimePayAuthorization.covering(pay_period.company_id, pay_period.start_date, pay_period.end_date).present?
         end
 
         def pay_period_json(pay_period, include_items: false, list: false)
           agg = pay_period_aggregates(pay_period)
           lifecycle = pay_period_lifecycle_summary(pay_period)
-          fica_review = pay_period.annual_fica_review
+          fica_review = if action_name == "show"
+            # Detail already loaded every item. FICA includes retained rows,
+            # but excludes reversals and voided runs, like financially_reportable.
+            items = pay_period.payroll_items.to_a
+            ActiveRecord::Associations::Preloader.new(records: items, associations: :employee).call
+            pay_period.annual_fica_review(items: items.select(&:payroll_included?))
+          else
+            pay_period.annual_fica_review
+          end
           fica_review_note = pay_period.annual_fica_review_note(review: fica_review)
 
           w4_notices = if include_items && !pay_period.committed?
@@ -1734,6 +1842,7 @@ module Api
           elsif !list
             json[:wage_warnings] = wage_warnings_for(pay_period)
           end
+          json.merge!(PayPeriodWorksheetDrafts.json(pay_period, firm_ops_on: module_switch_on?(pay_period.company, ModuleSwitch::FIRM_OPS_KEY))) unless list
 
           json
         end
@@ -1802,6 +1911,8 @@ module Api
           {
             id: item.id,
             payroll_included: item.payroll_included?,
+            # Regular and overtime hours came from certified hours (CALCULATION_DESIGN.md §1.4).
+            certified_hours: item.certified_calculated_at.present?,
             employee_id: item.employee_id,
             employee_first_name: item.employee&.first_name,
             employee_last_name: item.employee&.last_name,
@@ -2002,6 +2113,45 @@ module Api
           end
         end
 
+        BIGINT_MAX = (2**63) - 1
+
+        # discard_certified_hours' worker ids, read from the original JSON body:
+        # Rails drops null list elements from params before the action sees them,
+        # so [123, null] would otherwise reach the delete as [123]. Every element
+        # must be a positive id in bigint range (an integer, or digits only), each
+        # once; anything else returns nil so nothing is deleted (review rounds 2
+        # and 3, GPT).
+        def requested_employee_ids
+          return unless request.media_type == "application/json"
+
+          body = JSON.parse(request.raw_post.presence || "{}")
+          raw = body.is_a?(Hash) ? body["employee_ids"] : nil
+          return unless raw.is_a?(Array) && raw.any?
+
+          ids = raw.map { |value| strict_employee_id(value) }
+          ids if ids.none?(&:nil?) && ids.uniq.size == ids.size
+        rescue JSON::ParserError
+          nil
+        end
+
+        # A positive whole-number id in bigint range (an integer, or digits only), else nil.
+        def strict_employee_id(value)
+          id = case value
+          when Integer then value
+          when String then Integer(value, 10) if value.match?(/\A[1-9][0-9]*\z/)
+          end
+          id if id&.between?(1, BIGINT_MAX)
+        end
+
+        # An early refusal (docs/certified-payroll/CALCULATION_DESIGN.md §5.6):
+        # new dates may not strand a certified entry or break a covered
+        # layer's weekly-pay rule. FinalGate F2 blocks approval anyway.
+        def refuse_stranded_certified_hours!
+          entries = CertifiedPayrollTimeEntry.where(company_id: @pay_period.company_id, pay_period_id: @pay_period.id).in_day_order.includes(:project).to_a
+          problem = ::CertifiedPayroll::FinalGate.period_problem(entries, start_date: @pay_period.start_date, end_date: @pay_period.end_date)
+          raise ::CertifiedPayroll::CalculationError, problem if problem
+        end
+
         def apply_wage_rate_hours(payroll_item, wage_rate_hours, employee)
           unless employee.payroll_compensation_on(@pay_period.end_date).hourly_pay_basis? || payroll_item.timekeeping_source == "correction_reference"
             raise ArgumentError, "This employee now uses salary or flat-fee pay. Reload the worksheet and review the current pay setup before calculating; hourly rate entries were not applied."
@@ -2009,8 +2159,11 @@ module Api
           payroll_item.wage_rate_hours = PayrollWageRateInput.normalize(payroll_item: payroll_item, entries: wage_rate_hours)
           entries = payroll_item.wage_rate_hours
 
-          payroll_item.hours_worked = entries.sum { |entry| entry["regular_hours"].to_f }
-          payroll_item.overtime_hours = entries.sum { |entry| entry["overtime_hours"].to_f }
+          # A certified paycheck's scalar hours come from certified lines (CALCULATION_DESIGN.md §1.4 step 2).
+          unless payroll_item.certified_calculated_at.present?
+            payroll_item.hours_worked = entries.sum { |entry| entry["regular_hours"].to_f }
+            payroll_item.overtime_hours = entries.sum { |entry| entry["overtime_hours"].to_f }
+          end
           payroll_item.holiday_hours = entries.sum { |entry| entry["holiday_hours"].to_f }
           payroll_item.pto_hours = entries.sum { |entry| entry["pto_hours"].to_f }
 

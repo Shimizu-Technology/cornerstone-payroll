@@ -117,14 +117,24 @@ export function SetupScreen({
   }, [rememberConnect]);
   useEffect(() => {
     const viewport = window.visualViewport;
+    // iOS pans the visual viewport (scroll) as well as shrinking it (resize) when the keyboard opens.
     viewport?.addEventListener('resize', showConnect);
+    viewport?.addEventListener('scroll', showConnect);
     // A rotation moves Connect without a scroll; keep the remembered spot current.
     window.addEventListener('resize', rememberConnect);
     return () => {
       viewport?.removeEventListener('resize', showConnect);
+      viewport?.removeEventListener('scroll', showConnect);
       window.removeEventListener('resize', rememberConnect);
     };
   }, [showConnect, rememberConnect]);
+
+  // The page itself never scrolls (tokens.css), but iOS can leave it panned once the keyboard
+  // closes: put it back, and drop the keyboard's scroll room.
+  const settleAfterKeyboard = useCallback(() => {
+    setKeyboardPad(0);
+    window.scrollTo(0, 0);
+  }, []);
 
   const complete = code.length === PAIRING_CODE_LENGTH;
   const showBad = bad !== null && !complete;
@@ -179,9 +189,9 @@ export function SetupScreen({
         ) : null}
         <h1 ref={headingRef} tabIndex={-1} className="k-mgr-h">{t('setup.title')}</h1>
         <ol className="k-steps">
-          <li>{withBold(t('setup.step1'), 'Site kiosks')}</li>
-          <li>{withBold(t('setup.step2'), 'Create pairing code')}</li>
-          <li>{t('setup.step3')}</li>
+          <li><span className="k-step-text">{withBold(t('setup.step1'), 'Time-clock kiosks')}</span></li>
+          <li><span className="k-step-text">{withBold(t('setup.step2'), 'Create pairing code')}</span></li>
+          <li><span className="k-step-text">{t('setup.step3')}</span></li>
         </ol>
         {fromStop ? null : <p className="k-muted k-setup-workers">{t('setup.workers')}</p>}
       </section>
@@ -206,6 +216,7 @@ export function SetupScreen({
             onChange={handleChange}
             onKeyDown={handleKeyDown}
             onFocus={showConnect}
+            onBlur={settleAfterKeyboard}
           />
         </div>
         {/* The hidden copy holds the space of the full message, so it appearing never moves Connect. */}

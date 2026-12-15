@@ -3,9 +3,10 @@
 module Timekeeping
   # Native timekeeping cutoff (p3.06, #879): which pay period's cutoff is
   # active, when it is, which notice stage workers and managers see, and who
-  # has acknowledged it. Everything here is dark unless the company is a demo
-  # company with both timekeeping.phone_clock and timekeeping.cutoff_controls
-  # on. Nothing here writes to a pay period or touches clocking.
+  # has acknowledged it. Everything here is dark unless the company is an
+  # active, operating demo or real company (not a practice copy) with both
+  # timekeeping.phone_clock and timekeeping.cutoff_controls on. Nothing here
+  # writes to a pay period or touches clocking.
   #
   # A notice is one pay period, notice version and cutoff time. Its stage is
   # 24h, 4h or locked (for NOTICE_RETENTION after the cutoff passes). An
@@ -47,23 +48,33 @@ module Timekeeping
 
     module_function
 
-    # Dark gate: demo, not a practice copy, and both switches open.
+    # Dark gate: a demo, or an active real company running live payroll, not
+    # a practice copy, in an active organization, with both switches open.
     def enabled?(company)
-      company.is_a?(Company) && company.demo? && !company.practice_copy? &&
+      company.is_a?(Company) && usable_company?(company) &&
         ModuleSwitch.on?(company, PARENT_KEY) && ModuleSwitch.on?(company, SWITCH_KEY)
     end
 
-    # Locks Organization (FOR SHARE) -> Company (FOR KEY SHARE by default;
-    # company_lock: raises it, e.g. FOR NO KEY UPDATE) -> the open
+    def usable_company?(company, organization: company.organization)
+      return false if company.practice_copy? || !organization&.active?
+
+      company.demo? || (company.active? && company.operating?)
+    end
+
+    # Locks Organization (FOR SHARE) -> Company (FOR SHARE) -> the open
     # phone clock and cutoff switches (FOR SHARE), the same order
     # ModuleSwitch#transition uses, so a switch-off waits for this to finish.
-    def with_enabled_company(company, company_lock: "FOR KEY SHARE")
+    # Company FOR SHARE (not FOR KEY SHARE) also makes a status or operating
+    # change to the company wait, as the phone clock's own writes do.
+    def with_enabled_company(company, company_lock: "FOR SHARE")
       TimekeepingCutoff.transaction do
         locked_org = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
         locked_company = Company.lock(company_lock).find(company.id)
-        unless locked_company.organization_id == locked_org.id && locked_company.demo? && !locked_company.practice_copy?
+        unless locked_company.organization_id == locked_org.id && usable_company?(locked_company, organization: locked_org)
           raise ModuleSwitch::Off, "This module is off"
         end
+
+        locked_company.association(:organization).target = locked_org
 
         ModuleSwitch.with_open_family!(locked_company, parent_key: PARENT_KEY, required_keys: [ PARENT_KEY, SWITCH_KEY ]) do
           yield locked_company
@@ -219,8 +230,12 @@ module Timekeeping
     # has moved on is a 409, so the client refreshes; it never blocks clocking.
     # verify_actor, when given, runs inside the write transaction after the
     # company and switches are locked and before anything is written; it
-    # re-checks the actor under lock and raises to refuse.
-    def acknowledge!(company:, notice_id:, stage:, surface:, user: nil, employee: nil, now: Time.current, verify_actor: nil)
+    # re-checks the actor under lock and raises to refuse. The stage is judged
+    # at the time the write can actually happen: when now is not given, the
+    # clock is read after the lock waits and the actor recheck, so a 4h
+    # acknowledgment that waited across the cutoff is a notice_changed, not a
+    # stale 4h row. A given now (tests) is used as is.
+    def acknowledge!(company:, notice_id:, stage:, surface:, user: nil, employee: nil, now: nil, verify_actor: nil)
       unless notice_id.is_a?(String) && notice_id.match?(NOTICE_ID_FORMAT) && TimekeepingCutoffAcknowledgement::STAGES.include?(stage)
         raise Error.new("invalid_notice", "Refresh the cutoff notice and try again.")
       end
@@ -230,6 +245,7 @@ module Timekeeping
 
       with_enabled_company(company) do |locked_company|
         verify_actor&.call(locked_company)
+        now ||= Time.current
         resolved = active(locked_company, now: now)
         unless resolved && resolved.notice_id == notice_id && stage(resolved, now) == stage
           raise Error.new("notice_changed", "The cutoff notice changed. Refresh it to see the latest.", status: :conflict)

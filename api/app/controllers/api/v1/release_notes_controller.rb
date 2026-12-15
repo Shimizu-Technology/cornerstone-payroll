@@ -84,6 +84,33 @@ module Api
         }
       end
 
+      # GET /api/v1/release_notes/:id/screenshots/:screenshot_id
+      def screenshot
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+
+        note_id = parse_positive_int(params[:id], default: nil)
+        screenshot_id = parse_positive_int(params[:screenshot_id], default: nil)
+        return render json: { error: "Screenshot not found" }, status: :not_found unless note_id && screenshot_id
+
+        note = ReleaseNote.active.for_organization(policy.organization).find_by(id: note_id)
+        return render json: { error: "Screenshot not found" }, status: :not_found unless policy.can_view_screenshot?(note)
+
+        attachment = note.release_note_screenshots.find_by(id: screenshot_id)
+        return render json: { error: "Screenshot not found" }, status: :not_found unless attachment
+
+        bytes = ReleaseNotes::ScreenshotStorageService.new.download(attachment)
+        return render json: { error: "Screenshot not found" }, status: :not_found unless bytes
+
+        send_data bytes,
+          filename: attachment.safe_filename,
+          type: attachment.content_type,
+          disposition: "inline"
+      rescue R2StorageService::DownloadError, R2StorageService::ConfigurationError => e
+        Rails.logger.warn("[ReleaseNotes::Screenshot] Download failed for screenshot #{attachment&.id}: #{e.class}: #{e.message}")
+        render json: { error: "Screenshot could not be loaded right now" }, status: :bad_gateway
+      end
+
       private
 
       def policy

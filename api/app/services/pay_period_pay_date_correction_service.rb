@@ -59,9 +59,13 @@ class PayPeriodPayDateCorrectionService
         action: "correcting its pay date"
       )
 
+      loan_schedule_guard = LoanScheduleGuard.new(locked, old_pay_date, new_pay_date)
+      loan_schedule_guard.validate_run!
+
       # A clerical correction isn't the payday rule; clear any recorded rule
       # shift so it can't vouch for the corrected date.
       locked.update!(pay_date: new_pay_date, pay_date_shift_reason: nil)
+      loan_schedule_guard.validate_months!
 
       PayrollLiabilityPostingService.restate_for_pay_date!(
         pay_period: locked,
@@ -93,6 +97,65 @@ class PayPeriodPayDateCorrectionService
     end
 
     result
+  end
+
+  # docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §4.6. Applies when the company
+  # has a scheduled loan or schedule entries. A run that recorded scheduled
+  # loan deductions is voided and redone instead, and so is a move to another
+  # month of a run with any scheduled-loan line: its frozen lines keep the old
+  # month, which missed-month detection would then read against the new pay
+  # date. Any other committed run may move only when no committed run's
+  # scheduled loan payday changes in the old or the new month.
+  class LoanScheduleGuard
+    def initialize(run, old_pay_date, new_pay_date)
+      @run = run
+      @move = "#{old_pay_date.strftime('%b %-d')} to #{new_pay_date.strftime('%b %-d')}"
+      @months = [ old_pay_date.beginning_of_month, new_pay_date.beginning_of_month ].uniq
+      @applies = old_pay_date != new_pay_date && (
+        EmployeeLoan.where(company_id: run.company_id, deduction_schedule: LoanSchedules::SECOND_PAYDAY_OF_MONTH).exists? ||
+        EmployeeLoanScheduleEntry.where(company_id: run.company_id).exists?
+      )
+    end
+
+    def validate_run!
+      return unless @applies
+
+      lines = PayrollItemLoanScheduleLine.where(pay_period_id: @run.id)
+      recorded = EmployeeLoanScheduleEntry.where(pay_period_id: @run.id).exists? ||
+        lines.where(slot_status: %w[scheduled collect_only]).exists? || lines.where("jsonb_array_length(missed) > 0").exists?
+      raise Error, "This payroll recorded scheduled loan deductions. Void and redo it to change its pay date." if recorded
+      if @months.size > 1 && lines.exists?
+        raise Error, "This payroll has scheduled loan lines for #{@months.first.strftime('%B')}. " \
+          "Void and redo it to move its pay date to #{@months.last.strftime('%B')}."
+      end
+
+      @before = statuses
+    end
+
+    def validate_months!
+      return unless @applies
+      return if statuses == @before
+
+      old_month, new_month = @months.first, @months.last
+      months = @months.size == 1 ? old_month.strftime("%B") : "#{old_month.strftime('%B')} and #{new_month.strftime('%B')}"
+      raise Error, "Moving this payroll from #{@move} would change which payday is scheduled for loan deductions in #{months}."
+    end
+
+    private
+
+    # The calendar answer for each committed run with scheduled-loan lines in
+    # the affected months (and for this run).
+    def statuses
+      runs = PayPeriod.where(company_id: @run.company_id, status: "committed")
+        .where(id: PayrollItemLoanScheduleLine.select(:pay_period_id))
+        .select { |run| @months.include?(run.pay_date.beginning_of_month) }
+      runs << @run unless runs.any? { |run| run.id == @run.id }
+      runs.sort_by(&:id).to_h do |run|
+        run = run.id == @run.id ? @run : run
+        eligible = LoanSchedules::MonthPaydays.payday_run?(run) || LoanSchedules::MonthPaydays.stand_in_run?(run)
+        [ run.id, eligible ? LoanSchedules::MonthPaydays.calendar(run).status : "not_scheduled" ]
+      end
+    end
   end
 
   private

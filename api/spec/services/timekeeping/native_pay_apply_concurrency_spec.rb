@@ -161,6 +161,8 @@ RSpec.describe "Timekeeping::NativePayApply concurrency", :postgres_concurrency,
         connection.execute("DELETE FROM user_sessions WHERE user_id IN (#{user_ids.join(',')})") if user_ids.any?
         connection.execute("DELETE FROM users WHERE id IN (#{user_ids.join(',')})") if user_ids.any?
         connection.execute("DELETE FROM companies WHERE id = #{company.id}")
+        # The organization's default book has no company, so no company table sweep reaches it.
+        connection.execute("DELETE FROM finance_books WHERE organization_id = #{organization.id}")
         connection.execute("DELETE FROM organizations WHERE id = #{organization.id}")
       end
     end

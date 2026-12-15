@@ -251,11 +251,14 @@ class ClerkTokenVerifier
     azp = payload["azp"]
     normalized_azp = self.class.normalize_origin(azp) if azp.is_a?(String)
     client_origin = TenantSubdomainRegistry.client_origin?(azp)
+    tax_portal_origin = TaxPortalOriginRegistry.portal_origin?(azp, env: @env)
     unless authorized_parties_configured?
       if client_origin
         Rails.logger.warn("Clerk JWT verification failed: client subdomain requires CLERK_AUTHORIZED_PARTIES")
+      elsif tax_portal_origin
+        Rails.logger.warn("Clerk JWT verification failed: tax portal origin requires CLERK_AUTHORIZED_PARTIES")
       end
-      return !client_origin
+      return !client_origin && !tax_portal_origin
     end
 
     parties = authorized_parties
@@ -271,6 +274,8 @@ class ClerkTokenVerifier
 
     allowed = if client_origin
       TenantSubdomainRegistry.allowed_origin?(azp)
+    elsif tax_portal_origin
+      TaxPortalOriginRegistry.allowed_origin?(azp, env: @env)
     else
       parties.include?(normalized_azp)
     end

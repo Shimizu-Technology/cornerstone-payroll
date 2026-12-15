@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ApiError } from '@/services/api';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
-  timekeepingKiosksApi,
   type KioskSiteSummary,
   type KioskUnsavedAction,
   type KioskUnsavedState,
@@ -32,6 +32,8 @@ interface UnsavedActionsPanelProps {
   onHandled: (alreadyHandled: boolean) => void;
   // Called with the real count when the whole open list is loaded and it differs from the badge.
   onOpenCountChange?: (count: number) => void;
+  onBusyChange?: (busy: boolean) => void;
+  registerSilentRefresh?: (fn: ((signal: AbortSignal) => Promise<void>) | null) => void;
 }
 
 function loadErrorText(err: unknown): string {
@@ -42,7 +44,8 @@ function loadErrorText(err: unknown): string {
   return errorText(err, 'Unable to load the Didn’t save list.');
 }
 
-export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, notify, onHandled, onOpenCountChange }: UnsavedActionsPanelProps) {
+export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, notify, onHandled, onOpenCountChange, onBusyChange, registerSilentRefresh }: UnsavedActionsPanelProps) {
+  const timekeepingKiosksApi = useKiosksApi();
   const timeZoneBySite = new Map(sites.map((site) => [site.id, site.timezone]));
   const [entries, setEntries] = useState<KioskUnsavedAction[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -56,19 +59,39 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
   const [handling, setHandling] = useState(false);
   const [handleError, setHandleError] = useState('');
   const handlingRef = useRef(false);
+  const loadedMoreRef = useRef(false);
+  const filterRef = useRef(filter);
+  const targetRef = useRef(target);
+  const loadingRef = useRef(loading);
+  const loadingMoreRef = useRef(loadingMore);
   const openCountRef = useRef(openCount);
   const onOpenCountChangeRef = useRef(onOpenCountChange);
   const entriesRef = useRef(entries);
   useEffect(() => {
+    filterRef.current = filter;
+    targetRef.current = target;
+    loadingRef.current = loading;
+    loadingMoreRef.current = loadingMore;
     entriesRef.current = entries;
     openCountRef.current = openCount;
     onOpenCountChangeRef.current = onOpenCountChange;
   });
 
+  const isPanelBusy = target !== null || handling || loading || loadingMore;
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+  useLayoutEffect(() => {
+    onBusyChangeRef.current?.(isPanelBusy);
+  }, [isPanelBusy]);
+  useLayoutEffect(() => () => {
+    onBusyChangeRef.current?.(false);
+  }, []);
+
   // Only the latest load may fill the list, so switching filters quickly can't mix them.
   const loadSeqRef = useRef(0);
   const load = useCallback(async (state: KioskUnsavedState) => {
     const seq = ++loadSeqRef.current;
+    loadedMoreRef.current = false;
     setLoading(true);
     setLoadError(null);
     setMoreError('');
@@ -93,11 +116,44 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, []);
+  }, [timekeepingKiosksApi]);
 
   useEffect(() => {
     void load(filter);
   }, [filter, load]);
+
+  const silentRefresh = useCallback(async (signal: AbortSignal): Promise<void> => {
+    if (handlingRef.current || targetRef.current !== null || loadingRef.current || loadingMoreRef.current) {
+      return;
+    }
+    const state = filterRef.current;
+    const seq = loadSeqRef.current;
+    const page = await timekeepingKiosksApi.listUnsavedActions({ state });
+    if (signal.aborted || seq !== loadSeqRef.current || state !== filterRef.current) return;
+    if (handlingRef.current || targetRef.current !== null) return;
+    const loaded = page.unsaved_actions ?? [];
+    if (loadedMoreRef.current) {
+      setEntries((current) => {
+        const incomingIds = new Set(loaded.map((entry) => entry.id));
+        const older = current.filter((entry) => !incomingIds.has(entry.id));
+        return [...loaded, ...older];
+      });
+      return;
+    }
+    setEntries(loaded);
+    setNextCursor(page.next_cursor ?? null);
+    setLoadError(null);
+    if (state === 'open' && !page.next_cursor && openCountRef.current !== undefined && openCountRef.current !== loaded.length) {
+      onOpenCountChangeRef.current?.(loaded.length);
+    }
+  }, [timekeepingKiosksApi]);
+
+  useEffect(() => {
+    registerSilentRefresh?.(silentRefresh);
+    return () => {
+      registerSilentRefresh?.(null);
+    };
+  }, [registerSilentRefresh, silentRefresh]);
 
   async function loadMore() {
     if (!nextCursor || loadingMore) return;
@@ -110,6 +166,7 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
       const current = entriesRef.current;
       const seen = new Set(current.map((entry) => entry.id));
       const merged = [...current, ...(page.unsaved_actions ?? []).filter((entry) => !seen.has(entry.id))];
+      loadedMoreRef.current = true;
       setEntries(merged);
       setNextCursor(page.next_cursor ?? null);
       if (filter === 'open' && !page.next_cursor && openCountRef.current !== undefined && openCountRef.current !== merged.length) {
@@ -195,14 +252,14 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
         </p>
       ) : (
         <div className="mt-4 max-h-[70dvh] overflow-auto rounded-lg border border-neutral-200" data-testid="unsaved-table-scroll">
-          <table className="w-full min-w-[1080px] border-separate border-spacing-0 text-sm">
+          <table className="w-full min-w-[820px] border-separate border-spacing-0 text-sm">
             <caption className="sr-only">{filter === 'open' ? 'Open Didn’t save entries' : 'Handled Didn’t save entries'}</caption>
             <thead>
               <tr>
                 {/* Sticky header and first column (UI-03). */}
                 <th scope="col" className="sticky left-0 top-0 z-20 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">Worker</th>
-                {['Action', 'Countdown time', 'Site', 'Tablet', 'What happened', 'Worker told', 'Leaving report', filter === 'open' ? 'Follow-up' : 'Handled'].map((label) => (
-                  <th key={label} scope="col" className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 px-3 py-2 text-left font-medium text-neutral-700">{label}</th>
+                {['Action', 'Countdown time', 'Site', 'Tablet', 'What happened', 'Worker told', 'Leaving report', filter === 'open' ? 'Follow-up' : 'Handled'].map((label, index, labels) => (
+                  <th key={label} scope="col" className={`sticky top-0 ${index === labels.length - 1 ? 'right-0 z-20 border-l border-neutral-200' : 'z-10'} border-b border-neutral-200 bg-neutral-50 px-2.5 py-2 text-left font-medium text-neutral-700`}>{label}</th>
                 ))}
               </tr>
             </thead>
@@ -213,14 +270,14 @@ export function UnsavedActionsPanel({ sites, openCount, filter, onFilterChange, 
                 return (
                   <tr key={entry.id} data-testid={`unsaved-row-${entry.id}`} className="align-top">
                     <th scope="row" className="sticky left-0 z-10 border-b border-neutral-100 bg-white px-3 py-3 text-left font-medium text-neutral-900">{entry.worker.display_name}</th>
-                    <td className="border-b border-neutral-100 px-3 py-3">{ACTION_KIND_LABELS[entry.action_kind] ?? entry.action_kind}</td>
-                    <td className="border-b border-neutral-100 px-3 py-3 whitespace-nowrap">{formatDayTime(entry.at, timeZone)}</td>
-                    <td className="border-b border-neutral-100 px-3 py-3">{entry.site?.name ?? '—'}</td>
-                    <td className="border-b border-neutral-100 px-3 py-3">{entry.tablet?.name ?? '—'}</td>
-                    <td className="max-w-xs border-b border-neutral-100 px-3 py-3">{unsavedOutcomeText(entry)}</td>
-                    <td className={`border-b border-neutral-100 px-3 py-3 ${entry.worker_told_at ? 'text-neutral-700' : 'font-medium text-amber-800'}`}>{workerToldText(entry, timeZone)}</td>
-                    <td className="border-b border-neutral-100 px-3 py-3">{leaving ?? '—'}</td>
-                    <td className="border-b border-neutral-100 px-3 py-3">
+                    <td className="border-b border-neutral-100 px-2.5 py-3">{ACTION_KIND_LABELS[entry.action_kind] ?? entry.action_kind}</td>
+                    <td className="border-b border-neutral-100 px-2.5 py-3 whitespace-nowrap">{formatDayTime(entry.at, timeZone)}</td>
+                    <td className="border-b border-neutral-100 px-2.5 py-3">{entry.site?.name ?? '—'}</td>
+                    <td className="border-b border-neutral-100 px-2.5 py-3">{entry.tablet?.name ?? '—'}</td>
+                    <td className="max-w-xs border-b border-neutral-100 px-2.5 py-3">{unsavedOutcomeText(entry)}</td>
+                    <td className={`border-b border-neutral-100 px-2.5 py-3 ${entry.worker_told_at ? 'text-neutral-700' : 'font-medium text-amber-800'}`}>{workerToldText(entry, timeZone)}</td>
+                    <td className="border-b border-neutral-100 px-2.5 py-3">{leaving ?? '—'}</td>
+                    <td className="sticky right-0 z-10 border-b border-l border-neutral-100 bg-white px-2.5 py-3">
                       {entry.handled ? (
                         <div className="max-w-xs">
                           <p>Handled by {handledByName(entry.handled)}, {formatDayTime(entry.handled.at, timeZone)}</p>

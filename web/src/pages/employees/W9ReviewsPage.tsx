@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
+import { PageContainer } from '@/components/layout/PageContainer';
 import { PdfDocumentView, PdfPreviewProvider, useMountedPdfPreview } from '@/components/documents/PdfPreview';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -59,13 +60,14 @@ function ReviewQueue({ companyId }: { companyId: number }) {
   }, [companyId, filter]);
 
   return (
-    <div className="space-y-5">
+    <div>
       <Header title="W-9s to review" description="Review contractor submissions and follow up on missing taxpayer IDs." />
+      <PageContainer className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Link className="inline-block text-sm font-medium text-primary-700 underline" to={employeesPath(companyId)}>
           Back to Employees
         </Link>
-        <div className="flex flex-wrap gap-2" role="group" aria-label="W-9 review filters">
+        <div className="-m-2 flex min-w-0 flex-nowrap gap-2 overflow-x-auto p-2" role="group" aria-label="W-9 review filters" data-scroll-row>
           {([
             ['pending', 'Pending review'],
             ['applied_for_pending_tin', 'Applied For follow-up'],
@@ -75,6 +77,7 @@ function ReviewQueue({ companyId }: { companyId: number }) {
               key={key}
               type="button"
               size="sm"
+              className="shrink-0"
               variant={filter === key ? 'primary' : 'outline'}
               aria-pressed={filter === key}
               onClick={() => setFilter(key)}
@@ -120,6 +123,7 @@ function ReviewQueue({ companyId }: { companyId: number }) {
           </CardContent>
         </Card>
       ))}
+      </PageContainer>
     </div>
   );
 }
@@ -231,11 +235,12 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
   const busy = Boolean(decision) || copyBusy;
 
   return (
-    <div className="space-y-5">
+    <div>
       <Header
         title={review ? `Form W-9 — ${review.employee_name}` : 'Form W-9 review'}
         description={review ? `${review.company_name} · ${sourceLabels[review.source]} · Received ${formatDate(review.received_on)}` : undefined}
       />
+      <PageContainer className="space-y-5">
       <Link className="inline-block text-sm font-medium text-primary-700 underline" to={w9ReviewsPath(companyId)}>
         Back to W-9 reviews
       </Link>
@@ -403,6 +408,7 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
           </Card>
         </div>
       )}
+      </PageContainer>
     </div>
   );
 }

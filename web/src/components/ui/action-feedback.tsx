@@ -10,12 +10,12 @@ export const ACTION_OVERLAY_LAYERS = { legacyDialog: 'z-[9999]', feedback: 'z-[1
 
 export type FeedbackTone = 'error' | 'success' | 'warning' | 'info';
 type FeedbackInput = { tone: FeedbackTone; message: string; children?: ReactNode };
-type FeedbackEntry = FeedbackInput & { id: string; scope: string; owners: string[]; content?: () => ReactNode; writeMaintenance?: boolean };
+type FeedbackEntry = FeedbackInput & { id: string; revision: number; scope: string; owners: string[]; content?: () => ReactNode; writeMaintenance?: boolean };
 interface FeedbackContextValue {
   notify: (input: FeedbackInput, owner?: string) => void;
   publish: (input: FeedbackInput, owner: string, content: () => ReactNode) => void;
   release: (owner: string) => void;
-  dismissNotice: (input: FeedbackInput) => void;
+  dismissNotice: (input: FeedbackInput, owner: string) => void;
 }
 const FeedbackContext = createContext<FeedbackContextValue | null>(null);
 const tones = {
@@ -46,10 +46,11 @@ export function FeedbackProvider({ children, scopeKey = 'default' }: { children:
       const rich = Boolean(input.children || content?.());
       const existing = scoped.find((entry) => entry.tone === input.tone && entry.message === input.message &&
         ((!rich && !entry.children && !entry.content?.()) || (owner && entry.owners.includes(owner))));
+      // A repeat keeps one toast but restarts its lifetime, so a second save stays readable.
       if (existing) return scoped.map((entry) => entry.id === existing.id
-        ? { ...entry, ...input, content: content || entry.content, writeMaintenance: input.writeMaintenance || entry.writeMaintenance, owners: owner ? [...new Set([...entry.owners, owner])] : entry.owners }
+        ? { ...entry, ...input, revision: entry.revision + 1, content: content || entry.content, writeMaintenance: input.writeMaintenance || entry.writeMaintenance, owners: owner ? [...new Set([...entry.owners, owner])] : entry.owners }
         : entry);
-      return [{ ...input, scope: scopeKey, id: `feedback-${++sequence.current}`, owners: owner ? [owner] : [], content }, ...scoped];
+      return [{ ...input, scope: scopeKey, id: `feedback-${++sequence.current}`, revision: 0, owners: owner ? [owner] : [], content }, ...scoped];
     });
   }, [scopeKey]);
   const notify = useCallback((input: FeedbackInput, owner?: string) => enqueue(input, owner, undefined, true), [enqueue]);
@@ -82,9 +83,13 @@ export function FeedbackProvider({ children, scopeKey = 'default' }: { children:
     }
     setEntries((current) => current.filter((entry) => entry.id !== id));
   }, []);
-  const dismissNotice = useCallback((input: FeedbackInput) => {
-    setEntries((current) => current.filter((entry) => entry.scope !== scopeKey
-      || entry.tone !== input.tone || entry.message !== input.message));
+  // Withdraws only this owner's claim, so another component showing the same message keeps its toast.
+  const dismissNotice = useCallback((input: FeedbackInput, owner: string) => {
+    setEntries((current) => current.flatMap((entry) => {
+      if (entry.scope !== scopeKey || entry.tone !== input.tone || entry.message !== input.message || !entry.owners.includes(owner)) return [entry];
+      const owners = entry.owners.filter((value) => value !== owner);
+      return owners.length ? [{ ...entry, owners }] : [];
+    }));
   }, [scopeKey]);
   const value = useMemo(() => ({ notify, publish, release, dismissNotice }), [notify, publish, release, dismissNotice]);
   useEffect(() => { setEntries((current) => current.filter((entry) => entry.scope === scopeKey)); }, [scopeKey]);
@@ -102,22 +107,27 @@ function FeedbackToast({ entry, dismiss }: { entry: FeedbackEntry; dismiss: (id:
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const remaining = useRef(10_000);
+  const messageId = useId();
   const paused = hovered || focused;
+  useEffect(() => { remaining.current = 10_000; }, [entry.revision]);
   useEffect(() => {
     if (paused || (entry.tone !== 'success' && entry.tone !== 'info')) return;
     const started = Date.now();
     const timer = window.setTimeout(() => dismiss(entry.id), remaining.current);
     return () => { window.clearTimeout(timer); remaining.current = Math.max(0, remaining.current - (Date.now() - started)); };
-  }, [dismiss, entry.id, entry.tone, paused]);
+  }, [dismiss, entry.id, entry.revision, entry.tone, paused]);
   const { label, icon: Icon, style, accent } = tones[entry.tone];
   const recovery = entry.tone === 'error' ? errorRecovery(entry.message) : null;
-  return <div role={entry.tone === 'error' ? 'alert' : 'status'} aria-atomic="true" data-feedback-tone={entry.tone}
+  // Confirmations wait for the screen reader to finish; only errors interrupt.
+  return <div role={entry.tone === 'error' ? 'alert' : 'status'} aria-live={entry.tone === 'error' ? 'assertive' : 'polite'} aria-atomic="true" data-feedback-tone={entry.tone}
     onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
     onFocusCapture={() => setFocused(true)} onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false); }}
     className={`pointer-events-auto flex items-start gap-3 rounded-2xl border p-3 shadow-xl shadow-neutral-950/15 motion-safe:animate-[feedback-enter_160ms_ease-out] ${style}`}>
     <span className={`mt-1 rounded-full p-2 ${accent}`}><Icon aria-hidden="true" className="h-5 w-5" /></span>
-    <div className="min-w-0 flex-1 py-1"><p className="text-sm font-semibold">{label}</p><div className="mt-1 break-words text-sm leading-6 [&_a]:underline [&_button]:min-h-11 [&_button]:min-w-11">{entry.content?.() || entry.children || entry.message}</div>{recovery && <p className="mt-2 break-words text-sm leading-6 text-neutral-700"><span className="font-semibold">What to do: </span>{recovery}</p>}</div>
-    <button type="button" aria-label={`Dismiss notification: ${entry.message}`} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-neutral-600 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500" onClick={() => dismiss(entry.id)}><X aria-hidden="true" className="h-5 w-5" /></button>
+    <div className="min-w-0 flex-1 py-1"><p className="text-sm font-semibold">{label}</p><div id={messageId} className="mt-1 break-words text-sm leading-6 [&_a]:underline [&_button]:min-h-11 [&_button]:min-w-11">{entry.content?.() || entry.children || entry.message}</div>{recovery && <p className="mt-2 break-words text-sm leading-6 text-neutral-700"><span className="font-semibold">What to do: </span>{recovery}</p>}</div>
+    {/* Named without the message, so a toast about "Truck loan" never shares a
+        button name with the Truck loan row; the message is its description. */}
+    <button type="button" aria-label="Dismiss notification" aria-describedby={messageId} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-neutral-600 hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500" onClick={() => dismiss(entry.id)}><X aria-hidden="true" className="h-5 w-5" /></button>
   </div>;
 }
 
@@ -147,7 +157,7 @@ export function useFeedback(): { notify: (input: FeedbackInput) => void; dismiss
   useEffect(() => () => release?.(owner), [owner, release]);
   const notify = useCallback((input: FeedbackInput) => publish?.(input, owner), [owner, publish]);
   const dismissNotice = feedback?.dismissNotice;
-  const dismiss = useCallback((input: FeedbackInput) => dismissNotice?.(input), [dismissNotice]);
+  const dismiss = useCallback((input: FeedbackInput) => dismissNotice?.(input, owner), [dismissNotice, owner]);
   return useMemo(() => ({ notify, dismiss }), [notify, dismiss]);
 }
 

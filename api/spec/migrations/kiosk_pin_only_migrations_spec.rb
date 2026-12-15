@@ -4,6 +4,7 @@ require "rails_helper"
 require Rails.root.join("db/migrate/20261207110000_create_timekeeping_kiosk_settings")
 require Rails.root.join("db/migrate/20261207110100_add_pin_lookup_digest_to_kiosk_credentials")
 require Rails.root.join("db/migrate/20261207110200_index_kiosk_credentials_pin_lookup")
+require Rails.root.join("db/migrate/20261211001000_add_pairing_duration_days_to_timekeeping_kiosk_settings")
 
 # p1.08 B2 migrations (spec 8.0, 8.1 M1, M2a, M2b).
 RSpec.describe "Kiosk PIN-only migrations" do
@@ -84,10 +85,12 @@ RSpec.describe "Kiosk PIN-only migrations" do
         row_security = connection.select_value("SHOW row_security")
 
         migrate(described_class.new, :up)
-        TimekeepingKioskSetting.reset_column_information
         rows = connection.select_rows("SELECT company_id, identification_mode, pin_length, break_types::text FROM timekeeping_kiosk_settings")
         expect(rows).to eq([ [ with_credentials.id, "worker_code_and_pin", 6, "{paid_rest,unpaid_meal}" ] ])
         expect(connection.select_value("SHOW row_security")).to eq(row_security)
+        # Re-apply p1.17's column migration before loading through TimekeepingKioskSetting.
+        migrate(AddPairingDurationDaysToTimekeepingKioskSettings.new, :up)
+        TimekeepingKioskSetting.reset_column_information
         TenantScope.with_company(without.id) do
           expect(Timekeeping::KioskSettings.for(without).identification_mode).to eq("pin_only")
         end

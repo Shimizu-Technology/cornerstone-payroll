@@ -39,10 +39,16 @@ class PayrollHistoryQuery
     result = connection.select_one(result_sql)
     raw_rows = decoded_json(result.fetch("data"), fallback: [])
     native_periods = PayPeriod
-      .includes(:company, :payroll_review_packages)
+      .includes(:company, :company_workweek)
       .where(company_id: @company_id, id: raw_rows.filter_map { |row| row["id"] if row["record_type"] == "native" })
       .index_by(&:id)
-    rows = raw_rows.map { |row| serialize(row, native_periods:) }
+    warnings = compliance_warnings(native_periods)
+    packages = PayrollReviewPackage.current.where(company_id: @company_id, pay_period_id: native_periods.keys)
+      .select(:pay_period_id, :status, :changes_requested_at, :published_at, :generated_by_id).index_by(&:pay_period_id)
+    rows = raw_rows.map do |row|
+      period = native_periods[row.fetch("id").to_i] if row["record_type"] == "native"
+      serialize(row, period, packages[period&.id], warnings.fetch(period&.id, []))
+    end
     total_count = result.fetch("total_count").to_i
 
     Result.new(
@@ -250,6 +256,30 @@ class PayrollHistoryQuery
     JSON.parse(value)
   end
 
+  # Read only the displayed periods. Closed runs need just the flagged
+  # snapshots. Draft and calculated runs also show per-check loan warnings.
+  def compliance_warnings(periods)
+    return {} if periods.empty?
+
+    review_items = PayrollItem.financially_reportable.where(company_id: @company_id, pay_period_id: periods.keys)
+      .where("tax_rule_snapshot @> ?", { annual_fica_context: { history_review_open: true } }.to_json)
+      .select(:id, :pay_period_id, :employee_id, :tax_rule_snapshot).preload(:employee).group_by(&:pay_period_id)
+    editable = periods.values.select { |period| period.draft? || period.calculated? }
+    ActiveRecord::Associations::Preloader.new(records: editable, associations: { payroll_items: { employee: :employee_loans } }).call
+
+    # A saved workweek takes precedence. Older runs fall back to the
+    # latest one covering the start date, as in CompanyWorkweek.for_date.
+    workweeks = CompanyWorkweek.where(company_id: @company_id).order(effective_on: :desc)
+    periods.transform_values do |period|
+      review = period.annual_fica_review(items: review_items.fetch(period.id, []))
+      workweek = period.company_workweek || workweeks.find do |week|
+        week.effective_on <= period.start_date && (!week.ends_on || week.ends_on >= period.start_date)
+      end
+      period.compliance_warnings(fica_review_note: period.annual_fica_review_note(review: review),
+        workweek: workweek, deduction_items: period.payroll_items)
+    end
+  end
+
   def client_review_fields(period, package)
     return {} unless @audience == :client && period&.approved? && period.client_payroll_approval_required? && package&.published_at
 
@@ -259,14 +289,12 @@ class PayrollHistoryQuery
     }
   end
 
-  def serialize(row, native_periods:)
+  def serialize(row, native_period, current_package, warnings)
     imported = row.fetch("record_type") == "imported"
-    parallel_run = !imported && native_periods[row.fetch("id").to_i]&.parallel_run?
+    parallel_run = !imported && native_period&.parallel_run?
     status = row.fetch("status")
     correction_status = row["correction_status"]
-    native_period = native_periods[row.fetch("id").to_i] unless imported
     editable = @audience == :staff && !imported && native_period&.can_edit?
-    current_package = native_period&.payroll_review_packages&.find { |review_package| review_package.superseded_at.nil? }
     client_review_ready = !current_package&.changes_requested_at &&
       (!native_period&.client_payroll_approval_required? || (current_package&.approved? && current_package.published_at.present?))
 
@@ -285,7 +313,7 @@ class PayrollHistoryQuery
       includes_recurring_items: row.fetch("includes_recurring_items"),
       correction_status: correction_status,
       notes: row["notes"],
-      compliance_warnings: imported ? [] : (native_periods[row.fetch("id").to_i]&.compliance_warnings || []),
+      compliance_warnings: warnings,
       parallel_run: parallel_run,
       test_workspace_role: native_period&.test_workspace_role,
       employee_count: row.fetch("employee_count").to_i,

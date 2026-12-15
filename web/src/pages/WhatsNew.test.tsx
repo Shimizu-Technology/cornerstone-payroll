@@ -4,8 +4,10 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WhatsNew } from './WhatsNew';
 import {
+  formatReleaseNoteWhoItAffects,
   RELEASE_NOTES_CHANGED_EVENT,
   resolveReleaseNotePath,
+  resolveReleaseNoteWhoItAffects,
   type ReleaseNotesChangedDetail,
   type ReleaseNotesIndexResponse,
   type ReleaseNotesMarkReadResponse,
@@ -13,6 +15,7 @@ import {
 
 const listMock = vi.hoisted(() => vi.fn());
 const markReadMock = vi.hoisted(() => vi.fn());
+const fetchScreenshotBlobMock = vi.hoisted(() => vi.fn());
 const authState = vi.hoisted(() => ({ role: 'admin', id: 10 }));
 const companyState = vi.hoisted(() => ({ activeCompanyId: 42 as number | null }));
 
@@ -24,6 +27,7 @@ vi.mock('@/services/release-notes-api', async (importOriginal) => {
       ...actual.releaseNotesApi,
       list: listMock,
       markRead: markReadMock,
+      fetchScreenshotBlob: fetchScreenshotBlobMock,
     },
   };
 });
@@ -40,6 +44,7 @@ vi.mock('@/contexts/CompanyContext', () => ({
 beforeEach(() => {
   listMock.mockReset();
   markReadMock.mockReset();
+  fetchScreenshotBlobMock.mockReset();
   authState.role = 'admin';
   authState.id = 10;
   companyState.activeCompanyId = 42;
@@ -64,7 +69,145 @@ describe('WhatsNew page', () => {
     render(<MemoryRouter><WhatsNew /></MemoryRouter>);
 
     expect(await screen.findByText('No updates yet.')).toBeTruthy();
+    expect(screen.getByText("When new updates are ready, you'll see them here.")).toBeTruthy();
+    const homeLink = screen.getByRole('link', { name: 'Back to Home' });
+    expect(homeLink.getAttribute('href')).toBe('/app');
     expect(markReadMock).not.toHaveBeenCalled();
+  });
+
+  it('shows CardSkeleton placeholders while loading and inline error Alert with Try again on failure', async () => {
+    let rejectFirst!: (reason?: unknown) => void;
+    listMock
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }))
+      .mockResolvedValueOnce({
+        release_notes: [],
+        earlier_changes: [],
+        pagination: { page: 1, per_page: 20, total_count: 0, total_pages: 1, has_more: false },
+        unread_count: 0,
+        snapshot_unread_note_ids: [],
+      });
+
+    render(<MemoryRouter><WhatsNew /></MemoryRouter>);
+
+    expect(screen.getByRole('status', { name: 'Loading updates' })).toBeTruthy();
+
+    rejectFirst(new Error('Service temporarily unavailable'));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain("We couldn't load updates right now.");
+    expect(alert.textContent).not.toContain('Please try again in a moment.');
+    expect(alert.textContent).toContain('Service temporarily unavailable');
+    const retryBtn = alert.querySelector('button');
+    expect(retryBtn?.textContent).toBe('Try again');
+
+    fireEvent.click(retryBtn!);
+    expect(await screen.findByText('No updates yet.')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('renders collapsible Earlier changes with bullet lists and omits duplicate date and default audience', async () => {
+    listMock.mockResolvedValue({
+      release_notes: [],
+      earlier_changes: [
+        {
+          id: 151,
+          title: 'December 2026',
+          what_changed: '• Two-step sign-in required for everyone\n• Firm run board, client dashboard and team access',
+          why: 'Roundup of December improvements.',
+          where_label: null,
+          where_path: null,
+          who_it_affects: 'Firm staff',
+          audience: 'firm_staff',
+          category: 'summary',
+          released_on: '2026-12-08',
+          published_at: '2026-12-08T00:00:00Z',
+          major: false,
+          unread: false,
+          screenshots: [],
+        },
+      ],
+      pagination: { page: 1, per_page: 20, total_count: 0, total_pages: 1, has_more: false },
+      unread_count: 0,
+      snapshot_unread_note_ids: [],
+    });
+
+    render(<MemoryRouter><WhatsNew /></MemoryRouter>);
+
+    const details = await screen.findByTestId('earlier-change-151') as HTMLDetailsElement;
+    expect(details.tagName).toBe('DETAILS');
+    expect(details.open).toBe(false);
+    expect(details.className).toContain('scroll-mt-24');
+    expect(screen.getByText('December 2026')).toBeTruthy();
+    expect(screen.queryByText('December 8, 2026')).toBeNull();
+    expect(screen.queryByText(/Who it affects:/i)).toBeNull();
+
+    const bullets = details.querySelectorAll('ul > li');
+    expect(bullets).toHaveLength(2);
+    expect(bullets[0].textContent).toBe('Two-step sign-in required for everyone');
+    expect(bullets[1].textContent).toBe('Firm run board, client dashboard and team access');
+  });
+
+  it('opens and scrolls to the matching Earlier changes details when hash-linked with #note-<summaryId>', async () => {
+    const scrolledIds: string[] = [];
+    const scrollIntoViewMock = vi.fn(function (this: Element) {
+      scrolledIds.push(this.id);
+    });
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    listMock.mockResolvedValue({
+      release_notes: [],
+      earlier_changes: [
+        {
+          id: 151,
+          title: 'November 2026',
+          what_changed: '• Earlier November improvement',
+          why: 'November roundup.',
+          where_label: null,
+          where_path: null,
+          who_it_affects: 'Firm staff',
+          audience: 'firm_staff',
+          category: 'summary',
+          released_on: '2026-11-30',
+          published_at: '2026-11-30T00:00:00Z',
+          major: false,
+          unread: false,
+          screenshots: [],
+        },
+        {
+          id: 152,
+          title: 'December 2026',
+          what_changed: '• Highlighted December improvement',
+          why: 'December roundup.',
+          where_label: null,
+          where_path: null,
+          who_it_affects: 'Firm staff',
+          audience: 'firm_staff',
+          category: 'summary',
+          released_on: '2026-12-08',
+          published_at: '2026-12-08T00:00:00Z',
+          major: false,
+          unread: false,
+          screenshots: [],
+        },
+      ],
+      pagination: { page: 1, per_page: 20, total_count: 0, total_pages: 1, has_more: true },
+      unread_count: 0,
+      snapshot_unread_note_ids: [],
+    });
+
+    render(<MemoryRouter initialEntries={['/app/whats-new#note-152']}><WhatsNew /></MemoryRouter>);
+
+    const otherDetails = await screen.findByTestId('earlier-change-151') as HTMLDetailsElement;
+    const targetDetails = screen.getByTestId('earlier-change-152') as HTMLDetailsElement;
+
+    expect(otherDetails.open).toBe(false);
+    expect(targetDetails.tagName).toBe('DETAILS');
+    expect(targetDetails.id).toBe('note-152');
+    expect(targetDetails.open).toBe(true);
+    expect(targetDetails.className).toContain('bg-primary-50/40');
+    await waitFor(() => expect(scrollIntoViewMock).toHaveBeenCalledTimes(1));
+    expect(scrolledIds).toEqual(['note-152']);
+    expect(listMock).toHaveBeenCalledTimes(1);
   });
 
   it('renders release notes with plain-language fields, Take me there button, Earlier changes, and marks read', async () => {
@@ -145,8 +288,15 @@ describe('WhatsNew page', () => {
     expect(screen.getByText('Saves extra clicks when recording weekly tax deposits.')).toBeTruthy();
     expect(screen.getByText('Firm staff using Remittance queue')).toBeTruthy();
 
+    const unreadCard = screen.getByTestId('release-note-201');
+    expect(unreadCard.className).toContain('border-primary-300');
+    expect(unreadCard.className).toContain('scroll-mt-24');
+    const readCard = screen.getByTestId('release-note-200');
+    expect(readCard.className).toContain('border-neutral-200');
+
     const firstLink = screen.getByRole('link', { name: 'Take me there: Remittance Queue' });
     expect(firstLink.getAttribute('href')).toBe('/app/remittance-queue');
+    expect(firstLink.className).toContain('rounded-full');
 
     const scopedLink = screen.getByRole('link', { name: 'Take me there: Company Policies' });
     expect(scopedLink.getAttribute('href')).toBe('/companies/42/policies');
@@ -286,7 +436,10 @@ describe('WhatsNew page', () => {
     await waitFor(() => expect(scrollIntoViewMock).toHaveBeenCalledTimes(1));
     // Stops auto-paging once the target is loaded even though page 3 still exists.
     expect(listMock).toHaveBeenCalledTimes(2);
-    expect(screen.getByTestId('release-note-500').className).toContain('border-primary-400');
+    const highlightedCard = screen.getByTestId('release-note-500');
+    expect(highlightedCard.className).toContain('border-primary-500');
+    expect(highlightedCard.className).toContain('scroll-mt-24');
+    expect(highlightedCard.className).toContain('lg:scroll-mt-32');
   });
 
   it('stops auto-paging when has_more is false and the banner target never appears', async () => {
@@ -446,12 +599,16 @@ describe('WhatsNew page', () => {
     }
   });
 
-  it('does not render arbitrary screenshot URLs before PR B private serving exists', async () => {
+  it('renders private authenticated screenshots with alt text and rejects untrusted external URLs', async () => {
+    const createObjectURLSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:private-shot-1');
+    const revokeObjectURLSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    fetchScreenshotBlobMock.mockResolvedValue(new Blob(['png'], { type: 'image/png' }));
+
     listMock.mockResolvedValue({
       release_notes: [
         {
           id: 401,
-          title: 'Note with raw screenshot payload',
+          title: 'Note with private and untrusted screenshots',
           what_changed: 'Details.',
           why: 'Reason.',
           where_label: null,
@@ -463,7 +620,10 @@ describe('WhatsNew page', () => {
           published_at: '2026-12-08T03:00:00Z',
           major: false,
           unread: false,
-          screenshots: [{ key: 'shot-1', url: 'https://evil.example/pixel.png', alt: 'Untrusted', caption: 'Caption' }],
+          screenshots: [
+            { id: 11, url: '/api/v1/release_notes/401/screenshots/11', caption: 'Demo company summary screen' },
+            { id: 12, url: 'https://evil.example/pixel.png', caption: 'Untrusted external URL' },
+          ],
         },
       ],
       earlier_changes: [],
@@ -471,10 +631,18 @@ describe('WhatsNew page', () => {
       unread_count: 0,
     });
 
-    const { container } = render(<MemoryRouter><WhatsNew /></MemoryRouter>);
+    const { unmount } = render(<MemoryRouter><WhatsNew /></MemoryRouter>);
 
-    expect(await screen.findByText('Note with raw screenshot payload')).toBeTruthy();
-    expect(container.querySelector('img')).toBeNull();
+    expect(await screen.findByText('Note with private and untrusted screenshots')).toBeTruthy();
+    const img = await screen.findByAltText('Demo company summary screen');
+    expect(img.getAttribute('src')).toBe('blob:private-shot-1');
+    expect(fetchScreenshotBlobMock).toHaveBeenCalledTimes(1);
+    expect(fetchScreenshotBlobMock).toHaveBeenCalledWith('/api/v1/release_notes/401/screenshots/11', undefined);
+    expect(screen.queryByAltText('Untrusted external URL')).toBeNull();
+
+    unmount();
+    expect(createObjectURLSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith('blob:private-shot-1');
   });
 
   it('rejects external or protocol-relative paths in resolveReleaseNotePath', () => {
@@ -484,5 +652,20 @@ describe('WhatsNew page', () => {
     expect(resolveReleaseNotePath('https://evil.example', 42)).toBeNull();
     expect(resolveReleaseNotePath('//evil.example/path', 42)).toBeNull();
     expect(resolveReleaseNotePath('javascript:alert(1)', 42)).toBeNull();
+  });
+
+  it('deduplicates Client portal users using Client Portal in who-it-affects helpers', () => {
+    expect(
+      resolveReleaseNoteWhoItAffects(
+        { audience: 'client_portal', module_switch_key: 'client_portal_enabled' },
+        {
+          module_switch_keys: [{ key: 'client_portal_enabled', label: 'Client Portal' }],
+          platform_module_keys: [],
+          required_capabilities: [],
+        },
+      ),
+    ).toBe('Client portal users');
+    expect(formatReleaseNoteWhoItAffects('Client portal users using Client Portal')).toBe('Client portal users');
+    expect(formatReleaseNoteWhoItAffects('Firm staff using Client Portal')).toBe('Firm staff using Client Portal');
   });
 });

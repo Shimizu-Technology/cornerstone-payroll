@@ -2441,9 +2441,17 @@ module Api
           scope.where(id: pay_run.fetch(:id))
         end
 
+        # Earnings and field entries are preloaded because the period and
+        # year-to-date totals read both for every paycheck (non-taxable lines,
+        # bonuses); loading them one paycheck at a time cost two queries each.
+        # preload, not includes: with the pay_periods join, includes turned
+        # every association into one LEFT JOIN that repeated each paycheck per
+        # earning, field and deduction row and selected every column of every
+        # table (2.8 s for a 100-person year). Separate queries return the same
+        # records. Nothing below filters or sorts on a preloaded table.
         def reportable_payroll_items(period, pay_run: nil)
           PayrollItem.joins(:pay_period)
-                     .includes(:employee, :pay_period, { payroll_item_field_entries: :payroll_field_definition }, payroll_item_deductions: :deduction_type)
+                     .preload(:employee, :pay_period, :payroll_item_earnings, { payroll_item_field_entries: :payroll_field_definition }, payroll_item_deductions: :deduction_type)
                      .financially_reportable.reportable
                      .where(pay_periods: { id: reportable_pay_periods(period, pay_run: pay_run).select(:id) })
         end
@@ -2451,7 +2459,7 @@ module Api
         def employee_pay_history_items(employee, period)
           scope = employee.payroll_items
                           .joins(:pay_period)
-                          .includes(:pay_period, :payroll_item_field_entries, :check_events, :direct_deposit_payment_confirmation)
+                          .includes(:pay_period, :payroll_item_field_entries, { payroll_item_deductions: :deduction_type }, :check_events, :direct_deposit_payment_confirmation)
                           .financially_reportable.reportable
                           .where(pay_periods: { id: reportable_pay_periods(period).select(:id) })
                           .order("pay_periods.pay_date DESC, payroll_items.id DESC")
@@ -2654,7 +2662,9 @@ module Api
 
         def payroll_period_employee_row(employee, items, historical_paychecks = [], historical_adjustments = [], unified: nil)
           custom_totals = custom_ytd_totals_for_items(items)
-          treatment_totals = PayrollFieldDisclosure.new(items).treatment_totals
+          # One disclosure: its rows are built once and shared by both totals.
+          field_disclosure = PayrollFieldDisclosure.new(items)
+          treatment_totals = field_disclosure.treatment_totals
           retirement_totals = payroll_summary_retirement_totals(items)
           employer_cost_totals = payroll_summary_employer_cost_totals(items)
 
@@ -2677,7 +2687,7 @@ module Api
             payroll_field_non_taxable_additions_total: treatment_totals["non_taxable_addition"],
             payroll_field_pre_tax_deductions_total: treatment_totals["pre_tax_deduction"],
             payroll_field_post_tax_deductions_total: treatment_totals["post_tax_deduction"],
-            health_insurance_deductions: PayrollFieldDisclosure.new(items).rows.select { |entry| entry[:label].to_s.match?(/\AHealth Insurance\z/i) && entry[:employee_paid] }.sum(BigDecimal("0")) { |entry| entry[:amount] },
+            health_insurance_deductions: field_disclosure.rows.select { |entry| entry[:label].to_s.match?(/\AHealth Insurance\z/i) && entry[:employee_paid] }.sum(BigDecimal("0")) { |entry| entry[:amount] },
             payroll_field_employer_contributions_total: treatment_totals["employer_contribution"],
             withholding_tax: items.sum(0.to_d, &:total_income_tax_withheld),
             base_withholding_tax: items.sum(0.to_d) { |item| item.withholding_tax.to_d },
@@ -2707,7 +2717,9 @@ module Api
         end
 
         def payroll_period_company_totals(items, period, historical_paychecks = [], historical_adjustments = [], unified: nil)
-          treatment_totals = PayrollFieldDisclosure.new(items).treatment_totals
+          # One disclosure: its rows are built once and shared by both totals.
+          field_disclosure = PayrollFieldDisclosure.new(items)
+          treatment_totals = field_disclosure.treatment_totals
           retirement_totals = payroll_summary_retirement_totals(items)
           employer_cost_totals = payroll_summary_employer_cost_totals(items)
 
@@ -2731,7 +2743,7 @@ module Api
             payroll_field_non_taxable_additions_total: treatment_totals["non_taxable_addition"],
             payroll_field_pre_tax_deductions_total: treatment_totals["pre_tax_deduction"],
             payroll_field_post_tax_deductions_total: treatment_totals["post_tax_deduction"],
-            health_insurance_deductions: PayrollFieldDisclosure.new(items).rows.select { |entry| entry[:label].to_s.match?(/\AHealth Insurance\z/i) && entry[:employee_paid] }.sum(BigDecimal("0")) { |entry| entry[:amount] },
+            health_insurance_deductions: field_disclosure.rows.select { |entry| entry[:label].to_s.match?(/\AHealth Insurance\z/i) && entry[:employee_paid] }.sum(BigDecimal("0")) { |entry| entry[:amount] },
             payroll_field_employer_contributions_total: treatment_totals["employer_contribution"],
             withholding_tax: items.sum(0.to_d, &:total_income_tax_withheld),
             base_withholding_tax: items.sum(0.to_d) { |item| item.withholding_tax.to_d },
@@ -2772,7 +2784,31 @@ module Api
           row
         end
 
+        # The year's paychecks and every line on them are summed in Ruby (about
+        # 1.2 s for 2,400 paychecks), and the answer only changes when payroll
+        # data does, so it is cached under a digest of the rows it reads. The
+        # key also carries what else shapes the answer: this controller (the
+        # client portal reports a narrower set of runs), the year, and the
+        # release, so a deploy that changes the arithmetic never reads an
+        # older build's numbers (Render sets RENDER_GIT_COMMIT on every deploy; a
+        # host without it must bump the version below when the arithmetic changes).
+        # The TTL only bounds how long unused entries live.
+        YTD_COMPANY_TOTALS_CACHE_VERSION = "v1"
+        YTD_COMPANY_TOTALS_CACHE_TTL = 1.hour
+
         def ytd_company_totals(year = PayrollBusinessClock.today.year)
+          Rails.cache.fetch(ytd_company_totals_cache_key(year), expires_in: YTD_COMPANY_TOTALS_CACHE_TTL) do
+            compute_ytd_company_totals(year)
+          end
+        end
+
+        def ytd_company_totals_cache_key(year)
+          release = ENV["RENDER_GIT_COMMIT"].presence || ENV["GIT_COMMIT"].presence || "unknown"
+          [ "reports/ytd_company_totals", YTD_COMPANY_TOTALS_CACHE_VERSION, release, self.class.name,
+            current_company_id, year, PayrollTotalsFingerprint.for_company(current_company_id) ].join("/")
+        end
+
+        def compute_ytd_company_totals(year)
           period = PayrollReportingPeriod.new(
             start_date: Date.new(year, 1, 1),
             end_date: Date.new(year, 12, 31),
@@ -3116,8 +3152,13 @@ module Api
           Array(entries).sum(0.to_d) { |entry| entry["amount"].to_d }
         end
 
+        # A loan field superseded by a named loan override is reported through
+        # its loan's own deduction row, so it is not listed again here.
         def active_payroll_field_entries(item)
-          item.payroll_item_field_entries.select(&:active?)
+          @active_payroll_field_entries ||= {}.compare_by_identity
+          @active_payroll_field_entries[item] ||= item.payroll_item_field_entries.select do |entry|
+            entry.active? && !QuickbooksPayrollReportData.overridden_loan_field_entry?(item, entry)
+          end
         end
 
         def payroll_adjustment_rows(item)
@@ -3309,7 +3350,8 @@ module Api
             entry["treatment"] == "taxable_addition" && entry["label"].to_s.match?(bonus_label) ?
               BigDecimal(entry["amount"].to_s.presence || "0") : BigDecimal("0")
           end
-          amount + item.payroll_item_field_entries.active.sum(BigDecimal("0")) do |entry|
+          # Filter the loaded entries; the .active scope would query again per paycheck.
+          amount + item.payroll_item_field_entries.select(&:active?).sum(BigDecimal("0")) do |entry|
             entry.kind == "addition" && entry.tax_treatment == "taxable_addition" && entry.label.match?(bonus_label) ?
               entry.amount.to_d : BigDecimal("0")
           end

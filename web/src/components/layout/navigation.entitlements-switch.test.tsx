@@ -34,6 +34,7 @@ vi.mock('@/services/api', () => ({
 vi.mock('@/lib/analytics', () => ({ analytics: { companySwitch: vi.fn() } }));
 vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => null }));
 vi.mock('@/hooks/useW2cCorrectionsAvailability', () => ({ useW2cCorrectionsAvailability: () => false }));
+vi.mock('@/hooks/useAccountingHandoffAvailability', () => ({ useAccountingHandoffAvailability: () => false }));
 vi.mock('@/support/grant', () => ({ supportToken: null }));
 vi.mock('./CompanySwitcher', () => ({ CompanySwitcher: () => null }));
 vi.mock('./OrganizationSwitcher', () => ({ OrganizationSwitcher: () => null }));
@@ -93,8 +94,8 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
   mocks.listCompanies.mockResolvedValue({
     companies: [
-      { id: 1, organization_id: 1, name: 'Base Co', active: true, payroll_environment: 'production' },
-      { id: 2, organization_id: 1, name: 'Portals Co', active: true, payroll_environment: 'production' },
+      { id: 1, organization_id: 1, name: 'Base Co', active: true, payroll_environment: 'production', employee_portal_enabled: true },
+      { id: 2, organization_id: 1, name: 'Portals Co', active: true, payroll_environment: 'production', employee_portal_enabled: true },
     ],
     current_company_id: 1,
     can_manage_clients: false,
@@ -158,8 +159,8 @@ describe('Limited entitlement summary tagging across client switches and failed 
     await waitFor(() => expect(screen.queryByRole('link', { name: 'Employee app' })).toBeNull());
     expect(screen.queryByRole('link', { name: 'Employee app status' })).toBeNull();
 
-    const dialog = screen.getByRole('dialog', { name: 'Command palette' });
-    const input = within(dialog).getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+    const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
+    const input = within(dialog).getByRole('textbox', { name: 'Find a page or client' });
     await user.type(input, 'Employee app');
     expect(within(dialog).queryByRole('button', { name: /Employee app/i })).toBeNull();
   });

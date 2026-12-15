@@ -65,6 +65,19 @@ RSpec.describe PayrollTimeAllocationService do
     expect(employee.daily_time_records.current.count).to eq(20) # full intersecting workweeks, excluding the pre-hire boundary day
   end
 
+  it "holds applied Payroll time when the worker turns salary and the schedule gives the same hours" do
+    create(:employee_work_profile, employee: employee)
+    payroll_item.update_columns(hours_worked: 80, overtime_hours: 0, hours_source_key: "payroll_time",
+      timekeeping_source: "native_time")
+
+    expect { described_class.call!(payroll_item: payroll_item, hours_write: HoursSources::Write.new(actor: actor)) }
+      .to raise_error(HoursSources::Write::Conflict)
+    expect { described_class.call!(payroll_item: payroll_item) }
+      .to raise_error(described_class::Error, /come from Payroll time.*paid as salary/)
+    expect(payroll_item.reload).to have_attributes(hours_source_key: "payroll_time", timekeeping_source: "native_time")
+    expect(payroll_item.payroll_time_allocations).to be_empty
+  end
+
   it "uses schedule provenance and calculates again without a source prompt" do
     create(:employee_work_profile, employee: employee)
     2.times do

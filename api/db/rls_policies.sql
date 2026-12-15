@@ -44,6 +44,11 @@ BEGIN
       REVOKE ALL ON FUNCTION payroll_demo_email_approved(bigint, text) FROM PUBLIC;
       GRANT EXECUTE ON FUNCTION payroll_demo_email_approved(bigint, text) TO payroll_app;
     END IF;
+    -- Demo organizations: a yes or no for one demo organization and address.
+    IF to_regprocedure('payroll_demo_organization_email_approved(bigint, text)') IS NOT NULL THEN
+      REVOKE ALL ON FUNCTION payroll_demo_organization_email_approved(bigint, text) FROM PUBLIC;
+      GRANT EXECUTE ON FUNCTION payroll_demo_organization_email_approved(bigint, text) TO payroll_app;
+    END IF;
     -- audit_logs is append-only for the runtime role (WISP addendum G-8).
     IF to_regclass('audit_logs') IS NOT NULL THEN
       REVOKE UPDATE, DELETE, TRUNCATE ON TABLE audit_logs FROM payroll_app;

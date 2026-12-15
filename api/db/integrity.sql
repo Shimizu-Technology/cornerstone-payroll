@@ -3432,3 +3432,36 @@ DROP TRIGGER IF EXISTS pay_period_fulfillment_step_events_no_truncate ON pay_per
 CREATE TRIGGER pay_period_fulfillment_step_events_no_truncate
   BEFORE TRUNCATE ON pay_period_fulfillment_step_events
   FOR EACH STATEMENT EXECUTE FUNCTION prevent_pay_period_fulfillment_step_event_mutation();
+
+-- 20261211235500_create_employee_legal_texts.rb
+CREATE OR REPLACE FUNCTION prevent_published_employee_legal_text_mutation() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'TRUNCATE' THEN
+    IF EXISTS (SELECT 1 FROM employee_legal_texts WHERE status = 'published') THEN
+      RAISE EXCEPTION 'published employee_legal_texts rows are immutable; they cannot be truncated'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NULL;
+  END IF;
+  IF OLD.status = 'published' THEN
+    RAISE EXCEPTION 'published employee_legal_texts rows are immutable; create a new version instead'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS employee_legal_texts_immutable ON employee_legal_texts;
+CREATE TRIGGER employee_legal_texts_immutable
+BEFORE UPDATE OR DELETE ON employee_legal_texts
+FOR EACH ROW
+EXECUTE FUNCTION prevent_published_employee_legal_text_mutation();
+
+DROP TRIGGER IF EXISTS employee_legal_texts_no_truncate ON employee_legal_texts;
+CREATE TRIGGER employee_legal_texts_no_truncate
+BEFORE TRUNCATE ON employee_legal_texts
+FOR EACH STATEMENT
+EXECUTE FUNCTION prevent_published_employee_legal_text_mutation();

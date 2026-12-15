@@ -5,11 +5,17 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closeoutChecklistsApi, type CompanyChecklist, type CompanyChecklistItem } from '@/services/closeout-checklists';
+import type { FulfillmentStepDefaultsResponse } from '@/services/fulfillmentSteps';
 import { CompanyCloseoutChecklist } from './CompanyCloseoutChecklist';
 
 vi.mock('@/services/closeout-checklists', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/services/closeout-checklists')>(),
   closeoutChecklistsApi: { getCompany: vi.fn(), updateCompany: vi.fn() },
+}));
+const fulfillmentDefaults = vi.hoisted(() => ({ defaults: vi.fn(), updateDefaults: vi.fn() }));
+vi.mock('@/services/fulfillmentSteps', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/services/fulfillmentSteps')>(),
+  fulfillmentStepsApi: fulfillmentDefaults,
 }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
 const actor = vi.hoisted(() => ({ canConfigure: true, viewAs: false, orgAdmin: true, companyLoading: false, activeCompany: { id: 7, name: 'Example Client', organization_id: 1 } as Record<string, unknown> }));
@@ -49,11 +55,26 @@ function open(path = '/companies/7/closeout-checklist') {
   );
 }
 
+const coreStepsResponse = (companyId = 7): FulfillmentStepDefaultsResponse => ({
+  company_id: companyId,
+  firm_ops_enabled: true,
+  steps: [
+    { step_key: 'prep_tax_checks', label: 'Prepare tax checks', enabled: true, due_offset_days_from_payday: 0, proof_required: false, default_assignee_id: null, default_assignee: null, source: 'platform' },
+    { step_key: 'drop_tax_checks', label: 'Drop off tax checks', enabled: true, due_offset_days_from_payday: 1, proof_required: true, default_assignee_id: null, default_assignee: null, source: 'organization' },
+    { step_key: 'prep_payroll_checks', label: 'Prepare payroll checks', enabled: true, due_offset_days_from_payday: 0, proof_required: false, default_assignee_id: null, default_assignee: null, source: 'platform' },
+    { step_key: 'deliver_payroll_checks', label: 'Deliver payroll checks', enabled: true, due_offset_days_from_payday: 0, proof_required: true, default_assignee_id: null, default_assignee: null, source: 'platform' },
+  ],
+  eligible_assignees: [],
+  catalog: { step_keys: ['prep_tax_checks', 'drop_tax_checks', 'prep_payroll_checks', 'deliver_payroll_checks'], due_offset_range: [-7, 14] },
+});
+
 beforeEach(() => {
   vi.resetAllMocks();
   window.sessionStorage.clear();
   Object.assign(actor, { canConfigure: true, viewAs: false, orgAdmin: true, companyLoading: false, activeCompany: { id: 7, name: 'Example Client', organization_id: 1 } });
   vi.mocked(closeoutChecklistsApi.getCompany).mockResolvedValue(checklist([firmItem(eftps, 0), firmItem(summary, 1)]));
+  fulfillmentDefaults.defaults.mockImplementation((companyId: number) => Promise.resolve(coreStepsResponse(companyId)));
+  fulfillmentDefaults.updateDefaults.mockResolvedValue(coreStepsResponse(7));
 });
 afterEach(cleanup);
 
@@ -188,16 +209,32 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Payroll is briefly paused for maintenance. Nothing was saved. Try again in a few minutes.');
   });
 
+  it('shows the four core fulfillment steps above custom checklist items using the firm-checklist names', async () => {
+    open();
+    const coreCard = await screen.findByTestId('fulfillment-step-defaults');
+    const customHeading = await screen.findByRole('heading', { name: 'Checklist items' });
+    expect(Boolean(coreCard.compareDocumentPosition(customHeading) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(within(coreCard).getByText('Core steps')).toBeTruthy();
+    expect(within(coreCard).getByText('Prepare tax checks')).toBeTruthy();
+    expect(within(coreCard).getByText('Drop off tax checks')).toBeTruthy();
+    expect(within(coreCard).getByText('Prepare payroll checks')).toBeTruthy();
+    expect(within(coreCard).getByText('Deliver payroll checks')).toBeTruthy();
+    expect(fulfillmentDefaults.defaults).toHaveBeenCalledWith(7);
+  });
+
   it('is read only in a support view and for staff without client configuration', async () => {
     actor.viewAs = true;
     open();
     expect(await screen.findByText('This is a support view, so the checklist is read only.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Save checklist' })).toBeNull();
     cleanup();
+    fulfillmentDefaults.defaults.mockClear();
     Object.assign(actor, { viewAs: false, canConfigure: false, orgAdmin: false });
     open();
     expect(await screen.findByText(/Changing it needs Client configuration access/)).toBeTruthy();
     expect(screen.getByText('An organization admin manages the firm’s items.')).toBeTruthy();
+    expect(screen.queryByTestId('fulfillment-step-defaults')).toBeNull();
+    expect(fulfillmentDefaults.defaults).not.toHaveBeenCalled();
     expect(screen.queryByRole('checkbox')).toBeNull();
   });
 

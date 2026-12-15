@@ -140,7 +140,7 @@ module Timekeeping
     # Shifts in the scope's review groups whose effective clock-in date is in
     # from..to, with everything the review freshness check reads.
     def scoped_shifts(from_date, to_date, employee_id: nil, subject_ids: nil, completed_only: false, exclude_ids: nil)
-      scope = TimekeepingShift.where(company_id: @company.id)
+      scope = TimekeepingShift.not_undone.where(company_id: @company.id)
         .joins("LEFT JOIN timekeeping_work_choice_records wcr ON wcr.shift_id = timekeeping_shifts.id AND wcr.company_id = timekeeping_shifts.company_id")
         .joins(
           "LEFT JOIN LATERAL (SELECT wa.review_group_id FROM timekeeping_worker_assignments wa " \
@@ -195,7 +195,7 @@ module Timekeeping
     end
 
     def sorted_breaks(shift)
-      shift.breaks.sort_by { |b| [ b.started_at, b.id ] }
+      shift.breaks.reject(&:undone?).sort_by { |b| [ b.started_at, b.id ] }
     end
 
     def proxy(shift)

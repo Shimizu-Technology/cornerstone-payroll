@@ -27,7 +27,7 @@ module Timekeeping
     def cutoff_json(resolved, viewer:, company:, can_manage:, now:)
       zone = resolved.time_zone
       own_employee_ids = CutoffPendingApprovals.self_employee_ids(company_id: company.id, user_ids: [ viewer.id ])[viewer.id]
-      counts = CutoffPendingApprovals.by_review_group(resolved.pay_period, exclude_employee_ids: own_employee_ids)
+      counts = CutoffPendingApprovals.by_review_group(resolved.pay_period, exclude_employee_ids: own_employee_ids, now: now)
       scope_ids = can_manage ? nil : Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: viewer)
       json = {
         period: Cutoff.period_json(resolved.pay_period).merge(pay_date: resolved.pay_period.pay_date.iso8601),

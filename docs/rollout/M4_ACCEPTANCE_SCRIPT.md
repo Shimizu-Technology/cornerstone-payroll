@@ -1,7 +1,7 @@
 # Employee app acceptance script (M4-12)
 
-**What this is:** the master step-by-step test reference for the employee app, staff/client tools, lifecycle (section F), and December 2026 modules (section G), run on the isolated demo companies (**Harbor Finch Kitchen**, ID 14, and **Harbor Finch Catering**, ID 15; `demo: true`). For Gate G8 pilot acceptance, Mark and Benjo should use the streamlined split scripts: [M4_G8_DESKTOP_SCRIPT.md](M4_G8_DESKTOP_SCRIPT.md) and [M4_G8_PHONE_SCRIPT.md](M4_G8_PHONE_SCRIPT.md) (and [M4_G6A_INTERNAL_CHECKLIST.md](M4_G6A_INTERNAL_CHECKLIST.md) for G6a role/notice coverage).
-**Where it fits:** [go-live runbook](M4_GO_LIVE_RUNBOOK.md) step 1–2 (G8a) and step 4 (first pilot user). Updated December 6, 2026 (`origin/main` `3f963cc08`): global MFA (`REQUIRE_MFA=true`, Clerk Require MFA ON) has been live since December 5, 2026, PostgreSQL RLS has been enforced (213/213 tables) since December 1, 2026, and in-app admin two-step sign-in reset (#905) shipped December 6, 2026.
+**What this is:** the master step-by-step test reference for the employee app, staff/client tools, lifecycle (section F), and December 2026 modules (section G), run on the isolated demo companies (**Harbor Finch Kitchen**, ID 14, and **Harbor Finch Catering**, ID 15; `demo: true`). For Gate G8 pilot acceptance, the Cornerstone preparer and checker should use the streamlined split scripts: [M4_G8_DESKTOP_SCRIPT.md](M4_G8_DESKTOP_SCRIPT.md) and [M4_G8_PHONE_SCRIPT.md](M4_G8_PHONE_SCRIPT.md) (and [M4_G6A_INTERNAL_CHECKLIST.md](M4_G6A_INTERNAL_CHECKLIST.md) for G6a role/notice coverage).
+**Where it fits:** [go-live runbook](M4_GO_LIVE_RUNBOOK.md) step 1–2 (G8a) and step 4 (first pilot user). Updated December 6, 2026 (`origin/main` `3f963cc08`): global MFA (`REQUIRE_MFA=true`, Clerk Require MFA ON) has been live since December 5, 2026, PostgreSQL RLS has been enforced since December 1, 2026 (the enforced count should match `rls:status` EXPECT_RLS at the deployed SHA; for example 251/251 Payroll tables + 22 isolated Tax tables = 273 as of December 11, 2026), and in-app admin two-step sign-in reset (#905) shipped December 6, 2026.
 **Plan:** [Milestone 4 build plan](../MILESTONE_4_EMPLOYEE_APP_BUILD_PLAN_2026-11-24.md) §4 "M4-12"; [demo company plan](../DEMO_COMPANY_PLAN_2026-11-25.md) §§2–3; [client-managed employee lifecycle build plan](../CLIENT_EMPLOYEE_LIFECYCLE_BUILD_PLAN_2026-11-28.md) §11.
 
 This repo is public. Fill in your copy in the private evidence location, not here. Don't paste emails, codes, tokens or screenshots of persona inboxes into a PR or ticket. Demo data is fictional, but persona logins are real accounts.
@@ -64,7 +64,7 @@ Employee 04 was terminated before any app access existed, so they can't test for
 
 - [ ] Go-live runbook step 0 is done: slices deployed (including demo D6 and D7), demo seeded (Harbor Finch Kitchen ID 14 and Harbor Finch Catering ID 15, `demo: true`), client personas invited.
 - [ ] Two-step sign-in is **on** (G3, live December 5, 2026). It applies to every login, employees included: **SMS text-message codes** by default plus **backup codes** (with optional passkey after SMS is set up, or optional authenticator app). Keep a test phone or authenticator app ready to enroll each demo persona.
-- [ ] PostgreSQL RLS is **enforced** (G4, live December 1, 2026, 213/213 tables) and the demo's employee app switches are on.
+- [ ] PostgreSQL RLS is **enforced** (G4, live December 1, 2026; enforced tables match `rls:status` EXPECT_RLS at the deployed SHA, for example 251/251 Payroll + 22 isolated Tax = 273 as of December 11, 2026) and the demo's employee app switches are on.
 - [ ] You have the QuickBooks sample files from `rake demo:quickbooks_sample`, from the private evidence location.
 - [ ] Note the demo's **Employee app rollout** counts before you start, so you can tell what this run changed.
 
@@ -356,7 +356,7 @@ Every failure must look the same to the person trying, and never say whether an 
 | D4.1 | Phone [critical] | **Replaced invite:** after A5.10, open Employee 01's **old** invite link. | Refused with the generic message. The new link works. | ☐ Pass ☐ Fail | |
 | D4.2 | Phone [critical] | **Expired invite:** 14 days after A5.5, open Employee 09's unused invite. Before day 14, mark Pending. | Refused with the generic message. The rollout page lists Employee 09 under **Expiring or expired invites** ("Expired …"). A **Resend invite** works. | ☐ Pass ☐ Fail | |
 | D4.3 | Phone | **Used code:** after C2.4, try Employee 03's first printed code again. | Refused. | ☐ Pass ☐ Fail | |
-| D5.1 | Agent OK | **Unknown address:** request branding for a host that isn't registered (platform runbook §3.5). | 404, no CORS header. | ☐ Pass ☐ Fail | |
+| D5.1 | Agent OK | **Unknown address:** request branding for a host that isn't registered (platform runbook §3.5). | `404` with an empty body. The `GET` carries `access-control-allow-origin` echoing that client-shaped address, on purpose, so the employee site can show "This employee app isn't available yet". Its preflight (`OPTIONS`), and any request from an address that isn't client-shaped, carry no `access-control-allow-origin`. No branding data is returned. | ☐ Pass ☐ Fail | |
 | D5.2 | Phone | **Switch off:** A9.2. | "The employee app isn't available right now". | ☐ Pass ☐ Fail | |
 | D6.1 | Lead | **Shared Wi-Fi:** have 5 phones on one Wi-Fi sign in and download a PDF at the same time. | No "Too many tries, wait a minute" for normal use. | ☐ Pass ☐ Fail | |
 

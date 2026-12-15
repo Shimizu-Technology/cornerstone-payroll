@@ -186,7 +186,8 @@ module Api
           end
 
           items = @pay_period.payroll_items
-                             .includes(:payroll_item_earnings, :payroll_item_field_entries, { payroll_item_deductions: :deduction_type, employee: :department, pay_period: :company })
+                             .includes(:payroll_item_earnings, :payroll_item_field_entries, { payroll_item_deductions: :deduction_type, employee: :department, pay_period: :company,
+                               loan_schedule_lines: :employee_loan })
                              .with_check_number
                              .order(Arel.sql("check_number::integer ASC"))
                              .to_a
@@ -488,7 +489,7 @@ module Api
             # Share the organization -> company -> period -> item order with
             # payment-method changes and check replacement, before reserving a
             # new number. The native-time release fence verifies once (p2.10).
-            Organization.where(id: company.organization_id).lock("FOR KEY SHARE").load
+            OrganizationLock.acquire!(company.organization_id, mode: "FOR KEY SHARE")
             company.lock!
             period.lock!
             @payroll_item.with_source_release_fence do

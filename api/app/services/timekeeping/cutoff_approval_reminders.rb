@@ -13,25 +13,35 @@ module Timekeeping
   # retried or overlapping job claims nothing new. Delivery then leases each
   # claimed row in a short transaction (FOR UPDATE SKIP LOCKED), calls the
   # provider with no transaction open, and records the outcome in a second
-  # short one. The idempotency key is derived from the row, so a send that
-  # succeeded before its status was saved is deduplicated by the provider on
-  # retry. A moved cutoff is a new cutoff time and gets its own reminders; a
+  # short one. The idempotency key is derived from the row and the exact email,
+  # so a send that succeeded before its status was saved is deduplicated by the
+  # provider on retry, and an email that changed between attempts never reuses
+  # a key it was not sent under. A moved cutoff is a new cutoff time and gets its own reminders; a
   # row for the old time is skipped, never sent. An approver is never asked to
   # approve their own shifts.
   #
-  # Only demo companies with the cutoff switch on are ever read; every send
-  # goes through DemoOutbound, so only allow-listed addresses receive mail.
+  # Only companies where Cutoff.enabled? holds are ever read: demos, and real
+  # companies that turned on the cutoff switch. Every send goes through
+  # DemoOutbound, so a demo's mail reaches only allow-listed addresses.
   # The email carries the period, the deadline and a shift count: no pay
   # rates, wages, hours or worker names.
   class CutoffApprovalReminders
     DAYS_BEFORE = [ 2, 1 ].freeze
     SEND_FROM_HOUR = 8
+    # The status one run reports when periods differ, most progress first.
+    STATUS_ORDER = %w[claimed no_recipients nothing_pending not_due].freeze
     IDEMPOTENCY_PREFIX = "tk-cutoff-reminder-v1-"
 
+    # Cutoff.enabled? for every company with an open cutoff row, in a fixed
+    # number of queries rather than two per company.
     def self.company_ids
       TenantScope.as_system(reason: "Discover companies with timekeeping cutoff reminders on") do
-        Company.where(id: CompanyModuleSwitch.open.where(key: Cutoff::SWITCH_KEY).select(:company_id))
-          .to_a.select { |company| ModuleSwitch.key_allowed_for_company?(company, Cutoff::SWITCH_KEY) }.map(&:id)
+        companies = Company.includes(:organization)
+          .where(id: CompanyModuleSwitch.open.where(key: Cutoff::SWITCH_KEY).select(:company_id)).to_a
+          .select { |company| Cutoff.usable_company?(company) }
+        open_ids = ModuleSwitch.enabled_company_ids(companies, Cutoff::PARENT_KEY).to_set &
+          ModuleSwitch.enabled_company_ids(companies, Cutoff::SWITCH_KEY).to_set
+        companies.map(&:id).select { |id| open_ids.include?(id) }
       end
     end
 
@@ -60,30 +70,48 @@ module Timekeeping
       { company_id: @company.id, status: "off" }
     end
 
-    # Writes one pending row per due recipient. Returns how many were new.
+    # Writes one pending row per due recipient, for every open pay period whose
+    # own cutoff is due: an earlier open period (the one the notice shows)
+    # never hides a later period that has shifts waiting. Returns how many rows
+    # were new.
     def claim!
       Cutoff.with_enabled_company(@company) do |locked_company|
-        resolved = Cutoff.active(locked_company, now: @now)
-        next { status: "no_cutoff", count: 0 } unless resolved
+        results = open_cutoffs(locked_company).map { |resolved| claim_period!(locked_company, resolved) }
+        next { status: "no_cutoff", count: 0 } if results.empty?
 
-        days = days_before(resolved)
-        next { status: "not_due", count: 0 } unless due?(resolved, days)
-
-        shifts = CutoffPendingApprovals.pending_shifts(resolved.pay_period)
-        next { status: "nothing_pending", count: 0 } if shifts.empty?
-
-        rows = recipient_counts(locked_company, shifts).map do |user_id, count|
-          {
-            company_id: locked_company.id, pay_period_id: resolved.pay_period.id, recipient_user_id: user_id,
-            cutoff_at: resolved.cutoff_at, days_before: days, notice_version: resolved.notice_version,
-            pending_shift_count: count, status: "pending", attempts: 0, created_at: @now, updated_at: @now
-          }
-        end
-        next { status: "no_recipients", count: 0 } if rows.empty?
-
-        inserted = TimekeepingCutoffReminderDelivery.insert_all(rows, unique_by: :idx_tk_cutoff_reminders_once, returning: %w[id])
-        { status: "claimed", count: inserted.rows.size }
+        {
+          status: STATUS_ORDER.find { |status| results.any? { |result| result[:status] == status } } || "not_due",
+          count: results.sum { |result| result[:count] }
+        }
       end
+    end
+
+    def claim_period!(company, resolved)
+      days = days_before(resolved)
+      return { status: "not_due", count: 0 } unless due?(resolved, days)
+
+      shifts = CutoffPendingApprovals.pending_shifts(resolved.pay_period, now: @now)
+      return { status: "nothing_pending", count: 0 } if shifts.empty?
+
+      rows = recipient_counts(company, shifts).map do |user_id, count|
+        {
+          company_id: company.id, pay_period_id: resolved.pay_period.id, recipient_user_id: user_id,
+          cutoff_at: resolved.cutoff_at, days_before: days, notice_version: resolved.notice_version,
+          pending_shift_count: count, status: "pending", attempts: 0, created_at: @now, updated_at: @now
+        }
+      end
+      return { status: "no_recipients", count: 0 } if rows.empty?
+
+      inserted = TimekeepingCutoffReminderDelivery.insert_all(rows, unique_by: :idx_tk_cutoff_reminders_once, returning: %w[id])
+      { status: "claimed", count: inserted.rows.size }
+    end
+
+    # Every open regular pay period with a cutoff still ahead, each resolved on
+    # its own (its override, else its schedule), earliest first.
+    def open_cutoffs(company)
+      periods = Cutoff.candidate_periods(company, now: @now)
+      rows = TimekeepingCutoff.where(company_id: company.id, pay_period_id: periods.map(&:id)).index_by(&:pay_period_id)
+      periods.filter_map { |period| Cutoff.resolve(period, row: rows[period.id]) }.select { |resolved| resolved.cutoff_at > @now }
     end
 
     def days_before(resolved)
@@ -108,10 +136,24 @@ module Timekeeping
         user = users[user_id]
         next unless user && Timekeeping::ShiftReview.can_review_company?(user: user, company: company)
 
-        own = own_employee_ids[user_id]
-        total = shifts.count { |shift| groups.include?(shift.group_id) && !own&.include?(shift.employee_id) }
+        total = shifts.count { |shift| groups.include?(shift.group_id) && !own_employee_ids[user_id]&.include?(shift.employee_id) }
         result[user_id] = total if total.positive?
       end
+    end
+
+    # What this approver still has to approve right now: pending shifts in the
+    # review groups they are still an active reviewer of, never their own, and
+    # which of those groups the shifts are in.
+    Waiting = Data.define(:count, :group_ids)
+
+    def current_pending(user_id, pay_period)
+      groups = TimekeepingReviewGroupReviewer.active.where(company_id: @company.id, user_id: user_id).pluck(:review_group_id).to_set
+      return Waiting.new(count: 0, group_ids: []) if groups.empty?
+
+      own = CutoffPendingApprovals.self_employee_ids(company_id: @company.id, user_ids: [ user_id ])[user_id]
+      shifts = CutoffPendingApprovals.pending_shifts(pay_period, now: @now)
+        .select { |shift| groups.include?(shift.group_id) && !own&.include?(shift.employee_id) }
+      Waiting.new(count: shifts.size, group_ids: shifts.map(&:group_id).uniq)
     end
 
     # Pending, failed or abandoned rows whose cutoff is still ahead.
@@ -125,9 +167,15 @@ module Timekeeping
     # send happens with no transaction open, and a second short transaction
     # records the outcome.
     def deliver!(delivery_id)
-      delivery = lease!(delivery_id)
+      waiting = recheck_pending(delivery_id)
+      delivery = lease!(delivery_id, waiting: waiting)
       return unless delivery
       return delivery.status if delivery.status == "skipped"
+
+      # The evidence check above can take a while. Membership is read once more
+      # immediately before the provider call, so a reviewer removed meanwhile
+      # is never emailed.
+      return record!(delivery, "skipped", nil) unless still_reviewer?(delivery, waiting)
 
       status, error_class = send_email(delivery)
       record!(delivery, status, error_class)
@@ -135,33 +183,70 @@ module Timekeeping
 
     private
 
+    # The recipient's pending shifts as of right now, read before the lease so
+    # no row lock is held while shift review's evidence checks run. nil when
+    # the row is gone, past its cutoff, or for a cutoff that has moved (the
+    # lease decides those).
+    def recheck_pending(delivery_id)
+      delivery = TimekeepingCutoffReminderDelivery.claimable(@now).where(company_id: @company.id).find_by(id: delivery_id)
+      return unless delivery && delivery.cutoff_at > @now && Cutoff.enabled?(@company)
+      return unless current_cutoff?(delivery) && recipient_can_review?(delivery.recipient_user)
+
+      current_pending(delivery.recipient_user_id, delivery.pay_period)
+    end
+
     # Returns the leased delivery, the delivery marked "skipped" when it should
     # never be sent, or nil to leave it for a later run. A reminder is skipped
     # for good only when it can never be right: its cutoff was moved or has
-    # passed, or its recipient can no longer review. Anything that may clear up
-    # before the cutoff (the switch momentarily off, no mail transport, no
-    # sender address) leaves the row pending or failed.
-    def lease!(delivery_id)
+    # passed, its recipient can no longer review, they are no longer a reviewer
+    # of a group with shifts waiting, or everything in their groups is already
+    # approved. Anything that may clear up before the cutoff (the switch
+    # momentarily off, no mail transport, no sender address) leaves the row
+    # pending or failed. The count is refreshed only before the first attempt:
+    # once a send has been tried, its idempotency key is bound to that email, and
+    # the provider refuses the same key with different content, so a retry
+    # sends exactly what the first attempt did (or nothing).
+    #
+    # The lease runs under Cutoff.with_enabled_company, the locks claiming
+    # takes, so a switch-off or company change waits for it; while the
+    # company is off the row stays pending.
+    def lease!(delivery_id, waiting: nil)
       TimekeepingCutoffReminderDelivery.transaction do
-        delivery = TimekeepingCutoffReminderDelivery.claimable(@now).where(company_id: @company.id)
-          .lock("FOR UPDATE SKIP LOCKED").find_by(id: delivery_id)
-        next unless delivery && delivery.cutoff_at > @now
-        next unless Cutoff.enabled?(@company)
+        Cutoff.with_enabled_company(@company) do |locked_company|
+          delivery = TimekeepingCutoffReminderDelivery.claimable(@now).where(company_id: @company.id)
+            .lock("FOR UPDATE SKIP LOCKED").find_by(id: delivery_id)
+          next unless delivery && delivery.cutoff_at > @now
+          next unless Cutoff.enabled?(locked_company)
 
-        unless current_cutoff?(delivery) && recipient_can_review?(delivery.recipient_user)
-          delivery.update!(status: "skipped")
-          next delivery
+          unless current_cutoff?(delivery) && recipient_can_review?(delivery.recipient_user) && waiting&.count.to_i.positive?
+            delivery.update!(status: "skipped")
+            next delivery
+          end
+          next unless StagingMailTransport.available? && from_email.present?
+
+          attributes = { status: "pending", attempts: delivery.attempts + 1, updated_at: @now }
+          attributes[:pending_shift_count] = waiting.count if delivery.attempts.zero?
+          delivery.update!(attributes)
+          delivery
         end
-        next unless StagingMailTransport.available? && from_email.present?
-
-        delivery.update!(status: "pending", attempts: delivery.attempts + 1, updated_at: @now)
-        delivery
       end
+    rescue ModuleSwitch::Off
+      nil
     end
 
+    # The delivery's own pay period still has this cutoff time. Whatever notice
+    # the company is showing right now does not matter.
     def current_cutoff?(delivery)
-      active = Cutoff.active(@company, now: @now)
-      active.present? && active.pay_period.id == delivery.pay_period_id && active.cutoff_at.to_i == delivery.cutoff_at.to_i
+      resolved = open_cutoffs(@company).find { |candidate| candidate.pay_period.id == delivery.pay_period_id }
+      resolved.present? && resolved.cutoff_at.to_i == delivery.cutoff_at.to_i
+    end
+
+    # Still an active reviewer of a group that has shifts waiting, and still
+    # allowed to review the company, as of now.
+    def still_reviewer?(delivery, waiting)
+      user = User.find_by(id: delivery.recipient_user_id)
+      recipient_can_review?(user) &&
+        TimekeepingReviewGroupReviewer.active.where(company_id: @company.id, user_id: user.id, review_group_id: waiting.group_ids).exists?
     end
 
     def recipient_can_review?(user)
@@ -182,11 +267,9 @@ module Timekeeping
     # [status, error class]
     def send_email(delivery)
       user = delivery.recipient_user
+      payload = { from: from_email, to: user.email, subject: subject(delivery), html: html(delivery, user) }
       response = DemoOutbound.scoped(@company) do
-        StagingMailTransport.deliver(
-          { from: from_email, to: user.email, subject: subject(delivery), html: html(delivery, user) },
-          options: { idempotency_key: "#{IDEMPOTENCY_PREFIX}#{delivery.id}" }
-        )
+        StagingMailTransport.deliver(payload, options: { idempotency_key: idempotency_key(delivery, payload) })
       end
       return [ "refused" ] if response["suppressed"]
       return [ "captured" ] if response["staging_captured"] || response["local_captured"]
@@ -195,6 +278,16 @@ module Timekeeping
     rescue StandardError => e
       Rails.logger.error("[TimekeepingCutoffReminder] delivery=#{delivery.id} failed: #{e.class}")
       [ "failed", e.class.name.to_s.first(200) ]
+    end
+
+    # One key per delivery and exact email. A retry of an unchanged email reuses
+    # its key, so the provider deduplicates a send that succeeded before its
+    # status was saved. If anything in the email moved between attempts (a
+    # renamed company, a changed address or link), the key moves with it: the
+    # provider rejects a reused key with different content, and the table has
+    # no column to freeze the first rendering in.
+    def idempotency_key(delivery, payload)
+      "#{IDEMPOTENCY_PREFIX}#{delivery.id}-#{Digest::SHA256.hexdigest(JSON.generate(payload))[0, 16]}"
     end
 
     def from_email

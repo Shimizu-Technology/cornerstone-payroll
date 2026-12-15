@@ -496,7 +496,7 @@ RSpec.describe "Timekeeping workforce hours exports and activity history", type:
       expect(AuditLog.where(action: "timekeeping_workforce_exports#download")).to be_empty
     end
 
-    it "stays dark when the phone clock is off and for companies that cannot turn it on" do
+    it "stays dark when the phone clock is off, including for a real company that never turned it on" do
       build_team!
       TenantScope.with_company(company.id) do
         ModuleSwitch.turn_off!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: org_admin, expected_id: @activation.id, reason: "Pause the demo")
@@ -515,7 +515,7 @@ RSpec.describe "Timekeeping workforce hours exports and activity history", type:
 
       live = create(:company, organization: organization, name: "Live Workforce Co", payroll_environment: "live")
       CompanyAssignment.create!(user: manager_north, company: live, granted_by: org_admin)
-      expect(ModuleSwitch.key_allowed_for_company?(live, Timekeeping::PhoneClock::SWITCH_KEY)).to be(false)
+      expect(ModuleSwitch.on?(live, Timekeeping::PhoneClock::SWITCH_KEY)).to be(false)
       get export_path, params: { from_date: from_date, to_date: to_date }, headers: headers_for(org_admin, target_company: live)
       expect(response).to have_http_status(:not_found)
     end

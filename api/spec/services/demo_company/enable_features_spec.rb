@@ -258,7 +258,11 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         payroll.remittance_tax_dates
         payroll.remittance_client_view
         payroll.remittance_queue
+        payroll.register_import
         timekeeping.phone_clock
+        payroll.loan_deduction_schedules
+        company.website.publishing
+        payroll.certified_payroll
         timekeeping.cutoff_controls
       ])
       expect(result.switches_left_off.fetch("timekeeping.phone_clock"))

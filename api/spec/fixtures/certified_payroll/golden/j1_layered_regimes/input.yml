@@ -1,0 +1,19 @@
+# CALCULATION_DESIGN.md §7.6. Synthetic data; workweek Sunday to Saturday, Pacific/Guam.
+employee: { pay_rate: "18.00" }
+projects:
+  - code: PROJ-J
+    layers:
+      - regime: federal_dbra
+        effective_on: "2026-01-01"
+        wds:
+          - { number: GU20260098, modification: "0", effective_on: "2026-01-01", rates: [ { classification: CARP, basic: "16.00", fringe: "2.00" } ] }
+      - regime: govguam_5gca_5801
+        effective_on: "2026-01-01"
+        wds:
+          - { number: GU20260001, modification: "0", effective_on: "2026-01-01", rates: [ { classification: CARP, basic: "15.00", fringe: "4.50" } ] }
+classifications:
+  - { code: CARP, name: Carpenter }
+runs:
+  - { key: A, start_date: "2026-06-07", end_date: "2026-06-13", pay_date: "2026-06-19" }
+entries:
+  - { run: A, date: "2026-06-08", hours: "8", project: PROJ-J, classification: CARP }

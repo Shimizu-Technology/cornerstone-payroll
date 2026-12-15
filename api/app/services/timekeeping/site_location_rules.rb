@@ -7,6 +7,8 @@ module Timekeeping
   # them. Everything sits behind the company's timekeeping.phone_clock switch,
   # and a company without a policy row is "off".
   class SiteLocationRules
+    include ManagementAudience
+
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
 
     class Error < StandardError
@@ -128,6 +130,7 @@ module Timekeeping
       {
         company_id: company.id,
         can_manage: can_manage,
+        place_search_provider: Timekeeping::PlaceSearch.provider&.to_s,
         place_search_available: can_manage && Timekeeping::PlaceSearch.enabled? && !StagingOutboundPolicy.staging?,
         radius_bounds: { min_meters: TimekeepingSite::MIN_GEOFENCE_RADIUS_METERS, max_meters: TimekeepingSite::MAX_GEOFENCE_RADIUS_METERS },
         policy: serialize_policy(policy),

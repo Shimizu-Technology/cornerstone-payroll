@@ -18,7 +18,7 @@ module FulfillmentSteps
     UNIQUE_INDEX = :idx_pay_period_fulfillment_steps_key
     PAYROLL_CHECK_STEPS = %w[prep_payroll_checks deliver_payroll_checks].freeze
     TAX_CHECK_STEPS = %w[prep_tax_checks drop_tax_checks].freeze
-    TAX_CHECK_TYPES = %w[tax_deposit grt w1_balance swica].freeze
+    TAX_CHECK_TYPES = RunChecks::TAX_CHECK_TYPES
 
     class << self
       def generate!(pay_period:, company:, activations:, actor: nil)
@@ -104,26 +104,16 @@ module FulfillmentSteps
       CompanyStaffAccess.active_staff_for_company?(user_id: user_id, company: company) ? user_id : nil
     end
 
-    # A positive, non-voided paper paycheck on this run. A committed item with
-    # no recorded delivery method is paid by paper check.
     def paper_checks?
       return @paper_checks if defined?(@paper_checks)
 
-      @paper_checks = PayrollItem.where(company_id: company.id, pay_period_id: pay_period.id)
-        .financially_reportable.not_voided
-        .where("net_pay > 0")
-        .where("COALESCE(NULLIF(payment_delivery_method, ''), 'paper_check') = 'paper_check'")
-        .exists?
+      @paper_checks = RunChecks.paper_paychecks(pay_period).exists?
     end
 
-    # A live tax or FIT deposit check linked to this run.
     def tax_checks?
       return @tax_checks if defined?(@tax_checks)
 
-      @tax_checks = NonEmployeeCheck.active.where(company_id: company.id, pay_period_id: pay_period.id)
-        .where("check_type IN (:types) OR auto_generated_type = :fit", types: TAX_CHECK_TYPES,
-          fit: NonEmployeeCheck::AUTO_GENERATED_TYPES.fetch(:fit_deposit))
-        .exists?
+      @tax_checks = RunChecks.tax_checks(pay_period).exists?
     end
 
     def record_audit!(step_keys)

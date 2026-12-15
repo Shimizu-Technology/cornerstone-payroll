@@ -33,6 +33,23 @@ RSpec.describe "Api::V1::Admin::PayrollReminderConfigs", type: :request do
     expect(company.reload.payroll_reminder_config).to be_nil
   end
 
+  context "sent log" do
+    it "always serializes both skipped recipient lists for standard Array-snapshot logs" do
+      PayrollReminderLog.create!(company: company, reminder_type: "upcoming", sent_at: 2.days.ago,
+                                 expected_pay_date: Date.current + 5, recipients_snapshot: [ "payroll@example.test" ])
+      PayrollReminderLog.create!(company: company, reminder_type: "overdue", sent_at: 1.day.ago,
+                                 expected_pay_date: Date.current - 1, recipients_snapshot: [ "payroll@example.test" ])
+
+      get "/api/v1/admin/payroll_reminder_config/logs"
+
+      expect(response).to have_http_status(:ok)
+      logs = response.parsed_body["logs"]
+      expect(logs.map { |l| l["reminder_type"] }).to contain_exactly("upcoming", "overdue")
+      expect(logs.map { |l| l["skipped_recipients"] }).to all(eq("not_needed" => [], "removed" => []))
+      expect(logs.map { |l| l["recipients_snapshot"] }).to all(eq([ "payroll@example.test" ]))
+    end
+  end
+
   context "staging test delivery" do
     around do |example|
       old_env = ENV.to_h

@@ -167,6 +167,7 @@ module ReleaseNotes
       scope = ReleaseNote.for_organization(organization)
         .for_audience(audience)
         .published
+        .includes(:release_note_screenshots)
         .newest_first
 
       if audience == "client_portal"
@@ -177,6 +178,7 @@ module ReleaseNotes
     end
 
     def base_note_visible?(note)
+      return false if note.archived?
       return false unless note.organization_id == organization.id
       return false unless note.published? && note.published_at.present? && note.published_at <= Time.current
       return false unless note.audience == audience

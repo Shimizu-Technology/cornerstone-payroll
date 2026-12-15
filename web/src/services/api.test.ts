@@ -120,6 +120,25 @@ describe('ApiClient company identity', (): void => {
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining(`?host=${host}`), { credentials: 'omit', cache: 'no-store', signal });
   });
 
+  it('asks for tax portal branding as a simple request: no token, cookies, headers or company (#990)', async () => {
+    const host = 'sample-firm.portal.portal-base.example.test';
+    const tokenProvider = vi.fn().mockResolvedValue('portal-token');
+    const signal = new AbortController().signal;
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ name: 'Sample Tax Firm', portal_host_label: 'sample-firm' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'tax_isolation_unavailable' }), { status: 503 }));
+    apiClient.setActiveCompanyId(7);
+    setAuthTokenProvider(tokenProvider);
+
+    await expect(apiClient.getTaxPortalBranding(host, signal)).resolves.toEqual({ name: 'Sample Tax Firm', portal_host_label: 'sample-firm' });
+    await expect(apiClient.getTaxPortalBranding(host, signal)).resolves.toBeNull();
+    await expect(apiClient.getTaxPortalBranding(host, signal)).rejects.toMatchObject({ status: 503 });
+    expect(tokenProvider).not.toHaveBeenCalled();
+    // No headers at all, so no Content-Type: a closed portal host needs no CORS preflight.
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining(`/public/tax_portal_branding?host=${host}`), { credentials: 'omit', cache: 'no-store', signal });
+  });
+
   it('keeps the initiating company while auth token resolution is pending', async (): Promise<void> => {
     let markTokenRequested: (() => void) | undefined;
     const tokenRequested = new Promise<void>((resolve): void => {
@@ -175,6 +194,37 @@ describe('ApiClient company identity', (): void => {
     expect(new Headers(fetchMock.mock.calls[1][1]?.headers).has('X-Organization-Id')).toBe(false);
   });
 
+  it('sends the selected organization, but never the finance book, on Tax Practice requests', async (): Promise<void> => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const sendTaxRequests = async () => {
+      await apiClient.get('/tax_practice/context');
+      await apiClient.postForm('/tax_practice/imports', new FormData());
+      await apiClient.getBlobWithParams('/tax_practice/returns/1/export', { year: 2026 });
+    };
+
+    apiClient.setActiveOrganizationId(3);
+    apiClient.setActiveFinanceBookId(9);
+    await sendTaxRequests();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const call of fetchMock.mock.calls) {
+      const headers = new Headers(call[1]?.headers);
+      expect(headers.get('X-Organization-Id')).toBe('3');
+      expect(headers.has('X-Finance-Book-Id')).toBe(false);
+    }
+
+    // A Tax-only login has no organization list, so the server uses its own organization.
+    fetchMock.mockClear();
+    apiClient.setActiveOrganizationId(null);
+    await sendTaxRequests();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const call of fetchMock.mock.calls) {
+      const headers = new Headers(call[1]?.headers);
+      expect(headers.has('X-Organization-Id')).toBe(false);
+      expect(headers.has('X-Finance-Book-Id')).toBe(false);
+    }
+  });
+
   it('sends the selected organization, but not the finance book, for client profitability', async (): Promise<void> => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
@@ -191,6 +241,65 @@ describe('ApiClient company identity', (): void => {
       expect(headers.has('X-Finance-Book-Id')).toBe(false);
       expect(headers.has('X-Company-Id')).toBe(false);
     }
+  });
+
+  it('sends the selected organization (without company or finance book) on all admin release-note requests', async (): Promise<void> => {
+    const { adminReleaseNotesApi, releaseNotesApi } = await import('./release-notes-api');
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if ((init?.method || 'GET').toUpperCase() === 'GET' && url.endsWith('/screenshots/9')) {
+        return new Response(new Blob(['png'], { type: 'image/png' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    apiClient.setActiveCompanyId(77);
+    apiClient.setActiveOrganizationId(2);
+    apiClient.setActiveFinanceBookId(9);
+
+    const payload = {
+      title: 'Org B update',
+      what_changed: 'Changed',
+      why: 'Why',
+      where_label: null,
+      where_path: null,
+      who_it_affects: null,
+      audience: 'firm_staff' as const,
+      category: 'new' as const,
+      released_on: '2026-12-08',
+      module_switch_key: null,
+      platform_module_key: null,
+      required_capability: null,
+      major: false,
+    };
+
+    await adminReleaseNotesApi.list();
+    await adminReleaseNotesApi.create(payload);
+    await adminReleaseNotesApi.update(1, payload, 3);
+    await adminReleaseNotesApi.approve(1, 4);
+    await adminReleaseNotesApi.publish(1, 5);
+    await adminReleaseNotesApi.unpublish(1, 6);
+    await adminReleaseNotesApi.uploadScreenshot(1, new File(['png'], 'shot.png', { type: 'image/png' }), 'Demo shot', 7);
+    await adminReleaseNotesApi.deleteScreenshot(1, 9, 8);
+    await adminReleaseNotesApi.destroy(1, 9);
+    await releaseNotesApi.fetchScreenshotBlob('/api/v1/admin/release_notes/1/screenshots/9', null);
+
+    expect(fetchMock).toHaveBeenCalledTimes(10);
+    for (const call of fetchMock.mock.calls) {
+      const headers = new Headers(call[1]?.headers);
+      expect(headers.get('X-Organization-Id')).toBe('2');
+      expect(headers.has('X-Finance-Book-Id')).toBe(false);
+      expect(headers.has('X-Company-Id')).toBe(false);
+    }
+
+    // Confirm lock_version is transmitted on update, approve, publish, unpublish, upload, delete screenshot, and destroy
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body)).lock_version).toBe(3);
+    expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body)).lock_version).toBe(4);
+    expect(JSON.parse(String(fetchMock.mock.calls[4][1]?.body)).lock_version).toBe(5);
+    expect(JSON.parse(String(fetchMock.mock.calls[5][1]?.body)).lock_version).toBe(6);
+    expect((fetchMock.mock.calls[6][1]?.body as FormData).get('lock_version')).toBe('7');
+    expect(JSON.parse(String(fetchMock.mock.calls[7][1]?.body)).lock_version).toBe(8);
+    expect(JSON.parse(String(fetchMock.mock.calls[8][1]?.body)).lock_version).toBe(9);
   });
 
   it('keeps the initiating organization on downloads while the auth token is pending', async (): Promise<void> => {
@@ -214,6 +323,19 @@ describe('ApiClient company identity', (): void => {
     for (const call of fetchMock.mock.calls) expect(new Headers(call[1]?.headers).get('X-Organization-Id')).toBe('2');
     expect(new Headers(fetchMock.mock.calls[0][1]?.headers).has('X-Finance-Book-Id')).toBe(false);
     for (const call of fetchMock.mock.calls.slice(1)) expect(new Headers(call[1]?.headers).get('X-Finance-Book-Id')).toBe('9');
+  });
+
+  it('lets one request name its own financial book without changing the active one', async (): Promise<void> => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    apiClient.setActiveOrganizationId(2);
+    apiClient.setActiveFinanceBookId(9);
+    await apiClient.get('/admin/invoice_recipients', { active: true }, { financeBookId: 10 });
+    await apiClient.get('/admin/invoice_recipients', { active: true });
+
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('X-Finance-Book-Id')).toBe('10');
+    expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('X-Finance-Book-Id')).toBe('9');
   });
 
   it('sends the selected book on finance JSON, upload, and download requests', async (): Promise<void> => {

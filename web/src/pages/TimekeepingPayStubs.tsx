@@ -1,4 +1,5 @@
 import { type ReactElement } from 'react';
+import { PageContainer } from '@/components/layout/PageContainer';
 import { WorkerStatementsPanel } from '@/components/timekeeping/WorkerStatementsPanel';
 import { useCompany } from '@/contexts/CompanyContext';
 import { staffStatementsApi } from '@/services/timekeeping-statements';
@@ -11,7 +12,7 @@ import { staffStatementsApi } from '@/services/timekeeping-statements';
 export default function TimekeepingPayStubs(): ReactElement {
   const { activeCompanyId } = useCompany();
   return (
-    <div className="space-y-6">
+    <PageContainer className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold">Pay stub requests</h1>
         <p className="text-sm text-muted-foreground">
@@ -19,6 +20,6 @@ export default function TimekeepingPayStubs(): ReactElement {
         </p>
       </div>
       <WorkerStatementsPanel key={activeCompanyId ?? 'none'} statementsApi={staffStatementsApi} audience="staff" />
-    </div>
+    </PageContainer>
   );
 }

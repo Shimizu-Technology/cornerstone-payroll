@@ -22,9 +22,14 @@ const kioskOnly = process.env.E2E_KIOSK_ONLY === '1';
 // The kiosk matrix runs hundreds of short tests; a video of each would cost more than the tests.
 const kioskUse = { baseURL: externalBaseUrl ? undefined : employeeBaseUrl, video: 'off', trace: 'retain-on-failure' } as const;
 const kioskTimeout = 60_000;
+// CI's E2E steps set E2E_GLOBAL_TIMEOUT_MS a little under their step timeout, so a hung run
+// stops with Playwright's own report and artifacts instead of the job kill. 0 = no limit.
+const parsedGlobalTimeout = Number(process.env.E2E_GLOBAL_TIMEOUT_MS);
+const globalTimeout = Number.isFinite(parsedGlobalTimeout) && parsedGlobalTimeout > 0 ? parsedGlobalTimeout : 0;
 
 export default defineConfig({
   testDir: './e2e',
+  globalTimeout,
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 2 : 0,

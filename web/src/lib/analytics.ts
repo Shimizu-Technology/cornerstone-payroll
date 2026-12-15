@@ -1,5 +1,6 @@
 import posthog, { type CaptureResult, type PostHog, type PostHogConfig } from 'posthog-js';
 import { resolveRouteTemplate, UNKNOWN_ROUTE_TEMPLATE } from '@/lib/analytics-routes';
+import { isPublicWebsitePath } from '@/lib/public-routes';
 import { isStaging } from '@/lib/staging';
 import { clientSubdomainHost } from '@/lib/tenant-subdomain';
 import { supportToken } from '@/support/grant';
@@ -261,6 +262,8 @@ export function shouldEnableAnalytics(options: AnalyticsGateOptions = {}): boole
     local ||
     inSupport ||
     isAssistedW4Path(currentPath) ||
+    // Visitors to a client's public website are never tracked (#988).
+    isPublicWebsitePath(currentPath) ||
     !explicitlyEnabled ||
     !key ||
     key === 'YOUR_POSTHOG_KEY'
@@ -683,7 +686,7 @@ export function initAnalytics(options: AnalyticsGateOptions & {
     options.pathname ??
     (typeof window !== 'undefined' ? window.location?.pathname ?? '' : '');
 
-  if (stoppedForAssistedW4 || isAssistedW4Path(currentPath)) {
+  if (stoppedForAssistedW4 || isAssistedW4Path(currentPath) || isPublicWebsitePath(currentPath)) {
     return false;
   }
 

@@ -160,10 +160,94 @@ RSpec.describe "Admin external workforce history (p3.12 / #885)", type: :request
     expect(mapping("11").disposition).to eq("proposed")
   end
 
-  it "refuses support view sessions" do
-    allow(Current).to receive(:view_as_grant).and_return(instance_double(ViewAsGrant, company_id: company.id, company: company))
-    get base, headers: headers_for(org_admin)
-    expect(response).to have_http_status(:forbidden)
-    expect(response.parsed_body.fetch("code")).to eq("view_as_forbidden")
+  describe "support sessions" do
+    def record
+      TenantScope.with_company(company.id) { ExternalWorkforceSnapshotRecord.where(company_id: company.id).first! }
+    end
+
+    # [verb, path, params] for every endpoint of the controller.
+    def endpoints
+      [
+        [ :get, base ],
+        [ :get, "#{base}/snapshots/#{snapshot.id}" ],
+        [ :post, "#{base}/snapshots/#{snapshot.id}/verify" ],
+        [ :get, "#{base}/snapshots/#{snapshot.id}/records" ],
+        [ :get, "#{base}/records/#{record.id}" ],
+        [ :get, "#{base}/identity_mappings" ],
+        [ :post, "#{base}/identity_mappings/#{mapping('11').id}/disposition", { disposition: "unmatched", reason: "Support attempt" } ],
+        [ :post, "#{base}/identity_mappings/#{mapping('11').id}/login_link", { status: "verified" } ]
+      ]
+    end
+
+    # Each endpoint must answer with [status, code]; `outcome` maps the verb to it.
+    def expect_refused_everywhere(headers, outcome)
+      endpoints.each do |verb, path, params|
+        public_send(verb, path, headers: headers, params: (params || {}).to_json)
+        expect([ path, response.status, response.parsed_body["code"] ]).to eq([ path, *outcome.fetch(verb) ])
+        expect(response.headers["Cache-Control"]).to include("no-store")
+      end
+      expect(mapping("11").disposition).to eq("proposed")
+      expect(snapshot.status).to eq("completed")
+    end
+
+    context "with a real View As grant (ViewAsEnforcement is not bypassed)" do
+      let(:support) do
+        create(:user, role: :super_admin, organization: organization, company: company, clerk_id: "user_ewh_support",
+          view_as_allowed: true)
+      end
+      let(:client) do
+        create(:user, :with_client_assignment, company: company, role: :client, clerk_id: "user_ewh_client",
+          email: "ewh.client@harborfinch.test")
+      end
+
+      before do
+        # A demo company accepts only listed login addresses; list the viewed client's.
+        allow(DemoOutbound).to receive(:allowed?).and_call_original
+        allow(DemoOutbound).to receive(:allowed?).with("ewh.client@harborfinch.test").and_return(true)
+      end
+
+      around do |example|
+        saved = ENV["REQUIRE_MFA"]
+        ENV["REQUIRE_MFA"] = "true"
+        example.run
+      ensure
+        ENV["REQUIRE_MFA"] = saved
+      end
+
+      def support_headers(**extra)
+        bearer(support.clerk_id, fva: [ 1, 1 ], two_factor_enabled: true).merge("X-Company-Id" => company.id.to_s,
+          "CONTENT_TYPE" => "application/json").merge(extra)
+      end
+
+      def grant_token
+        post "/api/v1/auth/view_as", params: { target_type: "client", target_id: client.id, reason: "Investigate a display question" }.to_json,
+          headers: support_headers
+        expect(response).to have_http_status(:created), response.body
+        response.parsed_body.fetch("token")
+      end
+
+      it "turns away every endpoint before the controller runs: 404 view_as_unavailable on reads, 403 view_as_read_only on writes" do
+        token = grant_token
+        expect_refused_everywhere(support_headers(ViewAsGrant::HEADER => token),
+          get: [ 404, "view_as_unavailable" ], post: [ 403, "view_as_read_only" ])
+      end
+    end
+
+    it "also refuses a View As grant that is already applied when the controller runs (defense in depth)" do
+      allow(Current).to receive(:view_as_grant).and_return(instance_double(ViewAsGrant, company_id: company.id, company: company))
+      expect_refused_everywhere(headers_for(org_admin), get: [ 403, "view_as_forbidden" ], post: [ 403, "view_as_forbidden" ])
+    end
+
+    it "refuses Sign in as (Clerk act) sessions on every endpoint" do
+      expect_refused_everywhere(
+        bearer(org_admin.clerk_id, act: { "sub" => "user_support" }).merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json"),
+        get: [ 403, "view_as_forbidden" ], post: [ 403, "view_as_forbidden" ]
+      )
+    end
+
+    it "still serves the same person's direct session" do
+      get base, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:ok)
+    end
   end
 end

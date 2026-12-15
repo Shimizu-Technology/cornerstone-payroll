@@ -178,29 +178,36 @@ class IssueCorrectivePaycheckService
   # the deltas — without persisting anything. Used to drive the modal
   # preview before the operator commits.
   def preview
-    validate_for_preview!
-    assert_source_accounting_negative! if @source_accounting_target
-    validate_component_ledger!
-    {
-      original:  snapshot(original_item),
-      recorded: recorded_snapshot,
-      corrected: snapshot(corrected_item),
-      deltas:    delta_hash,
-      meta: {
-        original_pay_period_id: @original_pay_period.id,
-        original_payroll_item_id: original_item.id,
-        employee_id: @employee.id,
-        employee_name: @employee.full_name,
-        active_corrective_count: active_correctives.length,
-        legacy_unposted_employer_component: @legacy_employer_omissions || [],
-        legacy_employer_posting_compatibility: @legacy_employer_evidence || [],
-        review_digest: review_digest,
-        will_generate_check: net_delta.positive?,
-        is_zero_change: zero_change?
+    result = nil
+    PayrollItem.transaction(requires_new: true) do
+      validate_for_preview!
+      assert_source_accounting_negative! if @source_accounting_target
+      validate_component_ledger!
+      result = {
+        original:  snapshot(original_item),
+        recorded: recorded_snapshot,
+        corrected: snapshot(corrected_item),
+        deltas:    delta_hash,
+        meta: {
+          original_pay_period_id: @original_pay_period.id,
+          original_payroll_item_id: original_item.id,
+          employee_id: @employee.id,
+          employee_name: @employee.full_name,
+          active_corrective_count: active_correctives.length,
+          legacy_unposted_employer_component: @legacy_employer_omissions || [],
+          legacy_employer_posting_compatibility: @legacy_employer_evidence || [],
+          review_digest: review_digest,
+          will_generate_check: net_delta.positive?,
+          is_zero_change: zero_change?
+        }
       }
-    }
+      raise ActiveRecord::Rollback
+    end
+    result
   rescue *PayrollCalculationHistory::ERRORS => e
     raise MissingHistoricalContextError, e.message
+  ensure
+    @corrected_item = @recalculated_original_item = nil
   end
 
   def issue!
@@ -253,6 +260,7 @@ class IssueCorrectivePaycheckService
 
       assert_correctable!(locked_original)
       validate_for_issue!
+      assert_source_accounting_negative! if @source_accounting_target
       validate_component_ledger!
       validate_review_digest!
       raise InvalidStateError, "The corrected target is already recorded; inputs do not change the remaining financial balance" if zero_change?
@@ -263,6 +271,12 @@ class IssueCorrectivePaycheckService
         original_item: original_item
       )
 
+      # docs/certified-payroll/CALCULATION_DESIGN.md §5.4: G5 and G6 on the
+      # corrected balance, and G7 lineage and minimum wage on the corrected
+      # paycheck, before the supplemental is committed.
+      gate = CertifiedPayroll::FinalGate.new(pay_period: @original_pay_period, error_class: InvalidStateError)
+      gate.check_overtime!(employee_ids: [ @employee.id ])
+      gate.check_corrected_paycheck!(original_item)
       commit_supplemental!(supplemental)
       CloseoutChecklists::RunGenerator.generate!(pay_period: supplemental, company: locked.fetch(:company), actor: @actor || Current.user)
       FulfillmentSteps::Generator.generate!(pay_period: supplemental, company: locked.fetch(:company),
@@ -319,12 +333,18 @@ class IssueCorrectivePaycheckService
         @corrected_inputs.key?(:overtime_hours) && @corrected_inputs[:overtime_hours].to_d != original_item.overtime_hours.to_d
       raise UnsupportedEmployeeError, "Nonexempt salary overtime hour changes require a reviewed daily salary-coverage correction"
     end
+    # docs/certified-payroll/CALCULATION_DESIGN.md §3.5: a certified
+    # original's frozen lines are its verified evidence. Its certified inputs
+    # can't change here, an unchanged bucket echo passes, and the
+    # single-rate bucket checks and rewrites below don't apply to it.
+    CertifiedPayroll::CorrectionInputs.refuse_changed!(original_item, @corrected_inputs, UnsupportedEmployeeError)
     columns = @corrected_inputs[:custom_columns_data]
     categorized_target = columns.is_a?(Hash) && (columns["wage_rate_hours"].present? || columns[:wage_rate_hours].present?)
-    if categorized_target
+    if categorized_target && !certified_original?
       raise UnsupportedEmployeeError, "Categorized or multi-rate payroll corrections require a category-level review; this corrective paycheck cannot safely recompute them"
     end
-    verified_single_rate_row if original_item.wage_rate_hours.present?
+    verified_single_rate_row if original_item.wage_rate_hours.present? && !certified_original?
+    accept_certified_bucket_echo! if certified_original?
     if @corrected_inputs.key?(:custom_columns_data) && @corrected_inputs[:custom_columns_data] != effective_inputs[:custom_columns_data]
       raise UnsupportedEmployeeError, "Custom column changes require a component-level review before issuing a corrective paycheck"
     end
@@ -345,7 +365,6 @@ class IssueCorrectivePaycheckService
 
   def validate_for_issue!
     validate_for_preview!
-    assert_source_accounting_negative! if @source_accounting_target
     raise ArgumentError, "reason is required" if @reason.blank?
     raise ArgumentError, "pay_date is required" if @pay_date.blank?
 
@@ -435,6 +454,28 @@ class IssueCorrectivePaycheckService
   # ---------------------------------------------------------------------
   # Item lookup
   # ---------------------------------------------------------------------
+  # A certified original's buckets were already compared by value above
+  # (refuse_changed!), so an echo of them is unchanged input however it is
+  # formatted. Every other custom column has to match the original exactly,
+  # omitted ones included (review round 2, Gemini); the temporary item then
+  # keeps the original's columns, buckets included, as copied (§3.5 step 3).
+  def accept_certified_bucket_echo!
+    columns = @corrected_inputs[:custom_columns_data]
+    return unless columns.is_a?(Hash)
+
+    submitted = columns.stringify_keys.except("wage_rate_hours")
+    original = original_item.custom_columns_data.to_h.stringify_keys.except("wage_rate_hours")
+    return unless submitted == original
+
+    @corrected_inputs = @corrected_inputs.except(:custom_columns_data)
+  end
+
+  def certified_original?
+    return @certified_original if defined?(@certified_original)
+
+    @certified_original = CertifiedPayroll::CorrectionInputs.certified?(original_item)
+  end
+
   def original_item
     @original_item ||= @original_pay_period.payroll_items.find_by(employee_id: @employee.id)
   end
@@ -576,7 +617,7 @@ class IssueCorrectivePaycheckService
         end
       end
     end.tap do |inputs|
-      if original_item.wage_rate_hours.present?
+      if original_item.wage_rate_hours.present? && !certified_original?
         # A void can leave the remaining signed deltas below zero. This is
         # recorded accounting history, not the absolute target to calculate.
         inputs[:custom_columns_data] = single_rate_columns(inputs[:custom_columns_data], inputs, recorded: true)
@@ -627,7 +668,7 @@ class IssueCorrectivePaycheckService
       annual_retirement_context: annual_retirement_context.snapshot,
       original_period: @original_pay_period.attributes.slice(*period_fields),
       original_item: original_item.attributes.slice(*item_fields),
-      component_deltas: component_ledger.snapshot,
+      component_deltas: component_ledger.review_snapshot,
       legacy_unposted_employer_component: @legacy_employer_omissions || [],
       legacy_employer_posting_compatibility: @legacy_employer_evidence || [],
       original_earnings: original_item.payroll_item_earnings.order(:id).map { |earning| earning.attributes.slice("id", "category", "label", "rate", "hours", "amount", "updated_at") },
@@ -704,7 +745,7 @@ class IssueCorrectivePaycheckService
       hours = temp.public_send(field).to_d
       raise UnsupportedEmployeeError, "The corrected absolute hours must be nonnegative" if hours.negative? || !hours.finite?
     end
-    if original_item.wage_rate_hours.present?
+    if original_item.wage_rate_hours.present? && !certified_original?
       target_inputs = SINGLE_RATE_HOUR_FIELDS.values.index_with { |field| temp.public_send(field) }.merge(pay_rate: temp.pay_rate)
       temp.custom_columns_data = single_rate_columns(temp.custom_columns_data, target_inputs)
     end

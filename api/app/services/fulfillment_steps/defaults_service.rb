@@ -14,12 +14,7 @@ module FulfillmentSteps
     ORGANIZATION_ADMIN_ROLES = %w[super_admin admin org_admin].freeze
     STEP_ATTRIBUTES = %w[step_key inherit enabled due_offset_days_from_payday proof_required default_assignee_id].freeze
     OFF_MESSAGE = "Turn on Run deadlines & cycle reminders for this client before changing fulfillment step defaults."
-    STEP_LABELS = {
-      "prep_tax_checks" => "Prepare FIT/GRT checks",
-      "drop_tax_checks" => "Drop FIT/GRT checks",
-      "prep_payroll_checks" => "Prepare payroll checks",
-      "deliver_payroll_checks" => "Deliver payroll checks"
-    }.freeze
+    STEP_LABELS = PayPeriodFulfillmentStep::LABELS
 
     class << self
       def allowed?(actor, company)

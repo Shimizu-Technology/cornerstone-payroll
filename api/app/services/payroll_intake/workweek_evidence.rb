@@ -118,6 +118,16 @@ module PayrollIntake
                 "Payroll calculates overtime only from complete 7-day workweeks (weekly or biweekly pay periods per 29 CFR 778.104). " \
                 "Use source-reported overtime for semimonthly pay periods."
         end
+        schedule = pay_period.company_pay_schedule
+        if schedule&.nth_weekday_schedule?
+          allowed_days = PaySchedule::NthWeekdayCalendar.allowed_period_lengths(
+            schedule.semimonthly_first_ordinal,
+            schedule.semimonthly_second_ordinal
+          )
+          return if allowed_days.include?(span_days)
+
+          raise ArgumentError, "Payroll intake requires a valid twice-a-month weekday pay period (#{allowed_days.join(', ')} days)"
+        end
         return if SEMIMONTHLY_DAYS_RANGE.cover?(span_days)
 
         raise ArgumentError, "Payroll intake requires a valid semimonthly pay period (#{SEMIMONTHLY_DAYS_RANGE.min}–#{SEMIMONTHLY_DAYS_RANGE.max} days)"

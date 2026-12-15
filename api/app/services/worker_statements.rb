@@ -8,8 +8,9 @@ require "set"
 # app, or by staff or a time supervisor, often for a request the worker made
 # at a kiosk. Senders see only blind facts (worker name, pay dates, how many
 # times a stub was sent); never an amount, a rate, a PDF, a link token or the
-# address. Like the kiosk it is demo-only and behind the phone clock switch,
-# and the company's pay stubs switch must be on.
+# address. It is behind the phone clock switch, the company's pay stubs
+# switch must be on, and a real company must also have opted in with Cutoff
+# notices (Timekeeping::RealCompanyRollout).
 module WorkerStatements
   SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
   CHANNEL = "employee_statement_link"
@@ -17,6 +18,13 @@ module WorkerStatements
   USES_PER_LINK = 3
   # Offered to senders: the newest statements with a posted PDF.
   SENDABLE_LIMIT = 12
+  # Newest-first pages read while collecting that many; stops a worker with a
+  # very long history of PDF-less checks from scanning forever.
+  SENDABLE_MAX_PAGES = 25
+  # A send saves its link as pending, then emails it after the commit. If the
+  # process dies in between, the next send or dismissal for that worker marks
+  # a pending link older than this failed and carries on.
+  PENDING_RESERVATION_TTL = 5.minutes
   STATEMENT_ID = /\A(?:qb-)?[1-9]\d{0,18}\z/
   POSITIVE_ID = /\A[1-9]\d{0,18}\z/
   REASON_MAX = 500
@@ -72,19 +80,22 @@ module WorkerStatements
   module_function
 
   def available?(company)
-    company.present? && company.demo? && !company.practice_copy? && company.active? &&
+    company.present? && !company.practice_copy? && company.active? &&
       company.operating? && company.organization&.active? &&
-      ModuleSwitch.on?(company, SWITCH_KEY) && CompanyFeatures.for(company).employee_portal_feature?(:stubs)
+      ModuleSwitch.on?(company, SWITCH_KEY) && Timekeeping::RealCompanyRollout.opted_in?(company) &&
+      CompanyFeatures.for(company).employee_portal_feature?(:stubs)
   end
 
   def company_usable?(locked_org, locked_company)
     locked_company.organization_id == locked_org.id && locked_org.active? && locked_company.active? &&
-      locked_company.operating? && locked_company.demo? && !locked_company.practice_copy? &&
+      locked_company.operating? && !locked_company.practice_copy? &&
+      Timekeeping::RealCompanyRollout.opted_in?(locked_company) &&
       CompanyFeatures.for(locked_company).employee_portal_feature?(:stubs)
   end
 
-  # Organization -> Company -> CompanyModuleSwitch (all FOR SHARE), the
-  # kiosk's parent order, then the caller's own locks.
+  # Organization -> Company -> CompanyModuleSwitch (all FOR SHARE; a real
+  # company's cutoff switch after the phone clock), the kiosk's parent order,
+  # then the caller's own locks.
   def with_locked_company(company)
     WorkerStatementLink.transaction do
       ActiveRecord::Base.uncached do
@@ -94,7 +105,9 @@ module WorkerStatements
           raise ModuleSwitch::Off, "This module is off" unless company_usable?(locked_org, locked_company)
 
           locked_company.association(:organization).target = locked_org
-          ModuleSwitch.with_open!(locked_company, SWITCH_KEY) { yield locked_company }
+          ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do
+            Timekeeping::RealCompanyRollout.with_opt_in!(locked_company) { yield locked_company }
+          end
         end
       end
     end
@@ -140,11 +153,25 @@ module WorkerStatements
     EmployeeStatements.new(context: Context.new(company_id: company_id, employee_id: employee_id))
   end
 
-  # The newest statements with a PDF that can be sent, newest first.
+  # The newest statements with a PDF that can be sent, newest first. The
+  # limit applies after the PDF check, so a run of older PDF-less checks on
+  # the first page can't hide a sendable stub on the next one.
   def sendable(company_id, employee_id, limit: SENDABLE_LIMIT)
     statements = statements_for(company_id, employee_id)
-    statements.page(page: 1).statements.lazy.reject(&:withdrawn?)
-      .filter_map { |statement| entry_for(statements, statement) }.first(limit)
+    entries = []
+    page_number = 1
+    while page_number && page_number <= SENDABLE_MAX_PAGES && entries.size < limit
+      page = statements.page(page: page_number)
+      page.statements.each do |statement|
+        next if statement.withdrawn?
+
+        entry = entry_for(statements, statement)
+        entries << entry if entry
+        break if entries.size >= limit
+      end
+      page_number = page.next_page
+    end
+    entries
   end
 
   # nil unless the id is one of this worker's statements with a current PDF.

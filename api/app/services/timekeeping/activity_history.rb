@@ -47,6 +47,7 @@ module Timekeeping
     ACTION_LABELS = {
       "clock_in" => "Clocked in",
       "clock_out" => "Clocked out",
+      "action_undone" => "Kiosk punch undone",
       "break_started" => "Break started",
       "break_ended" => "Break ended",
       "shift_corrected" => "Shift corrected",
@@ -102,7 +103,7 @@ module Timekeeping
       {
         "company_id" => @company.id,
         "timezone" => PayrollBusinessClock::TIME_ZONE,
-        "audience" => @supervisor ? "supervisor" : "staff",
+        "audience" => @access.audience.to_s,
         # Load-more pages reuse the first page's filter options.
         "filters" => cursor.present? ? nil : filter_options,
         "events" => rows.map { |row| serialize(row) },
@@ -224,20 +225,34 @@ module Timekeeping
       list = [
         <<~SQL,
           SELECT p.occurred_at, 'punch'::text, p.id, 'punch'::text, p.punch_type::text, p.actor_user_id, ws.employee_id, p.shift_id,
-            ws.review_group_id, NULL::bigint, p.kiosk_device_id, p.capture_channel::text, NULL::text
+            ws.review_group_id, NULL::bigint, p.kiosk_device_id, p.capture_channel::text,
+            CASE WHEN p.undone_at IS NOT NULL THEN 'Undone at kiosk' ELSE NULL END::text
           FROM timekeeping_punches p JOIN ws ON ws.id = p.shift_id WHERE p.company_id = :company_id
         SQL
         <<~SQL,
           SELECT b.started_at, 'break_start'::text, b.id, 'break'::text, 'break_started'::text, b.actor_user_id, ws.employee_id, b.shift_id,
             ws.review_group_id, NULL::bigint, b.kiosk_device_id, b.capture_channel::text,
-            concat_ws(' ', replace(b.break_type, '_', ' '), CASE WHEN b.paid THEN '(paid)' ELSE '(unpaid)' END, b.notes)
+            concat_ws(' ', replace(b.break_type, '_', ' '), CASE WHEN b.status = 'undone' THEN '(undone at kiosk)' WHEN b.paid THEN '(paid)' ELSE '(unpaid)' END, b.notes)
           FROM timekeeping_breaks b JOIN ws ON ws.id = b.shift_id WHERE b.company_id = :company_id
         SQL
         <<~SQL,
           SELECT b.ended_at, 'break_end'::text, b.id, 'break'::text, 'break_ended'::text, b.actor_user_id, ws.employee_id, b.shift_id,
             ws.review_group_id, NULL::bigint, b.kiosk_device_id, COALESCE(b.end_capture_channel, b.capture_channel)::text,
             concat_ws(' ', replace(b.break_type, '_', ' '), CASE WHEN b.paid THEN '(paid)' ELSE '(unpaid)' END)
-          FROM timekeeping_breaks b JOIN ws ON ws.id = b.shift_id WHERE b.company_id = :company_id AND b.ended_at IS NOT NULL
+          FROM timekeeping_breaks b JOIN ws ON ws.id = b.shift_id WHERE b.company_id = :company_id AND b.ended_at IS NOT NULL AND b.status <> 'undone'
+        SQL
+        <<~SQL,
+          SELECT a.created_at, 'kiosk_undo'::text, a.id,
+            CASE WHEN (a.metadata ->> 'original_action_type') LIKE 'break_%' THEN 'break' ELSE 'punch' END::text,
+            'action_undone'::text, a.user_id, ws.employee_id, ws.id, ws.review_group_id, NULL::bigint,
+            NULLIF(a.metadata ->> 'kiosk_device_id', '')::bigint, 'kiosk'::text,
+            concat_ws(' ', 'Undid', replace(COALESCE(a.metadata ->> 'original_action_type', 'punch'), '_', ' '),
+              CASE WHEN a.metadata ? 'elapsed_since_action_seconds' THEN concat('after ', a.metadata ->> 'elapsed_since_action_seconds', 's') END)
+          FROM audit_logs a
+          JOIN ws ON ws.id = a.record_id
+          WHERE a.company_id = :company_id
+            AND a.action = 'timekeeping_kiosk#action_undone'
+            AND a.record_type = 'TimekeepingShift'
         SQL
         <<~SQL,
           SELECT c.recorded_at, 'correction'::text, c.id, 'correction'::text, 'shift_corrected'::text, c.actor_user_id, ws.employee_id, c.shift_id,
@@ -262,7 +277,8 @@ module Timekeeping
         SQL
         export_source
       ]
-      list.concat(staff_sources) unless @supervisor
+      list.concat(company_sources) unless @supervisor
+      list.concat(reviewer_sources) if @access.audience == :staff
       list.map { |fragment| sql(fragment.squish, binds) }
     end
 
@@ -291,24 +307,31 @@ module Timekeeping
       SQL
     end
 
-    def staff_sources
+    def reviewer_sources
+      [
+        <<~SQL,
+          SELECT rr.assigned_at, 'reviewer_on'::text, rr.id, 'access'::text, 'reviewer_assigned'::text, rr.assigned_by_user_id, NULL::bigint,
+            NULL::bigint, rr.review_group_id, rr.user_id, NULL::bigint, NULL::text, NULL::text
+          FROM timekeeping_review_group_reviewers rr WHERE rr.company_id = :company_id AND rr.review_group_id IN (:group_ids)
+        SQL
+        <<~SQL
+          SELECT rr.revoked_at, 'reviewer_off'::text, rr.id, 'access'::text, 'reviewer_revoked'::text, rr.revoked_by_user_id, NULL::bigint,
+            NULL::bigint, rr.review_group_id, rr.user_id, NULL::bigint, NULL::text, NULL::text
+          FROM timekeeping_review_group_reviewers rr
+          WHERE rr.company_id = :company_id AND rr.review_group_id IN (:group_ids) AND rr.revoked_at IS NOT NULL
+        SQL
+      ]
+    end
+
+    # Both group events use the same catalog IDs as the filter options.
+    # The internal group for unassigned shifts never generated a user action.
+    def company_sources
       [
         <<~SQL,
           SELECT k.occurred_at, 'kiosk_lock'::text, k.id, 'kiosk'::text, ('kiosk_' || k.kind)::text, k.actor_user_id, NULL::bigint, NULL::bigint,
             NULL::bigint, NULL::bigint, k.kiosk_device_id, NULL::text,
             concat_ws(' ', 'Scope:', replace(k.scope, '_', ' '), CASE WHEN k.trigger IS NOT NULL THEN concat('(', replace(k.trigger, '_', ' '), ')') END)
           FROM timekeeping_kiosk_lock_events k WHERE k.company_id = :company_id
-        SQL
-        <<~SQL,
-          SELECT rr.assigned_at, 'reviewer_on'::text, rr.id, 'access'::text, 'reviewer_assigned'::text, rr.assigned_by_user_id, NULL::bigint,
-            NULL::bigint, rr.review_group_id, rr.user_id, NULL::bigint, NULL::text, NULL::text
-          FROM timekeeping_review_group_reviewers rr WHERE rr.company_id = :company_id AND rr.review_group_id IN (:group_ids)
-        SQL
-        <<~SQL,
-          SELECT rr.revoked_at, 'reviewer_off'::text, rr.id, 'access'::text, 'reviewer_revoked'::text, rr.revoked_by_user_id, NULL::bigint,
-            NULL::bigint, rr.review_group_id, rr.user_id, NULL::bigint, NULL::text, NULL::text
-          FROM timekeeping_review_group_reviewers rr
-          WHERE rr.company_id = :company_id AND rr.review_group_id IN (:group_ids) AND rr.revoked_at IS NOT NULL
         SQL
         <<~SQL,
           SELECT wa.assigned_at, 'assignment'::text, wa.id, 'access'::text, 'worker_assigned'::text, wa.assigned_by_user_id, wa.employee_id,
