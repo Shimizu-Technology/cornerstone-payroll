@@ -69,7 +69,7 @@ RSpec.describe ModuleSwitch do
   end
 
   it "keeps only the still-dark keys demo-only, with no rehearsal exception in the demo-only rules" do
-    expect(described_class::DEMO_ONLY_KEYS).to eq(%w[timekeeping.cutoff_controls payroll.certified_payroll])
+    expect(described_class::DEMO_ONLY_KEYS).to eq(%w[payroll.certified_payroll])
     expect(described_class.const_defined?(:REHEARSAL_PRACTICE_KEYS)).to be(false)
     expect(described_class).not_to respond_to(:rehearsal_practice_key?)
   end

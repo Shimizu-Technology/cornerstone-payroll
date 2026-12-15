@@ -37,19 +37,24 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
 
   describe "registration" do
     it "leaves the demo-only list, joins the second-factor list and names two readiness checks" do
-      expect(described_class::DEMO_ONLY_KEYS).to eq([ "timekeeping.cutoff_controls", described_class::CERTIFIED_PAYROLL_KEY ])
+      expect(described_class::DEMO_ONLY_KEYS).to eq([ described_class::CERTIFIED_PAYROLL_KEY ])
       expect(described_class::SECOND_FACTOR_KEYS).to include(key)
       expect(described_class::CHECKS.fetch(key).keys).to eq(%w[workweek_and_breaks walkthrough])
       expect(described_class::LABELS.fetch(key)).to eq("Phone clock")
     end
 
-    it "keeps the still-dark Phase 3 and certified payroll switches demo-only on a real company" do
-      [ "timekeeping.cutoff_controls", described_class::CERTIFIED_PAYROLL_KEY ].each do |dark_key|
-        expect(described_class.demo_only_key?(dark_key)).to be(true)
-        expect(described_class.key_allowed_for_company?(company, dark_key)).to be(false)
-        expect { described_class.turn_on!(company, dark_key, actor: actor, expected_id: nil) }
-          .to raise_error(described_class::Invalid, described_class.demo_only_blocker(dark_key))
-      end
+    it "keeps certified payroll demo-only and lets cutoff notices wait for Phone clock on a real company" do
+      dark_key = described_class::CERTIFIED_PAYROLL_KEY
+      expect(described_class.demo_only_key?(dark_key)).to be(true)
+      expect(described_class.key_allowed_for_company?(company, dark_key)).to be(false)
+      expect { described_class.turn_on!(company, dark_key, actor: actor, expected_id: nil) }
+        .to raise_error(described_class::Invalid, described_class.demo_only_blocker(dark_key))
+
+      cutoff = described_class::CUTOFF_CONTROLS_KEY
+      expect(described_class.demo_only_key?(cutoff)).to be(false)
+      expect(described_class.key_allowed_for_company?(company, cutoff)).to be(true)
+      expect { described_class.turn_on!(company, cutoff, actor: actor, expected_id: nil) }
+        .to raise_error(described_class::Invalid, "Turn on Phone clock first")
       expect(described_class.key_allowed_for_company?(company, key)).to be(true)
     end
   end
@@ -158,20 +163,37 @@ RSpec.describe ModuleSwitch, "Phone clock go-live gates" do
       expect(described_class.on?(company, key)).to be(false)
     end
 
-    it "keeps the Phase 3 switches dark on the same company while Phone clock is on" do
+    it "keeps the Phase 3 features dark with only Phone clock on, until cutoff notices are turned on" do
       approve_wording!
       turn_on
 
-      expect { described_class.turn_on!(company, "timekeeping.cutoff_controls", actor: actor, expected_id: nil) }
-        .to raise_error(described_class::Invalid, described_class.demo_only_blocker("timekeeping.cutoff_controls"))
       expect(Timekeeping::Cutoff.enabled?(company)).to be(false)
+      expect(Timekeeping::LeaveRequests.available?(company)).to be(false)
       expect(ExternalWorkforceHistory::Gate.enabled?(company)).to be(false)
       expect(WorkerStatements.available?(company)).to be(false)
+      expect(Timekeeping::RealCompanyRollout.opted_in?(company)).to be(false)
 
-      # Even a stray open row reads as off.
-      CompanyModuleSwitch.create!(company: company, key: "timekeeping.cutoff_controls", turned_on_at: now, turned_on_by: actor)
-      expect(described_class.on?(company, "timekeeping.cutoff_controls")).to be(false)
+      cutoff = described_class.turn_on!(company, described_class::CUTOFF_CONTROLS_KEY, actor: actor, expected_id: nil)
+      expect(cutoff).to be_persisted
+      expect(Timekeeping::Cutoff.enabled?(company)).to be(true)
+      expect(Timekeeping::LeaveRequests.available?(company)).to be(true)
+      expect(ExternalWorkforceHistory::Gate.enabled?(company)).to be(true)
+
+      # Turning Phone clock off closes cutoff notices with it.
+      phone = CompanyModuleSwitch.open.find_by!(company: company, key: key)
+      described_class.turn_off!(company, key, actor: actor, expected_id: phone.id, reason: "Pause the rollout")
+      expect(described_class.on?(company, described_class::CUTOFF_CONTROLS_KEY)).to be(false)
       expect(Timekeeping::Cutoff.enabled?(company)).to be(false)
+      expect(Timekeeping::LeaveRequests.available?(company)).to be(false)
+    end
+
+    it "refuses cutoff notices for a real company that isn't active or isn't running live payroll" do
+      approve_wording!
+      turn_on
+      company.update_columns(active: false)
+      expect { described_class.turn_on!(company.reload, described_class::CUTOFF_CONTROLS_KEY, actor: actor, expected_id: nil) }
+        .to raise_error(described_class::Invalid, described_class::CUTOFF_CONTROLS_READINESS_BLOCKER)
+      expect(CompanyModuleSwitch.where(company: company, key: described_class::CUTOFF_CONTROLS_KEY)).to be_empty
     end
   end
 
