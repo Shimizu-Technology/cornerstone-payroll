@@ -3,11 +3,12 @@ require_relative "../lib/canonical_proxy_headers"
 require_relative "../lib/write_maintenance"
 
 # Load environment variables from .env. A local production copy
-# (DEPLOYMENT_ENV=local, ops/local-prod) and the Tax migration rehearsal
-# (DEPLOYMENT_ENV=rehearsal) take their settings only from their own
+# (DEPLOYMENT_ENV=local, ops/local-prod), the Tax migration rehearsal
+# (DEPLOYMENT_ENV=rehearsal) and the isolated processes seed specs start
+# (CORNERSTONE_SKIP_DOTENV=1) take their settings only from their own
 # environment, never a developer's .env.
 require "dotenv"
-Dotenv.load unless %w[local rehearsal].include?(ENV["DEPLOYMENT_ENV"])
+Dotenv.load unless %w[local rehearsal].include?(ENV["DEPLOYMENT_ENV"]) || ENV["CORNERSTONE_SKIP_DOTENV"] == "1"
 require "ipaddr"
 
 require "rails"

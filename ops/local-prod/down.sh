@@ -72,15 +72,18 @@ purge_state() {
   rm -rf "$target"
 }
 
-# A home under ~/.cplp is purged only once it proves to be this mirror's: its
-# name, marker and (audit mode) run.json, and while PostgreSQL still runs,
-# cluster identity (stage 2; stage 1 for a home whose fresh build FAILED,
-# which may never have reached the owner role).
-verify_home_before_purge() {
-  [[ "$STATE" == "$CPLP_ROOT"/* ]] || return 0
+# A home under ~/.cplp, or any home in audit mode (LOCAL_PROD_AUDIT_RUN), is
+# touched only once it proves to be the mirror's, before anything is stopped:
+# a canonical ~/.cplp/<8 hex> with its marker and, in audit mode, a run.json
+# naming this run and home. Before a purge, while PostgreSQL still runs, cluster
+# identity too (stage 2; stage 1 for a home whose fresh build FAILED, which may
+# never have reached the owner role).
+verify_home() {
+  [[ "$STATE" == "$CPLP_ROOT"/* || -n "$AUDIT_RUN" ]] || return 0
   check_home_layout
-  [[ -f "$STATE/$STATE_MARKER" && ! -L "$STATE/$STATE_MARKER" ]] || die "refusing to purge $STATE: no $STATE_MARKER marker"
-  check_run_json
+  [[ -f "$STATE/$STATE_MARKER" && ! -L "$STATE/$STATE_MARKER" ]] || die "refusing $STATE: no $STATE_MARKER marker"
+  [[ -z "$AUDIT_RUN" ]] || require_audit_home "$STATE" "$AUDIT_RUN"
+  $purge || return 0
   service_alive postgres || return 0
   if [[ -e "$STATE/FAILED" ]]; then verify_cluster_stage1; else verify_cluster_identity; fi
   log "verified $STATE before purging"
@@ -88,7 +91,7 @@ verify_home_before_purge() {
 
 [[ -d "$STATE" ]] || { log "nothing to stop ($STATE does not exist)"; exit 0; }
 [[ ! -L "$STATE" ]] || die "refusing $STATE: it is a symlink"
-$purge && verify_home_before_purge
+verify_home
 
 stop_service staff
 stop_service worker

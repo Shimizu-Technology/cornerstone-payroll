@@ -63,6 +63,7 @@ module LocalDeployment
     end
 
     fail!("DEPLOYMENT_ENV=local requires AUTH_ENABLED=true") unless env.fetch("AUTH_ENABLED", "true") == "true"
+    fail!("LOCAL_CLERK_MODE must be stub or unset") unless [ "", "stub" ].include?(env["LOCAL_CLERK_MODE"].to_s)
     fail!("DEPLOYMENT_ENV=local requires CLERK_SECRET_KEY (sk_test_)") unless env["CLERK_SECRET_KEY"].to_s.start_with?("sk_test_")
     if env["CLERK_PUBLISHABLE_KEY"].to_s != "" && !env["CLERK_PUBLISHABLE_KEY"].start_with?("pk_test_")
       fail!("DEPLOYMENT_ENV=local requires CLERK_PUBLISHABLE_KEY (pk_test_)")
@@ -171,15 +172,21 @@ module LocalDeployment
   end
 
   # Loopback (any port, including *.localhost) and the Clerk development
-  # instance over TLS. Nothing else leaves the machine.
+  # instance over TLS. Nothing else leaves the machine. With
+  # LOCAL_CLERK_MODE=stub (ops/local-prod's Clerk stub mode), not Clerk either.
   def outbound_allowed?(host, port, ssl, env: ENV)
     host = host.to_s.downcase.delete_suffix(".")
     return true if LOOPBACK_HOSTS.include?(host) || host == "localhost" || host.end_with?(".localhost")
+    return false if clerk_stub?(env)
 
     clerk_hosts = [ CLERK_API_HOST, (URI.parse(env["CLERK_ISSUER"].to_s).host.to_s.downcase if env["CLERK_ISSUER"].to_s.match?(CLERK_DEVELOPMENT_ISSUER)) ].compact
     ssl && port == 443 && clerk_hosts.include?(host)
   rescue URI::InvalidURIError
     false
+  end
+
+  def clerk_stub?(env = ENV)
+    local?(env) && env["LOCAL_CLERK_MODE"] == "stub"
   end
 
   # Writes each message as one JSON file instead of sending it. Attachments

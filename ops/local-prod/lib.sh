@@ -21,6 +21,7 @@ die() { printf '[local-prod] FAIL %s\n' "$*" >&2; exit 1; }
 normalize_state() {
   local raw="${LOCAL_PROD_HOME:-$HOME/.local/share/cornerstone-local-prod}" parent
   [[ "$raw" == /* ]] || die "LOCAL_PROD_HOME must be an absolute path"
+  [[ "/$raw/" != */./* && "/$raw/" != */../* ]] || die "LOCAL_PROD_HOME must not contain . or .. segments"
   while [[ "$raw" == */ && "$raw" != / ]]; do raw="${raw%/}"; done
   [[ "$raw" != / ]] || die "refusing / as the local-prod data directory"
   parent="$(dirname "$raw")"
@@ -80,7 +81,9 @@ check_clerk_mode() {
   [[ -z "$CLERK_MODE" || "$CLERK_MODE" == stub ]] || die "LOCAL_PROD_CLERK_MODE must be stub or unset"
 }
 
-# An audit run takes every path from its home and the repo: no overrides.
+# An audit run takes every path from its home and the repo (no overrides),
+# uses Clerk stub mode until the Clerk guard exists (M1.2), and claims what it
+# starts under a dev-lifecycle session.
 refuse_audit_overrides() {
   [[ -n "$AUDIT_RUN" ]] || return 0
   local name
@@ -88,6 +91,9 @@ refuse_audit_overrides() {
     [[ -z "${!name:-}" ]] || die "$name is refused in audit mode (LOCAL_PROD_AUDIT_RUN is set)"
   done
   [[ -n "${LOCAL_PROD_HOME:-}" ]] || die "audit mode needs LOCAL_PROD_HOME=~/.cplp/<id> (audit.sh sets it)"
+  [[ "$CLERK_MODE" == stub ]] || die "audit mode requires LOCAL_PROD_CLERK_MODE=stub until the Clerk guard arrives (M1.2)"
+  [[ -n "${DEV_LIFECYCLE_SESSION:-}" ]] || die "audit mode requires DEV_LIFECYCLE_SESSION (every process it starts is claimed)"
+  command -v dev-lifecycle >/dev/null 2>&1 || die "audit mode requires the dev-lifecycle command"
 }
 
 # Database routing comes only from the generated env files. A caller's
@@ -120,6 +126,24 @@ check_home_layout() {
   elif [[ -n "$AUDIT_RUN" ]]; then
     die "refusing $STATE: an audit run's home is $CPLP_ROOT/<8 lowercase hex>"
   fi
+}
+
+# An audit home is a real directory (not a symlink), a direct child of
+# ~/.cplp named by 8 lowercase hex, with the marker and a run.json naming
+# this run. Checked before anything in it is stopped or deleted.
+require_audit_home() {
+  local home="$1" run="$2"
+  [[ "$home" == /* && "/$home/" != */./* && "/$home/" != */../* ]] || die "refusing audit home $home: not a plain absolute path"
+  [[ "$(dirname "$home")" == "$CPLP_ROOT" && "$(basename "$home")" =~ ^[0-9a-f]{8}$ ]] ||
+    die "refusing audit home $home: not $CPLP_ROOT/<8 lowercase hex>"
+  [[ -d "$home" && ! -L "$home" && "$(cd "$home" && pwd -P)" == "$home" ]] || die "refusing audit home $home: not a canonical directory"
+  [[ -f "$home/$STATE_MARKER" && ! -L "$home/$STATE_MARKER" ]] || die "refusing audit home $home: no $STATE_MARKER marker"
+  [[ -f "$home/run.json" && ! -L "$home/run.json" ]] || die "refusing audit home $home: no run.json"
+  python3 -I - "$home/run.json" "$run" "$home" <<'PY' || die "refusing audit home $home: its run.json does not name run $run and this home"
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+sys.exit(0 if data.get("run_id") == sys.argv[2] and data.get("home") == sys.argv[3] else 1)
+PY
 }
 
 # The home's run.json must name this audit run, this home and this checkout.
@@ -248,6 +272,11 @@ port_holder() {
   lsof -nP -t "-iTCP@127.0.0.1:$1" "-iTCP@[::1]:$1" -sTCP:LISTEN 2>/dev/null | head -1 || true
 }
 
+# A UDP socket bound to the port on loopback (Caddy's HTTP/3 uses UDP 8443).
+udp_port_holder() {
+  lsof -nP -t "-iUDP@127.0.0.1:$1" "-iUDP@[::1]:$1" 2>/dev/null | head -1 || true
+}
+
 # Fails when anything else already listens on a loopback port we need.
 require_free_port() {
   local holder; holder="$(port_holder "$1")"
@@ -292,15 +321,26 @@ conf_port() {
   sed -nE 's/^[[:space:]]*port[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$1" 2>/dev/null | tail -1
 }
 
+# The filesystem half of cluster identity, also run before initdb and pg_ctl:
+# the home and its pg directories are real, canonical directories.
+verify_cluster_paths() {
+  local dir
+  [[ -d "$STATE" && ! -L "$STATE" && "$(real_dir "$STATE")" == "$STATE" ]] || die "cluster identity: $STATE is not a canonical directory"
+  [[ -f "$STATE/$STATE_MARKER" && ! -L "$STATE/$STATE_MARKER" ]] || die "cluster identity: $STATE has no $STATE_MARKER marker"
+  for dir in "$STATE/pg" "$STATE/pg/run" "$STATE/pg/data"; do
+    [[ ! -L "$dir" ]] || die "cluster identity: $dir is a symlink, not the canonical data directory"
+    [[ ! -e "$dir" || ( -d "$dir" && "$(real_dir "$dir")" == "$dir" ) ]] || die "cluster identity: $dir is not the canonical data directory"
+  done
+}
+
 # Cluster identity, stage 1: before any bootstrap DDL, prove the server on the
 # private socket is this home's own cluster. Reads files and asks the server
 # itself; never trusts a port or path from the environment.
 verify_cluster_stage1() {
   local data="$STATE/pg/data" pidfile pid pid_data pid_port command settings auto_port
-  [[ -d "$STATE" && ! -L "$STATE" && "$(real_dir "$STATE")" == "$STATE" ]] || die "cluster identity: $STATE is not a canonical directory"
-  [[ -f "$STATE/$STATE_MARKER" && ! -L "$STATE/$STATE_MARKER" ]] || die "cluster identity: $STATE has no $STATE_MARKER marker"
+  verify_cluster_paths
   check_home_layout
-  check_run_json
+  [[ -z "$AUDIT_RUN" ]] || require_audit_home "$STATE" "$AUDIT_RUN"
   [[ ! -L "$STATE/pg" && ! -L "$data" && -d "$data" && "$(real_dir "$data")" == "$data" ]] ||
     die "cluster identity: $data is not the canonical data directory (reached through a symlink?)"
   pidfile="$data/postmaster.pid"

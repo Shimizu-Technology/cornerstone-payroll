@@ -7,7 +7,10 @@
 # (local_prod:synthetic:bootstrap). Writes repository-relative paths as JSON.
 #
 #   bin/rails runner spec/fixtures/seed_compat/trace_child.rb OUTPUT.json
+require_relative "isolation"
+
 output = ARGV.fetch(0)
+SeedCompatIsolation.verify!
 abort "trace: eager loading is on, so nothing would be traced" if Rails.application.config.eager_load
 
 connection = ActiveRecord::Base.connection

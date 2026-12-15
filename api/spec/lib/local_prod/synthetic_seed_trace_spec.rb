@@ -12,24 +12,22 @@ RSpec.describe "local-prod synthetic seed autoload trace" do
   let(:manifest) { LocalProd::FixtureManifest.load }
 
   def trace
-    name = DisposableSeedDatabases.name_for("trace")
     Dir.mktmpdir("synthetic-trace") do |dir|
       output = File.join(dir, "trace.json")
-      DisposableSeedDatabases.create!(name)
-      env = {
-        "HOME" => Dir.home, "PATH" => ENV.fetch("PATH"), "LANG" => ENV.fetch("LANG", "en_US.UTF-8"), "TMPDIR" => Dir.tmpdir,
-        "BUNDLE_GEMFILE" => Rails.root.join("Gemfile").to_s, "RAILS_ENV" => "test",
-        "TEST_DATABASE_URL" => DisposableSeedDatabases.url(name),
-        "LP_CLERK_STAFF_USER_ID" => "user_traceonly", "LP_TENANT_ORIGIN_SUFFIX" => ".cornerstone.localhost:8443"
-      }
-      env["RBENV_VERSION"] = ENV["RBENV_VERSION"] if ENV["RBENV_VERSION"]
-      stdout, stderr, status = Open3.capture3(env, "bin/rails", "runner", "spec/fixtures/seed_compat/trace_child.rb", output,
-        chdir: Rails.root.to_s, unsetenv_others: true)
-      raise "trace failed:\n#{stdout.lines.last(20).join}\n#{stderr.lines.grep_v(/\A\s+from /).last(15).join}" unless status.success?
+      DisposableSeedDatabases.with_databases("trace") do |created|
+        name = created.fetch("trace")
+        target = DisposableSeedDatabases.server
+        env = DisposableSeedDatabases.child_env(
+          "RAILS_ENV" => "test", "TEST_DATABASE_URL" => DisposableSeedDatabases.url(name),
+          "SEED_COMPAT_TARGET" => [ name, target[:host], target[:port] ].join("|"),
+          "LP_CLERK_STAFF_USER_ID" => "user_traceonly", "LP_TENANT_ORIGIN_SUFFIX" => ".cornerstone.localhost:8443"
+        )
+        stdout, stderr, status = Open3.capture3(env, "bin/rails", "runner", "spec/fixtures/seed_compat/trace_child.rb", output,
+          chdir: Rails.root.to_s, unsetenv_others: true)
+        raise "trace failed:\n#{stdout.lines.last(20).join}\n#{stderr.lines.grep_v(/\A\s+from /).last(15).join}" unless status.success?
 
-      [ JSON.parse(File.read(output)).fetch("loaded"), stdout ]
-    ensure
-      DisposableSeedDatabases.drop!(name)
+        [ JSON.parse(File.read(output)).fetch("loaded"), stdout ]
+      end
     end
   end
 

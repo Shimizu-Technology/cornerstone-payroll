@@ -18,10 +18,13 @@ VIEW_AS_READY_VALUE="${LOCAL_PROD_VIEW_AS_READY:-true}"
 DEMO_EMAIL_ALLOWLIST_VALUE="${LOCAL_PROD_DEMO_EMAIL_ALLOWLIST:-demo.client+clerk_test@example.com,demo.employee+clerk_test@example.com,demo.manager+clerk_test@example.com,demo.viewer+clerk_test@example.com}"
 [[ "$DEMO_EMAIL_ALLOWLIST_VALUE" != *"'"* && "$DEMO_EMAIL_ALLOWLIST_VALUE" != *$'\n'* ]] || die "LOCAL_PROD_DEMO_EMAIL_ALLOWLIST must not contain single quotes or newlines"
 
-# Inert Clerk settings for LOCAL_PROD_CLERK_MODE=stub: they pass local mode's
-# format checks and name no real instance (base64 of local-prod-stub.clerk.accounts.dev$).
+# Inert Clerk settings for LOCAL_PROD_CLERK_MODE=stub. The publishable key
+# names clerk-stub.cornerstone.localhost (loopback, nothing listens there), so a
+# browser opening the stubbed sites never reaches Clerk. The issuer only passes
+# local mode's format check: LOCAL_CLERK_MODE=stub makes the API refuse every
+# Clerk host (LocalDeployment.outbound_allowed?).
 STUB_CLERK_ISSUER="https://local-prod-stub.clerk.accounts.dev"
-STUB_CLERK_PUBLISHABLE_KEY="pk_test_bG9jYWwtcHJvZC1zdHViLmNsZXJrLmFjY291bnRzLmRldiQ"
+STUB_CLERK_PUBLISHABLE_KEY="pk_test_Y2xlcmstc3R1Yi5jb3JuZXJzdG9uZS5sb2NhbGhvc3Qk"
 STUB_CLERK_SECRET_KEY="sk_test_localprodstubnotakey"
 
 on_exit() {
@@ -119,6 +122,7 @@ write_envs() {
       echo "CLERK_SECRET_KEY='$STUB_CLERK_SECRET_KEY'"
       echo "CLERK_PUBLISHABLE_KEY='$STUB_CLERK_PUBLISHABLE_KEY'"
       echo "CLERK_ISSUER='$STUB_CLERK_ISSUER'"
+      echo "LOCAL_CLERK_MODE='stub'"
     else
       grep -E '^(CLERK_SECRET_KEY|CLERK_PUBLISHABLE_KEY|CLERK_ISSUER)=' "$CLERK_ENV_FILE"
     fi
@@ -188,7 +192,8 @@ PY
   preflight_ports
 }
 
-# Every mirror port is free on loopback, or held by this home's own service.
+# Every mirror port is free on loopback, or held by this home's own service:
+# TCP for all six, and UDP 8443 (Caddy's HTTP/3).
 preflight_ports() {
   local entry port service holder
   for entry in "$PG_PORT:postgres" "$REDIS_PORT:redis" "$HTTPS_PORT:caddy" "$CADDY_ADMIN_PORT:caddy" "$STAFF_PORT:staff" "$EMPLOYEE_PORT:employee"; do
@@ -197,6 +202,9 @@ preflight_ports() {
     [[ -z "$holder" || "$holder" == "$(service_pid "$service")" ]] ||
       die "port $port ($service) is in use by pid $holder, not this mirror's $service: another local-prod may be running; stop it or wait"
   done
+  holder="$(udp_port_holder "$HTTPS_PORT")"
+  [[ -z "$holder" || "$holder" == "$(service_pid caddy)" ]] ||
+    die "UDP port $HTTPS_PORT (caddy HTTP/3) is in use by pid $holder: another local-prod may be running; stop it or wait"
 }
 
 # The running processes' settings depend on the RLS phase, so these are
@@ -230,6 +238,7 @@ write_process_envs() {
 # Starts the private cluster only. Roles and the database come after stage 1.
 start_postgres() {
   local data="$STATE/pg/data"
+  verify_cluster_paths
   if [[ ! -f "$data/PG_VERSION" ]]; then
     log "creating the private PostgreSQL 16 cluster in $data (port $PG_PORT)"
     # The bootstrap superuser reaches the cluster only through the private

@@ -4,6 +4,7 @@
 # first seed runs; one mismatch stops the run with nothing written.
 #
 # <kind> <sha256 or -> <repository-relative path, or fixture key>
+# Which files changed: cd api && bundle exec rails local_prod:synthetic:check
 # After a reviewed change to a listed file: cd api && bundle exec rails local_prod:synthetic:relock
 # The development-only customer bootstrap in api/db/seeds.rb is never listed.
 
@@ -35,9 +36,10 @@ data f56e45c11014bb7b02532fb6322215bc7d644c373100413bee281498bb1a0c4d api/app/se
 # Run by local_prod:synthetic:bootstrap.
 bootstrap 91db3ce191917da20ec25a2168275195f4de587794de03a5f57b930fb35ce8fe ops/local-prod/bootstrap.rb
 
-# The Employee App Terms and Privacy Notice bootstrap records as a draft.
+# The Employee App Terms and Privacy Notice bootstrap records as a draft: the
+# pair web/deploy/employee/_redirects serves at /terms and /privacy.
 terms c235c0bdad9ecf3736cdb1b0cdfb85c7a70538e0434983c3846c493b15f670c8 web/deploy/employee/legal/employee-terms-2026-12-11.html
-terms e2d6ac927351e398e9987d82d23093d3ab22e520c8f7414003f9a9b306a12f3d web/deploy/employee/legal/employee-privacy-2026-12-11.html
+terms a387d7696e62994a940a160d5ea1826595d1ee2c4f41180064289c4b1387cef8 web/deploy/employee/legal/employee-privacy-2026-12-15.html
 
 # Employee-app employers (demo fixture keys) whose readiness smoke.sh checks.
 employer - harbor-finch-kitchen

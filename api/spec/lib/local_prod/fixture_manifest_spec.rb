@@ -75,6 +75,51 @@ RSpec.describe LocalProd::FixtureManifest do
     end
   end
 
+  def append_and_relock(root, path, code)
+    seed = root.join(path)
+    seed.write("#{seed.read}#{code}\n")
+    lock = root.join(described_class::LOCK_PATH)
+    lock.write(described_class.new(repo_root: root, text: lock.read).relocked_text(lock.read))
+  end
+
+  {
+    "Kernel.load" => 'Kernel.load(Rails.root.join("db/seeds/unlisted_fixture.rb"))',
+    "a second statement on the same line" => 'puts "seeding"; load Rails.root.join("db/seeds/unlisted_fixture.rb")',
+    "a conditional require_relative" => 'require_relative "unlisted_fixture" if Rails.env.production?',
+    "::Kernel.require inside a block" => '[ 1 ].each { ::Kernel.require Rails.root.join("db/seeds/unlisted_fixture").to_s }',
+    "an indirect send(:load)" => 'send(:load, "db/seeds/legacy_tax_tables.rb")',
+    "a computed path" => 'load Rails.root.join("db", "seeds", "unlisted_fixture.rb")',
+    "a suffix expression on a listed path" => 'load Rails.root.join("db/seeds/legacy_tax_tables.rb").to_s.sub("legacy_tax_tables", "unlisted_fixture")',
+    "an interpolated path" => 'name = "unlisted"; require_relative "#{name}_fixture"'
+  }.each do |form, code|
+    it "stops before any seed for #{form} of an unlisted file, even after relocking" do
+      Dir.mktmpdir("fixture-manifest") do |dir|
+        root = copied_root(dir)
+        append_and_relock(root, "api/db/seeds/information_return_thresholds.rb", code)
+        runner = seed_runner(root)
+
+        expect(Kernel).not_to receive(:load)
+        expect { runner.run! }.to raise_error(described_class::Refused, /doesn't list|can't resolve|indirectly|may not use/)
+      end
+    end
+  end
+
+  it "allows library requires and listed files only" do
+    Dir.mktmpdir("fixture-manifest") do |dir|
+      root = copied_root(dir)
+      append_and_relock(root, "api/db/seeds/legacy_tax_tables.rb", 'require "bigdecimal/util"' + "\n" +
+        'require Rails.root.join("db/migrate/support/guam_ccpwr_schedule_seeds")')
+      expect { described_class.load(repo_root: root).verify! }.not_to raise_error
+    end
+  end
+
+  it "pins the terms and privacy pair the employee site serves at /terms and /privacy" do
+    redirects = repo_root.join("web/deploy/employee/_redirects").read
+    served = %w[/terms /privacy].map { |route| redirects[%r{^#{route}\s+/legal/(\S+)\s+200$}, 1] }
+    expect(served).to all(be_present)
+    expect(manifest.terms.map { |entry| File.basename(entry.path) }).to match_array(served)
+  end
+
   it "refuses a seed file that loads something the check can't resolve" do
     Dir.mktmpdir("fixture-manifest") do |dir|
       root = copied_root(dir)

@@ -38,21 +38,30 @@ RSpec.describe "db/seeds.rb extraction compatibility" do
 
   def git_blob_id(content) = Digest::SHA1.hexdigest("blob #{content.bytesize}\0#{content}")
 
-  # Runs child.rb for both seeds in fresh databases, in parallel, then drops them.
+  # Runs child.rb for both seeds in fresh databases, in parallel. Only the
+  # databases this run created are dropped (DisposableSeedDatabases).
   def run_pair(rails_env, settings)
     Dir.mktmpdir("seed-compat") do |dir|
       variants = { "old" => old_seed, "new" => new_seed }
-      names = variants.keys.to_h { |variant| [ variant, DisposableSeedDatabases.name_for(variant) ] }
-      begin
-        names.each_value { |name| DisposableSeedDatabases.create!(name) }
+      names = nil
+      results = DisposableSeedDatabases.with_databases(*variants.keys) do |created|
+        names = created
         threads = variants.map do |variant, seed|
-          Thread.new { [ variant, run_child(rails_env, settings, names.fetch(variant), seed, dir, variant) ] }
+          Thread.new { [ variant, run_child(rails_env, settings, created.fetch(variant), seed, dir, variant) ] }
         end
-        threads.map(&:value).to_h
-      ensure
-        names.each_value { |name| DisposableSeedDatabases.drop!(name) }
-        names.each_value { |name| expect(DisposableSeedDatabases.exists?(name)).to be(false) }
+        # Every child finishes before cleanup drops its database, even when one fails.
+        outcomes = threads.map do |thread|
+          thread.value
+        rescue StandardError => e
+          e
+        end
+        failure = outcomes.find { |outcome| outcome.is_a?(StandardError) }
+        raise failure if failure
+
+        outcomes.to_h
       end
+      names.each_value { |name| expect(DisposableSeedDatabases.exists?(name)).to be(false) }
+      results
     end
   end
 
@@ -60,14 +69,14 @@ RSpec.describe "db/seeds.rb extraction compatibility" do
     output = File.join(dir, "#{variant}.json")
     outbound = File.join(dir, "#{variant}-outbound.log")
     File.write(outbound, "")
-    env = {
-      "HOME" => Dir.home, "PATH" => ENV.fetch("PATH"), "LANG" => ENV.fetch("LANG", "en_US.UTF-8"), "TMPDIR" => Dir.tmpdir,
-      "BUNDLE_GEMFILE" => Rails.root.join("Gemfile").to_s, "RAILS_ENV" => rails_env,
+    target = DisposableSeedDatabases.server
+    env = DisposableSeedDatabases.child_env(settings.merge(
+      "RAILS_ENV" => rails_env,
       "RUBYOPT" => "-r#{fixtures.join('outbound_guard.rb')}", "SEED_COMPAT_OUTBOUND_LOG" => outbound,
+      "SEED_COMPAT_TARGET" => [ database, target[:host], target[:port] ].join("|"),
       (rails_env == "test" ? "TEST_DATABASE_URL" : "DATABASE_URL") => DisposableSeedDatabases.url(database)
-    }
-    env["RBENV_VERSION"] = ENV["RBENV_VERSION"] if ENV["RBENV_VERSION"]
-    stdout, stderr, status = Open3.capture3(env.merge(settings), "bin/rails", "runner", fixtures.join("child.rb").to_s, seed.to_s, output,
+    ))
+    stdout, stderr, status = Open3.capture3(env, "bin/rails", "runner", fixtures.join("child.rb").to_s, seed.to_s, output,
       chdir: Rails.root.to_s, unsetenv_others: true)
     raise "#{variant} seed in #{rails_env} failed:\n#{stdout.lines.last(20).join}\n#{stderr.lines.grep_v(/\A\s+from /).last(15).join}" unless status.success?
 
@@ -92,6 +101,9 @@ RSpec.describe "db/seeds.rb extraction compatibility" do
 
       [ old, new ].each do |result|
         expect(result).to include("rails_env" => rails_env, "deployment_env" => settings["DEPLOYMENT_ENV"])
+        # Every resolved configuration was the disposable database, checked before connecting.
+        expect(result.dig("isolation", "target")).to eq(result.fetch("database"))
+        expect(result.dig("isolation", "configs")).to eq(rails_env == "production" ? %w[primary cache queue cable] : %w[primary])
         # Only the child's own probe of the guard was refused; nothing else left the machine.
         expect(result.fetch("guard_probe")).to eq("refused")
         expect(result.fetch("outbound")).to eq([ "Addrinfo.getaddrinfo seedcompat-guard-probe.invalid" ])

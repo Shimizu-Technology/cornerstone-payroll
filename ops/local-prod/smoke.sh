@@ -39,6 +39,18 @@ expect_status "employee address serves the employee app" 200 "$tenant/"
 expect_header "employee address is never cached" "$tenant/" '^cache-control: no-store'
 expect_header "employee address sends the enforcing CSP" "$tenant/" "^content-security-policy: .*employee-api\\.cornerstone\\.localhost:8443"
 expect_body "employee address serves the draft terms page" "$tenant/terms" "<title>Employee App Terms of Use" 'id="root"'
+# /terms and /privacy serve exactly the pair fixtures.lock pins and bootstrap records.
+for legal in terms privacy; do
+  pinned="$(awk -v name="employee-$legal-" '$1 == "terms" && index($3, name) {print $3}' "$LP_DIR/fixtures.lock")"
+  served="$(fetch "$tenant/$legal" | shasum -a 256 | cut -d' ' -f1 || true)"
+  if [[ -n "$pinned" && "$served" == "$(shasum -a 256 "$REPO_DIR/$pinned" | cut -d' ' -f1)" ]]; then
+    pass "/$legal serves the pinned $(basename "$pinned")"
+  else
+    fail "/$legal serves the pinned ${pinned:-legal file}" "the served page differs from fixtures.lock"
+  fi
+done
+expect_status "a missing build asset is a real 404 (staff)" 404 "$STAFF_ORIGIN/assets/local-prod-smoke-missing.js"
+expect_status "a missing build asset is a real 404 (employee)" 404 "$tenant/assets/local-prod-smoke-missing.js"
 expect_status "the build's _headers file is not served" 404 "$tenant/_headers"
 expect_status "the build stamp is not served" 404 "$STAFF_ORIGIN/.built-from"
 expect_status "staff API is up" 200 "$API_ORIGIN/up"
@@ -50,6 +62,7 @@ expect_status "employee API has no payroll routes" 404 "$EMPLOYEE_API_ORIGIN/api
 expect_status "employee API has no Cable" 404 "$EMPLOYEE_API_ORIGIN/cable"
 
 echo "== Database (rls:status as staff web)"
+if (verify_cluster_identity) >/dev/null 2>&1; then pass "cluster identity: 127.0.0.1:55432 is this mirror's own database"; else fail "cluster identity" "verify_cluster_identity refused"; fi
 phase="$(cat "$STATE/phase" 2>/dev/null || echo unknown)"
 report="$(cd "$API_DIR" && with_env "$ENVS/staff.env" bundle exec rails rls:status 2>/dev/null | sed -n '/^{/,$p' || true)"
 if verdicts="$(python3 -I - "$report" "$phase" <<'PY'

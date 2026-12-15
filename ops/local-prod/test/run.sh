@@ -97,9 +97,15 @@ fake_repo() {
   cat >"$lp/up.sh" <<'UP'
 #!/usr/bin/env bash
 source "$(dirname "$0")/lib.sh"
-printf 'home=%s run=%s clerk=%s fd9=%s\n' "$LOCAL_PROD_HOME" "$LOCAL_PROD_AUDIT_RUN" "$LOCAL_PROD_CLERK_MODE" \
-  "$([[ -e /dev/fd/9 ]] && echo open || echo closed)" >>"$FAKE_UP_LOG"
+printf 'home=%s run=%s clerk=%s fd9=%s current=%s\n' "$LOCAL_PROD_HOME" "$LOCAL_PROD_AUDIT_RUN" "$LOCAL_PROD_CLERK_MODE" \
+  "$([[ -e /dev/fd/9 ]] && echo open || echo closed)" "$(grep -o '"status": "[a-z]*"' "$CPLP_ROOT/current.json")" >>"$FAKE_UP_LOG"
 check_run_json
+if [[ -n "${FAKE_UP_SLEEP:-}" ]]; then
+  echo $$ >"$FAKE_UP_LOG.pid"
+  sleep "$FAKE_UP_SLEEP" &
+  trap 'kill $! 2>/dev/null; exit 143' TERM
+  wait $!
+fi
 mkdir -p "$STATE/pg"
 if [[ "${FAKE_UP_FAIL:-}" == 1 ]]; then date >"$STATE/FAILED"; exit 1; fi
 UP
@@ -107,7 +113,7 @@ UP
   git -C "$repo" init -q
   git -C "$repo" -c user.email=test@example.com -c user.name=test add -A
   git -C "$repo" -c user.email=test@example.com -c user.name=test commit -qm fixture
-  export FAKE_UP_LOG="$T/up.log"
+  export FAKE_UP_LOG="$T/up.log" DEV_LIFECYCLE_SESSION=test-session
   AUDIT="$lp/audit.sh"
 }
 
@@ -210,12 +216,13 @@ test_stage1_refuses_missing_and_mismatched_run_json() {
   prepare_home
   fake_cluster
   AUDIT_RUN=run-1
-  expect_refusal "run.json is missing" stage1_then_ddl
+  expect_refusal "no run.json" stage1_then_ddl
   write_run_json run-2
-  expect_refusal "does not name this run" stage1_then_ddl
-  write_run_json run-1 0000000000000000000000000000000000000000
-  expect_refusal "does not name this run" stage1_then_ddl
+  expect_refusal "does not name run run-1" stage1_then_ddl
   assert_no_ddl
+  # up.sh also requires run.json's SHA to be this checkout's.
+  write_run_json run-1 0000000000000000000000000000000000000000
+  expect_refusal "does not name this run, home and SHA" check_run_json
 }
 
 test_stage1_refuses_a_data_directory_through_a_symlink() {
@@ -391,6 +398,42 @@ test_caddy_listeners_are_loopback_only() {
   expect_refusal "caddy listens on 100.94.1.2:8443 (UDP)" check_caddy_listeners
 }
 
+test_audit_mode_requires_clerk_stub_and_a_lifecycle_session() {
+  expect_refusal "audit mode requires LOCAL_PROD_CLERK_MODE=stub" \
+    env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" DEV_LIFECYCLE_SESSION=s bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
+  expect_refusal "audit mode requires DEV_LIFECYCLE_SESSION" \
+    env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" LOCAL_PROD_CLERK_MODE=stub bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
+}
+
+test_symlinked_data_directory_is_refused_before_initdb_or_pg_ctl() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  mkdir -p "$T/elsewhere"
+  rm -rf "$STATE/pg"
+  ln -s "$T/elsewhere" "$STATE/pg"
+  expect_refusal "is a symlink, not the canonical data directory" start_postgres
+  assert_not_contains "$(stub_log)" "initdb"
+  assert_not_contains "$(stub_log)" "pg_ctl"
+}
+
+test_preflight_refuses_a_udp_8443_listener() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  echo 5151 >"$STUB_DIR/udp.8443"
+  expect_refusal "UDP port 8443 (caddy HTTP/3) is in use by pid 5151" preflight_target
+}
+
+test_clerk_stub_settings_keep_browsers_and_the_api_off_clerk() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  local env_file key host
+  env_file="$(cat "$ENVS/common.env")"
+  assert_contains "$env_file" "LOCAL_CLERK_MODE='stub'"
+  key="$(sed -n "s/^CLERK_PUBLISHABLE_KEY='pk_test_\(.*\)'$/\1/p" "$ENVS/common.env")"
+  host="$(python3 -I -c 'import base64,sys; s=sys.argv[1]; print(base64.b64decode(s + "=" * (-len(s) % 4)).decode())' "$key")"
+  [[ "$host" == *.localhost\$ ]] || fail "the stub publishable key names $host, not a .localhost host"
+}
+
 # -- audit.sh ------------------------------------------------------------------
 
 test_audit_start_reset_abort() {
@@ -403,7 +446,8 @@ test_audit_start_reset_abort() {
   sha="$(git -C "$T/repo" rev-parse HEAD)"
   [[ "$(basename "$home")" =~ ^[0-9a-f]{8}$ && "$(dirname "$home")" == "$HOME/.cplp" ]] || fail "unexpected home $home"
   assert_contains "$(cat "$home/run.json")" "\"sha\": \"$sha\""
-  assert_contains "$(cat "$FAKE_UP_LOG")" "home=$home run=$run_id clerk=stub fd9=closed"
+  assert_contains "$(cat "$FAKE_UP_LOG")" "home=$home run=$run_id clerk=stub fd9=closed current=\"status\": \"starting\""
+  assert_contains "$(cat "$current")" '"status": "up"'
   expect_refusal "is in progress" "$AUDIT" start
 
   "$AUDIT" reset >/dev/null 2>&1 || fail "reset failed"
@@ -435,16 +479,149 @@ test_audit_two_starts_one_refuses() {
   assert_no_file "$HOME/.cplp/current.json"
 }
 
-test_audit_breaks_a_stale_lock_only_when_no_mirror_runs() {
+test_audit_never_breaks_a_held_lock_with_an_unwritten_record() {
   fake_repo
-  # The recorded holder (pid 999999) is gone, but an inheritor still holds it.
+  # Another process holds the lock but hasn't written its pid yet.
   hold_lock 999999
+  : >"$HOME/.cplp/audit.lock"
+  local inode
+  inode="$(ls -i "$HOME/.cplp/audit.lock" | awk '{print $1}')"
+  expect_refusal "does not confirm; refusing rather than breaking it" "$AUDIT" abort
+  expect_refusal "does not confirm; refusing rather than breaking it" "$AUDIT" start
+  [[ "$(ls -i "$HOME/.cplp/audit.lock" | awk '{print $1}')" == "$inode" ]] || fail "the lock file was replaced"
+  assert_no_file "$HOME/.cplp/current.json"
+}
+
+test_audit_takes_over_a_stale_lock_only_when_no_mirror_runs() {
+  fake_repo
+  # An audit.sh that died: its record remains, nobody holds the lock.
+  mkdir -p "$HOME/.cplp"
+  printf 'pid=999999\ncommand=start\n' >"$HOME/.cplp/audit.lock"
+  local inode
+  inode="$(ls -i "$HOME/.cplp/audit.lock" | awk '{print $1}')"
   echo 4242 >"$STUB_DIR/port.55432"
-  expect_refusal "a mirror is still running" "$AUDIT" start
+  expect_refusal "stale lock (pid 999999 is gone) and a mirror is still running" "$AUDIT" start
   rm "$STUB_DIR/port.55432"
-  "$AUDIT" start >/dev/null 2>&1 || fail "stale-lock recovery failed: $("$AUDIT" start 2>&1)"
+  local out
+  out="$("$AUDIT" start 2>&1)" || fail "stale-lock takeover failed: $out"
+  assert_contains "$out" "taking over a stale lock (pid 999999 is gone)"
   assert_file "$HOME/.cplp/current.json"
-  compgen -G "$HOME/.cplp/audit.lock.stale-*" >/dev/null || fail "the stale lock was not moved aside"
+  [[ "$(ls -i "$HOME/.cplp/audit.lock" | awk '{print $1}')" == "$inode" ]] || fail "the lock file was replaced"
+}
+
+test_audit_overlapping_starts_one_wins() {
+  fake_repo
+  export FAKE_UP_SLEEP=2
+  "$AUDIT" start >"$T/first.out" 2>&1 &
+  local first=$!
+  "$AUDIT" start >"$T/second.out" 2>&1 &
+  local second=$!
+  local first_status=0 second_status=0
+  wait "$first" || first_status=$?
+  wait "$second" || second_status=$?
+  ((first_status == 0 && second_status != 0 || first_status != 0 && second_status == 0)) ||
+    fail "expected exactly one start to succeed ($first_status, $second_status): $(cat "$T/first.out" "$T/second.out")"
+  assert_contains "$(cat "$T/first.out" "$T/second.out")" "holds $HOME/.cplp/audit.lock"
+  [[ "$(grep -c '^home=' "$FAKE_UP_LOG")" == 1 ]] || fail "up.sh ran more than once"
+}
+
+# current.json naming a home that isn't a verified ~/.cplp/<8 hex> with a
+# matching run.json: abort refuses and deletes nothing.
+plant_current() {
+  local home="$1" run="20261216T000000Z-abcdef01"
+  mkdir -p "$HOME/.cplp"
+  python3 -I -c 'import json,sys; json.dump({"run_id": sys.argv[2], "home": sys.argv[3], "sha": "x", "status": "up"}, open(sys.argv[1], "w"))' \
+    "$HOME/.cplp/current.json" "$run" "$home"
+  echo "$run"
+}
+
+marked_dir() {
+  mkdir -p "$1"
+  echo marker >"$1/.cornerstone-local-prod"
+  [[ -z "${2:-}" ]] || python3 -I -c 'import json,sys; json.dump({"run_id": sys.argv[2], "home": sys.argv[3]}, open(sys.argv[1] + "/run.json", "w"))' "$1" "$2" "$1"
+}
+
+test_audit_abort_refuses_anything_but_a_verified_audit_home() {
+  fake_repo
+  local run victim
+  # A marked sibling outside ~/.cplp.
+  victim="$HOME/other/abcdef01"
+  run="$(plant_current "$victim")"
+  marked_dir "$victim" "$run"
+  expect_refusal "not $HOME/.cplp/<8 lowercase hex>" "$AUDIT" abort
+  assert_file "$victim/.cornerstone-local-prod"
+  # A path through ..
+  run="$(plant_current "$HOME/.cplp/../other/abcdef01")"
+  expect_refusal "not a plain absolute path" "$AUDIT" abort
+  assert_file "$victim/.cornerstone-local-prod"
+  # A symlinked home pointing at the sibling.
+  ln -s "$victim" "$HOME/.cplp/abcdef01"
+  run="$(plant_current "$HOME/.cplp/abcdef01")"
+  expect_refusal "not a canonical directory" "$AUDIT" abort
+  assert_file "$victim/.cornerstone-local-prod"
+  rm "$HOME/.cplp/abcdef01"
+  # A real ~/.cplp home without run.json, and one whose run.json names another run.
+  marked_dir "$HOME/.cplp/abcdef01"
+  run="$(plant_current "$HOME/.cplp/abcdef01")"
+  expect_refusal "no run.json" "$AUDIT" abort
+  marked_dir "$HOME/.cplp/abcdef01" "20261216T000000Z-00000000"
+  expect_refusal "does not name run $run" "$AUDIT" abort
+  assert_file "$HOME/.cplp/abcdef01/.cornerstone-local-prod"
+  assert_file "$HOME/.cplp/current.json"
+}
+
+test_down_in_audit_mode_refuses_a_home_outside_cplp() {
+  fake_repo
+  marked_dir "$HOME/other/abcdef01" "run-1"
+  expect_refusal "an audit run's home is" env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/other/abcdef01" "$T/repo/ops/local-prod/down.sh" --purge
+  expect_refusal "an audit run's home is" env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/other/abcdef01" "$T/repo/ops/local-prod/down.sh"
+  expect_refusal "must not contain . or .. segments" env LOCAL_PROD_HOME="$HOME/.cplp/../other/abcdef01" "$T/repo/ops/local-prod/down.sh" --purge
+  assert_file "$HOME/other/abcdef01/.cornerstone-local-prod"
+}
+
+test_audit_reset_validates_before_purging() {
+  fake_repo
+  "$AUDIT" start >/dev/null 2>&1 || fail "start failed"
+  local home
+  home="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["home"])' "$HOME/.cplp/current.json")"
+  echo "# change" >>"$T/repo/ops/local-prod/down.sh"
+  expect_refusal "uncommitted changes" "$AUDIT" reset
+  assert_file "$home/run.json"
+  git -C "$T/repo" checkout -q -- ops/local-prod/down.sh
+  expect_refusal "LOCAL_PROD_PG_BIN is refused for audit runs" env LOCAL_PROD_PG_BIN=/tmp/bin "$AUDIT" reset
+  expect_refusal "need DEV_LIFECYCLE_SESSION" env -u DEV_LIFECYCLE_SESSION "$AUDIT" reset
+  assert_file "$home/run.json"
+}
+
+test_audit_start_needs_a_lifecycle_session() {
+  fake_repo
+  unset DEV_LIFECYCLE_SESSION
+  expect_refusal "need DEV_LIFECYCLE_SESSION" "$AUDIT" start
+}
+
+test_an_interrupted_start_can_still_be_aborted() {
+  fake_repo
+  export FAKE_UP_SLEEP=30
+  "$AUDIT" start >/dev/null 2>&1 &
+  local runner=$!
+  for _ in {1..100}; do grep -q '"status": "starting"' "$HOME/.cplp/current.json" 2>/dev/null && break; sleep 0.1; done
+  assert_contains "$(cat "$HOME/.cplp/current.json")" '"status": "starting"'
+  kill "$runner" 2>/dev/null
+  wait "$runner" 2>/dev/null
+  # audit.sh stopped its up.sh before exiting.
+  local up_pid
+  up_pid="$(cat "$FAKE_UP_LOG.pid")"
+  ! kill -0 "$up_pid" 2>/dev/null || fail "up.sh ($up_pid) kept running after audit.sh was stopped"
+  unset FAKE_UP_SLEEP
+  local home
+  home="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["home"])' "$HOME/.cplp/current.json")"
+  # A command the killed audit.sh had just started may hold the lock for a
+  # moment; abort refuses until it exits, so retry briefly.
+  local aborted=false
+  for _ in {1..20}; do "$AUDIT" abort >/dev/null 2>&1 && { aborted=true; break; }; sleep 0.25; done
+  $aborted || fail "abort after an interrupted start failed: $("$AUDIT" abort 2>&1)"
+  assert_no_file "$home"
+  assert_no_file "$HOME/.cplp/current.json"
 }
 
 test_audit_refuses_an_uncommitted_checkout() {

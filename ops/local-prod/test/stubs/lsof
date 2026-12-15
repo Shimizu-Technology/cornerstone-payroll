@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# lsof stub: a loopback port's listener is $STUB_DIR/port.<port> (a pid);
+# lsof stub: a loopback port's listener is $STUB_DIR/port.<port> (a pid; UDP:
+# udp.<port>);
 # Caddy's own listeners are $STUB_DIR/caddy.tcp and caddy.udp (lsof -Fn lines).
 # clean_env drops the test's variables but keeps HOME (the test's $T/home).
 STUB_DIR="${STUB_DIR:-$HOME/../stub}" STUB_LOG="${STUB_LOG:-$HOME/../stub.log}"
@@ -8,6 +9,9 @@ args=" $* "
 if [[ "$args" == *" -t "* && "$args" =~ -iTCP@127\.0\.0\.1:([0-9]+) ]]; then
   port="${BASH_REMATCH[1]}"
   [[ -f "$STUB_DIR/port.$port" ]] && cat "$STUB_DIR/port.$port"
+elif [[ "$args" == *" -t "* && "$args" =~ -iUDP@127\.0\.0\.1:([0-9]+) ]]; then
+  port="${BASH_REMATCH[1]}"
+  [[ -f "$STUB_DIR/udp.$port" ]] && cat "$STUB_DIR/udp.$port"
 elif [[ "$args" == *" -p "* && "$args" == *" -iTCP "* && "$args" == *" -Fn "* ]]; then
   [[ -f "$STUB_DIR/caddy.tcp" ]] && sed 's/^/n/' "$STUB_DIR/caddy.tcp"
 elif [[ "$args" == *" -p "* && "$args" == *" -iUDP "* ]]; then

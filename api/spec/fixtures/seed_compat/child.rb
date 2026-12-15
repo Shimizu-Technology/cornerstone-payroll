@@ -7,7 +7,10 @@
 #   bin/rails runner spec/fixtures/seed_compat/child.rb SEED_FILE OUTPUT.json
 #
 # SEED_FILE is the pinned pre-extraction db/seeds.rb or the current one.
+require_relative "isolation"
+
 seed_file, output = ARGV.fetch(0), ARGV.fetch(1)
+isolation = SeedCompatIsolation.verify!
 
 connection = ActiveRecord::Base.connection
 abort "seed compatibility: #{connection.current_database} is not a disposable seedcompat database" unless
@@ -73,6 +76,30 @@ def snapshot(tables)
   end
 end
 
+# Audit values with ids and times replaced, so two databases compare equal
+# only when their audit content does.
+def normalize_audit_value(key, value)
+  case value
+  when Hash then value.to_h { |name, item| [ name.to_s, normalize_audit_value(name.to_s, item) ] }.sort.to_h
+  when Array then value.map { |item| normalize_audit_value(key, item) }
+  else
+    if key.to_s == "id" || key.to_s.end_with?("_id", "_ids") then value.nil? ? nil : "<id>"
+    elsif key.to_s.end_with?("_at", "_on") || value.to_s.match?(/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/) then value.nil? ? nil : "<time>"
+    else value
+    end
+  end
+end
+
+# The audited record's natural key, for the business tables above.
+def audited_key(record_type, record_id)
+  model = TABLES.keys.find { |candidate| candidate.name == record_type }
+  return [ record_type, record_id.nil? ? nil : "<id>" ] unless model && record_id
+
+  key, foreign_keys = TABLES.fetch(model)
+  record = model.unscoped.find_by(id: record_id)
+  [ record_type, record && normalize(model, record, foreign_keys).values_at(*key) ]
+end
+
 def audit_rows
   TenantScope.as_system(reason: "Seed compatibility audit snapshot") do
     {
@@ -81,8 +108,8 @@ def audit_rows
           "field_name" => log.field_name, "old_value" => log.old_value, "new_value" => log.new_value, "ip_address" => log.ip_address&.to_s }
       end,
       "AuditLog" => AuditLog.unscoped.order(:id).map do |log|
-        { "action" => log.action, "record_type" => log.record_type, "event_category" => log.event_category,
-          "metadata_keys" => log.metadata.to_h.keys.sort }
+        { "action" => log.action, "auditable" => audited_key(log.record_type, log.record_id), "event_category" => log.event_category,
+          "subject_name" => log.subject_name, "actor_type" => log.actor_type, "metadata" => normalize_audit_value("metadata", log.metadata.to_h) }
       end
     }
   end
@@ -94,7 +121,8 @@ def run_seed(file)
   Rails.application.run_callbacks(:load_seed) { load file }
 end
 
-results = { "database" => connection.current_database, "rails_env" => Rails.env, "deployment_env" => ENV["DEPLOYMENT_ENV"] }
+results = { "database" => connection.current_database, "rails_env" => Rails.env, "deployment_env" => ENV["DEPLOYMENT_ENV"],
+            "isolation" => isolation }
 # Proves the outbound guard is active in this process: its one log line.
 results["guard_probe"] =
   begin

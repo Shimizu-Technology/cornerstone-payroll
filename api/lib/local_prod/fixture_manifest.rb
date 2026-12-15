@@ -2,6 +2,7 @@
 
 require "digest"
 require "pathname"
+require "prism"
 
 module LocalProd
   # The closed list of files allowed to run or supply data while the local
@@ -18,8 +19,11 @@ module LocalProd
   #   (not hashed; the autoload trace spec keeps the list closed);
   # - employer: demo fixture keys of the employee-app employers smoke checks.
   #
-  # verify! checks every hash before anything is seeded, then scans each seed
-  # file for load/require of paths under db/ that the manifest doesn't list.
+  # verify! checks every hash before anything is seeded, then parses each seed,
+  # seed-dep and bootstrap file with Prism and refuses any load, require or
+  # require_relative (including Kernel.load and the like, anywhere in the
+  # file) of a repository file the manifest doesn't list, any whose path
+  # isn't a literal, and any indirect or eval-style call.
   class FixtureManifest
     class Refused < StandardError; end
 
@@ -28,12 +32,12 @@ module LocalProd
     LOCK_PATH = "ops/local-prod/fixtures.lock"
     HASHED_KINDS = %w[seed seed-dep data bootstrap terms].freeze
     KINDS = (HASHED_KINDS + %w[code employer]).freeze
-    SCANNED_KINDS = %w[seed seed-dep].freeze
+    SCANNED_KINDS = %w[seed seed-dep bootstrap].freeze
     SHA256 = /\A[0-9a-f]{64}\z/
-    # A load/require statement (at the start of a line or after a semicolon).
-    LOAD_CALL = /(?:\A|;\s*)(load|require|require_relative)\b\s*\(?\s*(.*)\z/
-    ROOT_JOIN = /\ARails\.root\.join\(\s*(["'])([^"'\#]+)\1\s*\)/
-    STRING = /\A(["'])([^"'\#]+)\1/
+    LOADERS = %i[load require require_relative require_dependency autoload].freeze
+    # Ways to run code or reach a loader indirectly; none belongs in a seed file.
+    INDIRECT = %i[eval instance_eval class_eval module_eval instance_exec class_exec module_exec
+                  send public_send __send__ method binding system exec spawn].freeze
 
     def self.load(repo_root: Rails.root.parent)
       root = Pathname(repo_root)
@@ -66,25 +70,33 @@ module LocalProd
       self
     end
 
-    # The repository-relative path a load/require argument names, or nil for a
-    # library require. Raises for anything it can't resolve.
+    # The repository-relative path a loader call names, or nil for a library
+    # require (one that names no file in the repository). Raises for anything
+    # that isn't a literal path.
     def resolve_load(method, argument, from:)
-      argument = argument.strip
-      if (match = argument.match(ROOT_JOIN))
-        path = "api/#{match[2]}"
-      elsif (match = argument.match(STRING))
-        path = match[2]
-        if method == "require_relative"
-          path = Pathname(from).dirname.join(path).cleanpath.to_s
-        elsif !path.start_with?("db/", "./db/")
-          return nil
+      literal =
+        case argument
+        in Prism::StringNode then argument.unescaped
+        in Prism::CallNode[name: :join, receiver: Prism::CallNode[name: :root, receiver: Prism::ConstantReadNode[name: :Rails]]]
+          join = argument.arguments&.arguments
+          raise Refused, "#{from} calls #{method} with a Rails.root.join it can't resolve" unless join&.size == 1 && join.first.is_a?(Prism::StringNode)
+
+          return with_rb(method, "api/#{join.first.unescaped}")
         else
-          path = "api/#{path.delete_prefix('./')}"
+          raise Refused, "#{from} calls #{method} with an argument the manifest check can't resolve: #{argument&.slice.to_s[0, 80]}"
         end
-      else
-        raise Refused, "#{from} calls #{method} with an argument the manifest check can't resolve: #{argument[0, 80]}"
-      end
-      path.end_with?(".rb") || method == "load" ? path : "#{path}.rb"
+      return with_rb(method, Pathname(from).dirname.join(literal).cleanpath.to_s) if method == :require_relative
+      raise Refused, "#{from} calls #{method} with an absolute path" if literal.start_with?("/")
+
+      path = with_rb(method, "api/#{literal.delete_prefix('./')}")
+      return path if method == :load || literal.start_with?(".", "db/") || repo_root.join(path).exist? || repo_root.join("api/lib/#{literal}.rb").exist?
+
+      nil
+    end
+
+    # The hashed entries whose file no longer matches the lock (local_prod:synthetic:check).
+    def stale_entries
+      hashed.reject { |entry| repo_root.join(entry.path).file? && Digest::SHA256.file(repo_root.join(entry.path)).hexdigest == entry.sha256 }
     end
 
     # The lock with every hashed entry's current SHA-256 (local_prod:synthetic:relock).
@@ -135,16 +147,49 @@ module LocalProd
     end
 
     def scan!(entry)
-      file!(entry.path).each_line.with_index(1) do |line, number|
-        code = line.strip
-        next if code.start_with?("#")
-        next unless (match = code.match(LOAD_CALL))
+      result = Prism.parse(file!(entry.path).read)
+      raise Refused, "#{entry.path} does not parse" unless result.success?
 
-        path = resolve_load(match[1], match[2], from: entry.path)
-        next if path.nil? || listed?(path)
+      walk(result.value) { |node| check_node!(node, entry.path) }
+    end
 
-        raise Refused, "#{entry.path}:#{number} loads #{path}, which #{LOCK_PATH} doesn't list"
+    def walk(node, &block)
+      return unless node
+
+      yield node
+      node.compact_child_nodes.each { |child| walk(child, &block) }
+    end
+
+    def check_node!(node, path)
+      case node
+      when Prism::SymbolNode
+        name = node.unescaped.to_sym
+        raise Refused, "#{path}:#{node.location.start_line} refers to :#{name} indirectly" if LOADERS.include?(name) || INDIRECT.include?(name)
+      when Prism::CallNode
+        return unless kernel_receiver?(node.receiver)
+
+        line = node.location.start_line
+        raise Refused, "#{path}:#{line} calls #{node.name}, which a seed file may not use" if INDIRECT.include?(node.name)
+        return unless LOADERS.include?(node.name)
+        raise Refused, "#{path}:#{line} calls #{node.name}, which a seed file may not use" if %i[require_dependency autoload].include?(node.name)
+
+        target = resolve_load(node.name, node.arguments&.arguments&.first, from: path)
+        return if target.nil? || listed?(target)
+
+        raise Refused, "#{path}:#{line} loads #{target}, which #{LOCK_PATH} doesn't list"
       end
     end
+
+    # nil (self), Kernel, ::Kernel or Object: the receivers a loader is called on.
+    def kernel_receiver?(receiver)
+      case receiver
+      when nil then true
+      when Prism::ConstantReadNode then %i[Kernel Object].include?(receiver.name)
+      when Prism::ConstantPathNode then receiver.parent.nil? && %i[Kernel Object].include?(receiver.name)
+      else false
+      end
+    end
+
+    def with_rb(method, path) = path.end_with?(".rb") || method == :load ? path : "#{path}.rb"
   end
 end

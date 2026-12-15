@@ -23,7 +23,8 @@ BACKEND_TESTED_WEB_PATHS = frozenset({
     "web/src/lib/__fixtures__/draft-gross.json",
     # Hashed in ops/local-prod/fixtures.lock (api/spec/lib/local_prod/fixture_manifest_spec.rb).
     "web/deploy/employee/legal/employee-terms-2026-12-11.html",
-    "web/deploy/employee/legal/employee-privacy-2026-12-11.html",
+    "web/deploy/employee/legal/employee-privacy-2026-12-15.html",
+    "web/deploy/employee/_redirects",
 })
 
 # Dependency manifests, lockfiles, and audit configuration that gate blocking

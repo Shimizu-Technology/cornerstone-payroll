@@ -7,6 +7,7 @@ ops/local-prod/up.sh       # bring it up (safe to rerun; migrates and rebuilds w
 ops/local-prod/smoke.sh    # check it end to end
 ops/local-prod/down.sh     # stop everything; keeps the data
 ops/local-prod/down.sh --purge   # stop and delete all of its data
+ops/local-prod/maint.sh rls:status   # one owner maintenance task, identity-checked
 ops/local-prod/test/run.sh       # the scripts' own tests (stubbed; starts nothing)
 ```
 
@@ -74,10 +75,10 @@ Every app process gets complete URLs: `DATABASE_URL` (owner; cache, queue and ca
 
 `up.sh` never un-enforces a database. Asked for shadow on an enforced database, it stops with a message. To run in shadow, start from fresh data (`down.sh --purge`, then `LOCAL_PROD_RLS_PHASE=shadow up.sh`), or run `rls:disable` first.
 
-To rehearse a rollback, run any `rls:*` task with the maintenance environment:
+To rehearse a rollback, run any `rls:*` task through `maint.sh`, which checks cluster identity, prints the target and runs the task with `maint.env` in a clean environment. Never source the env files into your own shell.
 
 ```sh
-cd api && bash -c 'set -a; . ~/.local/share/cornerstone-local-prod/env/maint.env; set +a; bundle exec rails rls:status'
+ops/local-prod/maint.sh rls:status
 ```
 
 ### Data
