@@ -85,7 +85,13 @@ module Timekeeping
       case kind
       when :native
         worked = origin.wage_rate_hours.select { |entry| worked?(entry) }
-        return if worked.empty?
+        if worked.empty?
+          # An ancestor that lost the buckets its application recorded can't
+          # vouch for single-rate pay.
+          raise ArgumentError, MISSING if applied_worked_buckets?(origin)
+
+          return
+        end
         raise ArgumentError, CHANGED unless worked.all? { |entry| complete?(entry) } && unique_rates?(worked)
 
         worked
@@ -107,14 +113,18 @@ module Timekeeping
     # A single-rate Payroll time paycheck, an ordinary paycheck, or a
     # correction of one needs none.
     def requires_buckets?(item)
-      if item.hours_source_key == NativePayApply::SOURCE_KEY
-        application = NativeTimePayApplication.where(pay_period_id: item.pay_period_id).order(:id).last
-        line = application&.lines&.find { |row| row["employee_id"] == item.employee_id && row["outcome"].in?(%w[applied unchanged]) }
-        return Array(line&.dig("wage_rate_hours")).any? { |entry| worked?(entry) }
-      end
+      return applied_worked_buckets?(item) if item.hours_source_key == NativePayApply::SOURCE_KEY
       return false unless item.timekeeping_source == "correction_reference"
 
       trusted_source(item).present?
+    end
+
+    # The Payroll time application that paid this paycheck recorded worked
+    # rate buckets for it.
+    def applied_worked_buckets?(item)
+      application = NativeTimePayApplication.where(pay_period_id: item.pay_period_id).order(:id).last
+      line = application&.lines&.find { |row| row["employee_id"] == item.employee_id && row["outcome"].in?(%w[applied unchanged]) }
+      Array(line&.dig("wage_rate_hours")).any? { |entry| worked?(entry) }
     end
 
     # Where a correction copy's hours came from: [:native, paycheck],

@@ -751,6 +751,16 @@ RSpec.describe Timekeeping::NativePayApply do
       end
     end
 
+    it "holds an empty copy whose Payroll time origin lost the buckets its application recorded" do
+      kai, _january, item = applied_january!
+      TenantScope.with_company(company.id) do
+        item.update_columns(custom_columns_data: item.custom_columns_data.except("wage_rate_hours"))
+        copy = copy_of!(item.reload, period_start: Date.new(2027, 1, 16), employee: kai)
+        expect([ item.wage_rate_hours, copy.wage_rate_hours ]).to eq([ [], [] ])
+        expect { gross_only!(copy, kai) }.to raise_error(ArgumentError, /pay rates are missing/)
+      end
+    end
+
     it "holds a copy whose correction lineage runs out before reaching its source" do
       kai, _january, item = applied_january!
       TenantScope.with_company(company.id) do

@@ -144,5 +144,44 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
         expect(reconcile(item.reload)).to eq([ BigDecimal("111"), 0, [] ])
       end
     end
+
+    def copy_of!(origin, employee)
+      other = native_pay_period!(company, start_date: Date.new(2027, 1, 16), end_date: Date.new(2027, 1, 31),
+        pay_date: Date.new(2027, 2, 5))
+      other.payroll_items.create!(company_id: company.id, employee: employee, employment_type: "hourly",
+        pay_rate: origin.pay_rate, hours_worked: origin.hours_worked, overtime_hours: origin.overtime_hours,
+        wage_rate_hours: origin.wage_rate_hours, timekeeping_source: "correction_reference", financial_correction_origin_item: origin)
+    end
+
+    it "reports an empty copy whose Payroll time origin lost the buckets its application recorded" do
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
+      category_shifts!(kai, spanning_lines(dec_admin_last: "3", jan_admin_second: "3"))
+      period!(Date.new(2026, 12, 16), Date.new(2026, 12, 31), Date.new(2026, 12, 31))
+      january = native_pay_period!(company, start_date: Date.new(2027, 1, 1), end_date: Date.new(2027, 1, 15),
+        pay_date: Date.new(2027, 1, 20))
+      apply_native_time!(january, admin)
+      TenantScope.with_company(company.id) do
+        item = january.payroll_items.find_by!(employee_id: kai.id)
+        item.update_columns(custom_columns_data: item.custom_columns_data.except("wage_rate_hours"))
+        copy = copy_of!(item.reload, kai)
+        expect(reconcile(copy).last).to include("native_exact_pay_invalid")
+      end
+    end
+
+    it "passes a single-rate Payroll time paycheck and its copy, with no buckets on either side" do
+      ben, = aire_worker!("Ben", { "Flight Hours" => 20 })
+      category_shifts!(ben, [ [ Date.new(2027, 1, 2), "Flight Hours", "8" ] ])
+      january = period!(Date.new(2027, 1, 1), Date.new(2027, 1, 15), Date.new(2027, 1, 20))
+      apply_native_time!(january, admin)
+      TenantScope.with_company(company.id) do
+        item = gross_only!(january.payroll_items.find_by!(employee_id: ben.id), ben)
+        item.save!
+        expect(item.reload.wage_rate_hours).to be_empty
+        expect(reconcile(item)).to eq([ BigDecimal("160"), 0, [] ])
+        copy = copy_of!(item, ben)
+        expect(reconcile(copy).last).to be_empty
+        expect(gross_only!(copy, ben).gross_pay.to_d).to eq(160)
+      end
+    end
   end
 end
