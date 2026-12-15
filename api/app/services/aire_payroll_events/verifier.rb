@@ -40,6 +40,7 @@ module AirePayrollEvents
 
     def claim!
       AirePayrollEvent.transaction do
+        lock_company_for_fence!
         event = AirePayrollEvent.lock.includes(
           aire_payroll_calendar_period: [ :pay_period, :time_tracking_source ]
         ).find(@event_id)
@@ -82,6 +83,13 @@ module AirePayrollEvents
     end
 
     def mark_verified!(event, payload)
+      AirePayrollEvent.transaction do
+        lock_company_for_fence!
+        verify_locked!(event, payload)
+      end
+    end
+
+    def verify_locked!(event, payload)
       event.with_lock do
         next { event_id: event.id, status: "verified" } if event.verified?
 
@@ -107,6 +115,15 @@ module AirePayrollEvents
         event.aire_payroll_calendar_period.time_tracking_source.update!(last_synced_at: @now)
         { event_id: event.id, status: "verified" }
       end
+    end
+
+    # Organization and Company FOR SHARE before the event and fence locks, in
+    # both verification transactions, so verification serializes with a first
+    # begin_activation (Timekeeping::PeriodOwnershipFence.lock_company_for_external_write!).
+    def lock_company_for_fence!
+      company_id = AirePayrollEvent.joins(:aire_payroll_calendar_period).where(id: @event_id)
+        .pick("aire_payroll_calendar_periods.company_id")
+      Timekeeping::PeriodOwnershipFence.lock_company_for_external_write!(company_id) if company_id
     end
 
     # An event for a period native timekeeping now owns is stopped for good

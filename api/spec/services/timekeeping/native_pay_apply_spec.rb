@@ -370,6 +370,33 @@ RSpec.describe Timekeeping::NativePayApply do
     end
   end
 
+  describe "projection persistence under a native_active fence (p3.16)" do
+    include PeriodOwnershipFenceHelpers
+
+    # Wednesday December 16 is the date; its Sunday workweek starts December 13.
+    let(:effective_on) { Date.new(2026, 12, 16) }
+    let(:period) { native_pay_period!(company, start_date: effective_on, end_date: Date.new(2026, 12, 19), pay_date: Date.new(2026, 12, 24)) }
+
+    def native_record_dates
+      TenantScope.with_company(company.id) do
+        DailyTimeRecord.current.where(company_id: company.id, ledger_key: DailyTimeRecord::NATIVE_CLOCK_LEDGER_KEY).order(:work_date).pluck(:work_date)
+      end
+    end
+
+    before { shifts_for!(ana, [ Date.new(2026, 12, 14), Date.new(2026, 12, 15), effective_on, Date.new(2026, 12, 17) ]) }
+
+    it "without a fence, persists every approved day of the expanded workweek" do
+      project_native_time!(company, admin, period)
+      expect(native_record_dates).to eq([ Date.new(2026, 12, 14), Date.new(2026, 12, 15), effective_on, Date.new(2026, 12, 17) ])
+    end
+
+    it "reads the whole workweek but persists native records only for native-owned dates" do
+      force_fence!(company, admin, state: "native_active", effective_on: effective_on)
+      project_native_time!(company, admin, period)
+      expect(native_record_dates).to eq([ effective_on, Date.new(2026, 12, 17) ])
+    end
+  end
+
   describe "dark-merge fences" do
     before { shifts_for!(ana, week_days(NativeTimePayFixture::PERIOD_START)) }
 

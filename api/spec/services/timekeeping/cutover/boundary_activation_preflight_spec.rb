@@ -334,6 +334,13 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
           details: { state: fence.state, activation_generation: fence.activation_generation })
       end
 
+      # External writers take these locks before reading the fence, as with p3.16's real module.
+      def lock_company_for_external_write!(company_id)
+        organization_id = Company.where(id: company_id).pick(:organization_id)
+        OrganizationLock.acquire!(organization_id, mode: "FOR SHARE")
+        Company.lock("FOR SHARE").find(company_id)
+      end
+
       def native_period_block(pay_period:, kind: :close)
         native_block(company: pay_period.company_id, work_dates: [ pay_period.start_date, pay_period.end_date ], kind: kind)
       end

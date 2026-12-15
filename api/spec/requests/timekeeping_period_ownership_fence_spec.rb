@@ -198,8 +198,8 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
       begin_activation_for(aire_client)
       expect(response).to have_http_status(:created), response.body
       expect(fence_row(aire_client)).to have_attributes(state: "activating_native", time_tracking_source_id: aire_source.id)
-      # Every other step still needs Phone clock and cutoff controls on.
-      step("begin_rollback", target: aire_client, expected_generation: 1)
+      # Completing still needs Phone clock and cutoff controls on (aborting doesn't).
+      step("complete_activation", target: aire_client, expected_generation: 1)
       expect(response).to have_http_status(:not_found)
     end
 
@@ -242,10 +242,26 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
       expect(fence_row).to have_attributes(state: "activating_native", activation_generation: 1)
     end
 
-    it "keeps the interrupted activation closed when verification never completes, then rolls it back" do
+    it "keeps a source-bound activation interrupted when verification never arrives, then rolls it back" do
+      source = fence_source!(company)
       begin_activation
-      step("complete_activation", expected_generation: 1, external_fence_verification: nil)
-      expect(response).to have_http_status(:ok) # a company with no external source has nothing to verify on that side
+      expect(fence_row).to have_attributes(state: "activating_native", time_tracking_source_id: source.id)
+
+      request_id = SecureRandom.uuid
+      post "#{base}/complete_activation", params: { request_id: request_id, reason: "No proof yet", expected_generation: 1 }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body["code"]).to eq("external_proof_missing")
+      expect(response.headers).not_to have_key("X-Idempotent-Replay")
+      expect(fence_row.state).to eq("activating_native")
+
+      # Retrying the refused request replays the recorded refusal and says so.
+      post "#{base}/complete_activation", params: { request_id: request_id, reason: "No proof yet", expected_generation: 1 }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "external_proof_missing", "replayed" => true)
+      expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+      expect(fence_row.state).to eq("activating_native")
 
       step("begin_rollback", expected_generation: 1)
       expect(response).to have_http_status(:created), response.body
@@ -253,7 +269,53 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
       step("complete_rollback", expected_generation: 2)
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.fetch("fence")).to include("state" => "legacy_only", "activation_generation" => 2)
-      expect(response.parsed_body.fetch("external_release")).to include("direction" => "release_external", "native_writer_fenced" => true)
+      expect(response.parsed_body.fetch("external_release")).to include("direction" => "release_external", "native_writer_fenced" => true,
+        "activation_generation" => 2, "source_connection_uuid" => source.connection_uuid)
+    end
+
+    it "lets an operator abort an activation that never completed while Phone clock is off, and nothing else" do
+      begin_activation
+      TenantScope.with_company(company.id) do
+        key = Timekeeping::Cutoff::PARENT_KEY
+        ModuleSwitch.turn_off!(company, key, actor: org_admin, expected_id: ModuleSwitch.open_activation_id(company, key), reason: "Wording not approved yet")
+      end
+      step("complete_activation", expected_generation: 1)
+      expect(response).to have_http_status(:not_found)
+      get base, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok)
+
+      step("begin_rollback", expected_generation: 1)
+      expect(response).to have_http_status(:created), response.body
+      step("complete_rollback", expected_generation: 2)
+      expect(response).to have_http_status(:ok), response.body
+      expect(fence_row).to have_attributes(state: "legacy_only", activation_generation: 2)
+      # Back at legacy_only there is nothing left to abort.
+      get base, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "forwards a valid signed proof from the request body and completes the activation" do
+      source = fence_source!(company)
+      begin_activation
+      proof = external_fence_verification(fence_row, source)
+
+      step("complete_activation", expected_generation: 1, external_fence_verification: proof)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("fence")).to include("state" => "native_active", "external_fence_checksum" => proof["checksum"])
+      expect(fence_row.state).to eq("native_active")
+    end
+
+    it "builds a transition response from the transition's own snapshot, so the fence and release are one generation" do
+      begin_activation
+      step("complete_activation", expected_generation: 1)
+      step("begin_rollback", expected_generation: 1)
+      expect(Timekeeping::PeriodOwnershipFence::Presenter).not_to receive(:show)
+      step("complete_rollback", expected_generation: 2)
+      expect(response).to have_http_status(:ok), response.body
+      body = response.parsed_body
+      expect(body.dig("fence", "activation_generation")).to eq(2)
+      expect(body.dig("external_release", "activation_generation")).to eq(body.dig("fence", "activation_generation"))
+      expect(body.fetch("events").first).to include("event_type" => "rollback_completed")
     end
 
     it "refuses bad input with a stable code and a 422" do

@@ -45,18 +45,23 @@ module Timekeeping
       end
 
       # Completed shifts with an effective worked date on or after the date
-      # that no non-voided pay period covers. Native time can exist before any
+      # that no eligible pay period covers. Native time can exist before any
       # PayPeriod row does; releasing the external writer over it would let
       # both writers own those hours. Every worked date is checked, so an
       # overnight shift whose second day no period covers is counted even
-      # when its first day sits in a committed period.
+      # when its first day sits in a committed period. A covering period is
+      # one unclosed_native_period_ids already counts (native-owned, so an
+      # uncommitted one is counted there) or one that is committed: an
+      # uncommitted period that starts before the date (a boundary-spanning
+      # draft) is never coverage, since neither query would count its hours.
       def uncovered_native_shift_count(company_id, native_effective_on)
-        sql = ActiveRecord::Base.sanitize_sql_array([ <<~SQL.squish, native_effective_on, company_id ])
+        sql = ActiveRecord::Base.sanitize_sql_array([ <<~SQL.squish, native_effective_on, company_id, native_effective_on ])
           SELECT COUNT(DISTINCT sd.shift_id) FROM (#{shift_days_sql(company_id)}) sd
           WHERE sd.status = 'completed' AND sd.work_date >= ?
             AND NOT EXISTS (
               SELECT 1 FROM pay_periods p
               WHERE p.company_id = ? AND p.correction_status IS DISTINCT FROM 'voided'
+                AND (p.start_date >= ? OR p.status = 'committed')
                 AND sd.work_date BETWEEN p.start_date AND p.end_date
             )
         SQL

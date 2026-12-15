@@ -84,6 +84,19 @@ module Timekeeping
       dark_open_company?(company) && TimeTrackingSource.active.where(company_id: company.id).exists?
     end
 
+    # An activation that was begun but never completed can be aborted (rolled
+    # back) without Phone clock or cutoff controls: the fence is activating,
+    # or rolling back from an activation that never reached native_active
+    # (activated_at is only set on completion). Same dark gate.
+    def abortable?(company)
+      return false unless dark_open_company?(company)
+
+      fence = fence_for(company)
+      return false unless fence
+
+      fence.state == "activating_native" || (fence.state == "rolling_back_to_legacy" && fence.activated_at.nil?)
+    end
+
     # A live demo company, or, only while REAL_COMPANY_ENV_KEY is "true", an
     # active real company running live payroll. Never a practice copy, and
     # never outside an active organization.
@@ -99,6 +112,18 @@ module Timekeeping
 
     def real_companies_enabled?
       ENV[REAL_COMPANY_ENV_KEY].to_s.strip.casecmp?("true")
+    end
+
+    # External writers check ownership with the fence row FOR SHARE, which
+    # locks nothing while a company has no fence yet. Taking Organization then
+    # Company FOR SHARE first (the transitions' order) serializes them with
+    # the Company FOR NO KEY UPDATE a first begin_activation holds, so a write
+    # either commits before the first fence exists or waits and then sees it.
+    # Must run inside the writer's transaction, before its other locks.
+    def lock_company_for_external_write!(company_id)
+      organization_id = Company.where(id: company_id).pick(:organization_id)
+      OrganizationLock.acquire!(organization_id, mode: "FOR SHARE")
+      Company.lock("FOR SHARE").find(company_id)
     end
 
     def company_id_of(company)
