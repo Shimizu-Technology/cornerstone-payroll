@@ -51,4 +51,11 @@ A printed, undelivered check is listed with "No action". It does not block.
 
 ## Production result
 
-2026-12-15, Oregon production, read-only (see PR #1339 for the run): the gate was clean. Ten paychecks across five companies had rows out of id order, with twelve later same-year paychecks depending on them. None had a posted employee stub or an unprinted packaged check. One company-6 paycheck is printed but not delivered in a confirmed package; delivery short-circuits on `check_printed_at`, so it is safe.
+2026-12-15, Oregon production (`neondb`, read-only, piped from this branch while production ran `b89794a3e`): exit 0, clean.
+
+- 10 paychecks had rows out of id order (5 by deductions, 5 by field entries) across companies 4, 6, 7, 10 and 12.
+- 32 later same-year paychecks add them up. The round-1 estimate of 12 counted committed company-6 paychecks only; the gate drops the committed and reportable filters on purpose, so it can over-list but never miss one.
+- 0 posted employee stubs with a stored fingerprint among all 42.
+- 1 undelivered check among all 42: company 6, printed, in confirmed package 16 (six older generated packages for the same period were superseded). Delivery short-circuits on `check_printed_at`, so it does not block.
+
+Run it again right before the deploy; new stubs or packages may exist by then.

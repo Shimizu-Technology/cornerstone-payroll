@@ -35,9 +35,10 @@ RSpec.describe "payroll:line_order_rollout_check" do
     record.update_columns(updated_at: record.updated_at + 1.second)
   end
 
-  def prepared_package(item)
-    item.update_columns(check_number: "5001", check_prepared_at: Time.current, check_prepared_source_updated_at: item.updated_at)
-    CheckPrintRun.create!(company: company, pay_period: item.pay_period, created_by: user, status: "prepared",
+  def prepared_package(item, status: "prepared")
+    item.update_columns(check_number: "5001")
+    item.update_columns(check_prepared_at: Time.current, check_prepared_source_updated_at: item.updated_at) if status == "prepared"
+    CheckPrintRun.create!(company: company, pay_period: item.pay_period, created_by: user, status: status,
       check_stock_type: company.check_stock_type, starting_slot: 1, selected_count: 1,
       manifest: [ { "key" => "payroll_item:#{item.id}", "source_type" => "payroll_item", "source_id" => item.id,
                     "check_number" => item.check_number, "amount" => item.net_pay.to_s } ],
@@ -78,6 +79,15 @@ RSpec.describe "payroll:line_order_rollout_check" do
     expect(entry(result, later)).to include(reordered: [], ytd_depends_on: [ earlier.id ], blocking: true,
       check: { printed: false, prepared: true, packages: [ { check_print_run_id: run.id, status: "prepared" } ], blocking: true })
     expect(entry(result, later)[:recommendation]).to start_with("Stop:")
+  end
+
+  it "flags an unprinted check in a generated package that is not marked prepared" do
+    later = paycheck(period(Date.new(2026, 4, 30)))
+    run = prepared_package(later, status: "generated")
+    rewrite(entries.first)
+
+    expect(entry(report, later)).to include(blocking: true,
+      check: { printed: false, prepared: false, packages: [ { check_print_run_id: run.id, status: "generated" } ], blocking: true })
   end
 
   it "covers same-day periods by id, and skips earlier paychecks, other employees and other years" do
