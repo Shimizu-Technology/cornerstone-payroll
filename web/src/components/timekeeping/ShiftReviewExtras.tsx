@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -221,7 +221,7 @@ function validBatches(raw: unknown): TimekeepingReviewBatchItem[] {
 }
 
 /** Recent bulk approval batches in the reviewer's scope, with reversible undo (p3.09). */
-export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone }: ReviewBatchesPanelProps) {
+export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone }: ReviewBatchesPanelProps): ReactElement | null {
   const [batches, setBatches] = useState<TimekeepingReviewBatchItem[] | null>(null);
   const [hidden, setHidden] = useState(false);
   const [undoTarget, setUndoTarget] = useState<TimekeepingReviewBatchItem | null>(null);
@@ -232,7 +232,7 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone
   const undoKeyRef = useRef('');
   const loadSeqRef = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<void> => {
     if (!enabled || typeof reviewsApi.listBatches !== 'function') {
       setBatches(null);
       return;
@@ -241,7 +241,10 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone
     try {
       const data = await reviewsApi.listBatches();
       // An unexpected reply is treated as "no batches"; this panel never blocks the queue.
-      if (seq === loadSeqRef.current) setBatches(validBatches(data?.batches));
+      if (seq === loadSeqRef.current) {
+        setBatches(validBatches(data?.batches));
+        setHidden(false);
+      }
     } catch (err) {
       if (seq === loadSeqRef.current && err instanceof ApiError && (err.status === 403 || err.status === 404)) {
         setHidden(true);
@@ -256,7 +259,7 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone
 
   if (hidden || batches === null || batches.length === 0) return null;
 
-  const openUndo = (batch: TimekeepingReviewBatchItem) => {
+  const openUndo = (batch: TimekeepingReviewBatchItem): void => {
     undoKeyRef.current = generateReviewActionKey(`undo-batch-${batch.id}`);
     setUndoReason('');
     setUndoError('');
@@ -264,7 +267,7 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone
     setUndoTarget(batch);
   };
 
-  const closeUndo = (changed: boolean) => {
+  const closeUndo = (changed: boolean): void => {
     setUndoTarget(null);
     setUndoResult(null);
     setUndoError('');
@@ -274,7 +277,7 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone
     }
   };
 
-  const submitUndo = async (event: FormEvent) => {
+  const submitUndo = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     if (!undoTarget || !undoReason.trim() || typeof reviewsApi.undoBatch !== 'function') return;
     setUndoSaving(true);
@@ -306,8 +309,8 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone
       <CardContent>
         <ul className="divide-y text-sm" aria-label="Recent approval batches">
           {batches.map((batch) => (
-            <li key={batch.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-              <div className="space-y-0.5">
+            <li key={batch.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+              <div className="space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium">
                     Batch #{batch.id} · {batch.saved_count} {batch.saved_count === 1 ? 'shift' : 'shifts'} approved
@@ -328,7 +331,7 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone
                   </p>
                 )}
               </div>
-              {batch.reversible && (
+              {batch.reversible && typeof reviewsApi.undoBatch === 'function' && (
                 <Button
                   type="button"
                   variant="outline"
@@ -353,7 +356,7 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone
             </DialogDescription>
           </DialogHeader>
           {undoResult ? (
-            <div className="space-y-3">
+            <div className="space-y-4">
               <Alert tone={undoResult.summary.preserved > 0 ? 'warning' : 'success'}>
                 {undoResult.already_undone
                   ? `Batch #${undoResult.batch.id} was already undone by ${undoResult.batch.undone_by_name ?? 'a reviewer'}. Newer evidence was preserved.`
@@ -377,9 +380,9 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone
               </DialogFooter>
             </div>
           ) : (
-            <form className="space-y-3" onSubmit={(event) => void submitUndo(event)}>
+            <form className="space-y-4" onSubmit={(event) => void submitUndo(event)}>
               {undoError && <Alert tone="error">{undoError}</Alert>}
-              <label className="block space-y-1 text-sm">
+              <label className="block space-y-2 text-sm">
                 <span className="font-medium">Undo reason (required)</span>
                 <Input
                   aria-label="Undo batch reason"

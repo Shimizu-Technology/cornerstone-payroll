@@ -60,7 +60,7 @@ describe('TimekeepingClockRules', () => {
     await user.type(screen.getByLabelText('Daily alert (hours)'), '8');
     await user.type(screen.getByLabelText('Weekly alert (hours)'), '37.5');
     await user.click(screen.getByLabelText('Automatically approve ordinary shifts'));
-    expect((screen.getByLabelText('Maximum shift length (hours)') as HTMLInputElement).value).toBe('8');
+    expect((screen.getByLabelText('Maximum worked hours') as HTMLInputElement).value).toBe('8');
     await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
 
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
@@ -85,16 +85,49 @@ describe('TimekeepingClockRules', () => {
 
     render(<TimekeepingClockRules />);
     await user.click(await screen.findByLabelText('Automatically approve ordinary shifts'));
-    const maxInput = screen.getByLabelText('Maximum shift length (hours)');
+    const maxInput = screen.getByLabelText('Maximum worked hours');
     await user.clear(maxInput);
     await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
-    expect(await screen.findByText(/Enter a maximum auto-approval shift length above 0 and up to 24 hours/)).toBeTruthy();
+    expect(await screen.findByText(/Enter a maximum worked time above 0 and up to 24 hours/)).toBeTruthy();
     expect(update).not.toHaveBeenCalled();
 
     await user.type(maxInput, '25');
     await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
-    expect(await screen.findByText(/Enter a maximum auto-approval shift length above 0 and up to 24 hours/)).toBeTruthy();
+    expect(await screen.findByText(/Enter a maximum worked time above 0 and up to 24 hours/)).toBeTruthy();
     expect(update).not.toHaveBeenCalled();
+  });
+
+  it('turns auto-approval off even with an invalid maximum, keeping the last saved one', async () => {
+    const user = userEvent.setup();
+    const saved = { ...unsaved, auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480, lock_version: 3, saved: true };
+    vi.spyOn(timekeepingClockRulesApi, 'get').mockResolvedValue(saved);
+    const update = vi.spyOn(timekeepingClockRulesApi, 'update').mockResolvedValue({ ...saved, auto_approve_ordinary_shifts: false, lock_version: 4 });
+
+    render(<TimekeepingClockRules />);
+    await user.click(await screen.findByLabelText('Automatically approve ordinary shifts'));
+    const maxInput = screen.getByLabelText('Maximum worked hours');
+    await user.clear(maxInput);
+    await user.type(maxInput, '99');
+    await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update.mock.calls[0][0]).toMatchObject({ auto_approve_ordinary_shifts: false, auto_approve_max_minutes: 480 });
+  });
+
+  it('locks both auto-approval fields while saving and frees them if the save fails', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingClockRulesApi, 'get').mockResolvedValue(unsaved);
+    let fail: (reason: unknown) => void = () => {};
+    vi.spyOn(timekeepingClockRulesApi, 'update').mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+
+    render(<TimekeepingClockRules />);
+    await user.click(await screen.findByLabelText('Automatically approve ordinary shifts'));
+    await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
+    expect((screen.getByLabelText('Automatically approve ordinary shifts') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Maximum worked hours') as HTMLInputElement).disabled).toBe(true);
+
+    fail(new ApiError('Could not save', 500));
+    await waitFor(() => expect((screen.getByLabelText('Maximum worked hours') as HTMLInputElement).disabled).toBe(false));
+    expect((screen.getByLabelText('Automatically approve ordinary shifts') as HTMLInputElement).disabled).toBe(false);
   });
 
   it('checks the fields before saving and reloads when someone else saved first', async () => {

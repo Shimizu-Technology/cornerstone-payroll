@@ -421,7 +421,7 @@ export function ShiftFixDrawer({
 
               {shift.auto_approved && shift.current_decision && (
                 <Alert tone="info">
-                  <div data-testid="shift-auto-approved-callout" className="space-y-1">
+                  <div data-testid="shift-auto-approved-callout" className="space-y-2">
                     <p className="font-semibold">Auto-approved</p>
                     <p>
                       Approved automatically as an ordinary shift on {formatGuamDateTime(shift.current_decision.decided_at)}.

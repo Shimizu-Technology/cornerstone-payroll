@@ -72,14 +72,17 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
       setError('Enter a weekly hours alert above 0 and up to 168 hours, or leave it blank.');
       return;
     }
-    if (autoMaxMinutes === 'invalid' || (autoMaxMinutes !== null && autoMaxMinutes > maxAutoMinutes)) {
-      setError('Enter a maximum auto-approval shift length above 0 and up to 24 hours.');
+    const autoMaxInvalid = autoMaxMinutes === 'invalid' || (autoMaxMinutes !== null && autoMaxMinutes > maxAutoMinutes);
+    // Turning auto-approval off never needs a valid maximum; the last saved one is kept.
+    if (autoApprove && autoMaxInvalid) {
+      setError('Enter a maximum worked time above 0 and up to 24 hours.');
       return;
     }
     if (autoApprove && autoMaxMinutes === null) {
-      setError('Enter a maximum auto-approval shift length above 0 and up to 24 hours when auto-approval is on.');
+      setError('Enter a maximum worked time above 0 and up to 24 hours when auto-approval is on.');
       return;
     }
+    const autoMaxToSave = autoMaxInvalid ? rules.auto_approve_max_minutes : autoMaxMinutes;
     setSaving(true);
     setError('');
     try {
@@ -89,7 +92,7 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
         daily_alert_minutes: dailyMinutes,
         weekly_alert_minutes: weeklyMinutes,
         auto_approve_ordinary_shifts: autoApprove,
-        auto_approve_max_minutes: autoMaxMinutes,
+        auto_approve_max_minutes: autoMaxToSave,
         expected_lock_version: rules.lock_version,
       }));
     } catch (err) {
@@ -153,6 +156,7 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
             type="checkbox"
             className="size-4"
             checked={autoApprove}
+            disabled={saving}
             onChange={(event) => {
               const checked = event.target.checked;
               setAutoApprove(checked);
@@ -164,17 +168,18 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
           Automatically approve ordinary shifts
         </label>
         <label className="block max-w-xs font-medium text-neutral-800">
-          Maximum shift length (hours)
+          Maximum worked hours
           <input
             className={controlClassName('mt-1')}
             inputMode="decimal"
             placeholder="8"
+            disabled={saving}
             value={autoMax}
             onChange={(event) => setAutoMax(event.target.value)}
           />
         </label>
         <p className="text-neutral-600">
-          Off by default. When on, completed phone and kiosk shifts within this length are approved automatically at clock-out.
+          Off by default. When on, ordinary shifts up to this worked time, excluding unpaid meal breaks, are approved automatically at clock-out.
           Exceptions, overtime, hours alerts, schedule or meal issues, missing required work details, locked periods, and shifts needing a different reviewer remain in review.
         </p>
       </section>

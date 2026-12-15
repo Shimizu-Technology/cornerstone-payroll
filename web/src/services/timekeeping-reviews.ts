@@ -553,13 +553,13 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
       items: BulkDecisionItem[];
     }) => api.post<BulkDecisionResponse>(`${base}/timekeeping_reviews/bulk_decisions`, payload),
 
-    listBatches: () =>
+    listBatches: (): Promise<{ batches: TimekeepingReviewBatchItem[] }> =>
       api.get<{ batches: TimekeepingReviewBatchItem[] }>(`${base}/timekeeping_reviews/batches`),
 
     undoBatch: (
       batchId: string | number,
       payload: { action_key: string; reason: string },
-    ) => api.post<UndoBatchResponse>(`${base}/timekeeping_reviews/batches/${batchId}/undo`, payload),
+    ): Promise<UndoBatchResponse> => api.post<UndoBatchResponse>(`${base}/timekeeping_reviews/batches/${batchId}/undo`, payload),
 
     createDecision: (
       shiftId: string | number,

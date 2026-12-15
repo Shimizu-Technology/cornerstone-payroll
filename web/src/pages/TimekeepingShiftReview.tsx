@@ -364,6 +364,9 @@ function TimekeepingShiftReviewContent({
       if (silent && (drawerDraftRef.current.open || savingRef.current || approvingIdsRef.current.size > 0)) return;
       const shifts = Array.isArray(data?.shifts) ? data.shifts : [];
       setWorkspace(data);
+      // The batch panel follows every accepted refresh (Refresh button, 30 s poll, filters); its own
+      // sequence check drops an older reply.
+      setBatchesRefreshToken((token) => token + 1);
       setCanCorrectLocked(data?.can_correct_locked_time === true);
       // Keep selected shift IDs across refreshes, pruning only shifts that disappeared or stopped being eligible.
       setSelectedIds((current) => {

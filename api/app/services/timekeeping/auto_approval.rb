@@ -178,7 +178,8 @@ module Timekeeping
       return true if TimekeepingReviewGroupReviewer.active.where(company_id: company.id, user_id: linked_user_ids).exists?
 
       User.where(id: linked_user_ids).any? do |user|
-        Timekeeping::ShiftReview.can_review_company?(user: user, company: company)
+        Timekeeping::ShiftReview.can_review_company?(user: user, company: company) ||
+          Timekeeping::ClientAccess.manager?(user, company)
       end
     end
 

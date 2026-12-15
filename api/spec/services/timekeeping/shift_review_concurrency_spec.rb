@@ -411,4 +411,60 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
       expect(AuditLog.where(company_id: company.id, action: "timekeeping_review_batch#create").count).to eq(1)
     end
   end
+
+  it "makes a concurrent retry of the same bulk key wait for the first request and return its finalized batch" do
+    shift = create_shift_fixture!
+    token = TenantScope.with_company(company.id) do
+      Timekeeping::ShiftReview.new.shift_detail_payload(company: company, actor: reviewer_1, shift_id: shift.id)
+        .dig("shift", "source_revision", "revision_token")
+    end
+    item = { "shift_id" => shift.id.to_s, "expected_correction_revision" => 0, "expected_decision_number" => 0, "expected_revision_token" => token }
+    request = lambda do |service|
+      TenantScope.with_company(company.id) do
+        service.bulk_decide!(company: company, actor: reviewer_1, action_key: "owner-bulk-1", review_status: "approved",
+          reason: "One request owns this batch", items: [ item ])
+      end
+    end
+
+    in_rows = Queue.new
+    release = Queue.new
+    first = Timekeeping::ShiftReview.new
+    allow(first).to receive(:decide_shift!).and_wrap_original do |original, *args, **kwargs|
+      in_rows << true
+      release.pop(timeout: 10)
+      original.call(*args, **kwargs)
+    end
+    second = Timekeeping::ShiftReview.new
+    row_attempts = []
+    allow(second).to receive(:decide_shift!).and_wrap_original do |original, *args, **kwargs|
+      row_attempts << kwargs[:shift_id]
+      original.call(*args, **kwargs)
+    end
+
+    thread_a = Thread.new { ActiveRecord::Base.connection_pool.with_connection { request.call(first) } }
+    expect(in_rows.pop(timeout: 10)).to be(true)
+    thread_b = Thread.new { ActiveRecord::Base.connection_pool.with_connection { request.call(second) } }
+    sleep 0.5
+    # The retry is parked on the batch key while the first request is still inside its row work.
+    expect(thread_b.status).to eq("sleep")
+    expect(row_attempts).to be_empty
+
+    release << true
+    result_a = bounded_thread_value(thread_a)
+    result_b = bounded_thread_value(thread_b)
+
+    expect(result_a.replayed).to be(false)
+    expect(result_b.replayed).to be(true)
+    expect(row_attempts).to be_empty
+    expect(result_a.payload["summary"]).to include("saved" => 1, "refused" => 0)
+    expect(result_b.payload["summary"]).to include("saved" => 0, "replayed" => 1, "refused" => 0)
+    expect(result_b.payload.dig("batch", "id")).to eq(result_a.payload.dig("batch", "id"))
+    TenantScope.with_company(company.id) do
+      expect(TimekeepingReviewBatch.where(company_id: company.id, action_key: "owner-bulk-1").sole).to have_attributes(saved_count: 1, refused_count: 0)
+      expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: shift.id).count).to eq(1)
+    end
+  ensure
+    release << true if release
+    [ thread_a, thread_b ].compact.each { |thread| thread.join(2) }
+  end
 end
