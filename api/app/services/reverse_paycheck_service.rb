@@ -103,7 +103,13 @@ class ReversePaycheckService
 
   attr_reader :item, :actor, :reason
 
+  # Organization and Company are already held from the top of #call; this
+  # only marks them for the guard.
   def reverse_under_cutover_guard!(company, period, &)
+    Timekeeping::Cutover::LiveLegacyWork.with_company_lock(company) { cutover_guard(company, period, &) }
+  end
+
+  def cutover_guard(company, period, &)
     Timekeeping::Cutover::LiveLegacyWork.call(company: company, period: period, action_type: "cancellation",
       obligation_key: "payroll_item:#{item.id}", key_parts: [ item.id, "paycheck_reversal" ], payment_key_parts: [ item.id, "paycheck" ],
       evidence_sha256: Timekeeping::Cutover::LiveLegacyWork.digest({ "payroll_item_id" => item.id, "reason_sha256" => Digest::SHA256.hexdigest(reason) }),

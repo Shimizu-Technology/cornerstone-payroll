@@ -49,6 +49,14 @@ module Timekeeping
       REHEARSAL_KIND = "rehearsal"
       CLOCK_SWITCH_KEYS = [ Timekeeping::PhoneClock::SWITCH_KEY, "timekeeping.cutoff_controls" ].freeze
 
+      # Every fence column a handshake step can change, so a same-state change
+      # (a new nonce, proof checksum or lock_version) moves the fingerprint.
+      FENCE_FINGERPRINT_COLUMNS = %i[
+        id state native_effective_on activation_generation fence_nonce external_source_key time_tracking_source_id
+        external_fenced_at external_fence_checksum external_in_flight_accounted_at native_fenced_at
+        native_in_flight_accounted_at activated_at rolled_back_at lock_version
+      ].freeze
+
       LEDGER_RECORD_TYPE = "LegacyContinuityLedger"
       STARTED_ACTION = "timekeeping_cutover#legacy_work_started"
       COMPLETED_ACTION = "timekeeping_cutover#legacy_work_completed"
@@ -277,13 +285,13 @@ module Timekeeping
       # The guard for live late legacy work, or nil. Only a native_active
       # period ownership fence (p3.16, #889) has a native start date the
       # legacy side must stay behind; a company with no fence, or a fence in
-      # any other state, gets nil and its work runs exactly as before. A plain
-      # read, no row lock: callers already hold their own row locks, and a
-      # fence that moves while the work runs changes clock_fingerprint, so the
-      # work is refused and rolled back rather than ordered against the
-      # transition.
-      def self.for_active_cutover(company)
-        fence = TimekeepingPeriodOwnershipFence.find_by(company_id: company.id)
+      # any other state, gets nil and its work runs exactly as before. Live
+      # callers read it FOR SHARE under the company lock LiveLegacyWork
+      # requires, so no fence transition can start or finish between this
+      # read and their commit.
+      def self.for_active_cutover(company, lock: nil)
+        scope = TimekeepingPeriodOwnershipFence.where(company_id: company.id)
+        fence = (lock ? scope.lock(lock) : scope).first
         return unless fence&.state == "native_active" && fence.native_effective_on.present?
 
         new(company: company, native_effective_on: fence.native_effective_on)
@@ -307,8 +315,7 @@ module Timekeeping
           "aire_cutoff_overrides" => AirePayrollCutoffOverride.where(company_id: company_id).order(:id)
             .pluck(:id, :pay_period_id, :action, :cutoff_at, :previous_cutoff_at, :policy_cutoff_at),
           "period_ownership_fences" => TimekeepingPeriodOwnershipFence.where(company_id: company_id).order(:id)
-            .pluck(:id, :state, :native_effective_on, :activation_generation, :activated_at, :rolled_back_at,
-              :external_source_key, :time_tracking_source_id)
+            .pluck(*FENCE_FINGERPRINT_COLUMNS)
         }
         Digest::SHA256.hexdigest(JSON.generate(state.as_json))
       end

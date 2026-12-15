@@ -117,7 +117,12 @@ module TimeTracking
     # late legacy work on the original paycheck's prior period (p4.02, #893):
     # one live correction per original paycheck, bound to this exact line and
     # its reviewed proof. Without that fence the block runs as before.
+    # Organization and Company are already held from ModuleSwitch.with_open_locks.
     def with_cutover_guard(context, proof, &)
+      Timekeeping::Cutover::LiveLegacyWork.with_company_lock(@source.company) { cutover_guard(context, proof, &) }
+    end
+
+    def cutover_guard(context, proof, &)
       original = context[:original]
       Timekeeping::Cutover::LiveLegacyWork.call(company: @source.company, period: original.pay_period,
         action_type: "correction", obligation_key: "payroll_item:#{original.id}",

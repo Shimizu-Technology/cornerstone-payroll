@@ -7,6 +7,7 @@ require "rails_helper"
 # prior periods on the check paths. Everything else runs as before.
 RSpec.describe Timekeeping::Cutover::LiveLegacyWork do
   include PeriodOwnershipFenceHelpers
+  include LiveLegacyLockTrace
 
   let(:guard_class) { Timekeeping::Cutover::LegacyContinuityGuard }
   let!(:tax_table) { create(:tax_table) }
@@ -74,6 +75,40 @@ RSpec.describe Timekeeping::Cutover::LiveLegacyWork do
       end.to raise_error(guard_class::Refusal) { |error| expect(error.code).to eq("legacy_clock_reopen_forbidden") }
       expect(fence.reload.rolled_back_at).to be_nil
       expect(guard.ledger_summary("fence-move-0001")).to eq(started: 1, completed: 0)
+    end
+
+    it "moves on any same-state change to the fence, and refuses work that makes one" do
+      fence = fence!
+      guard = guard_class.for_active_cutover(company)
+      item = check_item(prior_period, "6004")
+      {
+        external_fence_checksum: "c" * 64, fence_nonce: SecureRandom.hex(16), lock_version: fence.lock_version + 1,
+        external_fenced_at: 3.hours.ago, native_fenced_at: 3.hours.ago, external_in_flight_accounted_at: 3.hours.ago,
+        native_in_flight_accounted_at: 3.hours.ago
+      }.each_with_index do |(column, value), index|
+        before = guard_class.clock_fingerprint(company)
+        TenantScope.with_company(company.id) { fence.reload.update_columns(column => value) }
+        expect(guard_class.clock_fingerprint(company)).not_to eq(before), column.to_s
+        expect(fence.reload.state).to eq("native_active")
+
+        request = guard.build_request(action_type: "receipt", target_obligation_key: "payroll_item:#{item.id}",
+          period_start: prior_period.start_date, period_end: prior_period.end_date, idempotency_key: "same-state-#{index}-0001",
+          evidence_sha256: "b" * 64)
+        saved = fence.reload.public_send(column)
+        changed = column == :lock_version ? saved + 1 : (column.to_s.end_with?("_at") ? 4.hours.ago : SecureRandom.hex(column == :fence_nonce ? 16 : 32))
+        expect do
+          guard.process!(request) do
+            TenantScope.with_company(company.id) { fence.update_columns(column => changed) }
+            { "status" => "received" }
+          end
+        end.to raise_error(guard_class::Refusal) { |error| expect(error.code).to eq("legacy_clock_reopen_forbidden") }
+        expect(fence.reload.public_send(column)).to eq(saved), column.to_s
+      end
+      expect(guard_class::FENCE_FINGERPRINT_COLUMNS).to match_array(%i[
+        id state native_effective_on activation_generation fence_nonce external_source_key time_tracking_source_id
+        external_fenced_at external_fence_checksum external_in_flight_accounted_at native_fenced_at
+        native_in_flight_accounted_at activated_at rolled_back_at lock_version
+      ])
     end
 
     it "watches both fence tables during a rehearsal" do
@@ -192,6 +227,45 @@ RSpec.describe Timekeeping::Cutover::LiveLegacyWork do
     end
   end
 
+  describe "lock order" do
+    let(:reason) { "Paper jam destroyed the physical check" }
+
+    before { fence! }
+
+    it "refuses to run without the company lock, even with no fence work to do" do
+      expect do
+        ApplicationRecord.transaction do
+          described_class.call(company: company, period: prior_period, action_type: "receipt", obligation_key: "payroll_item:1",
+            key_parts: [ "x" ], evidence_sha256: "a" * 64, outcome: ->(_value) { {} }, replay: ->(_outcome) { nil }) { :ran }
+        end
+      end.to raise_error(described_class::LockOrderError)
+    end
+
+    it "locks Organization and Company before the paycheck and the fence on check delivery" do
+      item = check_item(prior_period, "6001")
+      item.mark_printed!(user: actor)
+      trace = row_lock_trace { item.mark_delivered!(user: actor, **delivery) }
+      expect_company_locked_first(trace, "payroll_items")
+      expect(ledger.size).to eq(2)
+    end
+
+    it "locks Organization and Company before the paycheck and the fence on check void" do
+      item = check_item(prior_period, "6001")
+      trace = row_lock_trace { item.void!(user: actor, reason: reason) }
+      expect_company_locked_first(trace, "payroll_items")
+      expect(ledger.size).to eq(2)
+    end
+
+    it "takes the lock even for a company without a fence, without writing to the ledger" do
+      other = create(:company, next_check_number: 7001)
+      period = create(:pay_period, :committed, company: other, start_date: prior_period.start_date, end_date: prior_period.end_date, pay_date: prior_period.pay_date)
+      item = create(:payroll_item, :with_check, pay_period: period, employee: create(:employee, company: other), check_number: "7001", net_pay: 960)
+      trace = row_lock_trace { item.void!(user: create(:user, company: other, organization: other.organization, role: "admin"), reason: reason) }
+      expect(trace.index("companies")).to be < trace.index("payroll_items")
+      expect(AuditLog.where(company_id: other.id, record_type: guard_class::LEDGER_RECORD_TYPE)).to be_empty
+    end
+  end
+
   describe "a correction payment and its cancellation" do
     it "blocks a second live payment, retires the cancelled one and then allows its replacement" do
       fence!
@@ -206,11 +280,13 @@ RSpec.describe Timekeeping::Cutover::LiveLegacyWork do
           outcome: ->(_value) { { "status" => "cancelled" } }, replay: ->(_outcome) { :replayed }) { :cancelled }
       end
 
-      expect(attempt.call([ "first" ])).to eq(:ran)
-      expect(attempt.call([ "first" ])).to eq(:replayed)
-      expect { attempt.call([ "second" ]) }.to raise_error(ArgumentError, guard_class::MESSAGES.fetch("duplicate_payment_blocked"))
-      expect(cancel.call([ "first" ])).to eq(:cancelled)
-      expect(attempt.call([ "second" ])).to eq(:ran)
+      locked = ->(work, parts) { described_class.with_company_lock(company) { work.call(parts) } }
+
+      expect(locked.call(attempt, [ "first" ])).to eq(:ran)
+      expect(locked.call(attempt, [ "first" ])).to eq(:replayed)
+      expect { locked.call(attempt, [ "second" ]) }.to raise_error(ArgumentError, guard_class::MESSAGES.fetch("duplicate_payment_blocked"))
+      expect(locked.call(cancel, [ "first" ])).to eq(:cancelled)
+      expect(locked.call(attempt, [ "second" ])).to eq(:ran)
       expect(guard_class.for_active_cutover(company).payment_started?("payroll_item:#{item.id}", described_class.payment_key([ "first" ]))).to be(true)
     end
   end

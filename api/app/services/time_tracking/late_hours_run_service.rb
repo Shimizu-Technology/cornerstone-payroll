@@ -59,27 +59,30 @@ module TimeTracking
       raise Error, "Enter a review reason before canceling this unpaid claim" if reason.to_s.strip.length < 10
       run = runs.find(id)
       failure = nil
-      run.with_lock do
-        authorize!
-        return run if run.closed?
-        run.adjustment_pay_period.with_lock do
-          begin
-            validate_unapplied!(run)
-            if run.batch_payload.blank?
-              recover_claim!(run)
-              next if run.closed?
+      # Organization then Company before the run's row lock (p4.02, #893).
+      with_live_company_lock do
+        run.with_lock do
+          authorize!
+          return run if run.closed?
+          run.adjustment_pay_period.with_lock do
+            begin
+              validate_unapplied!(run)
+              if run.batch_payload.blank?
+                recover_claim!(run)
+                next if run.closed?
+              end
+              response = client.cancel_payroll_late_hours(**resolution_request(run, reason),
+                expected_batch_id: run.batch_payload.fetch("batch_id"), confirm_unapplied: true)
+              raise Error, "The source did not confirm cancellation. Keep this adjustment reserved and retry" unless response["status"] == "canceled"
+              with_cutover_cancellation(run) do
+                run.transition!("cancelled", actor: actor, reason: reason, evidence: response)
+                run.update!(last_error: nil)
+                run
+              end
+            rescue Error, Client::Error, KeyError => e
+              failure = e
+              run.update!(last_error: e.message)
             end
-            response = client.cancel_payroll_late_hours(**resolution_request(run, reason),
-              expected_batch_id: run.batch_payload.fetch("batch_id"), confirm_unapplied: true)
-            raise Error, "The source did not confirm cancellation. Keep this adjustment reserved and retry" unless response["status"] == "canceled"
-            with_cutover_cancellation(run) do
-              run.transition!("cancelled", actor: actor, reason: reason, evidence: response)
-              run.update!(last_error: nil)
-              run
-            end
-          rescue Error, Client::Error, KeyError => e
-            failure = e
-            run.update!(last_error: e.message)
           end
         end
       end
@@ -263,7 +266,7 @@ module TimeTracking
     # when the guard saw that payment start; a claim that never reached the
     # import has nothing to retire and cancels as before.
     def with_cutover_cancellation(run, &)
-      guard = Timekeeping::Cutover::LegacyContinuityGuard.for_active_cutover(origin.company)
+      guard = Timekeeping::Cutover::LegacyContinuityGuard.for_active_cutover(origin.company, lock: "FOR SHARE")
       return yield unless guard&.payment_started?("late_hours_run:#{run.id}", Timekeeping::Cutover::LiveLegacyWork.payment_key(cutover_payment_parts(run)))
 
       Timekeeping::Cutover::LiveLegacyWork.call(company: origin.company, period: origin, action_type: "cancellation",
@@ -273,6 +276,10 @@ module TimeTracking
         outcome: ->(cancelled) { { "status" => "cancelled", "pay_period_id" => cancelled.adjustment_pay_period_id, "result_code" => "cancelled_in_full" } },
         replay: ->(_outcome) { run.reload },
         &)
+    end
+
+    def with_live_company_lock(organization_mode: "FOR SHARE", company_mode: "FOR SHARE", &)
+      Timekeeping::Cutover::LiveLegacyWork.with_company_lock(origin.company, organization_mode: organization_mode, company_mode: company_mode, &)
     end
 
     def cutover_payment_parts(run)
@@ -337,45 +344,50 @@ module TimeTracking
 
     def resume!(run)
       failure = nil
-      run.with_lock do
-        authorize!
-        raise Error, "This late-hours operation is closed. Choose current hours for a new adjustment" if run.closed?
-        return run if run.applied_at
-        begin
-          # The payroll.firm_ops switch lock comes before the pay run, as in
-          # ApplyImportService, so the nested apply never takes it late.
-          PayPeriodWorksheetDrafts.with_lock(run.adjustment_pay_period, actor: actor, lock: "FOR NO KEY UPDATE") do
-            validate_unapplied!(run)
-            if run.batch_payload.blank?
-              # Never send a claim to the source for a period native timekeeping
-              # now owns: a retry or resume can outlive the handoff (p3.16, #889).
-              Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: origin)
-              claim!(run)
-            end
-            next if run.closed?
-            # Save the remote snapshot in the outer transaction even when
-            # validation/import fails. Never orphan an accepted reservation.
-            # The cutover guard wraps only the import, after the claim is saved.
-            with_cutover_guard(run) do
-              ApplicationRecord.transaction(requires_new: true) do
-                verify_selection!(run)
-                validate_payroll_setup!(run)
-                authorize!
-                import = BatchImportPreviewService.new(pay_period: run.adjustment_pay_period, source: source,
-                  supplemental_payload: run.batch_payload).call
-                result = ApplyImportService.new(import: import, mappings: [], applied_by: actor).call
-                raise Error, result.fetch(:errors).map { |error| error.fetch(:error) }.join(". ") if result.fetch(:errors).any?
-                run.update!(applied_at: Time.current, last_error: nil)
-                run.transition!("applied", actor: actor, reason: "Recovered exact source hours imported", evidence: { "batch_id" => run.batch_payload["batch_id"] })
+      # Organization FOR SHARE then Company FOR NO KEY UPDATE before the run's
+      # row lock: the modes PayPeriodWorksheetDrafts.with_lock takes inside,
+      # so nothing upgrades, and the fence transitions wait (p4.02, #893).
+      with_live_company_lock(organization_mode: "FOR SHARE", company_mode: "FOR NO KEY UPDATE") do
+        run.with_lock do
+          authorize!
+          raise Error, "This late-hours operation is closed. Choose current hours for a new adjustment" if run.closed?
+          return run if run.applied_at
+          begin
+            # The payroll.firm_ops switch lock comes before the pay run, as in
+            # ApplyImportService, so the nested apply never takes it late.
+            PayPeriodWorksheetDrafts.with_lock(run.adjustment_pay_period, actor: actor, lock: "FOR NO KEY UPDATE") do
+              validate_unapplied!(run)
+              if run.batch_payload.blank?
+                # Never send a claim to the source for a period native timekeeping
+                # now owns: a retry or resume can outlive the handoff (p3.16, #889).
+                Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: origin)
+                claim!(run)
               end
-              run
+              next if run.closed?
+              # Save the remote snapshot in the outer transaction even when
+              # validation/import fails. Never orphan an accepted reservation.
+              # The cutover guard wraps only the import, after the claim is saved.
+              with_cutover_guard(run) do
+                ApplicationRecord.transaction(requires_new: true) do
+                  verify_selection!(run)
+                  validate_payroll_setup!(run)
+                  authorize!
+                  import = BatchImportPreviewService.new(pay_period: run.adjustment_pay_period, source: source,
+                    supplemental_payload: run.batch_payload).call
+                  result = ApplyImportService.new(import: import, mappings: [], applied_by: actor).call
+                  raise Error, result.fetch(:errors).map { |error| error.fetch(:error) }.join(". ") if result.fetch(:errors).any?
+                  run.update!(applied_at: Time.current, last_error: nil)
+                  run.transition!("applied", actor: actor, reason: "Recovered exact source hours imported", evidence: { "batch_id" => run.batch_payload["batch_id"] })
+                end
+                run
+              end
             end
+          rescue Error, Client::Error, ArgumentError, ActiveRecord::RecordInvalid, PayrollGoLiveGate::BlockedError => e
+            failure = e
+            run.reload
+            run.update!(last_error: e.message)
+            run.transition!("reconciliation_required", actor: actor, reason: e.message) if run.batch_payload.present? && !run.closed?
           end
-        rescue Error, Client::Error, ArgumentError, ActiveRecord::RecordInvalid, PayrollGoLiveGate::BlockedError => e
-          failure = e
-          run.reload
-          run.update!(last_error: e.message)
-          run.transition!("reconciliation_required", actor: actor, reason: e.message) if run.batch_payload.present? && !run.closed?
         end
       end
       raise failure if failure

@@ -200,6 +200,7 @@ RSpec.describe ReversePaycheckService, "shared liability payments" do
 
   describe "under a native_active period ownership fence (p4.02, #893)" do
     include PeriodOwnershipFenceHelpers
+    include LiveLegacyLockTrace
 
     let(:guard_class) { Timekeeping::Cutover::LegacyContinuityGuard }
     # A fresh query each time: the ledger grows during an example.
@@ -221,6 +222,14 @@ RSpec.describe ReversePaycheckService, "shared liability payments" do
         guard_class.key_digest(Timekeeping::Cutover::LiveLegacyWork.payment_key([ intern_item.id, "paycheck" ])),
         guard_class.key_digest(Timekeeping::Cutover::LiveLegacyWork.payment_key([ intern_item.id, "check", number ])))
       expect(completed.map { |row| row.metadata.dig("outcome", "status") }.uniq).to eq(%w[cancelled])
+    end
+
+    it "locks Organization and Company before the pay period, the paycheck and the fence" do
+      force_fence!(company, actor, state: "native_active", effective_on: period.end_date + 1)
+
+      trace = row_lock_trace { ReversePaycheckService.call(payroll_item: intern_item, actor: actor, reason: legacy_reason) }
+
+      expect_company_locked_first(trace, "pay_periods", "payroll_items")
     end
 
     it "reverses a native-period paycheck exactly as before" do

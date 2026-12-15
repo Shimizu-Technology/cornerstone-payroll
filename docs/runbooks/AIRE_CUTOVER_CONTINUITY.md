@@ -95,16 +95,20 @@ The caller gives the guard an `action_type` (`correction`, `cancellation` or `re
 
 - **Obligations.** Only `payroll_item:<id>`, `late_correction:<id>` and `late_hours_run:<id>` (checked against the run's origin pay period) are accepted; any other kind is `invalid_request`, including on a request object built earlier, which is revalidated every time. The obligation must exist in the company and cover exactly the period given (`obligation_not_found`, `obligation_period_mismatch`). The caller's dates are never trusted on their own, and the period must end before `native_effective_on`.
 - **Repeat.** The same key with the same request returns the first outcome and runs nothing. No row is added.
-- **Interrupted retry.** The guard saves a start row (the original evidence) before the work runs. If the process dies after that, the same request with the same key finds the start row, keeps its evidence and runs the work once to completion, provided its payment is still allowed (see the next two points). Use the same key to retry.
+- **Interrupted retry.** The guard saves a start row (the original evidence) before the work runs, inside the caller's transaction. What a retry finds depends on whether that transaction commits:
+  - If the caller's whole transaction rolls back (a crash, or an error the caller doesn't handle, as on the exact-line correction, check delivery, void and reversal paths), the start row and the work roll back together. Nothing is recorded, and a retry starts from scratch as a new request.
+  - If the caller handles the failure and commits anyway (the late-hours import: the saved claim and the run's error commit while the import savepoint rolls back), the start row survives. A retry with the same key finds it, keeps its evidence and runs the work once to completion, provided its payment is still allowed (see the next two points).
+
+  Either way, retry with the same key.
 - **Conflict.** The same key with different evidence, action, obligation, period or cancelled payment is `evidence_conflict`. Nothing is merged and nothing is written.
 - **One live payment.** A correction is refused with `duplicate_payment_blocked` while another correction on the obligation is live (started and not retired), or a committed payroll already paid its late-correction plan. This check runs for a new correction and for a resumed one.
 - **Retirement.** A cancellation retires exactly the payment key it names, and nothing else, and only when it completed with `status` `cancelled`. A cancellation that returns `pending` is recorded but retires nothing, so the payment stays live and a replacement is still refused until a confirmed cancellation completes. A retired key is `payment_retired` for good, including to finish an interrupted run: if payment A was interrupted, then cancelled, and replacement B went through, A cannot be resumed to pay a second time. Cancelling a different key frees nothing. Cancellations and receipts never create a payment and are never refused as duplicates.
-- **Clock.** The work runs in its own savepoint. If the clock fingerprint differs afterward, the work is undone, no completion is recorded and the start row stays so a corrected retry can resume. The fingerprint includes AIRE's lock-time overrides, so a change to a period's lock time is caught too.
+- **Clock.** The work runs in its own savepoint. If the clock fingerprint differs afterward, the work is undone and no completion is recorded. The start row stays only where the caller's transaction commits anyway (see "Interrupted retry"). The fingerprint includes AIRE's lock-time overrides, so a change to a period's lock time is caught too.
 - **Outcome.** The block's result may hold only these named fields, or the work is refused with `invalid_request`: `status` (one of `applied`, `cancelled`, `received`, `superseded`, `pending`); the record IDs `payment_id`, `payroll_item_id`, `pay_period_id`, `check_id`, `correction_id`, `cancellation_id`, `receipt_id`; the digests `source_sha256`, `receipt_sha256`, `payload_sha256`; the counts `applied_count`, `line_count`; the totals `paid_total`, `gross_total`, `net_total`; and `result_code`, which must be one of `paid_in_full`, `partial_payment`, `cancelled_in_full`, `receipt_recorded`, `no_change`. Any other field name, or any other value, is refused. No free text.
 
 ### Live paths
 
-`LegacyContinuityGuard.for_active_cutover(company)` returns a guard only when the company's fence row is `native_active` with a `native_effective_on`. Otherwise it returns nothing and each path below runs exactly as it did before this change. It reads the fence row without locking it. Each path takes its own row locks first and the guard's advisory locks last. If the fence moves while the work runs, the fingerprint changes and the work is undone with `legacy_clock_reopen_forbidden`; retry after the transition.
+`LegacyContinuityGuard.for_active_cutover(company)` returns a guard only when the company's fence row is `native_active` with a `native_effective_on`. Otherwise it returns nothing and each path below runs exactly as it did before this change. Each path first takes Organization and then Company, the same order the fence transitions use, before any of its own row locks. Then it reads the fence row `FOR SHARE`, and takes the guard's advisory locks last. The held Company lock conflicts with the transitions' Company `FOR NO KEY UPDATE`, so a fence step waits for in-flight late work to commit, and late work that starts afterwards sees the new state. The fingerprint check still covers every fence column as a second line of defense (`legacy_clock_reopen_forbidden`).
 
 | Path | When the guard runs | Action, obligation and key |
 | ---- | ------------------- | -------------------------- |
@@ -157,7 +161,7 @@ The clock-reopen refusal is rehearsed with a simulated change, because the rehea
 
 The fence decides who owns each pay period by date and is what turns the guard on. The full contract is in [TIMEKEEPING_PERIOD_OWNERSHIP_FENCE.md](../TIMEKEEPING_PERIOD_OWNERSHIP_FENCE.md). This is the operator's order of work.
 
-**Gate.** A real company stays dark (`404`) unless `PAYROLL_PERIOD_OWNERSHIP_FENCE_ENABLED=true` is set for the approved cutover or an isolated rehearsal, and the company has Phone clock and cutoff controls on. `aire-services` reads the same variable. Demo companies are open without it. Turn it on only for the window and only after the continuity check passes.
+**Gate.** A real company stays dark (`404 module_switched_off`) unless `PAYROLL_PERIOD_OWNERSHIP_FENCE_ENABLED=true` is set for the approved cutover or an isolated rehearsal. `aire-services` reads the same variable. Demo companies are open without it. Most steps also need Phone clock and cutoff controls on; the two sequences below say when they may be off. Turn the variable on only for the window and only after the continuity check passes.
 
 **Endpoints** (firm admins; under `/api/v1/admin`, scoped to the current company):
 
@@ -172,12 +176,20 @@ The fence decides who owns each pay period by date and is what turns the guard o
 
 Every `POST` sends a fresh `request_id` (a UUID you generate and write in the cutover log before sending), `expected_generation` (the `activation_generation` from your last read; `0` when there is no fence yet) and `reason` (1 to 500 characters, no names or amounts).
 
-**Order.**
+**Order with an active external source (AIRE).** Phone clock stays off while the source is active and unbound, so `GET`, `inventory` and `begin_activation` are open with the switches off (`armable?`).
 
 1. `GET` the fence and its inventory. Close every open native shift and resolve any pay period that spans the date.
-2. `begin_activation` with Phone clock off. Pass the returned `external_fence_request` to `aire-services` exactly as received.
+2. `begin_activation` with Phone clock off. It binds the active source. Pass the returned `external_fence_request` to `aire-services` exactly as received.
 3. Turn on Phone clock and cutoff controls. Native dates stay closed while the fence is `activating_native`.
 4. When `aire-services` returns its signed proof, send it unchanged as `external_fence_verification` in `complete_activation`. The fence becomes `native_active`, and from then on the live paths above use the guard for prior-period work.
+5. Run `timekeeping_cutover:verify_continuity` again and save the report and digest.
+
+**Order with no active external source (today's demo companies).** Nothing makes the company armable, so every step needs both switches on first. Calling `begin_activation` with either switch off is `404 module_switched_off`.
+
+1. Turn on Phone clock and cutoff controls.
+2. `GET` the fence and its inventory, and clear any open native shift or spanning pay period as above.
+3. `begin_activation`. No source is bound, so there is no external proof to wait for.
+4. `complete_activation` without `external_fence_verification`. The fence becomes `native_active`.
 5. Run `timekeeping_cutover:verify_continuity` again and save the report and digest.
 
 **Lost responses and retries.** If a response is lost, resend the same body with the same `request_id`. A response with `X-Idempotent-Replay: true` is the recorded result of the first attempt, not a new step; record it as such. Never reuse a `request_id` for a different step (`409 request_reused`). A `409 stale_fence_generation` means someone else moved the fence: `GET` it again, and decide before you send anything with the new generation.

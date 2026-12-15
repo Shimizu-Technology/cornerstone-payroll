@@ -603,6 +603,7 @@ RSpec.describe TimeTracking::ExactLineCorrectionService do
 
   describe "under a native_active period ownership fence (p4.02, #893)" do
     include PeriodOwnershipFenceHelpers
+    include LiveLegacyLockTrace
 
     let(:guard_class) { Timekeeping::Cutover::LegacyContinuityGuard }
     # A fresh query each time: the ledger grows during an example.
@@ -623,6 +624,14 @@ RSpec.describe TimeTracking::ExactLineCorrectionService do
         "period_start" => "2026-10-01", "period_end" => "2026-10-15", "evidence_sha256" => preview.fetch(:proof_digest))
       expect(ledger.last.metadata.fetch("outcome")).to include("status" => "applied", "correction_id" => disposition.id,
         "payroll_item_id" => disposition.corrective_payroll_item_id)
+    end
+
+    it "locks Organization and Company before the periods, the original paycheck and the fence" do
+      preview = service.preview
+
+      trace = row_lock_trace { confirm(preview) }
+
+      expect_company_locked_first(trace, "pay_periods", "payroll_items")
     end
 
     it "refuses and undoes the correction when the work would move the clock" do

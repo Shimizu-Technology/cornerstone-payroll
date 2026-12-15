@@ -258,8 +258,12 @@ class PayrollItem < ApplicationRecord
   def mark_delivered!(user:, delivered_on:, delivery_method:, attestation:, evidence_reference: nil, note: nil, ip_address: nil)
     ApplicationRecord.transaction do
       with_source_release_fence do
-        mark_delivered_under_fence!(user: user, delivered_on: delivered_on, delivery_method: delivery_method,
-          attestation: attestation, evidence_reference: evidence_reference, note: note, ip_address: ip_address)
+        # After the release fence (which may already hold Organization and
+        # Company) and before this paycheck's row lock (p4.02, #893).
+        Timekeeping::Cutover::LiveLegacyWork.with_company_lock(company) do
+          mark_delivered_under_fence!(user: user, delivered_on: delivered_on, delivery_method: delivery_method,
+            attestation: attestation, evidence_reference: evidence_reference, note: note, ip_address: ip_address)
+        end
       end
     end
   rescue Date::Error
@@ -408,7 +412,11 @@ class PayrollItem < ApplicationRecord
     raise ArgumentError, "No check number assigned" if check_number.blank?
     raise ArgumentError, "Void reason is required (minimum 10 characters)" if reason.blank? || reason.length < 10
 
-    ApplicationRecord.transaction do
+    # Organization then Company before this paycheck's row lock, so a
+    # prior-period void under a native_active fence keeps the fence
+    # transitions' lock order (p4.02, #893). Reversal and payroll void callers
+    # already hold both, which satisfies it.
+    Timekeeping::Cutover::LiveLegacyWork.with_company_lock(company) do
       lock! # SELECT ... FOR UPDATE to prevent concurrent double-void
       message = payroll_obligation_retained ? TimeTracking::PaymentCancellationBridge.blocker_for(self) : TimeTracking::PaymentCancellationBridge.resolution_blocker_for(self)
       raise ArgumentError, message if message

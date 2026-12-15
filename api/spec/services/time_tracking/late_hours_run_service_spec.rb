@@ -90,7 +90,7 @@ RSpec.describe TimeTracking::LateHoursRunService do
 
     ActiveSupport::Notifications.subscribed(capture, "sql.active_record") { service.retry!(run.id) }
 
-    expect(locks.compact.first(2)).to eq(%w[companies pay_periods])
+    expect(locks.compact.uniq.first(2)).to eq(%w[companies pay_periods])
   end
 
   context "when the company maps the source category to a differently named earning" do
@@ -390,6 +390,7 @@ RSpec.describe TimeTracking::LateHoursRunService do
   end
 
   describe "the cutover continuity guard (p4.02, #893)" do
+    include LiveLegacyLockTrace
     let(:guard_class) { Timekeeping::Cutover::LegacyContinuityGuard }
     # A fresh query each time: the ledger grows during an example.
     def ledger
@@ -435,6 +436,26 @@ RSpec.describe TimeTracking::LateHoursRunService do
         expect(run.adjustment_pay_period.payroll_items.count).to eq(1)
         expect(ledger.map { |row| row.metadata["phase"] }).to eq(%w[started completed])
         expect(ledger.map { |row| row.metadata["evidence_sha256"] }.uniq.size).to eq(1)
+      end
+
+      it "locks Organization and Company before the run, the adjustment and the fence on retry and cancel" do
+        allow(guard_class).to receive(:clock_fingerprint).and_return("before", "after")
+        expect { create_run }.to raise_error(described_class::Error)
+        allow(guard_class).to receive(:clock_fingerprint).and_call_original
+        run = TimeTrackingLateHoursRun.sole
+
+        allow(client).to receive(:cancel_payroll_late_hours).and_return("status" => "canceled")
+        cancel_trace = row_lock_trace { service.cancel!(run.id, reason: "Reviewed the unpaid claim; cancel it and pay the current hours") }
+        expect_company_locked_first(cancel_trace, "time_tracking_late_hours_runs", "pay_periods")
+
+        allow(guard_class).to receive(:clock_fingerprint).and_return("before", "after")
+        expect { service.create!(command_id: SecureRandom.uuid, cases: cases, pay_date: "2026-10-24", expected_version: 5) }
+          .to raise_error(described_class::Error)
+        allow(guard_class).to receive(:clock_fingerprint).and_call_original
+        pending_run = TimeTrackingLateHoursRun.where.not(id: run.id).sole
+        retry_trace = row_lock_trace { service.retry!(pending_run.id) }
+        expect_company_locked_first(retry_trace, "time_tracking_late_hours_runs", "pay_periods")
+        expect(pending_run.reload.applied_at).to be_present
       end
 
       it "retires the payment of a cancelled claim and lets a new run pay the hours" do
