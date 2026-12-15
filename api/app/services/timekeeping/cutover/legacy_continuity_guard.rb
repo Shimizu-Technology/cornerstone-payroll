@@ -12,8 +12,11 @@ module Timekeeping
     # arrive for a period that closed before it. This guard decides whether
     # such work may proceed and keeps its original evidence safe on a retry.
     #
-    # It is dark: nothing calls it yet, evaluate never writes, and process!
-    # writes only its own append-only ledger rows (audit_logs, no migration).
+    # Live work reaches it through LiveLegacyWork, and only while the company's
+    # period ownership fence is native_active (for_active_cutover). A company
+    # without that fence never builds a guard. evaluate never writes, and
+    # process! writes only its own append-only ledger rows (audit_logs, no
+    # migration).
     #
     # Each refusal is fail-closed with a stable code:
     # - prior_period_scope_required: only a period that ended before
@@ -23,7 +26,8 @@ module Timekeeping
     #   a repeat with anything different is refused, never merged.
     # - legacy_clock_reopen_forbidden: the work must leave clock ownership
     #   (clock switches, native pay authorizations, the legacy source, the
-    #   period cutoffs and AIRE cutoff overrides) exactly as it found it.
+    #   period cutoffs, AIRE cutoff overrides and the period ownership fence)
+    #   exactly as it found it.
     # - duplicate_payment_blocked / payment_retired: one live correction
     #   payment per obligation. A completed cancellation names the one
     #   payment key it retires, and a retired key can never run again, not
@@ -41,7 +45,7 @@ module Timekeeping
     class LegacyContinuityGuard
       CONTRACT = "timekeeping_cutover_legacy_continuity.v1"
       ACTION_TYPES = %w[correction cancellation receipt].freeze
-      OBLIGATION_KINDS = %w[payroll_item late_correction].freeze
+      OBLIGATION_KINDS = %w[payroll_item late_correction late_hours_run].freeze
       REHEARSAL_KIND = "rehearsal"
       CLOCK_SWITCH_KEYS = [ Timekeeping::PhoneClock::SWITCH_KEY, "timekeeping.cutoff_controls" ].freeze
 
@@ -120,6 +124,7 @@ module Timekeeping
           external_workforce_snapshots external_workforce_snapshot_records time_tracking_correction_dispositions
           time_tracking_sources timekeeping_cutoffs aire_payroll_cutoff_overrides pay_periods payroll_items employee_documents
           employee_account_links timekeeping_kiosk_devices timekeeping_kiosk_sessions
+          timekeeping_period_ownership_fences timekeeping_period_ownership_fence_events
         ].freeze
         # Rehearsals roll back, but a sequence still advances and a restored
         # production copy still holds real data, so they run only where
@@ -269,10 +274,25 @@ module Timekeeping
         Digest::SHA256.hexdigest("cutover-continuity-key:#{key}")
       end
 
+      # The guard for live late legacy work, or nil. Only a native_active
+      # period ownership fence (p3.16, #889) has a native start date the
+      # legacy side must stay behind; a company with no fence, or a fence in
+      # any other state, gets nil and its work runs exactly as before. A plain
+      # read, no row lock: callers already hold their own row locks, and a
+      # fence that moves while the work runs changes clock_fingerprint, so the
+      # work is refused and rolled back rather than ordered against the
+      # transition.
+      def self.for_active_cutover(company)
+        fence = TimekeepingPeriodOwnershipFence.find_by(company_id: company.id)
+        return unless fence&.state == "native_active" && fence.native_effective_on.present?
+
+        new(company: company, native_effective_on: fence.native_effective_on)
+      end
+
       # A digest of everything that says who owns the clock: the clock
       # switches, native pay authorizations, the legacy time source, the
-      # period cutoffs and AIRE's lock-time overrides. Equal before and after
-      # means nothing was reopened.
+      # period cutoffs, AIRE's lock-time overrides and the period ownership
+      # fence. Equal before and after means nothing was reopened.
       def self.clock_fingerprint(company)
         company_id = company.id
         state = {
@@ -285,7 +305,10 @@ module Timekeeping
           "cutoffs" => TimekeepingCutoff.where(company_id: company_id).order(:id)
             .pluck(:id, :cutoff_source, :override_cutoff_at, :notice_version),
           "aire_cutoff_overrides" => AirePayrollCutoffOverride.where(company_id: company_id).order(:id)
-            .pluck(:id, :pay_period_id, :action, :cutoff_at, :previous_cutoff_at, :policy_cutoff_at)
+            .pluck(:id, :pay_period_id, :action, :cutoff_at, :previous_cutoff_at, :policy_cutoff_at),
+          "period_ownership_fences" => TimekeepingPeriodOwnershipFence.where(company_id: company_id).order(:id)
+            .pluck(:id, :state, :native_effective_on, :activation_generation, :activated_at, :rolled_back_at,
+              :external_source_key, :time_tracking_source_id)
         }
         Digest::SHA256.hexdigest(JSON.generate(state.as_json))
       end
@@ -361,6 +384,16 @@ module Timekeeping
           Result.new(status: decision.verdict == :resume ? :resumed : :completed, outcome: outcome,
             evidence_sha256: request.evidence_sha256, started_entry_id: started.id, completed_entry_id: completed.id)
         end
+      end
+
+      # Read-only: whether a correction payment started under this key for
+      # the obligation (a cancellation can only retire a payment that did).
+      def payment_started?(target_obligation_key, payment_idempotency_key)
+        ledger_scope.where(action: STARTED_ACTION)
+          .where("metadata ->> 'target_obligation_key' = ?", target_obligation_key.to_s)
+          .where("metadata ->> 'action_type' = 'correction'")
+          .where("metadata ->> 'idempotency_key_sha256' = ?", self.class.key_digest(payment_idempotency_key))
+          .exists?
       end
 
       def ledger_summary(idempotency_key)
@@ -476,6 +509,12 @@ module Timekeeping
 
           check_period!(request, disposition.pay_period)
           { settled: disposition.delivered? }
+        when "late_hours_run"
+          run = TimeTrackingLateHoursRun.where(company_id: company.id).includes(:origin_pay_period).find_by(id: id)
+          raise Refusal.new("obligation_not_found") unless run
+
+          check_period!(request, run.origin_pay_period)
+          { settled: run.applied_at.present? }
         when REHEARSAL_KIND
           raise Refusal.new("invalid_request") unless Isolation.active?
 

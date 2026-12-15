@@ -419,25 +419,36 @@ class PayrollItem < ApplicationRecord
       raise ArgumentError, "Reverse the clearing evidence before voiding this check" if CheckReconciliationStatus.for(self) == "cleared"
 
       cancel_payment = payroll_obligation_retained && PayrollPaymentMethodEligibility.new(self).check_has_activity?
-      update!(
-        voided: true,
-        voided_at: Time.current,
-        voided_by_user_id: user.id,
-        void_reason: reason
-      )
-      check_events.create!(
-        user: user,
-        event_type: "voided",
-        check_number: check_number,
-        reason: reason,
-        evidence_reference: reason.to_s.strip.first(200),
-        details: {
-          payroll_obligation_retained: payroll_obligation_retained,
-          payment_delivery_change: cancel_payment,
-          original_check_cancelled: cancel_payment
+      # A prior-period void under a native_active fence retires this check
+      # number's instrument key in the cutover ledger.
+      void_evidence = { "check_number" => check_number, "reason_sha256" => Digest::SHA256.hexdigest(reason.to_s),
+        "payroll_obligation_retained" => payroll_obligation_retained }
+      with_legacy_cutover_guard("cancellation", key_parts: [ "check_void", check_number ], payment_key_parts: [ "check", check_number ],
+        evidence: void_evidence,
+        outcome: lambda { |event|
+          { "status" => "cancelled", "cancellation_id" => event.id, "payroll_item_id" => id, "result_code" => "cancelled_in_full" }
         },
-        ip_address: ip_address
-      )
+        replay: ->(outcome) { check_events.find(outcome.fetch("cancellation_id")) }) do
+        update!(
+          voided: true,
+          voided_at: Time.current,
+          voided_by_user_id: user.id,
+          void_reason: reason
+        )
+        check_events.create!(
+          user: user,
+          event_type: "voided",
+          check_number: check_number,
+          reason: reason,
+          evidence_reference: reason.to_s.strip.first(200),
+          details: {
+            payroll_obligation_retained: payroll_obligation_retained,
+            payment_delivery_change: cancel_payment,
+            original_check_cancelled: cancel_payment
+          },
+          ip_address: ip_address
+        )
+      end
     end
   end
 
@@ -1002,21 +1013,44 @@ class PayrollItem < ApplicationRecord
     raise ArgumentError, "Cannot mark a voided check as delivered" if voided?
     raise ArgumentError, "Generate a current check package before marking it delivered" unless check_printed_at.present? || (check_prepared? && CheckPackagePreparation.current_for?(self))
 
-    existing = check_events.find_by(event_type: "delivered", check_number: check_number)
-    return { already_delivered: true, event: existing } if existing
+    receipt_evidence = { "check_number" => check_number, "delivered_on" => effective_on.iso8601,
+      "delivery_method" => delivery_method.to_s, "evidence_reference" => evidence_reference.to_s.strip.presence }
+    with_legacy_cutover_guard("receipt", key_parts: [ "check_receipt", check_number ], evidence: receipt_evidence,
+      outcome: lambda { |result|
+        { "status" => "received", "receipt_id" => result[:event].id, "payroll_item_id" => id,
+          "result_code" => result[:already_delivered] ? "no_change" : "receipt_recorded" }
+      },
+      replay: ->(outcome) { { already_delivered: true, event: check_events.find(outcome.fetch("receipt_id")) } }) do
+      existing = check_events.find_by(event_type: "delivered", check_number: check_number)
+      next({ already_delivered: true, event: existing }) if existing
 
-    event = check_events.create!(
-      user: user,
-      event_type: "delivered",
-      check_number: check_number,
-      effective_on: effective_on,
-      evidence_type: delivery_method,
-      evidence_reference: evidence_reference.to_s.strip.presence,
-      reason: note.to_s.strip.presence,
-      details: { attested: true },
-      ip_address: ip_address
-    )
-    { already_delivered: false, event: event }
+      event = check_events.create!(
+        user: user,
+        event_type: "delivered",
+        check_number: check_number,
+        effective_on: effective_on,
+        evidence_type: delivery_method,
+        evidence_reference: evidence_reference.to_s.strip.presence,
+        reason: note.to_s.strip.presence,
+        details: { attested: true },
+        ip_address: ip_address
+      )
+      { already_delivered: false, event: event }
+    end
+  end
+
+  # Prior-period check work on a company whose period ownership fence is
+  # native_active is late legacy work (p4.02, #893): it runs through
+  # LegacyContinuityGuard with this paycheck as the obligation, a key bound to
+  # the check number and a digest of the request as evidence. Native-period
+  # checks and companies without that fence run the block as before. Called
+  # after this paycheck's row lock, so the guard's advisory locks come last.
+  def with_legacy_cutover_guard(action_type, key_parts:, evidence:, outcome:, replay:, payment_key_parts: nil, &)
+    Timekeeping::Cutover::LiveLegacyWork.call(company: company, period: pay_period, action_type: action_type,
+      obligation_key: "payroll_item:#{id}", key_parts: [ id, *key_parts ],
+      payment_key_parts: payment_key_parts && [ id, *payment_key_parts ],
+      evidence_sha256: Timekeeping::Cutover::LiveLegacyWork.digest(evidence.merge("payroll_item_id" => id)),
+      outcome: outcome, replay: replay, prior_only: true, &)
   end
 
   def prevent_retired_history_mutation

@@ -203,5 +203,7 @@ Both carry `company_id NOT NULL`, forced company RLS, composite tenant keys, and
 
 ## Rollout notes
 
+- The operator procedure (order of steps, retries, release handling, logging) and the late legacy work that runs through `LegacyContinuityGuard` while a fence is `native_active` are in [runbooks/AIRE_CUTOVER_CONTINUITY.md](runbooks/AIRE_CUTOVER_CONTINUITY.md).
+
 - Demo companies cannot hold a time tracking source (a database guard), so on the dark-gated companies the external half is a company-has-no-source handshake today. The source-bound proof path above is implemented and tested for companies that graduate.
 - Harbor Finch Demo (#14) is the intended first company to run this handshake.

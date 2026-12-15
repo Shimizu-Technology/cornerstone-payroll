@@ -600,4 +600,55 @@ RSpec.describe TimeTracking::ExactLineCorrectionService do
     expect { confirm(reviewed) }.to raise_error(ArgumentError, /connection or frozen import changed/)
     expect(TimeTrackingCorrectionDisposition.count).to eq(0)
   end
+
+  describe "under a native_active period ownership fence (p4.02, #893)" do
+    include PeriodOwnershipFenceHelpers
+
+    let(:guard_class) { Timekeeping::Cutover::LegacyContinuityGuard }
+    # A fresh query each time: the ledger grows during an example.
+    def ledger
+      AuditLog.where(company_id: company.id, record_type: guard_class::LEDGER_RECORD_TYPE).order(:id).to_a
+    end
+
+    before { force_fence!(company, actor, state: "native_active", effective_on: Date.new(2026, 11, 1)) }
+
+    it "issues the prior-period correction once through the guard and replays the same disposition" do
+      preview = service.preview
+      disposition = confirm(preview)
+
+      expect(confirm(preview).id).to eq(disposition.id)
+      expect(PayrollItem.where(correction_for_payroll_item_id: original_item.id).count).to eq(1)
+      expect(ledger.map { |row| row.metadata["phase"] }).to eq(%w[started completed])
+      expect(ledger.first.metadata).to include("action_type" => "correction", "target_obligation_key" => "payroll_item:#{original_item.id}",
+        "period_start" => "2026-10-01", "period_end" => "2026-10-15", "evidence_sha256" => preview.fetch(:proof_digest))
+      expect(ledger.last.metadata.fetch("outcome")).to include("status" => "applied", "correction_id" => disposition.id,
+        "payroll_item_id" => disposition.corrective_payroll_item_id)
+    end
+
+    it "refuses and undoes the correction when the work would move the clock" do
+      preview = service.preview
+      allow(guard_class).to receive(:clock_fingerprint).and_return("before", "after")
+
+      expect { confirm(preview) }.to raise_error(ArgumentError, guard_class::MESSAGES.fetch("legacy_clock_reopen_forbidden"))
+      expect(TimeTrackingCorrectionDisposition.count).to eq(0)
+      expect(PayrollItem.where(correction_for_payroll_item_id: original_item.id)).not_to exist
+    end
+
+    it "refuses a second live correction payment on the same original paycheck" do
+      preview = service.preview
+      guard = guard_class.for_active_cutover(company)
+      earlier = guard.build_request(action_type: "correction", target_obligation_key: "payroll_item:#{original_item.id}",
+        period_start: original_period.start_date, period_end: original_period.end_date, idempotency_key: "earlier-payment-0001",
+        evidence_sha256: "f" * 64)
+      guard.process!(earlier) { { "status" => "applied" } }
+
+      expect { confirm(preview) }.to raise_error(ArgumentError, guard_class::MESSAGES.fetch("duplicate_payment_blocked"))
+      expect(TimeTrackingCorrectionDisposition.count).to eq(0)
+    end
+  end
+
+  it "writes no cutover ledger rows for a company without a native_active fence" do
+    confirm
+    expect(AuditLog.where(company_id: company.id, record_type: Timekeeping::Cutover::LegacyContinuityGuard::LEDGER_RECORD_TYPE)).to be_empty
+  end
 end

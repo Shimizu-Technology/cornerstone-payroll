@@ -72,8 +72,11 @@ module TimeTracking
             response = client.cancel_payroll_late_hours(**resolution_request(run, reason),
               expected_batch_id: run.batch_payload.fetch("batch_id"), confirm_unapplied: true)
             raise Error, "The source did not confirm cancellation. Keep this adjustment reserved and retry" unless response["status"] == "canceled"
-            run.transition!("cancelled", actor: actor, reason: reason, evidence: response)
-            run.update!(last_error: nil)
+            with_cutover_cancellation(run) do
+              run.transition!("cancelled", actor: actor, reason: reason, evidence: response)
+              run.update!(last_error: nil)
+              run
+            end
           rescue Error, Client::Error, KeyError => e
             failure = e
             run.update!(last_error: e.message)
@@ -241,6 +244,47 @@ module TimeTracking
       end
     end
 
+    # Under a native_active period ownership fence a late-hours payment is
+    # late legacy work on its origin period (p4.02, #893): prior periods
+    # only, the run's request ID is its idempotency key, the saved selection
+    # and claimed batch are its evidence, and the clock must be left as it
+    # was. The run is the obligation, so one live payment per run. Without
+    # that fence the block runs as before.
+    def with_cutover_guard(run, &)
+      Timekeeping::Cutover::LiveLegacyWork.call(company: origin.company, period: origin, action_type: "correction",
+        obligation_key: "late_hours_run:#{run.id}", key_parts: cutover_payment_parts(run),
+        evidence_sha256: cutover_evidence(run), error_class: Error,
+        outcome: ->(applied) { { "status" => "applied", "pay_period_id" => applied.adjustment_pay_period_id, "line_count" => applied.selection_snapshot.size } },
+        replay: ->(_outcome) { run.reload },
+        &)
+    end
+
+    # A source-confirmed cancellation retires the run's payment key, but only
+    # when the guard saw that payment start; a claim that never reached the
+    # import has nothing to retire and cancels as before.
+    def with_cutover_cancellation(run, &)
+      guard = Timekeeping::Cutover::LegacyContinuityGuard.for_active_cutover(origin.company)
+      return yield unless guard&.payment_started?("late_hours_run:#{run.id}", Timekeeping::Cutover::LiveLegacyWork.payment_key(cutover_payment_parts(run)))
+
+      Timekeeping::Cutover::LiveLegacyWork.call(company: origin.company, period: origin, action_type: "cancellation",
+        obligation_key: "late_hours_run:#{run.id}", key_parts: cutover_payment_parts(run),
+        payment_key_parts: cutover_payment_parts(run), error_class: Error,
+        evidence_sha256: TimeTracking::CanonicalPayload.checksum({ "cancels" => cutover_evidence(run) }),
+        outcome: ->(cancelled) { { "status" => "cancelled", "pay_period_id" => cancelled.adjustment_pay_period_id, "result_code" => "cancelled_in_full" } },
+        replay: ->(_outcome) { run.reload },
+        &)
+    end
+
+    def cutover_payment_parts(run)
+      [ "late_hours_run", run.id, run.command_id ]
+    end
+
+    def cutover_evidence(run)
+      TimeTracking::CanonicalPayload.checksum({ "command_id" => run.command_id, "origin_pay_period_id" => origin.id,
+        "adjustment_pay_period_id" => run.adjustment_pay_period_id, "request" => run.request_payload,
+        "selection" => run.selection_snapshot, "batch" => run.batch_payload })
+    end
+
     def resolution_request(run, reason)
       version = client.payroll_cockpit_late_hours(external_pay_period_id: external_id).fetch("period_version")
       authorize!
@@ -311,16 +355,20 @@ module TimeTracking
             next if run.closed?
             # Save the remote snapshot in the outer transaction even when
             # validation/import fails. Never orphan an accepted reservation.
-            ApplicationRecord.transaction(requires_new: true) do
-              verify_selection!(run)
-              validate_payroll_setup!(run)
-              authorize!
-              import = BatchImportPreviewService.new(pay_period: run.adjustment_pay_period, source: source,
-                supplemental_payload: run.batch_payload).call
-              result = ApplyImportService.new(import: import, mappings: [], applied_by: actor).call
-              raise Error, result.fetch(:errors).map { |error| error.fetch(:error) }.join(". ") if result.fetch(:errors).any?
-              run.update!(applied_at: Time.current, last_error: nil)
-              run.transition!("applied", actor: actor, reason: "Recovered exact source hours imported", evidence: { "batch_id" => run.batch_payload["batch_id"] })
+            # The cutover guard wraps only the import, after the claim is saved.
+            with_cutover_guard(run) do
+              ApplicationRecord.transaction(requires_new: true) do
+                verify_selection!(run)
+                validate_payroll_setup!(run)
+                authorize!
+                import = BatchImportPreviewService.new(pay_period: run.adjustment_pay_period, source: source,
+                  supplemental_payload: run.batch_payload).call
+                result = ApplyImportService.new(import: import, mappings: [], applied_by: actor).call
+                raise Error, result.fetch(:errors).map { |error| error.fetch(:error) }.join(". ") if result.fetch(:errors).any?
+                run.update!(applied_at: Time.current, last_error: nil)
+                run.transition!("applied", actor: actor, reason: "Recovered exact source hours imported", evidence: { "batch_id" => run.batch_payload["batch_id"] })
+              end
+              run
             end
           end
         rescue Error, Client::Error, ArgumentError, ActiveRecord::RecordInvalid, PayrollGoLiveGate::BlockedError => e
