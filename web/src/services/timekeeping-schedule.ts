@@ -168,12 +168,44 @@ export interface RefusedClockIn {
   work_recorded: boolean;
 }
 
+export type StaffAssistedBreakType = 'paid_rest' | 'unpaid_meal' | 'on_duty_meal';
+
+export interface WorkerWorkSiteChoice {
+  id: string;
+  name: string;
+  is_primary?: boolean;
+}
+
+export interface WorkerWorkCategoryChoice {
+  id: string;
+  name: string;
+}
+
+export interface WorkerWorkChoiceSnapshot {
+  assignment_version: number;
+  effective_from: string;
+  effective_to: string | null;
+  allowed_sites: WorkerWorkSiteChoice[];
+  allowed_work_categories: WorkerWorkCategoryChoice[];
+}
+
+export interface WorkerWorkChoices {
+  assignment_version: number | null;
+  allowed_sites: WorkerWorkSiteChoice[];
+  allowed_work_categories: WorkerWorkCategoryChoice[];
+  history?: WorkerWorkChoiceSnapshot[];
+}
+
 export interface RecordableWorker {
   employee_id: number;
   full_name: string;
+  work_choices?: WorkerWorkChoices;
 }
 
 export interface TeamActivity {
+  break_types?: StaffAssistedBreakType[];
+  rest_break_minutes?: number;
+  minimum_unpaid_meal_minutes?: number;
   company_id: number;
   timezone: string;
   week_start: string;
@@ -196,6 +228,13 @@ export interface TeamActivity {
 
 export type RecoverySource = 'outage' | 'missed_punch' | 'device_offline';
 
+export interface StaffAssistedBreakInput {
+  break_type: StaffAssistedBreakType;
+  started_at: string;
+  ended_at: string;
+  fully_relieved?: boolean;
+}
+
 export interface StaffAssistedEntryPayload {
   employee_id: number;
   action_key: string;
@@ -204,6 +243,10 @@ export interface StaffAssistedEntryPayload {
   reason: string;
   recovery_source: RecoverySource;
   refused_clock_action_id?: string;
+  site_id?: string;
+  work_category_id?: string;
+  assignment_version?: number;
+  breaks?: StaffAssistedBreakInput[];
 }
 
 export interface StaffAssistedEntryResult {
