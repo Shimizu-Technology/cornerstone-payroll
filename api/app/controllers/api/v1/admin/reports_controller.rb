@@ -3156,7 +3156,7 @@ module Api
         # its loan's own deduction row, so it is not listed again here.
         def active_payroll_field_entries(item)
           @active_payroll_field_entries ||= {}.compare_by_identity
-          @active_payroll_field_entries[item] ||= item.payroll_item_field_entries.select do |entry|
+          @active_payroll_field_entries[item] ||= item.ordered_payroll_item_field_entries.select do |entry|
             entry.active? && !QuickbooksPayrollReportData.overridden_loan_field_entry?(item, entry)
           end
         end
@@ -3268,7 +3268,7 @@ module Api
         end
 
         def deductions_breakdown(item)
-          item.payroll_item_deductions.map { |deduction| deduction_row(deduction) } +
+          item.ordered_payroll_item_deductions.map { |deduction| deduction_row(deduction) } +
             Array(item.custom_deductions).filter_map do |deduction|
               amount = deduction["amount"].to_f
               amount.nonzero? ? custom_deduction_row(deduction) : nil
@@ -3281,7 +3281,7 @@ module Api
             .group_by { |entry| entry.label.to_s }
             .transform_values { |entries| entries.map { |entry| entry.amount.to_f.round(2) } }
 
-          item.payroll_item_deductions
+          item.ordered_payroll_item_deductions
             .select(&:employer_contribution?)
             .reject { |deduction| consume_matching_field_contribution?(field_contribution_amounts_by_label, deduction) }
             .map { |deduction| deduction_row(deduction) } +

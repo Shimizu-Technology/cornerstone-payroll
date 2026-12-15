@@ -779,7 +779,7 @@ module Api
             custom_earnings: item.custom_earnings || [],
             custom_deductions: item.custom_deductions || [],
             payroll_adjustments: item.payroll_adjustments || [],
-            payroll_field_entries: item.payroll_item_field_entries.map { |entry| payroll_field_entry_json(entry) },
+            payroll_field_entries: item.ordered_payroll_item_field_entries.map { |entry| payroll_field_entry_json(entry) },
             # The YTD the paycheck's statement prints, not the calculation snapshot.
             ytd_gross: statement_ytd.call(item).gross,
             ytd_net: statement_ytd.call(item).net,
