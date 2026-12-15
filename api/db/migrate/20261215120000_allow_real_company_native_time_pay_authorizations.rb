@@ -16,7 +16,8 @@ class AllowRealCompanyNativeTimePayAuthorizations < ActiveRecord::Migration[8.1]
   def up
     transaction do
       execute "SET LOCAL lock_timeout = '5s'"
-      execute NativeTimePayGuards.authorization_insert_guard_sql(allow_real_companies: true)
+      schema = connection.select_value("SELECT current_schema()")
+      execute NativeTimePayGuards.authorization_insert_guard_sql(allow_real_companies: true, schema: schema)
     end
   end
 
@@ -45,7 +46,8 @@ class AllowRealCompanyNativeTimePayAuthorizations < ActiveRecord::Migration[8.1]
           "Cannot restore native_time_pay_authorizations_demo_only while non-demo Payroll time pay authorizations exist."
       end
 
-      execute NativeTimePayGuards.authorization_insert_guard_sql(allow_real_companies: false)
+      schema = connection.select_value("SELECT current_schema()")
+      execute NativeTimePayGuards.authorization_insert_guard_sql(allow_real_companies: false, schema: schema)
     end
   end
 end

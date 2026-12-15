@@ -99,7 +99,6 @@ module DatabaseIntegrity
     TaxIntakeGuards::GUARD_FUNCTION_NAME => TaxIntakeGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     LegacyTaxIdMappingGuards::GUARD_FUNCTION_NAME => LegacyTaxIdMappingGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     TimekeepingWorkLineGuards::NATIVE_ID_FUNCTION_NAME => TimekeepingWorkLineGuards::TRIGGER_FUNCTION_ATTRIBUTES,
-    NativeTimePayGuards::AUTHORIZATION_INSERT_FUNCTION_NAME => NativeTimePayGuards::AUTHORIZATION_INSERT_FUNCTION_ATTRIBUTES,
     LegacyTaxRedirectGuards::LOOKUP_NAME => LegacyTaxRedirectGuards::LOOKUP_ATTRIBUTES
   }.freeze
 
@@ -153,7 +152,12 @@ module DatabaseIntegrity
     SQL
     altered = expected_functions.reject { |name, definition| functions[name] == definition }.keys
     raise "Payroll database integrity functions differ: #{altered.join(', ')}" if altered.any?
-    drifted = FUNCTION_ATTRIBUTES.reject do |name, attributes|
+    canonical_namespace = connection.select_value("SELECT quote_ident(current_schema())")
+    function_attributes = FUNCTION_ATTRIBUTES.merge(
+      NativeTimePayGuards::AUTHORIZATION_INSERT_FUNCTION_NAME =>
+        NativeTimePayGuards.authorization_insert_function_attributes(canonical_namespace)
+    )
+    drifted = function_attributes.reject do |name, attributes|
       config = attributes.fetch(:config).map { |setting| connection.quote(setting) }.join(", ")
       connection.select_value(<<~SQL) == true
         SELECT p.prosecdef = #{attributes.fetch(:security_definer)} AND coalesce(p.proconfig, '{}') = ARRAY[#{config}]::text[]
@@ -189,7 +193,7 @@ module DatabaseIntegrity
       TimekeepingPeriodLockGuards.schema_sql +
       TimekeepingLeaveRequestGuards.schema_sql +
       PayrollSourceSealGuards.schema_sql +
-      NativeTimePayGuards.schema_sql(allow_real_companies: true) +
+      NativeTimePayGuards.schema_sql(allow_real_companies: true, schema: schema) +
       FinalPayRehearsalGuards.schema_sql +
       TimekeepingClockRuleGuards.schema_sql +
       TimekeepingReviewBatchGuards.schema_sql +

@@ -1,15 +1,20 @@
 # frozen_string_literal: true
 
+require "pg"
+
 module NativeTimePayGuards
   DEMO_ONLY_TRIGGER = "native_time_pay_authorizations_demo_only"
   OPERATING_COMPANY_TRIGGER = "native_time_pay_authorizations_operating_company"
   AUTHORIZATION_INSERT_FUNCTION_NAME = "guard_native_time_pay_authorization_insert"
-  AUTHORIZATION_INSERT_FUNCTION_ATTRIBUTES = {
-    security_definer: false,
-    config: [ "search_path=pg_catalog, public" ].freeze
-  }.freeze
 
-  def self.schema_sql(allow_real_companies: false)
+  def self.authorization_insert_function_attributes(canonical_schema = "public")
+    {
+      security_definer: false,
+      config: [ "search_path=pg_catalog, #{canonical_schema}" ].freeze
+    }.freeze
+  end
+
+  def self.schema_sql(allow_real_companies: false, schema: "public")
     <<~SQL
       CREATE OR REPLACE FUNCTION prevent_native_time_pay_application_mutation() RETURNS trigger
       LANGUAGE plpgsql AS $$
@@ -109,16 +114,17 @@ module NativeTimePayGuards
         BEFORE TRUNCATE ON native_time_pay_authorizations
         FOR EACH STATEMENT EXECUTE FUNCTION guard_native_time_pay_authorization_change();
 
-      #{authorization_insert_guard_sql(allow_real_companies: allow_real_companies)}
+      #{authorization_insert_guard_sql(allow_real_companies: allow_real_companies, schema: schema)}
     SQL
   end
 
-  def self.authorization_insert_guard_sql(allow_real_companies:)
+  def self.authorization_insert_guard_sql(allow_real_companies:, schema: "public")
+    quoted_schema = PG::Connection.quote_ident(schema)
     if allow_real_companies
       <<~SQL
         CREATE OR REPLACE FUNCTION #{AUTHORIZATION_INSERT_FUNCTION_NAME}() RETURNS trigger
         LANGUAGE plpgsql
-        SET search_path = pg_catalog, public
+        SET search_path = pg_catalog, #{quoted_schema}
         AS $$
         BEGIN
           -- Active, unarchived live companies (real or Track B demo) and legacy demo
@@ -126,7 +132,7 @@ module NativeTimePayGuards
           -- copies), archived companies, and inactive companies are refused at the
           -- database layer.
           IF NOT EXISTS (
-            SELECT 1 FROM public.companies
+            SELECT 1 FROM #{quoted_schema}.companies
             WHERE id = NEW.company_id
               AND active = TRUE
               AND test_workspace_archived_at IS NULL
@@ -155,7 +161,7 @@ module NativeTimePayGuards
         BEGIN
           -- Same predicate as Company::DEMO_SQL, so a legacy demo company qualifies.
           IF NOT EXISTS (
-            SELECT 1 FROM companies
+            SELECT 1 FROM #{quoted_schema}.companies
             WHERE id = NEW.company_id
               AND (demo = TRUE OR (payroll_environment = 'migration_rehearsal' AND test_workspace_purpose = 'demo'))
           ) THEN

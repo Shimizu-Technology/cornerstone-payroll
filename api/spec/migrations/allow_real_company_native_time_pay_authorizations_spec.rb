@@ -98,9 +98,12 @@ RSpec.describe AllowRealCompanyNativeTimePayAuthorizations do
     expect(triggers_on_authorizations).to include(NativeTimePayGuards::OPERATING_COMPANY_TRIGGER)
 
     enforce_as_runtime_role!
+    expect(NativeTimePayGuards).not_to receive(:authorization_insert_guard_sql)
     expect {
       in_savepoint { migration.suppress_messages { migration.down } }
-    }.to raise_error(ActiveRecord::ActiveRecordError)
+    }.to raise_error(ActiveRecord::StatementInvalid) { |error|
+      expect(error.cause).to be_a(PG::InsufficientPrivilege)
+    }
     TenantScope.as_system(reason: "Verify real authorization survived a refused rollback") do
       expect(NativeTimePayAuthorization.where(company_id: real.id).count).to eq(1)
       expect(triggers_on_authorizations).to include(NativeTimePayGuards::OPERATING_COMPANY_TRIGGER)
