@@ -42,6 +42,11 @@ module Api
         @form_941x_company_ids = form_941x_workspace_company_ids(companies)
         @firm_ops_company_ids = firm_ops_enabled_company_ids(companies)
         @time_menu_company_ids = time_menu_company_ids(companies)
+        @employee_portal_enabled_company_ids = employee_portal_enabled_company_ids(
+          companies,
+          preloaded_profiles: preloaded_profiles,
+          today: today
+        )
 
         render json: {
           companies: companies.map do |company|
@@ -111,6 +116,7 @@ module Api
           # The switch's own company rule, so a "turn it on" step only
           # appears where the employee app can be switched on.
           employee_app_switch_eligible: EmployeeAppSwitch.eligible_company?(company),
+          employee_portal_enabled: @employee_portal_enabled_company_ids.include?(company.id),
           # A client viewer reads everything and writes nothing (ClientPortalAccess).
           client_view_only: current_user.client_viewer?,
           workspace_can_write: company_write_allowed?(company),
@@ -313,6 +319,28 @@ module Api
         return Set.new if operating.empty?
 
         ModuleSwitch.enabled_company_ids(operating, ModuleSwitch::FIRM_OPS_KEY).to_set
+      end
+
+      # Batch-resolves EmployeeAccountLink.portal_enabled_for? (active company & org,
+      # non-practice-copy, today's profile flag, open switch activation, and runtime gate).
+      def employee_portal_enabled_company_ids(companies, preloaded_profiles:, today:)
+        candidates = companies.select do |company|
+          company.active? &&
+            company.organization&.active? &&
+            !company.practice_copy? &&
+            preloaded_profiles[company.id]&.employee_portal_enabled == true
+        end
+        return Set.new if candidates.empty?
+
+        activated_ids = EmployeeAppActivation.open
+          .where(company_id: candidates.map(&:id), part: EmployeeAppSwitch::MASTER)
+          .distinct
+          .pluck(:company_id)
+          .to_set
+        return Set.new if activated_ids.empty?
+
+        activated = candidates.select { |company| activated_ids.include?(company.id) }
+        EmployeeAppSwitch::Enforcement.open_company_ids(activated, today: today, retire_windows: false)
       end
     end
   end

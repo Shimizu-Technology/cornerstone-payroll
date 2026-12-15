@@ -99,4 +99,148 @@ RSpec.describe "Company switcher context", type: :request do
     get "/api/v1/companies"
     expect(response.parsed_body["can_view_client_management"]).not_to be(true)
   end
+
+  describe "employee_portal_enabled serialization" do
+    let(:today) { PayrollBusinessClock.today }
+
+    def enable_employee_app!(company, activate: true, revoked: false)
+      TenantScope.with_company(company.id) do
+        ClientOperatingProfile.create!(
+          ClientOperatingProfiles::LegacyProfileBuilder.attributes_for(company, effective_on: today - 1.day).merge(
+            employee_portal_enabled: true
+          )
+        )
+        if activate
+          EmployeeAppActivation.create!(
+            company: company,
+            part: EmployeeAppSwitch::MASTER,
+            activated_by: platform_user,
+            activated_at: 1.day.ago,
+            revoked_at: revoked ? 1.hour.ago : nil,
+            revoked_by: revoked ? platform_user : nil,
+            revoke_reason: revoked ? "Paused" : nil
+          )
+        end
+      end
+    end
+
+    def portal_flags
+      get "/api/v1/companies"
+      expect(response).to have_http_status(:ok)
+      response.parsed_body.fetch("companies").to_h { |company| [ company.fetch("id"), company.fetch("employee_portal_enabled") ] }
+    end
+
+    it "serializes employee_portal_enabled for staff and client users based on effective switch state (not demo-only)" do
+      organization = home_company.organization
+      live_on = create(:company, organization: organization, name: "Live App On")
+      live_profile_only = create(:company, organization: organization, name: "Profile Flag Only")
+      live_revoked = create(:company, organization: organization, name: "Activation Revoked")
+      practice_copy = create(
+        :company, organization: organization, name: "Practice Copy", payroll_environment: "migration_rehearsal",
+        test_workspace_purpose: "sandbox", migration_source_company_id: live_on.id, migration_rehearsal_status: "ready"
+      )
+      demo_on = create_demo_company(organization: organization, name: "Demo App On", fixture_key: "demo-app-on")
+
+      enable_employee_app!(live_on)
+      enable_employee_app!(live_profile_only, activate: false)
+      enable_employee_app!(live_revoked, activate: true, revoked: true)
+      enable_employee_app!(practice_copy)
+      enable_employee_app!(demo_on)
+
+      allow(EmployeeAppSwitch::Enforcement).to receive(:database_state).and_return(
+        phase: "shadow", enforced: false, kill_switch_bypass: false, enforced_tables: 0,
+        protected_tables: RlsTables::PROTECTED_TABLES.size
+      )
+      allow(EmployeeAppSwitch::Enforcement).to receive(:current_process_guarded?).and_return(true)
+      EmployeeAppSwitch::Enforcement.reset_cache!
+
+      # Staff sees true only for companies whose Employee App is effectively open today.
+      expect(portal_flags).to include(
+        home_company.id => false,
+        live_on.id => true,
+        live_profile_only.id => false,
+        live_revoked.id => false,
+        practice_copy.id => false,
+        demo_on.id => false
+      )
+
+      # Opening a demo early-access window turns demo_on to true in shadow mode.
+      TenantScope.as_system(reason: "Spec: demo early access window") do
+        EmployeeAppEarlyAccessWindow.create!(
+          organization: organization,
+          company_ids: [ demo_on.id ],
+          expires_on: today + 7.days,
+          reason: "Demo walkthrough",
+          set_by: platform_user
+        )
+      end
+      expect(portal_flags).to include(demo_on.id => true, live_on.id => true, home_company.id => false)
+
+      # Client user assigned to one ON company and one OFF company gets accurate booleans.
+      client_user = create(:user, role: "client", company: home_company, organization: organization)
+      CompanyAssignment.create!(user: client_user, company: home_company)
+      CompanyAssignment.create!(user: client_user, company: live_on)
+      allow_any_instance_of(Api::V1::CompaniesController).to receive(:current_user).and_return(client_user)
+
+      expect(portal_flags).to eq(home_company.id => false, live_on.id => true)
+    end
+
+    it "batch-loads employee_portal_enabled with zero N+1 queries across multiple enabled live and demo companies" do
+      organization = home_company.organization
+      other_org = shimizu_company.organization
+      allow(EmployeeAppSwitch::Enforcement).to receive(:database_state).and_return(
+        phase: "shadow", enforced: false, kill_switch_bypass: false, enforced_tables: 0,
+        protected_tables: RlsTables::PROTECTED_TABLES.size
+      )
+      allow(EmployeeAppSwitch::Enforcement).to receive(:current_process_guarded?).and_return(true)
+      EmployeeAppSwitch::Enforcement.reset_cache!
+
+      live_one = create(:company, organization: organization, name: "Live One")
+      demo_one = create_demo_company(organization: organization, name: "Demo One", fixture_key: "demo-one")
+      enable_employee_app!(live_one)
+      enable_employee_app!(demo_one)
+      TenantScope.as_system(reason: "Spec: early access org 1") do
+        EmployeeAppEarlyAccessWindow.create!(
+          organization: organization, company_ids: [ demo_one.id ], expires_on: today + 7.days,
+          reason: "Demo batch 1", set_by: platform_user
+        )
+      end
+
+      count_queries = lambda do
+        count = 0
+        callback = lambda do |_name, _start, _finish, _id, payload|
+          next if payload[:cached] || payload[:name] == "SCHEMA" || payload[:sql].match?(/\A\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)/)
+
+          count += 1
+        end
+        ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+          get "/api/v1/companies"
+          expect(response).to have_http_status(:ok)
+        end
+        count
+      end
+
+      # Warm process caches before measuring (reload user each request so accessible_company_ids isn't stale).
+      allow_any_instance_of(Api::V1::CompaniesController).to receive(:current_user) { User.find(platform_user.id) }
+      count_queries.call
+      baseline_count = count_queries.call
+
+      live_two = create(:company, organization: other_org, name: "Live Two")
+      live_three = create(:company, organization: other_org, name: "Live Three")
+      demo_two = create_demo_company(organization: other_org, name: "Demo Two", fixture_key: "demo-two")
+      [ live_two, live_three, demo_two ].each { |company| enable_employee_app!(company) }
+      TenantScope.as_system(reason: "Spec: early access org 2") do
+        EmployeeAppEarlyAccessWindow.create!(
+          organization: other_org, company_ids: [ demo_two.id ], expires_on: today + 7.days,
+          reason: "Demo batch 2", set_by: platform_user
+        )
+      end
+
+      scaled_count = count_queries.call
+      expect(scaled_count - baseline_count).to be <= 0
+
+      flags = response.parsed_body.fetch("companies").to_h { |company| [ company.fetch("id"), company.fetch("employee_portal_enabled") ] }
+      expect(flags).to include(live_one.id => true, live_two.id => true, live_three.id => true, demo_one.id => true, demo_two.id => true)
+    end
+  end
 end

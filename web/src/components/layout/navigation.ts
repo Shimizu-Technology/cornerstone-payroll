@@ -154,6 +154,8 @@ export interface NavigationCompany {
   organization_id?: number;
   historical_payroll_enabled?: boolean;
   firm_ops_enabled?: boolean;
+  /** Whether this company's employee app is switched on and open today. */
+  employee_portal_enabled?: boolean;
   /** Staff only: the phone clock has been on for this client at some point. */
   timekeeping_used?: boolean;
   /** Staff only: the phone clock is switched on for this client right now. */
@@ -334,6 +336,12 @@ const showsHrComplianceLinks = (ctx: NavigationContext) =>
   ctx.hasCapability('payroll_operations') &&
   permitsPortals(ctx) &&
   !isPracticeCopy(ctx);
+
+/** Client portal users only see Employee app nav links while the company's Employee app is switched on. */
+const showsEmployeeAppNav = (ctx: NavigationContext): boolean =>
+  Boolean(ctx.activeCompanyId) &&
+  permitsPortals(ctx) &&
+  (!ctx.isClient || (ctx.activeCompany?.id === ctx.activeCompanyId && ctx.activeCompany?.employee_portal_enabled === true));
 
 export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   // ── All clients (firm-wide work, above the client switcher) ──────────
@@ -726,7 +734,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     group: 'people',
     scope: 'client',
     href: (ctx) => (ctx.activeCompanyId ? employeeAppRolloutPath(ctx.activeCompanyId) : '/employee-app/rollout'),
-    visible: (ctx) => Boolean(ctx.activeCompanyId) && permitsPortals(ctx),
+    visible: showsEmployeeAppNav,
     icon: Smartphone,
     keywords: ['employee app', 'employee app rollout', 'rollout', 'invites', 'portal'],
   },
@@ -737,7 +745,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     group: 'people',
     scope: 'client',
     href: (ctx) => (ctx.activeCompanyId ? employeeAppStatusPath(ctx.activeCompanyId) : '/employee-app/status'),
-    visible: (ctx) => Boolean(ctx.activeCompanyId) && permitsPortals(ctx),
+    visible: showsEmployeeAppNav,
     icon: UserCheck,
     keywords: ['employee app', 'employee app status', 'status', 'activation'],
   },
@@ -1077,8 +1085,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'client',
     href: (ctx) => (ctx.activeCompanyId ? employeeAppSettingsPath(ctx.activeCompanyId) : '/employee-app'),
     visible: (ctx) =>
-      permitsPortals(ctx) &&
-      Boolean(ctx.activeCompanyId) &&
+      showsEmployeeAppNav(ctx) &&
       (ctx.isClient ? ctx.user?.client_access_level !== 'viewer' : ctx.canManageClientAdministration),
     icon: Palette,
     keywords: ['employee app', 'branding', 'help', 'logo', 'portal'],
