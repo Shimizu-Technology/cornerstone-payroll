@@ -121,6 +121,7 @@ KIOSK_EXACT_PATHS = frozenset({
     "web/src/lib/staging.ts",
     "web/src/lib/tenant-subdomain.ts",
     "web/src/lib/timekeeping-live-refresh.ts",
+    "web/src/lib/timekeeping-work-choices.ts",
     "web/src/lib/tracked-fetch.ts",
     "web/src/lib/utils.ts",
     "web/src/lib/work-lines.ts",

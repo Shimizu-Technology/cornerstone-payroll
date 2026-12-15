@@ -1421,6 +1421,16 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
         expect(response).to have_http_status(:created), response.body
         expect(response.parsed_body.dig("shift", "work_choice")).to include("work_category_name" => "Flight Hours",
           "assignment_version" => 1)
+
+        # GET /api/v1/employee/clock exposes both v2 (active) and v1 (historical) effective windows with no pay rates.
+        get "/api/v1/employee/clock", headers: auth_headers
+        expect(response).to have_http_status(:ok), response.body
+        history = response.parsed_body.dig("work_choices", "history")
+        expect(history.map { |snap| snap["assignment_version"] }).to eq([ 2, 1 ])
+        expect(history[0]["effective_to"]).to be_nil
+        expect(history[0]["allowed_work_categories"].map { |c| c["name"] }).to eq([ "Admin Duties" ])
+        expect(history[1]["effective_to"]).to eq(history[0]["effective_from"])
+        expect(history[1]["allowed_work_categories"].map { |c| c["name"] }).to eq([ "Flight Hours" ])
       end
     end
 
