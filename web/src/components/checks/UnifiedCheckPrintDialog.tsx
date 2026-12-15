@@ -134,9 +134,8 @@ const STOCK_WORDS: Record<CheckPrintQueueResponse['meta']['check_stock_type'], s
   first_hawaiian_4up: 'First Hawaiian 4-up check paper',
 };
 
-// What happens to an earlier package when a new one is saved. The server marks
-// a package Outdated once its checks are in a newer package or have changed.
-const EARLIER_PACKAGES_WORDS = 'Saving a new package keeps the earlier ones in Saved package history for reference, and marks an earlier package Outdated once its checks are in the new one. Print only from the newest package so no check is printed twice.';
+// Earlier packages stay in history and are checked independently against current check details.
+const EARLIER_PACKAGES_WORDS = "Earlier packages stay in Saved package history. Saving another package does not automatically make an earlier one Outdated. Multiple packages may contain the same checks. Review the check numbers before printing so you don't print a check twice.";
 
 const PREPARED_OR_LATER: ReadonlyArray<CheckPrintQueueItem['status']> = ['prepared', 'printed', 'delivered', 'paid'];
 // A delivered or paid check is payment evidence; its number is not refilled.

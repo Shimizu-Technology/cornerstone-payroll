@@ -282,29 +282,44 @@ test('a payment release hold is explained above the fold on desktop and phone', 
   }
 });
 
-// WCAG contrast of an element's text against the first solid background behind it.
+// WCAG contrast of an element's text against its composited sRGB background (handles oklch/rgba).
 async function textContrast(page: Page, selector: string): Promise<{ foreground: string; background: string; ratio: number }> {
   return page.evaluate((target) => {
     const element = document.querySelector<HTMLElement>(target)!;
-    const rgb = (value: string): number[] => (value.match(/[\d.]+/g) || []).map(Number);
-    let node: HTMLElement | null = element;
-    let background = 'rgb(255, 255, 255)';
-    while (node) {
-      const color = getComputedStyle(node).backgroundColor;
-      const parts = rgb(color);
-      if (parts.length >= 3 && (parts.length < 4 || parts[3] === 1)) { background = color; break; }
-      node = node.parentElement;
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const ctx = canvas.getContext('2d')!;
+    const ancestors: HTMLElement[] = [];
+    for (let node: HTMLElement | null = element; node; node = node.parentElement) ancestors.unshift(node);
+    // Composite each ancestor's background over white so translucent tints (e.g. bg-blue-50/50) measure accurately.
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, 1, 1);
+    for (const node of ancestors) {
+      const bg = getComputedStyle(node).backgroundColor;
+      if (bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') {
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, 1, 1);
+      }
     }
-    const foreground = getComputedStyle(element).color;
-    const luminance = (value: string): number => {
-      const [r, g, b] = rgb(value).slice(0, 3).map((channel) => {
+    const [bgR, bgG, bgB] = ctx.getImageData(0, 0, 1, 1).data;
+    // Composite the element's text color onto the measured background in case text has alpha (e.g. text-white/80).
+    ctx.fillStyle = getComputedStyle(element).color;
+    ctx.fillRect(0, 0, 1, 1);
+    const [fgR, fgG, fgB] = ctx.getImageData(0, 0, 1, 1).data;
+    const luminance = (r: number, g: number, b: number): number => {
+      const [rl, gl, bl] = [r, g, b].map((channel) => {
         const c = channel / 255;
         return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
       });
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      return 0.2126 * rl + 0.7152 * gl + 0.0722 * bl;
     };
-    const [light, dark] = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
-    return { foreground, background, ratio: (light + 0.05) / (dark + 0.05) };
+    const [light, dark] = [luminance(fgR, fgG, fgB), luminance(bgR, bgG, bgB)].sort((a, b) => b - a);
+    return {
+      foreground: `rgb(${fgR}, ${fgG}, ${fgB})`,
+      background: `rgb(${bgR}, ${bgG}, ${bgB})`,
+      ratio: (light + 0.05) / (dark + 0.05),
+    };
   }, selector);
 }
 
@@ -362,10 +377,10 @@ test('a new package explains earlier ones, offers one Select all, and confirms s
 
   const dialog = page.getByRole('dialog', { name: 'Print checks' });
   await expect(dialog.getByText('Saved package history', { exact: true })).toBeVisible();
-  await expect(dialog.getByText(/Print only from the newest package so no check is printed twice/)).toHaveCount(1);
+  await expect(dialog.getByText(/Saving another package does not automatically make an earlier one Outdated/)).toHaveCount(1);
   await dialog.getByRole('button', { name: 'Create another package' }).click();
   await expect(dialog.getByText('Every check here is already in a saved package.')).toBeVisible();
-  await expect(dialog.getByText(/Print only from the newest package so no check is printed twice/)).toHaveCount(2);
+  await expect(dialog.getByText(/Saving another package does not automatically make an earlier one Outdated/)).toHaveCount(2);
   await expect(dialog.getByRole('button', { name: /^Select all/ })).toHaveCount(1);
   await expect(dialog.getByRole('button', { name: 'Select all 2 checks' })).toBeVisible();
 
@@ -400,11 +415,18 @@ test('Check printing setup offers a way back to the pay period and labels printe
     await expect(back).toBeVisible();
     await expect(back).toHaveAttribute('href', '/companies/1/pay-runs/703?tab=checks');
     await expect(page.getByText('Note: Load paper face down, logo first')).toBeVisible();
+    const stockLine = page.getByText(/Stock: Bottom-of-page check/);
+    await expect(stockLine).toBeVisible();
+    await stockLine.evaluate((element) => element.setAttribute('data-stock-contrast-probe', ''));
+    const { ratio: stockContrast } = await textContrast(page, '[data-stock-contrast-probe]');
+    expect(stockContrast).toBeGreaterThanOrEqual(4.5);
     if (viewport.width === 390) await expect(page.getByTestId('phone-header-scope')).toHaveText('Your printerCheck printing setup');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
 
-  await page.goto(`/check-settings?return_to=${encodeURIComponent('//evil.example/phish')}`);
-  await expect(page.getByText('Note: Load paper face down, logo first')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Back to pay period' })).toHaveCount(0);
+  for (const rejectedReturn of ['//evil.example/phish', '/check-settings', '/check-settings?company_id=1']) {
+    await page.goto(`/check-settings?return_to=${encodeURIComponent(rejectedReturn)}`);
+    await expect(page.getByText('Note: Load paper face down, logo first')).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Back to pay period' })).toHaveCount(0);
+  }
 });

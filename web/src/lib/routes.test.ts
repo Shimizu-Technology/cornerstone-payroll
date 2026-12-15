@@ -13,6 +13,7 @@ import {
   payrollGoLivePath,
   payRunPath,
   payRunsPath,
+  safeCheckPrintingReturnPath,
   safeInternalReturnPath,
 } from './routes';
 
@@ -121,12 +122,15 @@ describe('safeInternalReturnPath', (): void => {
   });
 });
 
-describe('checkPrintingSetupPath', (): void => {
+describe('checkPrintingSetupPath and safeCheckPrintingReturnPath', (): void => {
   it('carries a safe way back to the page that opened it', (): void => {
     expect(checkPrintingSetupPath('/companies/7/pay-runs/9?tab=checks')).toBe(`/check-settings?return_to=${encodeURIComponent('/companies/7/pay-runs/9?tab=checks')}`);
+    expect(safeCheckPrintingReturnPath('/companies/7/pay-runs/9?tab=checks')).toBe('/companies/7/pay-runs/9?tab=checks');
+    expect(safeCheckPrintingReturnPath('/check-settings-other')).toBe('/check-settings-other');
   });
 
-  it.each([undefined, '', 'https://evil.example', '//evil.example', '/\\evil.example', '/check-settings?return_to=%2F'])('drops a missing, unsafe or self return path (%s)', (returnTo): void => {
+  it.each([undefined, '', 'https://evil.example', '//evil.example', '/\\evil.example', '/check-settings', '/check-settings/', '/check-settings?return_to=%2F', '/check-settings#top', '/check-settings/sub'])('drops a missing, unsafe or self return path (%s)', (returnTo): void => {
     expect(checkPrintingSetupPath(returnTo)).toBe('/check-settings');
+    expect(safeCheckPrintingReturnPath(returnTo)).toBe('');
   });
 });

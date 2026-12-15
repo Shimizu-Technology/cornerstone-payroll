@@ -23,7 +23,7 @@ import { selectedPrinterProfileLockVersion } from './checkSettingsPrinterProfile
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany } from '@/lib/company-write-access';
-import { safeInternalReturnPath } from '@/lib/routes';
+import { safeCheckPrintingReturnPath } from '@/lib/routes';
 
 type TestCheckType = 'payroll' | 'fit' | 'grt' | 'vendor';
 
@@ -48,12 +48,54 @@ function parseOffsetInput(value: string): number {
   return parsed;
 }
 
-function comparableOffset(value: string): string | null {
+// Decimal half-away-from-zero to 3 places, matching Postgres numeric(5, 3) / Ruby BigDecimal.
+function normalizeOffsetScale3(value: number | string): string | null {
+  let num: number;
   try {
-    return parseOffsetInput(value).toFixed(3);
+    num = typeof value === 'number' ? value : parseOffsetInput(value);
   } catch {
     return null;
   }
+  if (!Number.isFinite(num)) return null;
+  if (num === 0) return '0.000';
+
+  const raw = String(num);
+  const negative = raw.startsWith('-');
+  const unsigned = negative ? raw.slice(1) : raw;
+  let digits: string;
+  let exponent = 0;
+  if (unsigned.includes('e') || unsigned.includes('E')) {
+    const [mantissa, expPart] = unsigned.split(/[eE]/);
+    const [intPart, fracPart = ''] = mantissa.split('.');
+    digits = `${intPart}${fracPart}`;
+    exponent = Number(expPart) - fracPart.length;
+  } else {
+    const [intPart, fracPart = ''] = unsigned.split('.');
+    digits = `${intPart}${fracPart}`;
+    exponent = -fracPart.length;
+  }
+
+  const shift = exponent + 3;
+  let scaledInt: bigint;
+  if (shift >= 0) {
+    scaledInt = BigInt(digits) * (10n ** BigInt(shift));
+  } else {
+    const cut = -shift;
+    const padded = digits.padStart(cut + 1, '0');
+    const head = padded.slice(0, padded.length - cut);
+    const tail = padded.slice(padded.length - cut);
+    scaledInt = BigInt(head);
+    if (tail[0] >= '5') scaledInt += 1n;
+  }
+
+  if (scaledInt === 0n) return '0.000';
+  const whole = scaledInt / 1000n;
+  const frac = String(scaledInt % 1000n).padStart(3, '0');
+  return `${negative ? '-' : ''}${whole}.${frac}`;
+}
+
+function comparableOffset(value: string): string | null {
+  return normalizeOffsetScale3(value);
 }
 
 function stableLayoutJson(value: unknown): string {
@@ -113,8 +155,8 @@ export function CheckSettingsPage() {
   const [scopeCompanyId] = useState(activeCompanyId);
   const [searchParams] = useSearchParams();
   const suggestion = searchParams.get('company_id') === String(scopeCompanyId) ? searchParams.get('suggested_next') ?? '' : '';
-  // Set when Print checks opened this page; only a path inside this app.
-  const returnTo = safeInternalReturnPath(searchParams.get('return_to'), '');
+  // Set when Print checks opened this page; only a path inside this app (never setup itself).
+  const returnTo = safeCheckPrintingReturnPath(searchParams.get('return_to'));
   const suggestedNumber = /^\d+$/.test(suggestion) && Number(suggestion) > 0 && Number(suggestion) <= 2_147_483_647 ? suggestion : '';
   // The suggestion last applied; the initial settings load keeps it, and a new
   // suggestion on the same page applies again.
@@ -517,102 +559,118 @@ export function CheckSettingsPage() {
   };
 
   const handleSaveCurrentAsProfile = async () => {
-    if (!newProfileName.trim()) { setError('Profile name is required.'); return; }
-    setProfileSaving(true);
+    const name = newProfileName.trim();
+    if (!name) { setError('Profile name is required.'); return; }
     setError(null);
+
     let layoutConfig: Record<string, unknown>;
     try {
       layoutConfig = JSON.parse(layoutOverridesJson || '{}');
     } catch {
       setError('Invalid JSON in advanced layout overrides. Please fix it before saving.');
-      setProfileSaving(false);
       return;
     }
-    const name = newProfileName.trim();
-    let response: Awaited<ReturnType<typeof printerProfilesApi.create>>;
+
+    let parsedOffsetX: number;
+    let parsedOffsetY: number;
     try {
-      response = await printerProfilesApi.create({
-        name,
-        description: newProfileDescription.trim() || null,
-        notes: newProfileNotes.trim() || null,
-        check_stock_type: stockType,
-        check_offset_x: parseOffsetInput(offsetX),
-        check_offset_y: parseOffsetInput(offsetY),
-        check_layout_config: layoutConfig,
-      });
+      parsedOffsetX = parseOffsetInput(offsetX);
+      parsedOffsetY = parseOffsetInput(offsetY);
     } catch (err) {
-      const status = (err as { status?: unknown } | null)?.status;
-      // A refusal (4xx) means nothing was saved. Without an answer (no
-      // connection, 0, 5xx) it may have been: read the list and say what's
-      // there, and never send the save again on our own.
-      if (typeof status === 'number' && status > 0 && status < 500) {
-        setError(err instanceof Error ? err.message : 'Failed to save profile');
-      } else {
-        const saved = await loadProfiles();
-        const sameName = saved?.find((profile) => profile.name.trim().toLowerCase() === name.toLowerCase() && profile.check_stock_type === stockType);
-        // Only the printer this save sent counts as saved: same name and the same calibration.
-        const match = sameName
-          && Number(sameName.check_offset_x).toFixed(3) === parseOffsetInput(offsetX).toFixed(3)
-          && Number(sameName.check_offset_y).toFixed(3) === parseOffsetInput(offsetY).toFixed(3)
-          && stableLayoutJson(sameName.check_layout_config || {}) === stableLayoutJson(layoutConfig)
-          ? sameName
-          : undefined;
-        if (match) {
-          setNewProfileName('');
-          setNewProfileDescription('');
-          setNewProfileNotes('');
-          setShowAddProfile(false);
-          setSuccess(`We didn't get an answer, but “${match.name}” is saved in Your printers. Choose Use This Profile on it to start using it.`);
-        } else if (sameName) {
-          setError(`We didn't get an answer. A printer with this name already exists; check its settings. “${sameName.name}” in Your printers has a different calibration from the one you entered, so it may not be the one you just saved.`);
-        } else if (saved) {
-          setError(`We didn't get an answer, and “${name}” isn't in Your printers, so it wasn't saved. Check your connection, then save it again.`);
+      setError(err instanceof Error ? err.message : 'X and Y offsets must be numbers.');
+      return;
+    }
+
+    setProfileSaving(true);
+    try {
+      let response: Awaited<ReturnType<typeof printerProfilesApi.create>>;
+      try {
+        response = await printerProfilesApi.create({
+          name,
+          description: newProfileDescription.trim() || null,
+          notes: newProfileNotes.trim() || null,
+          check_stock_type: stockType,
+          check_offset_x: parsedOffsetX,
+          check_offset_y: parsedOffsetY,
+          check_layout_config: layoutConfig,
+        });
+      } catch (err) {
+        const status = (err as { status?: unknown } | null)?.status;
+        // A refusal (4xx) means nothing was saved. Without an answer (no
+        // connection, 0, 5xx) it may have been: read the list and say what's
+        // there, and never send the save again on our own.
+        if (typeof status === 'number' && status > 0 && status < 500) {
+          setError(err instanceof Error ? err.message : 'Failed to save profile');
         } else {
-          setError(`We didn't get an answer and couldn't check Your printers. Reload this page to see whether “${name}” was saved before you save it again.`);
+          const saved = await loadProfiles();
+          const expectedOffsetX = normalizeOffsetScale3(parsedOffsetX);
+          const expectedOffsetY = normalizeOffsetScale3(parsedOffsetY);
+          const sameName = saved?.find((profile) => profile.name.trim().toLowerCase() === name.toLowerCase() && profile.check_stock_type === stockType);
+          // Only the printer this save sent counts as saved: same name and the same calibration.
+          const match = sameName
+            && expectedOffsetX !== null
+            && expectedOffsetY !== null
+            && normalizeOffsetScale3(sameName.check_offset_x) === expectedOffsetX
+            && normalizeOffsetScale3(sameName.check_offset_y) === expectedOffsetY
+            && stableLayoutJson(sameName.check_layout_config || {}) === stableLayoutJson(layoutConfig)
+            ? sameName
+            : undefined;
+          if (match) {
+            setNewProfileName('');
+            setNewProfileDescription('');
+            setNewProfileNotes('');
+            setShowAddProfile(false);
+            setSuccess(`We didn't get an answer, but “${match.name}” is saved in Your printers. Choose Use This Profile on it to start using it.`);
+          } else if (sameName) {
+            setError(`We didn't get an answer. A printer with this name already exists; check its settings. “${sameName.name}” in Your printers has a different calibration from the one you entered, so it may not be the one you just saved.`);
+          } else if (saved) {
+            setError(`We didn't get an answer, and “${name}” isn't in Your printers, so it wasn't saved. Check your connection, then save it again.`);
+          } else {
+            setError(`We didn't get an answer and couldn't check Your printers. Reload this page to see whether “${name}” was saved before you save it again.`);
+          }
         }
+        return;
       }
-      setProfileSaving(false);
-      return;
-    }
-    try {
-      await printerProfilesApi.selectForMe(stockType, response.printer_profile.id);
-      setNewProfileName('');
-      setNewProfileDescription('');
-      setNewProfileNotes('');
-      setShowAddProfile(false);
-      setActivePrinterProfileId(response.printer_profile.id);
-      setActivePrinterProfileName(response.printer_profile.name);
-      setSettings((current) => current ? {
-        ...current,
-        check_offset_x: parseOffsetInput(offsetX),
-        check_offset_y: parseOffsetInput(offsetY),
-        check_layout_config: layoutConfig,
-        active_printer_profile_id: response.printer_profile.id,
-        active_printer_profile_name: response.printer_profile.name,
-        active_printer_profile_lock_version: response.printer_profile.lock_version,
-      } : current);
-      if (settings) {
-        setSavedSettingsSnapshot(checkSettingsSnapshot({
-          stockType: settings.check_stock_type,
-          offsetX,
-          offsetY,
-          bankName: settings.bank_name ?? '',
-          bankAddress: settings.bank_address ?? '',
-          layoutOverridesJson,
-          memoTemplate: settings.check_memo_template ?? '',
-          autoCreateFitCheck: settings.auto_create_fit_check,
-        }));
+      try {
+        await printerProfilesApi.selectForMe(stockType, response.printer_profile.id);
+        setNewProfileName('');
+        setNewProfileDescription('');
+        setNewProfileNotes('');
+        setShowAddProfile(false);
+        setActivePrinterProfileId(response.printer_profile.id);
+        setActivePrinterProfileName(response.printer_profile.name);
+        setSettings((current) => current ? {
+          ...current,
+          check_offset_x: parsedOffsetX,
+          check_offset_y: parsedOffsetY,
+          check_layout_config: layoutConfig,
+          active_printer_profile_id: response.printer_profile.id,
+          active_printer_profile_name: response.printer_profile.name,
+          active_printer_profile_lock_version: response.printer_profile.lock_version,
+        } : current);
+        if (settings) {
+          setSavedSettingsSnapshot(checkSettingsSnapshot({
+            stockType: settings.check_stock_type,
+            offsetX,
+            offsetY,
+            bankName: settings.bank_name ?? '',
+            bankAddress: settings.bank_address ?? '',
+            layoutOverridesJson,
+            memoTemplate: settings.check_memo_template ?? '',
+            autoCreateFitCheck: settings.auto_create_fit_check,
+          }));
+        }
+        setSuccess(`Saved and selected “${response.printer_profile.name}” for you.`);
+        await loadProfiles();
+      } catch (err) {
+        // Saved, but not chosen: say so, so nobody saves it a second time.
+        setNewProfileName('');
+        setNewProfileDescription('');
+        setNewProfileNotes('');
+        setShowAddProfile(false);
+        await loadProfiles();
+        setError(`Saved “${response.printer_profile.name}”, but couldn't select it for you${err instanceof Error && err.message ? ` (${err.message})` : ''}. Choose Use This Profile on it in Your printers.`);
       }
-      setSuccess(`Saved and selected “${response.printer_profile.name}” for you.`);
-      await loadProfiles();
-    } catch (err) {
-      // Saved, but not chosen: say so, so nobody saves it a second time.
-      setNewProfileName('');
-      setNewProfileDescription('');
-      setNewProfileNotes('');
-      setShowAddProfile(false);
-      await loadProfiles();
-      setError(`Saved “${response.printer_profile.name}”, but couldn't select it for you${err instanceof Error && err.message ? ` (${err.message})` : ''}. Choose Use This Profile on it in Your printers.`);
     } finally {
       setProfileSaving(false);
     }
@@ -967,8 +1025,8 @@ export function CheckSettingsPage() {
                 profile.check_stock_type === stockType &&
                 currentOffsetX !== null &&
                 currentOffsetY !== null &&
-                Number(profile.check_offset_x).toFixed(3) === currentOffsetX &&
-                Number(profile.check_offset_y).toFixed(3) === currentOffsetY &&
+                normalizeOffsetScale3(profile.check_offset_x) === currentOffsetX &&
+                normalizeOffsetScale3(profile.check_offset_y) === currentOffsetY &&
                 stableLayoutJson(profile.check_layout_config || {}) === stableLayoutJson(parsedLayoutOverrides || {});
               const profileMatchesCurrent = activePrinterProfileId === profile.id;
               const hasCustomLayout = stableLayoutJson(profile.check_layout_config || {}) !== '{}';
@@ -1013,7 +1071,7 @@ export function CheckSettingsPage() {
                       {profile.description && (
                         <p className="text-sm text-gray-600 mt-0.5"><span className="font-semibold text-gray-700">Note:</span> {profile.description}</p>
                       )}
-                      <p className="text-xs text-gray-400 mt-1 font-mono">
+                      <p className="text-xs text-gray-600 mt-1 font-mono">
                         X: {Number(profile.check_offset_x).toFixed(3)} &nbsp; Y: {Number(profile.check_offset_y).toFixed(3)} &nbsp; Stock: {profile.check_stock_type === 'first_hawaiian_4up' ? 'FHB 4-Up' : profile.check_stock_type === 'top_check' ? 'Top-of-page check' : 'Bottom-of-page check'}
                       </p>
                       <p className="text-xs text-gray-500 mt-1">

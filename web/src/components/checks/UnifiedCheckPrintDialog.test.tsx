@@ -1631,11 +1631,12 @@ describe('UnifiedCheckPrintDialog', () => {
 
       await user.click(await screen.findByRole('button', { name: 'Create another package' }));
       const note = screen.getByTestId('earlier-packages-note');
-      expect(note.textContent).toContain('keeps the earlier ones in Saved package history for reference');
-      expect(note.textContent).toContain('marks an earlier package Outdated once its checks are in the new one');
-      expect(note.textContent).toContain('Print only from the newest package so no check is printed twice.');
+      expect(note.textContent).toContain('Earlier packages stay in Saved package history.');
+      expect(note.textContent).toContain('Saving another package does not automatically make an earlier one Outdated.');
+      expect(note.textContent).toContain("Review the check numbers before printing so you don't print a check twice.");
       const history = screen.getByText('Saved package history').closest('section')!;
-      expect(history.textContent).toContain('Print only from the newest package so no check is printed twice.');
+      expect(history.textContent).toContain('Saving another package does not automatically make an earlier one Outdated.');
+      expect(history.textContent).toContain("Review the check numbers before printing so you don't print a check twice.");
     });
 
     it('offers one Select all while every check is already packaged', async () => {

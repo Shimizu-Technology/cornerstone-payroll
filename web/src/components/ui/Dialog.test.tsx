@@ -295,13 +295,23 @@ it('never exempts a non-#root container that holds the dialog opener even if it 
   }
 });
 
-it('lets a description color replace the default grey, which would otherwise win on a dark header', () => {
+it('lets a base description color replace the default grey while keeping default for non-color or variant-only text classes', () => {
   render(<>
     <DialogDescription className="mt-1 text-neutral-300">On a dark header</DialogDescription>
     <DialogDescription className="mt-1 text-white/80">White at 80%</DialogDescription>
+    <DialogDescription className="mt-1 text-[#fff]">Arbitrary hex</DialogDescription>
+    <DialogDescription className="mt-1 text-transparent">Transparent</DialogDescription>
+    <DialogDescription className="mt-1 !text-rose-100">Important rose</DialogDescription>
+    <DialogDescription className="mt-1 text-opacity-50 text-left text-balance">Non-color utilities</DialogDescription>
+    <DialogDescription className="mt-1 sm:text-neutral-300">Responsive only</DialogDescription>
     <DialogDescription className="mt-1">Default</DialogDescription>
   </>);
   expect(screen.getByText('On a dark header').className).toBe('text-sm mt-1 text-neutral-300');
   expect(screen.getByText('White at 80%').className).toBe('text-sm mt-1 text-white/80');
+  expect(screen.getByText('Arbitrary hex').className).toBe('text-sm mt-1 text-[#fff]');
+  expect(screen.getByText('Transparent').className).toBe('text-sm mt-1 text-transparent');
+  expect(screen.getByText('Important rose').className).toBe('text-sm mt-1 !text-rose-100');
+  expect(screen.getByText('Non-color utilities').className).toBe('text-sm text-neutral-600 mt-1 text-opacity-50 text-left text-balance');
+  expect(screen.getByText('Responsive only').className).toBe('text-sm text-neutral-600 mt-1 sm:text-neutral-300');
   expect(screen.getByText('Default').className).toBe('text-sm text-neutral-600 mt-1');
 });
