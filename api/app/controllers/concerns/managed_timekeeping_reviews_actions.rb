@@ -8,7 +8,7 @@ module ManagedTimekeepingReviewsActions
 
   included do
     prepend_before_action :set_no_store_cache_headers
-    before_action :forbid_impersonated_writes!, only: %i[create_decision bulk_decisions undo_batch create_correction attest_exception]
+    before_action :forbid_impersonated_writes!, only: %i[create_decision bulk_decisions batches undo_batch create_correction attest_exception]
   end
 
   def attest_exception

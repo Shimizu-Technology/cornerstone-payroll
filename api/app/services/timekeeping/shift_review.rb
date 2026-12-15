@@ -497,6 +497,7 @@ module Timekeeping
         },
         "filters" => { "flag" => flag, "sort" => sort },
         "can_correct_locked_time" => Timekeeping::PeriodLocks.can_override?(audience: @audience, user: actor, company: company),
+        "review_batches_available" => review_batches_available?(company),
         "stuck_after_hours" => Timekeeping::StuckShifts::THRESHOLD.in_hours.to_i,
         "pagination" => {
           "next_cursor" => next_cursor
@@ -865,10 +866,11 @@ module Timekeeping
       handle_unique_constraint_error!(error)
     end
 
-    # Bulk review (p2.09 / p3.09): creates a first-class reversible review batch
-    # for both staff and company-scoped time supervisors. Repeating the same
-    # idempotency key returns the original batch result without creating
-    # duplicate decisions or overwriting newer evidence.
+    # Bulk review (p2.09 / p3.09): in a demo company, creates a first-class
+    # reversible review batch for staff, client managers and company-scoped time
+    # supervisors. Repeating the same idempotency key returns the original batch
+    # result without creating duplicate decisions or overwriting newer evidence.
+    # Any other company keeps the p2.09 bulk review: one decision per shift, no batch.
     def bulk_decide!(company:, actor:, action_key:, review_status:, reason:, items:)
       key = normalize_action_key!(action_key)
       status = review_status.to_s.strip
@@ -886,6 +888,10 @@ module Timekeeping
           "reviewer_scope_required",
           "You are not assigned to any timekeeping review group for this company."
         )
+      end
+
+      unless review_batches_available?(company)
+        return legacy_bulk_decide!(company: company, actor: actor, key: key, status: status, reason: normalized_reason, rows: rows)
       end
 
       batch_fingerprint = Digest::SHA256.hexdigest(
@@ -913,7 +919,8 @@ module Timekeeping
         review_status: status,
         reason: normalized_reason,
         fingerprint: batch_fingerprint,
-        requested_count: rows.size
+        requested_count: rows.size,
+        assigned_group_ids: assigned_group_ids
       )
       return replayed_result if replayed_result
 
@@ -977,6 +984,7 @@ module Timekeeping
     # review groups (p3.09, #882). Zero pay fields are ever included.
     def list_batches(company:, actor:, limit: RECENT_BATCHES_LIMIT)
       require_module_on!(company)
+      raise ModuleSwitch::Off, "Review batches are off for this company" unless review_batches_available?(company)
       ensure_company_reviewer_access!(company: company, actor: actor, request_method: "GET", action_name: "batches")
 
       assigned_group_ids = self.class.assigned_review_group_ids_for(audience: @audience, company: company, actor: actor)
@@ -1034,6 +1042,7 @@ module Timekeeping
               locked_company.operating? && !locked_company.practice_copy?
 
             locked_company.association(:organization).target = locked_organization
+            raise ModuleSwitch::Off, "Review batches are off for this company" unless review_batches_available?(locked_company)
 
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
               # Match the global lock order (Employee before User) used by
@@ -2479,7 +2488,7 @@ module Timekeeping
       "undo-#{Digest::SHA256.hexdigest("#{key}/#{batch_id}/#{shift_id}")[0, 48]}"
     end
 
-    def find_or_initialize_review_batch!(company:, actor:, action_key:, review_status:, reason:, fingerprint:, requested_count:)
+    def find_or_initialize_review_batch!(company:, actor:, action_key:, review_status:, reason:, fingerprint:, requested_count:, assigned_group_ids:)
       TimekeepingReviewBatch.transaction(requires_new: true) do
         ActiveRecord::Base.uncached do
           CompanyFeatures.without_cache do
@@ -2504,6 +2513,7 @@ module Timekeeping
                 end
 
                 if existing.finalized_at.present?
+                  require_replay_within_current_groups!(existing, assigned_group_ids)
                   next [ existing, build_replayed_bulk_result(existing, action_key) ]
                 end
 
@@ -2539,13 +2549,79 @@ module Timekeeping
             .lock("FOR UPDATE")
             .first
           if existing && existing.actor_user_id == actor.id && existing.request_fingerprint == fingerprint
-            existing.finalized_at.present? ? [ existing, build_replayed_bulk_result(existing, action_key) ] : [ existing, nil ]
+            if existing.finalized_at.present?
+              require_replay_within_current_groups!(existing, assigned_group_ids)
+              [ existing, build_replayed_bulk_result(existing, action_key) ]
+            else
+              [ existing, nil ]
+            end
           end
         end
       end
       return collision if collision
 
       raise ConflictError.new("action_key_conflict", "This action key was already used for a different bulk review.")
+    end
+
+    # A replay returns the stored shift results, so it needs the same current
+    # review-group coverage as listing and undoing a batch: a reviewer who lost
+    # a group since the original request no longer sees that group's shifts.
+    def require_replay_within_current_groups!(batch, assigned_group_ids)
+      return if client_manager_company_scope? || batch.review_group_ids.empty?
+      return if (batch.review_group_ids - assigned_group_ids).empty?
+
+      raise ForbiddenError.new(
+        "review_group_unauthorized",
+        "You are not assigned to the review groups covered by this batch."
+      )
+    end
+
+    # The p2.09 bulk review used outside demo companies: each shift decided on its own, no batch record.
+    def legacy_bulk_decide!(company:, actor:, key:, status:, reason:, rows:)
+      results = rows.map do |row|
+        result = decide_shift!(
+          company: company, actor: actor, shift_id: row[:shift_id], action_key: bulk_row_key(key, row[:shift_id]),
+          review_status: status, reason: reason,
+          expected_correction_revision: row[:expected_correction_revision], expected_decision_number: row[:expected_decision_number],
+          expected_revision_token: row[:expected_revision_token], bulk_action_key: key
+        )
+        decision = result.payload["decision"]
+        {
+          "shift_id" => row[:shift_id].to_s,
+          "outcome" => result.replayed ? "replayed" : "saved",
+          "decision_id" => decision&.dig("id"),
+          "decision_number" => decision&.dig("decision_number"),
+          "review_status" => decision&.dig("review_status"),
+          "revision_token" => result.payload.dig("shift", "source_revision", "revision_token")
+        }
+      rescue Error => error
+        { "shift_id" => row[:shift_id].to_s, "outcome" => "refused", "code" => error.code, "message" => error.message,
+          "details" => error.details }
+      rescue ModuleSwitch::Off
+        { "shift_id" => row[:shift_id].to_s, "outcome" => "refused", "code" => "module_switched_off",
+          "message" => "Phone clock is switched off for this company.", "details" => {} }
+      end
+
+      Result.new(
+        status_code: 200,
+        payload: {
+          "action" => "bulk_decide",
+          "action_key" => key,
+          "review_status" => status,
+          "summary" => {
+            "requested" => rows.size,
+            "saved" => results.count { |row| row["outcome"] == "saved" },
+            "replayed" => results.count { |row| row["outcome"] == "replayed" },
+            "refused" => results.count { |row| row["outcome"] == "refused" }
+          },
+          "results" => results
+        },
+        replayed: false
+      )
+    end
+
+    def review_batches_available?(company)
+      Timekeeping::ClockRules.demo_gate?(company)
     end
 
     def build_replayed_bulk_result(batch, action_key)

@@ -49,6 +49,17 @@ RSpec.describe "Client portal Time workspace", type: :request do
     response.parsed_body
   end
 
+  it "refuses Sign in as sessions on the batch list, bulk review and undo" do
+    act = { act: { "sub" => "user_support" } }
+    get "/api/v1/client/timekeeping_reviews/batches", headers: headers_for(**act)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+    post "/api/v1/client/timekeeping_reviews/batches/1/undo", params: { action_key: "act-undo", reason: "No" }.to_json,
+      headers: headers_for(**act).merge("CONTENT_TYPE" => "application/json")
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+  end
+
   it "denies both kiosk rosters to time supervisors without disclosing pay" do
     worker
     supervisor = create(:user, role: :time_supervisor, organization: organization, company: company,

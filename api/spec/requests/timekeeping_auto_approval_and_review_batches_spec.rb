@@ -465,6 +465,66 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       expect(shift_detail(@on_duty_shift)["current_review_status"]).to eq("pending")
     end
 
+    it "never lets the early clock-in window stretch a late clock-out" do
+      setup_team!
+      ana_user, ana_link = make_worker(ana, "user_p309_ana_late_out")
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480)
+
+      # Scheduled 09:00-13:00 with a 10 minute early window: leaving at 13:09 is a late clock-out.
+      schedule!(ana, "2026-12-07", 540, 780, early: 10)
+      travel_to(guam.local(2026, 12, 7, 9, 0)) { @late_out = clock_in!(ana_user, ana_link, "late-out-in") }
+      travel_to(guam.local(2026, 12, 7, 13, 9)) { clock_out!(ana_user, ana_link, "late-out-out") }
+      expect(shift_detail(@late_out)["current_review_status"]).to eq("pending")
+      expect(shift_detail(@late_out)["auto_approved"]).to be(false)
+
+      # Leaving on the scheduled end still auto-approves.
+      schedule!(ana, "2026-12-08", 540, 780, early: 10)
+      travel_to(guam.local(2026, 12, 8, 9, 0)) { @on_time = clock_in!(ana_user, ana_link, "on-time-in") }
+      travel_to(guam.local(2026, 12, 8, 13, 0)) { clock_out!(ana_user, ana_link, "on-time-out") }
+      expect(shift_detail(@on_time)["auto_approved"]).to be(true)
+    end
+
+    it "keeps a shift pending when the site location check let the clock-in through flagged" do
+      setup_team!
+      ana_user, ana_link = make_worker(ana, "user_p309_ana_flagged")
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480)
+      put "/api/v1/admin/timekeeping_location_rules/sites/#{@site.id}/pin",
+        params: { latitude: "13.474500", longitude: "144.750500", radius_meters: 150, label: "Main Site" }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      put "/api/v1/admin/timekeeping_location_rules/policy",
+        params: { enforcement: "flag", unavailable_action: "block" }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+
+      outside = { status: "captured", latitude: 13.4845, longitude: 144.7505, accuracy_meters: 10 }
+      inside = { status: "captured", latitude: 13.4746, longitude: 144.7506, accuracy_meters: 12 }
+      schedule!(ana, "2026-12-07", 540, 780)
+      schedule!(ana, "2026-12-08", 540, 780)
+
+      travel_to(guam.local(2026, 12, 7, 9, 0)) do
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "flag-in", site_id: @site.id, work_category_id: @category.id, location: outside }.to_json,
+          headers: worker_headers(ana_user, ana_link)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("punch", "location_check")).to include("decision" => "allowed_flagged")
+        @flagged = response.parsed_body.dig("shift", "id")
+      end
+      travel_to(guam.local(2026, 12, 7, 13, 0)) { clock_out!(ana_user, ana_link, "flag-out") }
+      expect(shift_detail(@flagged)["current_review_status"]).to eq("pending")
+      expect(shift_detail(@flagged)["auto_approved"]).to be(false)
+
+      # The same shift with a clean in-range check is still ordinary.
+      travel_to(guam.local(2026, 12, 8, 9, 0)) do
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "clean-in", site_id: @site.id, work_category_id: @category.id, location: inside }.to_json,
+          headers: worker_headers(ana_user, ana_link)
+        expect(response).to have_http_status(:created), response.body
+        @clean = response.parsed_body.dig("shift", "id")
+      end
+      travel_to(guam.local(2026, 12, 8, 13, 0)) { clock_out!(ana_user, ana_link, "clean-out") }
+      expect(shift_detail(@clean)["auto_approved"]).to be(true)
+    end
+
     it "rolls back to a savepoint and leaves the shift pending when auto-approval raises an error during clock-out" do
       setup_team!
       ana_user, ana_link = make_worker(ana, "user_p309_ana_err")
@@ -513,6 +573,46 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       response.parsed_body.dig("shift", "id")
     end
 
+    it "refuses to replay a stored batch once the supervisor has lost a review group it covered" do
+      setup_team!
+      TenantScope.with_company(company.id) do
+        TimekeepingReviewGroupReviewer.create!(company: company, review_group: @back, user: supervisor_front, status: "active",
+          assigned_by_user: org_admin, assigned_at: 10.days.ago)
+      end
+      get "/api/v1/supervisor/timekeeping_reviews", headers: staff_headers(supervisor_front)
+      expect(response.parsed_body["review_batches_available"]).to be(true)
+
+      s1 = create_shift!(ana, 3, 9, 13)
+      payload = {
+        action_key: "sup-replay-scope", review_status: "approved", reason: "Front team verified",
+        items: [ bulk_item(s1, user: supervisor_front, base: "supervisor") ]
+      }.to_json
+
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("summary", "saved")).to eq(1)
+      batch_id = response.parsed_body.dig("batch", "id")
+
+      # Still covered: the replay returns the stored batch without a second decision.
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+
+      # Group A (Front) is taken away; group B (Back) stays.
+      TenantScope.with_company(company.id) do
+        TimekeepingReviewGroupReviewer.find_by!(company_id: company.id, review_group_id: @front.id, user_id: supervisor_front.id)
+          .update!(status: "revoked", revoked_at: Time.current, revoked_by_user: org_admin)
+      end
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:forbidden), response.body
+      expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
+      expect(response.body).not_to include("Front team verified")
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingReviewBatch.where(id: batch_id).count).to eq(1)
+        expect(TimekeepingShiftReviewDecision.where(shift_id: s1, decision_source: "bulk_batch").count).to eq(1)
+      end
+    end
+
     it "lets a supervisor bulk approve eligible shifts, repeat idempotently, undo untouched shifts while preserving newer decisions/corrections/locks, and enforces group, self-review, pay-redaction, and impersonation rules" do
       setup_team!
       # Link Sam Supervisor to sam_emp so self-review exclusion is tested.
@@ -550,6 +650,10 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       post "/api/v1/admin/timekeeping_reviews/batches/1/undo",
         params: { action_key: "admin-imp-undo-1", reason: "No" }.to_json,
         headers: impersonated_headers(org_admin)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+      # The list names reviewers and reasons, so Sign in as is refused there too.
+      get "/api/v1/admin/timekeeping_reviews/batches", headers: impersonated_headers(org_admin)
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
 

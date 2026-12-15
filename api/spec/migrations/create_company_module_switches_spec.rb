@@ -132,7 +132,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         cutoff_tables = CreateTimekeepingCutoffTables.new
         cutoff_key = AddTimekeepingCutoffControlsModuleSwitchKey.new
         # The auto-approval migration is the newest, so it comes off first and goes back last.
-        auto_approval_batches = AddTimekeepingAutoApprovalAndReviewBatches.new
+        auto_approval_batches = KioskPlainIndexMigration.wrap(AddTimekeepingAutoApprovalAndReviewBatches.new)
         auto_approval_batches.suppress_messages { auto_approval_batches.down }
         clock_rules = CreateTimekeepingClockRulesAndCategorySwitches.new
         clock_rules.suppress_messages { clock_rules.down }
@@ -331,7 +331,7 @@ RSpec.describe CreateCompanyModuleSwitches do
       migration = CreateTimekeepingPhoneClockTables.new
       CertifiedPayrollRollbackLocks.acquire!(connection, CreateCertifiedPayrollProjectsAndClassifications)
       dependent_migrations = [
-        AddTimekeepingAutoApprovalAndReviewBatches.new,
+        KioskPlainIndexMigration.wrap(AddTimekeepingAutoApprovalAndReviewBatches.new),
         CreateTimekeepingClockRulesAndCategorySwitches.new,
         CreateTimekeepingLeaveRequests.new,
         CreatePayrollItemCertifiedLines.new,

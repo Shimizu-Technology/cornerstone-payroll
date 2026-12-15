@@ -200,13 +200,15 @@ export function BulkReviewDialog({ open, status, items, bulkDecide, onClose }: B
 }
 
 interface ReviewBatchesPanelProps {
+  /** Batches exist only in eligible demo companies; the queue says so, and nothing is fetched otherwise. */
+  enabled: boolean;
   reviewsApi: Partial<Pick<TimekeepingReviewsApi, 'listBatches' | 'undoBatch'>>;
   refreshToken: number;
   onUndone: () => void;
 }
 
 /** Recent bulk approval batches in the reviewer's scope, with reversible undo (p3.09). */
-export function ReviewBatchesPanel({ reviewsApi, refreshToken, onUndone }: ReviewBatchesPanelProps) {
+export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone }: ReviewBatchesPanelProps) {
   const [batches, setBatches] = useState<TimekeepingReviewBatchItem[] | null>(null);
   const [hidden, setHidden] = useState(false);
   const [undoTarget, setUndoTarget] = useState<TimekeepingReviewBatchItem | null>(null);
@@ -218,20 +220,21 @@ export function ReviewBatchesPanel({ reviewsApi, refreshToken, onUndone }: Revie
   const loadSeqRef = useRef(0);
 
   const load = useCallback(async () => {
-    if (typeof reviewsApi.listBatches !== 'function') {
-      setHidden(true);
+    if (!enabled || typeof reviewsApi.listBatches !== 'function') {
+      setBatches(null);
       return;
     }
     const seq = ++loadSeqRef.current;
     try {
       const data = await reviewsApi.listBatches();
-      if (seq === loadSeqRef.current) setBatches(data.batches);
+      // An unexpected reply is treated as "no batches"; this panel never blocks the queue.
+      if (seq === loadSeqRef.current) setBatches(Array.isArray(data?.batches) ? data.batches : []);
     } catch (err) {
       if (seq === loadSeqRef.current && err instanceof ApiError && (err.status === 403 || err.status === 404)) {
         setHidden(true);
       }
     }
-  }, [reviewsApi]);
+  }, [enabled, reviewsApi]);
 
   useEffect(() => {
     void load();

@@ -3199,7 +3199,7 @@ describe('TimekeepingShiftReview', () => {
         preserved_count: 0,
       };
       const supervisorApi = {
-        getWorkspace: vi.fn().mockResolvedValue(buildWorkspace([shift])),
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true }),
         getShiftDetail: vi.fn().mockResolvedValue({ shift }),
         createDecision: vi.fn(),
         createCorrection: vi.fn(),
@@ -3249,6 +3249,49 @@ describe('TimekeepingShiftReview', () => {
       expect(await within(undoDialog).findByText('1 returned to pending, 1 preserved.')).toBeTruthy();
       expect(within(undoDialog).getByText(/Preserved newer decision \(#2: denied\) by Rita Reviewer/)).toBeTruthy();
       expect(supervisorApi.undoBatch).toHaveBeenCalledWith('42', expect.objectContaining({ reason: 'Need to recheck meal breaks' }));
+    });
+
+    it('never fetches batches unless the queue says they are available, and never lets a bad reply break the page', async () => {
+      const shift = buildShift();
+      const base = {
+        getShiftDetail: vi.fn().mockResolvedValue({ shift }),
+        createDecision: vi.fn(),
+        createCorrection: vi.fn(),
+        attestException: vi.fn(),
+        bulkDecide: vi.fn(),
+        undoBatch: vi.fn(),
+      };
+
+      // Not available (a real company): no request, no panel.
+      const off = { ...base, getWorkspace: vi.fn().mockResolvedValue(buildWorkspace([shift])), listBatches: vi.fn() };
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={off} />);
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+      expect(off.listBatches).not.toHaveBeenCalled();
+      expect(screen.queryByText('Recent approval batches')).toBeNull();
+      cleanup();
+
+      // Available, but the server answers 404 module_switched_off: the queue still renders.
+      const gone = {
+        ...base,
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true }),
+        listBatches: vi.fn().mockRejectedValue(new ApiError('Off', 404, undefined, { code: 'module_switched_off' })),
+      };
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={gone} />);
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+      await waitFor(() => expect(gone.listBatches).toHaveBeenCalled());
+      expect(screen.queryByText('Recent approval batches')).toBeNull();
+      cleanup();
+
+      // Available, but the reply has the wrong shape: still no crash.
+      const odd = {
+        ...base,
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true }),
+        listBatches: vi.fn().mockResolvedValue({ data: [] }),
+      };
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={odd as never} />);
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+      await waitFor(() => expect(odd.listBatches).toHaveBeenCalled());
+      expect(screen.queryByText('Recent approval batches')).toBeNull();
     });
 
     it('shows the auto-approved badge in the queue and the provenance in the shift details', async () => {

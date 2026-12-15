@@ -1635,6 +1635,7 @@ function TimekeepingShiftReviewContent({
           )}
 
           <ReviewBatchesPanel
+            enabled={workspace.review_batches_available === true}
             reviewsApi={reviewsApi}
             refreshToken={batchesRefreshToken}
             onUndone={() => void loadWorkspace({ preserveSelection: true })}

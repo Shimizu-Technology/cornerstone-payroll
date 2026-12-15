@@ -55,8 +55,13 @@ module Timekeeping
     # Dark gate (#875), like Timekeeping::LeaveRequests.available?: a live
     # demo company, not a practice copy, with the phone clock switch open.
     def available?(company)
-      company.is_a?(Company) && company.demo? && company.active? && company.operating? &&
-        !company.practice_copy? && ModuleSwitch.on?(company, SWITCH_KEY)
+      demo_gate?(company) && ModuleSwitch.on?(company, SWITCH_KEY)
+    end
+
+    # The demo-only half of the gate, for features (like reversible review
+    # batches, p3.09) that read the switch through their own locked path.
+    def demo_gate?(company)
+      company.is_a?(Company) && company.demo? && company.active? && company.operating? && !company.practice_copy?
     end
 
     # The rules in force. Off (DEFAULT) wherever the feature isn't available,

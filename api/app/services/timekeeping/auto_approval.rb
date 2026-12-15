@@ -48,6 +48,7 @@ module Timekeeping
       return nil if TimekeepingShiftAutoClosure.exists?(company_id: company.id, shift_id: shift.id)
       return nil if TimekeepingRecoveryEvent.exists?(company_id: company.id, shift_id: shift.id)
       return nil if TimekeepingPunch.where(company_id: company.id, shift_id: shift.id, capture_channel: "manual_recovery").exists?
+      return nil if location_flagged?(company: company, shift: shift)
       return nil if TimekeepingShiftCorrection.exists?(company_id: company.id, shift_id: shift.id)
       return nil if TimekeepingShiftReviewDecision.exists?(company_id: company.id, shift_id: shift.id)
 
@@ -198,6 +199,14 @@ module Timekeeping
       missing.any?
     end
 
+    # Review lists a flagged location check as an exception (p3.03), so a punch the
+    # site rules let through but flagged, or one with no clean "allowed" result, stays pending.
+    def location_flagged?(company:, shift:)
+      TimekeepingPunch.where(company_id: company.id, shift_id: shift.id).not_undone
+        .where("metadata -> 'location_check' ->> 'decision' IS NOT NULL AND metadata -> 'location_check' ->> 'decision' <> 'allowed'")
+        .exists?
+    end
+
     def attendance_exception?(company:, subject:, shift:, rules:)
       attendance = shift.attendance
       if attendance
@@ -236,10 +245,13 @@ module Timekeeping
     def scheduled_window_exception?(shift:, scheduled_starts_at:, scheduled_ends_at:, early_window_minutes:)
       return false unless scheduled_starts_at.present? && scheduled_ends_at.present?
 
+      # The early clock-in window only widens the clock-in side. There is no clock-out
+      # grace, so a clock-out after the scheduled end (or before it) needs a review.
       window = [ early_window_minutes.to_i, 0 ].max
       return true if shift.clocked_in_at < scheduled_starts_at - window.minutes
       return true if shift.clocked_out_at < scheduled_ends_at
-      return true if shift.clocked_out_at > scheduled_ends_at + window.minutes
+      return true if shift.clocked_out_at > scheduled_ends_at
+
 
       false
     end

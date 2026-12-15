@@ -396,6 +396,8 @@ export interface TimekeepingReviewWorkspace {
   filters?: { flag: ReviewQueueFlag; sort: ReviewQueueSort };
   /** The reviewer may change locked time with an acknowledged override (organization admins). */
   can_correct_locked_time?: boolean;
+  /** Reversible approval batches exist only in eligible demo companies (p3.09); absent means off. */
+  review_batches_available?: boolean;
   stuck_after_hours?: number;
   shifts: TimekeepingShiftReviewItem[];
   pagination?: { next_cursor: string | null };
