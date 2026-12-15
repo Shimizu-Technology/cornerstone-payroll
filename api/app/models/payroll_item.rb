@@ -26,9 +26,14 @@ class PayrollItem < ApplicationRecord
   has_many :time_tracking_classification_reconciliations, dependent: :restrict_with_error
   has_many :check_events, dependent: :restrict_with_error
   has_many :check_reconciliation_events, dependent: :restrict_with_error
-  has_many :payroll_item_deductions, dependent: :destroy
+  # Deduction and field-entry lines read back in the order the calculator wrote
+  # them (id). Without an ORDER BY, PostgreSQL returns rows in physical order,
+  # which any rewrite of a row can change, so two lines could swap on a stub,
+  # check, statement or fingerprint. Every loader, preloads included, goes
+  # through these two associations.
+  has_many :payroll_item_deductions, -> { order(:id) }, dependent: :destroy
   has_many :payroll_item_earnings, dependent: :destroy
-  has_many :payroll_item_field_entries, dependent: :destroy
+  has_many :payroll_item_field_entries, -> { order(:id) }, dependent: :destroy
   has_many :loan_schedule_lines, class_name: "PayrollItemLoanScheduleLine", dependent: :delete_all
   has_many :certified_lines, class_name: "PayrollItemCertifiedLine", dependent: :delete_all
   has_many :loan_transactions, dependent: :nullify
