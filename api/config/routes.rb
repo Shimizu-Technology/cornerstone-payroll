@@ -292,6 +292,7 @@ Rails.application.routes.draw do
         post "clock/cutoff_notice/acknowledge", to: "cutoff_notices#acknowledge", format: false
         post "clock/in", to: "clock#clock_in", format: false
         post "clock/out", to: "clock#clock_out", format: false
+        post "clock/category_switches", to: "clock#switch_category", format: false
         post "clock/breaks/start", to: "clock#start_break", format: false
         post "clock/breaks/end", to: "clock#end_break", format: false
         post "clock/exceptions", to: "clock#record_exception", format: false
@@ -1186,6 +1187,7 @@ Rails.application.routes.draw do
         get "timekeeping_policy_settings", to: "timekeeping_policy_settings#show"
         put "timekeeping_policy_settings", to: "timekeeping_policy_settings#update"
         post "timekeeping_policy_settings/wording_approval", to: "timekeeping_policy_settings#wording_approval"
+        post "timekeeping_team/staff_assisted_category_switches", to: "timekeeping_team_views#create_staff_assisted_category_switch"
         get "timekeeping_time_only_grants", to: "timekeeping_time_only_grants#index"
         post "timekeeping_time_only_grants", to: "timekeeping_time_only_grants#create"
         post "timekeeping_time_only_grants/:id/revoke", to: "timekeeping_time_only_grants#revoke"
@@ -1211,6 +1213,8 @@ Rails.application.routes.draw do
         get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"
         post "timekeeping_cutoff/changes", to: "timekeeping_cutoffs#change", format: false
         post "timekeeping_cutoff/acknowledge", to: "timekeeping_cutoffs#acknowledge", format: false
+        get  "timekeeping_clock_rules", to: "timekeeping_clock_rules#show"
+        put  "timekeeping_clock_rules", to: "timekeeping_clock_rules#update"
         get  "timekeeping_work_details", to: "timekeeping_work_details#index"
         put  "timekeeping_work_details/settings", to: "timekeeping_work_details#update_settings"
         post "timekeeping_work_details/shifts/:shift_id/lines", to: "timekeeping_work_details#correct_shift"

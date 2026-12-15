@@ -109,7 +109,11 @@ export interface WorkingRow {
   worked_seconds_so_far: number;
   on_break_since: string | null;
   break_type: string | null;
+  /** The current category, after any mid-shift switch (p3.02). */
+  work_category_id?: string | null;
   work_category_name: string | null;
+  /** What the worker's assignment lets them switch to. */
+  allowed_work_categories?: { id: string; name: string }[];
   site_name: string | null;
   attendance: AttendanceSummary | null;
 }
@@ -158,7 +162,7 @@ export interface RefusedClockIn {
   employee_id: number;
   full_name: string | null;
   attempted_at: string;
-  code: 'clock_in_too_early' | 'scheduled_shift_ended';
+  code: 'clock_in_too_early' | 'scheduled_shift_ended' | 'schedule_required';
   message: string;
   scheduled_shift: ScheduledShiftSummary | null;
   work_recorded: boolean;
@@ -217,6 +221,15 @@ export interface StaffAssistedPunchResult {
   reason: string;
   corrected?: boolean;
   shift: { id: string; status: string; clocked_in_at: string; clocked_out_at: string | null; worked_seconds: number | null };
+}
+
+/** A reviewer records a work category switch the worker missed (p3.02). */
+export interface StaffAssistedCategorySwitchResult {
+  action: 'staff_assisted_switch_work_category';
+  saved: boolean;
+  employee_id: number;
+  actor_name: string;
+  switch: { id: string; to_work_category_name: string; switched_at: string; reason: string | null };
 }
 
 export interface PresetInput {
@@ -298,6 +311,10 @@ const createTimekeepingScheduleApi = (base: '/admin' | '/client') => ({
     api.post<StaffAssistedPunchResult>(`${base}/timekeeping_team/staff_assisted_clock_ins`, payload),
   staffClockOut: (payload: { employee_id: number; shift_id: string; action_key: string; clocked_out_at: string; reason: string }) =>
     api.post<StaffAssistedPunchResult>(`${base}/timekeeping_team/staff_assisted_clock_outs`, payload),
+  /** Staff only and demo-only (p3.02): the client portal has no such route. */
+  staffSwitchCategory: (payload: {
+    employee_id: number; shift_id: string; action_key: string; work_category_id: string; switched_at: string; reason: string;
+  }) => api.post<StaffAssistedCategorySwitchResult>(`${base}/timekeeping_team/staff_assisted_category_switches`, payload),
 });
 
 export const timekeepingScheduleApi = createTimekeepingScheduleApi('/admin');

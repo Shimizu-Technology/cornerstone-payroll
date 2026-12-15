@@ -182,6 +182,7 @@ class StaffRolePolicy
     "api/v1/admin/timekeeping_roles_access" => :manage_client_configuration,
     "api/v1/admin/timekeeping_cutoffs" => :manage_client_configuration,
     "api/v1/admin/timekeeping_location_rules" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_clock_rules" => :manage_client_configuration,
     "api/v1/admin/timekeeping_native_hours_previews" => :manage_client_configuration,
     "api/v1/admin/native_time_pay_applications" => :manage_client_configuration,
     "api/v1/admin/timekeeping_schedule_boards" => :manage_client_administration,

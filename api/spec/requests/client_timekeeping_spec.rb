@@ -306,6 +306,43 @@ RSpec.describe "Client portal Time workspace", type: :request do
     expect(call_time(:get, "team/activity").fetch("recordable_workers")).to include(include("employee_id" => worker.id))
   end
 
+  it "never sends clock rules, hours alerts or category switches to the client portal, even on a demo company (p3.02)" do
+    id = call_time(:post, "team/staff_assisted_clock_ins",
+      { employee_id: worker.id, reason: "Phone unavailable", action_key: "rules-in", clocked_in_at: "2026-12-07T09:00:00+10:00" },
+      status: 201).dig("shift", "id")
+    TenantScope.with_company(company.id) do
+      expect(Timekeeping::ClockRules.available?(company)).to be(true)
+      TimekeepingClockRule.create!(company: company, early_clock_in_minutes: 0, schedule_required: true,
+        daily_alert_minutes: 1, weekly_alert_minutes: 1, updated_by_user: admin)
+      category = TimekeepingWorkCategory.create!(company: company, name: "Rules Prep", code: "RP", status: "active", created_by_user: admin)
+      shift = TimekeepingShift.find(id)
+      TimekeepingWorkCategorySwitch.create!(
+        company: company, clock_subject: shift.clock_subject, shift: shift, employee: worker, sequence_number: 1,
+        to_work_category: category, to_work_category_name: category.name, switched_at: Time.zone.parse("2026-12-07T10:00:00+10:00"),
+        work_date: Date.new(2026, 12, 7), timezone: "Pacific/Guam", capture_channel: "manual_recovery", actor_user: admin,
+        client_action_key: "rules-switch", request_fingerprint: "b" * 64, reason: "Inserted for the client check", created_at: Time.current
+      )
+    end
+
+    row = call_time(:get, "team/whos_working").fetch("working").sole
+    expect(row.keys).not_to include("work_category_id", "allowed_work_categories")
+    queue = call_time(:get, "reviews")
+    expect(queue.fetch("summary")).not_to have_key("hours_alert_count")
+    expect(queue.fetch("shifts").sole.keys).not_to include("hours_alert", "work_category")
+    detail = call_time(:get, "reviews/shifts/#{id}").fetch("shift")
+    expect(detail.keys).not_to include("hours_alert", "work_category")
+    expect(detail.fetch("history").pluck("kind")).not_to include("work_category_switch")
+    expect(response.body).not_to match(/Rules Prep|Inserted for the client check|threshold_minutes|pay_rate/)
+
+    process(:get, "/api/v1/client/timekeeping_clock_rules", headers: headers_for)
+    expect(response).to have_http_status(:not_found)
+    process(:post, "/api/v1/client/timekeeping_team/staff_assisted_category_switches", headers: headers_for, as: :json,
+      params: { employee_id: worker.id, shift_id: id, action_key: "client-switch", work_category_id: "1", switched_at: "2026-12-07T11:00:00+10:00",
+                reason: "Try" })
+    expect(response).to have_http_status(:not_found)
+    expect(TenantScope.with_company(company.id) { TimekeepingWorkCategorySwitch.where(company_id: company.id).count }).to eq(1)
+  end
+
   it "keeps the audit group out of both portals without hiding an actual archived group with the same name" do
     id = recorded_shift
     call_time(:post, "reviews/shifts/#{id}/decisions", revision(id).merge(action_key: "approve", review_status: "approved"), status: 201)

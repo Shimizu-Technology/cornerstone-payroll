@@ -4,8 +4,12 @@ module Timekeeping
   # Records or revokes the dated ownership that lets a company pay reviewed
   # native time through a payable run (p2.11). Off by default: without an
   # active authorization covering a pay period, Payroll time stays
-  # preview-only. Phase 2 allows it only for demo companies with the phone
-  # clock on; real clients need a later release clearance.
+  # preview-only. A demo company with the phone clock on can be authorized.
+  # This service also accepts an active real company running live payroll
+  # that has opted in with Cutoff notices (Timekeeping::RealCompanyRollout),
+  # but NativeTimePayAuthorization's validation and the database trigger
+  # native_time_pay_authorizations_demo_only still refuse it until a
+  # follow-up migration lifts them.
   class NativePayOwnership
     class Error < StandardError; end
 
@@ -25,17 +29,21 @@ module Timekeeping
       ModuleSwitch.with_open_locks(company, [ SWITCH_KEY ]) do |locked|
         locked_company = locked.fetch(:company)
         verify_company!(locked_company, expected_company_name)
+        verify_opt_in!(locked_company)
         raise Error, "Turn on the phone clock for #{locked_company.name} first." unless locked.fetch(:activations).key?(SWITCH_KEY)
         verify_actor!(locked_company)
 
-        authorization = NativeTimePayAuthorization.create!(
-          company: locked_company, starts_on: starts_on, ends_on: ends_on, reason: reason.to_s.strip,
-          authorized_by: @actor, authorized_at: Time.current
-        )
-        AuditLog.record!(user: @actor, company_id: locked_company.id, organization_id: locked_company.organization_id,
-          action: "payroll_time.authorize", event_category: "payroll",
-          record_type: "NativeTimePayAuthorization", record_id: authorization.id, subject_name: locked_company.name,
-          metadata: { starts_on: starts_on.iso8601, ends_on: ends_on&.iso8601, reason: authorization.reason })
+        # A real company's cutoff switch, FOR SHARE after the phone clock.
+        Timekeeping::RealCompanyRollout.with_opt_in!(locked_company) do
+          authorization = NativeTimePayAuthorization.create!(
+            company: locked_company, starts_on: starts_on, ends_on: ends_on, reason: reason.to_s.strip,
+            authorized_by: @actor, authorized_at: Time.current
+          )
+          AuditLog.record!(user: @actor, company_id: locked_company.id, organization_id: locked_company.organization_id,
+            action: "payroll_time.authorize", event_category: "payroll",
+            record_type: "NativeTimePayAuthorization", record_id: authorization.id, subject_name: locked_company.name,
+            metadata: { starts_on: starts_on.iso8601, ends_on: ends_on&.iso8601, reason: authorization.reason })
+        end
       end
       authorization
     rescue ActiveRecord::StatementInvalid => e
@@ -73,9 +81,15 @@ module Timekeeping
       unless company.name == expected_name.to_s
         raise Error, "Company ##{company.id} is #{company.name.inspect}, not #{expected_name.to_s.inspect}."
       end
-      return if company.demo? && company.active? && company.operating? && !company.practice_copy?
+      return unless company.practice_copy? || !company.active? || !company.operating?
 
-      raise Error, "Payroll time can pay workers only at an active demo company during Phase 2."
+      raise Error, "Payroll time can pay workers only at an active company that runs live payroll."
+    end
+
+    def verify_opt_in!(company)
+      return if Timekeeping::RealCompanyRollout.opted_in?(company)
+
+      raise Error, "Turn on cutoff notices for #{company.name} before Payroll time can pay its workers."
     end
 
     def verify_actor!(company)

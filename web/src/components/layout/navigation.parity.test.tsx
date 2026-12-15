@@ -20,6 +20,7 @@ interface TestCompany {
   organization_id: number;
   historical_payroll_enabled: boolean;
   firm_ops_enabled: boolean;
+  employee_portal_enabled?: boolean;
   practice_portal: boolean;
   test_workspace?: boolean;
   migration_rehearsal_status?: string;
@@ -233,6 +234,8 @@ interface ScenarioOptions {
   phoneClockOn?: boolean | null;
   /** The phone clock was on at some point. */
   timekeepingUsed?: boolean;
+  /** Whether the company's Employee app is switched on today. `null` omits the field from the payload. */
+  employeePortalEnabled?: boolean | null;
 }
 
 function configureScenario(role: TestRole, clientKind: ClientKind, options: ScenarioOptions = {}) {
@@ -278,6 +281,7 @@ function configureScenario(role: TestRole, clientKind: ClientKind, options: Scen
       pay_frequency: 'biweekly',
       ...(options.timekeepingUsed === undefined ? {} : { timekeeping_used: options.timekeepingUsed }),
       ...(options.phoneClockOn === null ? {} : { phone_clock_on: options.phoneClockOn ?? clientKind === 'demo' }),
+      ...(options.employeePortalEnabled === null ? {} : { employee_portal_enabled: options.employeePortalEnabled ?? true }),
     };
     state.company = company;
     state.companies = [company, ...(options.extraCompanies ?? [])];
@@ -365,6 +369,8 @@ interface StaffScenario {
   payStubRequests?: boolean;
   /** Leave requests show on a demo client whose phone clock is on right now, like Pay stub requests. */
   leaveRequests?: boolean;
+  /** Clock rules show on a demo client whose phone clock is on right now, like Leave requests (p3.02). */
+  clockRules?: boolean;
 }
 
 /** The sidebar groups a staff member sees, top to bottom: all clients, the selected client's frame, then the firm. */
@@ -387,6 +393,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
     workforceHistory = true,
     payStubRequests = true,
     leaveRequests = true,
+    clockRules = true,
     overridesReport = scenario.role !== 'accountant',
   } = scenario;
   const superAdmin = role === 'super_admin';
@@ -494,6 +501,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
         ? [
             item('Timekeeping access', '/companies/7/timekeeping-roles-access', 'lucide-key-round'),
             item('Site location rules', '/companies/7/timekeeping-location-rules', 'lucide-map-pin'),
+            ...(clockRules ? [item('Clock rules', '/companies/7/timekeeping-clock-rules', 'lucide-alarm-clock-check')] : []),
           ]
         : []),
       ...(historical
@@ -552,14 +560,16 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
 
 interface ClientScenario {
   portals?: boolean;
+  employeePortalEnabled?: boolean;
   company?: boolean;
   viewer?: boolean;
   teamAccess?: boolean;
 }
 
 /** A client portal login's sidebar: the same groups, in their own words, with nothing firm-wide. */
-function expectedClientSections({ portals = true, company = true, viewer = false, teamAccess = false }: ClientScenario = {}): RenderedSidebarSection[] {
+function expectedClientSections({ portals = true, employeePortalEnabled = true, company = true, viewer = false, teamAccess = false }: ClientScenario = {}): RenderedSidebarSection[] {
   const companyPath = (path: string, fallback: string): string => (company ? `/companies/7${path}` : fallback);
+  const showEmployeeApp = company && portals && employeePortalEnabled;
   const sections: RenderedSidebarSection[] = [
     {
       section: 'Payroll',
@@ -584,7 +594,7 @@ function expectedClientSections({ portals = true, company = true, viewer = false
         item('Employees', companyPath('/employees', '/employees'), 'lucide-users'),
         item('Contact details', companyPath('/employees/contact-details', '/contact-details'), 'lucide-mail'),
         item('Departments', '/departments', 'lucide-building'),
-        ...(company && portals
+        ...(showEmployeeApp
           ? [
               item('Employee app', '/companies/7/employee-app/rollout', 'lucide-smartphone'),
               item('Employee app status', '/companies/7/employee-app/status', 'lucide-user-check'),
@@ -595,7 +605,7 @@ function expectedClientSections({ portals = true, company = true, viewer = false
     {
       section: 'Settings',
       items: [
-        ...(company && portals && !viewer ? [item('Employee app branding & help', '/companies/7/employee-app', 'lucide-palette')] : []),
+        ...(showEmployeeApp && !viewer ? [item('Employee app branding & help', '/companies/7/employee-app', 'lucide-palette')] : []),
         ...(teamAccess ? [item('Team Access', '/team-access', 'lucide-user-cog')] : []),
         item('Support access', '/support-access', 'lucide-shield-check'),
       ],
@@ -622,7 +632,7 @@ const BEFORE_PRIMARY_CLIENT = (portals: boolean): string[] => [
 const BEFORE_TOOLS_ADMIN = ['/tools/timecard-ocr', '/tools/transmittals', '/tools/finance', '/reports/client-profitability', '/tools/invoices', '/tools/expenses'];
 const BEFORE_TOOLS_NON_ADMIN = ['/tools/timecard-ocr', '/tools/transmittals'];
 const BEFORE_TIMEKEEPING_DEMO = [
-  '/companies/7/timekeeping-assignments', '/companies/7/timekeeping-practice-choices', '/companies/7/timekeeping-staff-time-history', '/companies/7/timekeeping-kiosks', '/companies/7/timekeeping-review', '/companies/7/timekeeping-schedule', '/companies/7/timekeeping-team', '/companies/7/timekeeping-leave', '/companies/7/timekeeping-work-details', '/companies/7/timekeeping-hours-report', '/companies/7/timekeeping-roles-access',
+  '/companies/7/timekeeping-assignments', '/companies/7/timekeeping-practice-choices', '/companies/7/timekeeping-staff-time-history', '/companies/7/timekeeping-kiosks', '/companies/7/timekeeping-review', '/companies/7/timekeeping-schedule', '/companies/7/timekeeping-team', '/companies/7/timekeeping-leave', '/companies/7/timekeeping-clock-rules', '/companies/7/timekeeping-work-details', '/companies/7/timekeeping-hours-report', '/companies/7/timekeeping-roles-access',
   '/companies/7/timekeeping-location-rules', '/companies/7/timekeeping-workforce-exports', '/companies/7/timekeeping-activity-history',
 ];
 const BEFORE_SETTINGS = (role: TestRole, demo: boolean, portals: boolean): string[] => {
@@ -1298,7 +1308,7 @@ describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Fi
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, workforceHistory: false, payStubRequests: false, leaveRequests: false }));
+    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, workforceHistory: false, payStubRequests: false, leaveRequests: false, clockRules: false }));
     expect(screen.queryByRole('link', { name: 'Workforce history' })).toBeNull();
     expect(screen.getByRole('link', { name: 'Review shifts' })).toBeTruthy();
   });
@@ -1324,7 +1334,7 @@ describe('Extended sidebar regroup matrix (optional flags, viewer vs manager, Fi
         <Sidebar />
       </MemoryRouter>,
     );
-    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, workforceHistory: false, payStubRequests: false, leaveRequests: false }));
+    expect(readSidebarSections()).toEqual(expectedStaffSections({ role: 'org_admin', demo: true, workforceHistory: false, payStubRequests: false, leaveRequests: false, clockRules: false }));
     expect(screen.queryByRole('link', { name: 'Pay stub requests' })).toBeNull();
     expect(screen.getByRole('link', { name: 'Review shifts' })).toBeTruthy();
   });
@@ -1549,6 +1559,44 @@ describe('Behavior fix 1: Employee app links follow company.portals_and_hr in bo
       expect(within(dialog).queryByRole('button', { name: /Employee app(?! legal text)/i })).toBeNull();
     },
   );
+
+  it.each([false, null] as const)(
+    'hides all 3 Employee app links from client managers and viewers in Sidebar and ⌘K when employee_portal_enabled is %s',
+    async (employeePortalEnabled) => {
+      for (const clientAccessLevel of ['manager', 'viewer'] as const) {
+        configureScenario('client', 'normal', { clientAccessLevel, employeePortalEnabled });
+        const view = render(
+          <MemoryRouter>
+            <Sidebar />
+            <CommandPalette open onOpenChange={vi.fn()} />
+          </MemoryRouter>,
+        );
+
+        expect(readSidebarSections()).toEqual(
+          expectedClientSections({ employeePortalEnabled: false, viewer: clientAccessLevel === 'viewer' }),
+        );
+
+        const input = screen.getByRole('textbox', { name: 'Find a page or client' });
+        await userEvent.setup().type(input, 'Employee app');
+        const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
+        expect(within(dialog).queryByRole('button', { name: /Employee app/i })).toBeNull();
+        view.unmount();
+      }
+    },
+  );
+
+  it('keeps staff Employee app links 100% unchanged when employee_portal_enabled is false', () => {
+    for (const role of STAFF_ROLES) {
+      configureScenario(role, 'normal', { employeePortalEnabled: false });
+      const view = render(
+        <MemoryRouter>
+          <Sidebar />
+        </MemoryRouter>,
+      );
+      expect(readSidebarSections()).toEqual(expectedStaffSections({ role, demo: false, portals: true }));
+      view.unmount();
+    }
+  });
 });
 
 describe('⌘K ranking, client-switch reservation, and restored client-portal keywords', { timeout: 15_000 }, () => {

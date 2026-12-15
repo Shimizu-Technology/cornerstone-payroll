@@ -20,8 +20,9 @@ module Timekeeping
   # row for the old time is skipped, never sent. An approver is never asked to
   # approve their own shifts.
   #
-  # Only demo companies with the cutoff switch on are ever read; every send
-  # goes through DemoOutbound, so only allow-listed addresses receive mail.
+  # Only companies where Cutoff.enabled? holds are ever read: demos, and real
+  # companies that turned on the cutoff switch. Every send goes through
+  # DemoOutbound, so a demo's mail reaches only allow-listed addresses.
   # The email carries the period, the deadline and a shift count: no pay
   # rates, wages, hours or worker names.
   class CutoffApprovalReminders
@@ -31,10 +32,16 @@ module Timekeeping
     STATUS_ORDER = %w[claimed no_recipients nothing_pending not_due].freeze
     IDEMPOTENCY_PREFIX = "tk-cutoff-reminder-v1-"
 
+    # Cutoff.enabled? for every company with an open cutoff row, in a fixed
+    # number of queries rather than two per company.
     def self.company_ids
       TenantScope.as_system(reason: "Discover companies with timekeeping cutoff reminders on") do
-        Company.where(id: CompanyModuleSwitch.open.where(key: Cutoff::SWITCH_KEY).select(:company_id))
-          .to_a.select { |company| ModuleSwitch.key_allowed_for_company?(company, Cutoff::SWITCH_KEY) }.map(&:id)
+        companies = Company.includes(:organization)
+          .where(id: CompanyModuleSwitch.open.where(key: Cutoff::SWITCH_KEY).select(:company_id)).to_a
+          .select { |company| Cutoff.usable_company?(company) }
+        open_ids = ModuleSwitch.enabled_company_ids(companies, Cutoff::PARENT_KEY).to_set &
+          ModuleSwitch.enabled_company_ids(companies, Cutoff::SWITCH_KEY).to_set
+        companies.map(&:id).select { |id| open_ids.include?(id) }
       end
     end
 
@@ -199,24 +206,32 @@ module Timekeeping
     # once a send has been tried, its idempotency key is bound to that email, and
     # the provider refuses the same key with different content, so a retry
     # sends exactly what the first attempt did (or nothing).
+    #
+    # The lease runs under Cutoff.with_enabled_company, the locks claiming
+    # takes, so a switch-off or company change waits for it; while the
+    # company is off the row stays pending.
     def lease!(delivery_id, waiting: nil)
       TimekeepingCutoffReminderDelivery.transaction do
-        delivery = TimekeepingCutoffReminderDelivery.claimable(@now).where(company_id: @company.id)
-          .lock("FOR UPDATE SKIP LOCKED").find_by(id: delivery_id)
-        next unless delivery && delivery.cutoff_at > @now
-        next unless Cutoff.enabled?(@company)
+        Cutoff.with_enabled_company(@company) do |locked_company|
+          delivery = TimekeepingCutoffReminderDelivery.claimable(@now).where(company_id: @company.id)
+            .lock("FOR UPDATE SKIP LOCKED").find_by(id: delivery_id)
+          next unless delivery && delivery.cutoff_at > @now
+          next unless Cutoff.enabled?(locked_company)
 
-        unless current_cutoff?(delivery) && recipient_can_review?(delivery.recipient_user) && waiting&.count.to_i.positive?
-          delivery.update!(status: "skipped")
-          next delivery
+          unless current_cutoff?(delivery) && recipient_can_review?(delivery.recipient_user) && waiting&.count.to_i.positive?
+            delivery.update!(status: "skipped")
+            next delivery
+          end
+          next unless StagingMailTransport.available? && from_email.present?
+
+          attributes = { status: "pending", attempts: delivery.attempts + 1, updated_at: @now }
+          attributes[:pending_shift_count] = waiting.count if delivery.attempts.zero?
+          delivery.update!(attributes)
+          delivery
         end
-        next unless StagingMailTransport.available? && from_email.present?
-
-        attributes = { status: "pending", attempts: delivery.attempts + 1, updated_at: @now }
-        attributes[:pending_shift_count] = waiting.count if delivery.attempts.zero?
-        delivery.update!(attributes)
-        delivery
       end
+    rescue ModuleSwitch::Off
+      nil
     end
 
     # The delivery's own pay period still has this cutoff time. Whatever notice

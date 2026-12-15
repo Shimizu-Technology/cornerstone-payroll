@@ -6,6 +6,9 @@
 // API adds or renames later degrades to "hidden" instead of a broken screen.
 
 import { parseScheduleWindow, type ClockScheduleWindow } from './schedule-contracts';
+import {
+  parseClockRules, parseHoursAlerts, parseWorkCategory, type ClockHoursAlerts, type ClockRulesInfo, type ClockWorkCategory,
+} from './clock-rules-contracts';
 
 /** Money arrives as a decimal string ("1234.50"), as EmployeePayStatements::Presenter#money writes it. */
 export type Money = string;
@@ -109,6 +112,8 @@ export interface EmployeeContextInfo {
     statementEmail?: boolean;
     /** Time off requests (#878): demo companies only, even where the phone clock is open. */
     leaveRequests?: boolean;
+    /** Clock rules, hours alerts and work category switches (p3.02): demo companies only, like leaveRequests. */
+    clockRules?: boolean;
   };
   /** Present only for a time supervisor who also works here: their team review, same sign-in (#874). */
   supervisorWorkspaceUrl?: string;
@@ -141,6 +146,7 @@ export function parseContext(data: unknown): EmployeeContextInfo {
       ...(features.phone_clock === true ? { phoneClock: true } : {}),
       ...(features.statement_email === true ? { statementEmail: true } : {}),
       ...(features.leave_requests === true ? { leaveRequests: true } : {}),
+      ...(features.clock_rules === true ? { clockRules: true } : {}),
       profileRequests: bool(features.profile_requests),
       deliveryConsent: bool(features.delivery_consent),
     },
@@ -1281,6 +1287,12 @@ export interface PhoneClockState {
   scheduleWindow?: ClockScheduleWindow | null;
   practiceChoices?: ClockPracticeChoices | null;
   locationRules?: ClockLocationRules | null;
+  /** The company's scheduled clocking rules (p3.02). */
+  clockRules?: ClockRulesInfo;
+  /** Today's and this workweek's hours against the company's alerts; null when none is set. */
+  hoursAlerts?: ClockHoursAlerts | null;
+  /** The open shift's current work category and its switches. */
+  workCategory?: ClockWorkCategory | null;
 }
 
 export interface PhoneClockActionResult {
@@ -1738,6 +1750,9 @@ export function parseClockState(data: unknown): PhoneClockState | null {
     scheduleWindow: parseScheduleWindow(body.schedule_window),
     practiceChoices: parseClockPracticeChoices(body.practice_choices),
     locationRules: parseClockLocationRules(body.location_rules),
+    clockRules: parseClockRules(body.clock_rules),
+    hoursAlerts: parseHoursAlerts(body.hours_alerts),
+    workCategory: parseWorkCategory(body.work_category),
   };
 }
 

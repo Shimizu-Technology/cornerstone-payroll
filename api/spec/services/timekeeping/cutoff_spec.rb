@@ -117,8 +117,9 @@ RSpec.describe "Timekeeping cutoff", type: :model do
     it "stays off for live companies, new companies and demo companies without the switch" do
       expect(Timekeeping::Cutoff.enabled?(company)).to be(true)
       expect(Timekeeping::Cutoff.enabled?(live_company)).to be(false)
-      expect(ModuleSwitch.key_allowed_for_company?(live_company, Timekeeping::Cutoff::SWITCH_KEY)).to be(false)
-      expect(ModuleSwitch::DEMO_ONLY_KEYS).to include(Timekeeping::Cutoff::SWITCH_KEY)
+      # Real companies opt in per company; without both switches they stay off.
+      expect(ModuleSwitch.key_allowed_for_company?(live_company, Timekeeping::Cutoff::SWITCH_KEY)).to be(true)
+      expect(ModuleSwitch::DEMO_ONLY_KEYS).not_to include(Timekeeping::Cutoff::SWITCH_KEY)
       expect(ModuleSwitch::PARENTS.fetch(Timekeeping::Cutoff::SWITCH_KEY)).to eq(Timekeeping::Cutoff::PARENT_KEY)
       expect(DemoCompany::EnableFeatures::RESERVED_SWITCH_REASONS).to have_key(Timekeeping::Cutoff::SWITCH_KEY)
 
@@ -151,7 +152,7 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       expect(TimekeepingCutoffReminderDelivery.count).to eq(0)
     end
 
-    it "never reads a live company even if a switch row were written for it directly" do
+    it "never reads a live company whose phone clock is off, even if a cutoff row were written for it directly" do
       TenantScope.with_company(live_company.id) do
         CompanyModuleSwitch.create!(company: live_company, key: Timekeeping::Cutoff::SWITCH_KEY, turned_on_at: Time.current,
           turned_on_by: org_admin)

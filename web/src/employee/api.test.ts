@@ -197,6 +197,10 @@ describe('problemFor', () => {
     expect(problemFor(notFound, { opened: true })).toBe('ended');
   });
 
+  it('keeps a locked pay period on a work category switch as its own conflict', () => {
+    expect(errorForStatus(409, null, 'period_locked')).toMatchObject({ kind: 'period_locked', status: 409 });
+  });
+
   it('maps the other failures', () => {
     expect(problemFor(new EmployeeApiError('unauthorized', 401), { opened: true })).toBe('signed_out');
     expect(problemFor(new EmployeeApiError('rate_limited', 429), { opened: false })).toBe('rate_limited');

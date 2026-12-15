@@ -5,6 +5,7 @@ require "rails_helper"
 RSpec.describe "Admin Payroll time apply (p2.11 / #852)", type: :request do
   include EmployeeLinkHelpers
   include NativeTimePayFixture
+  include OwnershipFenceStub
   include ActiveSupport::Testing::TimeHelpers
 
   let(:organization) { create(:organization) }
@@ -96,6 +97,36 @@ RSpec.describe "Admin Payroll time apply (p2.11 / #852)", type: :request do
     expect(response.parsed_body["code"]).to eq("hours_source_conflict")
     expect(response.parsed_body.dig("hours_source_conflict", "can_replace")).to be(false)
     expect(item.reload.hours_worked.to_d).to eq(40)
+  end
+
+  it "shows the pay period's Payroll time flag only while a recorded ownership fence says native_active" do
+    authorize_native_pay!(company, admin)
+    period
+
+    %w[legacy_only activating_native rolling_back_to_legacy].each do |state|
+      stub_ownership_fence!(state)
+      get "/api/v1/admin/pay_periods/#{period.id}", headers: headers(admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("pay_period", "native_time_pay_available")).to be(false), state
+      get path, headers: headers(admin)
+      expect(response.parsed_body.dig("native_time_pay", "reason")).to eq("ownership_fence_not_native")
+    end
+
+    # No fence row: allowed without an active external source, refused with one.
+    stub_ownership_fence!(nil)
+    get "/api/v1/admin/pay_periods/#{period.id}", headers: headers(admin)
+    expect(response.parsed_body.dig("pay_period", "native_time_pay_available")).to be(true)
+    # Stubbed: a demo company can't hold a source row.
+    allow(Timekeeping::NativePayApply).to receive(:external_source_active?).and_return(true)
+    get "/api/v1/admin/pay_periods/#{period.id}", headers: headers(admin)
+    expect(response.parsed_body.dig("pay_period", "native_time_pay_available")).to be(false)
+    allow(Timekeeping::NativePayApply).to receive(:external_source_active?).and_call_original
+
+    stub_ownership_fence!("native_active")
+    get "/api/v1/admin/pay_periods/#{period.id}", headers: headers(admin)
+    expect(response.parsed_body.dig("pay_period", "native_time_pay_available")).to be(true)
+    get path, headers: headers(admin)
+    expect(response.parsed_body.dig("native_time_pay", "enabled")).to be(true)
   end
 
   it "returns the hours source choice when the run already has other hours" do

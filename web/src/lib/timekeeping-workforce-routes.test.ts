@@ -42,4 +42,10 @@ describe('timekeeping workforce staff routes', () => {
     expect(routeLine(routePath)).toContain('<StaffOnlyRoute>');
     expect(routeLine(routePath)).not.toContain('<CompanyTimeRoute');
   });
+
+  it('timekeeping-clock-rules is staff-only and checks the selected company capability (p3.02)', () => {
+    const line = routeLine('timekeeping-clock-rules');
+    expect(line).toContain('<StaffOnlyRoute>');
+    expect(line).toContain('<CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration">');
+  });
 });

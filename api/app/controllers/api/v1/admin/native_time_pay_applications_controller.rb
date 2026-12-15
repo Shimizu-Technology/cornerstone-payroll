@@ -54,7 +54,8 @@ module Api
 
         def require_phone_clock!
           company = @pay_period.company
-          return if company.demo? && ModuleSwitch.on?(company, Timekeeping::NativePayApply::SWITCH_KEY)
+          return if Timekeeping::NativePayApply.company_eligible?(company) &&
+            ModuleSwitch.on?(company, Timekeeping::NativePayApply::SWITCH_KEY)
 
           render_module_switched_off
         end
@@ -83,7 +84,7 @@ module Api
         end
 
         def render_module_switched_off(_error = nil)
-          render json: { code: "module_switched_off", error: "Phone clock is switched off for this company." }, status: :not_found
+          render json: { code: "module_switched_off", error: "Payroll time isn't available for this company." }, status: :not_found
         end
 
         def render_apply_error(error)

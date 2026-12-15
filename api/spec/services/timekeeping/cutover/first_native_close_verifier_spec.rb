@@ -348,8 +348,19 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
     fake_fence_class = class_double("TimekeepingPeriodOwnershipFence")
     allow(fake_fence_class).to receive(:table_exists?).and_return(true)
     allow(fake_fence_class).to receive(:find_by).with(company_id: target_company.id).and_return(row)
+    allow_fence_relation!(fake_fence_class, target_company, row)
     stub_const("TimekeepingPeriodOwnershipFence", fake_fence_class)
     row
+  end
+
+  # The relation reads Timekeeping::NativePayApply.fence_problem makes while
+  # setup applies Payroll time: where(company_id:), optionally .lock(mode),
+  # then .first, as on the real model.
+  def allow_fence_relation!(fake_fence_class, target_company, row)
+    relation = double("TimekeepingPeriodOwnershipFence relation")
+    allow(relation).to receive(:lock).and_return(relation)
+    allow(relation).to receive(:first).and_return(row)
+    allow(fake_fence_class).to receive(:where).with(company_id: target_company.id).and_return(relation)
   end
 
   describe "clean first-native payroll close (Sunday-aligned boundary)" do
@@ -1590,6 +1601,7 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       fake_fence_class = class_double("TimekeepingPeriodOwnershipFence")
       allow(fake_fence_class).to receive(:table_exists?).and_return(true)
       allow(fake_fence_class).to receive(:find_by).with(company_id: company.id).and_return(row)
+      allow_fence_relation!(fake_fence_class, company, row)
       stub_const("TimekeepingPeriodOwnershipFence", fake_fence_class)
     end
 

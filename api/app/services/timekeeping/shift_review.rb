@@ -19,7 +19,7 @@ module Timekeeping
     # Queue flags (p2.09). auto_closed, stuck, unscheduled and staff_assisted
     # filter in SQL before the page limit; exceptions and overtime need the
     # computed policy facts, so they filter the page like the status filter.
-    FLAG_FILTERS = %w[all auto_closed stuck unscheduled staff_assisted exceptions overtime].freeze
+    FLAG_FILTERS = %w[all auto_closed stuck unscheduled staff_assisted exceptions overtime hours_alert].freeze
     SORT_ORDERS = %w[newest oldest].freeze
     BULK_STATUSES = %w[approved needs_correction].freeze
     BULK_LIMIT = 50
@@ -387,6 +387,7 @@ module Timekeeping
           :recovery_events,
           :attendance,
           :auto_closure,
+          { work_category_switches: :actor_user },
           { shift_exceptions: %i[actor_user kiosk_device] },
           { work_choice_record: %i[site work_category schedule review_group] },
           { corrections: :actor_user },
@@ -417,6 +418,15 @@ module Timekeeping
       self_employee_ids = EmployeeAccountLink.where(company_id: company.id, user_id: actor.id).pluck(:employee_id).to_set
       review_groups_by_id = TimekeepingReviewGroup.catalog.where(company_id: company.id).index_by(&:id)
       period_locks = locks_for_shifts(company.id, page_candidates)
+      clock_rules_view = clock_rules_view?(company)
+      hours_alerts = if clock_rules_view
+        Timekeeping::HoursAlerts.for_shifts(
+          company: company, shifts: page_candidates, now: now,
+          assigned_group_ids: assigned_group_ids, historical_assignments_by_subject: historical_assignments_by_subject
+        )
+      else
+        {}
+      end
 
       location_attempts_by_shift = load_location_block_attempts_by_shift(page_candidates)
 
@@ -439,7 +449,9 @@ module Timekeeping
           restricted_view: client_manager_company_scope? || actor.time_supervisor?,
           location_attempts_by_shift: location_attempts_by_shift,
           period_locks: period_locks,
-          now: now
+          now: now,
+          hours_alert: hours_alerts[shift.id],
+          clock_rules_view: clock_rules_view
         )
       end
 
@@ -452,6 +464,7 @@ module Timekeeping
         serialized.select! { |row| row["has_exceptions"] }
       end
       serialized.select! { |row| row.dig("compensable_time", "overtime_flagged") } if flag == "overtime"
+      serialized.select! { |row| row.dig("hours_alert", "triggered") } if flag == "hours_alert"
 
       bounded_shifts = serialized
       workweek = CompanyWorkweek.for_date(company.id, PayrollBusinessClock.today)
@@ -478,7 +491,8 @@ module Timekeeping
           "overtime_flagged_count" => bounded_shifts.count { |r| r.dig("compensable_time", "overtime_flagged") },
           "auto_closed_count" => bounded_shifts.count { |r| r["auto_closure"] },
           "stuck_count" => bounded_shifts.count { |r| r["stuck"] },
-          "period_locked_count" => bounded_shifts.count { |r| r["period_lock"] }
+          "period_locked_count" => bounded_shifts.count { |r| r["period_lock"] },
+          **(clock_rules_view ? { "hours_alert_count" => bounded_shifts.count { |r| r.dig("hours_alert", "triggered") } } : {})
         },
         "filters" => { "flag" => flag, "sort" => sort },
         "can_correct_locked_time" => Timekeeping::PeriodLocks.can_override?(audience: @audience, user: actor, company: company),
@@ -513,6 +527,7 @@ module Timekeeping
           :breaks,
           :attendance,
           :auto_closure,
+          { work_category_switches: :actor_user },
           { punches: :actor_user },
           { recovery_events: :actor_user },
           { shift_exceptions: %i[actor_user kiosk_device] },
@@ -563,7 +578,12 @@ module Timekeeping
         restricted_view: client_manager_company_scope? || actor.time_supervisor?,
         now: now,
         period_locks: locks_for_shifts(company.id, [ shift ]),
-        include_history: true
+        include_history: true,
+        hours_alert: hours_alert_for(
+          company: company, shift: shift, now: now,
+          assigned_group_ids: assigned_group_ids, historical_assignments_by_subject: historical_assignments_by_subject
+        ),
+        clock_rules_view: clock_rules_view?(company)
       )
       attach_kiosk_unsaved_actions!(company.id, [ shift ], [ row ])
       {
@@ -1582,9 +1602,15 @@ module Timekeeping
       lock && Timekeeping::PeriodLocks.serialize_brief(lock)
     end
 
-    def serialize_auto_closure(shift)
+    def serialize_auto_closure(shift, corrections = shift.corrections.to_a, current_review_status: nil)
       closure = shift.auto_closure
       return nil unless closure
+
+      # The reviewed outcome sits beside the system's close, which never
+      # changes: the latest correction a reviewer recorded after it and the
+      # shift's current review status (a correction supersedes an earlier
+      # decision).
+      correction = corrections.select { |row| row.recorded_at >= closure.created_at }.max_by { |row| [ row.revision_number, row.id ] }
 
       {
         "id" => closure.id.to_s,
@@ -1597,14 +1623,23 @@ module Timekeeping
         "required_details_missing" => closure.required_details_missing,
         "missing_details" => closure.metadata["missing_details"] || [],
         "period_locked" => closure.period_locked,
-        "reason" => closure.reason
+        "reason" => closure.reason,
+        "review_outcome" => {
+          "corrected" => correction.present?,
+          "corrected_clocked_in_at" => correction && self.class.format_precise_iso8601(correction.corrected_clocked_in_at, shift.timezone),
+          "corrected_clocked_out_at" => correction && self.class.format_precise_iso8601(correction.corrected_clocked_out_at, shift.timezone),
+          "corrected_worked_seconds" => correction&.corrected_worked_seconds,
+          "corrected_by" => correction && actor_label(correction.actor_user),
+          "corrected_at" => correction && self.class.format_precise_iso8601(correction.recorded_at, shift.timezone),
+          "review_status" => current_review_status || "pending"
+        }
       }
     end
 
     # Everything that happened to the shift, oldest first: punches (worker,
     # kiosk or staff), recovery, the automatic close, corrections and
     # decisions, each with who did it and why.
-    def build_history(shift, punches, recovery_events, corrections, decisions)
+    def build_history(shift, punches, recovery_events, corrections, decisions, clock_rules_view: false)
       zone = shift.timezone
       events = punches.map do |punch|
         staff = punch.metadata&.dig("staff_assisted") == true
@@ -1630,6 +1665,18 @@ module Timekeeping
           "kind" => "auto_close", "at" => closure.detected_at, "occurred_at" => self.class.format_precise_iso8601(closure.closed_at, zone),
           "actor" => "System", "channel" => "system", "reason" => closure.reason,
           "summary" => "Closed automatically after #{(closure.threshold_seconds / 3600.0).round(1).to_s.delete_suffix('.0')} hours open"
+        }
+      end
+      # Demo-only (p3.02): never shown where the clock rules view is closed.
+      events += (clock_rules_view ? shift.work_category_switches : []).map do |switch|
+        staff = switch.capture_channel == "manual_recovery"
+        {
+          "kind" => "work_category_switch", "at" => switch.created_at,
+          "occurred_at" => self.class.format_precise_iso8601(switch.switched_at, zone),
+          "actor" => staff ? actor_label(switch.actor_user) : "Worker", "channel" => staff ? "staff_assisted" : "phone",
+          "reason" => switch.reason,
+          "summary" => "Switched work from #{switch.from_work_category_name || Timekeeping::CategorySwitches::NO_CATEGORY_NAME} " \
+            "to #{switch.to_work_category_name}"
         }
       end
       events += corrections.map do |correction|
@@ -2096,7 +2143,12 @@ module Timekeeping
         review_groups_by_id: review_groups_by_id,
         self_employee_ids: self_employee_ids,
         restricted_view: client_manager_company_scope? || actor.time_supervisor?,
-        now: now
+        now: now,
+        hours_alert: hours_alert_for(
+          company: company, shift: shift, now: now,
+          assigned_group_ids: assigned_group_ids, historical_assignments_by_subject: historical_assignments_by_subject
+        ),
+        clock_rules_view: clock_rules_view?(company)
       )
 
       attach_kiosk_unsaved_actions!(company.id, [ shift ], [ serialized_shift ])
@@ -2133,7 +2185,12 @@ module Timekeeping
         review_groups_by_id: review_groups_by_id,
         self_employee_ids: self_employee_ids,
         restricted_view: client_manager_company_scope? || actor.time_supervisor?,
-        now: now
+        now: now,
+        hours_alert: hours_alert_for(
+          company: company, shift: shift, now: now,
+          assigned_group_ids: assigned_group_ids, historical_assignments_by_subject: historical_assignments_by_subject
+        ),
+        clock_rules_view: clock_rules_view?(company)
       )
       attach_kiosk_unsaved_actions!(company.id, [ shift ], [ serialized_shift ])
 
@@ -2142,6 +2199,24 @@ module Timekeeping
         "correction" => serialize_correction(correction, review_groups_by_id),
         "shift" => serialized_shift
       }
+    end
+
+    # The shift's hours alert, with hours limited to the reviewer's groups.
+    # Nil outside the clock rules view.
+    def hours_alert_for(company:, shift:, now:, assigned_group_ids:, historical_assignments_by_subject:)
+      return nil unless clock_rules_view?(company)
+
+      Timekeeping::HoursAlerts.for_shifts(
+        company: company, shifts: [ shift ], now: now,
+        assigned_group_ids: assigned_group_ids, historical_assignments_by_subject: historical_assignments_by_subject
+      )[shift.id]
+    end
+
+    # Hours alerts and work category switches (p3.02) are demo-only until
+    # Phase 3 acceptance (Timekeeping::ClockRules.available?), and never reach
+    # the client portal.
+    def clock_rules_view?(company)
+      !client_manager_company_scope? && Timekeeping::ClockRules.available?(company)
     end
 
     # Kiosk punches of this worker that didn't save, on the shift's work dates
@@ -2183,7 +2258,8 @@ module Timekeeping
     def serialize_shift_review(
       company:, shift:, subject_shifts:, historical_assignments_by_subject:,
       assigned_group_ids:, review_groups_by_id:, self_employee_ids:, now:,
-      dated_meal_waivers: [], period_locks: nil, include_history: false, restricted_view: false, location_attempts_by_shift: nil
+      dated_meal_waivers: [], period_locks: nil, include_history: false, restricted_view: false, location_attempts_by_shift: nil,
+      hours_alert: nil, clock_rules_view: false
     )
       corrections = shift.corrections.sort_by { |c| [ c.revision_number, c.id ] }
       decisions = shift.review_decisions.sort_by { |d| [ d.decision_number, d.id ] }
@@ -2477,10 +2553,11 @@ module Timekeeping
         "corrections" => corrections.map { |c| serialize_correction(c, review_groups_by_id) },
         "long_break_corrections" => long_break_correction_sources(breaks: breaks, exceptions: exceptions),
         "decisions" => decisions.map { |d| serialize_decision(d, review_groups_by_id: review_groups_by_id, restricted_view: restricted_view) },
-        "auto_closure" => serialize_auto_closure(shift),
+        "auto_closure" => serialize_auto_closure(shift, corrections, current_review_status: current_review_status),
+        **(clock_rules_view ? { "hours_alert" => hours_alert, "work_category" => Timekeeping::CategorySwitches.payload(shift, now: now) } : {}),
         "stuck" => shift.active? && shift.clocked_in_at <= now - Timekeeping::StuckShifts::THRESHOLD,
         "period_lock" => period_lock_for(shift, latest_correction, period_locks),
-        "history" => (build_history(shift, punches, recovery_events, corrections, decisions) if include_history),
+        "history" => (build_history(shift, punches, recovery_events, corrections, decisions, clock_rules_view: clock_rules_view) if include_history),
         "current_decision" => decision_current ? serialize_decision(latest_decision, review_groups_by_id: review_groups_by_id, restricted_view: restricted_view) : nil,
         "reapproval_reason" => reapproval_reason,
         "source_revision" => {

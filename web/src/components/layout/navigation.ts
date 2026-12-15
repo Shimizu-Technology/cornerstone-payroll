@@ -22,6 +22,7 @@ import {
   CalendarCheck,
   CalendarClock,
   CalendarDays,
+  AlarmClockCheck,
   CalendarOff,
   CalendarPlus,
   CalendarRange,
@@ -154,10 +155,14 @@ export interface NavigationCompany {
   organization_id?: number;
   historical_payroll_enabled?: boolean;
   firm_ops_enabled?: boolean;
+  /** Whether this company's employee app is switched on and open today. */
+  employee_portal_enabled?: boolean;
   /** Staff only: the phone clock has been on for this client at some point. */
   timekeeping_used?: boolean;
   /** Staff only: the phone clock is switched on for this client right now. */
   phone_clock_on?: boolean;
+  /** Staff only: cutoff notices are on, which opens leave and pay stub requests for a real client. */
+  cutoff_controls_on?: boolean;
   /** Staff only: this client is its organization's practice company, the only one with practice choices and Tax time history. */
   timekeeping_practice_company?: boolean;
   manage_client_timekeeping?: boolean;
@@ -291,6 +296,18 @@ const isDemoCompanyStaff = (ctx: NavigationContext) =>
   Boolean(ctx.activeCompanyId) && ctx.activeCompany?.demo === true && !ctx.isClient;
 
 /**
+ * Staff at a company that has the Phase 3 worker pages (leave and pay stub requests): every demo,
+ * and a real client only once cutoff notices are on. Mirrors Timekeeping::RealCompanyRollout, so a
+ * real client with only the phone clock on sees neither.
+ */
+const hasPhase3TimePages = (ctx: NavigationContext): boolean =>
+  isDemoCompanyStaff(ctx) ||
+  (Boolean(ctx.activeCompanyId) &&
+    !ctx.isClient &&
+    ctx.activeCompany?.active === true &&
+    ctx.activeCompany?.cutoff_controls_on === true);
+
+/**
  * The timekeeping pages, for a client whose phone clock has been on (its history stays
  * reviewable after it's turned off). A demo client with no hint still sees them; a real
  * client needs the server's hint, so the pages stay hidden until Phone clock is turned on.
@@ -334,6 +351,12 @@ const showsHrComplianceLinks = (ctx: NavigationContext) =>
   ctx.hasCapability('payroll_operations') &&
   permitsPortals(ctx) &&
   !isPracticeCopy(ctx);
+
+/** Client portal users only see Employee app nav links while the company's Employee app is switched on. */
+const showsEmployeeAppNav = (ctx: NavigationContext): boolean =>
+  Boolean(ctx.activeCompanyId) &&
+  permitsPortals(ctx) &&
+  (!ctx.isClient || (ctx.activeCompany?.id === ctx.activeCompanyId && ctx.activeCompany?.employee_portal_enabled === true));
 
 export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   // ── All clients (firm-wide work, above the client switcher) ──────────
@@ -726,7 +749,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     group: 'people',
     scope: 'client',
     href: (ctx) => (ctx.activeCompanyId ? employeeAppRolloutPath(ctx.activeCompanyId) : '/employee-app/rollout'),
-    visible: (ctx) => Boolean(ctx.activeCompanyId) && permitsPortals(ctx),
+    visible: showsEmployeeAppNav,
     icon: Smartphone,
     keywords: ['employee app', 'employee app rollout', 'rollout', 'invites', 'portal'],
   },
@@ -737,7 +760,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     group: 'people',
     scope: 'client',
     href: (ctx) => (ctx.activeCompanyId ? employeeAppStatusPath(ctx.activeCompanyId) : '/employee-app/status'),
-    visible: (ctx) => Boolean(ctx.activeCompanyId) && permitsPortals(ctx),
+    visible: showsEmployeeAppNav,
     icon: UserCheck,
     keywords: ['employee app', 'employee app status', 'status', 'activation'],
   },
@@ -789,9 +812,9 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'client',
     href: (ctx) =>
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-leave` : '/timekeeping-leave',
-    // Demo companies only, even where the phone clock is open for a real company (#878).
+    // Demo companies, and real ones with cutoff notices on; the phone clock alone isn't enough (#878).
     visible: (ctx) =>
-      isDemoCompanyStaff(ctx) && usesTimekeeping(ctx) && ctx.activeCompany?.phone_clock_on === true && ctx.canManageClientConfiguration,
+      hasPhase3TimePages(ctx) && usesTimekeeping(ctx) && ctx.activeCompany?.phone_clock_on === true && ctx.canManageClientConfiguration,
     icon: CalendarOff,
     keywords: ['timekeeping', 'leave', 'time off', 'vacation', 'sick', 'requests', 'approve', 'decline'],
   },
@@ -935,7 +958,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
       ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-pay-stubs` : '/timekeeping-pay-stubs',
     // The page and API are dark unless the phone clock is on right now, so a missing hint hides the link.
     visible: (ctx) =>
-      permitsTimekeeping(ctx) && isDemoCompanyStaff(ctx) && ctx.activeCompany?.phone_clock_on === true &&
+      permitsTimekeeping(ctx) && hasPhase3TimePages(ctx) && ctx.activeCompany?.phone_clock_on === true &&
       ctx.canManageClientConfiguration,
     icon: FileText,
     keywords: ['timekeeping', 'pay stub', 'pay stubs', 'statement', 'time clock', 'email', 'request'],
@@ -1077,8 +1100,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     scope: 'client',
     href: (ctx) => (ctx.activeCompanyId ? employeeAppSettingsPath(ctx.activeCompanyId) : '/employee-app'),
     visible: (ctx) =>
-      permitsPortals(ctx) &&
-      Boolean(ctx.activeCompanyId) &&
+      showsEmployeeAppNav(ctx) &&
       (ctx.isClient ? ctx.user?.client_access_level !== 'viewer' : ctx.canManageClientAdministration),
     icon: Palette,
     keywords: ['employee app', 'branding', 'help', 'logo', 'portal'],
@@ -1136,6 +1158,21 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => usesTimekeeping(ctx) && ctx.canManageClientConfiguration,
     icon: MapPin,
     keywords: ['timekeeping', 'location', 'location rules', 'site location rules', 'geofence', 'pins', 'phone'],
+  },
+  {
+    id: 'timekeeping-clock-rules',
+    label: 'Clock rules',
+    hint: 'Early window, required schedule, hours alerts',
+    description: 'Set the early clock-in window, whether a scheduled shift is required, and daily and weekly hours alerts.',
+    group: 'client_setup',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-clock-rules` : '/timekeeping-clock-rules',
+    // Demo companies only, even where the phone clock is open for a real company (#875).
+    visible: (ctx) =>
+      isDemoCompanyStaff(ctx) && usesTimekeeping(ctx) && ctx.activeCompany?.phone_clock_on === true && ctx.canManageClientConfiguration,
+    icon: AlarmClockCheck,
+    keywords: ['timekeeping', 'clock rules', 'early clock-in', 'schedule required', 'hours alerts', 'overtime warning'],
   },
   {
     id: 'data-migration',
