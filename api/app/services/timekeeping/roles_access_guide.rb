@@ -54,6 +54,8 @@ module Timekeeping
           "See the company's payroll record activity history, or any download but their own",
           "Approve, calculate, commit or void payroll",
           "Change company settings, users, plans, module switches, site location rules or tax filings",
+          "Hire, invite, issue kiosk access to, separate or rehire workers, or see a worker's separation preview",
+          "Rehearse or record a worker's final pay, delivery evidence or disputed wages, or see any final pay figure",
           "Open any other company",
           "Change the weekly schedule or clear scheduled shifts",
           "Approve, deny or correct their own shifts, or decide their own leave requests (another authorized reviewer handles those)",

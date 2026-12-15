@@ -17,6 +17,10 @@ namespace :timekeeping_cutover do
   # Optional ENV:
   #   PAYMENT_OWNERS_JSON   JSON object mapping standalone obligation IDs to
   #                         "legacy_last_payroll" or "native_payroll"
+  #   REHEARSAL_CLOCK_AT    (`rehearse_boundary` ONLY; explicitly refused on
+  #                         `preflight_activation`) ISO-8601 timestamp with UTC
+  #                         (Z) or numeric offset on or after NATIVE_EFFECTIVE_ON
+  #                         in Pacific/Guam (e.g. 2027-01-01T00:05:00+10:00)
   #
   # Rehearsal safety ENV (`rehearse_boundary`):
   #   CONNECTED_PAYROLL_MODE=paused, PORTAL_EMAIL_NOTIFICATIONS_ENABLED off,
@@ -35,7 +39,12 @@ namespace :timekeeping_cutover do
     warn "[timekeeping_cutover] database_target=#{target}"
   end
 
-  def timekeeping_cutover_build_preflight!
+  def timekeeping_cutover_build_preflight!(allow_rehearsal_clock: false)
+    raw_rehearsal_clock = ENV["REHEARSAL_CLOCK_AT"].to_s.strip
+    if !allow_rehearsal_clock && raw_rehearsal_clock.present?
+      abort "REHEARSAL_CLOCK_AT is only permitted for timekeeping_cutover:rehearse_boundary and is refused on preflight_activation."
+    end
+
     required = %w[COMPANY_ID NATIVE_EFFECTIVE_ON PAYROLL_SHA EXTERNAL_SHA SHADOW_SHA256 SHADOW_REPORT_PATH]
     missing = required.reject { |name| ENV[name].to_s.strip.present? }
     abort "timekeeping_cutover requires #{missing.join(', ')}" if missing.any?
@@ -71,7 +80,8 @@ namespace :timekeeping_cutover do
       shadow_report_sha256: ENV.fetch("SHADOW_SHA256").strip,
       shadow_report: shadow_report,
       payment_owner_assignments: owner_assignments,
-      env: ENV
+      env: ENV,
+      rehearsal_clock_at: allow_rehearsal_clock && raw_rehearsal_clock.present? ? raw_rehearsal_clock : nil
     )
   rescue JSON::ParserError
     abort "timekeeping_cutover could not parse JSON input"
@@ -92,7 +102,7 @@ namespace :timekeeping_cutover do
   task preflight_activation: :environment do
     timekeeping_cutover_with_stderr_logging do
       timekeeping_cutover_print_db_target!
-      result = timekeeping_cutover_build_preflight!.evaluate
+      result = timekeeping_cutover_build_preflight!(allow_rehearsal_clock: false).evaluate
       puts JSON.pretty_generate(result.to_h)
       abort "Clock-boundary activation preflight is NOT ready." unless result.ready?
     rescue Timekeeping::Cutover::BoundaryActivationPreflight::Error,
@@ -105,7 +115,11 @@ namespace :timekeeping_cutover do
   task rehearse_boundary: :environment do
     timekeeping_cutover_with_stderr_logging do
       timekeeping_cutover_print_db_target!
-      result = timekeeping_cutover_build_preflight!.rehearse_boundary!
+      preflight = timekeeping_cutover_build_preflight!(allow_rehearsal_clock: true)
+      if preflight.rehearsal_clock_at
+        warn "[timekeeping_cutover] rehearsal_clock_mode=simulated_boundary_clock simulated_clock_at_utc=#{preflight.rehearsal_clock_at.utc.iso8601}"
+      end
+      result = preflight.rehearse_boundary!
       Timekeeping::Cutover::ActivationEvidencePacket.verify!(result.evidence_packet)
       puts JSON.pretty_generate(result.evidence_packet)
       unless result.accepted?

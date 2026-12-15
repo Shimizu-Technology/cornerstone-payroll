@@ -8,6 +8,11 @@ module Timekeeping
   class Kiosk
     include ManagementAudience
 
+    def initialize(audience: :staff, now: nil)
+      super(audience: audience)
+      @now = now
+    end
+
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     PAIRING_CODE_TTL = 15.minutes
     DEFAULT_DEVICE_TTL_DAYS = TimekeepingKioskSetting::DEFAULT_PAIRING_DURATION_DAYS
@@ -1614,7 +1619,7 @@ module Timekeeping
             action_type: "clock_in",
             code: "already_clocked_in",
             message: "You are already clocked in.",
-            details: worker_state_details(locked_company, active, Time.current),
+            details: worker_state_details(locked_company, active, current_time),
             company: locked_company,
             subject: subject,
             employee: employee,
@@ -1640,7 +1645,7 @@ module Timekeeping
             action_type: "clock_in",
             code: "overlapping_shift",
             message: "This clock-in overlaps an existing shift.",
-            details: worker_state_details(locked_company, nil, Time.current).merge("conflicting_shift" => serialize_shift(overlapping)),
+            details: worker_state_details(locked_company, nil, current_time).merge("conflicting_shift" => serialize_shift(overlapping)),
             company: locked_company,
             subject: subject,
             employee: employee,
@@ -3105,10 +3110,10 @@ module Timekeeping
           # archived site and a site_archived refusal carries its context.
           raise ForbiddenError.new("site_archived", "This kiosk site is no longer active.") unless site&.active?
 
-          unless employee && employee_eligible_for_kiosk?(employee, Time.current)
+          unless employee && employee_eligible_for_kiosk?(employee, current_time)
             raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
           end
-          unless credential&.active? && !credential.locked?
+          unless credential&.active? && !credential.locked?(current_time)
             raise ForbiddenError.new("worker_ineligible", "Your kiosk access has been disabled.")
           end
           raise ForbiddenError.new("worker_ineligible", "Worker clock profile is unavailable.") unless subject
@@ -3128,7 +3133,7 @@ module Timekeeping
 
             at
           end
-          verified_at = recheck.call(Time.current.floor(6))
+          verified_at = recheck.call(current_time.floor(6))
         rescue ForbiddenError, UnauthorizedError => error
           raise unless on_revalidation_failure == :close_session && DEVICE_FAILURE_CODES.exclude?(error.code)
 
@@ -3193,7 +3198,7 @@ module Timekeeping
 
       !TimekeepingKioskSession.active
         .where(company_id: company_id, kiosk_device_id: device_id, session_token_digest: session_digest)
-        .where("expires_at > ?", Time.current)
+        .where("expires_at > ?", current_time)
         .exists?
     end
 
@@ -3245,7 +3250,7 @@ module Timekeeping
           .lock("FOR UPDATE")
           .find_by(id: probed_session_id)
 
-        raise commit_grant_expired_error unless session && grant_deliverable?(session, Time.current)
+        raise commit_grant_expired_error unless session && grant_deliverable?(session, current_time)
 
         context = { kiosk_session_id: session.id, clock_subject_id: probed_subject_id, employee_id: probed_employee_id }
         unless session.module_switch_id == activation.id && session.site_id == device.site_id &&
@@ -3256,10 +3261,10 @@ module Timekeeping
 
         # Check 5 starts here: an archived site refuses with the context, not 401.
         raise ForbiddenError.new("site_archived", "This kiosk site is no longer active.") unless site&.active?
-        unless employee && employee_eligible_for_kiosk?(employee, Time.current)
+        unless employee && employee_eligible_for_kiosk?(employee, current_time)
           raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
         end
-        unless credential.active? && !credential.locked?
+        unless credential.active? && !credential.locked?(current_time)
           raise ForbiddenError.new("worker_ineligible", "Your kiosk access has been disabled.")
         end
         raise ForbiddenError.new("worker_ineligible", "Worker clock profile is unavailable.") unless subject
@@ -3276,7 +3281,7 @@ module Timekeeping
 
           at
         end
-        verified_at = recheck.call(Time.current.floor(6))
+        verified_at = recheck.call(current_time.floor(6))
 
         yield locked_company, activation, device, session, site, employee, subject, assignment, recheck, verified_at
       end
@@ -3335,12 +3340,12 @@ module Timekeeping
       else
         { outcome: "refused", outcome_reason: refusal_reason(action.outcome_payload["code"]) }
       end
-      outcome.merge!(outcome_attended: delivery.attended, outcome_at: Time.current)
+      outcome.merge!(outcome_attended: delivery.attended, outcome_at: current_time)
 
       intent = delivery.intent
       unless intent
         session = delivery.session
-        arrival = delivery.arrival || Time.current
+        arrival = delivery.arrival || current_time
         intent = insert_intent!(
           {
             company_id: locked_company.id,
@@ -3711,7 +3716,7 @@ module Timekeeping
       session.update!(
         status: error.code == "kiosk_session_expired" ? "expired" : "revoked",
         session_token_digest: nil,
-        ended_at: Time.current,
+        ended_at: current_time,
         ended_reason: "extend_revalidation_failed"
       )
     end
@@ -3725,7 +3730,7 @@ module Timekeeping
         raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired or has been revoked.")
       end
 
-      assert_device_current!(device, Time.current)
+      assert_device_current!(device, current_time)
       device
     end
 
@@ -3825,8 +3830,12 @@ module Timekeeping
       true
     end
 
+    def current_time
+      @now || Time.current
+    end
+
     def capture_punch_at!(employee)
-      occurred_at = Time.current.floor(6)
+      occurred_at = current_time.floor(6)
       unless employee_eligible_for_kiosk?(employee, occurred_at)
         raise ForbiddenError.new("worker_ineligible", "You are not authorized to clock in or out.")
       end
