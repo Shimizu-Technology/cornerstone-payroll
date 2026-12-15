@@ -102,6 +102,8 @@ module Timekeeping
         pay_period = PayPeriod.where(company_id: locked_company.id).portal_submission_runs.where.not(status: "committed")
           .find_by(id: @pay_period_id)
         raise Error.new("pay_period_not_found", "This pay period is not open for timekeeping.", status: :not_found) unless pay_period
+        block = PeriodOwnershipFence.native_period_block(pay_period: pay_period)
+        raise Error.new(block.code, block.message, status: :conflict) if block
 
         row = TimekeepingCutoff.create_or_find_by!(company_id: locked_company.id, pay_period_id: pay_period.id)
         row.lock!

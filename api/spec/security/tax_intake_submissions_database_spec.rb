@@ -60,7 +60,7 @@ RSpec.describe "Tax intake submissions database guards", :rls do
 
   it "registers the table as an isolated Tax table (EXPECT_RLS=270, Tax=26, Website=6, ISO_FUNCS=11)" do
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include("tax_intake_submissions")
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(305)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(307)
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(26)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(6)
     expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(11)

@@ -3,6 +3,8 @@
 require "rails_helper"
 
 RSpec.describe TimeTracking::LateHoursRunService do
+  include PeriodOwnershipFenceHelpers
+
   before { ensure_verified_test_tax_years(2026) }
   let(:company) { create(:company) }
   let(:actor) { create(:user, company: company, organization: company.organization, role: "admin") }
@@ -345,5 +347,45 @@ RSpec.describe TimeTracking::LateHoursRunService do
     expect(client).not_to receive(:recover_payroll_late_hours)
     expect { service.retry!(saved.id) }.to raise_error(described_class::Error, /Client management/)
     expect(saved.reload).not_to be_closed
+  end
+  describe "under the dated period ownership fence (p3.16, #889)" do
+    let(:fence_error) { Timekeeping::PeriodOwnershipFence::PeriodOwnedByNative }
+
+    # October 1 onward is native-owned, so the origin period is a native period.
+    def fence_origin!(state: "native_active")
+      force_fence!(company, actor, state: state, generation: 1, effective_on: Date.new(2026, 10, 1))
+    end
+
+    it "refuses a new claim for a native-owned origin period before anything reaches the source" do
+      fence_origin!
+      expect { create_run }.to raise_error(fence_error) { |e| expect(e.code).to eq("period_owned_by_native_timekeeping") }
+      expect(TimeTrackingLateHoursRun.count).to eq(0)
+      expect(client).not_to have_received(:create_payroll_late_hours)
+    end
+
+    it "does not let a retry or resume send a claim to the source after the handoff closed the period" do
+      allow(client).to receive(:create_payroll_late_hours).and_raise(TimeTracking::Client::Error, "Lost response")
+      expect { create_run }.to raise_error(TimeTracking::Client::Error)
+      saved = TimeTrackingLateHoursRun.sole
+      expect(client).to have_received(:create_payroll_late_hours).once
+
+      fence_origin!
+      expect { service.retry!(saved.id) }.to raise_error(fence_error)
+      expect { service.send(:resume!, saved) }.to raise_error(fence_error)
+      expect(client).to have_received(:create_payroll_late_hours).once
+      expect(client).not_to have_received(:recover_payroll_late_hours)
+      expect(saved.reload).not_to be_closed
+    end
+
+    it "answers a caller without Client management access with the access error, not the fence" do
+      fence_origin!
+      actor.update!(role: "accountant")
+      expect { create_run }.to raise_error(described_class::Error, /Client management/)
+    end
+
+    it "keeps working for an origin period that the boundary leaves with the external source" do
+      force_fence!(company, actor, state: "native_active", generation: 1, effective_on: Date.new(2026, 10, 16))
+      expect(create_run.adjustment_pay_period).to be_present
+    end
   end
 end

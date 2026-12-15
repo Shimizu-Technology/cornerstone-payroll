@@ -58,6 +58,7 @@ module AirePayrollCalendar
         next replay if replay
 
         authorize!
+        Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: @pay_period)
         calendar_period = @pay_period.aire_payroll_calendar_period
         raise Error, "Publish this pay period to time tracking before changing its lock time" unless calendar_period
         source = calendar_period.time_tracking_source

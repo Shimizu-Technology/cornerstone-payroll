@@ -10,6 +10,14 @@ RSpec.describe Timekeeping::Cutover::HandoffInventory do
   let(:employee) { TenantScope.as_system(reason: "Spec fixture") { create(:employee, company: company) } }
   let(:snapshot) { { "fence_state" => "legacy_only", "native_effective_on" => "2027-01-01", "calendars" => [] } }
 
+  # The seam's "not yet deployed" path stays the contract for a Payroll
+  # without p3.16, so these examples keep reading it with the model hidden.
+  # The deployed context below stubs it, and :real_fence examples use the
+  # real p3.16 model and table.
+  before do |example|
+    hide_const("TimekeepingPeriodOwnershipFence") unless example.metadata[:real_fence]
+  end
+
   def in_company(&block)
     TenantScope.with_company(company.id, &block)
   end
@@ -337,6 +345,21 @@ RSpec.describe Timekeeping::Cutover::HandoffInventory do
       expect(blocker_codes(inventory(external: snapshot.merge("source_instance_id" => pinned)))).to be_empty
       expect(blocker_codes(inventory(external: snapshot.merge("source_instance_id" => SecureRandom.uuid))))
         .to include("source_instance_mismatch")
+    end
+
+    context "with the real p3.16 fence model", :real_fence do
+      include PeriodOwnershipFenceHelpers
+
+      it "reads the fence as deployed, then the recorded row" do
+        expect(inventory.dig("recorded_ownership", "payroll", "fence")).to eq("seam" => "deployed", "recorded" => false)
+        expect(blocker_codes(inventory)).to include("fence_missing")
+
+        actor = create(:user, role: :org_admin, organization: organization, company: company)
+        force_fence!(company, actor, state: "legacy_only", generation: 0, effective_on: effective_on)
+        expect(inventory.dig("recorded_ownership", "payroll", "fence"))
+          .to include("state" => "legacy_only", "activation_generation" => 0, "native_effective_on" => "2027-01-01")
+        expect(blocker_codes(inventory)).not_to include("fence_missing")
+      end
     end
 
     context "when the fence is deployed" do

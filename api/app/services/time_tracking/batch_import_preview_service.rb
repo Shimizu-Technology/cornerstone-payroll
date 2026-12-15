@@ -15,6 +15,7 @@ module TimeTracking
     end
 
     def call
+      Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: pay_period)
       validate_request!
       workweek = legal_workweek!
       client = Client.new(source)
@@ -272,6 +273,9 @@ module TimeTracking
       TimeTrackingImport.transaction do
         # Match rollout/source writers: source row before import table/row locks.
         source.lock!
+        # Re-check under the fence row's FOR SHARE lock, in this write's own
+        # transaction (the check in #call held no lock across the AIRE fetch).
+        Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: pay_period)
         existing = TimeTrackingImport.lock.find_by(time_tracking_source: source, external_batch_id: batch_id)
         return refresh_existing_preview!(validate_existing_import!(existing, checksum), processed, warnings) if existing
 

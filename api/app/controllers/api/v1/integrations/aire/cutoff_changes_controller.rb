@@ -10,6 +10,7 @@ module Api
         # change is recorded here and republished to AIRE like any revision.
         class CutoffChangesController < ActionController::API
           include ConnectedPayrollControl
+          include PeriodOwnershipFenceRefusals
           before_action :require_connected_payroll!
           wrap_parameters false
 
