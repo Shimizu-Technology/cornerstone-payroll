@@ -3,6 +3,7 @@
 require "digest"
 require "json"
 require "net/http"
+require "timeout"
 
 module WebsitePublisher
   # Netlify static host (#989, design-phase-3 §1.2). One Netlify site per
@@ -72,7 +73,8 @@ module WebsitePublisher
       env["NETLIFY_SITE_NAME_PREFIX"].to_s.strip
     end
 
-    def initialize(env: ENV, sleeper: ->(seconds) { sleep(seconds) }, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
+    def initialize(env: ENV, sleeper: ->(seconds) { sleep(seconds) }, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
+                   timer: ->(seconds, &call) { Timeout.timeout(seconds, &call) })
       failure = self.class.configuration_failure(env: env)
       raise NotConfigured, failure if failure
 
@@ -82,6 +84,7 @@ module WebsitePublisher
       @prefix = self.class.site_name_prefix(env)
       @sleeper = sleeper
       @clock = clock
+      @timer = timer
     end
 
     # Never show the API token in logs, errors, or consoles.
@@ -104,8 +107,8 @@ module WebsitePublisher
         # created the deploy.
         raise DeployUnconfirmed.new(nil, error.message)
       end
-      deploy_id = created["id"].to_s
-      raise DeployUnconfirmed.new(nil, "the host returned no deploy ID") if deploy_id.empty?
+      deploy_id = created.is_a?(Hash) ? created["id"].to_s.strip : ""
+      raise DeployUnconfirmed.new(nil, "the host's answer had no deploy ID") if deploy_id.empty?
 
       on_created&.call(deploy_id)
       begin
@@ -240,9 +243,10 @@ module WebsitePublisher
     end
 
     # Polls the one deploy, waiting a little longer each time, until a
-    # monotonic deadline; each request's timeouts shrink to fit what's left.
-    # A status read never starts another deploy, so a brief host hiccup just
-    # costs a poll.
+    # monotonic deadline. Each status read as a whole (connect, write, read)
+    # must finish in the time left. A status read never starts another
+    # deploy, so a brief host hiccup just costs a poll; a "ready" answer
+    # counts even if it arrives as time runs out.
     def wait_until_ready(deploy_id)
       deadline = @clock.call + DEPLOY_POLL_BUDGET
       last_seen = "no status yet"
@@ -256,15 +260,15 @@ module WebsitePublisher
 
         begin
           current = request(:get, "/deploys/#{escape_segment(deploy_id)}", timeout: remaining)
+          case current["state"].to_s
+          when "ready" then return current
+          when "error" then raise DeployFailed, "The static host rejected the deploy"
+          end
+          last_seen = "last state: #{current['state'].to_s.truncate(40).presence || 'unknown'}"
         rescue Transient => error
           last_seen = error.message
-          next
         end
-        case current["state"].to_s
-        when "ready" then return current
-        when "error" then raise DeployFailed, "The static host rejected the deploy"
-        end
-        last_seen = "last state: #{current['state'].to_s.truncate(40).presence || 'unknown'}"
+        break if @clock.call >= deadline
       end
       raise DeployUnconfirmed.new(deploy_id, "still not ready after about #{DEPLOY_POLL_BUDGET} seconds of status checks, #{last_seen}")
     end
@@ -286,7 +290,8 @@ module WebsitePublisher
       URI.encode_www_form_component(segment.to_s).gsub("+", "%20")
     end
 
-    # timeout caps the connect, read, and write timeouts (seconds).
+    # timeout (seconds) caps the whole call as well as its connect, read,
+    # and write timeouts. Net::HTTP never retries a call on its own.
     def request(verb, path, body = nil, content_type: "application/json", timeout: nil)
       uri = URI.parse("#{@api}#{path}")
       klass = { get: Net::HTTP::Get, post: Net::HTTP::Post, put: Net::HTTP::Put, patch: Net::HTTP::Patch, delete: Net::HTTP::Delete }.fetch(verb)
@@ -298,10 +303,13 @@ module WebsitePublisher
         req.body = content_type == "application/json" ? JSON.generate(body) : body
       end
       open_timeout, read_timeout = [ OPEN_TIMEOUT, READ_TIMEOUT ].map { |limit| timeout ? [ limit, timeout ].min : limit }
-      response = Net::HTTP.start(uri.host, uri.port, use_ssl: true, verify_mode: OpenSSL::SSL::VERIFY_PEER,
-        open_timeout: open_timeout, read_timeout: read_timeout, write_timeout: read_timeout) do |http|
-        http.request(req)
+      call = lambda do
+        Net::HTTP.start(uri.host, uri.port, use_ssl: true, verify_mode: OpenSSL::SSL::VERIFY_PEER, max_retries: 0,
+          open_timeout: open_timeout, read_timeout: read_timeout, write_timeout: read_timeout) do |http|
+          http.request(req)
+        end
       end
+      response = timeout ? @timer.call(timeout, &call) : call.call
       handle(response)
     rescue *TRANSIENT_NETWORK_ERRORS => error
       raise Transient, "The static host couldn't be reached (#{error.class.name})"

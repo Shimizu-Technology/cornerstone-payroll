@@ -265,6 +265,31 @@ RSpec.describe "Website publishing admin API", type: :request do
       expect(release_row(release_id).status).to eq("live")
     end
 
+    it "skips a second run that starts while the first holds its claim inside the host call, before the host accepts" do
+      release_id = queue_publish!
+      second = nil
+      allow(memory).to receive(:deploy).and_wrap_original do |original, **args|
+        expect(release_row(release_id)).to have_attributes(status: "building")
+        expect(release_row(release_id).deploy_id).to start_with(WebsiteReleaseService::DEPLOY_CLAIM_PREFIX)
+        second = WebsiteReleaseService.deploy!(release_id: release_id, organization_id: org_a.id, company_id: nil)
+        original.call(**args)
+      end
+
+      expect(WebsiteReleaseService.deploy!(release_id: release_id, organization_id: org_a.id, company_id: nil)).to eq(:live)
+      expect(second).to eq(:skipped)
+      expect(memory).to have_received(:deploy).once
+      expect(release_row(release_id).status).to eq("live")
+      expect(release_row(release_id).deploy_id).to start_with("mem-")
+    end
+
+    it "leaves no claim on a release an unexpected error stopped mid-deploy" do
+      release_id = queue_publish!
+      allow(memory).to receive(:deploy).and_raise(ArgumentError, "adapter bug")
+
+      expect { WebsitePublishJob.perform_now(release_id, org_a.id, nil, org_admin_a.id) }.to raise_error(ArgumentError)
+      expect(release_row(release_id)).to have_attributes(status: "failed", deploy_id: nil)
+    end
+
     it "drops a second queued job for the same release while one runs" do
       job = WebsitePublishJob.new(41, org_a.id, nil, org_admin_a.id)
       expect(job.concurrency_key).to eq("WebsitePublishJob/website-publish:41")

@@ -448,8 +448,9 @@ module WebsiteReleaseService
     end
   end
 
+  # A failed release never keeps a claim marker, only a real host deploy ID.
   def fail_release!(release, site, reason, requested_by_id)
-    release.update!(status: "failed", notes: failure_notes(release.notes, reason))
+    release.update!(status: "failed", deploy_id: host_deploy_id(release), notes: failure_notes(release.notes, reason))
     system_audit!(site, action: "tenant_site_release#deploy", outcome: "error", record: release, reason: reason,
       metadata: { version_number: release.version_number, requested_by_user_id: requested_by_id })
     PayrollTelemetry.log(:warn, "website_publish_failed", tenant_site_id: site.id, release_id: release.id)

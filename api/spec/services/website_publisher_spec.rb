@@ -62,8 +62,21 @@ RSpec.describe WebsitePublisher do
     let(:api) { "https://cdn-api.example.test/api/v1" }
     let(:sleeps) { [] }
     let(:now) { [ 0.0 ] }
+    # Stands in for Timeout.timeout on the fake clock: a call that runs past
+    # its budget ends exactly at the budget with Timeout::Error.
+    let(:timer) do
+      lambda do |seconds, &call|
+        started = now[0]
+        result = call.call
+        if now[0] - started > seconds
+          now[0] = started + seconds
+          raise Timeout::Error
+        end
+        result
+      end
+    end
     let(:adapter) do
-      described_class.new(env: ready_env, sleeper: ->(seconds) { sleeps << seconds; now[0] += seconds }, clock: -> { now[0] })
+      described_class.new(env: ready_env, sleeper: ->(seconds) { sleeps << seconds; now[0] += seconds }, clock: -> { now[0] }, timer: timer)
     end
     let(:primary_host) { "harbor-tax.sites.sites-platform.example.test" }
     let(:files) { { "/index.html" => "<h1>Hi</h1>" } }
@@ -140,6 +153,58 @@ RSpec.describe WebsitePublisher do
         expect(read_timeouts).to eq([ 30, 30, 30, 30, 10 ])
         expect(now[0]).to be <= described_class::DEPLOY_POLL_BUDGET
         expect(create).to have_been_requested.once
+      end
+
+      it "bounds each whole status read (connect plus read) by the deadline, and never lets Net::HTTP retry a call" do
+        polling = false
+        starts = []
+        allow(Net::HTTP).to receive(:start).and_wrap_original do |original, *args, **opts, &block|
+          starts << opts
+          next original.call(*args, **opts, &block) unless polling
+
+          # A slow connect followed by a slow read: each within its own limit, together past the time left.
+          now[0] += opts.fetch(:open_timeout) + opts.fetch(:read_timeout)
+          Net::HTTPOK.new("1.1", "200", "OK").tap do |response|
+            response.instance_variable_set(:@body, { state: "processing" }.to_json)
+            response.instance_variable_set(:@read, true)
+          end
+        end
+
+        expect { adapter.deploy(site_key: "harbor-tax", primary_host: primary_host, files: files, on_created: ->(_) { polling = true }) }
+          .to raise_error(WebsitePublisher::DeployUnconfirmed, /deploy dep-7 .*Timeout::Error/)
+        expect(now[0]).to eq(described_class::DEPLOY_POLL_BUDGET)
+        expect(starts).to all(include(max_retries: 0))
+        expect(starts.size).to be > 2
+        expect(create).to have_been_requested.once
+      end
+
+      it "takes a ready answer that lands right at the deadline, and stops at once, without sleeping, on any other" do
+        late_answer = lambda do |state|
+          now[0] = 0.0
+          stub_request(:get, "#{api}/deploys/dep-7").to_return(lambda { |_|
+            now[0] = described_class::DEPLOY_POLL_BUDGET
+            { status: 200, body: { state: state, ssl_url: "https://dep-7.example.test" }.to_json }
+          })
+        end
+
+        late_answer.call("ready")
+        expect(adapter.deploy(site_key: "harbor-tax", primary_host: primary_host, files: files).deploy_id).to eq("dep-7")
+
+        late_answer.call("processing")
+        expect { adapter.deploy(site_key: "harbor-tax", primary_host: primary_host, files: files) }
+          .to raise_error(WebsitePublisher::DeployUnconfirmed, /last state: processing/)
+        expect(sleeps).to be_empty
+        expect(a_request(:get, "#{api}/deploys/dep-7")).to have_been_made.twice
+        expect(create).to have_been_requested.twice
+      end
+
+      it "treats a deploy answer without a usable ID as an unclear answer" do
+        [ "[]", "\"ok\"", { id: "   " }.to_json, { required: [] }.to_json ].each do |body|
+          stub_request(:post, "#{api}/sites/site-1/deploys").to_return(status: 200, body: body)
+          expect { adapter.deploy(site_key: "harbor-tax", primary_host: primary_host, files: files, on_created: ->(_) { raise "never" }) }
+            .to raise_error(WebsitePublisher::DeployUnconfirmed, /no deploy ID.*may or may not have accepted it/) { |error| expect(error.deploy_id).to be_nil }
+        end
+        expect(a_request(:get, %r{/deploys/})).not_to have_been_made
       end
 
       it "reports an unclear answer to the deploy request as unconfirmed, and a rate limit as a plain refusal" do
