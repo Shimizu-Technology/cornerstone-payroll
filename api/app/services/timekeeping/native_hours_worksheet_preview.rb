@@ -1330,6 +1330,7 @@ module Timekeeping
         return missing if pieces.empty? || pieces.any? { |category_id, _name, _weight| category_id.nil? }
 
         parts = split_seconds(ref["day_worked_seconds"].to_i, pieces.map(&:last))
+        shift_rates = Set.new
         pieces.each_with_index do |(category_id, snapshot_name, _weight), index|
           next unless parts[index].positive?
 
@@ -1341,8 +1342,16 @@ module Timekeeping
               "#{employee.full_name}'s active pay rates. Map the category to a pay rate, then refresh the preview." ] }
           end
 
+          shift_rates << rate.id
           by_rate[rate.id] ||= [ rate.rate.to_d, rate.label, rate.id, 0 ]
           by_rate[rate.id][3] += parts[index]
+        end
+        # A correction's unpaid time with no recorded interval can't be put on
+        # one rate when the shift's time on the day is paid at more than one.
+        if shift_rates.many? && Timekeeping::CategorySwitches.unplaced_unpaid_seconds(shift).positive?
+          return { problem: [ "unplaced_unpaid_time", "A correction to #{employee.full_name}'s shift on #{label} takes " \
+            "off unpaid time without recording when it was taken, and the shift is paid at more than one rate. Record " \
+            "the meal or break times in the correction, then refresh the preview." ] }
         end
       end
       { rates: by_rate.values.sort_by { |_rate, _label, id, _seconds| id } }

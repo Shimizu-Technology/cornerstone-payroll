@@ -307,6 +307,12 @@ module Timekeeping
             "or rehire the worker, before paying it.")
           next
         end
+        # Checked before either pricing path, so neither the buckets nor the
+        # paycheck totals are dropped when they disagree.
+        if (problem = saved_leave_problem(item, name))
+          blockers << blocker(row, *problem)
+          next
+        end
         rate_plan = rate_plan(row, employee, item) if multi_rate?(row)
         problem = row_problem(row, employee, item, rate_plan)
         if problem
@@ -337,9 +343,11 @@ module Timekeeping
       # Approval refuses Payroll time whose application evidence no longer
       # matches the current time or the authorization it recorded, so a repeat
       # must record a fresh application when anything outside the hours (a
-      # break, a roster change, a new authorization) moved.
+      # break, a roster change, a new authorization) moved. So does pay the
+      # paycheck already held but the last application didn't record, such
+      # as holiday or PTO hours saved against a rate since then.
       if !changed && latest&.manifest_digest == current_digest && latest.source_digest == evidence.source_digest &&
-          latest.native_time_pay_authorization_id == authorization.id
+          latest.native_time_pay_authorization_id == authorization.id && recorded_pay?(latest, lines)
         return Result.new(application: latest, replayed: true)
       end
 
@@ -592,9 +600,32 @@ module Timekeeping
       parts
     end
 
+    # Paycheck holiday or PTO totals that disagree with its rate buckets'
+    # own leave: pricing by bucket would keep the buckets' hours, and pricing
+    # at one rate the larger total, so either way the difference would go.
+    # On a manual paycheck, a zero total with leave only in the buckets loses
+    # nothing: both paths carry the buckets' hours. A paycheck Payroll time
+    # already applied kept its totals in step with its buckets, so a zero
+    # there may be leave an operator cleared, and any difference holds.
+    def saved_leave_problem(item, name)
+      return unless item&.persisted? && item.wage_rate_hours.any?
+
+      applied = item.hours_source_key == SOURCE_KEY
+      mismatched = %w[holiday_hours pto_hours].any? do |field|
+        total = item[field].to_d.round(2)
+        (applied || total.nonzero?) && total != item.wage_rate_hours.sum { |entry| entry[field].to_d }.round(2)
+      end
+      return unless mismatched
+
+      [ "unsupported_mixed_rate", "#{name}'s saved holiday or PTO hours don't match the hours saved against their " \
+        "pay rates. Payroll time would drop the difference. Enter their holiday or PTO hours against one of their " \
+        "rates, then apply again." ]
+    end
+
     # Holiday and PTO hours already on the paycheck move into the buckets at
     # the rate they were saved at, so Payroll time never reprices them. Leave
-    # saved at a rate that is no longer active can't be carried.
+    # saved at a rate that is no longer active can't be carried
+    # (saved_leave_problem has already held totals that disagree).
     def carry_saved_leave!(buckets, item, current, pay_rate, name)
       return unless item&.persisted?
 
@@ -847,6 +878,16 @@ module Timekeeping
     end
 
     def saved_buckets(entries) = self.class.saved_buckets(entries)
+
+    # Every paid line's rate and buckets are the ones `application` recorded.
+    def recorded_pay?(application, lines)
+      recorded = application.lines.index_by { |line| line["employee_id"] }
+      lines.select { |line| line["outcome"].in?(%w[applied unchanged]) }.all? do |line|
+        previous = recorded[line["employee_id"]]
+        previous && previous["outcome"].in?(%w[applied unchanged]) && previous["pay_rate"].to_d == line["pay_rate"].to_d &&
+          saved_buckets(previous["wage_rate_hours"]) == saved_buckets(line["wage_rate_hours"])
+      end
+    end
 
     # A worker whose Payroll time hours are no longer in the native time (for
     # example, every shift was corrected away) goes back to zero hours here, so

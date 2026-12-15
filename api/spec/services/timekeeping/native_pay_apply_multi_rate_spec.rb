@@ -463,6 +463,67 @@ RSpec.describe Timekeeping::NativePayApply do
     end
   end
 
+  context "with a multi-rate paycheck whose leave totals disagree" do
+    before { travel_to Time.find_zone!(guam).local(2026, 12, 10, 9) }
+
+    # #1335: the single-rate path took the larger total and cleared the
+    # buckets; now both stay as they were and the worker is held.
+    it "holds a single-rate apply, keeping the buckets and the paycheck totals" do
+      ben, = aire_worker!("Ben", { "Flight Hours" => 20 })
+      category_shifts!(ben, [ [ d("11-24"), "Flight Hours", "8" ] ])
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+      item = TenantScope.with_company(company.id) do
+        rate = ben.wage_rates_on(nov_end).first
+        period.payroll_items.create!(company_id: company.id, employee: ben, employment_type: "hourly", pay_rate: 20,
+          holiday_hours: 8, wage_rate_hours: [ { "employee_wage_rate_id" => rate.id, "label" => "Flight Hours", "rate" => 20,
+            "regular_hours" => 0, "overtime_hours" => 0, "holiday_hours" => 4, "pto_hours" => 0 } ])
+      end
+      expect(preview_row(period, ben).dig("pay_preview", "calculation_method")).to eq("single_rate")
+
+      expect { apply_native_time!(period, admin) }.to raise_error(described_class::Error) { |error|
+        expect(error.details["blockers"].map { |row| row["message"] }.join).to include("don't match the hours saved against")
+      }
+      TenantScope.with_company(company.id) do
+        item.reload
+        expect(item.holiday_hours.to_d).to eq(8)
+        expect(item.wage_rate_hours.map { |entry| entry["holiday_hours"].to_d }).to eq([ 4 ])
+        expect(item.hours_source_key).to be_nil
+      end
+    end
+  end
+
+  context "with a single-rate Payroll time paycheck whose leave total was cleared" do
+    before { travel_to Time.find_zone!(guam).local(2026, 12, 10, 9) }
+
+    it "holds applying again at one rate, keeping the bucket leave and the zero total" do
+      ben, = aire_worker!("Ben", { "Flight Hours" => 20 })
+      category_shifts!(ben, [ [ d("11-24"), "Flight Hours", "8" ] ])
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+      apply_native_time!(period, admin)
+      item = TenantScope.with_company(company.id) do
+        item = period.payroll_items.find_by!(employee_id: ben.id)
+        rate = ben.wage_rates_on(nov_end).first
+        item.update_columns(holiday_hours: 0, custom_columns_data: item.custom_columns_data.merge("wage_rate_hours" => [
+          { "employee_wage_rate_id" => rate.id, "label" => "Flight Hours", "rate" => 20, "regular_hours" => 0,
+            "overtime_hours" => 0, "holiday_hours" => 4, "pto_hours" => 0 }
+        ]))
+        item
+      end
+      expect(item.hours_source_key).to eq("payroll_time")
+      expect(preview_row(period, ben).dig("pay_preview", "calculation_method")).to eq("single_rate")
+
+      expect { apply_native_time!(period, admin) }.to raise_error(described_class::Error) { |error|
+        expect(error.details["blockers"].map { |row| row["message"] }.join).to include("don't match the hours saved against")
+      }
+      TenantScope.with_company(company.id) do
+        item.reload
+        expect(item.holiday_hours.to_d).to eq(0)
+        expect(item.wage_rate_hours.map { |entry| entry["holiday_hours"].to_d }).to eq([ 4 ])
+        expect(item.hours_source_key).to eq("payroll_time")
+      end
+    end
+  end
+
   # Sun Dec 27 - Sat Jan 2 spans the December 16-31 and January 1-15
   # payrolls. The weighted rate uses every hour of the workweek.
   context "with a mixed-rate workweek spanning two payrolls" do
@@ -720,9 +781,145 @@ RSpec.describe Timekeeping::NativePayApply do
         changed = resent.map { |entry| entry.merge("overtime_hours" => entry["overtime_hours"] - 1) }
         expect { PayrollWageRateInput.normalize(payroll_item: item, entries: changed) }
           .to raise_error(ArgumentError, /Apply Payroll time again/)
-        expect(PayrollWageRateInput.scalar_leave_edit_problem(item, %w[holiday_hours], allocations_sent: false))
+        expect(PayrollWageRateInput.scalar_leave_edit_problem(item, %w[holiday_hours], allocations: nil))
           .to include("against one of their rates")
-        expect(PayrollWageRateInput.scalar_leave_edit_problem(item, %w[holiday_hours], allocations_sent: true)).to be_nil
+        expect(PayrollWageRateInput.scalar_leave_edit_problem(item, %w[holiday_hours], allocations: resent,
+          requested: { "holiday_hours" => 0 })).to be_nil
+        # #1335: a scalar total that disagrees with the buckets sent beside it is refused.
+        expect(PayrollWageRateInput.scalar_leave_edit_problem(item, %w[holiday_hours], allocations: resent,
+          requested: { "holiday_hours" => 4 })).to include("don't match the hours entered against")
+      end
+    end
+
+    # #1335: January paid Admin Duties only, so a Flight Hours holiday bucket
+    # is leave at a rate Payroll time didn't price.
+    def flight_holiday(item, hours)
+      rate = item.employee.wage_rates_on(item.pay_period.end_date).find { |row| row.label == "Flight Hours" }
+      { "employee_wage_rate_id" => rate.id, "label" => "Flight Hours", "rate" => 30, "regular_hours" => 0,
+        "overtime_hours" => 0, "holiday_hours" => hours, "pto_hours" => 0 }
+    end
+
+    it "prices a leave-only bucket beside the exact buckets, and refuses one that carries cents" do
+      kai, _january, item = applied_january!
+      TenantScope.with_company(company.id) do
+        resent = item.wage_rate_hours.map { |entry| entry.except("regular_pay", "overtime_pay", "exact_rate") }
+        kept = PayrollWageRateInput.normalize(payroll_item: item, entries: resent + [ flight_holiday(item, 8) ])
+        expect(kept.map { |entry| entry.values_at("label", "regular_pay", "overtime_pay", "exact_rate") })
+          .to contain_exactly([ "Admin Duties", "0.0", "111.0", "10.0" ], [ "Flight Hours", "0.0", "0.0", "30.0" ])
+
+        item.wage_rate_hours = kept
+        item.holiday_hours = 8
+        item.save!
+        expect(gross_only!(item.reload, kai).gross_pay.to_d).to eq(351) # $111 + 8h x $30
+
+        # A zero-hour bucket that brings cents is worked pay the source never had.
+        priced = flight_holiday(item, 8).merge("regular_pay" => "50.0", "overtime_pay" => "0.0")
+        expect { PayrollWageRateInput.normalize(payroll_item: item, entries: resent + [ priced ]) }
+          .to raise_error(ArgumentError, /Apply Payroll time again/)
+      end
+    end
+
+    it "prices a leave-only bucket saved without cents, and holds one with unreadable cents" do
+      kai, _january, item = applied_january!
+      TenantScope.with_company(company.id) do
+        item.update_columns(holiday_hours: 8, custom_columns_data: item.custom_columns_data.merge(
+          "wage_rate_hours" => item.wage_rate_hours + [ flight_holiday(item, 8) ]
+        ))
+        expect(Timekeeping::NativeExactPay.honored(item.reload)).to eq([ true, false ])
+        expect(gross_only!(item, kai).gross_pay.to_d).to eq(351)
+
+        item.update_columns(custom_columns_data: item.custom_columns_data.merge(
+          "wage_rate_hours" => item.wage_rate_hours.map { |entry| entry["label"] == "Flight Hours" ? entry.merge("regular_pay" => "x") : entry }
+        ))
+        expect { gross_only!(item.reload, kai) }.to raise_error(ArgumentError, /incomplete/)
+      end
+    end
+
+    it "applies again with a leave-only bucket and keeps it" do
+      kai, january, item = applied_january!
+      TenantScope.with_company(company.id) do
+        item.update_columns(holiday_hours: 8, custom_columns_data: item.custom_columns_data.merge(
+          "wage_rate_hours" => PayrollWageRateInput.normalize(payroll_item: item, entries: item.wage_rate_hours + [ flight_holiday(item, 8) ])
+        ))
+      end
+      apply_native_time!(january, admin)
+      TenantScope.with_company(company.id) do
+        item.reload
+        expect(item.wage_rate_hours.to_h { |entry| [ entry["label"], entry["holiday_hours"].to_d ] })
+          .to eq("Admin Duties" => 0, "Flight Hours" => 8)
+        expect(item.holiday_hours.to_d).to eq(8)
+        expect(PayrollSourceFreshness.new(january.reload).applied_time_problem).to be_nil
+        expect(gross_only!(item, kai).gross_pay.to_d).to eq(351)
+      end
+    end
+
+    it "holds applying again when the paycheck's holiday total disagrees with its buckets, keeping both" do
+      _kai, january, item = applied_january!
+      TenantScope.with_company(company.id) { item.update_columns(holiday_hours: 8) }
+
+      expect { apply_native_time!(january, admin) }.to raise_error(described_class::Error) { |error|
+        expect(error.details["blockers"].map { |row| row["message"] }.join).to include("don't match the hours saved against")
+      }
+      TenantScope.with_company(company.id) do
+        expect(item.reload.holiday_hours.to_d).to eq(8)
+        expect(item.wage_rate_hours.sum { |entry| entry["holiday_hours"].to_d }).to eq(0)
+      end
+    end
+
+    it "holds a Payroll time paycheck whose leave total was cleared beside bucket leave, keeping both" do
+      _kai, january, item = applied_january!
+      TenantScope.with_company(company.id) do
+        item.update_columns(holiday_hours: 0, custom_columns_data: item.custom_columns_data.merge(
+          "wage_rate_hours" => PayrollWageRateInput.normalize(payroll_item: item, entries: item.wage_rate_hours + [ flight_holiday(item, 8) ])
+        ))
+      end
+      buckets = TenantScope.with_company(company.id) { item.reload.wage_rate_hours }
+
+      expect { apply_native_time!(january, admin) }.to raise_error(described_class::Error) { |error|
+        expect(error.details["blockers"].map { |row| row["message"] }.join).to include("don't match the hours saved against")
+      }
+      TenantScope.with_company(company.id) do
+        expect(item.reload.holiday_hours.to_d).to eq(0)
+        expect(item.wage_rate_hours).to eq(buckets)
+      end
+    end
+
+    it "records a fresh application once after a leave edit, then replays it" do
+      _kai, january, item = applied_january!
+      TenantScope.with_company(company.id) do
+        item.update_columns(holiday_hours: 8, custom_columns_data: item.custom_columns_data.merge(
+          "wage_rate_hours" => PayrollWageRateInput.normalize(payroll_item: item, entries: item.wage_rate_hours + [ flight_holiday(item, 8) ])
+        ))
+      end
+      counts = lambda do
+        TenantScope.with_company(company.id) do
+          [ NativeTimePayApplication.where(pay_period_id: january.id).count,
+            AuditLog.where(record_type: "NativeTimePayApplication", action: "payroll_time.apply").count ]
+        end
+      end
+      applications, audits = counts.call
+
+      first = apply_native_time!(january, admin, key: "leave-edit-1")
+      expect(first.replayed).to be(false)
+      expect(counts.call).to eq([ applications + 1, audits + 1 ])
+
+      again = apply_native_time!(january, admin, key: "leave-edit-2")
+      expect([ again.replayed, again.application.id ]).to eq([ true, first.application.id ])
+      expect(counts.call).to eq([ applications + 1, audits + 1 ])
+
+      retry_first = apply_native_time!(january, admin, key: "leave-edit-1")
+      expect([ retry_first.replayed, retry_first.application.id ]).to eq([ true, first.application.id ])
+      expect(counts.call).to eq([ applications + 1, audits + 1 ])
+    end
+
+    it "refuses a leave bucket with no pay rate ID, even one labeled like a rate" do
+      _kai, _january, item = applied_january!
+      TenantScope.with_company(company.id) do
+        [ flight_holiday(item, 8).except("employee_wage_rate_id"), flight_holiday(item, 8).merge("employee_wage_rate_id" => "", "label" => "") ]
+          .each do |bucket|
+            expect { PayrollWageRateInput.normalize(payroll_item: item, entries: item.wage_rate_hours + [ bucket ]) }
+              .to raise_error(ArgumentError, /against one of this worker's pay rates/)
+          end
       end
     end
 

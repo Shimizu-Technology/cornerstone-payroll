@@ -1207,3 +1207,70 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
     end
   end
 end
+
+# #1335: pricing a same-day shift by category, the preview holds when a
+# correction took unpaid time off as a total with no recorded meal interval,
+# since the categories pay different rates and it's unknown which one lost it.
+RSpec.describe Timekeeping::NativeHoursWorksheetPreview, "category rates after an aggregate unpaid correction" do
+  let(:zone) { Time.find_zone!("Pacific/Guam") }
+  let(:clock_in) { zone.local(2026, 12, 8, 6).utc }
+  let(:work_date) { Date.new(2026, 12, 8) }
+  let(:employee) { Employee.new(id: 5, first_name: "Kai", last_name: "Cruz") }
+  let(:rates) do
+    [ EmployeeWageRate.new(id: 1, label: "Admin Duties", rate: 10, is_primary: true),
+      EmployeeWageRate.new(id: 2, label: "Flight Hours", rate: 30) ]
+  end
+  let(:entry) { { projection_evidence: { "contributing_shifts" => [ { "shift_id" => 1, "day_worked_seconds" => 27_000 } ] } } }
+
+  # 6 AM - 2 PM: Admin Duties, then Flight Hours from 10 AM.
+  def shift_with(correction:, breaks: [], switch_to: [ 20, "Flight Hours" ])
+    shift = TimekeepingShift.new(id: 1, status: "completed", clocked_in_at: clock_in, clocked_out_at: clock_in + 8.hours,
+      clock_in_work_date: work_date, clock_out_work_date: work_date, timezone: "Pacific/Guam",
+      workweek_started_on: Date.new(2026, 12, 6), worked_seconds: 28_800, paid_break_seconds: 0, unpaid_break_seconds: 0)
+    shift.association(:work_choice_record).target =
+      TimekeepingWorkChoiceRecord.new(work_category_id: 10, work_category_name_snapshot: "Admin Duties")
+    shift.association(:work_category_switches).target = [
+      TimekeepingWorkCategorySwitch.new(sequence_number: 1, from_work_category_id: 10, to_work_category_id: switch_to.first,
+        to_work_category_name: switch_to.last, switched_at: clock_in + 4.hours)
+    ]
+    shift.association(:breaks).target = breaks
+    shift.association(:corrections).target = [ correction ]
+    shift
+  end
+
+  def shares(shift)
+    preview = described_class.new
+    matcher = ->(category, list, employee_id:) { [ list.find { |rate| rate.label == category["name"] }, "earning_label" ] }
+    allow(preview).to receive_messages(category_rate_matcher: matcher, shifts_for_rates: { 1 => shift },
+      work_categories: { 10 => [ "Admin Duties", nil ], 20 => [ "Flight Hours", nil ], 30 => [ "Admin Duties", nil ] })
+    preview.send(:category_rate_shares, company_id: 1, employee: employee, work_date: work_date, entry: entry, rates: rates,
+      now: zone.local(2026, 12, 9, 9).utc)
+  end
+
+  let(:aggregate) do
+    TimekeepingShiftCorrection.new(revision_number: 1, corrected_clocked_in_at: clock_in, corrected_clocked_out_at: clock_in + 8.hours,
+      corrected_worked_seconds: 27_000, corrected_unpaid_break_seconds: 1800)
+  end
+
+  it "holds instead of prorating the 30 minutes across both rates" do
+    expect(shares(shift_with(correction: aggregate))[:problem]&.first).to eq("unplaced_unpaid_time")
+  end
+
+  it "prices a correction whose meal interval places the unpaid time" do
+    meal = { "started_at" => (clock_in + 2.hours).iso8601, "ended_at" => (clock_in + 150.minutes).iso8601,
+             "source_break_id" => 7, "relief_basis" => "reviewer_confirmed" }
+    placed = TimekeepingShiftCorrection.new(revision_number: 1, corrected_clocked_in_at: clock_in,
+      corrected_clocked_out_at: clock_in + 8.hours, corrected_worked_seconds: 27_000, corrected_unpaid_break_seconds: 1800,
+      corrected_unpaid_meal_intervals: [ meal ])
+    short = TimekeepingBreak.new(id: 7, status: "completed", break_type: "unpaid_meal", paid: false, fully_relieved: false,
+      started_at: clock_in + 2.hours, ended_at: clock_in + 2.hours + 10.minutes, duration_seconds: 600)
+
+    # The meal came off Admin Duties: 3h30m at $10 and 4h at $30.
+    expect(shares(shift_with(correction: placed, breaks: [ short ]))).to eq(rates: [ [ 10.to_d, "Admin Duties", 1, 12_600 ], [ 30.to_d, "Flight Hours", 2, 14_400 ] ])
+  end
+
+  it "prices the aggregate when both categories pay the same rate" do
+    shift = shift_with(correction: aggregate, switch_to: [ 30, "Admin Duties" ])
+    expect(shares(shift)).to eq(rates: [ [ 10.to_d, "Admin Duties", 1, 27_000 ] ])
+  end
+end

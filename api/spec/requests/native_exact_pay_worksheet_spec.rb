@@ -272,4 +272,138 @@ RSpec.describe "Worksheet saves on Payroll time rate buckets", type: :request do
       end
     end
   end
+
+  # #1335: holiday or PTO hours at a rate Payroll time didn't price, entered
+  # beside the unchanged worked buckets, and scalar leave sent with them.
+  describe "leave beside a Payroll time paycheck's rate buckets" do
+    before { travel_to Time.find_zone!(guam).local(2026, 12, 10, 9) }
+
+    def applied!
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10, "Ground Instruction" => 20 }, weighted: true)
+      category_shifts!(kai, (0..4).map { |offset| [ d("11-22") + offset, "Flight Hours", "6" ] } +
+        [ [ d("11-28"), "Admin Duties", "11" ] ]) # 30h Flight + 11h Admin, 1h overtime
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+      apply_native_time!(period, admin)
+      [ kai, period, TenantScope.with_company(company.id) { period.payroll_items.find_by!(employee_id: kai.id) } ]
+    end
+
+    def ground_leave(kai, holiday)
+      rate = TenantScope.with_company(company.id) { kai.wage_rates_on(nov_end).find { |row| row.label == "Ground Instruction" } }
+      { "employee_wage_rate_id" => rate.id, "label" => "Ground Instruction", "rate" => 20, "regular_hours" => 0,
+        "overtime_hours" => 0, "holiday_hours" => holiday, "pto_hours" => 0, "is_primary" => false, "active" => true }
+    end
+
+    def save_leave!(period, item, buckets:, holiday:)
+      patch "/api/v1/admin/pay_periods/#{period.id}/payroll_items/#{item.id}",
+        params: { payroll_item: { wage_rate_hours: buckets, holiday_hours: holiday } }, as: :json
+    end
+
+    it "saves, calculates and applies again with a new holiday bucket, keeping the weighted overtime" do
+      kai, period, item = applied!
+      save_leave!(period, item, buckets: worksheet_buckets(item) + [ ground_leave(kai, 8) ], holiday: 8)
+      expect(response).to have_http_status(:ok), response.body
+
+      TenantScope.with_company(company.id) do
+        ground = item.reload.wage_rate_hours.find { |entry| entry["label"] == "Ground Instruction" }
+        expect(ground.values_at("regular_pay", "overtime_pay", "exact_rate")).to eq([ "0.0", "0.0", "20.0" ])
+        expect(item.holiday_hours.to_d).to eq(8)
+        expect(gross_only!(item, kai).gross_pay.to_d).to eq(BigDecimal("1182.32")) # $1,022.32 + 8h x $20
+        # The leave changed the applied buckets, so Payroll time is applied again before the run goes on.
+        expect(PayrollSourceFreshness.new(period.reload).applied_time_problem&.first).to eq("payroll_time_stale")
+      end
+
+      apply_native_time!(period, admin)
+      TenantScope.with_company(company.id) do
+        expect(item.reload.wage_rate_hours.find { |entry| entry["label"] == "Ground Instruction" }["holiday_hours"].to_d).to eq(8)
+        expect(PayrollSourceFreshness.new(period.reload).applied_time_problem).to be_nil
+        expect(gross_only!(item, kai).gross_pay.to_d).to eq(BigDecimal("1182.32"))
+      end
+
+      # Saving the row unchanged keeps it as Payroll time applied it.
+      save_leave!(period, item.reload, buckets: worksheet_buckets(item), holiday: 8)
+      expect(response).to have_http_status(:ok), response.body
+      TenantScope.with_company(company.id) do
+        expect(PayrollSourceFreshness.new(period.reload).applied_time_problem).to be_nil
+        item.reload.calculate!
+        expect(item.reload.gross_pay.to_d).to eq(BigDecimal("1182.32"))
+      end
+    end
+
+    it "never takes cents a request sends on a leave bucket" do
+      kai, period, item = applied!
+      sneaky = ground_leave(kai, 8).merge("regular_pay" => "50.00", "overtime_pay" => "0.00", "exact_rate" => "20.0")
+      save_leave!(period, item, buckets: worksheet_buckets(item) + [ sneaky ], holiday: 8)
+
+      expect(response).to have_http_status(:ok), response.body
+      TenantScope.with_company(company.id) do
+        ground = item.reload.wage_rate_hours.find { |entry| entry["label"] == "Ground Instruction" }
+        expect(ground.values_at("regular_pay", "overtime_pay")).to eq([ "0.0", "0.0" ])
+        expect(gross_only!(item, kai).gross_pay.to_d).to eq(BigDecimal("1182.32"))
+      end
+    end
+
+    it "refuses a leave bucket with no pay rate ID or label" do
+      kai, period, item = applied!
+      [ ground_leave(kai, 8).except("employee_wage_rate_id"), ground_leave(kai, 8).merge("employee_wage_rate_id" => nil, "label" => "") ]
+        .each do |bucket|
+          save_leave!(period, item, buckets: worksheet_buckets(item) + [ bucket ], holiday: 8)
+          expect(response).to have_http_status(:unprocessable_entity)
+          expect(response.parsed_body["errors"].join).to include("against one of this worker's pay rates")
+        end
+      TenantScope.with_company(company.id) do
+        expect(item.reload.wage_rate_hours.map { |entry| entry["label"] }).to contain_exactly("Flight Hours", "Admin Duties")
+        expect(item.holiday_hours.to_d).to eq(0)
+      end
+    end
+
+    def run_payroll!(period, hours)
+      post "/api/v1/admin/pay_periods/#{period.id}/run_payroll", params: { hours: hours },
+        headers: { "X-Company-Id" => company.id.to_s }, as: :json
+    end
+
+    def run_errors
+      (response.parsed_body.dig("results", "errors") || response.parsed_body["errors"] || response.parsed_body["error"]).to_s
+    end
+
+    it "refuses Calculate Payroll leave that disagrees with the buckets, or arrives without them" do
+      _kai, period, item = applied!
+      hours = { regular: item.hours_worked.to_f, overtime: item.overtime_hours.to_f }
+      run_payroll!(period, item.employee_id.to_s => hours.merge(wage_rates: worksheet_buckets(item), holiday: 8))
+      expect(run_errors).to include("don't match the hours entered against")
+
+      run_payroll!(period, item.employee_id.to_s => hours.merge(pto: 4))
+      expect(run_errors).to include("Enter holiday or PTO hours against one of their rates")
+
+      TenantScope.with_company(company.id) do
+        expect([ item.reload.holiday_hours.to_d, item.pto_hours.to_d ]).to eq([ 0, 0 ])
+        expect(item.wage_rate_hours.sum { |entry| entry["holiday_hours"].to_d + entry["pto_hours"].to_d }).to eq(0)
+        expect(period.reload.status).not_to eq("calculated")
+      end
+    end
+
+    it "takes Calculate Payroll leave that matches the buckets sent with it" do
+      kai, period, item = applied!
+      run_payroll!(period, item.employee_id.to_s => { regular: item.hours_worked.to_f, overtime: item.overtime_hours.to_f,
+        wage_rates: worksheet_buckets(item) + [ ground_leave(kai, 8) ], holiday: 8 })
+      expect(run_errors).not_to include("don't match")
+
+      TenantScope.with_company(company.id) do
+        ground = item.reload.wage_rate_hours.find { |entry| entry["label"] == "Ground Instruction" }
+        expect([ ground["holiday_hours"].to_d, ground["regular_pay"] ]).to eq([ 8, "0.0" ])
+        expect(item.holiday_hours.to_d).to eq(8)
+      end
+    end
+
+    it "refuses scalar holiday hours that don't match the buckets sent with them" do
+      _kai, period, item = applied!
+      save_leave!(period, item, buckets: worksheet_buckets(item), holiday: 8)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["errors"].join).to include("don't match the hours entered against")
+      TenantScope.with_company(company.id) do
+        expect(item.reload.holiday_hours.to_d).to eq(0)
+        expect(PayrollSourceFreshness.new(period.reload).applied_time_problem).to be_nil
+      end
+    end
+  end
 end
