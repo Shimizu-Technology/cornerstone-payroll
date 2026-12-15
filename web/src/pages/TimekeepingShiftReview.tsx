@@ -97,8 +97,32 @@ function resolveWorkspaceTab(tabParam: string | null, allowReportTab: boolean): 
 
 const SHIFT_REVIEW_POLL_MS = 30_000;
 
-const STATUS_FILTER_CHIPS: ReadonlyArray<{ value: 'all' | ShiftReviewStatus; label: string }> = [
+type ReviewStatusFilter = 'all' | 'needs_review' | ShiftReviewStatus;
+
+const VALID_STATUS_FILTERS = new Set<ReviewStatusFilter>([
+  'all',
+  'needs_review',
+  'pending',
+  'needs_correction',
+  'approved',
+  'denied',
+]);
+
+const VALID_FLAG_FILTERS = new Set<ReviewQueueFlag>([
+  'all',
+  'stuck',
+  'auto_closed',
+  'unscheduled',
+  'staff_assisted',
+  'exceptions',
+  'overtime',
+  'hours_alert',
+  'missing_category',
+]);
+
+const STATUS_FILTER_CHIPS: ReadonlyArray<{ value: ReviewStatusFilter; label: string }> = [
   { value: 'all', label: 'All' },
+  { value: 'needs_review', label: 'Needs review' },
   { value: 'pending', label: 'Waiting' },
   { value: 'needs_correction', label: 'Needs a fix' },
   { value: 'approved', label: 'Approved' },
@@ -114,6 +138,7 @@ const FLAG_FILTER_OPTIONS: ReadonlyArray<{ value: ReviewQueueFlag; label: string
   { value: 'exceptions', label: 'Has alerts' },
   { value: 'overtime', label: 'Overtime' },
   { value: 'hours_alert', label: 'Hours alert' },
+  { value: 'missing_category', label: 'Missing work category' },
 ];
 
 export default function TimekeepingShiftReview(props: TimekeepingShiftReviewProps = {}) {
@@ -145,7 +170,18 @@ function TimekeepingShiftReviewWithRouter(props: TimekeepingShiftReviewProps) {
     [activeTab, allowReportTab, setSearchParams],
   );
 
-  return <TimekeepingShiftReviewContent {...props} activeTab={activeTab} onSelectTab={handleSelectTab} />;
+  const initialStatus = searchParams.get('status') ?? '';
+  const initialFlag = searchParams.get('flag') ?? '';
+
+  return (
+    <TimekeepingShiftReviewContent
+      {...props}
+      activeTab={activeTab}
+      onSelectTab={handleSelectTab}
+      initialStatus={initialStatus}
+      initialFlag={initialFlag}
+    />
+  );
 }
 
 function TimekeepingShiftReviewStandalone(props: TimekeepingShiftReviewProps) {
@@ -161,12 +197,22 @@ function TimekeepingShiftReviewStandalone(props: TimekeepingShiftReviewProps) {
     [activeTab, allowReportTab],
   );
 
-  return <TimekeepingShiftReviewContent {...props} activeTab={activeTab} onSelectTab={handleSelectTab} />;
+  return (
+    <TimekeepingShiftReviewContent
+      {...props}
+      activeTab={activeTab}
+      onSelectTab={handleSelectTab}
+      initialStatus=""
+      initialFlag=""
+    />
+  );
 }
 
 interface TimekeepingShiftReviewContentProps extends TimekeepingShiftReviewProps {
   activeTab: ReviewWorkspaceTab;
   onSelectTab: (tab: ReviewWorkspaceTab) => void;
+  initialStatus: string;
+  initialFlag: string;
 }
 
 function TimekeepingShiftReviewContent({
@@ -176,6 +222,8 @@ function TimekeepingShiftReviewContent({
   cutoffApi = audience === 'supervisor' ? supervisorCutoffApi : audience === 'staff' ? staffCutoffApi : undefined,
   activeTab,
   onSelectTab,
+  initialStatus,
+  initialFlag,
 }: TimekeepingShiftReviewContentProps) {
   const canAttest = audience !== 'supervisor';
   // Period locks and employer attestations stay staff-only; every audience can bulk review and undo approval batches (p3.09).
@@ -198,12 +246,30 @@ function TimekeepingShiftReviewContent({
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [groupFilter, setGroupFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | ShiftReviewStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<ReviewStatusFilter>(() =>
+    VALID_STATUS_FILTERS.has(initialStatus as ReviewStatusFilter) ? (initialStatus as ReviewStatusFilter) : 'all',
+  );
   const [exceptionsOnly, setExceptionsOnly] = useState(false);
-  const [flagFilter, setFlagFilter] = useState<ReviewQueueFlag>('all');
+  const [flagFilter, setFlagFilter] = useState<ReviewQueueFlag>(() =>
+    VALID_FLAG_FILTERS.has(initialFlag as ReviewQueueFlag) ? (initialFlag as ReviewQueueFlag) : 'all',
+  );
   const [sortOrder, setSortOrder] = useState<ReviewQueueSort>('newest');
   const [pageCursors, setPageCursors] = useState<(string | undefined)[]>([undefined]);
   const pageCursor = pageCursors[pageCursors.length - 1];
+  const lastAppliedQueryRef = useRef(`${initialStatus}|${initialFlag}`);
+
+  useEffect(() => {
+    const key = `${initialStatus}|${initialFlag}`;
+    if (key === lastAppliedQueryRef.current) return;
+    lastAppliedQueryRef.current = key;
+    setStatusFilter(
+      VALID_STATUS_FILTERS.has(initialStatus as ReviewStatusFilter) ? (initialStatus as ReviewStatusFilter) : 'all',
+    );
+    setFlagFilter(
+      VALID_FLAG_FILTERS.has(initialFlag as ReviewQueueFlag) ? (initialFlag as ReviewQueueFlag) : 'all',
+    );
+    setPageCursors([undefined]);
+  }, [initialStatus, initialFlag]);
 
   // Bulk review & locked-period state (p2.09 + p1.18c)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -364,6 +430,9 @@ function TimekeepingShiftReviewContent({
       if (silent && (drawerDraftRef.current.open || savingRef.current || approvingIdsRef.current.size > 0)) return;
       const shifts = Array.isArray(data?.shifts) ? data.shifts : [];
       setWorkspace(data);
+      // The batch panel follows every accepted refresh (Refresh button, 30 s poll, filters); its own
+      // sequence check drops an older reply.
+      setBatchesRefreshToken((token) => token + 1);
       setCanCorrectLocked(data?.can_correct_locked_time === true);
       // Keep selected shift IDs across refreshes, pruning only shifts that disappeared or stopped being eligible.
       setSelectedIds((current) => {
@@ -1189,11 +1258,13 @@ function TimekeepingShiftReviewContent({
     [workspace],
   );
 
-  const statusChipCount = (value: 'all' | ShiftReviewStatus): number | null => {
+  const statusChipCount = (value: ReviewStatusFilter): number | null => {
     if (!workspace) return null;
     switch (value) {
       case 'all':
         return workspace.summary.total_shifts;
+      case 'needs_review':
+        return workspace.summary.pending_count + workspace.summary.needs_correction_count;
       case 'pending':
         return workspace.summary.pending_count;
       case 'needs_correction':

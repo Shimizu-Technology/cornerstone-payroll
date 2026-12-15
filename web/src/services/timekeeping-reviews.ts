@@ -271,7 +271,16 @@ export interface TimekeepingShiftHistoryEvent {
   locked_period_override?: boolean;
 }
 
-export type ReviewQueueFlag = 'all' | 'auto_closed' | 'stuck' | 'unscheduled' | 'staff_assisted' | 'exceptions' | 'overtime' | 'hours_alert';
+export type ReviewQueueFlag =
+  | 'all'
+  | 'auto_closed'
+  | 'stuck'
+  | 'unscheduled'
+  | 'staff_assisted'
+  | 'exceptions'
+  | 'overtime'
+  | 'hours_alert'
+  | 'missing_category';
 export type ReviewQueueSort = 'newest' | 'oldest';
 
 export interface TimekeepingShiftReviewItem {
@@ -553,13 +562,13 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
       items: BulkDecisionItem[];
     }) => api.post<BulkDecisionResponse>(`${base}/timekeeping_reviews/bulk_decisions`, payload),
 
-    listBatches: () =>
+    listBatches: (): Promise<{ batches: TimekeepingReviewBatchItem[] }> =>
       api.get<{ batches: TimekeepingReviewBatchItem[] }>(`${base}/timekeeping_reviews/batches`),
 
     undoBatch: (
       batchId: string | number,
       payload: { action_key: string; reason: string },
-    ) => api.post<UndoBatchResponse>(`${base}/timekeeping_reviews/batches/${batchId}/undo`, payload),
+    ): Promise<UndoBatchResponse> => api.post<UndoBatchResponse>(`${base}/timekeeping_reviews/batches/${batchId}/undo`, payload),
 
     createDecision: (
       shiftId: string | number,

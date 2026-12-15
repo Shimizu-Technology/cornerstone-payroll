@@ -3318,6 +3318,30 @@ describe('TimekeepingShiftReview', () => {
       expect(screen.queryByText('Recent approval batches')).toBeNull();
     });
 
+    it('reloads the batch list whenever the queue refreshes, and shows batches without Undo when the API cannot undo', async () => {
+      const shift = buildShift();
+      const batch = {
+        id: '9', saved_count: 1, created_at: '2026-12-07T09:00:00+10:00', finalized_at: null, reason: 'Checked', actor_name: 'Sam',
+        status: 'active', reversible: true,
+      };
+      const listOnly = {
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true }),
+        getShiftDetail: vi.fn().mockResolvedValue({ shift }),
+        createDecision: vi.fn(),
+        createCorrection: vi.fn(),
+        attestException: vi.fn(),
+        bulkDecide: vi.fn(),
+        listBatches: vi.fn().mockResolvedValue({ batches: [batch] }),
+      };
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={listOnly as never} />);
+      expect(await screen.findByText(/Batch #9/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Undo batch' })).toBeNull();
+      const before = listOnly.listBatches.mock.calls.length;
+
+      fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
+      await waitFor(() => expect(listOnly.listBatches.mock.calls.length).toBeGreaterThan(before));
+    });
+
     it('shows the auto-approved badge in the queue and the provenance in the shift details', async () => {
       const decision = {
         id: '501',
@@ -3508,6 +3532,25 @@ describe('TimekeepingShiftReview', () => {
       fireEvent.change(screen.getByLabelText('Lock reason'), { target: { value: 'Closed pay week' } });
       fireEvent.click(screen.getByRole('button', { name: 'Lock period' }));
       await waitFor(() => expect(timekeepingPeriodLocksApi.lock).toHaveBeenCalledTimes(1));
+    });
+
+    it('hydrates status=needs_review and flag=missing_category from Today review links', async () => {
+      const shift = buildShift({ id: '202', current_review_status: 'needs_correction' });
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+
+      render(
+        <MemoryRouter initialEntries={['/companies/14/timekeeping-review?status=needs_review&flag=missing_category']}>
+          <TimekeepingShiftReview />
+        </MemoryRouter>,
+      );
+
+      expect(await screen.findByText('Ana Cruz')).toBeTruthy();
+      const chipRow = screen.getByTestId('review-filter-chips');
+      expect(within(chipRow).getByRole('button', { name: /^Needs review/ }).getAttribute('aria-pressed')).toBe('true');
+      expect((screen.getByLabelText('Filter by flag') as HTMLSelectElement).value).toBe('missing_category');
+      expect(timekeepingReviewsApi.getWorkspace).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'needs_review', flag: 'missing_category' }),
+      );
     });
   });
 });

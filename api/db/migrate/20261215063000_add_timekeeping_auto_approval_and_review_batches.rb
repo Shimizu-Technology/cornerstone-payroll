@@ -260,6 +260,7 @@ class AddTimekeepingAutoApprovalAndReviewBatches < ActiveRecord::Migration[8.1]
         "(status = 'active' AND undone_at IS NULL AND undone_by_user_id IS NULL AND undo_reason IS NULL " \
         "AND undo_action_key IS NULL AND undo_request_fingerprint IS NULL) " \
         "OR (status = 'undone' AND finalized_at IS NOT NULL AND undone_at IS NOT NULL AND undone_by_user_id IS NOT NULL " \
+        "AND undo_reason IS NOT NULL AND undo_action_key IS NOT NULL AND undo_request_fingerprint IS NOT NULL " \
         "AND char_length(btrim(undo_reason)) BETWEEN 1 AND 1000 AND char_length(btrim(undo_action_key)) BETWEEN 1 AND 128 " \
         "AND undo_request_fingerprint ~ '^[0-9a-f]{64}$')",
         name: :tk_review_batches_lifecycle_check

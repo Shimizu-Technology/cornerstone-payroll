@@ -60,8 +60,10 @@ module Timekeeping
 
     # The demo-only half of the gate, for features (like reversible review
     # batches, p3.09) that read the switch through their own locked path.
+    # A legacy demo that runs as a migration rehearsal stays on the default rules and legacy bulk review.
     def demo_gate?(company)
-      company.is_a?(Company) && company.demo? && company.active? && company.operating? && !company.practice_copy?
+      company.is_a?(Company) && company.demo? && company.payroll_environment == "live" &&
+        company.active? && company.operating? && !company.practice_copy?
     end
 
     # The rules in force. Off (DEFAULT) wherever the feature isn't available,
@@ -142,7 +144,7 @@ module Timekeeping
       end
       parsed_auto_max = if auto_max_provided
         parse_minutes(params, "auto_approve_max_minutes", min: 1, max: TimekeepingClockRule::MAX_AUTO_APPROVE_MINUTES,
-          message: "Enter a maximum auto-approval shift length above 0 and up to 24 hours.")
+          message: "Enter a maximum worked time above 0 and up to 24 hours.")
       end
       expected = parse_lock_version(params)
 
@@ -158,7 +160,7 @@ module Timekeeping
           if auto_approve && auto_max.nil?
             raise ValidationError.new(
               "invalid_auto_approve_max_minutes",
-              "Enter a maximum auto-approval shift length above 0 and up to 24 hours when auto-approval is on."
+              "Enter a maximum worked time above 0 and up to 24 hours when auto-approval is on."
             )
           end
 
@@ -183,7 +185,7 @@ module Timekeeping
           if auto_approve && auto_max.nil?
             raise ValidationError.new(
               "invalid_auto_approve_max_minutes",
-              "Enter a maximum auto-approval shift length above 0 and up to 24 hours when auto-approval is on."
+              "Enter a maximum worked time above 0 and up to 24 hours when auto-approval is on."
             )
           end
 

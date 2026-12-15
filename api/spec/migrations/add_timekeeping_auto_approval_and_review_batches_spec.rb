@@ -55,4 +55,46 @@ RSpec.describe AddTimekeepingAutoApprovalAndReviewBatches do
       expect(intact?(connection)).to be(true)
     end
   end
+
+  it "has Postgres reject an undone review batch with no undo reason, action key or fingerprint" do
+    organization = create(:organization)
+    company = demo_company_for(organization, "undo-details-check")
+    admin = create(:user, role: :org_admin, organization: organization, company: company)
+    batch_id = TenantScope.with_company(company.id) do
+      activation = ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: nil)
+      TimekeepingReviewBatch.create!(
+        company: company, module_switch: activation, actor_user: admin, actor_role: "org_admin", review_status: "approved",
+        reason: "Routine approvals", action_key: "undo-details-1", request_fingerprint: "a" * 64, status: "active",
+        requested_count: 1, saved_count: 1, refused_count: 0, review_group_ids: [ 1 ], results_snapshot: [],
+        finalized_at: Time.current.floor(6)
+      ).id
+    end
+
+    complete = { "undo_reason" => "'Recheck'", "undo_action_key" => "'undo-1'", "undo_request_fingerprint" => "'#{'b' * 64}'" }
+    ApplicationRecord.with_connection do |connection|
+      complete.each_key do |missing|
+        assignments = complete.merge(missing => "NULL").map { |column, value| "#{column} = #{value}" }.join(", ")
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            connection.execute(<<~SQL)
+              UPDATE timekeeping_review_batches
+              SET status = 'undone', undone_at = now(), undone_by_user_id = #{admin.id}, #{assignments}
+              WHERE id = #{batch_id}
+            SQL
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /tk_review_batches_lifecycle_check/), "#{missing} was accepted as NULL"
+      end
+
+      # All three present: the undo is accepted.
+      assignments = complete.map { |column, value| "#{column} = #{value}" }.join(", ")
+      ApplicationRecord.transaction(requires_new: true) do
+        connection.execute(<<~SQL)
+          UPDATE timekeeping_review_batches
+          SET status = 'undone', undone_at = now(), undone_by_user_id = #{admin.id}, #{assignments}
+          WHERE id = #{batch_id}
+        SQL
+        raise ActiveRecord::Rollback
+      end
+    end
+  end
 end

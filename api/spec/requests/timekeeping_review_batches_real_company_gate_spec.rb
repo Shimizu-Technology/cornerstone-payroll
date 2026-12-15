@@ -130,4 +130,27 @@ RSpec.describe "Review batches stay demo-only for a real Phone clock company", t
     end
     expect(batch_count).to eq(0)
   end
+
+  it "keeps the per-row refusals of the p2.09 bulk review when the reviewer has lost their last review group" do
+    shift_id = completed_shift!
+    get "/api/v1/admin/timekeeping_reviews", headers: staff_headers(manager)
+    revision = response.parsed_body.fetch("shifts").find { |row| row["id"] == shift_id }.fetch("source_revision")
+    TenantScope.with_company(company.id) do
+      TimekeepingReviewGroupReviewer.where(company_id: company.id, user_id: manager.id).update_all(
+        status: "revoked", revoked_at: Time.current, revoked_by_user_id: org_admin.id
+      )
+    end
+
+    post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+      params: {
+        action_key: "rb-lost-group", review_status: "approved", reason: "Verified",
+        items: [ { shift_id: shift_id, expected_correction_revision: revision["correction_revision"],
+                   expected_decision_number: revision["decision_number"], expected_revision_token: revision["revision_token"] } ]
+      }.to_json,
+      headers: staff_headers(manager)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body).not_to have_key("batch")
+    expect(response.parsed_body["results"].sole).to include("outcome" => "refused", "code" => "reviewer_scope_required")
+    expect(batch_count).to eq(0)
+  end
 end

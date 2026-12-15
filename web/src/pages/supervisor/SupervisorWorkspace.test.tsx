@@ -20,6 +20,11 @@ vi.mock('@/pages/TimekeepingLeave', () => ({
     <p>Leave page for {audience}{leaveApi ? ' with its own API' : ''}</p>
   ),
 }));
+vi.mock('@/pages/TimekeepingToday', () => ({
+  default: ({ audience, todayApi }: { audience: string; todayApi: unknown }) => (
+    <p>Today page for {audience}{todayApi === supervisorApis.today ? ' via supervisor API' : ''}</p>
+  ),
+}));
 vi.mock('@/pages/TimekeepingWorkforceExports', () => ({
   default: ({ audience, exportsApi }: { audience: string; exportsApi: unknown }) => (
     <p>Hours page for {audience}{exportsApi === supervisorApis.exports ? ' via supervisor API' : ''}</p>
@@ -30,9 +35,10 @@ vi.mock('@/pages/TimekeepingActivityHistory', () => ({
     <p>Activity page for {audience}{historyApi === supervisorApis.history ? ' via supervisor API' : ''}</p>
   ),
 }));
-const supervisorApis = vi.hoisted(() => ({ exports: { tag: 'exports' }, history: { tag: 'history' } }));
+const supervisorApis = vi.hoisted(() => ({ exports: { tag: 'exports' }, history: { tag: 'history' }, today: { tag: 'today' } }));
 vi.mock('@/services/timekeeping-workforce-exports', () => ({ supervisorWorkforceExportsApi: supervisorApis.exports }));
 vi.mock('@/services/timekeeping-activity-history', () => ({ supervisorActivityHistoryApi: supervisorApis.history }));
+vi.mock('@/services/timekeeping-today', () => ({ supervisorTimekeepingTodayApi: supervisorApis.today }));
 vi.mock('@/services/timekeeping-roles-access', async () => {
   const actual = await vi.importActual<typeof import('@/services/timekeeping-roles-access')>('@/services/timekeeping-roles-access');
   return {
@@ -109,29 +115,39 @@ describe('SupervisorWorkspace', () => {
     expect(api.getActiveCompanyId()).toBeNull();
   });
 
-  it('hides Leave requests, and sends its path back to review, for a real company with the phone clock on', async () => {
+  it('hides Leave requests and Today, and sends their paths back to review, for a real company with only the phone clock on', async () => {
     vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
       user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
-      companies: [{ id: 21, name: 'Real Kitchen', demo: false, leave_requests_available: false }],
+      companies: [{ id: 21, name: 'Real Kitchen', demo: false, leave_requests_available: false, today_available: false }],
       employee_app_url: null,
     });
     renderAt('/supervisor/leave');
     expect(await screen.findByText('Review page for supervisor')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Leave requests' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Today' })).toBeNull();
     expect(screen.queryByText(/Leave page for/)).toBeNull();
     expect(screen.getByRole('link', { name: 'Review shifts' })).toBeTruthy();
+
+    cleanup();
+    renderAt('/supervisor/today');
+    expect(await screen.findByText('Review page for supervisor')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Today' })).toBeNull();
+    expect(screen.queryByText(/Today page for/)).toBeNull();
   });
 
-  it('opens team hours and activity through the supervisor API (#883)', async () => {
+  it('opens Today, team hours, and activity through the supervisor API (#881, #883)', async () => {
     vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
       user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
-      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true }],
+      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true, today_available: true }],
       employee_app_url: null,
     });
     renderAt('/supervisor/hours');
     expect(await screen.findByText('Hours page for supervisor via supervisor API')).toBeTruthy();
     const nav = screen.getByRole('navigation', { name: 'Supervisor' });
-    expect(['Review shifts', 'Team hours', 'Activity', 'Roles & access'].map((name) => nav.contains(screen.getByRole('link', { name })))).toEqual([true, true, true, true]);
+    expect(['Today', 'Review shifts', 'Team hours', 'Activity', 'Roles & access'].map((name) => nav.contains(screen.getByRole('link', { name })))).toEqual([true, true, true, true, true]);
+
+    fireEvent.click(screen.getByRole('link', { name: 'Today' }));
+    expect(await screen.findByText('Today page for supervisor via supervisor API')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('link', { name: 'Activity' }));
     expect(await screen.findByText('Activity page for supervisor via supervisor API')).toBeTruthy();
@@ -299,5 +315,31 @@ describe('SupervisorWorkspace', () => {
     expect(screen.getByRole('link', { name: 'Pay stubs' }).getAttribute('href')).toBe('/supervisor/pay-stubs');
     expect(screen.queryByText('1 worker asked for a pay stub at the time clock.')).toBeNull();
     expect(screen.getByText(/you never see the stub or the pay on it/)).toBeTruthy();
+  });
+
+  it('does not duplicate locked-PIN or pay-stub banners on the supervisor Today page', async () => {
+    vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
+      user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
+      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true, today_available: true }],
+      employee_app_url: null,
+    });
+    vi.mocked(supervisorKioskPinHelpApi.getHelp).mockResolvedValue({
+      scope: 'review_groups', review_groups_assigned: true, module_open: true, can_reset: true,
+      identification_mode: 'worker_code_and_pin',
+      kiosk_pauses: { company_paused: false, paused_device_count: 0, requires_manager: false },
+      locked_count: 1,
+      workers: [{ employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: '2026-12-07T23:15:00Z' }],
+    });
+    vi.mocked(supervisorStatementsApi.getHelp).mockResolvedValue({
+      ...NO_STUB_REQUESTS,
+      open_request_count: 1,
+      requests: [{ id: '31', employee_id: '7', full_name: 'Kai Reyes', source: 'kiosk', status: 'open', requested_at: '2026-12-07T23:15:00Z', resolved_at: null }],
+      workers: [{ employee_id: '7', full_name: 'Kai Reyes', email_on_file: true, open_request_id: '31' }],
+    });
+
+    renderAt('/supervisor/today');
+    expect(await screen.findByText('Today page for supervisor via supervisor API')).toBeTruthy();
+    expect(screen.queryByText('Kai Reyes is locked out of the time clock.')).toBeNull();
+    expect(screen.queryByText('1 worker asked for a pay stub at the time clock.')).toBeNull();
   });
 });

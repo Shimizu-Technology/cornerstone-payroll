@@ -364,6 +364,8 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
         post "/api/v1/kiosk/clock/out", params: { action_key: "kiosk-out-ben" }.to_json,
           headers: kiosk_headers.merge("X-Kiosk-Session-Token" => response.parsed_body.fetch("session_token"))
         expect(response).to have_http_status(:ok), response.body
+        # The automatic approval is a recorded decision, which ends the worker's Undo window.
+        expect(response.parsed_body["undo_available"]).to be(false)
       end
 
       kiosk_detail = shift_detail(@kiosk_shift)
@@ -560,6 +562,82 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       expect(shift_detail(@no_decision)["auto_approved"]).to be(false)
     end
 
+    it "keeps a linked client manager's shift pending, like any reviewer who needs another reviewer" do
+      setup_team!
+      ENV[DemoOutbound::ENV_KEY] = [ ENV[DemoOutbound::ENV_KEY], "cleo@p309.example" ].join(",")
+      client_manager = create(:user, role: :client, client_access_level: "manager", organization: organization, company: company,
+        name: "Cleo Client", clerk_id: "user_p309_client_mgr", email: "cleo@p309.example")
+      CompanyAssignment.create!(user: client_manager, company: company)
+      expect(Timekeeping::ClientAccess.manager?(client_manager, company)).to be(true)
+      cleo_emp = make_employee("Cleo", "Client")
+      TenantScope.with_company(company.id) do
+        subject = TimekeepingClockSubject.find_or_create_by!(company: company, employee: cleo_emp, subject_kind: "employee")
+        assignment = TimekeepingWorkerAssignment.create!(company: company, clock_subject: subject, employee: cleo_emp, review_group: @front,
+          flexible_hours: true, version: 1, status: "active", assigned_by_user: org_admin, assigned_at: 10.days.ago)
+        TimekeepingWorkerAssignmentSite.create!(company: company, worker_assignment: assignment, site: @site, is_primary: true)
+        TimekeepingWorkerAssignmentCategory.create!(company: company, worker_assignment: assignment, work_category: @category)
+        EmployeeWorkProfile.create!(company: company, employee: cleo_emp, effective_on: Date.new(2026, 1, 1), pay_basis: "hourly",
+          overtime_status: "nonexempt", confirmation_status: "confirmed", confirmed_by: org_admin, confirmed_at: 30.days.ago,
+          notes: "Confirmed hourly profile", standard_weekly_hours: 40)
+      end
+      cleo_user, cleo_link = make_worker(cleo_emp, "user_p309_client_mgr_worker", user: client_manager)
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480)
+
+      travel_to(guam.local(2026, 12, 7, 9, 0)) { @cleo_shift = clock_in!(cleo_user, cleo_link, "cleo-in") }
+      travel_to(guam.local(2026, 12, 7, 12, 0)) { clock_out!(cleo_user, cleo_link, "cleo-out") }
+      expect(shift_detail(@cleo_shift)["current_review_status"]).to eq("pending")
+      expect(shift_detail(@cleo_shift)["auto_approved"]).to be(false)
+    end
+
+    it "counts worked time, not elapsed time, against the maximum" do
+      setup_team!(flexible: [ cara ])
+      cara_user, cara_link = make_worker(cara, "user_p309_cara_net")
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480)
+
+      lunch = lambda do |day, key, out_h, out_m|
+        travel_to(guam.local(2026, 12, day, 8, 0)) { @net = clock_in!(cara_user, cara_link, "#{key}-in") }
+        travel_to(guam.local(2026, 12, day, 12, 0)) do
+          post "/api/v1/employee/clock/breaks/start", params: { action_key: "#{key}-bs", break_type: "unpaid_meal" }.to_json,
+            headers: worker_headers(cara_user, cara_link)
+          expect(response).to have_http_status(:created), response.body
+        end
+        travel_to(guam.local(2026, 12, day, 12, 30)) do
+          post "/api/v1/employee/clock/breaks/end", params: { action_key: "#{key}-be", fully_relieved: true }.to_json,
+            headers: worker_headers(cara_user, cara_link)
+          expect(response).to have_http_status(:ok), response.body
+        end
+        travel_to(guam.local(2026, 12, day, out_h, out_m)) { clock_out!(cara_user, cara_link, "#{key}-out") }
+        @net
+      end
+
+      # 08:00-16:30 elapsed with a 30 minute unpaid meal is 8h worked: ordinary under 480 minutes.
+      exactly = lunch.call(7, "net-ok", 16, 30)
+      expect(shift_detail(exactly)["compensable_time"]["known_compensable_worked_seconds"]).to eq(28_800)
+      expect(shift_detail(exactly)["auto_approved"]).to be(true)
+
+      # One more minute worked is over the limit.
+      over = lunch.call(8, "net-over", 16, 31)
+      expect(shift_detail(over)["auto_approved"]).to be(false)
+      expect(shift_detail(over)["current_review_status"]).to eq("pending")
+    end
+
+    it "keeps auto-approval and review batches off for a legacy demo running as a migration rehearsal" do
+      legacy = Company.create!(organization: organization, name: "Legacy Demo", payroll_environment: "migration_rehearsal",
+        demo: false, test_workspace_purpose: "demo", migration_rehearsal_status: "ready",
+        migration_rehearsal_created_by: org_admin, migration_rehearsal_created_at: 1.day.ago,
+        migration_rehearsal_completed_at: 23.hours.ago,
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "p309-legacy" })
+      expect(legacy.demo?).to be(true)
+      TenantScope.with_company(legacy.id) do
+        TimekeepingClockRule.create!(company: legacy, auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480)
+        expect(Timekeeping::ClockRules.demo_gate?(legacy)).to be(false)
+        expect(Timekeeping::ClockRules.available?(legacy)).to be(false)
+        expect(Timekeeping::ClockRules.for(legacy)).to eq(Timekeeping::ClockRules::DEFAULT)
+        expect(Timekeeping::ShiftReview.new.send(:review_batches_available?, legacy)).to be(false)
+      end
+      expect(Timekeeping::ClockRules.demo_gate?(company)).to be(true)
+    end
+
     it "rolls back to a savepoint and leaves the shift pending when auto-approval raises an error during clock-out" do
       setup_team!
       ana_user, ana_link = make_worker(ana, "user_p309_ana_err")
@@ -606,6 +684,130 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
         headers: staff_headers(org_admin)
       expect(response).to have_http_status(:created), response.body
       response.parsed_body.dig("shift", "id")
+    end
+
+    it "advertises batch undo only where review batches exist" do
+      demo_roles = Timekeeping::RolesAccessGuide.payload(company: company, viewer: org_admin).fetch(:roles)
+      real_roles = Timekeeping::RolesAccessGuide.payload(company: real_company, viewer: org_admin).fetch(:roles)
+      supervisor_can = ->(roles) { roles.find { |role| role[:key] == "time_supervisor" }.fetch(:can) }
+      expect(supervisor_can.call(demo_roles).join(" ")).to include("undo approval batches")
+      expect(supervisor_can.call(real_roles).join(" ")).not_to include("undo approval batches")
+      expect(supervisor_can.call(real_roles).join(" ")).to include("bulk approve")
+    end
+
+    it "does not append a second approval for a shift whose older approval still covers it by the legacy fingerprint" do
+      setup_team!
+      s1 = create_shift!(ana, 3, 9, 13)
+      # A same-week neighbor makes the old every-neighbor hash differ from the current one.
+      create_shift!(ana, 4, 9, 13)
+      TenantScope.with_company(company.id) do
+        shift = TimekeepingShift.find(s1)
+        snapshot = Timekeeping::ShiftReview.new.effective_review_snapshot_for_shift(company: company, shift: shift, now: Time.current)
+        expect(snapshot[:legacy_material_evidence_fingerprint]).not_to eq(snapshot[:material_evidence_fingerprint])
+        TimekeepingShiftReviewDecision.create!(
+          company: company, clock_subject: shift.clock_subject, employee_id: shift.clock_subject.employee_id, shift: shift,
+          module_switch: shift.module_switch, review_group: @front, actor_user: org_admin, decision_number: 1, target_source_revision: 0,
+          review_status: "approved", overtime_authorization_status: "not_applicable", compensable_worked_seconds: 14_400,
+          reason: "Approved before this release", action_key: "legacy-approval-#{s1}", request_fingerprint: "a" * 64, decided_at: Time.current,
+          metadata: { "material_evidence_fingerprint" => snapshot[:legacy_material_evidence_fingerprint] }
+        )
+      end
+      expect(shift_detail(s1)["current_review_status"]).to eq("approved")
+
+      post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+        params: { action_key: "legacy-fp-bulk", review_status: "approved", reason: "Again", items: [ bulk_item(s1) ] }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["results"].sole).to include("outcome" => "refused", "code" => "shift_not_pending")
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: s1).count).to eq(1)
+      end
+    end
+
+    it "replays a bulk request when the same numbers arrive as strings or with stray spaces" do
+      setup_team!
+      s1 = create_shift!(ana, 3, 9, 13)
+      item = bulk_item(s1)
+      first = { action_key: "canonical-bulk", review_status: "approved", reason: "Verified", items: [ item ] }
+      post "/api/v1/admin/timekeeping_reviews/bulk_decisions", params: first.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["summary"]).to include("saved" => 1)
+      batch_id = response.parsed_body.dig("batch", "id")
+
+      retry_item = item.merge(
+        expected_correction_revision: item[:expected_correction_revision].to_s,
+        expected_decision_number: " #{item[:expected_decision_number]} ",
+        expected_revision_token: " #{item[:expected_revision_token]} "
+      )
+      post "/api/v1/admin/timekeeping_reviews/bulk_decisions", params: first.merge(items: [ retry_item ]).to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+      expect(response.parsed_body.dig("batch", "id")).to eq(batch_id)
+      expect(response.parsed_body["summary"]).to include("saved" => 0, "replayed" => 1)
+    end
+
+    it "keeps a retry of a bulk action recorded before batches existed on the legacy path, with no linked batch" do
+      setup_team!
+      s1 = create_shift!(ana, 3, 9, 13)
+      item = bulk_item(s1)
+      payload = { action_key: "pre-upgrade-bulk", review_status: "approved", reason: "Verified", items: [ item ] }.to_json
+
+      # Recorded the way the release before batches recorded it: one decision per shift, no batch.
+      allow(Timekeeping::ClockRules).to receive(:demo_gate?).and_return(false)
+      post "/api/v1/admin/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).not_to have_key("batch")
+      allow(Timekeeping::ClockRules).to receive(:demo_gate?).and_call_original
+
+      post "/api/v1/admin/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).not_to have_key("batch")
+      expect(response.parsed_body["summary"]).to include("saved" => 0, "replayed" => 1, "refused" => 0)
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingReviewBatch.where(company_id: company.id).count).to eq(0)
+        expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: s1).count).to eq(1)
+      end
+    end
+
+    it "redacts a refused row's revision details on replay once the reviewer has lost that row's review group" do
+      setup_team!
+      TenantScope.with_company(company.id) do
+        TimekeepingReviewGroupReviewer.create!(company: company, review_group: @back, user: supervisor_front, status: "active",
+          assigned_by_user: org_admin, assigned_at: 10.days.ago)
+      end
+      s_front = create_shift!(ana, 3, 9, 13)
+      s_back = create_shift!(ben, 3, 9, 13)
+      stale_back = bulk_item(s_back, user: supervisor_front, base: "supervisor").merge(expected_revision_token: "0" * 64)
+      payload = {
+        action_key: "sup-refused-redact", review_status: "approved", reason: "Front team verified",
+        items: [ bulk_item(s_front, user: supervisor_front, base: "supervisor"), stale_back ]
+      }.to_json
+
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok), response.body
+      refused = response.parsed_body["results"].find { |row| row["shift_id"] == s_back.to_s }
+      expect(refused).to include("outcome" => "refused", "code" => "stale_review_revision")
+      expect(refused.dig("details", "current_revision_token")).to be_present
+      expect(response.parsed_body["results"].to_json).not_to include("review_group_id")
+
+      # Still covering both groups: the replay shows the same refusal and its details.
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["results"].find { |row| row["shift_id"] == s_back.to_s }.dig("details", "current_revision_token")).to be_present
+
+      TenantScope.with_company(company.id) do
+        TimekeepingReviewGroupReviewer.find_by!(company_id: company.id, review_group_id: @back.id, user_id: supervisor_front.id)
+          .update!(status: "revoked", revoked_at: Time.current, revoked_by_user: org_admin)
+      end
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok), response.body
+      redacted = response.parsed_body["results"].find { |row| row["shift_id"] == s_back.to_s }
+      expect(redacted).to include("outcome" => "refused", "code" => "stale_review_revision", "details" => {})
+      replay_body = response.body
+      replay_results = response.parsed_body["results"]
+      current_token = shift_detail(s_back, user: org_admin)["source_revision"]["revision_token"]
+      expect(replay_body).not_to include(current_token)
+      expect(replay_results.find { |row| row["shift_id"] == s_front.to_s }).to include("outcome" => "replayed")
     end
 
     it "refuses to replay a stored batch once the supervisor has lost a review group it covered" do
