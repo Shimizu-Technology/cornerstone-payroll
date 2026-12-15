@@ -2,7 +2,7 @@
 
 require "rails_helper"
 
-RSpec.describe TimeTracking::LateHoursRunService do
+RSpec.describe TimeTracking::LateHoursRunService, :check_write_guard do
   include PeriodOwnershipFenceHelpers
 
   before { ensure_verified_test_tax_years(2026) }

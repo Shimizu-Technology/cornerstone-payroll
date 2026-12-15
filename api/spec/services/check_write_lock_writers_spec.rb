@@ -42,7 +42,7 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     "app/models/payroll_item.rb#mark_package_prepared!" => [ 2, "spec/requests/check_print_runs_spec.rb" ],
     "app/models/payroll_item.rb#mark_printed!" => [ 2, "spec/requests/api/v1/admin/checks_spec.rb" ],
     "app/models/payroll_item.rb#self.record_batch_download!" => [ 2, "spec/requests/api/v1/admin/checks_spec.rb" ],
-    "app/models/payroll_item.rb#deliver_locked!" => [ 1, "spec/requests/api/v1/admin/checks_spec.rb" ],
+    "app/models/payroll_item.rb#record_reviewed_delivery!" => [ 1, "spec/requests/api/v1/admin/checks_spec.rb" ],
     "app/models/payroll_item.rb#void!" => [ 2, "spec/requests/api/v1/admin/checks_spec.rb" ],
     "app/services/check_number_batch_correction_service.rb#call" => [ 2, "spec/requests/check_numbers_spec.rb" ],
     "app/services/check_number_batch_correction_service.rb#record_change!" => [ 1, "spec/requests/check_numbers_spec.rb" ],
@@ -73,6 +73,20 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     "app/services/year_end/one_off_payee_resolver.rb#set_link!" => "spec/requests/api/v1/admin/form_1099_year_end_spec.rb"
   }.freeze
 
+  # Live late legacy work (p4.02, #893) reaches check writers inside
+  # LiveLegacyWork's Organization -> Company lock. Each entry point's spec runs
+  # under the guard, which also fails on an organization or company lock taken
+  # again in a stronger mode: the check write lock comes first, or the caller
+  # already holds Company FOR UPDATE (ModuleSwitch.with_open_locks).
+  legacy_work_entry_points = {
+    "PayrollItem#mark_delivered! and CheckDeliveryBatch (receipt)" => "spec/services/timekeeping/cutover/live_legacy_work_spec.rb",
+    "PayrollItem#void! (cancellation)" => "spec/services/timekeeping/cutover/live_legacy_work_spec.rb",
+    "ReversePaycheckService#call" => "spec/services/reverse_paycheck_shared_payments_spec.rb",
+    "TimeTracking::LateHoursRunService" => "spec/services/time_tracking/late_hours_run_service_spec.rb",
+    "TimeTracking::ExactLineCorrectionService" => "spec/services/time_tracking_exact_line_correction_service_spec.rb",
+    "Timekeeping::Cutover::LegacyContinuityGuard" => "spec/services/timekeeping/cutover/legacy_continuity_guard_spec.rb"
+  }.freeze
+
   describe "the inventory" do
     it "lists every method that writes check rows, with its write sites" do
       expect(CheckWriterScan.writers).to eq(writers.transform_values(&:first))
@@ -86,6 +100,9 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
         else
           expect(proof).to match(/\A[A-Z].{20,}\.\z/), "#{writer} needs its reason"
         end
+      end
+      legacy_work_entry_points.each do |entry_point, proof|
+        expect(Rails.root.join(proof).read).to match(/RSpec\.describe .*:check_write_guard/), "#{proof} (proof for #{entry_point}) isn't run under the guard"
       end
       dynamic_writers.each do |writer, proof|
         path, name = writer.split("#")
@@ -125,6 +142,36 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
       end
 
       expect(CheckWriteGuard.unlocked(writes)).to include(a_string_starting_with("app/services/check_number_correction_service.rb"))
+    end
+
+    # Watches by hand, so the file's guard stays out of the way.
+    it "flags a company lock taken again in a stronger mode in one transaction", check_write_guard: false do
+      upgrades = []
+      CheckWriteGuard.watch(upgrades: upgrades) do
+        ApplicationRecord.transaction(requires_new: true) do
+          Timekeeping::Cutover::LiveLegacyWork.with_company_lock(company) do
+            CheckWriteLock.lock!(company_id: company.id)
+          end
+        end
+      end
+
+      expect(CheckWriteGuard.upgraded(upgrades)).to include(a_string_including("companies ##{company.id} FOR SHARE -> FOR UPDATE"))
+    end
+
+    it "takes LiveLegacyWork's company lock inside the check write lock without locking the company again" do
+      statements = []
+      counter = ->(*, payload) { statements << payload[:sql] if payload[:sql].match?(/FROM "companies".* FOR /m) }
+      ActiveSupport::Notifications.subscribed(counter, "sql.active_record") do
+        ApplicationRecord.transaction(requires_new: true) do
+          CheckWriteLock.lock!(company_id: company.id)
+          Timekeeping::Cutover::LiveLegacyWork.with_company_lock(company) do
+            expect(Timekeeping::Cutover::LiveLegacyWork.company_locked?(company)).to be(true)
+          end
+        end
+      end
+
+      expect(statements.size).to eq(1)
+      expect(statements.first).to include("FOR UPDATE")
     end
 
     it "edits a draft paycheck's number and date under the lock" do

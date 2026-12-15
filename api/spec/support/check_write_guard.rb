@@ -11,10 +11,20 @@
 #   writes = CheckWriteGuard.watch { operation }
 #   expect(writes).to all(include(held: true))
 #
+# It also records lock upgrades: within one operation's transaction (the
+# first joinable one, so a spec's own wrapping transaction doesn't count), an
+# organization or company row locked again in a stronger mode than it already
+# holds (FOR KEY SHARE < FOR SHARE < FOR NO KEY UPDATE < FOR UPDATE). Two
+# transactions upgrading the same row can deadlock.
+#
 # Tag an example or group :check_write_guard to fail it on any unlocked
-# write; CHECK_WRITE_GUARD=1 does that for the whole run (an audit).
+# write or upgrade; CHECK_WRITE_GUARD=1 does that for the whole run (an
+# audit).
 module CheckWriteGuard
   Write = Struct.new(:statement, :frame, :held, keyword_init: true)
+  Upgrade = Struct.new(:table, :id, :from, :to, :frame, keyword_init: true)
+  STRENGTHS = { "FOR KEY SHARE" => 1, "FOR SHARE" => 2, "FOR NO KEY UPDATE" => 3, "FOR UPDATE" => 4 }.freeze
+  ROW_LOCK = /\ASELECT .*FROM "(organizations|companies)" WHERE "\1"\."id" (?:=|IN) .* (FOR (?:KEY SHARE|SHARE|NO KEY UPDATE|UPDATE))\b/m
 
   PAYCHECK_COLUMNS = %w[check_number check_date check_memo check_printed_at check_prepared_at check_print_count voided].freeze
   WRITES = [
@@ -27,20 +37,53 @@ module CheckWriteGuard
   # Wrappers every query passes through, which don't make a write app code.
   IGNORED_PATHS = [ Rails.root.join("lib/rls_connection.rb").to_s, Rails.root.join("app/services/tenant_scope.rb").to_s ].freeze
 
-  def self.watch
+  def self.watch(upgrades: nil)
     writes = []
+    held_modes = {}.compare_by_identity
     subscriber = lambda do |*, payload|
       sql = payload[:sql].to_s.lstrip
+      if upgrades && (lock = sql.match(ROW_LOCK))
+        record_upgrades(held_modes, upgrades, lock[1], lock[2], payload)
+        next
+      end
       next unless WRITES.any? { |pattern| sql.match?(pattern) }
 
-      frame = caller_locations.find { |location| APP_PATHS.any? { |root| location.path.start_with?(root) } && IGNORED_PATHS.exclude?(location.path) }
+      frame = app_frame
       next unless frame
 
-      writes << Write.new(statement: sql[0, 120], frame: "#{frame.path.delete_prefix("#{Rails.root}/")}:#{frame.lineno} in #{frame.label}",
-        held: held_any?)
+      writes << Write.new(statement: sql[0, 120], frame: frame, held: held_any?)
     end
     ActiveSupport::Notifications.subscribed(subscriber, "sql.active_record") { yield }
     writes
+  end
+
+  def self.app_frame
+    frame = caller_locations.find { |location| APP_PATHS.any? { |root| location.path.start_with?(root) } && IGNORED_PATHS.exclude?(location.path) }
+    frame && "#{frame.path.delete_prefix("#{Rails.root}/")}:#{frame.lineno} in #{frame.label}"
+  end
+
+  # Per operation transaction: [table, id] => the strongest mode taken so far.
+  def self.record_upgrades(held_modes, upgrades, table, mode, payload)
+    stack = ApplicationRecord.connection.transaction_manager.instance_variable_get(:@stack) || []
+    operation = stack.find(&:joinable?)
+    return unless operation
+
+    held = (held_modes[operation] ||= {})
+    binds = payload[:type_casted_binds]
+    binds = binds.call if binds.respond_to?(:call)
+    ids = Array(binds).flatten.grep(Integer)
+    ids.pop if payload[:sql].match?(/LIMIT \$\d+/)
+    ids.each do |id|
+      before = held[[ table, id ]]
+      if before && STRENGTHS.fetch(mode) > STRENGTHS.fetch(before)
+        upgrades << Upgrade.new(table: table, id: id, from: before, to: mode, frame: app_frame)
+      end
+      held[[ table, id ]] = [ before, mode ].compact.max_by { |value| STRENGTHS.fetch(value) }
+    end
+  end
+
+  def self.upgraded(upgrades)
+    upgrades.map { |upgrade| "#{upgrade.frame}: #{upgrade.table} ##{upgrade.id} #{upgrade.from} -> #{upgrade.to}" }.uniq
   end
 
   def self.held_any?
@@ -104,14 +147,15 @@ RSpec.configure do |config|
     enabled = example.metadata.key?(:check_write_guard) ? example.metadata[:check_write_guard] : ENV["CHECK_WRITE_GUARD"] == "1"
     next example.run unless enabled
 
-    writes = CheckWriteGuard.watch { example.run }
-    unlocked = CheckWriteGuard.unlocked(writes)
+    upgrades = []
+    writes = CheckWriteGuard.watch(upgrades: upgrades) { example.run }
+    unlocked = CheckWriteGuard.unlocked(writes) + CheckWriteGuard.upgraded(upgrades).map { |line| "lock upgrade at #{line}" }
     next if unlocked.empty?
 
     if ENV["CHECK_WRITE_GUARD_LOG"].present?
       File.open(ENV["CHECK_WRITE_GUARD_LOG"], "a") { |file| unlocked.each { |line| file.puts("#{example.location}\t#{line}") } }
     else
-      raise RSpec::Expectations::ExpectationNotMetError, "Check rows written without CheckWriteLock:\n  #{unlocked.join("\n  ")}"
+      raise RSpec::Expectations::ExpectationNotMetError, "Check rows written without CheckWriteLock, or lock upgrades:\n  #{unlocked.join("\n  ")}"
     end
   end
 end

@@ -868,11 +868,12 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
 
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.dig("meta", "recorded_count")).to eq(20)
-      # Measured at 322: 14 per check (its own row lock, delivered event, activity entry, the
-      # rendered inputs its fingerprint covers, and time-tracking evidence) plus a fixed cost.
-      # The parent locks are taken once. Prepared checks: check_delivery_batch_budget_spec.rb.
+      # Measured at 349: about 15 per check (its own row lock, delivered event, activity entry,
+      # the rendered inputs its fingerprint covers, time-tracking evidence and the cutover
+      # fence read of LegacyContinuityGuard) plus a fixed cost. The parent locks are taken
+      # once. Prepared checks: check_delivery_batch_budget_spec.rb.
       expect(company_locks).to eq(1)
-      expect(queries).to be <= 335
+      expect(queries).to be <= 360
     end
 
     it "is safe to send again: checks already recorded are left alone and nothing is added" do

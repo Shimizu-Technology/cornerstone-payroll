@@ -90,10 +90,11 @@ RSpec.describe "Recording prepared checks as issued: query budget", type: :reque
     expect(response.parsed_body.dig("meta", "recorded_count")).to eq(size)
     expect(CheckEvent.where(event_type: "delivered", payroll_item_id: PayrollItem.where(pay_period: pay_period).select(:id)).count).to eq(size)
     # Measured at 100 checks: 1,103 queries under the lock while the checks
-    # were rendered there; now 723, 7 per check (its row lock, its delivered
-    # event with that event's own guards, its activity entry) and 23 fixed.
+    # were rendered there; now 824, 8 per check (its row lock, the cutover
+    # fence read of LegacyContinuityGuard, its delivered event with that
+    # event's own guards, its activity entry) and 24 fixed.
     expect(stats[:locked_render_queries]).to eq(0)
-    expect(stats[:locked_queries]).to be <= 30 + (size * 7)
+    expect(stats[:locked_queries]).to be <= 30 + (size * 8)
     puts format("\n  %d checks: %d queries, %d under the company lock for %.2fs",
       size, stats[:queries], stats[:locked_queries], stats[:locked_seconds]) if ENV["BUDGET_REPORT"]
   end
