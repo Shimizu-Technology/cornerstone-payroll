@@ -1,35 +1,54 @@
 # Fixed line order for pay stubs and checks (#1334)
 
-Deduction and field-entry lines now read in id order. Before, they read in the database's physical row order, which changes when a row is rewritten. A paycheck whose rows sit out of id order prints its lines in a different order after this change. The amounts are the same.
+Deduction and field-entry lines now read in id order. Before, they read in the database's physical row order, which changes when a row is rewritten. A paycheck whose rows sit out of id order prints its lines in a different order after this change, and so does every later paycheck for the same company, employee and calendar year whose YTD rows add it up. The amounts are the same.
 
-Two saved records depend on line order:
+Two saved records depend on line order, and the deploy changes neither:
 
-- **Posted employee pay stubs.** The posting sweep recognizes a stub whose stored fingerprint matches today's facts with only rows reordered. It reissues the stub in the fixed order as an ordinary revision (`money_changed` and `ytd_changed` false), sends no correction notice, and writes an `employee_documents#pay_stub_lines_reordered` audit log entry.
-- **Prepared check packages.** The sealed render digest is unchanged. A prepared package for an affected paycheck would read as outdated, and `Mark delivered` would ask for a new package. The change ships with no package code because production has none of these packages (check below).
+- **Posted employee pay stubs.** The posting sweep compares each posted stub's stored fingerprint with a fresh one. A new line order changes the fingerprint, so the sweep would reissue the stub as a correction and send the employee a notice.
+- **Check packages.** A package seals each check's render digest. An unprinted check in a package, or one marked prepared, would read as outdated, and `Mark delivered` would ask for a new package. A printed check is safe: `Mark delivered` accepts it on `check_printed_at` without re-checking the package.
 
-## Before deploying
+There is no compatibility code for either. The gate below proves before the deploy that no such record exists.
 
-Run this read-only check against the target database (Render shell, `PGOPTIONS='-c default_transaction_read_only=on' psql "$DATABASE_URL"`). Confirm `transaction_read_only` is `on`.
+## Gate: run immediately before the deploy that ships this change
 
-```sql
-BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
-SELECT current_database(), current_setting('transaction_read_only');
-WITH affected AS (
-  SELECT payroll_item_id FROM payroll_item_deductions GROUP BY 1
-  HAVING array_agg(id ORDER BY ctid) <> array_agg(id ORDER BY id)
-  UNION
-  SELECT payroll_item_id FROM payroll_item_field_entries GROUP BY 1
-  HAVING array_agg(id ORDER BY ctid) <> array_agg(id ORDER BY id)
-)
-SELECT count(*) AS prepared_undelivered_affected
-FROM affected a JOIN payroll_items pi ON pi.id = a.payroll_item_id
-WHERE pi.check_printed_at IS NULL AND pi.check_prepared_at IS NOT NULL
-  AND NOT EXISTS (SELECT 1 FROM check_events ce WHERE ce.payroll_item_id = pi.id AND ce.event_type = 'delivered')
-  AND EXISTS (SELECT 1 FROM check_print_runs r, jsonb_array_elements(r.manifest) e
-              WHERE r.status IN ('prepared', 'generated') AND e->>'key' = 'payroll_item:' || pi.id);
-ROLLBACK;
+The check is read-only. It opens its own `REPEATABLE READ READ ONLY` transaction, stops unless `transaction_read_only` is `on`, and rolls back. It prints counts and ids only, no names or amounts.
+
+**On a server that already runs this change** (staging, or a later re-check):
+
+```bash
+cd /opt/render/project/src/api
+PGOPTIONS='-c default_transaction_read_only=on' bin/rails payroll:line_order_rollout_check
 ```
 
-Expect `0`. If it is not zero, generate a new check package for each listed paycheck after the deploy, before marking it delivered. Printed checks are not affected: `Mark delivered` accepts a printed check without re-checking the package.
+**Before the deploy**, the server still runs the old code, which does not have the task. The check is plain SQL in one file, so pipe it from this branch into `rails runner` over the Render shell (Oregon service `srv-dce6fot6e07s73dkclig`):
 
-On 2026-12-15 production (Oregon) returned 0. Ten paychecks across five companies had rows out of id order. None had a posted employee stub or a prepared, undelivered check package. One was a printed, undelivered check in a confirmed package.
+```bash
+{ cat api/lib/payroll_line_order_rollout_check.rb
+  echo 'exit TenantScope.as_system(reason: PayrollLineOrderRolloutCheck::NAME) { PayrollLineOrderRolloutCheck.cli }'
+} | ssh srv-dce6fot6e07s73dkclig@ssh.oregon.render.com \
+  "cd /opt/render/project/src/api && PGOPTIONS='-c default_transaction_read_only=on' bin/rails runner -"
+```
+
+Before running it, print the target the same way (`bin/rails runner 'puts ActiveRecord::Base.connection.current_database'`, with the same `PGOPTIONS`) and confirm it is the production database you mean to check. The report's `database` field repeats it.
+
+It reports:
+
+| Field | Meaning |
+|---|---|
+| `ids.reordered` | Paychecks whose deductions or field entries in ctid order differ from id order |
+| `ids.ytd_dependent` | Later paychecks (same company, employee and calendar year; same-day periods by period id) whose YTD rows add up a reordered paycheck. Wider than a statement's own filters, never narrower |
+| `ids.posted_stub_payroll_item_ids` | Paychecks above with a posted employee stub that has a stored fingerprint (`items[].posted_stub_document_ids`) |
+| `ids.undelivered_check_payroll_item_ids` | Paychecks above with a check not voided, not delivered under its current check number, and printed, marked prepared or in any check package |
+| `ids.blocking` | A posted stub, or an unprinted check in a package or marked prepared |
+| `items[].recommendation` | What to do for each id |
+
+**The exit status must be 0 (`"clean": true`).** If it is 1, stop and do not deploy. Follow each blocking id's recommendation:
+
+- **Posted stub:** the lead decides before the deploy. The sweep would send that employee a correction notice for a stub whose figures did not change.
+- **Unprinted check in a package or marked prepared:** print and record it before the deploy, or plan to generate a new package for it after the deploy before marking it delivered. Then run the gate again.
+
+A printed, undelivered check is listed with "No action". It does not block.
+
+## Production result
+
+2026-12-15, Oregon production, read-only (see PR #1339 for the run): the gate was clean. Ten paychecks across five companies had rows out of id order, with twelve later same-year paychecks depending on them. None had a posted employee stub or an unprinted packaged check. One company-6 paycheck is printed but not delivered in a confirmed package; delivery short-circuits on `check_printed_at`, so it is safe.
