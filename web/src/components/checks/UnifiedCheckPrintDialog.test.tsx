@@ -191,6 +191,85 @@ describe('UnifiedCheckPrintDialog', () => {
     vi.restoreAllMocks();
   });
 
+  describe('payment release hold', () => {
+    const UNSEALED = 'This payroll was committed without a time record for its native hours. Review the native hours with an admin before releasing payment.';
+    const STALE = 'Time changed after this payroll was committed. Record an approved late-correction plan that pays the change through one later payroll before releasing payment.';
+    const heldQueue = (reason: string): CheckPrintQueueResponse => ({
+      items: [
+        { ...queue.items[0], eligible: false, disabled_reason: reason },
+        { ...queue.items[0], key: 'payroll_item:8', source_id: 8, check_number: '4102', payee: 'Bo Sample', amount: 650, eligible: false, disabled_reason: reason },
+        { ...queue.items[0], key: 'payroll_item:9', source_id: 9, check_number: '4103', payee: 'Cy Example', amount: 0, eligible: false, disabled_reason: 'Checks with no net pay cannot be printed' },
+      ],
+      meta: { ...queue.meta, total: 3, eligible: 0, unprinted: 3 },
+    });
+
+    const expectHeldButtons = (plainWords: RegExp) => {
+      const banner = screen.getByRole('alert', { name: /Printing is paused: payment is on hold for 2 paychecks/ });
+      const reason = within(banner).getByText(plainWords);
+      expect(reason.id).toBe('check-print-hold-reason');
+
+      const selectAll = screen.getByRole('button', { name: 'Select all checks (0 of 2 can print)' }) as HTMLButtonElement;
+      expect(selectAll.disabled).toBe(true);
+      expect(selectAll.title).toMatch(plainWords);
+      expect(selectAll.getAttribute('aria-describedby')).toBe('check-print-hold-reason');
+
+      const generate = screen.getByRole('button', { name: 'Generate and save package' }) as HTMLButtonElement;
+      expect(generate.disabled).toBe(true);
+      expect(generate.title).toMatch(plainWords);
+      expect(generate.getAttribute('aria-describedby')?.split(' ')).toEqual(['check-print-hold-footer', 'check-print-hold-reason']);
+      expect(document.getElementById('check-print-hold-footer')?.textContent).toMatch(/Payment is on hold, so no checks can print yet/);
+      return banner;
+    };
+
+    it('explains an unsealed payroll hold in plain words and on both disabled buttons', async () => {
+      apiMocks.printQueue.mockResolvedValue(heldQueue(UNSEALED));
+      renderDialog();
+      await screen.findByText('Bo Sample');
+      const banner = expectHeldButtons(/committed without a saved time record for its hours.*Ask an administrator to review those hours before payment is released/);
+      // The server's exact wording stays visible so nothing factual is lost.
+      expect(within(banner).getByText(`Payroll's note: ${UNSEALED}`)).toBeTruthy();
+      // The no-net-pay check keeps its own reason and does not count as held.
+      expect(screen.getAllByText('Checks with no net pay cannot be printed').length).toBeGreaterThan(0);
+    });
+
+    it('explains a time-changed-after-commit hold the same way', async () => {
+      apiMocks.printQueue.mockResolvedValue(heldQueue(STALE));
+      renderDialog();
+      await screen.findByText('Bo Sample');
+      const banner = expectHeldButtons(/changed time after this payroll was committed.*approved late-correction plan/);
+      expect(within(banner).getByText(`Payroll's note: ${STALE}`)).toBeTruthy();
+    });
+
+    it('shows an unfamiliar hold in the server words', async () => {
+      const other = 'Payroll time is no longer authorized to pay this payroll.';
+      apiMocks.printQueue.mockResolvedValue(heldQueue(other));
+      renderDialog();
+      await screen.findByText('Bo Sample');
+      const banner = expectHeldButtons(/no longer authorized/);
+      expect(within(banner).getByText(other).id).toBe('check-print-hold-reason');
+      expect(within(banner).queryByText(/Payroll's note/)).toBeNull();
+    });
+
+    it('shows no hold banner and keeps select-all and generate working for a normal pay run', async () => {
+      const user = userEvent.setup();
+      renderDialog();
+      await screen.findByText('Ada Trainer');
+      expect(screen.queryByText(/Printing is paused/)).toBeNull();
+      expect(document.getElementById('check-print-hold-reason')).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Clear selection' }));
+      const selectAll = screen.getByRole('button', { name: 'Select all checks (1)' }) as HTMLButtonElement;
+      expect(selectAll.title).toBe('');
+      expect(selectAll.hasAttribute('aria-describedby')).toBe(false);
+      await user.click(selectAll);
+      const generate = screen.getByRole('button', { name: 'Generate and save package' }) as HTMLButtonElement;
+      expect(generate.disabled).toBe(false);
+      expect(generate.hasAttribute('aria-describedby')).toBe(false);
+      expect(screen.getByText('Payroll Room Printer', { selector: 'strong' })).toBeTruthy();
+      await user.click(generate);
+      expect(apiMocks.createPrintGeneration).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('renders both saved pages compact and enlarged without another preparation', async () => {
     const user = userEvent.setup();
     apiMocks.printRuns.mockResolvedValue({ check_print_runs: [generatedRun] });
