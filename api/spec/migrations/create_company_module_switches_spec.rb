@@ -66,6 +66,7 @@ require Rails.root.join("db/migrate/20261213232849_add_timekeeping_cutoff_contro
 require Rails.root.join("db/migrate/20261214180500_create_timekeeping_leave_requests")
 require Rails.root.join("db/migrate/20261214212113_create_timekeeping_clock_rules_and_category_switches")
 require Rails.root.join("db/migrate/20261215063000_add_timekeeping_auto_approval_and_review_batches")
+require Rails.root.join("db/migrate/20261215070000_create_external_workforce_cutoff_carry")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
@@ -131,9 +132,13 @@ RSpec.describe CreateCompanyModuleSwitches do
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
         cutoff_tables = CreateTimekeepingCutoffTables.new
         cutoff_key = AddTimekeepingCutoffControlsModuleSwitchKey.new
-        # The auto-approval migration is the newest, so it comes off first and goes back last.
+        # The cutoff carry migration is the newest, so it comes off first and goes back last.
+        cutoff_carry = KioskPlainIndexMigration.wrap(CreateExternalWorkforceCutoffCarry.new)
+        cutoff_carry.suppress_messages { cutoff_carry.down }
+        # The auto-approval migration comes off next and goes back before it.
         auto_approval_batches = KioskPlainIndexMigration.wrap(AddTimekeepingAutoApprovalAndReviewBatches.new)
         auto_approval_batches.suppress_messages { auto_approval_batches.down }
+        # The clock rules migration comes off next and goes back before it.
         clock_rules = CreateTimekeepingClockRulesAndCategorySwitches.new
         clock_rules.suppress_messages { clock_rules.down }
         # The leave requests migration comes off next and goes back before it.
@@ -291,11 +296,15 @@ RSpec.describe CreateCompanyModuleSwitches do
         leave_requests.suppress_messages { leave_requests.up }
         clock_rules.suppress_messages { clock_rules.up }
         auto_approval_batches.suppress_messages { auto_approval_batches.up }
+        cutoff_carry.suppress_messages { cutoff_carry.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         cutoff_status = RlsDatabase.table_status(connection).select { |row| CreateTimekeepingCutoffTables::TABLES.map(&:to_s).include?(row.fetch("table")) }
         expect(cutoff_status.size).to eq(CreateTimekeepingCutoffTables::TABLES.size)
         expect(cutoff_status).to all(include("policy" => true))
+        carry_status = RlsDatabase.table_status(connection).select { |row| CreateExternalWorkforceCutoffCarry::RECORDS.to_s == row.fetch("table") || CreateExternalWorkforceCutoffCarry::RUNS.to_s == row.fetch("table") }
+        expect(carry_status.size).to eq(2)
+        expect(carry_status).to all(include("policy" => true))
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
           .to include("policy" => true, "enabled" => enforced, "forced" => enforced)
       ensure
