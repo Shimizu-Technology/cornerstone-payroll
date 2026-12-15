@@ -691,7 +691,8 @@ RSpec.describe "Kiosk delivery", type: :request do
         sign_in!
         intent!("arch-live")
       end
-      in_company { Timekeeping::Assignments.new.archive_site!(company: company, id: @site, authorize: auth) }
+      # archive_site! refuses sites with active kiosks; set archived directly to test defense-in-depth on in-flight grants.
+      in_company { TimekeepingSite.find(@site).update!(status: "archived", archived_at: Time.current, archived_by_user: admin) }
       at("2026-12-07 07:01") do
         expect(kiosk_post("clock/in", { action_key: "arch-live" }, attended: false)).to have_http_status(:forbidden)
         expect(response.parsed_body["code"]).to eq("site_archived")
@@ -836,7 +837,7 @@ RSpec.describe "Kiosk delivery", type: :request do
       end
     end
 
-    it "sweeps a module-off demo company, and skips practice copies and non-demo or inactive companies" do
+    it "sweeps a module-off company, and skips practice copies and inactive companies" do
       open_intent!("gate", "2026-12-07 07:00")
       in_company do
         ModuleSwitch.turn_off!(company, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, reason: "Spec pause",
@@ -853,11 +854,11 @@ RSpec.describe "Kiosk delivery", type: :request do
       expect(intent_for("skip").outcome).to be_nil
     end
 
-    it "leaves an open intent alone for a non-demo company" do
-      open_intent!("skip-live", "2026-12-07 07:00")
+    it "sweeps a real (non-demo) company's abandoned intents too" do
+      open_intent!("sweep-live", "2026-12-07 07:00")
       allow_any_instance_of(Company).to receive(:demo?).and_return(false)
       expire_grant_and_sweep!("2026-12-07 07:26")
-      expect(intent_for("skip-live").outcome).to be_nil
+      expect(intent_for("sweep-live")).to have_attributes(outcome: "unresolved", outcome_reason: "sweep")
     end
 
     it "leaves an open intent alone for a practice copy" do

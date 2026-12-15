@@ -36,7 +36,11 @@ module EmployeeEmails
         "pay_stub_corrected" => EmployeeDocuments::TaxFormNotice.pay_stub_message(brands[:badge], pay_date: Date.new(2026, 12, 4),
           app_url: "https://harborfinch.example.test"),
         "tax_form_notice" => EmployeeDocuments::TaxFormNotice.message(brands[:badge], tax_year: 2026,
-          employer: "Harbor Finch Kitchen", app_url: "https://harborfinch.example.test")
+          employer: "Harbor Finch Kitchen", app_url: "https://harborfinch.example.test"),
+        "consent_withdrawn_w2gu" => DeliveryConsents::WithdrawalConfirmation.message(brands[:badge], kind: "w2gu",
+          withdrawn_at: expires_at, app_url: "https://harborfinch.example.test"),
+        "consent_withdrawn_pay_statements" => DeliveryConsents::WithdrawalConfirmation.message(brands[:logo],
+          kind: "pay_statements", withdrawn_at: expires_at, app_url: nil)
       }
     end
 

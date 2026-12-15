@@ -68,6 +68,15 @@ export function durationShort(totalSeconds: number): string {
   return h ? t('dur.hm', { h, m }) : t('dur.m', { m });
 }
 
+/** Live ticking elapsed time: "0:01:24" or "11:00:00", updated every second while open. */
+export function durationLive(totalSeconds: number): string {
+  const sec = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
 /** "26 hours 3 minutes", "1 hour 1 minute": the check's fact is written in words (4.19, 4.20; CU2-B2). */
 export function durationWords(totalSeconds: number): string {
   const sec = Math.max(0, Math.floor(totalSeconds));

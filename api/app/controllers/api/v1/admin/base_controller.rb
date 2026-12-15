@@ -21,6 +21,11 @@ module Api
           render json: { error: error.message, code: "hours_source_conflict", hours_source_conflict: error.details }, status: :conflict
         end
 
+        # Raised inside the pay-run lock, so the transaction has rolled back.
+        rescue_from PayPeriodWorksheetDrafts::Error do |error|
+          render json: error.as_json, status: error.status
+        end
+
         before_action :require_staff_access!
         before_action :enforce_finance_context!
         before_action :enforce_finance_book_context!
@@ -31,6 +36,10 @@ module Api
         before_action :enforce_firm_ops_entitlement!, if: :firm_ops_request?
 
         private
+
+        def timekeeping_audience
+          :staff
+        end
 
         def hours_source_write
           @hours_source_write ||= begin

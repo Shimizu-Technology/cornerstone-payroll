@@ -21,13 +21,13 @@ module ExternalWorkforceHistory
     def propose_for_snapshot!(company:, snapshot:, actor: nil)
       existing = ExternalWorkforceIdentityMapping.where(company_id: company.id, source_system: snapshot.source_system)
         .index_by(&:source_worker_id)
-      refresh = !later_snapshot_finished?(company, snapshot)
+      newer_worker_ids = worker_ids_in_later_snapshots(company, snapshot)
       context = proposal_context(company)
       created = 0
       ExternalWorkforceSnapshotRecord.where(snapshot_id: snapshot.id, company_id: company.id, record_type: "worker")
         .order(:id).find_each do |record|
           if (mapping = existing[record.source_id])
-            refresh_worker_facts!(company, mapping, record.payload, actor) if refresh
+            refresh_worker_facts!(company, mapping, record.payload, actor) unless newer_worker_ids.include?(record.source_id)
             next
           end
 
@@ -203,11 +203,17 @@ module ExternalWorkforceHistory
       [ candidates, basis ]
     end
 
-    # True when a newer snapshot has already finished: an older snapshot
-    # completing late must not roll a worker's facts back.
-    def later_snapshot_finished?(company, snapshot)
-      ExternalWorkforceSnapshot.where(company_id: company.id, source_system: snapshot.source_system,
-        status: %w[completed verified]).where("id > ?", snapshot.id).exists?
+    # Source IDs of workers that a newer finished snapshot also contains. An
+    # older snapshot completing late must not roll those workers' facts back,
+    # but a newer snapshot that omits a worker says nothing about that worker,
+    # so the older snapshot's facts still apply to them.
+    def worker_ids_in_later_snapshots(company, snapshot)
+      later = ExternalWorkforceSnapshot.where(company_id: company.id, source_system: snapshot.source_system,
+        status: %w[completed verified]).where("id > ?", snapshot.id).pluck(:id)
+      return Set.new if later.empty?
+
+      ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: later, record_type: "worker")
+        .distinct.pluck(:source_id).to_set
     end
 
     # Name, email and current/former come from AIRE, not from an operator.

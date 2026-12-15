@@ -6,6 +6,7 @@ export interface KioskPinHelpWorker {
   full_name: string;
   worker_code: string;
   locked_until: string | null;
+  pin_self_set_pending?: boolean;
 }
 
 /** Time clock pauses after too many wrong PINs. Counts only, never a site or device name. */
@@ -32,7 +33,8 @@ export interface KioskPinHelp {
 
 export interface KioskPinResetResult {
   /** Shown once. Never stored or sent again. */
-  pin: string;
+  pin: string | null;
+  mode?: 'generate' | 'custom' | 'worker_self_set';
   worker: KioskPinHelpWorker;
 }
 
@@ -44,10 +46,11 @@ export function createKioskPinHelpApi(base: string) {
     getHelp: () => api.get<KioskPinHelp>(base),
     unlock: (employeeId: string) =>
       api.post<{ worker: KioskPinHelpWorker }>(`${base}/workers/${encodeURIComponent(employeeId)}/unlock`, {}),
-    reset: (employeeId: string) =>
-      api.post<KioskPinResetResult>(`${base}/workers/${encodeURIComponent(employeeId)}/reset`, {}),
+    reset: (employeeId: string, payload: { mode?: 'generate' | 'custom' | 'worker_self_set'; pin?: string } = {}) =>
+      api.post<KioskPinResetResult>(`${base}/workers/${encodeURIComponent(employeeId)}/reset`, payload),
   };
 }
 
 export const staffKioskPinHelpApi = createKioskPinHelpApi('/admin/timekeeping_kiosk_pins');
 export const supervisorKioskPinHelpApi = createKioskPinHelpApi('/supervisor/kiosk_pins');
+export const clientKioskPinHelpApi = createKioskPinHelpApi('/client/timekeeping_kiosk_pins');

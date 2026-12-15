@@ -25,6 +25,7 @@
 # prerequisites above are addressed, or uploads stay blocked.
 class ClientDocumentScanner
   class Blocked < StandardError; end
+  class TransientError < StandardError; end
   class Noop
     def initial_status = "not_scanned"
     def scan(document:, storage:) = "not_scanned"

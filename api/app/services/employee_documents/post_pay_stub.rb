@@ -76,7 +76,8 @@ module EmployeeDocuments
           company = Company.lock("FOR KEY SHARE").find(@item.company_id)
           period = PayPeriod.lock("FOR SHARE").find(@item.pay_period_id)
           period.company = company
-          @item = PayrollItem.eager_load(:employee).lock("FOR UPDATE OF payroll_items").find(@item.id)
+          @item = PayrollItem.eager_load(:employee, loan_schedule_lines: :employee_loan)
+            .where(id: @item.id).lock("FOR UPDATE OF payroll_items").to_a.first || raise(ActiveRecord::RecordNotFound)
           @item.pay_period = period
           @item.company = company
           yield period

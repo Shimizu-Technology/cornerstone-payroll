@@ -13,21 +13,36 @@ module ExternalWorkforceHistory
     # Reads and checks the whole bundle without writing anything.
     def preview(company:, reader:)
       manifest = Contract.validate_manifest!(reader.manifest)
+      build_preview(company, manifest, scan(manifest, reader))
+    end
+
+    # Reads every chunk once: record checksums for the bundle checksum, and one
+    # digest per chunk so the import can notice a file changing on disk later.
+    def scan(manifest, reader)
       triples = []
       counts = Hash.new(0)
       seen = {}
+      chunk_digests = []
       manifest.chunks.each_with_index do |declared, index|
-        Contract.validate_chunk!(reader.chunk(declared["path"]), manifest, index).each do |record|
+        records = Contract.validate_chunk!(reader.chunk(declared["path"]), manifest, index)
+        chunk_digests << Contract.chunk_digest(records)
+        records.each do |record|
           if (previous = seen[record.key])
             next if previous == record.payload_sha256
 
-            raise duplicate_conflict(record)
+            raise duplicate_conflict(record, previous)
           end
           seen[record.key] = record.payload_sha256
           triples << [ record.record_type, record.source_id, record.payload_sha256 ]
           counts[record.record_type] += 1
         end
       end
+      { triples: triples, counts: counts, chunk_digests: chunk_digests }
+    end
+
+    def build_preview(company, manifest, scanned)
+      triples = scanned.fetch(:triples)
+      counts = scanned.fetch(:counts)
       computed = Contract.bundle_sha256(triples)
       existing = ExternalWorkforceSnapshot.find_by(company_id: company.id, source_system: manifest.source_system,
         snapshot_key: manifest.snapshot_key)
@@ -90,7 +105,12 @@ module ExternalWorkforceHistory
     # Adds one chunk's records. A record already stored with the same bytes is
     # kept as is; different bytes for the same type and source ID stop the
     # import and mark the snapshot failed.
-    def ingest_chunk!(company:, snapshot:, records:, authorize:)
+    #
+    # expected_digest (the chunk's digest from the verified preview) is checked
+    # before any record is stored, so a chunk file that changed on disk after
+    # the preview is refused whole.
+    def ingest_chunk!(company:, snapshot:, records:, authorize:, expected_digest: nil)
+      verify_chunk_digest!(records, expected_digest)
       records = dedupe!(records)
       result = Gate.with_locked_company(company, authorize: authorize) do |locked_company, _actor|
         locked = ExternalWorkforceSnapshot.lock.find_by!(id: snapshot.id, company_id: locked_company.id)
@@ -171,7 +191,8 @@ module ExternalWorkforceHistory
     # after the snapshot starts marks it failed for a later retry.
     def import!(company:, reader:, authorize:)
       manifest = Contract.validate_manifest!(reader.manifest)
-      check_bundle!(preview(company: company, reader: reader))
+      scanned = scan(manifest, reader)
+      check_bundle!(build_preview(company, manifest, scanned))
       snapshot, state = begin!(company: company, manifest: manifest, authorize: authorize)
       return summary(snapshot, state, inserted: 0, already_present: 0, proposed_mappings: 0) if state == :already_finished
 
@@ -180,7 +201,8 @@ module ExternalWorkforceHistory
       begin
         manifest.chunks.each_with_index do |declared, index|
           records = Contract.validate_chunk!(reader.chunk(declared["path"]), manifest, index)
-          counts = ingest_chunk!(company: company, snapshot: snapshot, records: records, authorize: authorize)
+          counts = ingest_chunk!(company: company, snapshot: snapshot, records: records, authorize: authorize,
+            expected_digest: scanned.fetch(:chunk_digests)[index])
           inserted += counts[:inserted]
           already_present += counts[:already_present]
         end
@@ -225,6 +247,19 @@ module ExternalWorkforceHistory
 
     private
 
+    def verify_chunk_digest!(records, expected_digest)
+      return if expected_digest.nil?
+
+      actual = Contract.chunk_digest(records)
+      return if ActiveSupport::SecurityUtils.secure_compare(actual, expected_digest)
+
+      chunk_index = records.first&.chunk_index
+      raise Error.new("chunk_changed",
+        "A chunk file changed after the bundle was checked#{chunk_index ? " (chunk #{chunk_index})" : ''}. None of its records were stored. " \
+        "Restore the original bundle and run the same import again.",
+        status: :conflict, details: { chunk_index: chunk_index, expected_chunk_sha256: expected_digest, offered_chunk_sha256: actual })
+    end
+
     def check_bundle!(preview)
       return if preview[:bundle_matches]
 
@@ -239,7 +274,7 @@ module ExternalWorkforceHistory
       by_key = {}
       records.each do |record|
         if (previous = by_key[record.key])
-          raise duplicate_conflict(record) unless previous.payload_sha256 == record.payload_sha256
+          raise duplicate_conflict(record, previous.payload_sha256) unless previous.payload_sha256 == record.payload_sha256
 
           next
         end
@@ -248,9 +283,13 @@ module ExternalWorkforceHistory
       by_key.values
     end
 
-    def duplicate_conflict(record)
+    # The same (record_type, source_id) twice in one bundle with different
+    # bytes: both checksums are reported, like a conflict with stored evidence.
+    def duplicate_conflict(record, first_payload_sha256)
       Error.new("payload_conflict", "#{record.record_type} #{record.source_id} appears twice in the bundle with different bytes.",
-        status: :conflict, details: { conflicts: [ { record_type: record.record_type, source_id: record.source_id } ] })
+        status: :conflict,
+        details: { conflicts: [ { record_type: record.record_type, source_id: record.source_id,
+                                  stored_payload_sha256: first_payload_sha256, offered_payload_sha256: record.payload_sha256 } ] })
     end
 
     def existing_checksums(snapshot, records)

@@ -228,7 +228,7 @@ RSpec.describe "Timekeeping kiosk RLS isolation", :rls, type: :model do
     expect { TimekeepingKioskDevice.where(renewal_7d_reminded_at: nil).limit(1).load }
       .to raise_error(TenantScope::MissingContextError, /timekeeping_kiosk_devices/)
 
-    travel_to(23.days.from_now + 1.minute) do
+    travel_to((Timekeeping::Kiosk::DEFAULT_DEVICE_TTL_DAYS - 7).days.from_now + 1.minute) do
       expect(TenantScope.current).to be_nil
       TimekeepingKioskRenewalReminderJob.perform_now
     end

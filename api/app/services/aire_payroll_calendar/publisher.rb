@@ -54,6 +54,8 @@ module AirePayrollCalendar
         # rolls back only this attempt and the retry runs on a usable connection.
         PayPeriod.transaction(requires_new: true) do
           @pay_period.lock!
+          # Retired history is reference evidence for a period, never its live run.
+          raise Error, "Retired payroll history can't be published to time tracking. Publish the period's live pay run instead." if @pay_period.retired_history?
           @source.lock!
           unless @integration_authorized || StaffRolePolicy.allowed?(@actor, :manage_client_configuration, company: @pay_period.company)
             raise Error, "Client configuration access required"

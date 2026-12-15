@@ -3707,7 +3707,7 @@ export function Form941GuPanel() {
             </CardHeader>
             <CardContent>
               <div className="space-y-4">
-                <div className="rounded-md border overflow-hidden">
+                <div className="rounded-md border overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="bg-neutral-50 border-b">
@@ -3828,7 +3828,7 @@ export function Form941GuPanel() {
                 {report.monthly_liability && report.monthly_liability.length > 0 && (
                   <div className="mt-4">
                     <h4 className="text-sm font-medium text-neutral-700 mb-2">Monthly Wage-base Reference</h4>
-                    <div className="rounded-md border overflow-hidden">
+                    <div className="rounded-md border overflow-x-auto">
                       <table className="w-full text-sm">
                         <thead>
                           <tr className="bg-neutral-50 border-b">
@@ -4634,7 +4634,7 @@ function ReportsContent() {
             {hasCapability('manage_client_administration') && (
               <Link to="/reports/overrides"
                 className="mt-6 flex min-h-12 items-center justify-between gap-3 rounded-xl border border-primary-200 bg-white px-4 py-3 text-sm font-semibold text-primary-800 hover:border-primary-300">
-                <span>Overrides<span className="block text-xs font-normal text-neutral-600">Review exceptions and approvals across your clients.</span></span>
+                <span>Exceptions &amp; approvals<span className="block text-xs font-normal text-neutral-600">Warnings someone overrode and exceptions they approved across your clients, for the dates you choose.</span></span>
                 <span aria-hidden="true">→</span>
               </Link>
             )}

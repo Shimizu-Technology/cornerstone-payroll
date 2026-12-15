@@ -1,10 +1,11 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261208070000_add_timekeeping_auto_approval_and_review_batches")
+require Rails.root.join("db/migrate/20261215063000_add_timekeeping_auto_approval_and_review_batches")
 
 RSpec.describe AddTimekeepingAutoApprovalAndReviewBatches do
-  let(:migration) { described_class.new }
+  # CONCURRENTLY cannot run inside the example's transaction.
+  let(:migration) { KioskPlainIndexMigration.wrap(described_class.new) }
 
   def intact?(connection)
     connection.table_exists?(:timekeeping_review_batches) &&

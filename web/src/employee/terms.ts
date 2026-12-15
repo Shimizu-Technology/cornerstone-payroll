@@ -1,26 +1,39 @@
 import { useEffect, useState } from 'react';
 import { API_BASE_URL } from './config';
+import { parseEmployeeTerms, type EmployeeTerms } from './contracts';
 
-export interface EmployeeTerms {
-  version: string;
-  title: string;
-  termsUrl: string;
-  privacyUrl: string;
-}
-
-function safeDocumentUrl(value: unknown): value is string {
-  return typeof value === 'string' && !/[\\\s]/.test(value) && /^(https:\/\/[^/]+|\/[^/])/.test(value);
-}
+export type { EmployeeTerms };
 
 export async function fetchEmployeeTerms(baseUrl: string, signal?: AbortSignal): Promise<EmployeeTerms | null> {
   const response = await fetch(`${baseUrl.replace(/\/+$/, '')}/public/employee_terms`, {
     signal, cache: 'no-store', credentials: 'omit', redirect: 'error',
   });
   if (!response.ok) return null;
-  const terms = await response.json();
-  if (!terms || typeof terms.version !== 'string' || !terms.version || typeof terms.title !== 'string' ||
-      !safeDocumentUrl(terms.terms_url) || !safeDocumentUrl(terms.privacy_url)) return null;
-  return { version: terms.version, title: terms.title, termsUrl: terms.terms_url, privacyUrl: terms.privacy_url };
+  return parseEmployeeTerms(await response.json());
+}
+
+export type LegalDocumentKind = 'terms' | 'privacy';
+
+export interface LegalDocument {
+  kind: LegalDocumentKind;
+  version: string;
+  title: string;
+  body: string;
+  effectiveDate: string;
+}
+
+/** A published Terms or Privacy Notice version's wording (/legal/:kind/:version). */
+export async function fetchLegalDocument(baseUrl: string, kind: LegalDocumentKind, versionNumber: string, signal?: AbortSignal): Promise<LegalDocument | null> {
+  if (!/^[1-9]\d{0,5}$/.test(versionNumber)) return null;
+  const response = await fetch(`${baseUrl.replace(/\/+$/, '')}/public/employee_terms/${kind}/${versionNumber}`, {
+    signal, cache: 'no-store', credentials: 'omit', redirect: 'error',
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error('legal_document_unavailable');
+  const body = await response.json() as Record<string, unknown> | null;
+  if (!body || typeof body.title !== 'string' || typeof body.body !== 'string' || typeof body.version !== 'string' ||
+      typeof body.effective_date !== 'string') return null;
+  return { kind, version: body.version, title: body.title, body: body.body, effectiveDate: body.effective_date };
 }
 
 export function useEmployeeTerms() {

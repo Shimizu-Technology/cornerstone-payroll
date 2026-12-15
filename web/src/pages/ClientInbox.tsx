@@ -12,6 +12,8 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { clientInboxApi, formatHrTaskDueDate, HR_DUE_WINDOW_LABEL, mergeInboxRows, type HrTaskQueueItem, type InboxCounts, type InboxRow, type RunBoardRow } from '@/services/clientInbox';
 import { RemittanceQueueLink } from '@/components/payroll/RemittanceQueueLink';
+import { NextPayPeriodReadiness } from '@/components/payroll/NextPayPeriodReadiness';
+import type { PayPeriodReadinessAlert } from '@/services/clientInbox';
 import { appScroller, onAppScroll } from '@/lib/app-scroll';
 
 const labels = {
@@ -241,6 +243,12 @@ export function ClientInbox(): ReactElement {
     navigate(`${pathname}?${target}`);
   };
 
+  const openReadiness = (alert: PayPeriodReadinessAlert, path: string): void => {
+    if (!switchCompany(alert.company_id)) return;
+    scrollPositions.set(scrollKey, getScroll().scrollTop);
+    navigate(path);
+  };
+
   const open = (row: InboxRow): void => {
     if (row.kind === 'hr_task' && row.employee_id) {
       openHrTask(row.company_id, row.employee_id);
@@ -277,8 +285,9 @@ export function ClientInbox(): ReactElement {
   };
 
   return <div ref={container}>
-    <Header contextLabel="Workspace" contextValue="All accessible clients" title="Client Inbox" description="Portal work across your accessible clients. Choose an item to enter that client." actions={<RemittanceQueueLink />} />
+    <Header contextLabel="Workspace" contextValue="All accessible clients" title="Inbox" description="Portal work across your accessible clients. Choose an item to enter that client." actions={<RemittanceQueueLink />} />
     <div className="space-y-5 p-4 sm:p-6 lg:p-8">
+      <NextPayPeriodReadiness showCompany onNavigate={openReadiness} />
       {(hrTasksAvailable || runBoardAvailable) && (
         <div role="tablist" aria-label="Inbox views" data-scroll-row className="flex w-fit max-w-full flex-nowrap overflow-x-auto rounded-xl border border-neutral-200 bg-neutral-100 p-1">
           <button

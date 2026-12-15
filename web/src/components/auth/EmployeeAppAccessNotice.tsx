@@ -1,28 +1,14 @@
-import { useState, type ReactElement } from 'react';
-import { useNavigate } from 'react-router';
+import type { ReactElement } from 'react';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
 import { safeExternalUrl } from '@/lib/safe-url';
+import { useSignOutToLogin } from '@/hooks/useSignOutToLogin';
 
 export function EmployeeAppAccessNotice(): ReactElement {
-  const { user, signOut } = useAuth();
-  const navigate = useNavigate();
-  const [working, setWorking] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const { user } = useAuth();
+  const leave = useSignOutToLogin();
   const employeeAppUrl = safeExternalUrl(user?.employee_app_url);
   const timeEntryUrl = safeExternalUrl(user?.time_entry_url);
-
-  async function leave(): Promise<void> {
-    setWorking(true);
-    setFailed(false);
-    try {
-      await signOut({ redirectUrl: '/login' });
-      navigate('/login', { replace: true });
-    } catch {
-      setFailed(true);
-      setWorking(false);
-    }
-  }
 
   return (
     <main className="grid min-h-dvh place-items-center bg-neutral-50 px-4 py-10">
@@ -40,9 +26,8 @@ export function EmployeeAppAccessNotice(): ReactElement {
           <p className="text-neutral-700">Open the employee app link from your employer to see your pay.</p>
         )}
         <div>
-          <Button type="button" variant="outline" loading={working} onClick={() => { void leave(); }}>Sign out</Button>
+          <Button type="button" variant="outline" onClick={() => { void leave(); }}>Sign out</Button>
         </div>
-        {failed && <p role="alert" className="text-sm text-danger-700">Couldn't sign you out. Try again.</p>}
       </div>
     </main>
   );

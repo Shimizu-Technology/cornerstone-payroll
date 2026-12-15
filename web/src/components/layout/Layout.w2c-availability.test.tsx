@@ -104,17 +104,17 @@ describe('Layout W-2c availability deduplication', () => {
 
     // Initial load: both Sidebar and mounted-while-closed CommandPalette share Layout's single fetch.
     await waitFor(() => {
-      expect(screen.getByRole('link', { name: 'W-2c Corrections' })).toBeTruthy();
+      expect(screen.getByRole('link', { name: 'W-2c corrections' })).toBeTruthy();
     });
     expect(listW2cMock).toHaveBeenCalledTimes(1);
     expect(listW2cMock).toHaveBeenLastCalledWith(7, expect.any(AbortSignal));
 
     // Opening ⌘K does not trigger another fetch, and shows W-2c Corrections from the shared result.
     fireEvent.keyDown(document, { key: 'k', code: 'KeyK', metaKey: true });
-    const dialog = await screen.findByRole('dialog', { name: 'Command palette' });
-    const input = within(dialog).getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
-    await user.type(input, 'W-2c Corrections');
-    expect(within(dialog).getByRole('button', { name: /^W-2c Corrections/ })).toBeTruthy();
+    const dialog = await screen.findByRole('dialog', { name: 'Find a page or client' });
+    const input = within(dialog).getByRole('textbox', { name: 'Find a page or client' });
+    await user.type(input, 'W-2c corrections');
+    expect(within(dialog).getByRole('button', { name: /^W-2c corrections/ })).toBeTruthy();
     expect(listW2cMock).toHaveBeenCalledTimes(1);
 
     // Close ⌘K and open mobile navigation drawer: still only 1 request for company 7.
@@ -132,7 +132,7 @@ describe('Layout W-2c availability deduplication', () => {
     });
     expect(listW2cMock).toHaveBeenLastCalledWith(8, expect.any(AbortSignal));
     await waitFor(() => {
-      expect(screen.queryByRole('link', { name: 'W-2c Corrections' })).toBeNull();
+      expect(screen.queryByRole('link', { name: 'W-2c corrections' })).toBeNull();
     });
   });
 });

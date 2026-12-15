@@ -1,5 +1,5 @@
 import { formatDateRange } from '@/lib/display-date';
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { payRunPath } from '@/lib/routes';
@@ -45,6 +45,7 @@ function todayIsoDate(): string {
 export function EmployeeStatusTransitionDialog({ employee, mode, open, onOpenChange, onCompleted, defaultEffectiveDate, canTerminate = true }: Props) {
   const initialEffectiveDate = defaultEffectiveDate && defaultEffectiveDate < todayIsoDate() ? defaultEffectiveDate : todayIsoDate();
   const [effectiveDate, setEffectiveDate] = useState(initialEffectiveDate);
+  const { notify } = useFeedback();
   const [lastWorkedOn, setLastWorkedOn] = useState('');
   const [reasonCategory, setReasonCategory] = useState<EmployeeTerminationInput['reason_category']>();
   const [internalNotes, setInternalNotes] = useState('');
@@ -121,6 +122,7 @@ export function EmployeeStatusTransitionDialog({ employee, mode, open, onOpenCha
             internal_notes: internalNotes.trim() || undefined,
           });
       onCompleted(response.data);
+      notify({ tone: 'success', message: `${employee.first_name} ${employee.last_name} ${{ deactivate: 'marked inactive', terminate: 'terminated', reactivate: 'reactivated' }[mode] ?? 'updated'}.` });
       onOpenChange(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : `Unable to ${mode} this ${workerLabel}`);

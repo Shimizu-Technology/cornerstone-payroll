@@ -21,7 +21,8 @@ module EmployeeLinkHelpers
           record.status = "draft"
           record.terms_url = "/terms"
           record.privacy_url = "/privacy"
-          record.published_at = Time.current
+          # Older than any version a spec adds: the latest in effect is current.
+          record.published_at = 1.week.ago
         end
       end
       verifier = ClerkTokenVerifier.new(

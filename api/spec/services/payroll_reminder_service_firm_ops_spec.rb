@@ -222,12 +222,12 @@ RSpec.describe PayrollReminderService do
       )
     end
 
-    it "finds weekly cycles with a 31-day payday exception beyond Catalog's 4-week history" do
+    it "finds unanchored weekly cycles with a 31-day payday exception beyond Catalog's 4-week history" do
       turn_on_firm_ops!
       super_admin = create(:user, company: company, organization: company.organization, role: "super_admin")
       company.update!(pay_frequency: "weekly")
       create(:company_pay_schedule, company: company, frequency: "weekly", period_rule: "weekly",
-        period_start_weekday: 1, period_anchor_date: Date.new(2026, 11, 2),
+        period_start_weekday: 1, period_anchor_date: nil,
         pay_date_rule: "days_after_period_end", pay_date_offset_days: 31,
         payday_exception_reason: "Approved 31-day payroll funding window",
         client_files_due_days_before_payday: 0, client_approval_due_days_before_payday: 0,

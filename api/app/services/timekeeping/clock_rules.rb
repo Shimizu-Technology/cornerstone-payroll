@@ -18,8 +18,9 @@ module Timekeeping
   #   informational. It never changes pay or overtime.
   #
   # The kiosk follows the scheduled clocking rules once either is set.
-  # Everything here sits behind Phone clock, which only a demo company can
-  # switch on.
+  # Everything here is demo-only (available?) until Phase 3 acceptance, even
+  # where Phone clock is open for a real company: there, no rule is enforced
+  # and no alert or category switch is shown, whatever rows exist.
   module ClockRules
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
 
@@ -51,7 +52,23 @@ module Timekeeping
 
     module_function
 
+    # Dark gate (#875), like Timekeeping::LeaveRequests.available?: a live
+    # demo company, not a practice copy, with the phone clock switch open.
+    def available?(company)
+      demo_gate?(company) && ModuleSwitch.on?(company, SWITCH_KEY)
+    end
+
+    # The demo-only half of the gate, for features (like reversible review
+    # batches, p3.09) that read the switch through their own locked path.
+    def demo_gate?(company)
+      company.is_a?(Company) && company.demo? && company.active? && company.operating? && !company.practice_copy?
+    end
+
+    # The rules in force. Off (DEFAULT) wherever the feature isn't available,
+    # so a saved row never changes how a real company clocks.
     def for(company)
+      return DEFAULT unless available?(company)
+
       row = TimekeepingClockRule.includes(:updated_by_user).find_by(company_id: company.id)
       row ? value_of(row) : DEFAULT
     end
@@ -108,8 +125,9 @@ module Timekeeping
 
     # Saves clock rules at once. `expected_lock_version` is the version the
     # editor loaded (0 before the first save), so two people editing at the
-    # same time can't silently overwrite each other.
-    def update!(company:, actor:, params:)
+    # same time can't silently overwrite each other. `authorize` re-checks the
+    # caller's write access on the locked company and returns the fresh actor.
+    def update!(company:, actor:, params:, authorize: ->(_locked_company) { actor })
       early = parse_minutes(params, "early_clock_in_minutes", min: 0, max: TimekeepingClockRule::MAX_EARLY_MINUTES,
         message: "Enter an early clock-in window from 0 to #{TimekeepingClockRule::MAX_EARLY_MINUTES} minutes, or leave it blank.")
       required = parse_boolean(params, "schedule_required", message: "Choose whether a scheduled shift is required to clock in.")
@@ -132,6 +150,7 @@ module Timekeeping
         CompanyFeatures.without_cache do
           locked_company = Timekeeping::TimeOnly.lock_company!(company)
           require_phone_clock!(locked_company)
+          fresh_actor = authorize.call(locked_company)
 
           existing = TimekeepingClockRule.find_by(company_id: locked_company.id)
           auto_approve = auto_approve_provided ? parsed_auto_approve : (existing&.auto_approve_ordinary_shifts || DEFAULT.auto_approve_ordinary_shifts)
@@ -176,14 +195,14 @@ module Timekeeping
             weekly_alert_minutes: weekly,
             auto_approve_ordinary_shifts: auto_approve,
             auto_approve_max_minutes: auto_max,
-            updated_by_user: actor
+            updated_by_user: fresh_actor
           )
           after = snapshot(row)
           if before != after
             # lock_version is Rails' optimistic lock column, so save! bumps it.
             row.save!
             AuditLog.record!(
-              user: actor,
+              user: fresh_actor,
               organization_id: locked_company.organization_id,
               company_id: locked_company.id,
               action: "timekeeping_clock_rules#update",
@@ -198,7 +217,7 @@ module Timekeeping
     end
 
     def require_phone_clock!(company)
-      raise ModuleSwitch::Off, "This module is off" unless ModuleSwitch.on?(company, SWITCH_KEY)
+      raise ModuleSwitch::Off, "Clock rules are off for this company" unless available?(company)
     end
 
     def lock_row!(company)

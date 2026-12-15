@@ -4,9 +4,8 @@ import { Banknote, Briefcase, Building2, CircleHelp, ClipboardCheck, FileText, H
 import { useBrand, useEmployeeSession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { useSignOut } from './hooks';
-import { SECURITY_PATH } from './security';
 import { NO_DESTINATIONS, type WorkspaceDestinations } from './time-only-contracts';
-import { TIME_ONLY_PATH } from './time-only';
+import { SECURITY_PATH, TIME_ONLY_PATH } from './routing';
 import { useOnline } from './useOnline';
 import { BrandMark, DemoPill } from './ui';
 import { ViewOnlyBanner, type ViewOnlyGrant } from './ViewOnlyBanner';
@@ -201,10 +200,10 @@ export function EmployeeShell({ viewAs, showNav = true, children }: EmployeeShel
   const online = useOnline();
   const { switchFailure, state, isViewOnly } = useEmployeeSession();
   const signOut = useSignOut();
-  const supervisorWorkspaceUrl = !isViewOnly && state.status === 'ready' ? state.info.supervisorWorkspaceUrl : undefined;
-  const top = useRef<HTMLDivElement>(null);
   const destinations = useWorkspaceDestinations();
   const hasSwitch = destinations.timeOnlyGrants.length > 0 || Boolean(destinations.staffConsoleUrl);
+  const supervisorWorkspaceUrl = !isViewOnly && state.status === 'ready' ? state.info.supervisorWorkspaceUrl : undefined;
+  const top = useRef<HTMLDivElement>(null);
 
   // The banner and status bars change the sticky top's height; anchor jumps land below it.
   useEffect(() => {

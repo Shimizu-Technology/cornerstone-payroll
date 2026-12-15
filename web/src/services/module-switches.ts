@@ -21,6 +21,8 @@ export interface CompanyModule {
   parent_on: boolean;
   required_checks: Record<string, string>;
   activation_blocker: string | null;
+  /** Shown in the switch-on form without blocking it (certified payroll's pay schedule alignment). */
+  activation_warnings?: string[];
   /** Shown for a key whose behaviour arrives in a later update. */
   note?: string | null;
   /** Turning it on needs the admin's fresh second factor (useStepUpRequest). */

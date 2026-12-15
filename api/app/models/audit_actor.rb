@@ -1,13 +1,14 @@
 # frozen_string_literal: true
 
 class AuditActor < Data.define(:type, :id, :name, :email, :role)
-  TYPES = %w[staff_user client_user employee operator source_system source_worker kiosk system_job].freeze
+  TYPES = %w[staff_user client_user employee tax_client operator source_system source_worker kiosk system_job].freeze
 
   def self.for_user(user)
     type = case user.role
     # A time supervisor works for the employer, not the firm (#874).
     when "client", "time_supervisor" then "client_user"
     when "employee", "portal_employee" then "employee"
+    when "tax_client" then "tax_client"
     else "staff_user"
     end
     new(type: type, id: user.id.to_s, name: user.name,

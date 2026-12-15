@@ -3,19 +3,23 @@
 module Timekeeping
   # A company's timekeeping policy (p1.08 B5, defaults-policy-research-memo
   # 3). A company without a row reads the researched defaults, and reading
-  # never writes one. Rules read the setting at the break end or clock-out they
+  # never writes one. The meal minimum is captured at break start. Other rules
+  # read the setting at the break end or clock-out they
   # are evaluating and record the threshold they used, so a later change never
   # rewrites history (memo 3.4).
   module PolicySettings
-    # The English worker wording Dafne confirms (memo 5.2). A changed string is
-    # a new revision and needs a new confirmation.
-    KIOSK_WORDING_REVISION = "revision-5"
+    # Revision 6 updates the kiosk lunch-relief question to complete relief from
+    # duty (29 CFR § 785.19). Prior revision-5 approvals require re-approval.
+    KIOSK_WORDING_REVISION = "revision-6"
     # Real companies can't turn on the kiosk or phone clock until a staff
     # member records the client's wording confirmation (memo 5.2, 6).
     KIOSK_WORDING_APPROVAL_BLOCKER =
       "Record the client's approval of the time clock rules and worker wording in Timekeeping policy before turning on Phone clock."
 
+    BREAK_FIELDS = %w[rest_break_minutes minimum_unpaid_meal_minutes break_types].freeze
     UNITS = {
+      "rest_break_minutes" => "minutes",
+      "minimum_unpaid_meal_minutes" => "minutes",
       "long_meal_threshold_minutes" => "minutes",
       "long_rest_threshold_minutes" => "minutes",
       "stale_shift_hours" => "hours",
@@ -41,6 +45,18 @@ module Timekeeping
       :version, :persisted, :kiosk_wording_approved_at, :kiosk_wording_approved_by_user_id,
       :kiosk_wording_approved_revision, :kiosk_wording_approval_note, :updated_by_user_id, :updated_at
     ) do
+      def minimum_unpaid_meal_seconds
+        minimum_unpaid_meal_minutes * 60
+      end
+
+      def break_configuration(types)
+        {
+          "break_types" => types,
+          "rest_break_minutes" => rest_break_minutes,
+          "minimum_unpaid_meal_minutes" => minimum_unpaid_meal_minutes
+        }
+      end
+
       # The long-break limit for a break type (memo 3.3). Meals share one.
       def break_limit_seconds(break_type)
         minutes = {
@@ -74,6 +90,30 @@ module Timekeeping
       company_id = company.is_a?(Company) ? company.id : company
       row = TimekeepingPolicySetting.find_by(company_id: company_id)
       row ? value_of(row) : default
+    end
+
+    def break_types_for(company)
+      TimekeepingKioskSetting.where(company_id: company.id).pick(:break_types) || TimekeepingKioskSetting::BREAK_TYPES
+    end
+
+    # The client portal can supply its own locked-company authorizer and expose
+    # only these fields, without returning staff notes or approval identities.
+    def break_settings(company)
+      policy = self.for(company)
+      policy.break_configuration(break_types_for(company)).merge(
+        "long_rest_threshold_minutes" => policy.long_rest_threshold_minutes,
+        "long_meal_threshold_minutes" => policy.long_meal_threshold_minutes,
+        "version" => policy.version
+      )
+    end
+
+    def update_break_settings!(company:, attributes:, expected_version:, authorize:)
+      unless attributes.is_a?(Hash) && (attributes.keys.map(&:to_s) - BREAK_FIELDS).empty?
+        raise Error.new("invalid_policy_settings", "Send only break settings.")
+      end
+
+      update!(company: company, attributes: attributes, expected_version: expected_version, authorize: authorize)
+      break_settings(company)
     end
 
     def default
@@ -110,16 +150,25 @@ module Timekeeping
     # entry, old and new, in the same transaction.
     def update!(company:, attributes:, expected_version:, actor: nil, authorize: nil)
       changes = normalize_attributes!(attributes)
+      types = changes.delete("break_types")
       expected = parse_version!(expected_version)
 
       with_locked_row(company, actor: actor, authorize: authorize) do |locked_company, row, acting|
         assert_version!(row, expected)
         before = row ? value_of(row).settings : TimekeepingPolicySetting::DEFAULTS.dup
+        if types
+          KioskLockout.acquire!(locked_company.id)
+          before["break_types"] = break_types_for(locked_company)
+          changes["break_types"] = types
+        end
         changed = changes.reject { |field, value| before[field] == value }
         next payload(row ? value_of(row) : default, company: locked_company) if changed.empty?
 
         row ||= TimekeepingPolicySetting.new(company: locked_company)
-        row.assign_attributes(changed.merge("updated_by_user" => acting, "version" => expected + 1))
+        if changed.key?("break_types")
+          KioskSettings.lock!(locked_company).update!(break_types: types, updated_by_user: acting)
+        end
+        row.assign_attributes(changed.except("break_types").merge("updated_by_user" => acting, "version" => expected + 1))
         save_row!(row)
 
         AuditLog.record!(
@@ -131,7 +180,7 @@ module Timekeeping
           record_id: row.id,
           event_category: "configuration",
           metadata: {
-            changes: changed.keys.index_with { |field| { "from" => before[field], "to" => row.public_send(field) } },
+            changes: changed.keys.index_with { |field| { "from" => before[field], "to" => changed[field] } },
             version_from: expected,
             version_to: row.version
           }
@@ -143,7 +192,7 @@ module Timekeeping
     # Records, or with approved: false withdraws, the client's confirmation
     # of the defaults and worker wording (memo 5.2). Real companies need it
     # before the kiosk or phone clock is turned on; demo companies don't.
-    def record_wording_approval!(company:, expected_version:, note: nil, approved: true, actor: nil, authorize: nil)
+    def record_wording_approval!(company:, expected_version:, expected_wording_revision: nil, note: nil, approved: true, actor: nil, authorize: nil)
       clean_note = normalize_note!(note)
       expected = parse_version!(expected_version)
       unless [ true, false ].include?(approved)
@@ -152,6 +201,7 @@ module Timekeeping
 
       with_locked_row(company, actor: actor, authorize: authorize) do |locked_company, row, acting|
         assert_version!(row, expected)
+        assert_wording_revision!(expected_wording_revision) if approved
         # A superseded revision's approval can be withdrawn too.
         if !approved && !row&.kiosk_wording_approved?
           raise Error.new("wording_not_approved", "There is no recorded approval to withdraw.")
@@ -267,6 +317,16 @@ module Timekeeping
       raise conflict_error unless (row&.version || 1) == expected
     end
 
+    def assert_wording_revision!(expected_revision)
+      return if expected_revision.is_a?(String) && expected_revision.strip == KIOSK_WORDING_REVISION
+
+      raise Error.new(
+        "wording_revision_changed",
+        "The time clock wording changed before your approval was saved. Reload the timekeeping policy, confirm the current wording with the client, and try again.",
+        status: :conflict
+      )
+    end
+
     def conflict_error
       Error.new("policy_settings_conflict", "Someone else changed the timekeeping policy. Reload it and try again.",
         status: :conflict)
@@ -277,6 +337,15 @@ module Timekeeping
     # insert is rescued (never the audit write after it).
     def save_row!(row)
       return save_or_conflict!(row) if row.valid?
+
+      if row.errors[:minimum_unpaid_meal_minutes].any?
+        range = TimekeepingPolicySetting::BOUNDS.fetch("minimum_unpaid_meal_minutes")
+        threshold = row.long_meal_threshold_minutes
+        threshold_range = TimekeepingPolicySetting::BOUNDS.fetch("long_meal_threshold_minutes")
+        ceiling = threshold_range.cover?(threshold) ? [ range.max, threshold ].min : range.max
+        row.errors.delete(:minimum_unpaid_meal_minutes)
+        row.errors.add(:minimum_unpaid_meal_minutes, "must be between #{range.min} and #{ceiling} minutes.")
+      end
 
       raise Error.new(
         row.errors.added?(:long_break_pay_policy, TimekeepingPolicySetting::UNPAID_UNTIL_REVIEWED_UNAVAILABLE) ? "long_break_pay_policy_unavailable" : "invalid_policy_settings",
@@ -297,12 +366,17 @@ module Timekeeping
       end
 
       attributes = attributes.transform_keys(&:to_s)
-      unknown = attributes.keys - TimekeepingPolicySetting::SETTING_FIELDS
+      unknown = attributes.keys - TimekeepingPolicySetting::SETTING_FIELDS - [ "break_types" ]
       if unknown.any?
         raise Error.new("unknown_policy_setting", "These aren't timekeeping policy settings: #{unknown.sort.join(', ')}.")
       end
 
       attributes.each do |field, value|
+        if field == "break_types"
+          next if value.is_a?(Array) && value.uniq == value && (value - TimekeepingBreak::BREAK_TYPES).empty?
+
+          raise Error.new("invalid_break_types", "Choose each offered break type at most once.")
+        end
         valid_type = STRING_FIELDS.include?(field) ? value.is_a?(String) : value.is_a?(Integer)
         next if valid_type
 

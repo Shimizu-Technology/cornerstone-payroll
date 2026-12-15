@@ -71,7 +71,7 @@ module TimekeepingLeaveReviewActions
   end
 
   def require_leave_module_enabled!
-    return if ModuleSwitch.on?(current_company, Timekeeping::LeaveRequests::SWITCH_KEY)
+    return if Timekeeping::LeaveRequests.available?(current_company)
 
     render_leave_module_switched_off
   end
@@ -83,7 +83,7 @@ module TimekeepingLeaveReviewActions
   end
 
   def render_leave_module_switched_off
-    render json: { code: "module_switched_off", error: "Phone clock is switched off for this company." }, status: :not_found
+    render json: { code: "module_switched_off", error: "Leave requests aren't available for this company." }, status: :not_found
   end
 
   def render_leave_error(error)

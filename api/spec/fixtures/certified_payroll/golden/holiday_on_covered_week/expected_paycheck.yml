@@ -1,0 +1,11 @@
+# Hand-computed in expected_workings.md (CALCULATION_DESIGN.md §7.13).
+A:
+  gross_pay: "839.36"
+  hours_worked: "40.00"
+  overtime_hours: "0.00"
+  earnings:
+    - [regular, "PROJ-A Carpenter (Form Work Only)", "32.00", "17.4800", "559.36"]
+    - [regular, "Private work", "8.00", "15.0000", "120.00"]
+    - [holiday, "Holiday Pay", "8.00", "15.0000", "120.00"]
+    - [prevailing_wage_cash_fringe, "PROJ-A Carpenter (Form Work Only) cash fringe", "32.00", "1.2500", "40.00"]
+  approval: allowed

@@ -3,12 +3,14 @@ import { controlClassName, FIELD_LABEL } from './field-styles';
 
 export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   label?: string;
+  /** Full name shown on hover when the visible label is abbreviated. */
+  labelTitle?: string;
   error?: string;
   helperText?: string;
 }
 
 const Input = forwardRef<HTMLInputElement, InputProps>(
-  ({ className, label, error, helperText, id, type = 'text', onWheel, ...props }, ref) => {
+  ({ className, label, labelTitle, error, helperText, id, type = 'text', onWheel, ...props }, ref) => {
     const generatedId = useId();
     const inputId = id || generatedId;
     const handleWheel = (event: WheelEvent<HTMLInputElement>) => {
@@ -22,7 +24,7 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
     return (
       <div className="space-y-1.5">
         {label && (
-          <label htmlFor={inputId} className={FIELD_LABEL}>
+          <label htmlFor={inputId} className={FIELD_LABEL} title={labelTitle}>
             {label}
           </label>
         )}

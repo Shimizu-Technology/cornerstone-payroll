@@ -24,7 +24,28 @@ describe('timekeeping workforce staff routes', () => {
     'timekeeping-activity-history',
   ])('%s checks the selected company capability', (routePath) => {
     const line = routeLine(routePath);
-    expect(line).toContain('<CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration">');
+    expect(line).toContain('<CompanyTimeRoute ');
+    expect(line).toContain('capability="manage_client_configuration"');
+    const gate = app.slice(app.indexOf('function CompanyTimeRoute'), app.indexOf('interface HistoricalPayrollRouteProps'));
+    expect(gate).toContain('<StaffOnlyRoute>');
+    expect(gate).toContain('<CapabilityRoute capability={capability} clientCapability={capability}>');
+    expect(gate).toContain("user?.client_access_level !== 'manager'");
+    expect(gate).toContain('!activeCompany?.manage_client_timekeeping');
+    expect(gate).toContain('activeCompany.id !== activeCompanyId');
+  });
+
+  it.each([
+    'timekeeping-practice-choices',
+    'timekeeping-work-details',
+    'timekeeping-staff-time-history',
+  ])('%s stays in the firm workspace', (routePath) => {
+    expect(routeLine(routePath)).toContain('<StaffOnlyRoute>');
+    expect(routeLine(routePath)).not.toContain('<CompanyTimeRoute');
+  });
+
+  it('timekeeping-clock-rules is staff-only and checks the selected company capability (p3.02)', () => {
+    const line = routeLine('timekeeping-clock-rules');
     expect(line).toContain('<StaffOnlyRoute>');
+    expect(line).toContain('<CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration">');
   });
 });

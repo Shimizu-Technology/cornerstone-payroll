@@ -114,6 +114,18 @@ class PayrollOperationalDeadlines
       "Guam holidays for #{year} aren't loaded yet, so firm dates in #{year} skip weekends only. Check them against the holiday calendar."
     end
 
+    # The Guam business-day rule shared with FulfillmentSteps::DueDateCalculator.
+    # A year outside BusinessCalendar::SUPPORTED_YEARS counts Monday to Friday
+    # and adds a warning to warnings instead of raising.
+    def business_day?(date, warnings)
+      if BusinessCalendar::SUPPORTED_YEARS.include?(date.year)
+        BusinessCalendar.business_day?(date, jurisdiction: :guam)
+      else
+        warnings << unsupported_year_warning(date.year)
+        !(date.saturday? || date.sunday?)
+      end
+    end
+
     private
 
     def clamp(date, floor, ceiling)
@@ -127,15 +139,6 @@ class PayrollOperationalDeadlines
       cursor = date
       cursor -= 1 until business_day?(cursor, warnings)
       cursor
-    end
-
-    def business_day?(date, warnings)
-      if BusinessCalendar::SUPPORTED_YEARS.include?(date.year)
-        BusinessCalendar.business_day?(date, jurisdiction: :guam)
-      else
-        warnings << unsupported_year_warning(date.year)
-        !(date.saturday? || date.sunday?)
-      end
     end
   end
 end

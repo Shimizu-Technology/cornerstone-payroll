@@ -21,7 +21,7 @@ export interface ActivityEvent {
 export interface ActivityHistoryPage {
   company_id: number;
   timezone: string;
-  audience: 'staff' | 'supervisor';
+  audience: 'staff' | 'supervisor' | 'client';
   /** Filter options; null on a load-more page, which reuses the first page's. */
   filters: {
     categories: { key: ActivityCategory; label: string }[];
@@ -53,7 +53,7 @@ function query(filters: ActivityHistoryFilters): Record<string, string | number 
 }
 
 /** Staff (`/admin`) or time supervisor (`/supervisor`) activity history (#883). */
-export function createTimekeepingActivityHistoryApi(prefix: '/admin' | '/supervisor'): TimekeepingActivityHistoryApi {
+export function createTimekeepingActivityHistoryApi(prefix: '/admin' | '/supervisor' | '/client'): TimekeepingActivityHistoryApi {
   return {
     list: (filters, cursor) => api.get<ActivityHistoryPage>(`${prefix}/timekeeping_activity_history`, { ...query(filters), cursor }),
     exportCsv: (filters) => api.getBlobWithParams(`${prefix}/timekeeping_activity_history/export`, query(filters)),
@@ -61,4 +61,5 @@ export function createTimekeepingActivityHistoryApi(prefix: '/admin' | '/supervi
 }
 
 export const timekeepingActivityHistoryApi = createTimekeepingActivityHistoryApi('/admin');
+export const clientTimekeepingActivityHistoryApi = createTimekeepingActivityHistoryApi('/client');
 export const supervisorActivityHistoryApi = createTimekeepingActivityHistoryApi('/supervisor');

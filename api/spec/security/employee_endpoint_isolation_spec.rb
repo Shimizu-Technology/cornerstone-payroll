@@ -9,6 +9,12 @@ require "rails_helper"
 # A route-completeness check fails automatically whenever a new employee route
 # is added without isolation coverage here.
 RSpec.describe "Employee endpoint isolation matrix", type: :request do
+  # Every employee response is no-store. The cutoff notice (#879) and the emailed pay stub link (#880) are also private, so no shared cache keeps them either.
+  PRIVATE_NO_STORE_ROUTES = %r{/employee/(?:clock/cutoff_notice|statement_email)}
+
+  def expected_cache_control(route_text)
+    route_text.match?(PRIVATE_NO_STORE_ROUTES) ? "private, no-store" : "no-store"
+  end
   include EmployeeLinkHelpers
   include W4ReviewSpecHelpers
   include ActiveSupport::Testing::TimeHelpers
@@ -57,6 +63,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :write, feature: :delivery_consent },
     [ "POST",   "/api/v1/employee/delivery_consents/keep_paper" ] =>
       { kind: :link, access: :write, feature: :delivery_consent, former_writable: true },
+    [ "POST",   "/api/v1/employee/terms_acceptance" ] =>
+      { kind: :link, access: :write, feature: :portal, former_writable: true },
     [ "GET",    "/api/v1/employee/statements" ] =>
       { kind: :link, access: :read, feature: :stubs },
     [ "GET",    "/api/v1/employee/statements/:id" ] =>
@@ -109,18 +117,24 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/clock/recoveries" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/clock/cutoff_notice" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/clock/cutoff_notice/acknowledge" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/work_lines" ] =>
       { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/work_lines/day_logs" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/work_lines/splits" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/work_summary" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/work_summary/csv" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/work_summary/pdf" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/schedule" ] =>
       { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
-    [ "GET",    "/api/v1/employee/kiosk_pin" ] =>
-      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
-    [ "PATCH",  "/api/v1/employee/kiosk_pin" ] =>
-      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/leave_requests" ] =>
       { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/leave_requests" ] =>
@@ -128,6 +142,14 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     [ "POST",   "/api/v1/employee/leave_requests/cancel" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/leave_requests/undo_cancel" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/kiosk_pin" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "PATCH",  "/api/v1/employee/kiosk_pin" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/kiosk_pin/generate" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/statement_email" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/links" ] =>
       { kind: :account, access: :read, feature: :portal },
@@ -141,9 +163,22 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :account, access: :read, feature: :phone_clock, demo_only: true },
     [ "POST",   "/api/v1/employee/time_only/entries" ] =>
       { kind: :account, access: :write, feature: :phone_clock, demo_only: true },
+    [ "GET",    "/api/v1/employee/time_only/summary" ] =>
+      { kind: :account, access: :read, feature: :phone_clock, demo_only: true },
+    [ "GET",    "/api/v1/employee/time_only/summary/csv" ] =>
+      { kind: :account, access: :read, feature: :phone_clock, demo_only: true },
+    [ "GET",    "/api/v1/employee/time_only/summary/pdf" ] =>
+      { kind: :account, access: :read, feature: :phone_clock, demo_only: true },
     [ "POST",   "/api/v1/employee/activation" ] =>
       { kind: :public, access: :write, feature: :portal }
   }.freeze
+
+  # p2.04: the time-only contributor's pay-period work summary and downloads.
+  TIME_ONLY_SUMMARY_PATHS = %w[
+    /api/v1/employee/time_only/summary
+    /api/v1/employee/time_only/summary/csv
+    /api/v1/employee/time_only/summary/pdf
+  ].freeze
 
   # Non-link routes (:account and :public) cannot be exercised generically via
   # `link_routes`. Each dimension example wraps its assertions in
@@ -181,6 +216,11 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     grant_headers = headers.merge("X-Time-Only-Grant-Id" => foreign_time_only_grant.id.to_s)
     get "/api/v1/employee/time_only", headers: grant_headers
     expect(response).to have_http_status(:not_found), "#{dimension}: time_only read returned #{response.status}"
+    TIME_ONLY_SUMMARY_PATHS.each do |path|
+      get path, headers: grant_headers
+      expect(response).to have_http_status(:not_found), "#{dimension}: #{path} returned #{response.status}"
+      expect(response.media_type).not_to eq("application/pdf")
+    end
     post "/api/v1/employee/time_only/entries", as: :json, headers: grant_headers,
       params: { action_key: "iso-#{dimension}", work_date: PayrollBusinessClock.today.iso8601, minutes: 30, description: "Isolation" }
     expect(response).to have_http_status(:not_found), "#{dimension}: time_only write returned #{response.status}"
@@ -196,6 +236,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
   def expect_time_only_grant_refused!(dimension, headers)
     get "/api/v1/employee/time_only", headers: headers
     expect(response).to have_http_status(:not_found), "#{dimension}: own time_only read returned #{response.status}"
+    TIME_ONLY_SUMMARY_PATHS.each do |path|
+      get path, headers: headers
+      expect(response).to have_http_status(:not_found), "#{dimension}: own #{path} returned #{response.status}"
+    end
     post "/api/v1/employee/time_only/entries", as: :json, headers: headers,
       params: { action_key: "iso-own-#{dimension}", work_date: PayrollBusinessClock.today.iso8601, minutes: 30, description: "Isolation" }
     expect(response).to have_http_status(:not_found), "#{dimension}: own time_only write returned #{response.status}"
@@ -299,8 +343,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     EmployeeAccountLink.create!(user: contractor_user_a, company: bravo, employee: contractor_bravo, status: "active", activated_at: 2.days.ago)
   end
 
-  # Phase 1 phone clock is demo-only, so these enabled demo fixtures exercise the
-  # clock routes where the isolation matrix asserts real reads and writes work.
+  # The matrix's real companies (alpha, bravo) keep Phone clock off, as every real
+  # company does by default, so these demo fixtures exercise the clock routes where
+  # the matrix asserts real reads and writes work. The go-live block at the end
+  # turns it on for a real company the way production does.
   let(:clock_demo_alpha) do
     create(:company, organization: organization, name: "Clock Demo Alpha", payroll_environment: "live", demo: true,
       subdomain_slug: "clock-alpha-iso",
@@ -393,19 +439,34 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     EmployeeAppSwitch::Enforcement.reset_cache!
     @clock_alpha_profile = enable_all_employee_features!(clock_demo_alpha)
     @clock_bravo_profile = enable_all_employee_features!(clock_demo_bravo)
+    # The cutoff notice (#879) is on too, with a cutoff due before tonight ends, so
+    # its read and acknowledge routes have a live notice to isolate.
+    guam_today = PayrollBusinessClock.today
     [ clock_demo_alpha, clock_demo_bravo ].each do |demo_company|
       TenantScope.with_company(demo_company.id) do
         ModuleSwitch.turn_on_for_demo!(demo_company, Timekeeping::PhoneClock::SWITCH_KEY, actor: staff, expected_id: nil)
+        ModuleSwitch.turn_on_for_demo!(demo_company, Timekeeping::Cutoff::SWITCH_KEY, actor: staff, expected_id: nil)
+        create(:company_pay_schedule, company: demo_company, confirmed_by: staff, time_tracking_cutoff_days: 1, payroll_cutoff_at_minutes: 1439)
+        create(:pay_period, company: demo_company, start_date: guam_today - 15, end_date: guam_today - 1, pay_date: guam_today + 1)
       end
     end
+    # Work lines (p2.03) need the practice company's client choices.
+    refresh_practice_choices!(clock_demo_alpha)
     # Worker A has a time clock number for the kiosk PIN routes; worker B has none.
     KioskSpecHelpers.use_worker_code_and_pin!(clock_demo_alpha, actor: staff)
     TenantScope.with_company(clock_demo_alpha.id) do
       Timekeeping::Kiosk.new.configure_worker_credential!(company: clock_demo_alpha, employee_id: clock_emp_a.id,
         worker_code: "7101", pin: "2468", authorize: ->(_locked) { staff })
+      # Worker A's own posted stub and verified address for email-to-self (#880).
+      clock_emp_a.update_columns(email_verified_at: 1.day.ago)
+      period = create(:pay_period, :committed, company: clock_demo_alpha, start_date: Date.new(2026, 6, 2),
+        end_date: Date.new(2026, 6, 14), pay_date: Date.new(2026, 6, 15))
+      @clock_stub_id = EmployeeDocument.create!(
+        company: clock_demo_alpha, payroll_item: create(:payroll_item, pay_period: period, employee: clock_emp_a),
+        revision: 1, status: "posted", storage_key: "employee_documents/iso/clock-stub-#{clock_emp_a.id}.pdf",
+        sha256: Digest::SHA256.hexdigest(stub_pdf_bytes), posted_at: Time.current
+      ).id
     end
-    # Work lines (p2.03) need the practice company's client choices.
-    refresh_practice_choices!(clock_demo_alpha)
     allow(R2StorageService).to receive(:new).and_return(storage)
     allow(storage).to receive(:download) do |key|
       key.include?("w2gu") ? w2_pdf_bytes : stub_pdf_bytes
@@ -417,6 +478,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     allow(PortalNotifications::Transport).to receive(:configured?).and_return(true)
     allow(PortalNotifications::Transport).to receive(:from_email).and_return("noreply@example.test")
     allow(PortalNotifications::Transport).to receive(:deliver).and_return("id" => "msg_iso_1")
+    allow(PortalNotifications).to receive(:delivery_enabled?).and_return(true)
     CompanyHelpContact.create!(company: alpha, position: 1, name: "Alpha Manager", phone: "671-555-0101")
     CompanyHelpContact.create!(company: bravo, position: 1, name: "Bravo Manager", phone: "671-555-0102")
   end
@@ -536,6 +598,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: "w2gu" }
     when "/api/v1/employee/delivery_consents/w2gu_access_proof/pdf"
       {}
+    when "/api/v1/employee/terms_acceptance"
+      { terms_version: EmployeeTermsVersion.current.version }
     when "/api/v1/employee/w9/preview"
       { w9: w9_isolation_entries }
     when "/api/v1/employee/w9/sign"
@@ -546,8 +610,17 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         typed_name: "Jordan Reyes",
         ceremony_version_id: @w9_ceremony.id
       }
+    when "/api/v1/employee/clock/cutoff_notice/acknowledge"
+      TenantScope.with_company(clock_demo_alpha.id) do
+        resolved = Timekeeping::Cutoff.active(clock_demo_alpha)
+        { notice_id: resolved.notice_id, stage: Timekeeping::Cutoff.stage(resolved, Time.current) }
+      end
     when "/api/v1/employee/kiosk_pin"
       { pin: "5821", pin_confirmation: "5821" }
+    when "/api/v1/employee/kiosk_pin/generate"
+      {}
+    when "/api/v1/employee/statement_email"
+      { statement_id: @clock_stub_id.to_s }
     when "/api/v1/employee/clock/in"
       { action_key: "ck-iso-in-#{SecureRandom.hex(6)}" }
     when "/api/v1/employee/clock/out"
@@ -726,7 +799,8 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
   def expect_empty_not_found(context_label)
     expect(response).to have_http_status(:not_found), "#{context_label}: expected 404, got #{response.status} (#{response.body.inspect})"
     expect(response.body).to eq(""), "#{context_label}: expected empty body, got #{response.body.inspect}"
-    expect(response.headers["Cache-Control"]).to eq("no-store"), "#{context_label}: expected Cache-Control: no-store"
+    expected = expected_cache_control(context_label)
+    expect(response.headers["Cache-Control"]).to eq(expected), "#{context_label}: expected Cache-Control: #{expected}"
   end
 
   # 1. Fail-closed route coverage guard: CI fails if a new employee route is
@@ -797,7 +871,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         send_employee_request(route, path: path, headers: headers, body: payload_for(route))
         expect_empty_not_found("non-contractor #{route.join(' ')}")
       elsif meta[:demo_only]
-        # Phase 1 keeps phone clock switched off for every real company.
+        # Phone clock is off by default for every real company until its go-live gates pass.
         send_employee_request(route, path: path, headers: headers, body: payload_for(route))
         expect(response).to have_http_status(:not_found), "real-company demo-only #{route.join(' ')} returned #{response.status}"
         expect(response.parsed_body).to eq("code" => "module_switched_off")
@@ -849,6 +923,13 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     TenantScope.with_company(clock_demo_alpha.id) do
       expect(TimekeepingTimeOnlyEntry.sole).to have_attributes(grant_id: clock_time_only_grant.id, user_id: clock_time_only_contributor.id)
     end
+
+    TIME_ONLY_SUMMARY_PATHS.each do |path|
+      get path, headers: headers
+      expect(response).to have_http_status(:ok), "#{path} returned #{response.status}"
+    end
+    get "/api/v1/employee/time_only/summary", headers: headers
+    expect(response.parsed_body.dig("totals", "minutes")).to eq(30)
   end
 
   # 2. Cross-company isolation across EVERY employee endpoint.
@@ -1133,6 +1214,16 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       [ "POST", "/api/v1/employee/delivery_consents/keep_paper" ] => lambda {
         expect(DeliveryPreference.where(employee_id: emp_a.id, kind: "w2gu").sole.employee_account_link_id).to eq(link_a.id)
       },
+      [ "POST", "/api/v1/employee/terms_acceptance" ] => lambda {
+        # Link A agreed to an earlier version just before this request (see the
+        # loop below), so this records exactly one new acceptance, on A only.
+        current = EmployeeTermsVersion.current.version
+        accepted = AuditLog.where(action: "employee_links#terms_accepted", record_type: EmployeeLinks::AUDIT_RECORD_TYPE)
+        expect(response.parsed_body.dig("terms", "accepted")).to be(true)
+        expect(accepted.map { |row| [ row.record_id, row.company_id, row.user_id, row.metadata["terms_version"] ] })
+          .to eq([ [ link_a.id, link_a.company_id, link_a.user_id, current ] ])
+        expect(accepted.where(record_id: link_b.id)).to be_empty
+      },
       [ "POST", "/api/v1/employee/delivery_consents" ] => lambda {
         expect(DeliveryConsent.active.where(employee_id: emp_a.id, kind: "pay_statements").count).to eq(1)
       },
@@ -1185,19 +1276,14 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         expect(TimekeepingShiftException.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id).count).to eq(1)
         expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
       },
+      [ "POST", "/api/v1/employee/clock/cutoff_notice/acknowledge" ] => lambda {
+        expect(TimekeepingCutoffAcknowledgement.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id).count).to eq(1)
+        expect(TimekeepingCutoffAcknowledgement.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+      },
       [ "POST", "/api/v1/employee/clock/recoveries" ] => lambda {
         subject_a = TimekeepingClockSubject.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
         expect(TimekeepingRecoveryEvent.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id).count).to eq(1)
         expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
-      },
-      [ "PATCH", "/api/v1/employee/kiosk_pin" ] => lambda {
-        TenantScope.with_company(clock_demo_alpha.id) do
-          credential_a = TimekeepingKioskWorkerCredential.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
-          expect(credential_a.configured_by_user_id).to eq(clock_worker_a.id)
-          expect(Timekeeping::KioskPinVerifier.verify_pin("5821", credential_a.pin_verifier)).to be(true)
-          expect(TimekeepingKioskWorkerCredential.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
-        end
-        expect(response.body).not_to include("5821")
       },
       # Ordered: a request exists before it is cancelled, and is cancelled before the undo.
       [ "POST", "/api/v1/employee/leave_requests" ] => lambda {
@@ -1222,6 +1308,33 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         TenantScope.with_company(clock_demo_alpha.id) do
           expect(TimekeepingWorkLog.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id, kind: "shift_split").count).to eq(1)
           expect(TimekeepingWorkLog.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+        end
+      },
+      [ "POST", "/api/v1/employee/statement_email" ] => lambda {
+        TenantScope.with_company(clock_demo_alpha.id) do
+          expect(WorkerStatementLink.where(company_id: clock_demo_alpha.id).pluck(:employee_id, :origin, :statement_ref))
+            .to eq([ [ clock_emp_a.id, "self", @clock_stub_id.to_s ] ])
+        end
+        expect(PortalNotifications::Transport).to have_received(:deliver)
+          .with(hash_including(to: "demo.clock.a@demo-iso.example"), idempotency_key: /\Aworker-statement-link-/)
+      },
+      [ "PATCH", "/api/v1/employee/kiosk_pin" ] => lambda {
+        TenantScope.with_company(clock_demo_alpha.id) do
+          credential_a = TimekeepingKioskWorkerCredential.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+          expect(credential_a.configured_by_user_id).to eq(clock_worker_a.id)
+          expect(Timekeeping::KioskPinVerifier.verify_pin("5821", credential_a.pin_verifier)).to be(true)
+          expect(TimekeepingKioskWorkerCredential.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
+        end
+        expect(response.body).not_to include("5821")
+      },
+      [ "POST", "/api/v1/employee/kiosk_pin/generate" ] => lambda {
+        generated_pin = response.parsed_body.fetch("pin")
+        expect(generated_pin).to match(/\A\d{6}\z/)
+        TenantScope.with_company(clock_demo_alpha.id) do
+          credential_a = TimekeepingKioskWorkerCredential.find_by!(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id)
+          expect(credential_a.configured_by_user_id).to eq(clock_worker_a.id)
+          expect(Timekeeping::KioskPinVerifier.verify_pin(generated_pin, credential_a.pin_verifier)).to be(true)
+          expect(TimekeepingKioskWorkerCredential.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
         end
       }
     }
@@ -1256,6 +1369,14 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         contractor_headers_a
       else
         headers_a
+      end
+      if route.last == "/api/v1/employee/terms_acceptance"
+        # A real earlier answer, so A hasn't accepted the version in effect and
+        # the request has to write one (the spec default only fills in links
+        # with no recorded answer at all).
+        TenantScope.with_company(link_a.company_id) do
+          EmployeeLinks.audit!(link_a, "sign_up_started", user: link_a.user, metadata: { terms_version: "isolation-prior-version" })
+        end
       end
       send_employee_request(route, path: route.last, headers: request_headers, body: body)
       expect([ 200, 201, 202 ]).to include(response.status), "#{route.join(' ')} returned #{response.status} (#{response.body})"
@@ -1620,7 +1741,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       if meta[:feature] == :phone_clock
         expect(response).to have_http_status(:not_found), "phone_clock switch off #{route.join(' ')} returned #{response.status}"
         expect(response.parsed_body).to eq("code" => "module_switched_off")
-        expect(response.headers["Cache-Control"]).to eq("no-store")
+        expect(response.headers["Cache-Control"]).to eq(expected_cache_control(route.join(" ")))
       else
         expect_empty_not_found("sub-feature off #{route.join(' ')}")
       end
@@ -1874,7 +1995,7 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     # The workspace list and time entry are no support view surface: refused
     # before the support view replaces the signed-in login.
     [ view_headers, clock_view_headers ].each do |headers|
-      [ "/api/v1/employee/workspaces", "/api/v1/employee/time_only" ].each do |path|
+      [ "/api/v1/employee/workspaces", "/api/v1/employee/time_only", *TIME_ONLY_SUMMARY_PATHS ].each do |path|
         get path, headers: headers.merge("X-Time-Only-Grant-Id" => clock_time_only_grant.id.to_s)
         expect(response).to have_http_status(:not_found), "view-only #{path} returned #{response.status}"
         expect(response.parsed_body).to eq("error" => "This support view is unavailable or has ended.", "code" => "view_as_unavailable")
@@ -1887,6 +2008,108 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     expect(AuditLog.where(user_id: worker_a.id)).to be_empty
     expect(AuditLog.where(user_id: clock_worker_a.id)).to be_empty
     expect(AuditLog.where(view_as_grant_id: [ grant.id, contractor_grant.id, clock_grant.id ]).distinct.pluck(:user_id, :real_user_id)).to eq([ [ staff.id, staff.id ] ])
+    end
+  end
+
+  # docs/TIMEKEEPING_PHONE_CLOCK_GA.md: a real company's clock is its own workers' only,
+  # and one real company going live never opens another's.
+  describe "a real company that has gone live on Phone clock" do
+    let(:go_live_claims) { { "sub" => staff.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true } }
+
+    def go_live!(company)
+      TenantScope.with_company(company.id) do
+        Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: staff, note: "Client approved the wording",
+          expected_version: Timekeeping::PolicySettings.for(company).version,
+          expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
+        CompanyWorkweek.create!(
+          company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam", source: "operator_confirmed",
+          confirmation_status: "confirmed", confirmed_by: staff, confirmed_at: Time.current,
+          notes: "Confirmed Sunday Guam workweek", effective_on: Date.new(2026, 1, 1)
+        )
+        ModuleSwitch.turn_on!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: staff, expected_id: nil,
+          checks: ModuleSwitch::CHECKS.fetch(Timekeeping::PhoneClock::SWITCH_KEY).transform_values { "Verified fixture" },
+          session_claims: go_live_claims)
+      end
+    end
+
+    it "serves a worker only their own clock and leaves the other real company's clock dark" do
+      [ link_a, link_b, link_bravo ].each(&:reload)
+      go_live!(alpha)
+
+      get "/api/v1/employee/clock", headers: link_headers(link_a)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("status" => "clocked_out", "can_clock" => true)
+
+      post "/api/v1/employee/clock/in", params: { action_key: "iso-live-a-in" }.to_json,
+        headers: link_headers(link_a).merge("CONTENT_TYPE" => "application/json")
+      expect(response).to have_http_status(:created), response.body
+      shift_id = response.parsed_body.dig("shift", "id")
+
+      # A coworker's clock is their own: it neither shows nor accepts worker A's shift.
+      get "/api/v1/employee/clock", headers: link_headers(link_b)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("status" => "clocked_out")
+      # Compare ids in the parsed payload: the raw body always holds a date like "2026-12-15", which an id can collide with.
+      expect(response.parsed_body["active_shift"]).to be_nil
+      expect(response.parsed_body.fetch("recent_shifts").pluck("id").map(&:to_s)).not_to include(shift_id.to_s)
+      post "/api/v1/employee/clock/out", params: { action_key: "iso-live-b-out", shift_id: shift_id }.to_json,
+        headers: link_headers(link_b).merge("CONTENT_TYPE" => "application/json")
+      expect(response.status).to be >= 400
+      expect(TimekeepingShift.find(shift_id).status).to eq("working")
+
+      # Another login's link id never works with worker A's token.
+      get "/api/v1/employee/clock", headers: link_headers(link_b, subject: worker_a.clerk_id)
+      expect(response).not_to have_http_status(:ok)
+
+      # The same worker's link at the other real company stays off.
+      get "/api/v1/employee/clock", headers: link_headers(link_bravo, azp: bravo_origin)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq("code" => "module_switched_off")
+      expect(CompanyModuleSwitch.where(company_id: bravo.id, key: Timekeeping::PhoneClock::SWITCH_KEY)).to be_empty
+      expect(TimekeepingShift.where(company_id: bravo.id)).to be_empty
+    end
+
+    it "keeps the Phase 3 surfaces off for a live company with only Phone clock on (Cornerstone Tax's shape)" do
+      go_live!(alpha)
+      expect(Timekeeping::Cutoff.enabled?(alpha)).to be(false)
+      expect(Timekeeping::LeaveRequests.available?(alpha)).to be(false)
+      expect(ExternalWorkforceHistory::Gate.enabled?(alpha)).to be(false)
+      expect(WorkerStatements.available?(alpha)).to be(false)
+
+      get "/api/v1/employee/clock/cutoff_notice", headers: link_headers(link_a)
+      expect(response).to have_http_status(:not_found)
+      get "/api/v1/employee/leave_requests", headers: link_headers(link_a)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq("code" => "module_switched_off")
+      post "/api/v1/employee/leave_requests", params: { leave_type: "vacation", start_date: (PayrollBusinessClock.today + 3).iso8601 }.to_json,
+        headers: link_headers(link_a).merge("CONTENT_TYPE" => "application/json")
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq("code" => "module_switched_off")
+      expect(TimekeepingLeaveRequest.where(company_id: alpha.id)).to be_empty
+    end
+
+    it "opens leave requests for a live company once cutoff notices are on, and never for another live company" do
+      go_live!(alpha)
+      TenantScope.with_company(alpha.id) do
+        ModuleSwitch.turn_on!(alpha, ModuleSwitch::CUTOFF_CONTROLS_KEY, actor: staff, expected_id: nil)
+      end
+      expect(Timekeeping::LeaveRequests.available?(alpha)).to be(true)
+      expect(Timekeeping::Cutoff.enabled?(alpha)).to be(true)
+
+      get "/api/v1/employee/leave_requests", headers: link_headers(link_a)
+      expect(response).to have_http_status(:ok), response.body
+      post "/api/v1/employee/leave_requests", params: { leave_type: "vacation", start_date: (PayrollBusinessClock.today + 3).iso8601 }.to_json,
+        headers: link_headers(link_a).merge("CONTENT_TYPE" => "application/json")
+      expect(response).to have_http_status(:created), response.body
+      expect(TimekeepingLeaveRequest.where(company_id: alpha.id, employee_id: link_a.employee_id).count).to eq(1)
+      get "/api/v1/employee/clock/cutoff_notice", headers: link_headers(link_a)
+      expect(response).not_to have_http_status(:not_found)
+
+      # The other live company stays dark, phone clock and all.
+      get "/api/v1/employee/leave_requests", headers: link_headers(link_bravo, azp: bravo_origin)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq("code" => "module_switched_off")
+      expect(TimekeepingLeaveRequest.where(company_id: bravo.id)).to be_empty
     end
   end
 end

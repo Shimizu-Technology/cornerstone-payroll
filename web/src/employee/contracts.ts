@@ -108,9 +108,20 @@ export interface EmployeeContextInfo {
     withholding?: boolean;
     w4Drafts?: boolean;
     phoneClock?: boolean;
+    /** Email one of your own pay stubs to your verified address as a link (#880). */
+    statementEmail?: boolean;
+    /** Time off requests (#878): demo companies only, even where the phone clock is open. */
+    leaveRequests?: boolean;
+    /** Clock rules, hours alerts and work category switches (p3.02): demo companies only, like leaveRequests. */
+    clockRules?: boolean;
   };
   /** Present only for a time supervisor who also works here: their team review, same sign-in (#874). */
   supervisorWorkspaceUrl?: string;
+  /**
+   * The Terms and Privacy Notice in effect, and whether this employee agreed to
+   * them. Absent in a support view and before any terms are published.
+   */
+  terms?: EmployeeTerms & { accepted: boolean; changedDocuments?: ('terms' | 'privacy')[] };
 }
 
 export function parseContext(data: unknown): EmployeeContextInfo {
@@ -133,10 +144,52 @@ export function parseContext(data: unknown): EmployeeContextInfo {
       ...(features.withholding === true ? { withholding: true } : {}),
       ...(features.w4_drafts === true ? { w4Drafts: true } : {}),
       ...(features.phone_clock === true ? { phoneClock: true } : {}),
+      ...(features.statement_email === true ? { statementEmail: true } : {}),
+      ...(features.leave_requests === true ? { leaveRequests: true } : {}),
+      ...(features.clock_rules === true ? { clockRules: true } : {}),
       profileRequests: bool(features.profile_requests),
       deliveryConsent: bool(features.delivery_consent),
     },
     ...(supervisorWorkspaceUrl ? { supervisorWorkspaceUrl } : {}),
+    ...termsStatus(body.terms),
+  };
+}
+
+// GET /public/employee_terms (Public::EmployeeTermsController), and the
+// terms in GET /employee/context.
+export interface EmployeeTerms {
+  version: string;
+  title: string;
+  termsUrl: string;
+  privacyUrl: string;
+}
+
+function safeDocumentUrl(value: unknown): value is string {
+  return typeof value === 'string' && !/[\\\s]/.test(value) && /^(https:\/\/[^/]+|\/[^/])/.test(value);
+}
+
+export function parseEmployeeTerms(terms: unknown): EmployeeTerms | null {
+  const body = record(terms);
+  if (!body) return null;
+  const { version, title, terms_url: termsUrl, privacy_url: privacyUrl } = body;
+  if (typeof version !== 'string' || !version || typeof title !== 'string' ||
+      !safeDocumentUrl(termsUrl) || !safeDocumentUrl(privacyUrl)) return null;
+  return { version, title, termsUrl, privacyUrl };
+}
+
+function termsStatus(value: unknown): { terms?: EmployeeContextInfo['terms'] } {
+  const status = record(value);
+  const terms = status && parseEmployeeTerms(status);
+  if (!terms) return {};
+  const changedDocuments = Array.isArray(status.changed_documents)
+    ? status.changed_documents.filter((item): item is 'terms' | 'privacy' => item === 'terms' || item === 'privacy')
+    : [];
+  return {
+    terms: {
+      ...terms,
+      accepted: status.accepted === true,
+      ...(changedDocuments.length > 0 ? { changedDocuments } : {}),
+    },
   };
 }
 
@@ -326,6 +379,14 @@ export interface EarlierVersion {
   ytdChanged: boolean;
 }
 
+export interface LoanNote {
+  employeeLoanId: number | null;
+  loanName: string;
+  deductionLabel: string | null;
+  kind: 'deduction' | 'statement';
+  lines: string[];
+}
+
 export interface StatementDetail extends StatementSummary {
   ytdChanged: boolean;
   earnings: EarningLine[];
@@ -334,6 +395,8 @@ export interface StatementDetail extends StatementSummary {
   otherPay: AmountLine[];
   /** Paid by the employer on top of pay, as the PDF prints them; never part of take-home pay. */
   employerContributions: AmountLine[];
+  /** Scheduled loan carry/short/skipped notes from frozen calculation lines. */
+  loanNotes: LoanNote[];
   ytdGross: Money | null;
   ytdNet: Money | null;
   /** Set while an earlier paycheck's place in the year-to-date is being reviewed. */
@@ -380,6 +443,26 @@ function amountLines(value: unknown): AmountLine[] {
   });
 }
 
+function loanNotes(value: unknown): LoanNote[] {
+  return (Array.isArray(value) ? value : []).flatMap((item) => {
+    const entry = record(item);
+    const loanName = text(entry?.loan_name);
+    const kind = oneOf(entry?.kind, ['deduction', 'statement'] as const);
+    const lines = (Array.isArray(entry?.lines) ? entry.lines : [])
+      .map((line) => text(line))
+      .filter((line): line is string => Boolean(line));
+    if (!entry || !loanName || !kind || lines.length === 0) return [];
+    const rawLoanId = Number(entry.employee_loan_id);
+    return [{
+      employeeLoanId: Number.isInteger(rawLoanId) && rawLoanId > 0 ? rawLoanId : null,
+      loanName,
+      deductionLabel: text(entry.deduction_label),
+      kind,
+      lines,
+    }];
+  });
+}
+
 export function parseStatementDetail(data: unknown): StatementDetail | null {
   const body = record(data);
   const summary = parseStatementSummary(body);
@@ -397,6 +480,7 @@ export function parseStatementDetail(data: unknown): StatementDetail | null {
     deductions: amountLines(body.deductions),
     otherPay: amountLines(body.other_pay),
     employerContributions: amountLines(body.employer_contributions),
+    loanNotes: loanNotes(body.loan_notes),
     ytdGross: money(ytd.gross),
     ytdNet: money(ytd.net),
     ytdNote: text(body.ytd_note),
@@ -784,6 +868,16 @@ export interface ActiveDeliveryConsent {
   matchesCurrentDisclosure: boolean;
 }
 
+/**
+ * The email confirming a withdrawal: being sent, sent, or not sent (reason
+ * "email_not_verified" when there's no verified email on file). Null when
+ * none is owed.
+ */
+export interface WithdrawalConfirmation {
+  status: 'sending' | 'sent' | 'not_sent';
+  reason: string | null;
+}
+
 export interface DeliveryConsentItem {
   kind: DeliveryConsentKind;
   status: DeliveryConsentStatus;
@@ -791,6 +885,7 @@ export interface DeliveryConsentItem {
   paperChosenAt: string | null;
   activeConsent: ActiveDeliveryConsent | null;
   lastWithdrawnAt: string | null;
+  withdrawalConfirmation: WithdrawalConfirmation | null;
   disclosure: DeliveryDisclosure | null;
   requiresAccessProof: boolean;
   emailNoticeLockedOn: boolean;
@@ -827,6 +922,13 @@ function parseDisclosure(value: unknown): DeliveryDisclosure | null {
   };
 }
 
+function parseWithdrawalConfirmation(value: unknown): WithdrawalConfirmation | null {
+  const row = record(value);
+  const status = oneOf(row?.status, ['sending', 'sent', 'not_sent'] as const);
+  if (!row || !status) return null;
+  return { status, reason: text(row.reason) };
+}
+
 function parseActiveConsent(value: unknown): ActiveDeliveryConsent | null {
   const row = record(value);
   const consentId = id(row?.id);
@@ -861,6 +963,7 @@ export function parseDeliveryConsents(data: unknown): DeliveryConsentsState {
       paperChosenAt: text(row.paper_chosen_at),
       activeConsent: parseActiveConsent(row.active_consent),
       lastWithdrawnAt: text(row.last_withdrawn_at),
+      withdrawalConfirmation: parseWithdrawalConfirmation(row.withdrawal_confirmation),
       disclosure: parseDisclosure(row.disclosure),
       requiresAccessProof: kind === 'w2gu' || bool(row.requires_access_proof),
       emailNoticeLockedOn: bool(row.email_notice_locked_on),
@@ -959,6 +1062,7 @@ export interface ClockPunch {
 }
 
 export interface ClockBreak {
+  minimumUnpaidMealSeconds?: number;
   id: string;
   breakType: ClockBreakType;
   captureChannel: string;
@@ -1175,17 +1279,24 @@ export interface ClockShift {
 }
 
 export interface PhoneClockState {
+  restBreakMinutes?: number;
+  minimumUnpaidMealMinutes?: number;
+  breakTypes?: ClockBreakType[];
   status: ClockStatusKind;
   canClock: boolean;
+  /** True only while timekeeping.cutoff_controls is enabled for this company; false/omitted skips GET /employee/clock/cutoff_notice. */
+  cutoffControlsEnabled?: boolean;
   timezone: string;
   serverNow: string;
+  /** Browser time (ms) when this response was received; pairs with `serverNow` so a cached remount still reads the right offset. */
+  observedAtMs: number;
   localDate: string;
   activeShift: ClockShift | null;
   recentShifts: ClockShift[];
   workChoices?: ClockAvailableWorkChoices;
-  locationRules?: ClockLocationRules | null;
-  practiceChoices?: ClockPracticeChoices | null;
   scheduleWindow?: ClockScheduleWindow | null;
+  practiceChoices?: ClockPracticeChoices | null;
+  locationRules?: ClockLocationRules | null;
   /** The company's scheduled clocking rules (p3.02). */
   clockRules?: ClockRulesInfo;
   /** Today's and this workweek's hours against the company's alerts; null when none is set. */
@@ -1292,6 +1403,7 @@ export function parseClockBreak(value: unknown): ClockBreak | null {
   if (!row || !breakId || !breakType || !status || !startedAt || !startWorkDate || !workweekStartedOn) return null;
   return {
     id: breakId,
+    minimumUnpaidMealSeconds: Math.max(1800, nonNegativeInt(row.minimum_unpaid_meal_seconds) ?? 1800),
     breakType,
     captureChannel: text(row.capture_channel) ?? 'phone',
     status,
@@ -1632,15 +1744,22 @@ export function parseClockState(data: unknown): PhoneClockState | null {
   return {
     status,
     canClock: bool(body.can_clock),
+    cutoffControlsEnabled: bool(body.cutoff_controls_enabled),
+    restBreakMinutes: nonNegativeInt(body.rest_break_minutes) || 15,
+    minimumUnpaidMealMinutes: Math.max(30, nonNegativeInt(body.minimum_unpaid_meal_minutes) ?? 30),
+    breakTypes: Array.isArray(body.break_types)
+      ? (['paid_rest', 'unpaid_meal', 'on_duty_meal'] as const).filter((type) => list(body.break_types, 'break_types').includes(type))
+      : ['paid_rest', 'unpaid_meal'],
     timezone: text(body.timezone) ?? 'Pacific/Guam',
     serverNow,
+    observedAtMs: Date.now(),
     localDate,
     activeShift: parseClockShift(body.active_shift),
     recentShifts: list(body.recent_shifts, 'recent_shifts').flatMap((item) => parseClockShift(item) ?? []),
     workChoices: parseClockAvailableWorkChoices(body.work_choices),
-    locationRules: parseClockLocationRules(body.location_rules),
-    practiceChoices: parseClockPracticeChoices(body.practice_choices),
     scheduleWindow: parseScheduleWindow(body.schedule_window),
+    practiceChoices: parseClockPracticeChoices(body.practice_choices),
+    locationRules: parseClockLocationRules(body.location_rules),
     clockRules: parseClockRules(body.clock_rules),
     hoursAlerts: parseHoursAlerts(body.hours_alerts),
     workCategory: parseWorkCategory(body.work_category),

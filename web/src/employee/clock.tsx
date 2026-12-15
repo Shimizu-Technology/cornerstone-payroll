@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import {
   ArrowLeft,
+  ChartColumn,
   CheckCircle2,
   ClipboardList,
   Clock,
@@ -24,10 +25,10 @@ import type {
   ClockBreak,
   ClockBreakType,
   ClockExceptionType,
+  ClockPracticeChoice,
   ClockLocationCheck,
   ClockLocationReading,
   ClockLocationRules,
-  ClockPracticeChoice,
   ClockPunch,
   ClockRecoveryEvent,
   ClockRecoveryKind,
@@ -39,12 +40,14 @@ import type {
 } from './contracts';
 import { isClockReviewException } from './contracts';
 import { useReadySession } from './contexts';
+import { PhoneCutoffNoticeBlock } from './cutoffNotice';
 import { focusHeadingOnNextScreen } from './focus';
 import { shortDate } from './format';
 import { ScheduleWindowNote } from './schedule-shifts';
-import { hoursLabel, type ClockHoursAlerts, type HoursAlertThreshold } from './clock-rules-contracts';
+import { hoursLabel, type ClockHoursAlerts, type ClockWorkCategory, type HoursAlertThreshold } from './clock-rules-contracts';
 import { Card, Chip, EmpButton, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { WORK_LINES_PATH } from './work-lines';
+import { WORK_SUMMARY_PATH } from './work-summary';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
 
 interface PendingClockAttempt {
@@ -57,28 +60,16 @@ interface PendingClockAttempt {
   siteId?: string | null;
   workCategoryId?: string | null;
   assignmentVersion?: number | null;
-  /** The one reading taken for this clock-in, so Retry resends the same punch. */
-  location?: ClockLocationReading | null;
-  /** When that reading was taken (epoch ms). A stale one is re-read on Retry. */
-  locationCapturedAt?: number | null;
   practiceClientId?: string | null;
   practiceCategoryId?: string | null;
   practiceTaskId?: string | null;
-}
-
-function storedLocation(value: unknown): ClockLocationReading | null {
-  if (!value || typeof value !== 'object') return null;
-  const reading = value as Record<string, unknown>;
-  if (reading.status === 'refused') return { status: 'refused' };
-  if (reading.status === 'unavailable') {
-    const reason = reading.reason === 'timeout' || reading.reason === 'unsupported' ? reading.reason : 'position_unavailable';
-    return { status: 'unavailable', reason };
-  }
-  if (reading.status === 'captured' && typeof reading.latitude === 'number' && typeof reading.longitude === 'number'
-    && typeof reading.accuracyMeters === 'number') {
-    return { status: 'captured', latitude: reading.latitude, longitude: reading.longitude, accuracyMeters: reading.accuracyMeters };
-  }
-  return null;
+  /**
+   * The one reading taken for this clock-in, kept in memory only so Retry
+   * within this tab can resend while fresh. Never written to sessionStorage.
+   */
+  location?: ClockLocationReading | null;
+  /** When that reading was taken (epoch ms). A stale one is re-read on Retry. */
+  locationCapturedAt?: number | null;
 }
 
 const LOCATION_TIMEOUT_MS = 15_000;
@@ -159,7 +150,7 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
     const parsed = JSON.parse(raw) as Partial<PendingClockAttempt>;
     const { action } = parsed;
     if ((action === 'clock_in' || action === 'clock_out' || action === 'break_start' || action === 'break_end') && typeof parsed.actionKey === 'string' && parsed.actionKey.trim() !== '') {
-      return {
+      const attempt: PendingClockAttempt = {
         action,
         actionKey: parsed.actionKey,
         shiftId: parsed.shiftId ?? null,
@@ -169,14 +160,17 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
         siteId: typeof parsed.siteId === 'string' && parsed.siteId.trim() !== '' ? parsed.siteId : null,
         workCategoryId: typeof parsed.workCategoryId === 'string' && parsed.workCategoryId.trim() !== '' ? parsed.workCategoryId : null,
         assignmentVersion: typeof parsed.assignmentVersion === 'number' && Number.isInteger(parsed.assignmentVersion) ? parsed.assignmentVersion : null,
-        location: storedLocation(parsed.location),
-        locationCapturedAt: typeof parsed.locationCapturedAt === 'number' && Number.isFinite(parsed.locationCapturedAt)
-          ? parsed.locationCapturedAt
-          : null,
         practiceClientId: typeof parsed.practiceClientId === 'string' && parsed.practiceClientId.trim() !== '' ? parsed.practiceClientId : null,
         practiceCategoryId: typeof parsed.practiceCategoryId === 'string' && parsed.practiceCategoryId.trim() !== '' ? parsed.practiceCategoryId : null,
         practiceTaskId: typeof parsed.practiceTaskId === 'string' && parsed.practiceTaskId.trim() !== '' ? parsed.practiceTaskId : null,
+        // Never restore coordinates from browser storage; Retry reacquires location after a reload.
+        location: null,
+        locationCapturedAt: null,
       };
+      if ('location' in parsed || 'locationCapturedAt' in parsed) {
+        writePendingAttempt(linkId, attempt);
+      }
+      return attempt;
     }
     return null;
   } catch {
@@ -186,8 +180,27 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
 
 function writePendingAttempt(linkId: string, attempt: PendingClockAttempt | null): void {
   try {
-    if (attempt) sessionStorage.setItem(pendingStorageKey(linkId), JSON.stringify(attempt));
-    else sessionStorage.removeItem(pendingStorageKey(linkId));
+    if (attempt) {
+      // Strip precise coordinates before writing to sessionStorage so only the
+      // duplicate-safe retry key and punch choices survive a reload.
+      const storable: Omit<PendingClockAttempt, 'location' | 'locationCapturedAt'> = {
+        action: attempt.action,
+        actionKey: attempt.actionKey,
+        shiftId: attempt.shiftId,
+        breakId: attempt.breakId,
+        breakType: attempt.breakType,
+        ...(typeof attempt.fullyRelieved === 'boolean' ? { fullyRelieved: attempt.fullyRelieved } : {}),
+        siteId: attempt.siteId,
+        workCategoryId: attempt.workCategoryId,
+        assignmentVersion: attempt.assignmentVersion,
+        practiceClientId: attempt.practiceClientId,
+        practiceCategoryId: attempt.practiceCategoryId,
+        practiceTaskId: attempt.practiceTaskId,
+      };
+      sessionStorage.setItem(pendingStorageKey(linkId), JSON.stringify(storable));
+    } else {
+      sessionStorage.removeItem(pendingStorageKey(linkId));
+    }
   } catch {
     // Ignore storage quota or privacy-mode errors; in-memory state still tracks the retry key.
   }
@@ -270,6 +283,38 @@ function formatClockDateTime(iso: string, timezone = 'Pacific/Guam'): string {
   }
 }
 
+/** Live wall-clock time in the company's timezone, offset-corrected to the server's `serverNow`. */
+function LiveClockTime({ timezone, serverNow, observedAtMs }: { timezone: string; serverNow: string; observedAtMs: number }): ReactElement {
+  const offsetMs = useMemo(() => {
+    const server = Date.parse(serverNow);
+    return Number.isNaN(server) ? 0 : server - observedAtMs;
+  }, [serverNow, observedAtMs]);
+  const [now, setNow] = useState(() => Date.now() + offsetMs);
+  useEffect(() => {
+    setNow(Date.now() + offsetMs);
+    const id = window.setInterval(() => setNow(Date.now() + offsetMs), 5000);
+    return () => window.clearInterval(id);
+  }, [offsetMs]);
+  let label: string;
+  try {
+    label = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone,
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(new Date(now));
+  } catch {
+    label = '';
+  }
+  return (
+    <span className="emp-hint tabular-nums" data-testid="clock-live-time">
+      {label ? `${label} ${timezoneLabel(timezone)}` : timezoneLabel(timezone)}
+    </span>
+  );
+}
+
 function formatDuration(seconds: number | null): string | null {
   if (seconds === null || seconds < 0) return null;
   if (seconds < 60) return '< 1m';
@@ -284,7 +329,7 @@ function formatDuration(seconds: number | null): string | null {
 function breakTypeLabel(breakType: ClockBreakType): string {
   switch (breakType) {
     case 'paid_rest': return 'Paid rest';
-    case 'unpaid_meal': return 'Unpaid meal';
+    case 'unpaid_meal': return 'Lunch break';
     case 'on_duty_meal': return 'On-duty meal';
   }
 }
@@ -414,16 +459,6 @@ function conflictMessage(error: EmployeeApiError): string {
       return 'You do not have an active work choice assignment. You can still clock in without selecting a site or category.';
     case 'incomplete_work_choice':
       return 'Select both a site and a work category, or leave both blank to clock in.';
-    case 'location_outside_site':
-      return "You're not at your work site, so this clock-in wasn't saved. Clock in when you're on site, or record the time you worked for review.";
-    case 'location_refused':
-      return "Your employer needs your location to clock in. Allow location for this site in your browser settings and try again, or record the time you worked for review.";
-    case 'location_unavailable':
-      return "We couldn't get your location, so this clock-in wasn't saved. Step outside or turn on location services and try again, or record the time you worked for review.";
-    case 'invalid_location':
-      return 'Your location reading could not be used. Try clocking in again.';
-    case 'location_rules_off':
-      return 'Site location rules are off now. Choose another recovery source.';
     case 'work_choice_retired':
       return 'That client, category or task is no longer available. Your time was not started. Choose from the updated list below.';
     case 'work_choice_merged':
@@ -440,6 +475,16 @@ function conflictMessage(error: EmployeeApiError): string {
       return 'Choose a category before choosing a task.';
     case 'category_not_for_client':
       return "That category doesn't go with the client you chose. Internal work takes internal categories, and client work takes client categories.";
+    case 'location_outside_site':
+      return "You're not at your work site, so this clock-in wasn't saved. Clock in when you're on site, or record the time you worked for review.";
+    case 'location_refused':
+      return "Your employer needs your location to clock in. Allow location for this site in your browser settings and try again, or record the time you worked for review.";
+    case 'location_unavailable':
+      return "We couldn't get your location, so this clock-in wasn't saved. Step outside or turn on location services and try again, or record the time you worked for review.";
+    case 'invalid_location':
+      return 'Your location reading could not be used. Try clocking in again.';
+    case 'location_rules_off':
+      return 'Site location rules are off now. Choose another recovery source.';
     case 'resource_not_found':
       return 'Time clock is not turned on for this employer.';
     case 'employee_app_unavailable':
@@ -515,7 +560,7 @@ function pendingRecoveryMessage(attempt: PendingClockAttempt): string {
     : attempt.action === 'clock_out'
       ? 'clock-out'
       : pendingActionLabel(attempt);
-  return `Your previous ${label} wasn't confirmed before this page reloaded. Tap Retry to safely confirm without creating a duplicate punch.`;
+  return `We don't know if your previous ${label} saved before this page reloaded. Tap Retry to check safely without creating a duplicate punch.`;
 }
 
 /** Convert a local Guam date (YYYY-MM-DD) and time (HH:MM) to a Pacific/Guam ISO-8601 instant (+10:00). */
@@ -597,7 +642,7 @@ function usePhoneClock(refreshOnEntry = false) {
   // Reads the clock again in place, for the client and task list. Unlike reload()
   // it never blanks the screen: the clock, the worker's current picks and any
   // pending punch stay as they are, and a failure is a note beside the list.
-  const reloadChoices = useCallback(async () => {
+  const reloadChoices = useCallback(async (): Promise<void> => {
     const reloadSeq = ++refreshSeqRef.current;
     setReloadingChoices(true);
     setChoicesNotice(null);
@@ -605,7 +650,7 @@ function usePhoneClock(refreshOnEntry = false) {
       const fresh = await api.clockStatus(linkId);
       if (activeLinkRef.current === linkId && refreshSeqRef.current === reloadSeq) update(fresh);
     } catch (reloadError: unknown) {
-      if (activeLinkRef.current !== linkId) return;
+      if (activeLinkRef.current !== linkId || refreshSeqRef.current !== reloadSeq) return;
       if (isSessionError(reloadError)) {
         reportError(reloadError);
         return;
@@ -619,6 +664,26 @@ function usePhoneClock(refreshOnEntry = false) {
       if (activeLinkRef.current === linkId) setReloadingChoices(false);
     }
   }, [api, linkId, reportError, update]);
+
+  // A category switch (p3.02): the confirmed category shows at once, then the
+  // clock is read again to reconcile the rest. Resolves false when that read
+  // failed, so the switcher can say what's shown may be out of date.
+  const reconcileSwitch = useCallback(async (workCategory: ClockWorkCategory | null): Promise<boolean> => {
+    if (workCategory && state.status === 'ready') update({ ...state.data, workCategory });
+    const refreshSeq = ++refreshSeqRef.current;
+    try {
+      const fresh = await api.clockStatus(linkId);
+      if (activeLinkRef.current === linkId && refreshSeqRef.current === refreshSeq) update(fresh);
+      return true;
+    } catch (refreshError: unknown) {
+      if (activeLinkRef.current !== linkId || refreshSeqRef.current !== refreshSeq) return true;
+      if (isSessionError(refreshError)) {
+        reportError(refreshError);
+        return true;
+      }
+      return false;
+    }
+  }, [api, linkId, reportError, state, update]);
 
   const applyOrRefresh = useCallback(async (
     result: PhoneClockActionResult,
@@ -659,9 +724,9 @@ function usePhoneClock(refreshOnEntry = false) {
         const practiceChoice = attempt.practiceClientId
           ? { clientId: attempt.practiceClientId, categoryId: attempt.practiceCategoryId, taskId: attempt.practiceTaskId }
           : undefined;
-        // Without site location rules or a practice choice the request is exactly what it was before.
-        result = attempt.location || practiceChoice
-          ? await api.clockIn(linkId, attempt.actionKey, workChoice, attempt.location ?? null, practiceChoice)
+        // Without site location rules or practice choices the request is unchanged.
+        result = practiceChoice || attempt.location
+          ? await api.clockIn(linkId, attempt.actionKey, workChoice, practiceChoice, attempt.location)
           : await api.clockIn(linkId, attempt.actionKey, workChoice);
       } else if (attempt.action === 'clock_out') {
         result = await api.clockOut(linkId, attempt.actionKey, attempt.shiftId);
@@ -696,8 +761,8 @@ function usePhoneClock(refreshOnEntry = false) {
       if (isRetryableClockError(error)) {
         setErrorNotice(
           error instanceof EmployeeApiError && error.kind === 'offline'
-            ? "You're offline. We couldn't confirm whether your punch saved. Tap Retry once connected to confirm without creating a duplicate punch."
-            : "We couldn't confirm whether your punch saved. Tap Retry to safely confirm without creating a duplicate punch.",
+            ? "You're offline. We don't know if your punch saved. Tap Retry once connected to check without creating a duplicate punch."
+            : "We don't know if your punch saved. Tap Retry to check safely without creating a duplicate punch.",
         );
         return;
       }
@@ -866,7 +931,7 @@ function usePhoneClock(refreshOnEntry = false) {
         return { ok: false, error: `This record was not saved. ${EMPLOYEE_APP_UNAVAILABLE_MESSAGE} Tap Retry when it's back.` };
       }
       if (isRetryableClockError(error)) {
-        return { ok: false, error: "We couldn't confirm whether this record saved. Tap Retry to send the same request safely." };
+        return { ok: false, error: "We don't know if this record saved. Tap Retry to send the same request safely." };
       }
       clearAttempt();
       if (attempt.action === 'recovery' && error instanceof EmployeeApiError &&
@@ -901,6 +966,7 @@ function usePhoneClock(refreshOnEntry = false) {
     state,
     reload,
     reloadChoices,
+    reconcileSwitch,
     choicesNotice,
     reloadingChoices,
     pending,
@@ -1039,7 +1105,7 @@ function ClockActionControls({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Chip tone={chip.tone} data-testid="clock-status-chip">{chip.label}</Chip>
-        <span className="emp-hint">{timezoneLabel(data.timezone)}</span>
+        <LiveClockTime timezone={data.timezone} serverNow={data.serverNow} observedAtMs={data.observedAtMs} />
       </div>
 
       {data.hoursAlerts && <HoursAlertLine alerts={data.hoursAlerts} />}
@@ -1065,7 +1131,7 @@ function ClockActionControls({
           {activeBreak && (
             <p className="text-sm font-medium text-amber-800">
               {breakTypeLabel(activeBreak.breakType)} started at {formatClockTime(activeBreak.startedAt, activeBreak.timezone)}
-              {activeBreak.breakType === 'unpaid_meal' ? ' (30m+ qualifies as unpaid meal)' : ' (paid)'}
+              {activeBreak.breakType === 'unpaid_meal' ? ` · Unpaid only if you do no work for the entire break and it lasts at least ${(activeBreak.minimumUnpaidMealSeconds ?? 1800) / 60} min.` : ' (paid)'}
             </p>
           )}
           <BreakTotalsLine shift={active} />
@@ -1076,50 +1142,7 @@ function ClockActionControls({
         </p>
       )}
 
-      {savedNotice && (
-        <FormMessage tone="good">
-          <span className="inline-flex items-start gap-2">
-            <CheckCircle2 aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
-            <span>{savedNotice}</span>
-          </span>
-        </FormMessage>
-      )}
-
-      {locating && <FormMessage tone="info">Checking your location for this clock-in…</FormMessage>}
-      {saving && !savedNotice && <FormMessage tone="info">Saving your punch…</FormMessage>}
-
-      {!submitting && (errorNotice || (pending && canSubmit)) && (
-        <FormMessage tone={errorNotice ? 'bad' : 'info'}>
-          <div className="space-y-2">
-            <p>{errorNotice ?? pendingRecoveryMessage(pending!)}</p>
-            {locationBlock && canSubmit && data.status === 'clocked_out' && (
-              onRecoverLocation ? (
-                <EmpButton variant="secondary" className="emp-btn-small" onClick={onRecoverLocation}>
-                  <Wrench aria-hidden="true" className="size-4" />
-                  Record the time I worked
-                </EmpButton>
-              ) : (
-                <Link to="/clock?recover=location_blocked" className="emp-link" onClick={focusHeadingOnNextScreen}>
-                  Record the time I worked
-                </Link>
-              )
-            )}
-            {pending && canSubmit && (
-              <EmpButton
-                variant="secondary"
-                className="emp-btn-small"
-                onClick={retryPending}
-              >
-                <RefreshCw aria-hidden="true" className="size-4" />
-                {`Retry ${pendingActionLabel(pending)}`}
-              </EmpButton>
-            )}
-          </div>
-        </FormMessage>
-      )}
-
       {data.status === 'clocked_out' && data.scheduleWindow && <ScheduleWindowNote window={data.scheduleWindow} />}
-
       {canSubmit && data.status === 'clocked_out' && hasChoices && (
         <div className="space-y-2">
           <label className="block text-sm">
@@ -1266,31 +1289,20 @@ function ClockActionControls({
           )}
           {data.status === 'working' && active && (
             <>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <EmpButton
-                  variant="secondary"
-                  disabled={submitting}
-                  onClick={() => startBreak('paid_rest', active.id)}
-                >
-                  <Coffee aria-hidden="true" className="size-4" />
-                  Paid rest
-                </EmpButton>
-                <EmpButton
-                  variant="secondary"
-                  disabled={submitting}
-                  onClick={() => startBreak('unpaid_meal', active.id)}
-                >
-                  <Utensils aria-hidden="true" className="size-4" />
-                  Unpaid meal
-                </EmpButton>
-                <EmpButton
-                  variant="secondary"
-                  disabled={submitting}
-                  onClick={() => startBreak('on_duty_meal', active.id)}
-                >
-                  <Utensils aria-hidden="true" className="size-4" />
-                  On-duty meal
-                </EmpButton>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {(data.breakTypes ?? ['paid_rest', 'unpaid_meal'] as const).map((type) => (
+                  <EmpButton key={type} variant="secondary" disabled={submitting} onClick={() => startBreak(type, active.id)}>
+                    {type === 'paid_rest' ? <Coffee aria-hidden="true" className="size-4 shrink-0" /> : <Utensils aria-hidden="true" className="size-4 shrink-0" />}
+                    <span className="min-w-0 whitespace-normal text-left">
+                      {type === 'paid_rest' ? 'Rest break' : type === 'unpaid_meal' ? 'Lunch break' : 'On-duty meal'}{' '}
+                      <span className="block text-sm font-medium">
+                        {type === 'paid_rest' ? `${data.restBreakMinutes ?? 15} min · Paid`
+                          : type === 'unpaid_meal' ? `Unpaid if ${data.minimumUnpaidMealMinutes ?? 30}+ min off duty · Shorter counts as paid`
+                            : 'Paid · Staying on duty'}
+                      </span>
+                    </span>
+                  </EmpButton>
+                ))}
               </div>
               <WorkCategorySwitcher clock={clock} disabled={submitting} />
               <EmpButton variant="secondary" block disabled={submitting} onClick={() => clockOut(active.id)}>
@@ -1309,7 +1321,7 @@ function ClockActionControls({
                     checked={mealFullyRelieved}
                     onChange={(e) => setMealFullyRelieved(e.target.checked)}
                   />
-                  <span>I was fully relieved of all duty for the entire meal period (uninterrupted)</span>
+                  <span>I was completely off duty and did no work for the entire lunch break.</span>
                 </label>
               )}
               <EmpButton
@@ -1327,6 +1339,49 @@ function ClockActionControls({
             </div>
           )}
         </div>
+      )}
+
+      {/* Feedback sits below the action buttons so mounting a banner never moves the primary tap target (UI-07). */}
+      {savedNotice && (
+        <FormMessage tone="good">
+          <span className="inline-flex items-start gap-2">
+            <CheckCircle2 aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
+            <span>{savedNotice}</span>
+          </span>
+        </FormMessage>
+      )}
+
+      {locating && <FormMessage tone="info">Checking your location for this clock-in…</FormMessage>}
+      {saving && !savedNotice && <FormMessage tone="info">Saving your punch…</FormMessage>}
+
+      {!submitting && (errorNotice || (pending && canSubmit)) && (
+        <FormMessage tone={errorNotice ? 'bad' : 'info'}>
+          <div className="space-y-2">
+            <p>{errorNotice ?? pendingRecoveryMessage(pending!)}</p>
+            {locationBlock && canSubmit && data.status === 'clocked_out' && (
+              onRecoverLocation ? (
+                <EmpButton variant="secondary" className="emp-btn-small" onClick={onRecoverLocation}>
+                  <Wrench aria-hidden="true" className="size-4" />
+                  Record the time I worked
+                </EmpButton>
+              ) : (
+                <Link to="/clock?recover=location_blocked" className="emp-link" onClick={focusHeadingOnNextScreen}>
+                  Record the time I worked
+                </Link>
+              )
+            )}
+            {pending && canSubmit && (
+              <EmpButton
+                variant="secondary"
+                className="emp-btn-small"
+                onClick={retryPending}
+              >
+                <RefreshCw aria-hidden="true" className="size-4" />
+                {`Retry ${pendingActionLabel(pending)}`}
+              </EmpButton>
+            )}
+          </div>
+        </FormMessage>
       )}
 
       {showHistoryLink && (
@@ -1382,11 +1437,14 @@ function WorkCategorySwitcher({
   clock: ReturnType<typeof usePhoneClock>;
   disabled: boolean;
 }): ReactElement | null {
-  const { api, reportError } = useReadySession();
+  const { api, state: session, reportError } = useReadySession();
+  // Demo companies only (p3.02), even where the phone clock is open.
+  const enabled = session.info.features.clockRules === true;
   const [targetId, setTargetId] = useState('');
   const [attempt, setAttempt] = useState<{ categoryId: string; actionKey: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
+  const [refreshWarning, setRefreshWarning] = useState(false);
 
   const data = clock.state.status === 'ready' ? clock.state.data : null;
   const currentId = data?.workCategory?.current?.id ?? null;
@@ -1396,7 +1454,10 @@ function WorkCategorySwitcher({
     if (targetId && !options.some((category) => category.id === targetId)) setTargetId('');
   }, [options, targetId]);
 
-  if (!data || clock.isViewOnly || options.length === 0) return null;
+  // With nothing left to switch to, the picker goes but a switch's
+  // confirmation and any refresh warning stay.
+  const canSwitch = options.length > 0;
+  if (!enabled || !data || clock.isViewOnly || (!canSwitch && !notice && !refreshWarning)) return null;
 
   const submit = async () => {
     if (!targetId) return;
@@ -1404,12 +1465,13 @@ function WorkCategorySwitcher({
     setAttempt(next);
     setSaving(true);
     setNotice(null);
+    setRefreshWarning(false);
     try {
       const result = await api.switchWorkCategory(clock.linkId, next.actionKey, next.categoryId);
       setAttempt(null);
       setTargetId('');
       setNotice({ tone: 'good', text: `Switched to ${result.entry.toWorkCategoryName}.` });
-      await clock.reloadChoices();
+      if (!(await clock.reconcileSwitch(result.workCategory))) setRefreshWarning(true);
     } catch (error: unknown) {
       if (isSessionError(error)) {
         reportError(error);
@@ -1421,7 +1483,7 @@ function WorkCategorySwitcher({
       }
       setAttempt(null);
       setNotice({ tone: 'bad', text: error instanceof EmployeeApiError ? conflictMessage(error) : 'We could not switch your work. Try again.' });
-      await clock.reloadChoices();
+      if (!(await clock.reconcileSwitch(null))) setRefreshWarning(true);
     } finally {
       setSaving(false);
     }
@@ -1429,26 +1491,35 @@ function WorkCategorySwitcher({
 
   return (
     <div className="space-y-2 rounded-lg border border-neutral-200 p-2.5" data-testid="work-category-switch">
-      <label className="block text-sm">
-        <span className="emp-label-quiet mb-1 block">Switch work category</span>
-        <select
-          aria-label="Switch to work category"
-          className="emp-input w-full"
-          disabled={disabled || saving}
-          value={targetId}
-          onChange={(event) => setTargetId(event.target.value)}
-        >
-          <option value="">Choose what you're working on now</option>
-          {options.map((category) => (
-            <option key={category.id} value={category.id}>{category.name}</option>
-          ))}
-        </select>
-      </label>
-      <EmpButton variant="secondary" block disabled={disabled || saving || !targetId} onClick={() => { void submit(); }}>
-        <Repeat aria-hidden="true" className="size-4" />
-        {saving ? 'Switching…' : 'Switch work'}
-      </EmpButton>
+      {canSwitch && (
+        <>
+          <label className="block text-sm">
+            <span className="emp-label-quiet mb-1 block">Switch work category</span>
+            <select
+              aria-label="Switch to work category"
+              className="emp-input w-full"
+              disabled={disabled || saving}
+              value={targetId}
+              onChange={(event) => setTargetId(event.target.value)}
+            >
+              <option value="">Choose what you're working on now</option>
+              {options.map((category) => (
+                <option key={category.id} value={category.id}>{category.name}</option>
+              ))}
+            </select>
+          </label>
+          <EmpButton variant="secondary" block disabled={disabled || saving || !targetId} onClick={() => { void submit(); }}>
+            <Repeat aria-hidden="true" className="size-4" />
+            {saving ? 'Switching…' : 'Switch work'}
+          </EmpButton>
+        </>
+      )}
       {notice && <FormMessage tone={notice.tone}>{notice.text}</FormMessage>}
+      {refreshWarning && (
+        <FormMessage tone="bad">
+          Your time clock couldn&apos;t be refreshed just now, so other details here may be out of date. Reopen Time to see the latest.
+        </FormMessage>
+      )}
     </div>
   );
 }
@@ -1457,10 +1528,12 @@ function WorkCategorySwitcher({
 export function ClockHomeCard(): ReactElement | null {
   const clock = usePhoneClock();
   if (!clock.enabled) return null;
+  const cutoffAvailable = clock.state.status === 'ready' && clock.state.data.cutoffControlsEnabled === true;
 
   return (
     <Card title="Time clock">
       <ClockActionControls clock={clock} showHistoryLink />
+      <PhoneCutoffNoticeBlock available={cutoffAvailable} />
     </Card>
   );
 }
@@ -1497,9 +1570,9 @@ function BreakEvidenceList({ breaks }: { breaks: ClockBreak[] }): ReactElement |
           const tag = brk.status === 'active'
             ? 'In progress'
             : brk.qualifyingUnpaidMeal
-              ? 'Unpaid · qualifying 30m+'
+              ? `Unpaid · qualifying ${(brk.minimumUnpaidMealSeconds ?? 1800) / 60}m+`
               : brk.breakType === 'unpaid_meal'
-                ? (brk.fullyRelieved === false ? 'Paid · interrupted' : brk.fullyRelieved === null ? 'Paid · relief unconfirmed' : 'Paid · under 30m')
+                ? (brk.fullyRelieved === false ? 'Paid · interrupted' : brk.fullyRelieved === null ? 'Paid · relief unconfirmed' : `Paid · under ${(brk.minimumUnpaidMealSeconds ?? 1800) / 60}m`)
                 : 'Paid';
           return (
             <li key={brk.id} className="flex flex-wrap items-center justify-between gap-2">
@@ -1807,7 +1880,7 @@ function ShiftHistoryRow({
         <div className="mt-2.5">
           <button
             type="button"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-700 underline hover:text-neutral-950"
+            className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-medium text-neutral-700 underline hover:text-neutral-950"
             onClick={() => setShowExceptionForm(true)}
           >
             <ShieldAlert aria-hidden="true" className="size-3.5" />
@@ -2295,11 +2368,13 @@ export function ClockScreen(): ReactElement {
   }
 
   const canEdit = clock.state.status === 'ready' && clock.state.data.canClock && !clock.isViewOnly;
+  const cutoffAvailable = clock.state.status === 'ready' && clock.state.data.cutoffControlsEnabled === true;
 
   return (
     <Page title="Time clock" before={back}>
       <Card title="Current status">
         <ClockActionControls clock={clock} showHistoryLink={false} onRecoverLocation={recoverLocation} />
+        <PhoneCutoffNoticeBlock available={cutoffAvailable} />
       </Card>
 
       {canEdit && (clock.pendingRecord || clock.recordRetryError) && (
@@ -2322,6 +2397,16 @@ export function ClockScreen(): ReactElement {
           <Link to={WORK_LINES_PATH} className="emp-btn emp-btn-secondary emp-btn-small mt-3" onClick={focusHeadingOnNextScreen}>
             <ClipboardList aria-hidden="true" className="size-4" />
             Log my day or split a session
+          </Link>
+        </Card>
+      )}
+
+      {clock.state.status === 'ready' && (
+        <Card title="Work summary">
+          <p className="text-sm text-neutral-700">See your hours for a pay period by client and task, and download them as CSV or PDF.</p>
+          <Link to={WORK_SUMMARY_PATH} className="emp-btn emp-btn-secondary emp-btn-small mt-3" onClick={focusHeadingOnNextScreen}>
+            <ChartColumn aria-hidden="true" className="size-4" />
+            View work summary
           </Link>
         </Card>
       )}

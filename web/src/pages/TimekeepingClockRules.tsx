@@ -198,6 +198,7 @@ export default function TimekeepingClockRules() {
   const [switchedOff, setSwitchedOff] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [conflict, setConflict] = useState(false);
+  const [conflictReloadError, setConflictReloadError] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -217,11 +218,25 @@ export default function TimekeepingClockRules() {
     void load();
   }, [load]);
 
+  // Someone else saved first: say their changes are shown only once they are.
+  const reloadAfterConflict = useCallback(async () => {
+    setFeedback('');
+    setConflict(false);
+    setConflictReloadError('');
+    try {
+      setRules(await timekeepingClockRulesApi.get());
+      setConflict(true);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) setSwitchedOff(true);
+      else setConflictReloadError(errorText(err, 'The latest rules could not be loaded.'));
+    }
+  }, []);
+
   if (loading && !rules) return <div className="p-6 text-sm text-muted-foreground">Loading clock rules…</div>;
   if (switchedOff) {
     return (
       <div className="p-6">
-        <Alert tone="warning">Phone clock is switched off for this company. Turn on the demo Phone clock module switch to set clock rules.</Alert>
+        <Alert tone="warning">Scheduled clocking rules aren&apos;t available for this company. They need Phone clock on, and for now they work on demo companies only.</Alert>
       </div>
     );
   }
@@ -240,9 +255,15 @@ export default function TimekeepingClockRules() {
         <p className="text-sm text-neutral-600">Every rule is off until you save it. Times follow Guam time and the company workweek.</p>
       </div>
       <div className="min-h-6 text-sm" aria-live="polite">
-        {conflict
-          ? <span className="text-warning-800">Someone else changed these rules. Their changes are shown below; make yours again and save.</span>
-          : feedback && <span className="text-success-700">{feedback}</span>}
+        {conflictReloadError
+          ? (
+            <Alert tone="error">
+              Someone else changed these rules, and their changes couldn&apos;t be loaded ({conflictReloadError}). Reload the page before you save again.
+            </Alert>
+          )
+          : conflict
+            ? <span className="text-warning-800">Someone else changed these rules. Their changes are shown below; make yours again and save.</span>
+            : feedback && <span className="text-success-700">{feedback}</span>}
       </div>
       <Card>
         <CardHeader><CardTitle>Rules</CardTitle></CardHeader>
@@ -253,12 +274,11 @@ export default function TimekeepingClockRules() {
             onSaved={(next) => {
               setRules(next);
               setConflict(false);
+              setConflictReloadError('');
               setFeedback('Clock rules saved.');
             }}
             onConflict={() => {
-              setFeedback('');
-              setConflict(true);
-              void load();
+              void reloadAfterConflict();
             }}
           />
         </CardContent>

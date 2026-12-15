@@ -64,7 +64,7 @@ module Timekeeping
     Result = Data.define(:status_code, :payload, :replayed)
 
     class << self
-      def can_view?(link:, user:, impersonated: false, company: nil, employee: nil, check_switch: true, retire_windows: true)
+      def can_view?(link:, user:, impersonated: false, company: nil, employee: nil, check_switch: true, retire_windows: true, now: Time.current)
         return false if impersonated || Current.view_as_grant.present?
         return false unless worker_session_eligible?(
           link: link,
@@ -72,14 +72,15 @@ module Timekeeping
           company: company,
           employee: employee,
           require_active_link: false,
-          retire_windows: retire_windows
+          retire_windows: retire_windows,
+          now: now
         )
 
         target_company = company || link.company
         !check_switch || ModuleSwitch.on?(target_company, SWITCH_KEY)
       end
 
-      def can_clock?(link:, user:, impersonated: false, company: nil, employee: nil, check_switch: true, retire_windows: true)
+      def can_clock?(link:, user:, impersonated: false, company: nil, employee: nil, check_switch: true, retire_windows: true, now: Time.current)
         return false if impersonated || Current.view_as_grant.present?
         return false unless worker_session_eligible?(
           link: link,
@@ -87,7 +88,8 @@ module Timekeeping
           company: company,
           employee: employee,
           require_active_link: true,
-          retire_windows: retire_windows
+          retire_windows: retire_windows,
+          now: now
         )
 
         target_company = company || link.company
@@ -119,24 +121,27 @@ module Timekeeping
 
       private
 
-      def worker_session_eligible?(link:, user:, company:, employee:, require_active_link:, retire_windows:)
+      def worker_session_eligible?(link:, user:, company:, employee:, require_active_link:, retire_windows:, now: Time.current)
         return false unless link.is_a?(EmployeeAccountLink) && user.is_a?(User)
         return false unless user.active? && user.payroll_access_allowed?(deactivate_closed_practice: false)
         return false unless link.user_id == user.id
-        return false if link.activation_locked?
+        return false if link.activation_locked?(now)
 
         target_company = company || link.company
         target_employee = employee || link.employee
         return false unless target_company && target_employee
         return false unless link.company_id == target_company.id && link.employee_id == target_employee.id &&
           target_employee.company_id == target_company.id
-        return false unless EmployeeAccountLink.portal_enabled_for?(target_company, retire_windows: retire_windows)
+        return false unless EmployeeAccountLink.portal_enabled_for?(
+          target_company,
+          retire_windows: retire_windows,
+          on: PayrollBusinessClock.date_for(now)
+        )
 
         if require_active_link
           return false unless link.active? && target_employee.active?
-          return false if target_employee.termination_date.present? && target_employee.termination_date <= PayrollBusinessClock.today
+          return false if target_employee.termination_date.present? && target_employee.termination_date <= PayrollBusinessClock.date_for(now)
         else
-          now = Time.current
           eligible_link = link.active? || (link.former? && link.former_access_until.present? && link.former_access_until > now)
           return false unless eligible_link
         end
@@ -146,7 +151,7 @@ module Timekeeping
     end
 
     def initialize(context:, actor:, link: nil, azp: nil, origin: nil, impersonated: false,
-                   verified_session: nil, verified_assisted_fence_generation: nil)
+                   verified_session: nil, verified_assisted_fence_generation: nil, now: nil)
       @context = context
       @company = context.company
       @employee = context.employee
@@ -157,6 +162,7 @@ module Timekeeping
       @impersonated = impersonated
       @verified_session = verified_session
       @verified_assisted_fence_generation = verified_assisted_fence_generation
+      @now = now
     end
 
     def status_payload
@@ -178,12 +184,11 @@ module Timekeeping
         related_context = []
 
         if subject
-          shifts = subject.shifts.where(company_id: company.id)
+          shifts = subject.shifts.not_undone.where(company_id: company.id)
           recent_ids = shifts.recent_first.limit(RECENT_SHIFTS_LIMIT).select(:id)
           snapshot = shifts.where(id: recent_ids).or(shifts.active).recent_first
             .eager_load(:punches)
-            .preload(:breaks, :attendance, :corrections, :work_category_switches,
-              shift_exceptions: %i[actor_user kiosk_device], recovery_events: :actor_user,
+            .preload(:breaks, :attendance, :corrections, :work_category_switches, shift_exceptions: %i[actor_user kiosk_device], recovery_events: :actor_user,
               work_choice_record: %i[site work_category schedule review_group],
               work_attribution: %i[client_choice category_choice task_choice])
             .to_a
@@ -192,8 +197,10 @@ module Timekeeping
 
         active_shift = snapshot.find(&:active?)
         recent_shifts = snapshot.first(RECENT_SHIFTS_LIMIT)
-        rules = Timekeeping::ClockRules.for(company)
+        rules_open = Timekeeping::ClockRules.available?(company)
+        rules = rules_open ? Timekeeping::ClockRules.for(company) : Timekeeping::ClockRules::DEFAULT
         {
+          **PolicySettings.for(company).break_configuration(PolicySettings.break_types_for(company)),
           "status" => active_shift ? active_shift.status : "clocked_out",
           "can_clock" => self.class.can_clock?(
             link: link,
@@ -204,18 +211,19 @@ module Timekeeping
             check_switch: false,
             retire_windows: false
           ),
+          "cutoff_controls_enabled" => Timekeeping::Cutoff.enabled?(company),
           "timezone" => calendar[:timezone],
           "server_now" => format_instant(now, calendar[:timezone]),
           "local_date" => calendar[:work_date].iso8601,
           "active_shift" => active_shift ? serialize_shift(active_shift, related_shifts: related_context, now: now) : nil,
           "recent_shifts" => recent_shifts.map { |shift| serialize_shift(shift, related_shifts: related_context, now: now) },
           "work_choices" => Timekeeping::Assignments.available_choices_payload(company: company, clock_subject: subject),
-          "location_rules" => Timekeeping::SiteLocationRules.clock_payload(company, subject: subject),
-          "practice_choices" => Timekeeping::PracticeChoices.staff_payload(company: company),
           "schedule_window" => Timekeeping::Attendance.window_payload(company: company, clock_subject: subject, now: now, rules: rules),
-          "clock_rules" => Timekeeping::ClockRules.worker_payload(rules),
-          "hours_alerts" => Timekeeping::HoursAlerts.worker_payload(company: company, clock_subject: subject, now: now, rules: rules),
-          "work_category" => active_shift ? Timekeeping::CategorySwitches.payload(active_shift, now: now) : nil
+          "practice_choices" => Timekeeping::PracticeChoices.staff_payload(company: company),
+          "location_rules" => Timekeeping::SiteLocationRules.clock_payload(company, subject: subject),
+          # Clock rules, hours alerts and category switches stay demo-only
+          # (p3.02) even where the phone clock is open for a real company.
+          **(rules_open ? clock_rules_payload(company, subject, active_shift, rules, now) : {})
         }
       end
     end
@@ -223,7 +231,7 @@ module Timekeeping
     # location: the phone's one reading at this punch, sent only while the
     # company's site location rules are on (p3.03). It is not part of the
     # request fingerprint, so a retry of the same punch replays its outcome.
-    def clock_in!(action_key:, site_id: nil, work_category_id: nil, assignment_version: nil, location: nil, practice_choice: nil)
+    def clock_in!(action_key:, site_id: nil, work_category_id: nil, assignment_version: nil, practice_choice: nil, location: nil)
       key = normalize_action_key!(action_key)
       requested_choice = normalize_optional_work_choice!(
         site_id: site_id,
@@ -296,16 +304,13 @@ module Timekeeping
           )
         end
 
-        location_evaluation = evaluate_clock_in_location(locked_company, subject, validated_choice, location)
-        if location_evaluation&.blocked?
+        attendance = Timekeeping::Attendance.evaluate_clock_in(company: locked_company, clock_subject: subject, at: occurred_at)
+        if attendance.refused?
           next record_rejected_outcome!(
             action_type: "clock_in",
-            code: LOCATION_BLOCK_CODES.fetch(location_evaluation.result),
-            message: location_block_message(location_evaluation),
-            details: {
-              "location_check" => location_evaluation.evidence(evaluated_at: occurred_at),
-              "recovery" => { "recovery_kind" => "outage_shift", "recovery_source" => "location_blocked" }
-            },
+            code: attendance.code,
+            message: attendance.message,
+            details: attendance.details,
             company: locked_company,
             subject: subject,
             employee: fresh_employee,
@@ -316,13 +321,16 @@ module Timekeeping
           )
         end
 
-        attendance = Timekeeping::Attendance.evaluate_clock_in(company: locked_company, clock_subject: subject, at: occurred_at)
-        if attendance.refused?
+        location_evaluation = evaluate_clock_in_location(locked_company, subject, validated_choice, location)
+        if location_evaluation&.blocked?
           next record_rejected_outcome!(
             action_type: "clock_in",
-            code: attendance.code,
-            message: attendance.message,
-            details: attendance.details,
+            code: LOCATION_BLOCK_CODES.fetch(location_evaluation.result),
+            message: location_block_message(location_evaluation),
+            details: {
+              "location_check" => location_evaluation.evidence(evaluated_at: occurred_at),
+              "recovery" => { "recovery_kind" => "outage_shift", "recovery_source" => "location_blocked" }
+            },
             company: locked_company,
             subject: subject,
             employee: fresh_employee,
@@ -376,6 +384,8 @@ module Timekeeping
       requested_category = work_category_id.to_s.strip
 
       with_fenced_write_locks(create_subject: false) do |locked_company, _activation, fresh_employee, fresh_link, fresh_user, subject|
+        # Demo-only (p3.02) even where the phone clock is open for a real company.
+        raise ModuleSwitch::Off, "Work category switches are off for this company" unless Timekeeping::ClockRules.available?(locked_company)
         raise ConflictError.new("not_clocked_in", "You are not currently clocked in.") unless subject
 
         fingerprint = build_extended_fingerprint(
@@ -651,6 +661,9 @@ module Timekeeping
         end
 
         calendar = resolve_calendar(locked_company.id, occurred_at)
+        unless PolicySettings.break_types_for(locked_company).include?(normalized_break_type)
+          raise ValidationError.new("break_type_not_allowed", "This break type isn't offered at this time clock.")
+        end
         shift.update!(status: "on_break")
 
         brk = TimekeepingBreak.create!(
@@ -662,6 +675,7 @@ module Timekeeping
           actor_user: fresh_user,
           employee_account_link: fresh_link,
           break_type: normalized_break_type,
+          minimum_unpaid_meal_seconds: PolicySettings.for(locked_company).minimum_unpaid_meal_seconds,
           capture_channel: "phone",
           status: "active",
           started_at: occurred_at,
@@ -866,6 +880,7 @@ module Timekeeping
           break_id: brk.id
         )
         comp = TimekeepingBreak.evaluate_compensation(
+          minimum_unpaid_meal_seconds: brk.minimum_unpaid_meal_seconds,
           break_type: brk.break_type,
           started_at: brk.started_at,
           ended_at: occurred_at,
@@ -1007,7 +1022,7 @@ module Timekeeping
           next replayed
         end
 
-        shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+        shift = TimekeepingShift.not_undone.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .lock("FOR UPDATE").find_by(id: requested_shift_id)
         recorded_at = capture_punch_at!(fresh_employee)
 
@@ -1035,7 +1050,7 @@ module Timekeeping
         )
 
         related = load_related_shifts(locked_company, subject, shift, recorded_at)
-        shift_breaks = shift.breaks.where(company_id: locked_company.id).chronological.to_a
+        shift_breaks = shift.breaks.not_undone.where(company_id: locked_company.id).chronological.to_a
         evaluated = evaluate_worker_exception(
           exc_spec: exc_spec,
           shift: shift,
@@ -1143,7 +1158,7 @@ module Timekeeping
       action_key:, recovery_kind:, recovery_source:, reason:,
       clocked_out_at:, clocked_in_at: nil, shift_id: nil,
       active_break_id: nil, active_break_ended_at: nil, active_break_fully_relieved: nil, active_break_interrupted: nil,
-      breaks: [], exceptions: []
+      breaks: [], exceptions: [], site_id: nil, work_category_id: nil, assignment_version: nil
     )
       key = normalize_action_key!(action_key)
       kind = normalize_recovery_kind!(recovery_kind)
@@ -1166,6 +1181,14 @@ module Timekeeping
       end
       parsed_breaks = normalize_recovery_breaks!(breaks)
       parsed_exceptions = normalize_recovery_exceptions!(exceptions)
+      # A recovered whole shift can name its site and work category, like a
+      # live clock-in; a missed clock-out keeps the choice its clock-in made.
+      requested_choice = normalize_optional_work_choice!(
+        site_id: site_id, work_category_id: work_category_id, assignment_version: assignment_version
+      )
+      if requested_choice && kind != "outage_shift"
+        raise ValidationError.new("invalid_recovery_parameters", "A site and work category only apply when recovering an entire shift.")
+      end
 
       if kind == "outage_shift"
         if requested_active_break_id.present? || parsed_active_break_ended_at.present? || !parsed_active_break_relief.nil?
@@ -1202,6 +1225,8 @@ module Timekeeping
             exc.merge(work_date: exc[:work_date]&.iso8601)
           end
         }
+        # Only when present, so recoveries without a choice keep their fingerprints.
+        fp_params[:work_choice] = requested_choice if requested_choice
         fp_params[:active_break_id] = requested_active_break_id if requested_active_break_id
         fp_params[:active_break_ended_at] = parsed_active_break_ended_at.iso8601(6) if parsed_active_break_ended_at
         fp_params[:active_break_fully_relieved] = parsed_active_break_relief unless parsed_active_break_relief.nil?
@@ -1224,6 +1249,8 @@ module Timekeeping
           raise ValidationError.new("location_rules_off", "Site location rules are off for this company. Choose another recovery source.")
         end
 
+        validated_choice = validate_clock_in_work_choice!(company: locked_company, subject: subject, requested_choice: requested_choice,
+          at: parsed_in_at)
         now = capture_punch_at!(fresh_employee)
         if kind == "outage_shift"
           refuse_locked_period!(locked_company.id, nil, parsed_out_at, from_instant: parsed_in_at)
@@ -1254,6 +1281,7 @@ module Timekeeping
             clocked_out_at: parsed_out_at,
             parsed_breaks: parsed_breaks,
             parsed_exceptions: parsed_exceptions,
+            validated_choice: validated_choice,
             now: now
           )
         else
@@ -1280,10 +1308,10 @@ module Timekeeping
       end
     end
 
-    # Practice work lines (Timekeeping::WorkLines::Worker) and leave requests
-    # (#878) write under the same worker locks and fresh authorization as a
-    # punch, then lock the shift and work log rows after the clock subject.
-    def with_worker_write_locks(create_subject: true, &)
+    # Practice work lines (Timekeeping::WorkLines::Worker) write under the
+    # same worker locks and fresh authorization as a punch, then lock the
+    # shift and work log rows after the clock subject.
+    def with_worker_write_locks(create_subject:, &)
       with_fenced_write_locks(create_subject: create_subject, &)
     end
 
@@ -1321,7 +1349,7 @@ module Timekeeping
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
               fresh_employee, fresh_link, fresh_user = lock_and_reverify_worker!(locked_organization, locked_company)
               subject = lock_clock_subject!(locked_company, fresh_employee, create_if_missing: create_subject)
-              require_punch_date_eligible!(fresh_employee, Time.current)
+              require_punch_date_eligible!(fresh_employee, current_time)
               yield locked_company, activation, fresh_employee, fresh_link, fresh_user, subject
             end
           end
@@ -1352,7 +1380,11 @@ module Timekeeping
       fresh_user.association(:organization).target = locked_organization if fresh_user.organization_id == locked_organization.id
       fresh_user.association(:company).target = locked_company if fresh_user.company_id == locked_company.id
 
-      fresh_features = CompanyFeatures.for(locked_company, retire_windows: false)
+      fresh_features = CompanyFeatures.for(
+        locked_company,
+        on: PayrollBusinessClock.date_for(current_time),
+        retire_windows: false
+      )
       allowed = self.class.can_clock?(
         link: fresh_link,
         user: fresh_user,
@@ -1360,7 +1392,8 @@ module Timekeeping
         company: locked_company,
         employee: fresh_employee,
         check_switch: false,
-        retire_windows: false
+        retire_windows: false,
+        now: current_time
       )
       raise AuthorizationError unless allowed
 
@@ -1443,7 +1476,7 @@ module Timekeeping
       )
       return subject if subject || !create_if_missing
 
-      now = Time.current
+      now = current_time
       TimekeepingClockSubject.connection.exec_insert(
         <<~SQL.squish,
           INSERT INTO timekeeping_clock_subjects (company_id, subject_kind, employee_id, created_at, updated_at)
@@ -1497,9 +1530,13 @@ module Timekeeping
       Timekeeping::PeriodLocks.shift_dates(shift, correction_dates)
     end
 
+    def current_time
+      @now || Time.current
+    end
+
     def capture_punch_at!(fresh_employee)
       # Use the precision that PostgreSQL stores for both evidence and rounding.
-      occurred_at = Time.current.floor(6)
+      occurred_at = current_time.floor(6)
       require_punch_date_eligible!(fresh_employee, occurred_at)
       occurred_at
     end
@@ -1512,7 +1549,7 @@ module Timekeeping
     def record_clock_evidence!(
       action_type:, response_status:, company:, activation:, subject:, employee:, shift:,
       user:, link:, occurred_at:, calendar:, action_key:, fingerprint:, existing_punches:,
-      validated_choice: nil, location_check: nil, validated_practice: nil
+      validated_choice: nil, validated_practice: nil, location_check: nil
     )
       punch = TimekeepingPunch.create!(
         company: company,
@@ -1584,7 +1621,7 @@ module Timekeeping
         )
       end
 
-      punches = existing_punches ? existing_punches + [ punch ] : shift.punches.order(:occurred_at, :id).to_a
+      punches = existing_punches ? existing_punches + [ punch ] : shift.punches.not_undone.order(:occurred_at, :id).to_a
       related = load_related_shifts(company, subject, shift, occurred_at)
       payload = build_outcome_payload(
         action: action_type,
@@ -1697,7 +1734,7 @@ module Timekeeping
     def recover_outage_shift!(
       locked_company:, activation:, fresh_employee:, fresh_link:, fresh_user:, subject:,
       action_key:, fingerprint:, source:, reason:, clocked_in_at:, clocked_out_at:,
-      parsed_breaks:, parsed_exceptions:, now:
+      parsed_breaks:, parsed_exceptions:, now:, validated_choice: nil
     )
       overlapping = subject.shifts.where(company_id: locked_company.id)
         .overlapping_raw_or_effective_interval(clocked_in_at, clocked_out_at)
@@ -1743,12 +1780,14 @@ module Timekeeping
       simulated_breaks = parsed_breaks.each_with_index.map do |item, index|
         comp = TimekeepingBreak.evaluate_compensation(
           break_type: item[:break_type],
+          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
           started_at: item[:started_at],
           ended_at: item[:ended_at],
           fully_relieved: break_rules[index][:fully_relieved]
         )
         TimekeepingBreak.new(
           break_type: item[:break_type],
+          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
           status: "completed",
           started_at: item[:started_at],
           ended_at: item[:ended_at],
@@ -1866,6 +1905,10 @@ module Timekeeping
         client_action_key: derived_child_action_key(action_key, "out"),
         metadata: { "recovery_source" => source, "reason" => reason }
       )
+      work_choice = if validated_choice
+        Timekeeping::Assignments.record_recovered_choice!(selection: validated_choice, shift: shift, punch: punch_in,
+          activation: activation)
+      end
 
       reviews = []
       created_breaks = parsed_breaks.each_with_index.map do |item, index|
@@ -1873,6 +1916,7 @@ module Timekeeping
         b_out_cal = resolve_calendar(locked_company.id, item[:ended_at])
         comp = TimekeepingBreak.evaluate_compensation(
           break_type: item[:break_type],
+          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
           started_at: item[:started_at],
           ended_at: item[:ended_at],
           fully_relieved: break_rules[index][:fully_relieved]
@@ -1886,6 +1930,7 @@ module Timekeeping
           actor_user: fresh_user,
           employee_account_link: fresh_link,
           break_type: item[:break_type],
+          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
           capture_channel: "manual_recovery",
           status: "completed",
           started_at: item[:started_at],
@@ -1972,6 +2017,9 @@ module Timekeeping
           "exception_count" => created_exception_count
         }
       }
+      if work_choice
+        changes_summary["after"].merge!("site_id" => work_choice.site_id.to_s, "work_category_id" => work_choice.work_category_id.to_s)
+      end
 
       recovery_event = TimekeepingRecoveryEvent.create!(
         company: locked_company,
@@ -2004,7 +2052,8 @@ module Timekeeping
           punches: [ punch_in, punch_out ],
           breaks: created_breaks,
           related_shifts: related_with_new,
-          now: now
+          now: now,
+          work_choice: work_choice
         ),
         "review_exceptions" => reviews.map { |exception| ReviewExceptions.serialize_reference(exception) }
       }
@@ -2078,6 +2127,23 @@ module Timekeeping
           capture_channel: "manual_recovery",
           code: "invalid_clock_out_time",
           message: "Recovered clock-out time cannot be earlier than clock-in time.",
+          company: locked_company,
+          subject: subject,
+          employee: fresh_employee,
+          user: fresh_user,
+          link: fresh_link,
+          action_key: action_key,
+          fingerprint: fingerprint
+        )
+      end
+
+      # A recorded work category switch (p3.02) must stay inside the shift.
+      if (switched_at = Timekeeping::ShiftClosure.latest_switch_at(shift)) && clocked_out_at < switched_at
+        return record_rejected_outcome!(
+          action_type: "manual_recovery",
+          capture_channel: "manual_recovery",
+          code: "invalid_clock_out_time",
+          message: "Recovered clock-out time cannot be earlier than your last work category switch.",
           company: locked_company,
           subject: subject,
           employee: fresh_employee,
@@ -2217,6 +2283,7 @@ module Timekeeping
         )
         active_break_comp = TimekeepingBreak.evaluate_compensation(
           break_type: active_break.break_type,
+          minimum_unpaid_meal_seconds: active_break.minimum_unpaid_meal_seconds,
           started_at: active_break.started_at,
           ended_at: active_break_ended_at,
           fully_relieved: active_break_rule[:fully_relieved]
@@ -2281,6 +2348,7 @@ module Timekeeping
       if active_break
         simulated_completed_breaks << TimekeepingBreak.new(
           id: active_break.id,
+          minimum_unpaid_meal_seconds: active_break.minimum_unpaid_meal_seconds,
           break_type: active_break.break_type,
           status: "completed",
           started_at: active_break.started_at,
@@ -2776,7 +2844,7 @@ module Timekeeping
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
               # Unlocked read to discover the worker (employee_id) before taking the
               # canonical Employee -> User -> CompanyAssignment -> Reviewer -> Subject -> Shift locks.
-              shift_probe = TimekeepingShift.where(company_id: locked_company.id)
+              shift_probe = TimekeepingShift.not_undone.where(company_id: locked_company.id)
                 .joins(:clock_subject)
                 .where(id: requested_shift_id)
                 .pick(:clock_subject_id, "timekeeping_clock_subjects.employee_id")
@@ -2845,7 +2913,7 @@ module Timekeeping
                 requested_shift_id,
                 (requested_related_shift_id if normalized_type == "split_shift_emergency")
               ].compact.uniq.sort
-              locked_shifts = TimekeepingShift.where(
+              locked_shifts = TimekeepingShift.not_undone.where(
                 company_id: locked_company.id,
                 clock_subject_id: subject.id,
                 id: shift_ids_to_lock
@@ -3002,7 +3070,7 @@ module Timekeeping
               end
 
               now = Time.current.floor(6)
-              shift_breaks = shift.breaks.where(company_id: locked_company.id).chronological.to_a
+              shift_breaks = shift.breaks.not_undone.where(company_id: locked_company.id).chronological.to_a
               snapshot = Timekeeping::ShiftReview.new.material_snapshot_for_shift(
                 company: locked_company,
                 shift: shift,
@@ -3363,7 +3431,7 @@ module Timekeeping
       window_start = [ first_day_start, effective_shift.clocked_in_at - 24.hours ].min
       window_end = [ last_day_end, anchor_end + 24.hours ].max
 
-      rows = subject.shifts.where(company_id: locked_company.id)
+      rows = subject.shifts.not_undone.where(company_id: locked_company.id)
         .joins(
           "LEFT JOIN LATERAL (" \
           "  SELECT c.corrected_clocked_in_at, c.corrected_clocked_out_at " \
@@ -3395,7 +3463,7 @@ module Timekeeping
       window_start = [ first_day_start, starts_at - 24.hours ].min
       window_end = [ last_day_end, ends_at + 24.hours ].max
 
-      scope = subject.shifts.where(company_id: company_id)
+      scope = subject.shifts.not_undone.where(company_id: company_id)
         .where("clocked_in_at < ? AND (clocked_out_at IS NULL OR clocked_out_at > ?)", window_end, window_start)
       scope = scope.where.not(id: exclude_shift_id) if exclude_shift_id
       scope.includes(:breaks, { shift_exceptions: %i[actor_user kiosk_device] }).to_a
@@ -3415,7 +3483,7 @@ module Timekeeping
       window_end = [ last_day_end, max_end + 24.hours ].max
 
       snapshot_ids = snapshot.map(&:id)
-      extra = subject.shifts.where(company_id: company_id)
+      extra = subject.shifts.not_undone.where(company_id: company_id)
         .where.not(id: snapshot_ids)
         .where("clocked_in_at < ? AND (clocked_out_at IS NULL OR clocked_out_at > ?)", window_end, window_start)
         .includes(:breaks, { shift_exceptions: %i[actor_user kiosk_device] })
@@ -3829,7 +3897,8 @@ module Timekeeping
       text.to_i
     end
 
-    def validate_clock_in_work_choice!(company:, subject:, requested_choice:)
+    # `at` (a recovered shift's start) checks the assignment in force then.
+    def validate_clock_in_work_choice!(company:, subject:, requested_choice:, at: nil)
       return nil if requested_choice.nil?
 
       if requested_choice[:site_id].nil? || requested_choice[:work_category_id].nil?
@@ -3844,7 +3913,8 @@ module Timekeeping
         clock_subject: subject,
         site_id: requested_choice[:site_id],
         work_category_id: requested_choice[:work_category_id],
-        expected_assignment_version: requested_choice[:assignment_version]
+        expected_assignment_version: requested_choice[:assignment_version],
+        at: at
       )
     rescue Timekeeping::Assignments::ConflictError => error
       raise ConflictError.new(error.code, error.message, details: error.details)
@@ -3914,11 +3984,11 @@ module Timekeeping
       return shift.entry_source unless shift.entry_source == "phone"
 
       opening = punch_rows.find { |row| row.punch_type == "clock_in" }
-      channel = opening ? opening.capture_channel : shift.punches.where(punch_type: "clock_in").order(:occurred_at, :id).pick(:capture_channel)
+      channel = opening ? opening.capture_channel : shift.punches.not_undone.where(punch_type: "clock_in").order(:occurred_at, :id).pick(:capture_channel)
       channel == "kiosk" ? "kiosk" : shift.entry_source
     end
 
-    def build_outcome_payload(action:, action_key:, shift:, punch:, punches:, related_shifts: nil, now: Time.current, work_choice: nil)
+    def build_outcome_payload(action:, action_key:, shift:, punch:, punches:, related_shifts: nil, now: current_time, work_choice: nil)
       {
         "action" => action,
         "action_key" => action_key,
@@ -3927,6 +3997,14 @@ module Timekeeping
         "timezone" => shift.timezone,
         "punch" => serialize_punch(punch),
         "shift" => serialize_shift(shift, punches: punches, related_shifts: related_shifts, now: now, work_choice: work_choice)
+      }
+    end
+
+    def clock_rules_payload(company, subject, active_shift, rules, now)
+      {
+        "clock_rules" => Timekeeping::ClockRules.worker_payload(rules),
+        "hours_alerts" => Timekeeping::HoursAlerts.worker_payload(company: company, clock_subject: subject, now: now, rules: rules),
+        "work_category" => active_shift ? Timekeeping::CategorySwitches.payload(active_shift, now: now) : nil
       }
     end
 
@@ -3940,10 +4018,10 @@ module Timekeeping
       }
     end
 
-    def serialize_shift(shift, punches: nil, breaks: nil, exceptions: nil, recoveries: nil, related_shifts: nil, now: Time.current, work_choice: :load, policy_shift: nil, policy_related_shifts: nil, extra_exceptions: nil)
-      punch_rows = punches || shift.punches.sort_by { |row| [ row.occurred_at, row.id ] }
+    def serialize_shift(shift, punches: nil, breaks: nil, exceptions: nil, recoveries: nil, related_shifts: nil, now: current_time, work_choice: :load, policy_shift: nil, policy_related_shifts: nil, extra_exceptions: nil)
+      punch_rows = (punches || shift.punches.sort_by { |row| [ row.occurred_at, row.id ] }).reject(&:undone?)
       choice_row = work_choice == :load ? shift.work_choice_record : work_choice
-      break_rows = breaks || shift.breaks.sort_by { |row| [ row.started_at, row.id ] }
+      break_rows = (breaks || shift.breaks.sort_by { |row| [ row.started_at, row.id ] }).reject(&:undone?)
       own_exception_rows = exceptions || begin
         scope = shift.association(:shift_exceptions).loaded? ? shift.shift_exceptions : shift.shift_exceptions.includes(:actor_user, :kiosk_device)
         scope.sort_by { |row| [ row.recorded_at, row.id ] }
@@ -4015,6 +4093,7 @@ module Timekeeping
       {
         "id" => brk.id.to_s,
         "break_type" => brk.break_type,
+        "minimum_unpaid_meal_seconds" => brk.minimum_unpaid_meal_seconds,
         "capture_channel" => brk.capture_channel,
         "status" => brk.status,
         "started_at" => format_instant(brk.started_at, brk.timezone),

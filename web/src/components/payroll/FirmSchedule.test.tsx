@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render as rtlRender, screen, type RenderOptions } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FirmScheduleDates } from '@/services/api';
 import { FirmDeadlineOverrideForm, FirmScheduleDatesList } from './FirmSchedule';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 const dates: FirmScheduleDates = {
   files_due_on: '2026-12-14', approval_due_on: '2026-12-16', pay_date: '2026-12-18',

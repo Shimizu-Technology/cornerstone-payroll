@@ -10,7 +10,9 @@ class User < ApplicationRecord
   PRIMARY_PLATFORM_OWNER_EMAIL = "shimizutechnology@gmail.com"
 
   belongs_to :organization
-  belongs_to :company
+  # Only standalone tax_only (#970) and tax_client (#982) logins have no Payroll
+  # company; the users_company_required_unless_tax_only check enforces this rule.
+  belongs_to :company, optional: true
   belongs_to :practice_company, class_name: "Company", optional: true
   belongs_to :last_active_company, class_name: "Company", optional: true
   belongs_to :last_active_pay_period, class_name: "PayPeriod", optional: true
@@ -18,6 +20,8 @@ class User < ApplicationRecord
   has_many :user_daily_activities, dependent: :delete_all
   has_many :portal_document_read_receipts, dependent: :delete_all
   has_many :portal_thread_read_receipts, dependent: :delete_all
+  has_many :release_note_reads, dependent: :delete_all
+  has_many :approved_release_notes, class_name: "ReleaseNote", foreign_key: :approved_by_id, dependent: :restrict_with_error
   has_many :portal_notification_deliveries, dependent: :delete_all
   has_many :portal_notification_preferences, dependent: :delete_all
   has_many :portal_notification_recipients, dependent: :delete_all
@@ -45,11 +49,12 @@ class User < ApplicationRecord
   has_many :created_invoice_chat_sessions, class_name: "InvoiceChatSession", foreign_key: :created_by_id, dependent: :nullify
   has_many :updated_invoice_chat_sessions, class_name: "InvoiceChatSession", foreign_key: :updated_by_id, dependent: :nullify
 
-  enum :role, { admin: 0, manager: 1, employee: 2, accountant: 3, client: 4, super_admin: 5, org_admin: 6, portal_employee: 7, tax_only: 8, time_supervisor: 9 }
+  enum :role, { admin: 0, manager: 1, employee: 2, accountant: 3, client: 4, super_admin: 5, org_admin: 6, portal_employee: 7, tax_only: 8, time_supervisor: 9, tax_client: 10 }
 
   validates :email, presence: true, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }
   validates :name, presence: true
   validates :role, presence: true
+  validates :company, presence: { message: :required }, unless: -> { tax_only? || tax_client? }
   validates :invitation_status, inclusion: { in: INVITATION_STATUSES }
   validates :client_access_level, inclusion: { in: CLIENT_ACCESS_LEVELS }
   # Why the login was last deactivated (M4-2). Only last_employee_link_closed
@@ -274,7 +279,7 @@ class User < ApplicationRecord
   #   access (supervisors reach their companies only through supervisor_company_ids)
   def accessible_company_ids
     @accessible_company_ids ||= begin
-      if employee? || portal_employee? || tax_only? || time_supervisor?
+      if employee? || portal_employee? || tax_only? || tax_client? || time_supervisor?
         []
       elsif practice_company_id?
         practice_portal_open? ? [ practice_company_id ] : []

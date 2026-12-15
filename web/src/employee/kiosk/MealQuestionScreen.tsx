@@ -26,7 +26,7 @@ export function MealQuestionScreen({
   state: WorkerState;
   serverNow: number | null;
   focusSeq: number;
-  /** true for "No, I did no work" (fully relieved), false for "Yes, I did some work". */
+  /** true for "Yes, completely off duty" (fully relieved), false for "No, or I’m unsure". */
   onAnswer: (fullyRelieved: boolean) => void;
   onBack: () => void;
   onExit: () => void;
@@ -49,10 +49,10 @@ export function MealQuestionScreen({
       answers={(
         <>
           <button type="button" className="k-btn k-answer" data-lock="fwd" data-kiosk-answer="no-work" onClick={() => onAnswer(true)}>
-            {t('meal.no')}
+            {t('meal.offDuty')}
           </button>
           <button type="button" className="k-btn k-answer" data-lock="fwd" data-kiosk-answer="some-work" onClick={() => onAnswer(false)}>
-            {t('meal.yes')}
+            {t('meal.notOffDuty')}
           </button>
         </>
       )}

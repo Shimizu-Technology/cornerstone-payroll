@@ -30,13 +30,18 @@ export function renderHeaders(
   template: string,
   origins: { apiOrigin: string; clerkOrigin: string; posthog?: PostHogOrigins | null; sentry?: string | null },
 ): string
-export function renderStaffHeaders(origins: {
-  apiOrigin: string
-  apiWsOrigin: string
-  clerkOrigin: string
-  posthog?: PostHogOrigins | null
-  sentry?: string | null
-}): string
+export const STAFF_ASSET_CACHE_CONTROL: string
+export function hashedStaffAssets(distDir: string, publicAssetsDir?: string): string[]
+export function renderStaffHeaders(
+  origins: {
+    apiOrigin: string
+    apiWsOrigin: string
+    clerkOrigin: string
+    posthog?: PostHogOrigins | null
+    sentry?: string | null
+  },
+  assetFiles?: string[],
+): string
 export function finalizeEmployeeDist(options: {
   distDir: string
   deployDir: string

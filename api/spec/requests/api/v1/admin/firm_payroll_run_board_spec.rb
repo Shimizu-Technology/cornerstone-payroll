@@ -298,6 +298,17 @@ RSpec.describe "C-03 firm Payroll Run Board", type: :request do
       expect(body.dig("summary", "overdue_count")).to eq(0)
     end
 
+    it "lists an unanchored weekly cycle before its pay run or submission period exists" do
+      firm_ops_on!(company_a)
+      create(:company_pay_schedule, company: company_a, confirmed_by: admin, frequency: "weekly", period_rule: "weekly",
+        period_start_weekday: 0, period_anchor_date: nil, effective_on: Date.new(2026, 12, 6))
+
+      expect(rows_for(board, company_a).sole).to include(
+        "source" => "schedule", "start_date" => "2026-12-06", "end_date" => "2026-12-12", "pay_date" => "2026-12-17",
+        "stage" => "awaiting_files", "pay_period_id" => nil
+      )
+    end
+
     it "skips committed and voided runs and lists a scheduled cycle with no records yet" do
       scheduled_board_company!(company_a)
       voided = create(:pay_period, :voided, company: company_a, **period_dates(20))
