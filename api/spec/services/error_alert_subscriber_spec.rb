@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "rake"
 require "tmpdir"
 
 RSpec.describe ErrorAlertSubscriber do
@@ -37,6 +38,71 @@ RSpec.describe ErrorAlertSubscriber do
 
       expect(subscriber.report(RuntimeError.new("note"), handled: true, severity: :info, context: {})).to be_nil
       expect(subscriber.report(RuntimeError.new("old"), handled: true, severity: :warning, context: {}, source: "deprecation.active_support")).to be_nil
+    end
+  end
+
+  describe "runner errors, exits, and signals" do
+    let(:sent) { [] }
+
+    before do
+      allow(Resend::Emails).to receive(:send) { |payload| sent << payload; { "id" => "alert-#{sent.size}" } }
+    end
+
+    it "skips uncaught rails runner errors by default" do
+      result = described_class.new(env: prod_env).report(
+        NameError.new("uninitialized constant Guess"), handled: false, severity: :error, context: {}, source: "application.runner.railties"
+      )
+
+      expect(result).to be_nil
+      expect(sent).to be_empty
+    end
+
+    it "sends runner errors when ERROR_ALERT_INCLUDE_RUNNER=true" do
+      described_class.new(env: prod_env.merge("ERROR_ALERT_INCLUDE_RUNNER" => "true")).report(
+        NameError.new("uninitialized constant Guess"), handled: false, severity: :error, context: {}, source: "application.runner.railties"
+      )
+
+      expect(sent.size).to eq(1)
+      expect(sent.first[:subject]).to include("NameError")
+    end
+
+    it "never sends SystemExit, SignalException, or Interrupt from any source" do
+      subscriber = described_class.new(env: prod_env.merge("ERROR_ALERT_INCLUDE_RUNNER" => "true"))
+
+      [ SystemExit.new(1), SignalException.new("TERM"), Interrupt.new ].each do |error|
+        [ nil, "application.action_dispatch", "application.solid_queue", "application.runner.railties" ].each do |source|
+          expect(subscriber.report(error, handled: false, severity: :error, context: {}, source: source)).to be_nil
+        end
+      end
+      expect(sent).to be_empty
+    end
+
+    it "still sends web request and background job errors" do
+      subscriber = described_class.new(env: prod_env)
+
+      subscriber.report(RuntimeError.new("web boom"), handled: false, severity: :error, context: {}, source: "application.action_dispatch")
+      subscriber.report(RuntimeError.new("job boom"), handled: false, severity: :error, context: { job_class: "ProcessPayrollJob" }, source: "application.solid_queue")
+
+      expect(sent.size).to eq(2)
+    end
+
+    it "still sends the recovery drill alert, including when run inside rails runner" do
+      load Rails.root.join("lib/tasks/operations_backups_and_alerts.rake") unless Rake::Task.task_defined?("operations:error_alert:test")
+      task = Rake::Task["operations:error_alert:test"]
+      subscriber = described_class.new(env: prod_env)
+      Rails.error.subscribe(subscriber)
+
+      begin
+        Rails.application.executor.wrap(source: "application.runner.railties") do
+          expect { task.execute }.to output(/error_alert_test_dispatched/).to_stdout
+        end
+      ensure
+        Rails.error.unsubscribe(subscriber)
+      end
+
+      expect(sent.size).to eq(1)
+      expect(sent.first[:subject]).to include("StandardError")
+      expect(sent.first[:text]).to include("Synthetic recovery drill error alert test")
     end
   end
 
