@@ -15,6 +15,10 @@ module Timekeeping
         "A different authorized reviewer must act, and switching to the employee view does not change this."
     }.freeze
 
+    BATCH_REVIEW_ITEM = "Review team shifts in their review groups: approve, deny, ask for a correction, " \
+      "bulk approve and undo approval batches, or correct the times"
+    BULK_REVIEW_ITEM = "Review team shifts in their review groups: approve, deny, ask for a correction, bulk approve, or correct the times"
+
     ROLES = [
       {
         key: "employee",
@@ -37,7 +41,7 @@ module Timekeeping
         name: "Time supervisor",
         scope: "Assigned review groups at assigned companies",
         can: [
-          "Review team shifts in their review groups: approve, deny, ask for a correction or correct the times",
+          BATCH_REVIEW_ITEM,
           "See hours and break details for those shifts",
           "Approve or decline leave requests from workers in their review groups, undo their own decision " \
             "within 15 minutes, or change a decision with a reason",
@@ -122,12 +126,19 @@ module Timekeeping
 
     def payload(company:, viewer:)
       leave = company.demo? || Timekeeping::LeaveRequests.available?(company)
+      roles = leave ? ROLES : ROLES.map { |role| without_leave_role(role) }
+      # Undoing an approval batch exists only where review batches do (p3.09); elsewhere bulk approval is plain.
+      roles = roles.map { |role| without_batch_wording(role) } unless Timekeeping::ClockRules.demo_gate?(company)
       {
         company: { id: company.id, name: company.name },
         self_review: leave ? SELF_REVIEW_RULE : without_leave_rule(SELF_REVIEW_RULE),
-        roles: leave ? ROLES : ROLES.map { |role| without_leave_role(role) },
+        roles: roles,
         viewer: viewer_payload(company: company, viewer: viewer)
       }
+    end
+
+    def without_batch_wording(role)
+      role.merge(can: role.fetch(:can).map { |item| item == BATCH_REVIEW_ITEM ? BULK_REVIEW_ITEM : item })
     end
 
     def without_leave_rule(rule)

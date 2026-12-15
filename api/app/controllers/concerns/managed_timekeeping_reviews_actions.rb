@@ -8,23 +8,7 @@ module ManagedTimekeepingReviewsActions
 
   included do
     prepend_before_action :set_no_store_cache_headers
-    before_action :forbid_impersonated_writes!, only: %i[create_decision bulk_decisions create_correction attest_exception]
-  end
-
-  # Always 200 with an outcome per shift, including any refusal code.
-  def bulk_decisions
-    return render_view_as_forbidden if Current.view_as_grant.present?
-
-    skip_default_audit_log!
-    input = request.request_parameters
-    render json: review_service.bulk_decide!(
-      company: current_company,
-      actor: current_user,
-      action_key: extract_action_key!,
-      review_status: input["review_status"],
-      reason: input["reason"],
-      items: input["items"]
-    )
+    before_action :forbid_impersonated_writes!, only: %i[create_decision bulk_decisions batches undo_batch create_correction attest_exception]
   end
 
   def attest_exception

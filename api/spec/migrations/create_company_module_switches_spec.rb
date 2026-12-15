@@ -65,6 +65,7 @@ require Rails.root.join("db/migrate/20261213232847_create_timekeeping_cutoff_tab
 require Rails.root.join("db/migrate/20261213232849_add_timekeeping_cutoff_controls_module_switch_key")
 require Rails.root.join("db/migrate/20261214180500_create_timekeeping_leave_requests")
 require Rails.root.join("db/migrate/20261214212113_create_timekeeping_clock_rules_and_category_switches")
+require Rails.root.join("db/migrate/20261215063000_add_timekeeping_auto_approval_and_review_batches")
 require Rails.root.join("db/migrate/20261215090000_create_timekeeping_period_ownership_fences")
 
 RSpec.describe CreateCompanyModuleSwitches do
@@ -134,7 +135,10 @@ RSpec.describe CreateCompanyModuleSwitches do
         # The period ownership fence migration is the newest, so it comes off first and goes back last.
         fence_tables = CreateTimekeepingPeriodOwnershipFences.new
         fence_tables.suppress_messages { fence_tables.down }
-        # The clock rules migration comes off next and goes back before it.
+        # The auto-approval migration comes off next and goes back before it.
+        auto_approval_batches = KioskPlainIndexMigration.wrap(AddTimekeepingAutoApprovalAndReviewBatches.new)
+        auto_approval_batches.suppress_messages { auto_approval_batches.down }
+        # The clock rules migration comes off next and goes back before those.
         clock_rules = CreateTimekeepingClockRulesAndCategorySwitches.new
         clock_rules.suppress_messages { clock_rules.down }
         # The leave requests migration comes off next and goes back before it.
@@ -291,6 +295,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         cutoff_key.suppress_messages { cutoff_key.up }
         leave_requests.suppress_messages { leave_requests.up }
         clock_rules.suppress_messages { clock_rules.up }
+        auto_approval_batches.suppress_messages { auto_approval_batches.up }
         fence_tables.suppress_messages { fence_tables.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
@@ -337,6 +342,7 @@ RSpec.describe CreateCompanyModuleSwitches do
       migration = CreateTimekeepingPhoneClockTables.new
       CertifiedPayrollRollbackLocks.acquire!(connection, CreateCertifiedPayrollProjectsAndClassifications)
       dependent_migrations = [
+        KioskPlainIndexMigration.wrap(AddTimekeepingAutoApprovalAndReviewBatches.new),
         CreateTimekeepingClockRulesAndCategorySwitches.new,
         CreateTimekeepingLeaveRequests.new,
         CreatePayrollItemCertifiedLines.new,
@@ -368,7 +374,8 @@ RSpec.describe CreateCompanyModuleSwitches do
         CreateCertifiedPayrollProjectsAndClassifications::TABLES.map(&:to_s) +
         CreateCertifiedPayrollWageDeterminationsAndRates::TABLES.map(&:to_s) +
         CreateCertifiedPayrollTimeEntries::TABLES.map(&:to_s) + [ CreatePayrollItemCertifiedLines::TABLE.to_s ] +
-        [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s, AddSiteLocationRules::TABLE.to_s ]
+        [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s, AddSiteLocationRules::TABLE.to_s ] +
+        AddTimekeepingAutoApprovalAndReviewBatches::TABLES
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")

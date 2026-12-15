@@ -4029,6 +4029,19 @@ module Timekeeping
         shift.work_choice_record
       end
 
+      auto_approval = nil
+      if action_type == "clock_out"
+        shift.association(:punches).reset
+        auto_approval = Timekeeping::AutoApproval.evaluate_and_approve!(
+          company: company,
+          activation: activation,
+          subject: subject,
+          shift: shift,
+          occurred_at: occurred_at,
+          capture_channel: "kiosk"
+        )
+      end
+
       punches = existing_punches ? existing_punches + [ punch ] : shift.punches.not_undone.order(:occurred_at, :id).to_a
       payload = {
         "action" => action_type,
@@ -4040,6 +4053,8 @@ module Timekeeping
         "punch" => serialize_punch(punch),
         "shift" => serialize_shift(shift, punches: punches, work_choice: work_choice_record)
       }.merge(extra_payload)
+      # An automatic approval is a recorded review decision, which ends the worker's Undo window.
+      payload["undo_available"] = false if auto_approval
 
       TimekeepingClockAction.create!(
         company: company,

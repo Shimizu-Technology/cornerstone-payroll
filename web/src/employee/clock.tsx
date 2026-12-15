@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, type EmployeeApi } from './api';
+import { notifyTimekeepingLiveChange } from '../lib/timekeeping-live-refresh';
 import type {
   ClockBreak,
   ClockBreakType,
@@ -758,6 +759,7 @@ function usePhoneClock(refreshOnEntry = false) {
 
       if (!completionIsCurrent()) return;
       clearPending();
+      notifyTimekeepingLiveChange(attempt.action);
       await applyOrRefresh(result, () => activeLinkRef.current === linkId);
     } catch (error: unknown) {
       if (!completionIsCurrent()) return;
@@ -1488,6 +1490,7 @@ function WorkCategorySwitcher({
       setAttempt(null);
       setTargetId('');
       setNotice({ tone: 'good', text: `Switched to ${result.entry.toWorkCategoryName}.` });
+      notifyTimekeepingLiveChange('category_switch');
       if (!(await clock.reconcileSwitch(result.workCategory))) setRefreshWarning(true);
     } catch (error: unknown) {
       if (isSessionError(error)) {

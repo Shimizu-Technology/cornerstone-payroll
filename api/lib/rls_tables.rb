@@ -65,7 +65,7 @@ module RlsTables
     timekeeping_location_policies timekeeping_period_locks
     timekeeping_period_ownership_fence_events timekeeping_period_ownership_fences timekeeping_policy_settings
     timekeeping_practice_choice_syncs timekeeping_practice_choices
-    timekeeping_punches timekeeping_recovery_events timekeeping_review_group_reviewers
+    timekeeping_punches timekeeping_recovery_events timekeeping_review_batches timekeeping_review_group_reviewers
     timekeeping_review_groups timekeeping_schedule_presets timekeeping_scheduled_shifts
     timekeeping_schedules timekeeping_shift_attendances timekeeping_shift_auto_closures timekeeping_shift_corrections
     timekeeping_shift_exceptions timekeeping_shift_review_decisions timekeeping_shifts

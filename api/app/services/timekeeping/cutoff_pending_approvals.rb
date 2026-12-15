@@ -103,7 +103,8 @@ module Timekeeping
 
     def needs_approval?(decision, latest_revision)
       return true unless decision
-      return true if decision.review_status == "needs_correction"
+      # A batch undo (p3.09) puts a shift back to waiting with a "pending" decision.
+      return true if decision.review_status.in?(%w[needs_correction pending])
       return true if decision.overtime_authorization_status == "pending"
 
       latest_revision.to_i > decision.target_source_revision

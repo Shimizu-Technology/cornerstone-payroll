@@ -49,6 +49,17 @@ RSpec.describe "Client portal Time workspace", type: :request do
     response.parsed_body
   end
 
+  it "refuses Sign in as sessions on the batch list, bulk review and undo" do
+    act = { act: { "sub" => "user_support" } }
+    get "/api/v1/client/timekeeping_reviews/batches", headers: headers_for(**act)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+    post "/api/v1/client/timekeeping_reviews/batches/1/undo", params: { action_key: "act-undo", reason: "No" }.to_json,
+      headers: headers_for(**act).merge("CONTENT_TYPE" => "application/json")
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+  end
+
   it "denies both kiosk rosters to time supervisors without disclosing pay" do
     worker
     supervisor = create(:user, role: :time_supervisor, organization: organization, company: company,
@@ -403,6 +414,12 @@ RSpec.describe "Client portal Time workspace", type: :request do
     end
     bulk = { action_key: "bulk-review", review_status: "approved", reason: "Verified", items: [ revision(id).merge(shift_id: id) ] }
     expect(call_time(:post, "reviews/bulk_decisions", bulk).dig("summary", "saved")).to eq(1)
+
+    # The batch covers a shift with no review group; a client manager sees it and can undo it (p3.09).
+    batch_id = call_time(:get, "reviews/batches").fetch("batches").sole.fetch("id")
+    undone = call_time(:post, "reviews/batches/#{batch_id}/undo", { action_key: "undo-bulk", reason: "Recheck" })
+    expect(undone.fetch("summary")).to include("reverted" => 1, "preserved" => 0)
+    expect(call_time(:get, "reviews").dig("shifts", 0, "current_review_status")).to eq("pending")
   end
 
   it "attests exceptions and filters both fresh and replayed employer evidence" do
