@@ -150,7 +150,7 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
     const parsed = JSON.parse(raw) as Partial<PendingClockAttempt>;
     const { action } = parsed;
     if ((action === 'clock_in' || action === 'clock_out' || action === 'break_start' || action === 'break_end') && typeof parsed.actionKey === 'string' && parsed.actionKey.trim() !== '') {
-      return {
+      const attempt: PendingClockAttempt = {
         action,
         actionKey: parsed.actionKey,
         shiftId: parsed.shiftId ?? null,
@@ -167,6 +167,10 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
         location: null,
         locationCapturedAt: null,
       };
+      if ('location' in parsed || 'locationCapturedAt' in parsed) {
+        writePendingAttempt(linkId, attempt);
+      }
+      return attempt;
     }
     return null;
   } catch {

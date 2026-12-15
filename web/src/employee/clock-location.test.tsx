@@ -287,7 +287,21 @@ describe('phone clock site location rules', () => {
 
       render(<EmployeeApp />);
       const card = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
-      await userEvent.click(await within(card).findByRole('button', { name: /Retry clock in/i }));
+      const retryButton = await within(card).findByRole('button', { name: /Retry clock in/i });
+
+      // Legacy coordinates are scrubbed from sessionStorage immediately on mount, before any retry tap.
+      const scrubbed = sessionStorage.getItem('emp-clock-pending:11');
+      expect(scrubbed).toBeTruthy();
+      expect(scrubbed).toContain('old-key');
+      expect(scrubbed).not.toContain('latitude');
+      expect(scrubbed).not.toContain('longitude');
+      expect(scrubbed).not.toContain('13.4746');
+      expect(scrubbed).not.toContain('144.7506');
+      const parsedScrubbed = JSON.parse(scrubbed!) as Record<string, unknown>;
+      expect(parsedScrubbed).not.toHaveProperty('location');
+      expect(parsedScrubbed).not.toHaveProperty('locationCapturedAt');
+
+      await userEvent.click(retryButton);
       expect(await within(card).findByText(/Clocked in — saved at/)).toBeTruthy();
 
       expect(getCurrentPosition).toHaveBeenCalledTimes(1);
@@ -311,7 +325,21 @@ describe('phone clock site location rules', () => {
 
       render(<EmployeeApp />);
       const card = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
-      await userEvent.click(await within(card).findByRole('button', { name: /Retry clock in/i }));
+      const retryButton = await within(card).findByRole('button', { name: /Retry clock in/i });
+
+      // Legacy coordinates are scrubbed from sessionStorage immediately on mount, before any retry tap.
+      const scrubbed = sessionStorage.getItem('emp-clock-pending:11');
+      expect(scrubbed).toBeTruthy();
+      expect(scrubbed).toContain('saved-when-on');
+      expect(scrubbed).not.toContain('latitude');
+      expect(scrubbed).not.toContain('longitude');
+      expect(scrubbed).not.toContain('13.4746');
+      expect(scrubbed).not.toContain('144.7506');
+      const parsedScrubbed = JSON.parse(scrubbed!) as Record<string, unknown>;
+      expect(parsedScrubbed).not.toHaveProperty('location');
+      expect(parsedScrubbed).not.toHaveProperty('locationCapturedAt');
+
+      await userEvent.click(retryButton);
       expect(await within(card).findByText(/Clocked in — saved at/)).toBeTruthy();
 
       expect(getCurrentPosition).not.toHaveBeenCalled();

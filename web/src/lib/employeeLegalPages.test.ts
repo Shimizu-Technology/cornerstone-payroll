@@ -69,6 +69,8 @@ it('discloses phone clock-in location checks in the 2026-12-15 privacy notice wh
   expect(updated).toContain('Both successful and blocked clock-in location-check records');
   expect(updated).toContain('never raw GPS coordinates');
   expect(updated).toContain('statutory payroll recordkeeping period');
+  expect(updated).toContain('visible to you (when viewing your own clock-in and check results)');
+  expect(updated).toContain('authorized supervisors or managers reviewing assigned workers');
   expect(updated).toContain('authorized timekeeping and payroll administrators');
   expect(updated).toContain('hosted in the United States (Oregon)');
   expect(text(privacyOregon)).not.toContain('phone clock-in location checks');
