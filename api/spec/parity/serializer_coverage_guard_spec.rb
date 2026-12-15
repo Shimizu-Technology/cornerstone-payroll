@@ -119,7 +119,7 @@ module Parity
     EXEMPT_CONTROLLER_ACTIONS = {}.merge(
       exempt_actions("app/controllers/api/v1/admin/checks_controller.rb", {
         "Check printing workflow list/status/mutations" => %w[
-          index confirm_direct_deposit_payment mark_all_printed mark_delivered mark_printed
+          index issue_review confirm_direct_deposit_payment mark_all_delivered mark_all_printed mark_delivered mark_printed
           replace_check replace_preview reprint reverse_paycheck update_check_number void
         ],
         "Check stock calibration, alignment, and rehearsal preview utilities" => %w[

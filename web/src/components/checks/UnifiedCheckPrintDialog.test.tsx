@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -937,8 +937,10 @@ describe('UnifiedCheckPrintDialog', () => {
     await user.selectOptions(await screen.findByRole('combobox', { name: 'Printer profile' }), '9');
     await user.click(screen.getByRole('button', { name: 'Change printer' }));
     const manager = await screen.findByRole('dialog', { name: 'Choose a printer' });
-    expect((within(manager).getByRole('button', { name: 'Use Front Desk Printer' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((within(manager).getByRole('button', { name: 'Use Front Desk Printer' }) as HTMLButtonElement).disabled).toBe(true);
+    const frontDeskButton = within(manager).getByRole('button', { name: 'Use Front Desk Printer' }) as HTMLButtonElement;
+    expect(frontDeskButton.disabled).toBe(true);
+    // A second choice while the first is saving sends nothing.
+    fireEvent.click(frontDeskButton);
     expect(apiMocks.selectPrinterProfile).toHaveBeenCalledTimes(1);
 
     await act(async () => { finishPrinter(); });

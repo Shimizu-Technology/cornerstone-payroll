@@ -93,7 +93,7 @@ RSpec.describe PayPeriodLifecycleService, :postgres_concurrency, type: :service 
     commit_thread = lifecycle_thread(results, :commit!)
     commit_at_check_assignment.pop
     worksheet_thread = check_number_worksheet_thread(results)
-    worksheet_at_company_lock.pop
+    Timeout.timeout(10) { worksheet_at_company_lock.pop }
     release_commit << true
     [ commit_thread, worksheet_thread ].each { |thread| Timeout.timeout(10) { thread.join } }
 
@@ -252,8 +252,8 @@ RSpec.describe PayPeriodLifecycleService, :postgres_concurrency, type: :service 
     delivery = Thread.new do
       Thread.current[:delivery_race] = true
       ActiveRecord::Base.connection_pool.with_connection do
-        PayrollItem.find(payroll_item.id).mark_delivered!(user: User.find(actor.id),
-          delivered_on: PayrollBusinessClock.today, delivery_method: "hand_delivery", attestation: true)
+        PayrollItem.find(payroll_item.id).mark_delivered!(expected_fingerprint: PayrollItem.find(payroll_item.id).issue_fingerprint, expected_check_number: payroll_item.check_number, expected_net_pay: payroll_item.net_pay, user: User.find(actor.id),
+          delivered_on: PayrollItem.find(payroll_item.id).pay_period.pay_date, delivery_method: "hand_delivery", attestation: true)
         results << [ :ok, :delivered ]
       rescue StandardError => e
         results << [ :error, e ]
@@ -405,11 +405,12 @@ RSpec.describe PayPeriodLifecycleService, :postgres_concurrency, type: :service 
     [ commit_at_check_assignment, release_commit ]
   end
 
+  # The worksheet reaches the company lock through the check write lock.
   def observe_worksheet_company_lock
     worksheet_at_company_lock = Queue.new
-    allow_any_instance_of(Company).to receive(:lock!).and_wrap_original do |original, *args|
+    allow(CheckWriteLock).to receive(:lock!).and_wrap_original do |original, **kwargs|
       worksheet_at_company_lock << true if Thread.current[:check_number_worksheet]
-      original.call(*args)
+      original.call(**kwargs)
     end
     worksheet_at_company_lock
   end

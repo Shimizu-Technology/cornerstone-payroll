@@ -103,7 +103,9 @@ travel_to(Time.iso8601(config.fetch("clock"))) do
   lifecycle.commit!
   item.reload.mark_printed!(user: actor)
   travel_to(Time.utc(2026, 10, 16, 12))
-  item.mark_delivered!(user: actor, delivered_on: "2026-10-16", delivery_method: "hand_delivery", attestation: true,
+  # Issuing attests to this exact prepared check, so pass its number and net amount.
+  item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, user: actor, delivered_on: "2026-10-16", delivery_method: "hand_delivery", attestation: true,
+    expected_check_number: item.check_number, expected_net_pay: item.net_pay,
     evidence_reference: "NEUTRAL-CERTIFICATION-ONLY", note: "Disposable synthetic check, no actual payment")
   AirePayrollAcknowledgement.where(time_tracking_import: import).order(:id).each { |ack| AirePayrollStatusSyncJob.perform_now(ack.id) }
   acknowledgements = AirePayrollEntryAcknowledgement.where(time_tracking_import: import).order(:id)

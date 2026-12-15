@@ -5,7 +5,10 @@ module RemittanceSettlements
     def self.call(payment:, actor:, reason:, released_reason:, confirmed_destroyed_or_unsent: false)
       Current.prevent_view_as_side_effects!
       NonEmployeeCheck.transaction(requires_new: true) do
-        Company.lock.find(payment.company_id)
+        # The check write lock (organization, company, pay period) before the
+        # payment row: voiding is a check write, and an organization transfer
+        # takes the organization before the company.
+        payment.lock_check_write!
         payment.lock!
         applications = payment.remittance_settlement_applications.active.order(:id).lock.to_a
         if applications.empty?

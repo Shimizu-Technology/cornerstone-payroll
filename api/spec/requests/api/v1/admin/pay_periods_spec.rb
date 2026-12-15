@@ -2,7 +2,7 @@
 
 require "rails_helper"
 
-RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
+RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request do
   before { ensure_verified_test_tax_years(2024, 2025, 2026) }
   let(:anchor_date) { Date.new(2026, 6, 15) }
   let!(:organization) { create(:organization, name: "Pay Period Firm") }

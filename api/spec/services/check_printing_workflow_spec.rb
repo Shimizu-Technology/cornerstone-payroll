@@ -3,7 +3,7 @@
 require "rails_helper"
 require "pdf/reader"
 
-RSpec.describe "Unified check printing workflow" do
+RSpec.describe "Unified check printing workflow", :check_write_guard do
   let(:company) { create(:company, check_stock_type: "first_hawaiian_4up") }
   let(:actor) { create(:user, company: company, organization: company.organization) }
   let(:pay_period) { create(:pay_period, :committed, company: company) }
@@ -137,7 +137,7 @@ RSpec.describe "Unified check printing workflow" do
     expect(non_employee_check.reload.print_count).to eq(0)
     expect(employee_check.check_events.where(event_type: "prepared").count).to eq(1)
 
-    employee_check.mark_delivered!(user: actor, delivered_on: PayrollBusinessClock.today,
+    employee_check.mark_delivered!(expected_fingerprint: employee_check.issue_fingerprint, expected_check_number: employee_check.check_number, expected_net_pay: employee_check.net_pay, user: actor, delivered_on: employee_check.pay_period.pay_date,
       delivery_method: "hand_delivery", attestation: true)
     non_employee_check.mark_paid!(actor: actor, payment_date: PayrollBusinessClock.today)
     expect(CheckReconciliationStatus.for(employee_check.reload)).to eq("issued")
@@ -201,7 +201,8 @@ RSpec.describe "Unified check printing workflow" do
     expect(run.manifest.sole).to include("check_number" => "1777", "amount" => "955.25")
 
     # An issued check can be printed again as a copy; its issue record is untouched.
-    employee_check.reload.mark_delivered!(user: actor, delivered_on: PayrollBusinessClock.today,
+    employee_check.reload.mark_delivered!(expected_fingerprint: employee_check.issue_fingerprint, expected_check_number: employee_check.check_number,
+      expected_net_pay: employee_check.net_pay, user: actor, delivered_on: employee_check.pay_period.pay_date,
       delivery_method: "hand_delivery", attestation: true)
     delivery = employee_check.check_events.find_by!(event_type: "delivered")
     copy = generate.call([ employee_check.id ])
@@ -229,7 +230,7 @@ RSpec.describe "Unified check printing workflow" do
     expect(CheckPrintRunHistoryVerifier.new(runs: [ run ]).call.fetch(run.id).first).to eq("outdated")
     expect(employee_check.reload.check_prepared?).to be(false)
     expect {
-      employee_check.mark_delivered!(user: actor, delivered_on: PayrollBusinessClock.today,
+      employee_check.mark_delivered!(expected_fingerprint: employee_check.issue_fingerprint, expected_check_number: employee_check.check_number, expected_net_pay: employee_check.net_pay, user: actor, delivered_on: employee_check.pay_period.pay_date,
         delivery_method: "hand_delivery", attestation: true)
     }.to raise_error(ArgumentError, /Generate a current check package/)
   end
@@ -251,7 +252,7 @@ RSpec.describe "Unified check printing workflow" do
     expect(CheckPrintRunHistoryVerifier.new(runs: [ run ]).call.fetch(run.id).first).to eq("outdated")
 
     expect {
-      employee_check.reload.mark_delivered!(user: actor, delivered_on: PayrollBusinessClock.today,
+      employee_check.reload.mark_delivered!(expected_fingerprint: employee_check.reload.issue_fingerprint, expected_check_number: employee_check.reload.check_number, expected_net_pay: employee_check.reload.net_pay, user: actor, delivered_on: employee_check.pay_period.pay_date,
         delivery_method: "hand_delivery", attestation: true)
     }.to raise_error(ArgumentError, /Generate a current check package/)
   end

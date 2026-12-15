@@ -38,8 +38,8 @@ RSpec.describe "Exact work correction after accepted financial succession" do
 
   def issue_successor(item)
     item.mark_package_prepared!(user: actor)
-    allow(CheckPackagePreparation).to receive(:current_for?).with(item).and_return(true)
-    item.mark_delivered!(user: actor, delivered_on: database_guam_today, delivery_method: "hand_delivery",
+    allow_any_instance_of(CheckIssueReview).to receive(:package_current?).with(item).and_return(true)
+    item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay, user: actor, delivered_on: item.pay_period.pay_date, delivery_method: "hand_delivery",
       attestation: true, evidence_reference: "Synthetic paid successor")
     item.reload
   end

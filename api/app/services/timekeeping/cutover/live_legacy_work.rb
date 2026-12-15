@@ -40,10 +40,15 @@ module Timekeeping
       # upgrade a held lock: OrganizationLock refuses that for Organization,
       # and two transactions upgrading Company could deadlock. An equal or
       # stronger lock already held in this transaction satisfies the request.
+      #
+      # Inside the check write lock (CheckWriteLock: Organization FOR KEY
+      # SHARE, then Company FOR UPDATE) the company is already held at least
+      # as strongly, so it isn't locked again; a stronger Organization mode
+      # still fails in OrganizationLock rather than upgrading.
       def with_company_lock(company, organization_mode: "FOR KEY SHARE", company_mode: "FOR SHARE")
         ApplicationRecord.transaction do
           OrganizationLock.acquire!(company.organization_id, mode: organization_mode) if company.organization_id.present?
-          Company.lock(company_mode).find(company.id)
+          Company.lock(company_mode).find(company.id) unless CheckWriteLock.held?(company_id: company.id)
           held = (Thread.current[HELD_KEY] ||= [])
           held.push(company.id)
           begin

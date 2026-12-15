@@ -23,8 +23,9 @@ class CheckNumberBatchCorrectionService
 
     updated_count = 0
     ApplicationRecord.transaction do
-      company.lock!
-      pay_period.lock!
+      CheckWriteLock.lock!(company_id: company.id, pay_period_ids: [ pay_period.id ])
+      company.reload
+      pay_period.reload
       validate_pay_period!
 
       targets = load_and_lock_targets!
@@ -109,8 +110,8 @@ class CheckNumberBatchCorrectionService
     payroll_ids = changes.filter_map { |change| change[:source_id] if change[:source_type] == "payroll_item" }
     non_employee_ids = changes.filter_map { |change| change[:source_id] if change[:source_type] == "non_employee_check" }
 
-    payroll_items = pay_period.payroll_items.where(id: payroll_ids).includes(:employee).lock.index_by(&:id)
-    non_employee_checks = pay_period.non_employee_checks.where(id: non_employee_ids).lock.index_by(&:id)
+    payroll_items = pay_period.payroll_items.where(id: payroll_ids).includes(:employee).order(:id).lock.index_by(&:id)
+    non_employee_checks = pay_period.non_employee_checks.where(id: non_employee_ids).order(:id).lock.index_by(&:id)
     if payroll_items.length != payroll_ids.uniq.length || non_employee_checks.length != non_employee_ids.uniq.length
       raise Error, "One or more checks no longer belong to this pay period"
     end
@@ -138,17 +139,22 @@ class CheckNumberBatchCorrectionService
 
   def validate_final_numbers!(effective_changes)
     final_numbers = effective_changes.filter_map { |change| change[:check_number] }
-    duplicate_number = final_numbers.group_by(&:itself).find { |_number, rows| rows.length > 1 }&.first
+    # By number identity (CheckNumberIdentity): 03128 and 3128 are one number.
+    duplicate_number = final_numbers.group_by { |number| CheckNumberIdentity.normalize(number) }.find { |_identity, rows| rows.length > 1 }&.last&.first
     raise Error, "Check number #{duplicate_number} is entered more than once" if duplicate_number
 
     payroll_ids = effective_changes.filter_map { |change| change[:source_id] if change[:source_type] == "payroll_item" }
     non_employee_ids = effective_changes.filter_map { |change| change[:source_id] if change[:source_type] == "non_employee_check" }
+    conflicts = company.check_number_conflicts(final_numbers, excluding_payroll_item_ids: payroll_ids, excluding_non_employee_check_ids: non_employee_ids)
+    %i[retired payroll standalone].each do |reason|
+      number = final_numbers.find { |candidate| conflicts[candidate] == reason }
+      next unless number
 
-    used_payroll = PayrollItem.where(company_id: company.id, check_number: final_numbers).where.not(id: payroll_ids).pick(:check_number)
-    raise Error, "Check number #{used_payroll} is already used by another payroll check" if used_payroll
+      raise Error, Company.retired_check_number_message(number) if reason == :retired
+      raise Error, "Check number #{number} is already used by another payroll check" if reason == :payroll
 
-    used_non_employee = NonEmployeeCheck.where(company_id: company.id, check_number: final_numbers).where.not(id: non_employee_ids).pick(:check_number)
-    raise Error, "Check number #{used_non_employee} is already used by another non-employee check" if used_non_employee
+      raise Error, "Check number #{number} is already used by another non-employee check"
+    end
   end
 
   def snapshot_targets(effective_changes, targets)

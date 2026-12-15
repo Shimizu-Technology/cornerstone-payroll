@@ -130,6 +130,24 @@ module Api
           @payroll_item_structured_before = structured_audit_values(PayrollItem.find(@payroll_item.id))
 
           attrs = payroll_item_params
+          # The check's number, date and memo are written under the check
+          # write lock (its prefix is already held here by the run's
+          # organization, company and pay period locks). A number typed on a
+          # draft paycheck follows the rules of every other assignment, by
+          # number identity: never a voided or replaced check's number, never
+          # one another check carries (padded or not).
+          if (attrs.keys.map(&:to_s) & %w[check_number check_date check_memo]).any?
+            CheckWriteLock.lock!(company_id: @pay_period.company_id, pay_period_ids: [ @pay_period.id ])
+          end
+          if attrs.key?(:check_number) && attrs[:check_number].to_s.strip != @payroll_item.check_number.to_s
+            number = attrs[:check_number].to_s.strip.presence
+            conflict = number && !CheckNumberIdentity.same?(number, @payroll_item.check_number) &&
+              @pay_period.company.check_number_conflicts([ number ], excluding_payroll_item_ids: [ @payroll_item.id ])[number]
+            if conflict
+              message = conflict == :retired ? Company.retired_check_number_message(number) : "Check number #{number} is already used by another check"
+              return render json: { error: message, details: { check_number: [ message ] } }, status: :unprocessable_entity
+            end
+          end
           previous_fit = @payroll_item.withholding_tax_override
           fit_reason = fit_override_reason!(attrs, previous_fit)
           PayrollCorrectionPayBasisGuard.validate!(@payroll_item, proposed_attributes: attrs)

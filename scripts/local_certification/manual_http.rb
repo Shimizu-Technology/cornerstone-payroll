@@ -5,6 +5,7 @@ require "net/http"
 require "open3"
 require "securerandom"
 require "bigdecimal"
+require "date"
 
 # Control-plane Ruby keeps real time. All Rails children select their own pinned
 # bundle and guarded shared test clock through runtime.sh.
@@ -143,6 +144,8 @@ assert.call(source && decimal.call(source["regular_hours"]) == 8 && decimal.call
 api.call("patch", "/api/v1/admin/time_tracking_sources/#{payroll.fetch('source_id')}", 403,
   { time_tracking_source: { name: "Must remain forbidden" } })
 
+# The prepared check for each item: issuing attests to its number and net amount.
+prepared_checks = {}
 items = periods.each_with_index.map do |period, index|
   regular, overtime = index == 2 ? [2, 0] : [4, 1]
   response = api.call("post", "/api/v1/admin/pay_periods/#{period}/payroll_items", 201,
@@ -155,7 +158,7 @@ items = periods.each_with_index.map do |period, index|
     decimal.call(row["gross_pay"]) == regular * 25 + overtime * BigDecimal("37.5"), "manual REG/OT or gross changed")
   api.call("post", "/api/v1/admin/pay_periods/#{period}/approve", 200)
   api.call("post", "/api/v1/admin/pay_periods/#{period}/commit", 200)
-  api.call("post", "/api/v1/admin/payroll_items/#{item}/check/mark_printed", 200)
+  prepared_checks[item] = api.call("post", "/api/v1/admin/payroll_items/#{item}/check/mark_printed", 200).fetch("payroll_item")
   item
 end
 puts "PASS: assigned accountant manually entered, calculated, committed and prepared three isolated checks without configuration rights"
@@ -184,8 +187,15 @@ assert.call(remote.size == 1 && remote.first["status"] == "committed" && remote.
 puts "PASS: accountant stale identity/version, duplicate and capacity rejects; partial committed hours excluded without inferring payment"
 
 deliver = lambda do |item, allocation_id|
+  # Issuing attests to the exact reviewed check: its number, amount and fingerprint.
+  review = api.call("get", "/api/v1/admin/pay_periods/#{prepared_checks.fetch(item).fetch('pay_period_id')}/checks/issue_review" \
+    "?payroll_item_ids[]=#{item}", 200).dig("data", "checks").first
+  # A check dated in one year and handed out in the next needs that confirmed.
+  year_changed = Date.iso8601(policy.fetch("delivery_date")).year != Date.iso8601(review.fetch("check_date")).year
   result = api.call("post", "/api/v1/admin/payroll_items/#{item}/check/mark_delivered", 200,
     { delivered_on: policy.fetch("delivery_date"), delivery_method: "hand_delivery", attestation: true,
+      expected_check_number: review.fetch("check_number"), expected_net_pay: review.fetch("net_pay"),
+      expected_fingerprint: review.fetch("fingerprint"), year_change_confirmed: year_changed,
       evidence_reference: "SYNTHETIC-MANUAL-CERTIFICATION", note: "Synthetic delivery proof; not an actual payment" })
   synced = checkpoint.call("payroll", "sync", "MANUAL_ALLOCATION_ID" => allocation_id.to_s)
   assert.call(synced["status"] == "issued", "actual delivery did not drive issued state")

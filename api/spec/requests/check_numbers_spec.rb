@@ -3,7 +3,7 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261203220200_validate_check_reconciliation_event_inserts")
 
-RSpec.describe "Check-number worksheet", type: :request do
+RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
   let(:company) { create(:company, next_check_number: 3002) }
   let(:admin_user) { create(:user, company: company, organization: company.organization) }
   let(:pay_period) { create(:pay_period, :committed, company: company) }
@@ -24,9 +24,9 @@ RSpec.describe "Check-number worksheet", type: :request do
 
   def reconcile_item!(item, status)
     item.mark_printed!(user: admin_user)
-    item.mark_delivered!(
+    item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay,
       user: admin_user,
-      delivered_on: database_guam_today,
+      delivered_on: item.pay_period.pay_date,
       delivery_method: "hand_delivery",
       attestation: true
     )
@@ -217,7 +217,7 @@ RSpec.describe "Check-number worksheet", type: :request do
     corrected_queue = response.parsed_body.dig("check_print_queue", "items").select { |row| row["source_type"] == "payroll_item" }
     expect(corrected_queue.pluck("status")).to eq(%w[unprinted unprinted])
     expect {
-      item_a.mark_delivered!(user: admin_user, delivered_on: Date.current, delivery_method: "hand_delivery", attestation: true)
+      item_a.mark_delivered!(expected_fingerprint: item_a.issue_fingerprint, expected_check_number: item_a.check_number, expected_net_pay: item_a.net_pay, user: admin_user, delivered_on: item_a.pay_period.pay_date, delivery_method: "hand_delivery", attestation: true)
     }.to raise_error(ArgumentError, /Generate a current check package/)
     expect { CheckPrintRunSelectionVerifier.new(run: package).call }
       .to raise_error(CheckPrintRunSelectionVerifier::StaleSelectionError, /different check number/)
@@ -227,7 +227,7 @@ RSpec.describe "Check-number worksheet", type: :request do
   it "keeps a prepared check unchanged when another worksheet check has already been issued" do
     item_a.mark_package_prepared!(user: admin_user)
     item_b.mark_printed!(user: admin_user)
-    item_b.mark_delivered!(user: admin_user, delivered_on: Date.current, delivery_method: "hand_delivery", attestation: true)
+    item_b.mark_delivered!(expected_fingerprint: item_b.issue_fingerprint, expected_check_number: item_b.check_number, expected_net_pay: item_b.net_pay, user: admin_user, delivered_on: item_b.pay_period.pay_date, delivery_method: "hand_delivery", attestation: true)
     originals = [ item_a, item_b ].map { |item| item.reload.attributes }
 
     expect {
@@ -248,9 +248,9 @@ RSpec.describe "Check-number worksheet", type: :request do
 
   it "does not renumber checks after they are issued" do
     item_a.mark_printed!(user: admin_user)
-    item_a.mark_delivered!(
+    item_a.mark_delivered!(expected_fingerprint: item_a.issue_fingerprint, expected_check_number: item_a.check_number, expected_net_pay: item_a.net_pay,
       user: admin_user,
-      delivered_on: Date.current,
+      delivered_on: item_a.pay_period.pay_date,
       delivery_method: "hand_delivery",
       attestation: true
     )
@@ -267,7 +267,7 @@ RSpec.describe "Check-number worksheet", type: :request do
   it "preserves a prepared check when another worksheet check has genuine duplicate-link evidence" do
     item_a.mark_package_prepared!(user: admin_user)
     item_b.mark_printed!(user: admin_user)
-    item_b.mark_delivered!(user: admin_user, delivered_on: Date.current,
+    item_b.mark_delivered!(expected_fingerprint: item_b.issue_fingerprint, expected_check_number: item_b.check_number, expected_net_pay: item_b.net_pay, user: admin_user, delivered_on: item_b.pay_period.pay_date,
                            delivery_method: "hand_delivery", attestation: true)
     approver = create(:user, company: company, role: "org_admin")
     CheckSupersessionRolloutApproval.create!(company: company, approved_by: approver,

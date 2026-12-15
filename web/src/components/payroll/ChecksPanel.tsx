@@ -23,6 +23,7 @@ import { canEditPayrollCheckNumber } from '@/components/checks/checkNumberEditab
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany, companyReadOnlyMessage, isTestWorkspaceCompany } from '@/lib/company-write-access';
 import { RecordCheckDeliveryDialog } from './RecordCheckDeliveryDialog';
+import { RecordChecksIssuedDialog } from './RecordChecksIssuedDialog';
 import { CheckPrintingSetupLink } from '@/components/checks/CheckPrintingSetupLink';
 
 interface ChecksPanelProps {
@@ -35,6 +36,9 @@ interface ChecksPanelProps {
 }
 
 type CheckAction = 'preview' | 'stub';
+
+// The server records at most this many checks in one request (CheckDeliveryBatch::MAX_CHECKS).
+const MAX_CHECKS_PER_ISSUE = 100;
 
 function checkStatusBadge(item: CheckItem): ReactElement {
   if (item.payroll_included === false) return <Badge variant="danger">Paycheck reversed</Badge>;
@@ -128,6 +132,11 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const [reprintTarget, setReprintTarget] = useState<CheckItem | null>(null);
   const [depositTarget, setDepositTarget] = useState<DirectDepositItem | null>(null);
   const [deliveryTarget, setDeliveryTarget] = useState<CheckItem | null>(null);
+  const [batchIssueOpen, setBatchIssueOpen] = useState(false);
+  // After a refused issue, the list is reloaded when the issue dialog closes:
+  // reloading it while the dialog is open would replace the dialog and lose
+  // what was typed.
+  const listStaleAfterIssue = useRef(false);
   const [checkPreview, setCheckPreview] = useState<PdfArtifact | null>(null);
   const previewRequest = useRef(0);
   const invalidatePreview = useCallback(() => { previewRequest.current++; }, []);
@@ -306,6 +315,13 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
       setBatchAction(null);
     }
   };
+
+  // Prepared or printed paychecks that can be recorded as issued now, and those held back with a reason.
+  const readyToIssue = useMemo(() => checks.filter((item) => !item.voided && item.payroll_included !== false
+    && (item.check_status === 'prepared' || item.check_status === 'printed')), [checks]);
+  const issuableChecks = readyToIssue.filter((item) => !item.source_payment_blocker);
+  const heldChecks = readyToIssue.filter((item) => Boolean(item.source_payment_blocker));
+  const batchToIssue = issuableChecks.slice(0, MAX_CHECKS_PER_ISSUE);
 
   const checkNumberChanges = useMemo(() => checks.filter((item) =>
     !item.voided && (checkNumberDrafts[item.id] ?? item.check_number ?? '').trim() !== (item.check_number || '').trim()
@@ -533,7 +549,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
             <ol className="mt-1 list-decimal space-y-1 pl-5 leading-6">
               <li>Choose <strong>Print checks</strong>, check the numbers, and save a package. That prepares the checks.</li>
               <li>Open the saved PDF and print it on your check paper.</li>
-              <li>Once a check is handed to the business or the employee, choose <strong>Record Issued</strong> for it below.</li>
+              <li>Once a check is handed to the business or the employee, choose <strong>Record Issued</strong> for it below, or <strong>Record all as issued</strong> when they all went out the same day.</li>
             </ol>
             <p className="mt-1 text-xs leading-5 text-blue-900">
               The business&apos;s later handout does not change the issue date.
@@ -542,6 +558,22 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
           </div>
           <CheckPrintingSetupLink />
         </div>
+        {!readOnly && readyToIssue.length > 0 && (
+          <div className="mt-3 flex flex-col gap-2 border-t border-blue-100 pt-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="text-sm leading-5">
+              <p>{issuableChecks.length} printed check{issuableChecks.length === 1 ? ' is' : 's are'} ready to record as issued.</p>
+              {issuableChecks.length > MAX_CHECKS_PER_ISSUE && <p className="text-xs text-blue-900">Up to {MAX_CHECKS_PER_ISSUE} are recorded at a time; record the rest after.</p>}
+              {heldChecks.length > 0 && (
+                <p className="text-xs text-amber-900">
+                  Not included: {heldChecks.map((item) => `#${item.check_number} ${item.employee_name} (${item.source_payment_blocker})`).join('; ')}.
+                </p>
+              )}
+            </div>
+            <Button className="shrink-0 max-sm:min-h-[44px]" disabled={batchToIssue.length === 0} onClick={() => setBatchIssueOpen(true)}>
+              Record all as issued ({batchToIssue.length})
+            </Button>
+          </div>
+        )}
       </section>}
 
       <section aria-label="Earnings statements" className="rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm sm:p-6">
@@ -919,16 +951,45 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
           }}
         />
       )}
+      {batchIssueOpen && (
+        <RecordChecksIssuedDialog
+          readOnly={readOnly}
+          payPeriodId={payPeriod.id}
+          payDate={payPeriod.pay_date}
+          checks={batchToIssue}
+          onClose={() => {
+            setBatchIssueOpen(false);
+            if (!listStaleAfterIssue.current) return;
+            listStaleAfterIssue.current = false;
+            void load();
+          }}
+          onComplete={async () => {
+            if (currentRunScope.current !== runScope) return;
+            listStaleAfterIssue.current = false;
+            setBatchIssueOpen(false);
+            await Promise.all([load(), onChecksChanged?.()]);
+          }}
+          onStale={() => { listStaleAfterIssue.current = true; }}
+        />
+      )}
       {deliveryTarget && (
         <RecordCheckDeliveryDialog
           readOnly={readOnly}
+          payDate={payPeriod.pay_date}
           item={deliveryTarget}
-          onClose={() => setDeliveryTarget(null)}
+          onClose={() => {
+            setDeliveryTarget(null);
+            if (!listStaleAfterIssue.current) return;
+            listStaleAfterIssue.current = false;
+            void load();
+          }}
           onComplete={async () => {
             if (currentRunScope.current !== runScope) return;
+            listStaleAfterIssue.current = false;
             setDeliveryTarget(null);
             await Promise.all([load(), onChecksChanged?.()]);
           }}
+          onStale={() => { listStaleAfterIssue.current = true; }}
         />
       )}
 
