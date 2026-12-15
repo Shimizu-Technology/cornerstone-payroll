@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_15_100000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_15_110000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -9301,6 +9301,84 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_100000) do
     t.check_constraint "status::text = ANY (ARRAY['calculated'::character varying, 'delivered'::character varying, 'disputed_open'::character varying, 'resolved'::character varying]::text[])", name: "final_pay_rehearsals_status_check"
   end
 
+  create_table "timekeeping_handoff_rehearsal_items", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "rehearsal_id", null: false
+    t.string "check_code", null: false
+    t.string "item_key", null: false
+    t.string "source_record_type", null: false
+    t.string "source_record_id", null: false
+    t.string "status", null: false
+    t.boolean "blocking", default: false, null: false
+    t.string "blocking_code"
+    t.string "disposition", null: false
+    t.bigint "owner_user_id"
+    t.string "owner_label"
+    t.date "deadline_on"
+    t.string "paying_path", default: "none", null: false
+    t.integer "paying_path_count", default: 0, null: false
+    t.string "evidence_checksum"
+    t.jsonb "details", default: {}, null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "check_code", "blocking"], name: "idx_tk_hri_company_check_blocking"
+    t.index ["company_id", "rehearsal_id"], name: "idx_tk_hri_company_rehearsal"
+    t.index ["owner_user_id"], name: "idx_tk_hri_owner", where: "(owner_user_id IS NOT NULL)"
+    t.index ["rehearsal_id", "check_code", "item_key"], name: "idx_tk_hri_rehearsal_key", unique: true
+    t.check_constraint "blocking IS NOT NULL AND blocking = (blocking_code IS NOT NULL)", name: "tk_hri_blocking_code_check"
+    t.check_constraint "char_length(btrim(disposition::text)) >= 1 AND char_length(btrim(disposition::text)) <= 200", name: "tk_hri_disposition_check"
+    t.check_constraint "char_length(btrim(item_key::text)) >= 1 AND char_length(btrim(item_key::text)) <= 200", name: "tk_hri_item_key_check"
+    t.check_constraint "char_length(btrim(source_record_id::text)) >= 1 AND char_length(btrim(source_record_id::text)) <= 160", name: "tk_hri_source_id_check"
+    t.check_constraint "char_length(btrim(source_record_type::text)) >= 1 AND char_length(btrim(source_record_type::text)) <= 120", name: "tk_hri_source_type_check"
+    t.check_constraint "check_code::text = ANY (ARRAY['unexplained_difference'::character varying, 'undelivered_payment'::character varying, 'delayed_receipt'::character varying, 'precreated_draft'::character varying, 'published_calendar'::character varying, 'legacy_item_routed_forward'::character varying]::text[])", name: "tk_hri_check_code_check"
+    t.check_constraint "evidence_checksum IS NULL OR evidence_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "tk_hri_checksum_check"
+    t.check_constraint "jsonb_typeof(details) = 'object'::text", name: "tk_hri_details_json_check"
+    t.check_constraint "paying_path::text = ANY (ARRAY['none'::character varying, 'legacy_settlement'::character varying, 'native_next_regular'::character varying, 'native_corrective_paycheck'::character varying, 'not_payable'::character varying, 'conflict_multiple_paths'::character varying]::text[])", name: "tk_hri_paying_path_check"
+    t.check_constraint "paying_path_count >= 0", name: "tk_hri_paying_path_count_check"
+    t.check_constraint "status IS NOT NULL AND blocking IS NOT NULL AND (status::text = 'blocking'::text) = blocking", name: "tk_hri_blocking_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['blocking'::character varying, 'cleared'::character varying, 'accounted'::character varying, 'pinned'::character varying, 'fenced'::character varying, 'verified'::character varying]::text[])", name: "tk_hri_status_check"
+  end
+
+  create_table "timekeeping_handoff_rehearsals", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "fence_id"
+    t.bigint "actor_user_id", null: false
+    t.string "request_id", null: false
+    t.string "mode", default: "readiness_check", null: false
+    t.boolean "rehearsal_only", default: true, null: false
+    t.boolean "disburses_money", default: false, null: false
+    t.date "native_effective_on", null: false
+    t.integer "fence_generation", default: 0, null: false
+    t.string "outcome", null: false
+    t.integer "blocking_count", default: 0, null: false
+    t.jsonb "blocking_codes", default: [], null: false
+    t.string "inventory_checksum", null: false
+    t.string "clearance_digest"
+    t.jsonb "check_results", default: {}, null: false
+    t.jsonb "summary", default: {}, null: false
+    t.text "reason", null: false
+    t.datetime "created_at", null: false
+    t.index ["actor_user_id"], name: "idx_tk_hr_actor"
+    t.index ["company_id", "clearance_digest"], name: "idx_tk_hr_clearance", where: "(clearance_digest IS NOT NULL)"
+    t.index ["company_id", "native_effective_on", "created_at"], name: "idx_tk_hr_company_effective"
+    t.index ["company_id", "request_id"], name: "idx_tk_hr_company_request", unique: true
+    t.index ["fence_id", "company_id"], name: "idx_tk_hr_fence", where: "(fence_id IS NOT NULL)"
+    t.index ["id", "company_id"], name: "idx_tk_hr_tenant_key", unique: true
+    t.check_constraint "blocking_count >= 0", name: "tk_hr_blocking_count_check"
+    t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_hr_reason_check"
+    t.check_constraint "clearance_digest IS NULL OR clearance_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tk_hr_clearance_digest_check"
+    t.check_constraint "disburses_money = false", name: "tk_hr_no_disbursement_check"
+    t.check_constraint "fence_generation >= 0", name: "tk_hr_generation_check"
+    t.check_constraint "inventory_checksum::text ~ '^[0-9a-f]{64}$'::text", name: "tk_hr_inventory_checksum_check"
+    t.check_constraint "jsonb_typeof(blocking_codes) = 'array'::text", name: "tk_hr_blocking_codes_json_check"
+    t.check_constraint "jsonb_typeof(check_results) = 'object'::text", name: "tk_hr_check_results_json_check"
+    t.check_constraint "jsonb_typeof(summary) = 'object'::text", name: "tk_hr_summary_json_check"
+    t.check_constraint "mode::text = ANY (ARRAY['readiness_check'::character varying, 'rehearsal_dry_run'::character varying, 'rehearsal_e2e'::character varying]::text[])", name: "tk_hr_mode_check"
+    t.check_constraint "outcome IS NOT NULL AND (outcome::text = 'cleared'::text) = (clearance_digest IS NOT NULL)", name: "tk_hr_clearance_presence_check"
+    t.check_constraint "outcome IS NOT NULL AND blocking_count IS NOT NULL AND (outcome::text = 'blocked'::text) = (blocking_count > 0)", name: "tk_hr_outcome_blocking_check"
+    t.check_constraint "outcome::text = ANY (ARRAY['blocked'::character varying, 'cleared'::character varying]::text[])", name: "tk_hr_outcome_check"
+    t.check_constraint "request_id::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text", name: "tk_hr_request_id_check"
+  end
+
   create_table "timekeeping_history_entry_revisions", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "import_id", null: false
@@ -12710,6 +12788,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_100000) do
   add_foreign_key "timekeeping_final_pay_rehearsals", "users", column: "delivery_recorded_by_id", on_delete: :restrict
   add_foreign_key "timekeeping_final_pay_rehearsals", "users", column: "disputed_by_id", on_delete: :restrict
   add_foreign_key "timekeeping_final_pay_rehearsals", "users", column: "resolved_by_id", on_delete: :restrict
+  add_foreign_key "timekeeping_handoff_rehearsal_items", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_handoff_rehearsal_items", "timekeeping_handoff_rehearsals", column: ["rehearsal_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_hri_rehearsal", on_delete: :restrict
+  add_foreign_key "timekeeping_handoff_rehearsal_items", "users", column: "owner_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_handoff_rehearsals", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_handoff_rehearsals", "timekeeping_period_ownership_fences", column: ["fence_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_hr_fence", on_delete: :restrict
+  add_foreign_key "timekeeping_handoff_rehearsals", "users", column: "actor_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_history_entry_revisions", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_history_entry_revisions", "timekeeping_history_imports", column: ["import_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_history_entry_revisions_import", on_delete: :restrict
   add_foreign_key "timekeeping_history_exports", "companies", on_delete: :restrict

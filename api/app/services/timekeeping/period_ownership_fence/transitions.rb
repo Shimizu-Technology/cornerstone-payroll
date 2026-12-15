@@ -35,7 +35,8 @@ module Timekeeping
         @now = now
       end
 
-      def begin_activation(request_id:, native_effective_on:, expected_generation:, reason:, time_tracking_source_id: nil)
+      def begin_activation(request_id:, native_effective_on:, expected_generation:, reason:, time_tracking_source_id: nil,
+                           clearance_digest: nil)
         step("begin_activation", request_id, expected_generation, reason) do |ctx|
           fence = ctx.fence
           if fence && fence.state != "legacy_only"
@@ -57,6 +58,19 @@ module Timekeeping
               status: :conflict, details: { native_in_flight: { "open_shifts" => open_shifts } })
           end
 
+          # Hard readiness gate (p3.17, #890): unexplained differences,
+          # undelivered payments, delayed legacy receipts, or invalid
+          # routed-forward obligations MUST stop the switch before any fence
+          # row is created or advanced.
+          readiness_error = handoff_readiness_error(
+            company: ctx.company,
+            effective_on: effective_on,
+            fence: fence,
+            clearance_digest: clearance_digest,
+            allowed_generations: [ ctx.generation ]
+          )
+          raise readiness_error if readiness_error
+
           attributes = {
             native_effective_on: effective_on, state: "activating_native",
             activation_generation: ctx.generation + 1, time_tracking_source: source,
@@ -75,7 +89,7 @@ module Timekeeping
         end
       end
 
-      def complete_activation(request_id:, expected_generation:, external_fence_verification:, reason:)
+      def complete_activation(request_id:, expected_generation:, external_fence_verification:, reason:, clearance_digest: nil)
         step("complete_activation", request_id, expected_generation, reason) do |ctx|
           fence = require_fence!(ctx)
           inventory = native_inventory(ctx.company, fence.native_effective_on)
@@ -85,7 +99,7 @@ module Timekeeping
           precheck = completion_precheck(ctx.company, fence)
           next refused(ctx, fence, "activation_refused", precheck, inventory, external_fence_verification) if precheck
 
-          refusal = activation_refusal(fence, fence.time_tracking_source, inventory, external_fence_verification)
+          refusal = activation_refusal(ctx.company, fence, fence.time_tracking_source, inventory, external_fence_verification, clearance_digest)
           next refused(ctx, fence, "activation_refused", refusal, inventory, external_fence_verification) if refusal.is_a?(Error)
 
           fence.update!(
@@ -328,12 +342,21 @@ module Timekeeping
         e
       end
 
-      def activation_refusal(fence, source, inventory, verification)
+      def activation_refusal(company, fence, source, inventory, verification, clearance_digest = nil)
         if inventory.fetch("open_shifts").positive?
           return Error.new("native_in_flight_unaccounted",
             "Native Payroll has open shifts. Close them before native timekeeping takes over.",
             status: :conflict, details: { native_in_flight: inventory.slice("open_shifts") })
         end
+
+        readiness_error = handoff_readiness_error(
+          company: company,
+          effective_on: fence.native_effective_on,
+          fence: fence,
+          clearance_digest: clearance_digest,
+          allowed_generations: [ fence.activation_generation, [ fence.activation_generation - 1, 0 ].max ].uniq
+        )
+        return readiness_error if readiness_error
 
         # A company without an external source has nothing to fence on that side.
         return local_proof(fence) unless source
@@ -341,6 +364,51 @@ module Timekeeping
         ExternalProof.verify!(verification, fence: fence, source: source, now: @now)
       rescue Error => e
         e
+      end
+
+      def handoff_readiness_error(company:, effective_on:, fence:, clearance_digest:, allowed_generations:)
+        evaluation = Timekeeping::HandoffRehearsal::ReadinessEvaluator.evaluate(
+          company: company,
+          native_effective_on: effective_on,
+          fence: fence,
+          now: @now
+        )
+        if evaluation.blocked?
+          return Error.new(
+            "handoff_readiness_blocked",
+            "Resolve blocking handoff readiness checks (#{evaluation.blocking_codes.join(', ')}) before activating native timekeeping.",
+            status: :conflict,
+            details: {
+              blocking_codes: evaluation.blocking_codes,
+              blocking_count: evaluation.blocking_count,
+              inventory_checksum: evaluation.inventory_checksum
+            }
+          )
+        end
+
+        return nil if clearance_digest.blank?
+
+        digest = clearance_digest.to_s.strip.downcase
+        matching = TimekeepingHandoffRehearsal.where(
+          company_id: company.id,
+          native_effective_on: effective_on,
+          mode: "readiness_check",
+          outcome: "cleared",
+          clearance_digest: digest,
+          fence_generation: allowed_generations
+        ).order(id: :desc).first
+
+        return nil if matching && ActiveSupport::SecurityUtils.secure_compare(matching.inventory_checksum, evaluation.inventory_checksum)
+
+        Error.new(
+          "stale_handoff_clearance",
+          "The rehearsal clearance no longer matches the current handoff inventory. Re-run readiness evaluation before activating.",
+          status: :conflict,
+          details: {
+            expected_inventory_checksum: evaluation.inventory_checksum,
+            requested_clearance_digest: digest
+          }
+        )
       end
 
       def release_for(fence, inventory, released_at)

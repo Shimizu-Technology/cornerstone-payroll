@@ -68,6 +68,7 @@ require Rails.root.join("db/migrate/20261214212113_create_timekeeping_clock_rule
 require Rails.root.join("db/migrate/20261215063000_add_timekeeping_auto_approval_and_review_batches")
 require Rails.root.join("db/migrate/20261215070000_create_external_workforce_cutoff_carry")
 require Rails.root.join("db/migrate/20261215090000_create_timekeeping_period_ownership_fences")
+require Rails.root.join("db/migrate/20261215110000_create_timekeeping_handoff_rehearsals")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
@@ -133,7 +134,9 @@ RSpec.describe CreateCompanyModuleSwitches do
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
         cutoff_tables = CreateTimekeepingCutoffTables.new
         cutoff_key = AddTimekeepingCutoffControlsModuleSwitchKey.new
-        # The period ownership fence migration is the newest, so it comes off first and goes back last.
+        # Rehearsal receipts reference the ownership fence.
+        rehearsal_tables = CreateTimekeepingHandoffRehearsals.new
+        rehearsal_tables.suppress_messages { rehearsal_tables.down }
         fence_tables = CreateTimekeepingPeriodOwnershipFences.new
         fence_tables.suppress_messages { fence_tables.down }
         # The cutoff carry migration comes off next and goes back before it.
@@ -302,6 +305,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         auto_approval_batches.suppress_messages { auto_approval_batches.up }
         cutoff_carry.suppress_messages { cutoff_carry.up }
         fence_tables.suppress_messages { fence_tables.up }
+        rehearsal_tables.suppress_messages { rehearsal_tables.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         cutoff_status = RlsDatabase.table_status(connection).select { |row| CreateTimekeepingCutoffTables::TABLES.map(&:to_s).include?(row.fetch("table")) }
