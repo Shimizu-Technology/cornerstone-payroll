@@ -2109,11 +2109,14 @@ module Timekeeping
         covered_by_disposition = false
         verified_dispositions = []
 
+        # Compared as the approval seal's evidence version saw it (#1324).
+        approval_version = approval_seal&.evidence.to_h["version"].to_i
+        commit_digest = commit_seal && approval_seal && PayrollSourceFreshness.source_digest_as_of(commit_seal, approval_version)
         if @pay_period.committed? && approval_seal && commit_seal &&
-            approval_seal.source_digest != commit_seal.source_digest
+            approval_seal.source_digest != commit_digest
           pre_commit_chain = verify_late_correction_chain(
             seal: approval_seal,
-            current_source_digest: commit_seal.source_digest
+            current_source_digest: commit_digest
           )
           verified_dispositions.concat(pre_commit_chain[:dispositions])
           if pre_commit_chain[:covered] && pre_commit_chain[:valid]
@@ -2132,6 +2135,7 @@ module Timekeeping
         end
 
         if reference_seal
+          current_evidence = current_evidence.as_of(reference_seal.evidence.to_h["version"].to_i)
           if reference_seal.source_digest == current_evidence.source_digest
             source_fresh = !covered_by_disposition
           else

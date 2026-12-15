@@ -58,12 +58,25 @@ module Timekeeping
       # canonical locked clock transaction (after TimekeepingClockSubject FOR UPDATE).
       # Locks assignment and referenced catalog rows FOR SHARE so concurrent
       # reassignment or archival (FOR UPDATE) serializes cleanly.
-      def validate_selection!(company:, clock_subject:, site_id:, work_category_id:, expected_assignment_version: nil)
-        assignment = TimekeepingWorkerAssignment.active
-          .where(company_id: company.id, clock_subject_id: clock_subject.id)
-          .lock("FOR SHARE")
-          .first
+      #
+      # `at` is for recorded past work (a recovery or a staff-assisted entry):
+      # the choice must come from the assignment in force when the work began,
+      # so a later reassignment can't change the site, review group or the
+      # category that prices it.
+      def validate_selection!(company:, clock_subject:, site_id:, work_category_id:, expected_assignment_version: nil, at: nil)
+        scope = TimekeepingWorkerAssignment.where(company_id: company.id, clock_subject_id: clock_subject.id)
+        scope = if at
+          scope.where("assigned_at <= ? AND (superseded_at IS NULL OR superseded_at > ?)", at, at)
+            .order(version: :desc, assigned_at: :desc, id: :desc)
+        else
+          scope.active
+        end
+        assignment = scope.lock("FOR SHARE").first
         unless assignment
+          if at
+            raise ValidationError.new("no_assignment_at_time", "This worker had no schedule or work choices assigned when this work began.")
+          end
+
           raise ValidationError.new(
             "no_active_assignment",
             "No active schedule or work choices are assigned to you yet."

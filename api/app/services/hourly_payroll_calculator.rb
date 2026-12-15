@@ -197,8 +197,8 @@ class HourlyPayrollCalculator < PayrollCalculator
   end
 
   def calculate_multi_rate_gross_pay
-    native = payroll_item.hours_source_key == Timekeeping::NativePayApply::SOURCE_KEY
-    @multi_rate_entries = payroll_item.wage_rate_hours.map do |entry|
+    honored = Timekeeping::NativeExactPay.honored(payroll_item)
+    @multi_rate_entries = payroll_item.wage_rate_hours.each_with_index.map do |entry, index|
       rate = BigDecimal(entry["rate"].to_s)
       regular_hours = BigDecimal(entry["regular_hours"].to_s)
       overtime_hours = BigDecimal(entry["overtime_hours"].to_s)
@@ -207,8 +207,9 @@ class HourlyPayrollCalculator < PayrollCalculator
       # Payroll time saves each rate's worked pay in exact cents from the
       # reviewed seconds: straight time at the rate, and overtime at the rate
       # plus half the workweek's weighted regular rate (29 CFR 778.115). Hours
-      # rounded to hundredths would drift from those cents.
-      exact = native && entry.key?("regular_pay") && entry.key?("overtime_pay")
+      # rounded to hundredths would drift from those cents. NativeExactPay
+      # decides which paychecks may use them.
+      exact = honored[index]
       regular_pay = exact ? BigDecimal(entry["regular_pay"].to_s) : wage_earning_amount(regular_hours * rate)
       overtime_pay = exact ? BigDecimal(entry["overtime_pay"].to_s) : wage_earning_amount(overtime_hours * rate * BigDecimal("1.5"))
       overtime_rate = if exact && overtime_hours.positive?

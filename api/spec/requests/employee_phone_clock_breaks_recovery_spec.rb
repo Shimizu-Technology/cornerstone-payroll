@@ -1404,6 +1404,26 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
       end
     end
 
+    it "checks a recovered shift's choice against the assignment in force when it began" do
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-06 10:00:00")) do
+        # Reassigned to Admin Duties after the Dec 5 shift being recovered.
+        TenantScope.with_company(company.id) do
+          group = TimekeepingWorkerAssignment.find_by!(company_id: company.id, employee_id: employee.id).review_group_id
+          Timekeeping::Assignments.new.assign_worker!(company: company, employee_id: employee.id,
+            params: { review_group_id: group, site_ids: [ catalog[:hangar].id ], primary_site_id: catalog[:hangar].id,
+                      work_category_ids: [ catalog[:admin_duties].id ] },
+            authorize: ->(_locked) { admin })
+        end
+        recover("rec-now-category", site_id: catalog[:hangar].id, work_category_id: catalog[:admin_duties].id)
+        expect(response.parsed_body["code"]).to eq("work_category_not_assigned")
+
+        recover("rec-then-category", site_id: catalog[:hangar].id, work_category_id: catalog[:flight].id)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.dig("shift", "work_choice")).to include("work_category_name" => "Flight Hours",
+          "assignment_version" => 1)
+      end
+    end
+
     it "refuses an unassigned or other company's site or category, and a choice on a missed clock-out" do
       other_category = TenantScope.with_company(other_company.id) do
         TimekeepingWorkCategory.create!(company: other_company, name: "Flight Hours", status: "active", created_by_user: admin)

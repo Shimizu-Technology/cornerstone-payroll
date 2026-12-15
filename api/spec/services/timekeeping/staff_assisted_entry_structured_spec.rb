@@ -135,4 +135,26 @@ RSpec.describe Timekeeping::StaffAssistedEntry do
     expect(replay.payload).to eq(first.payload)
     expect(refusal(**entry, breaks: []).code).to eq("action_key_conflict")
   end
+
+  # The worker moved from Flight Hours to Admin Duties after the worked day:
+  # the entry is checked against the assignment in force when the work began.
+  it "validates the choice against the assignment in force at the recorded clock-in, not today's" do
+    TenantScope.with_company(company.id) do
+      Timekeeping::Assignments.new.assign_worker!(company: company, employee_id: ana.id,
+        params: { review_group_id: setup[:group].id, site_ids: [ catalog[:hangar].id ], primary_site_id: catalog[:hangar].id,
+                  work_category_ids: [ catalog[:admin_duties].id ] },
+        authorize: ->(_locked) { admin })
+    end
+
+    expect(refusal(site_id: catalog[:hangar].id, work_category_id: catalog[:admin_duties].id).code).to eq("work_category_not_assigned")
+    expect(refusal(site_id: catalog[:hangar].id, work_category_id: catalog[:flight].id, assignment_version: 2).code)
+      .to eq("assignment_changed")
+    result = record(site_id: catalog[:hangar].id, work_category_id: catalog[:flight].id, assignment_version: 1)
+    expect(result.payload.dig("shift", "work_choice")).to include("work_category_name" => "Flight Hours", "assignment_version" => 1)
+  end
+
+  it "refuses a choice when the worker had no assignment when the work began" do
+    expect(refusal(clocked_in_at: "2026-11-25T08:00:00+10:00", clocked_out_at: "2026-11-25T12:00:00+10:00",
+      site_id: catalog[:hangar].id, work_category_id: catalog[:flight].id).code).to be_in(%w[no_assignment_at_time review_group_unauthorized])
+  end
 end

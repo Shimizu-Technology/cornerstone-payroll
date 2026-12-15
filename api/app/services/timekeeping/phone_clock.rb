@@ -1243,7 +1243,8 @@ module Timekeeping
           raise ValidationError.new("location_rules_off", "Site location rules are off for this company. Choose another recovery source.")
         end
 
-        validated_choice = validate_clock_in_work_choice!(company: locked_company, subject: subject, requested_choice: requested_choice)
+        validated_choice = validate_clock_in_work_choice!(company: locked_company, subject: subject, requested_choice: requested_choice,
+          at: parsed_in_at)
         now = capture_punch_at!(fresh_employee)
         if kind == "outage_shift"
           refuse_locked_period!(locked_company.id, nil, parsed_out_at, from_instant: parsed_in_at)
@@ -3869,7 +3870,8 @@ module Timekeeping
       text.to_i
     end
 
-    def validate_clock_in_work_choice!(company:, subject:, requested_choice:)
+    # `at` (a recovered shift's start) checks the assignment in force then.
+    def validate_clock_in_work_choice!(company:, subject:, requested_choice:, at: nil)
       return nil if requested_choice.nil?
 
       if requested_choice[:site_id].nil? || requested_choice[:work_category_id].nil?
@@ -3884,7 +3886,8 @@ module Timekeeping
         clock_subject: subject,
         site_id: requested_choice[:site_id],
         work_category_id: requested_choice[:work_category_id],
-        expected_assignment_version: requested_choice[:assignment_version]
+        expected_assignment_version: requested_choice[:assignment_version],
+        at: at
       )
     rescue Timekeeping::Assignments::ConflictError => error
       raise ConflictError.new(error.code, error.message, details: error.details)

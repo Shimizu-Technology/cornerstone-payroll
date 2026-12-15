@@ -128,7 +128,7 @@ module Timekeeping
           )
         end
 
-        selection = validate_work_choice!(ctx, requested_choice)
+        selection = validate_work_choice!(ctx, requested_choice, at: parsed_in)
         create_entry!(ctx, key: key, fingerprint: fingerprint, clocked_in_at: parsed_in, clocked_out_at: parsed_out,
           reason: normalized_reason, source: source, refused_action: refused_action, now: now,
           selection: selection, parsed_breaks: parsed_breaks)
@@ -810,14 +810,16 @@ module Timekeeping
       value.nil? || (value.is_a?(String) && value.strip.empty?)
     end
 
-    # The worker's current assignment must hold the site and category, both
-    # still active and in this company. Runs under the clock subject lock.
-    def validate_work_choice!(ctx, requested)
+    # The assignment in force when the work began must hold the site and
+    # category, both still active and in this company; that is also the
+    # assignment whose review group authorized the reviewer. Runs under the
+    # clock subject lock.
+    def validate_work_choice!(ctx, requested, at:)
       return nil if requested.nil?
 
       Timekeeping::Assignments.validate_selection!(company: ctx[:company], clock_subject: ctx[:subject],
         site_id: requested[:site_id], work_category_id: requested[:work_category_id],
-        expected_assignment_version: requested[:assignment_version])
+        expected_assignment_version: requested[:assignment_version], at: at)
     rescue Timekeeping::Assignments::ConflictError => error
       raise ConflictError.new(error.code, error.message, details: error.details)
     rescue Timekeeping::Assignments::ValidationError => error

@@ -164,12 +164,20 @@ module Timekeeping
     end
 
     # The rate buckets as approval compares them (PayrollSourceFreshness):
-    # each rate with its hours and exact pay.
+    # each rate with its hours and exact pay. A missing or unreadable amount
+    # stays distinct from zero, because the calculator prices a bucket that
+    # lacks either amount at hours x rate.
     def self.saved_buckets(entries)
       Array(entries).map do |entry|
-        [ entry["employee_wage_rate_id"].to_i, entry["rate"].to_d.round(2),
-          *entry.values_at("regular_hours", "overtime_hours", "holiday_hours", "pto_hours", "regular_pay", "overtime_pay")
-            .map { |value| value.to_d.round(2) } ]
+        amounts = Timekeeping::NativeExactPay::KEYS.map do |key|
+          next "missing" unless entry.key?(key)
+
+          value = BigDecimal(entry[key].to_s, exception: false)
+          value&.finite? ? value.round(2).to_s("F") : "invalid"
+        end
+        [ entry["employee_wage_rate_id"].to_i, entry["rate"].to_d.round(2).to_s("F"),
+          *entry.values_at("regular_hours", "overtime_hours", "holiday_hours", "pto_hours").map { |value| value.to_d.round(2).to_s("F") },
+          *amounts ]
       end.sort
     end
 
@@ -339,6 +347,8 @@ module Timekeeping
         day_count: paid_lines.sum { |line| line["day_count"] },
         evidence: {
           "version" => 1,
+          # Which source evidence source_digest covers (PayrollSourceFreshness).
+          "source_evidence_version" => PayrollSourceFreshness::EVIDENCE_VERSION,
           "manifest_version" => manifest.dig("manifest", "manifest_version"),
           "pay_period_start_date" => @pay_period.start_date.iso8601,
           "pay_period_end_date" => @pay_period.end_date.iso8601,
@@ -503,7 +513,13 @@ module Timekeeping
           [ [ id, :regular, regular * rate / 3600 ], [ id, :overtime, overtime * (rate + regular_rate / 2) / 3600 ] ]
         end
         target = (BigDecimal(calc["period_gross_pay"].to_s) * 100).round.to_i
-        apportion(target, parts.map(&:last)).each_with_index do |part_cents, index|
+        placed = apportion(target, parts.map(&:last))
+        unless placed
+          return RatePlan.new(buckets: nil, pay_rate: nil, problem: [ "unsupported_mixed_rate", "#{name}'s pay for the " \
+            "workweek of #{Date.iso8601(week).strftime('%b %-d')} can't be split across their rates to the cent. " \
+            "Enter these hours another way." ])
+        end
+        placed.each_with_index do |part_cents, index|
           id, kind, = parts[index]
           cents[id][kind] += part_cents
         end
@@ -532,15 +548,30 @@ module Timekeeping
     end
 
     # Whole cents summing to `target`, in proportion to exact dollar parts:
-    # floors first, then the largest remainders take (or give back) the
-    # difference, in order.
+    # floors first, then the largest remainders take the difference, or the
+    # smallest give it back. Only parts with work take part, and a part never
+    # gives back below zero, so no rate shows a negative earning. Nil when the
+    # cents can't be placed that way (the caller holds the worker).
     def apportion(target, exacts)
       cents = exacts.map { |value| value * 100 }
       parts = cents.map(&:floor)
       remainder = target - parts.sum
-      order = cents.each_with_index.sort_by { |value, index| [ -(value - value.floor), index ] }.map(&:last)
-      order = order.reverse if remainder.negative?
-      remainder.abs.times { |step| parts[order[step % order.size]] += remainder.positive? ? 1 : -1 } if order.any?
+      worked = cents.each_index.select { |index| exacts[index].positive? }
+      order = worked.sort_by { |index| [ -(cents[index] - cents[index].floor), index ] }
+      if remainder.positive?
+        return nil if order.empty?
+
+        remainder.times { |step| parts[order[step % order.size]] += 1 }
+      elsif remainder.negative?
+        order.reverse.cycle.first(order.size * remainder.abs).each do |index|
+          break if remainder.zero?
+          next unless parts[index].positive?
+
+          parts[index] -= 1
+          remainder += 1
+        end
+        return nil unless remainder.zero?
+      end
       parts
     end
 

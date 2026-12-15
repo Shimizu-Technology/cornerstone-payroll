@@ -310,6 +310,44 @@ RSpec.describe Timekeeping::NativePayApply do
     end
   end
 
+  # 4h Admin Duties at clock-in, then 4h Flight Hours; closed either
+  # directly or by a reviewer's missed clock-out recovery.
+  def switched_shift!(employee, date, close:)
+    shift = TenantScope.with_company(company.id) do
+      subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee.id)
+      in_at = Time.find_zone!(guam).local(date.year, date.month, date.day, 6).utc
+      shift = TimekeepingShift.create!(company: company, clock_subject: subject, module_switch: setup[:activation],
+        status: "working", entry_source: "manual_recovery", timezone: guam, clocked_in_at: in_at,
+        clock_in_work_date: date, workweek_started_on: date - date.wday.days, paid_break_seconds: 0, unpaid_break_seconds: 0)
+      punch = TimekeepingPunch.create!(company: company, clock_subject: subject, employee: employee, shift: shift,
+        module_switch: setup[:activation], actor_user: admin, punch_type: "clock_in", capture_channel: "manual_recovery",
+        occurred_at: in_at, work_date: date, workweek_started_on: date - date.wday.days, timezone: guam,
+        client_action_key: "lane-h-switch-#{shift.id}-in")
+      selection = Timekeeping::Assignments.validate_selection!(company: company, clock_subject: subject, site_id: site.id,
+        work_category_id: categories.fetch("Admin Duties").id)
+      Timekeeping::Assignments.record_recovered_choice!(selection: selection, shift: shift, punch: punch, activation: setup[:activation])
+      TimekeepingWorkCategorySwitch.create!(company: company, clock_subject: subject, shift: shift, employee: employee,
+        sequence_number: 1, from_work_category_id: categories.fetch("Admin Duties").id, from_work_category_name: "Admin Duties",
+        to_work_category: categories.fetch("Flight Hours"), to_work_category_name: "Flight Hours", switched_at: in_at + 4.hours,
+        work_date: date, timezone: guam, capture_channel: "manual_recovery", actor_user: admin,
+        client_action_key: "lane-h-switch-#{shift.id}", request_fingerprint: SecureRandom.hex(32), reason: "Started flying",
+        created_at: Time.current.floor(6))
+      if close == :direct
+        shift.update!(status: "completed", clocked_out_at: in_at + 8.hours, clock_out_work_date: date, worked_seconds: 8 * 3600)
+      end
+      shift
+    end
+    if close == :missed_clock_out
+      TenantScope.with_company(company.id) do
+        Timekeeping::StaffAssistedEntry.new(audience: :staff).clock_out!(company: company, actor: admin, employee_id: employee.id,
+          shift_id: shift.id, action_key: "lane-h-out-#{shift.id}",
+          clocked_out_at: (shift.clocked_in_at + 8.hours).in_time_zone(guam).iso8601, reason: "Forgot to clock out")
+      end
+    end
+    approve_native_shift!(company: company, shift: shift.reload, admin: admin, group: setup[:group], activation: setup[:activation]) unless close == :open
+    shift
+  end
+
   def period!(start_date, end_date, pay_date)
     authorize_native_pay!(company, admin, starts_on: Date.new(2026, 11, 16)) unless
       TenantScope.with_company(company.id) { NativeTimePayAuthorization.where(company_id: company.id).exists? }
@@ -454,44 +492,6 @@ RSpec.describe Timekeeping::NativePayApply do
   context "with a mid-shift work category switch" do
     before { travel_to Time.find_zone!(guam).local(2026, 12, 10, 9) }
 
-    # 4h Admin Duties at clock-in, then 4h Flight Hours; closed either
-    # directly or by a reviewer's missed clock-out recovery.
-    def switched_shift!(employee, date, close:)
-      shift = TenantScope.with_company(company.id) do
-        subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee.id)
-        in_at = Time.find_zone!(guam).local(date.year, date.month, date.day, 6).utc
-        shift = TimekeepingShift.create!(company: company, clock_subject: subject, module_switch: setup[:activation],
-          status: "working", entry_source: "manual_recovery", timezone: guam, clocked_in_at: in_at,
-          clock_in_work_date: date, workweek_started_on: date - date.wday.days, paid_break_seconds: 0, unpaid_break_seconds: 0)
-        punch = TimekeepingPunch.create!(company: company, clock_subject: subject, employee: employee, shift: shift,
-          module_switch: setup[:activation], actor_user: admin, punch_type: "clock_in", capture_channel: "manual_recovery",
-          occurred_at: in_at, work_date: date, workweek_started_on: date - date.wday.days, timezone: guam,
-          client_action_key: "lane-h-switch-#{shift.id}-in")
-        selection = Timekeeping::Assignments.validate_selection!(company: company, clock_subject: subject, site_id: site.id,
-          work_category_id: categories.fetch("Admin Duties").id)
-        Timekeeping::Assignments.record_recovered_choice!(selection: selection, shift: shift, punch: punch, activation: setup[:activation])
-        TimekeepingWorkCategorySwitch.create!(company: company, clock_subject: subject, shift: shift, employee: employee,
-          sequence_number: 1, from_work_category_id: categories.fetch("Admin Duties").id, from_work_category_name: "Admin Duties",
-          to_work_category: categories.fetch("Flight Hours"), to_work_category_name: "Flight Hours", switched_at: in_at + 4.hours,
-          work_date: date, timezone: guam, capture_channel: "manual_recovery", actor_user: admin,
-          client_action_key: "lane-h-switch-#{shift.id}", request_fingerprint: SecureRandom.hex(32), reason: "Started flying",
-          created_at: Time.current.floor(6))
-        if close == :direct
-          shift.update!(status: "completed", clocked_out_at: in_at + 8.hours, clock_out_work_date: date, worked_seconds: 8 * 3600)
-        end
-        shift
-      end
-      if close == :missed_clock_out
-        TenantScope.with_company(company.id) do
-          Timekeeping::StaffAssistedEntry.new(audience: :staff).clock_out!(company: company, actor: admin, employee_id: employee.id,
-            shift_id: shift.id, action_key: "lane-h-out-#{shift.id}",
-            clocked_out_at: (shift.clocked_in_at + 8.hours).in_time_zone(guam).iso8601, reason: "Forgot to clock out")
-        end
-      end
-      approve_native_shift!(company: company, shift: shift.reload, admin: admin, group: setup[:group], activation: setup[:activation])
-      shift
-    end
-
     [ :direct, :missed_clock_out ].each do |close|
       it "prices each side of the switch at its own rate (#{close.to_s.humanize(capitalize: false)})" do
         kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
@@ -563,6 +563,230 @@ RSpec.describe Timekeeping::NativePayApply do
         .to eq([ [ "Admin Duties", 5.to_d, 111.to_d ] ])
       expect(dec_item.gross_pay.to_d + jan_item.gross_pay.to_d).to eq(1342)
       expect(weighted_gross([ [ 30, 36 ], [ 10, 14 ] ], 10)).to eq(1342)
+    end
+  end
+  def spanning_lines(dec_admin_last:, jan_admin_second:)
+    [
+      [ Date.new(2026, 12, 27), "Flight Hours", "8" ], [ Date.new(2026, 12, 28), "Flight Hours", "6" ],
+      [ Date.new(2026, 12, 28), "Admin Duties", "3" ], [ Date.new(2026, 12, 29), "Flight Hours", "8" ],
+      [ Date.new(2026, 12, 30), "Flight Hours", "6" ], [ Date.new(2026, 12, 30), "Admin Duties", "3" ],
+      [ Date.new(2026, 12, 31), "Flight Hours", "8" ], [ Date.new(2026, 12, 31), "Admin Duties", dec_admin_last ],
+      [ Date.new(2027, 1, 1), "Admin Duties", "2" ], [ Date.new(2027, 1, 2), "Admin Duties", jan_admin_second ]
+    ]
+  end
+
+  # Prices a paycheck's applied buckets with the calculator's gross step
+  # only: a 2027 payroll can't run a full calculation until 2027 withholding
+  # is verified.
+  def gross_only!(item, employee)
+    calculator = HourlyPayrollCalculator.new(employee.reload, item)
+    calculator.send(:calculate_gross_pay)
+    calculator.send(:record_earnings_breakdown)
+    item
+  end
+
+  context "with a spanning workweek whose cents round across the period boundary" do
+    before { travel_to Time.find_zone!(guam).local(2027, 1, 5, 9) }
+
+    # Dec 27-31: 36h Flight Hours + 9h01m Admin Duties; Jan 1-2: 5h07m Admin.
+    it "never gives a cent back from a rate with no January time, so no earning is negative" do
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
+      category_shifts!(kai, spanning_lines(dec_admin_last: Rational(181, 60), jan_admin_second: Rational(187, 60)))
+      period!(Date.new(2026, 12, 16), Date.new(2026, 12, 31), Date.new(2026, 12, 31))
+      january = native_pay_period!(company, start_date: Date.new(2027, 1, 1), end_date: Date.new(2027, 1, 15),
+        pay_date: Date.new(2027, 1, 20))
+
+      pay = preview_row(january, kai).fetch("pay_preview")
+      apply_native_time!(january, admin)
+      TenantScope.with_company(company.id) do
+        item = gross_only!(january.payroll_items.find_by!(employee_id: kai.id), kai)
+        expect(pay["estimated_gross_pay"]).to eq(113.48)
+        expect(item.wage_rate_hours.map { |entry| entry.slice("label", "regular_pay", "overtime_pay") })
+          .to eq([ { "label" => "Admin Duties", "regular_pay" => "0.0", "overtime_pay" => "113.48" } ])
+        expect(item.gross_pay.to_d).to eq(BigDecimal("113.48"))
+        earnings = item.payroll_item_earnings.map { |row| [ row.category, row.label, row.amount.to_d ] }
+        expect(earnings).to eq([ [ "overtime", "Admin Duties OT", BigDecimal("113.48") ] ])
+        expect(item.payroll_item_earnings.map(&:amount)).to all(be >= 0)
+      end
+    end
+  end
+
+  # A correction copy keeps Payroll time's exact cents only while every
+  # bucket still matches the Payroll time paycheck it came from.
+  context "when a Payroll time payroll is voided and redone" do
+    let(:rollback) { AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION) }
+
+    before { travel_to Time.find_zone!(guam).local(2026, 12, 10, 9) }
+
+    def committed_weighted_run!
+      kai, twin = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
+      category_shifts!(kai, (0..4).map { |offset| [ d("11-22") + offset, "Flight Hours", "6" ] } +
+        [ [ d("11-28"), "Admin Duties", "11" ] ]) # 30h Flight + 11h Admin, 1h overtime
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+      native, = paid!(period, kai)
+      expect(native.gross_pay.to_d).to eq(BigDecimal("1022.32"))
+      TenantScope.with_company(company.id) do
+        native_lifecycle(period.reload, admin).approve!
+        native_lifecycle(period.reload, admin).commit!
+        PayPeriodCorrectionService.void!(authorization: rollback, pay_period: period.reload, actor: admin,
+          reason: "Void and replacement the rehearsal run", acknowledge_later_runs: true)
+      end
+      replacement = TenantScope.with_company(company.id) do
+        PayPeriodCorrectionService.create_correction_run!(source_pay_period: period.reload, actor: admin, reason: "Redo the run")
+      end
+      [ kai, twin, replacement ]
+    end
+
+    it "keeps the weighted overtime on an unchanged replacement" do
+      kai, _twin, replacement = committed_weighted_run!
+      calculate_native_period!(replacement, admin)
+
+      copy = TenantScope.with_company(company.id) { replacement.payroll_items.find_by!(employee_id: kai.id) }
+      expect(copy).to have_attributes(timekeeping_source: "correction_reference", hours_source_key: nil)
+      expect(copy.gross_pay.to_d).to eq(BigDecimal("1022.32"))
+    end
+
+    it "holds a replacement whose hours changed but still carry Payroll time's cents" do
+      kai, _twin, replacement = committed_weighted_run!
+      TenantScope.with_company(company.id) do
+        copy = replacement.payroll_items.find_by!(employee_id: kai.id)
+        moved = copy.wage_rate_hours.map do |entry|
+          entry["label"] == "Admin Duties" ? entry.merge("regular_hours" => entry["regular_hours"] - 1) : entry
+        end
+        copy.update_columns(custom_columns_data: copy.custom_columns_data.merge("wage_rate_hours" => moved))
+        expect { copy.reload.calculate! }.to raise_error(StandardError, /weighted regular rate/)
+      end
+    end
+
+    it "never prices an ordinary entry from saved cents" do
+      _kai, twin, replacement = committed_weighted_run!
+      TenantScope.with_company(company.id) do
+        rate = twin.wage_rates_on(nov_end).find { |row| row.label == "Flight Hours" }
+        item = replacement.payroll_items.create!(company_id: company.id, employee: twin, employment_type: "hourly", pay_rate: 30)
+        item.wage_rate_hours = [ { "employee_wage_rate_id" => rate.id, "label" => "Flight Hours", "rate" => 30, "regular_hours" => 2,
+          "overtime_hours" => 0, "holiday_hours" => 0, "pto_hours" => 0, "regular_pay" => "999.00", "overtime_pay" => "0.00" } ]
+        item.save!
+        item.calculate!
+        expect(item.reload.gross_pay.to_d).to eq(60)
+      end
+    end
+  end
+
+  context "with exact pay on a spanning January paycheck" do
+    before { travel_to Time.find_zone!(guam).local(2027, 1, 5, 9) }
+
+    def applied_january!
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
+      category_shifts!(kai, spanning_lines(dec_admin_last: "3", jan_admin_second: "3"))
+      period!(Date.new(2026, 12, 16), Date.new(2026, 12, 31), Date.new(2026, 12, 31))
+      january = native_pay_period!(company, start_date: Date.new(2027, 1, 1), end_date: Date.new(2027, 1, 15),
+        pay_date: Date.new(2027, 1, 20))
+      apply_native_time!(january, admin)
+      [ kai, january, TenantScope.with_company(company.id) { january.payroll_items.find_by!(employee_id: kai.id) } ]
+    end
+
+    def with_bucket!(item, changes)
+      item.update_columns(custom_columns_data: item.custom_columns_data.merge(
+        "wage_rate_hours" => item.wage_rate_hours.map { |entry| changes.call(entry.dup) }
+      ))
+      item.reload
+    end
+
+    it "fails freshness and the calculation when an exact amount goes missing, even a zero one" do
+      kai, january, item = applied_january!
+      TenantScope.with_company(company.id) do
+        expect(PayrollSourceFreshness.new(january.reload).applied_time_problem).to be_nil
+        expect(gross_only!(item, kai).gross_pay.to_d).to eq(111)
+
+        with_bucket!(item, ->(entry) { entry.except("regular_pay") })
+        expect(PayrollSourceFreshness.new(january.reload).applied_time_problem&.first).to eq("payroll_time_stale")
+        expect { gross_only!(item, kai) }.to raise_error(ArgumentError, /incomplete/)
+      end
+    end
+
+    it "fails freshness when the exact cents change" do
+      _kai, january, item = applied_january!
+      TenantScope.with_company(company.id) do
+        with_bucket!(item, ->(entry) { entry.merge("overtime_pay" => "110.99") })
+        expect(PayrollSourceFreshness.new(january.reload).applied_time_problem&.first).to eq("payroll_time_stale")
+      end
+    end
+
+    it "keeps the January weighted overtime on an unchanged correction copy" do
+      kai, january, item = applied_january!
+      TenantScope.with_company(company.id) do
+        other = native_pay_period!(company, start_date: Date.new(2027, 1, 16), end_date: Date.new(2027, 1, 31),
+          pay_date: Date.new(2027, 2, 5))
+        copy = other.payroll_items.create!(company_id: company.id, employee: kai, employment_type: "hourly",
+          pay_rate: item.pay_rate, hours_worked: item.hours_worked, overtime_hours: item.overtime_hours,
+          wage_rate_hours: item.wage_rate_hours, timekeeping_source: "correction_reference",
+          financial_correction_origin_item: item)
+        expect(gross_only!(copy, kai).gross_pay.to_d).to eq(111)
+        expect(january.reload.payroll_items.count).to eq(1)
+      end
+    end
+  end
+
+  context "with work choice and category switch changes after approval" do
+    before { travel_to Time.find_zone!(guam).local(2026, 12, 10, 9) }
+
+    it "names both kinds of change in the status and in a late-correction plan" do
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
+      category_shifts!(kai, [ [ d("11-23"), "Flight Hours", "6" ] ])
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+      paid!(period, kai)
+      TenantScope.with_company(company.id) { native_lifecycle(period.reload, admin).approve! }
+
+      switched_shift!(kai, d("11-25"), close: :open)
+      TenantScope.with_company(company.id) do
+        service = PayrollSourceFreshness.new(period.reload)
+        status = service.status_payload
+        labels = status.fetch("changes").map { |row| row["label"] }
+        expect(labels).to include("Shift site and work category", "Work category change")
+
+        service.record_disposition!(actor: admin, expected_source_digest: status.fetch("expected_source_digest"),
+          paying_path: "next_regular_payroll", deliver_by: PayrollBusinessClock.today.iso8601,
+          reason: "Pay the late shift on the next regular payroll")
+        history = PayrollSourceFreshness.new(period.reload).status_payload.fetch("dispositions").first.fetch("changes")
+        expect(history.map { |row| row["label"] }).to include("Shift site and work category", "Work category change")
+      end
+    end
+
+    it "keeps a seal recorded before work choices were evidence fresh, and still catches real changes" do
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
+      category_shifts!(kai, [ [ d("11-23"), "Flight Hours", "6" ] ])
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+      paid!(period, kai)
+      TenantScope.with_company(company.id) do
+        native_lifecycle(period.reload, admin).approve!
+        service = PayrollSourceFreshness.new(period.reload)
+        current = service.evidence
+        expect(current.entries.map { |row| row["kind"] }).to include("work_choice")
+        # A seal as the code before evidence version 2 wrote it.
+        legacy = PayrollSourceSeal.create!(company_id: company.id, pay_period_id: period.id, stage: "staff_approval",
+          payable_revision_digest: current.payable_revision_digest, source_digest: current.version_1_source_digest,
+          native_manifest_digest: current.native_manifest_digest, source_watermark_at: current.source_watermark_at,
+          spanning_started_on: current.spanning_started_on, spanning_ended_on: current.spanning_ended_on,
+          material_ended_on: current.material_ended_on, sealed_by: admin, sealed_at: Time.current,
+          evidence: { "version" => 1, "entries" => current.entries.reject { |row| row["kind"].in?(%w[work_choice category_switch]) } })
+        expect(legacy.source_digest).not_to eq(current.source_digest)
+        expect(service.send(:verify_against!, legacy, stage: "staff_approval", allow_disposition: false)).to eq(legacy)
+
+        new_seal = PayrollSourceSeal.where(pay_period_id: period.id, stage: "staff_approval").where.not(id: legacy.id).last
+        expect(new_seal.evidence["version"]).to eq(2)
+      end
+
+      category_shifts!(kai, [ [ d("11-26"), "Admin Duties", "2" ] ])
+      TenantScope.with_company(company.id) do
+        service = PayrollSourceFreshness.new(period.reload)
+        seals = PayrollSourceSeal.where(pay_period_id: period.id, stage: "staff_approval").order(:id).to_a
+        seals.each do |seal|
+          expect { service.send(:verify_against!, seal, stage: "staff_approval", allow_disposition: false) }
+            .to raise_error(PayrollSourceFreshness::StaleError)
+        end
+        changes = service.send(:uncovered_changes, seals.last, service.evidence).map { |row| row["kind"] }
+        expect(changes).to include("shift", "work_choice")
+      end
     end
   end
 end

@@ -864,10 +864,13 @@ module Timekeeping
           period_ww_ot_premium_d = ((before_ot_prem_r + in_ot_prem_r).to_d(12).round(2) - before_ot_prem_r.to_d(12).round(2)).round(2)
           period_ww_gross_d = (period_ww_straight_d + period_ww_ot_premium_d).round(2)
 
-          before_ot_pay_r = Rational(3, 2) * ww_effective_rate_r * Rational(before_ot_sec, 3600)
-          in_ot_pay_r = Rational(3, 2) * ww_effective_rate_r * Rational(period_ww_ot_sec, 3600)
-          period_ww_ot_pay_d = ((before_ot_pay_r + in_ot_pay_r).to_d(12).round(2) - before_ot_pay_r.to_d(12).round(2)).round(2)
-          period_ww_reg_pay_d = (period_ww_gross_d - period_ww_ot_pay_d).round(2)
+          # Regular pay is each regular hour at its own rate, and overtime pay
+          # the rest (each overtime hour at its own rate plus the premium), as
+          # Payroll time prices the paycheck's rate buckets.
+          before_reg_pay_r = before_entries.sum(0r) { |e| Rational(e[:regular_seconds], 3600) * e[:rate].to_r }
+          in_reg_pay_r = in_entries.sum(0r) { |e| Rational(e[:regular_seconds], 3600) * e[:rate].to_r }
+          period_ww_reg_pay_d = ((before_reg_pay_r + in_reg_pay_r).to_d(12).round(2) - before_reg_pay_r.to_d(12).round(2)).round(2)
+          period_ww_ot_pay_d = (period_ww_gross_d - period_ww_reg_pay_d).round(2)
 
           if ww_start < pay_period.start_date && before_ot_sec.positive?
             before_worked_sec = before_entries.sum { |e| e[:worked_seconds] }
@@ -1232,12 +1235,13 @@ module Timekeeping
         differences << difference(
           code: "mixed_rate_pay_path_dependency",
           category: "wage_rate",
-          severity: "warning",
-          payable_impact: "pay_path_dependency_unverified",
-          summary: "Preview uses verified 29 CFR §778.115 weighted average pay, but the live payroll worksheet (PayrollItem) still calculates single-rate overtime and does not yet reproduce weighted mixed-rate pay (dependency before payable activation).",
+          severity: "info",
+          payable_impact: "weighted_exact_pay_applied",
+          summary: "Applying Payroll time pays this weighted average pay exactly: each rate's hours go on the paycheck with " \
+                   "their exact cents, so the paycheck matches this preview to the cent.",
           details: {
             "calculation_method" => pay_preview["calculation_method"],
-            "live_payroll_item_supported" => false
+            "live_payroll_item_supported" => true
           }
         )
 
