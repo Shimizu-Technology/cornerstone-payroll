@@ -65,7 +65,8 @@ RSpec.describe "Phone clock general availability for a real company", type: :req
   def go_live!
     TenantScope.with_company(company.id) do
       Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: org_admin, note: "Client approved the wording",
-        expected_version: Timekeeping::PolicySettings.for(company).version)
+        expected_version: Timekeeping::PolicySettings.for(company).version,
+        expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
       CompanyWorkweek.create!(
         company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam", source: "operator_confirmed",
         confirmation_status: "confirmed", confirmed_by: org_admin, confirmed_at: Time.current,
@@ -145,7 +146,8 @@ RSpec.describe "Phone clock general availability for a real company", type: :req
     it "stays dark while an AIRE-shaped external source is active" do
       TenantScope.with_company(company.id) do
         Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: org_admin, note: "Client approved the wording",
-          expected_version: Timekeeping::PolicySettings.for(company).version)
+          expected_version: Timekeeping::PolicySettings.for(company).version,
+          expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
         create(:time_tracking_source, company: company, source_type: "aire_services", name: "AIRE")
         expect do
           ModuleSwitch.turn_on!(company, ModuleSwitch::PHONE_CLOCK_KEY, actor: org_admin, expected_id: nil,

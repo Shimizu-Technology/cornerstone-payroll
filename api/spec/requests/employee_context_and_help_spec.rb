@@ -51,7 +51,7 @@ RSpec.describe "Employee context and help", type: :request do
         "w2_delivery" => nil, "demo" => false, "features" => { "stubs" => true, "tax_forms" => false, "profile_requests" => false, "delivery_consent" => false },
         # The terms in effect (spec/support/employee_terms_acceptance.rb counts them accepted).
         "terms" => { "version" => EmployeeLinkHelpers::TEST_TERMS_VERSION, "title" => "Employee App Terms",
-          "terms_url" => "/terms", "privacy_url" => "/privacy", "accepted" => true }
+          "terms_url" => "/terms", "privacy_url" => "/privacy", "accepted" => true, "changed_documents" => [] }
       )
       expect(response.headers["Cache-Control"]).to eq("no-store")
     end

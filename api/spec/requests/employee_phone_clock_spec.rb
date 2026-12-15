@@ -128,7 +128,8 @@ RSpec.describe "Employee phone clock", type: :request do
     def approve_real_company_wording!
       TenantScope.with_company(real_company.id) do
         Timekeeping::PolicySettings.record_wording_approval!(company: real_company, actor: admin, note: "Client approved",
-          expected_version: Timekeeping::PolicySettings.for(real_company).version)
+          expected_version: Timekeeping::PolicySettings.for(real_company).version,
+          expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
       end
     end
 

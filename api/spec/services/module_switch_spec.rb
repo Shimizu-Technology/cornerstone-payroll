@@ -551,7 +551,8 @@ RSpec.describe ModuleSwitch do
 
     it "asks for the second factor before turning on timekeeping.phone_clock" do
       Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: actor, note: "Client approved",
-        expected_version: Timekeeping::PolicySettings.for(company).version)
+        expected_version: Timekeeping::PolicySettings.for(company).version,
+        expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
       phone_clock_checks = described_class::CHECKS.fetch("timekeeping.phone_clock").transform_values { "Verified fixture" }
 
       expect do
@@ -696,7 +697,8 @@ RSpec.describe ModuleSwitch do
 
     def approve!(target)
       Timekeeping::PolicySettings.record_wording_approval!(company: target, actor: actor, note: "Dafne confirmed",
-        expected_version: Timekeeping::PolicySettings.for(target).version)
+        expected_version: Timekeeping::PolicySettings.for(target).version,
+        expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
     end
 
     def turn_on_phone_clock(target = company)
@@ -721,7 +723,7 @@ RSpec.describe ModuleSwitch do
 
     it "refuses once the wording revision changes after the approval, until the new revision is approved" do
       approve!(company)
-      stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-6")
+      stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-7")
       expect { turn_on_phone_clock }
         .to raise_error(described_class::Invalid, Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
       expect(CompanyModuleSwitch.where(company: company, key: phone_clock)).to be_empty

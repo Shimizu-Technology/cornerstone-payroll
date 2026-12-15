@@ -720,7 +720,8 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
       readiness = ModuleSwitch::CHECKS.fetch(ModuleSwitch::PHONE_CLOCK_KEY).transform_values { "Verified fixture" }
       TenantScope.with_company(real_company.id) do
         Timekeeping::PolicySettings.record_wording_approval!(company: real_company, actor: org_admin, note: "Client approved the wording",
-          expected_version: Timekeeping::PolicySettings.for(real_company).version)
+          expected_version: Timekeeping::PolicySettings.for(real_company).version,
+          expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
         CompanyWorkweek.create!(
           company: real_company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
           effective_on: Date.new(2026, 1, 1), source: "operator_confirmed", confirmation_status: "confirmed",

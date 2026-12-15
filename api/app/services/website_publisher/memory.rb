@@ -46,9 +46,9 @@ module WebsitePublisher
       end
     end
 
-    def deploy(site_key:, primary_host:, files:)
+    def deploy(site_key:, primary_host:, files:, on_created: nil)
       record!(:deploy, site_key)
-      @lock.synchronize do
+      deploy = @lock.synchronize do
         state = (@sites[site_key] ||= SiteState.new(deploys: {}, aliases: []))
         state.primary_host = primary_host
         deploy_id = "mem-#{Digest::SHA256.hexdigest("#{site_key}:#{state.deploys.size}:#{files.keys.sort.join(',')}")[0, 24]}"
@@ -56,6 +56,8 @@ module WebsitePublisher
         state.live_deploy_id = deploy_id
         Deploy.new(deploy_id: deploy_id, deploy_url: "https://#{primary_host}")
       end
+      on_created&.call(deploy.deploy_id)
+      deploy
     end
 
     def restore(site_key:, deploy_id:)

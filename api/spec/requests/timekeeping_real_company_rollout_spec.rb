@@ -37,7 +37,8 @@ RSpec.describe "Timekeeping Phase 3 rollout for real companies", type: :request 
     readiness = ModuleSwitch::CHECKS.fetch(ModuleSwitch::PHONE_CLOCK_KEY).transform_values { "Verified fixture" }
     TenantScope.with_company(company.id) do
       Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: org_admin, note: "Client approved the wording",
-        expected_version: Timekeeping::PolicySettings.for(company).version)
+        expected_version: Timekeeping::PolicySettings.for(company).version,
+        expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
       CompanyWorkweek.create!(
         company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
         effective_on: Date.new(2026, 1, 1), source: "operator_confirmed", confirmation_status: "confirmed",

@@ -35,6 +35,7 @@ module Api
           render json: with_manage_flag(Timekeeping::PolicySettings.record_wording_approval!(
             company: current_company,
             expected_version: input["expected_version"],
+            expected_wording_revision: input["expected_wording_revision"],
             note: input["note"],
             approved: input.key?("approved") ? input["approved"] : true,
             authorize: write_authorizer

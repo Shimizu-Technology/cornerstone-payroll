@@ -63,25 +63,13 @@ interface PendingClockAttempt {
   practiceClientId?: string | null;
   practiceCategoryId?: string | null;
   practiceTaskId?: string | null;
-  /** The one reading taken for this clock-in, so Retry resends the same punch. */
+  /**
+   * The one reading taken for this clock-in, kept in memory only so Retry
+   * within this tab can resend while fresh. Never written to sessionStorage.
+   */
   location?: ClockLocationReading | null;
   /** When that reading was taken (epoch ms). A stale one is re-read on Retry. */
   locationCapturedAt?: number | null;
-}
-
-function storedLocation(value: unknown): ClockLocationReading | null {
-  if (!value || typeof value !== 'object') return null;
-  const reading = value as Record<string, unknown>;
-  if (reading.status === 'refused') return { status: 'refused' };
-  if (reading.status === 'unavailable') {
-    const reason = reading.reason === 'timeout' || reading.reason === 'unsupported' ? reading.reason : 'position_unavailable';
-    return { status: 'unavailable', reason };
-  }
-  if (reading.status === 'captured' && typeof reading.latitude === 'number' && typeof reading.longitude === 'number'
-    && typeof reading.accuracyMeters === 'number') {
-    return { status: 'captured', latitude: reading.latitude, longitude: reading.longitude, accuracyMeters: reading.accuracyMeters };
-  }
-  return null;
 }
 
 const LOCATION_TIMEOUT_MS = 15_000;
@@ -162,7 +150,7 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
     const parsed = JSON.parse(raw) as Partial<PendingClockAttempt>;
     const { action } = parsed;
     if ((action === 'clock_in' || action === 'clock_out' || action === 'break_start' || action === 'break_end') && typeof parsed.actionKey === 'string' && parsed.actionKey.trim() !== '') {
-      return {
+      const attempt: PendingClockAttempt = {
         action,
         actionKey: parsed.actionKey,
         shiftId: parsed.shiftId ?? null,
@@ -175,11 +163,14 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
         practiceClientId: typeof parsed.practiceClientId === 'string' && parsed.practiceClientId.trim() !== '' ? parsed.practiceClientId : null,
         practiceCategoryId: typeof parsed.practiceCategoryId === 'string' && parsed.practiceCategoryId.trim() !== '' ? parsed.practiceCategoryId : null,
         practiceTaskId: typeof parsed.practiceTaskId === 'string' && parsed.practiceTaskId.trim() !== '' ? parsed.practiceTaskId : null,
-        location: storedLocation(parsed.location),
-        locationCapturedAt: typeof parsed.locationCapturedAt === 'number' && Number.isFinite(parsed.locationCapturedAt)
-          ? parsed.locationCapturedAt
-          : null,
+        // Never restore coordinates from browser storage; Retry reacquires location after a reload.
+        location: null,
+        locationCapturedAt: null,
       };
+      if ('location' in parsed || 'locationCapturedAt' in parsed) {
+        writePendingAttempt(linkId, attempt);
+      }
+      return attempt;
     }
     return null;
   } catch {
@@ -189,8 +180,27 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
 
 function writePendingAttempt(linkId: string, attempt: PendingClockAttempt | null): void {
   try {
-    if (attempt) sessionStorage.setItem(pendingStorageKey(linkId), JSON.stringify(attempt));
-    else sessionStorage.removeItem(pendingStorageKey(linkId));
+    if (attempt) {
+      // Strip precise coordinates before writing to sessionStorage so only the
+      // duplicate-safe retry key and punch choices survive a reload.
+      const storable: Omit<PendingClockAttempt, 'location' | 'locationCapturedAt'> = {
+        action: attempt.action,
+        actionKey: attempt.actionKey,
+        shiftId: attempt.shiftId,
+        breakId: attempt.breakId,
+        breakType: attempt.breakType,
+        ...(typeof attempt.fullyRelieved === 'boolean' ? { fullyRelieved: attempt.fullyRelieved } : {}),
+        siteId: attempt.siteId,
+        workCategoryId: attempt.workCategoryId,
+        assignmentVersion: attempt.assignmentVersion,
+        practiceClientId: attempt.practiceClientId,
+        practiceCategoryId: attempt.practiceCategoryId,
+        practiceTaskId: attempt.practiceTaskId,
+      };
+      sessionStorage.setItem(pendingStorageKey(linkId), JSON.stringify(storable));
+    } else {
+      sessionStorage.removeItem(pendingStorageKey(linkId));
+    }
   } catch {
     // Ignore storage quota or privacy-mode errors; in-memory state still tracks the retry key.
   }

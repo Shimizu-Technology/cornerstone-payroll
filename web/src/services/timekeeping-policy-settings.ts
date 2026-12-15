@@ -86,11 +86,12 @@ export const timekeepingPolicySettingsApi = {
     api.put<TimekeepingPolicySettingsResponse>(PATH, { settings, expected_version: expectedVersion }, { companyId }),
 
   // approved: false withdraws a recorded approval.
-  recordWordingApproval: (payload: { approved: boolean; note?: string; expectedVersion: number }, companyId?: number) =>
+  recordWordingApproval: (payload: { approved: boolean; note?: string; expectedVersion: number; expectedWordingRevision?: string }, companyId?: number) =>
     api.post<TimekeepingPolicySettingsResponse>(`${PATH}/wording_approval`, {
       approved: payload.approved,
       note: payload.note,
       expected_version: payload.expectedVersion,
+      ...(payload.expectedWordingRevision !== undefined ? { expected_wording_revision: payload.expectedWordingRevision } : {}),
     }, { companyId }),
 };
 
