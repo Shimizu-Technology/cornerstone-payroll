@@ -61,7 +61,7 @@ it('changes only the hosting locations in the 2026-12-13 privacy notice', () => 
 });
 
 it('discloses phone clock-in location checks in the 2026-12-15 privacy notice while keeping 2026-12-13 unchanged', () => {
-  const text = (html: string) => new DOMParser().parseFromString(html, 'text/html').querySelector('main')!.textContent!;
+  const text = (html: string): string => new DOMParser().parseFromString(html, 'text/html').querySelector('main')!.textContent!;
   const updated = text(privacyGeofence);
   const disclosure = 'When your employer enables phone clock-in location checks, we use your location at clock-in to verify your work site. We retain the check result, decision, site, distance, radius, reported accuracy and check time. We do not retain your precise coordinates or continuously track your location.';
 
@@ -69,9 +69,10 @@ it('discloses phone clock-in location checks in the 2026-12-15 privacy notice wh
   expect(updated).toContain('Both successful and blocked clock-in location-check records');
   expect(updated).toContain('never raw GPS coordinates');
   expect(updated).toContain('statutory payroll recordkeeping period');
-  expect(updated).toContain('visible to you (when viewing your own clock-in and check results)');
-  expect(updated).toContain('authorized supervisors or managers reviewing assigned workers');
+  expect(updated).toContain('shows you the immediate outcome when you clock in (whether your clock-in succeeded or was blocked)');
+  expect(updated).toContain('Stored location-check records are accessible to your employer’s authorized supervisors or managers reviewing assigned workers');
   expect(updated).toContain('authorized timekeeping and payroll administrators');
+  expect(updated).toContain('request copies of your stored records through your employer');
   expect(updated).toContain('hosted in the United States (Oregon)');
   expect(text(privacyOregon)).not.toContain('phone clock-in location checks');
 });
