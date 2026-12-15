@@ -214,6 +214,26 @@ describe('employee site deploy files', () => {
     expect(rendered).not.toContain('{{');
   });
 
+  // Phone clock-in asks navigator.geolocation; a blanket geolocation=() makes the browser refuse
+  // it and every location-required clock-in comes back 409 location_refused.
+  const permissionsPolicy = (headers: string): string =>
+    headers.split('\n').map((line) => line.trim()).find((line) => line.startsWith('Permissions-Policy:')) ?? '';
+
+  it('lets the employee site read its own location while the other powerful features stay denied', () => {
+    const policy = permissionsPolicy(read('deploy', 'employee', '_headers.template'));
+    expect(policy).toContain('geolocation=(self)');
+    for (const feature of ['camera', 'microphone', 'payment', 'usb']) expect(policy).toContain(`${feature}=()`);
+    expect(policy).not.toMatch(/geolocation=(\(\)|\*|\(\*\))/);
+  });
+
+  it('keeps geolocation=(self) in the generated employee headers', () => {
+    const dist = tempDir();
+    writeFileSync(path.join(dist, 'index.html'), '<html></html>');
+    finalizeEmployeeDist({ distDir: dist, deployDir, env });
+    const policy = permissionsPolicy(readFileSync(path.join(dist, '_headers'), 'utf8'));
+    expect(policy).toBe('Permissions-Policy: camera=(), microphone=(), geolocation=(self), payment=(), usb=()');
+  });
+
   it('serves the versioned legal documents before the app shell rewrite', () => {
     const dist = tempDir();
     writeFileSync(path.join(dist, 'index.html'), 'app shell');
