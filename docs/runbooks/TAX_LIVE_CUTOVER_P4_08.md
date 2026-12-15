@@ -281,7 +281,8 @@ satisfy the legacy lookups. Sync refuses a source that no longer matches.
 1. Recheck the Phone clock release gate, then turn Phone clock on for the
    practice company through the authenticated company control only: the
    Modules switches on the company's client profile
-   (`PATCH /api/v1/admin/companies/<company_id>/module_switches/timekeeping.phone_clock`),
+   (`PATCH /api/v1/admin/companies/<company_id>/module_switches` with
+   `key: "timekeeping.phone_clock"` in the request body),
    as an admin with `:manage_organization`, Payroll access and company
    access. Never call `ModuleSwitch.turn_on!` from a console or use a
    rehearsal task here. The control enforces the #1308 general-availability
