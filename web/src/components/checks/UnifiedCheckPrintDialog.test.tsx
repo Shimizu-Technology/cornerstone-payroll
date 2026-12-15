@@ -1196,6 +1196,22 @@ describe('UnifiedCheckPrintDialog', () => {
     expect(apiMocks.createPrintGeneration).toHaveBeenCalledWith(9, expect.objectContaining({ payrollItemIds: [7], nonEmployeeCheckIds: [] }));
   });
 
+  it('names a single check that left the selection in the singular', async () => {
+    const user = userEvent.setup();
+    const saved = { ...queue, items: [{ ...queue.items[0], check_number: '5000', status: 'delivered' as const }] };
+    apiMocks.updateCheckNumbers.mockResolvedValue({ updated_count: 1, check_print_queue: saved });
+    renderDialog();
+
+    const field = await screen.findByRole('textbox', { name: 'Check number for Ada Trainer' });
+    await user.clear(field);
+    await user.type(field, '5000');
+    await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+
+    expect((await screen.findByText(/taken out of the selection/)).textContent).toBe(
+      'A check was taken out of the selection because it changed while you worked: #5000 (Ada Trainer) is now issued. Look it over before you add it back.'
+    );
+  });
+
   // Codex round 2, #4: the worksheet waits for the fresh list after Create another package.
   it('keeps the worksheet read-only while Create another package loads the current checks', async () => {
     const user = userEvent.setup();

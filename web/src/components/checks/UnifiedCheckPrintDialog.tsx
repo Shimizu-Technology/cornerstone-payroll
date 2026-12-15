@@ -233,7 +233,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     });
     setSelected(kept);
     if (dropped.length > 0) {
-      setSelectionNotice(`${dropped.length === 1 ? 'A check was' : `${dropped.length} checks were`} taken out of the selection because ${dropped.length === 1 ? 'it' : 'they'} changed while you worked: ${dropped.join('; ')}. Look them over before you add them back.`);
+      setSelectionNotice(`${dropped.length === 1 ? 'A check was' : `${dropped.length} checks were`} taken out of the selection because ${dropped.length === 1 ? 'it' : 'they'} changed while you worked: ${dropped.join('; ')}. Look ${dropped.length === 1 ? 'it' : 'them'} over before you add ${dropped.length === 1 ? 'it' : 'them'} back.`);
     }
   }, []);
 
