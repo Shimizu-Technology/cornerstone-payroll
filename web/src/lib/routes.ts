@@ -225,6 +225,13 @@ export function safeInternalReturnPath(value: string | null, fallback: string): 
   }
 }
 
+/** Check printing setup, with a way back when it is opened from another page. */
+export function checkPrintingSetupPath(returnTo?: string): string {
+  const safeReturn = returnTo ? safeInternalReturnPath(returnTo, '') : '';
+  const back = safeReturn && !safeReturn.startsWith('/check-settings') ? safeReturn : undefined;
+  return withReturnContext('/check-settings', { returnTo: back });
+}
+
 export function currentAppPath(pathname: string, search = ''): string {
   return `${pathname}${search}`;
 }

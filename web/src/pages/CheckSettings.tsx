@@ -5,7 +5,7 @@ import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedbac
  */
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { Copy, Eye, LockKeyhole } from 'lucide-react';
+import { ArrowLeft, Copy, Eye, LockKeyhole } from 'lucide-react';
 import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
@@ -23,6 +23,7 @@ import { selectedPrinterProfileLockVersion } from './checkSettingsPrinterProfile
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany } from '@/lib/company-write-access';
+import { safeInternalReturnPath } from '@/lib/routes';
 
 type TestCheckType = 'payroll' | 'fit' | 'grt' | 'vendor';
 
@@ -112,6 +113,8 @@ export function CheckSettingsPage() {
   const [scopeCompanyId] = useState(activeCompanyId);
   const [searchParams] = useSearchParams();
   const suggestion = searchParams.get('company_id') === String(scopeCompanyId) ? searchParams.get('suggested_next') ?? '' : '';
+  // Set when Print checks opened this page; only a path inside this app.
+  const returnTo = safeInternalReturnPath(searchParams.get('return_to'), '');
   const suggestedNumber = /^\d+$/.test(suggestion) && Number(suggestion) > 0 && Number(suggestion) <= 2_147_483_647 ? suggestion : '';
   // The suggestion last applied; the initial settings load keeps it, and a new
   // suggestion on the same page applies again.
@@ -546,13 +549,22 @@ export function CheckSettingsPage() {
         setError(err instanceof Error ? err.message : 'Failed to save profile');
       } else {
         const saved = await loadProfiles();
-        const match = saved?.find((profile) => profile.name.trim().toLowerCase() === name.toLowerCase() && profile.check_stock_type === stockType);
+        const sameName = saved?.find((profile) => profile.name.trim().toLowerCase() === name.toLowerCase() && profile.check_stock_type === stockType);
+        // Only the printer this save sent counts as saved: same name and the same calibration.
+        const match = sameName
+          && Number(sameName.check_offset_x).toFixed(3) === parseOffsetInput(offsetX).toFixed(3)
+          && Number(sameName.check_offset_y).toFixed(3) === parseOffsetInput(offsetY).toFixed(3)
+          && stableLayoutJson(sameName.check_layout_config || {}) === stableLayoutJson(layoutConfig)
+          ? sameName
+          : undefined;
         if (match) {
           setNewProfileName('');
           setNewProfileDescription('');
           setNewProfileNotes('');
           setShowAddProfile(false);
           setSuccess(`We didn't get an answer, but “${match.name}” is saved in Your printers. Choose Use This Profile on it to start using it.`);
+        } else if (sameName) {
+          setError(`We didn't get an answer. A printer with this name already exists; check its settings. “${sameName.name}” in Your printers has a different calibration from the one you entered, so it may not be the one you just saved.`);
         } else if (saved) {
           setError(`We didn't get an answer, and “${name}” isn't in Your printers, so it wasn't saved. Check your connection, then save it again.`);
         } else {
@@ -799,6 +811,12 @@ export function CheckSettingsPage() {
 
       <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6 lg:p-8">
 
+        {returnTo && (
+          <Link to={returnTo} className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-primary-800 hover:underline">
+            <ArrowLeft aria-hidden="true" className="h-4 w-4" />Back to pay period
+          </Link>
+        )}
+
         {/* Feedback */}
         {error && (
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />
@@ -839,7 +857,7 @@ export function CheckSettingsPage() {
           <CardContent className="grid gap-3 p-4 text-sm md:grid-cols-3">
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
               <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Stock</p>
-              <p className="mt-1 font-semibold text-slate-900">{stockType === 'first_hawaiian_4up' ? 'First Hawaiian 4-Up' : stockType === 'top_check' ? 'Top Check' : 'Bottom Check'}</p>
+              <p className="mt-1 font-semibold text-slate-900">{stockType === 'first_hawaiian_4up' ? 'First Hawaiian 4-Up' : stockType === 'top_check' ? 'Top-of-page check' : 'Bottom-of-page check'}</p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
               <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Alignment</p>
@@ -993,10 +1011,10 @@ export function CheckSettingsPage() {
                         )}
                       </div>
                       {profile.description && (
-                        <p className="text-sm text-gray-500 mt-0.5">{profile.description}</p>
+                        <p className="text-sm text-gray-600 mt-0.5"><span className="font-semibold text-gray-700">Note:</span> {profile.description}</p>
                       )}
                       <p className="text-xs text-gray-400 mt-1 font-mono">
-                        X: {Number(profile.check_offset_x).toFixed(3)} &nbsp; Y: {Number(profile.check_offset_y).toFixed(3)} &nbsp; Stock: {profile.check_stock_type === 'first_hawaiian_4up' ? 'FHB 4-Up' : profile.check_stock_type === 'top_check' ? 'Top' : 'Bottom'}
+                        X: {Number(profile.check_offset_x).toFixed(3)} &nbsp; Y: {Number(profile.check_offset_y).toFixed(3)} &nbsp; Stock: {profile.check_stock_type === 'first_hawaiian_4up' ? 'FHB 4-Up' : profile.check_stock_type === 'top_check' ? 'Top-of-page check' : 'Bottom-of-page check'}
                       </p>
                       <p className="text-xs text-gray-500 mt-1">
                         Layout: {hasCustomLayout ? 'Customized check face' : 'Default check face'}
@@ -1093,8 +1111,8 @@ export function CheckSettingsPage() {
                 className="w-64"
                 disabled={!canManageClientCheckSettings}
               >
-                <option value="top_check">Top Check</option>
-                <option value="bottom_check">Bottom Check</option>
+                <option value="top_check">Top-of-page check</option>
+                <option value="bottom_check">Bottom-of-page check</option>
                 <option value="first_hawaiian_4up">First Hawaiian 4-Up</option>
               </Select>
               <p className="text-xs text-gray-500">

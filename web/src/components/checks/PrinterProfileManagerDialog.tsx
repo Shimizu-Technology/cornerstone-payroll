@@ -1,8 +1,9 @@
 import { useRef } from 'react';
 import { ExternalLink, Printer } from 'lucide-react';
-import { Link } from 'react-router';
+import { Link, useLocation } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { checkPrintingSetupPath } from '@/lib/routes';
 import type { PrinterProfile } from '@/services/api';
 import type { CheckStockType } from '@/types';
 
@@ -25,8 +26,8 @@ interface PrinterProfileManagerDialogProps {
 }
 
 function stockLabel(stockType: CheckStockType): string {
-  if (stockType === 'first_hawaiian_4up') return 'First Hawaiian 4-up';
-  return stockType === 'top_check' ? 'Top check' : 'Bottom check';
+  if (stockType === 'first_hawaiian_4up') return 'First Hawaiian 4-up check';
+  return stockType === 'top_check' ? 'top-of-page check' : 'bottom-of-page check';
 }
 
 /**
@@ -47,6 +48,7 @@ export function PrinterProfileManagerDialog({
   // One choice per opening: the first closes the dialog, and nothing else in
   // it can act before it unmounts.
   const actedRef = useRef(false);
+  const location = useLocation();
 
   const selectProfile = (profile: PrinterProfile): void => {
     if (actedRef.current || busy) return;
@@ -85,7 +87,7 @@ export function PrinterProfileManagerDialog({
                     {selectedProfileId === profile.id ? 'Selected' : 'Use profile'}
                   </Button>
                 </div>
-                {profile.description && <p className="mt-2 text-xs leading-5 text-slate-600">{profile.description}</p>}
+                {profile.description && <p className="mt-2 text-xs leading-5 text-slate-600"><span className="font-semibold text-slate-700">Note:</span> {profile.description}</p>}
               </div>
             ))}
             {profiles.length === 0 && (
@@ -97,7 +99,7 @@ export function PrinterProfileManagerDialog({
             )}
           </div>
           <Link
-            to="/check-settings"
+            to={checkPrintingSetupPath(`${location.pathname}${location.search}${location.hash}`)}
             onClick={(event) => { if (onBeforeNavigate && !onBeforeNavigate()) event.preventDefault(); }}
             className="mt-4 inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-blue-700 hover:underline"
           >

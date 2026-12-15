@@ -448,13 +448,19 @@ export function DialogTitle({
   );
 }
 
+// A text color in className (text-slate-300, text-white). Sizes like text-sm don't count.
+const TEXT_COLOR_CLASS = /(^|\s)text-(white|black|inherit|current|[a-z]+-\d{2,3})(\/\d+)?(?=\s|$)/;
+
 export function DialogDescription({
   className,
   ...props
 }: React.HTMLAttributes<HTMLParagraphElement>) {
+  // cn doesn't merge conflicting classes, and the stylesheet would let the
+  // default grey win over a lighter color on a dark header. A caller's color
+  // replaces the default instead.
   return (
     <p
-      className={cn('text-sm text-neutral-600', className)}
+      className={cn('text-sm', !TEXT_COLOR_CLASS.test(className ?? '') && 'text-neutral-600', className)}
       {...props}
     />
   );
