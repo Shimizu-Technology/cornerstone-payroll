@@ -114,8 +114,10 @@ namespace :timekeeping_handoff do
       puts JSON.pretty_generate(
         rehearsal: Timekeeping::HandoffRehearsal::Presenter.show(rehearsal),
         phases: result.phases,
+        drill_passed: result.drill_passed,
         disburses_money: false
       )
+      abort "Clock handoff drill incomplete. Review the phase results." unless result.drill_passed
     end
   end
 end

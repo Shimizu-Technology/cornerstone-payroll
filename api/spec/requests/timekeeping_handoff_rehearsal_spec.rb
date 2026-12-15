@@ -17,7 +17,7 @@ RSpec.describe "Timekeeping handoff rehearsals API", type: :request do
   let(:organization) { create(:organization) }
   let!(:company) { aire_demo_company(name: "Harbor Finch Demo", organization: organization) }
   let!(:dark_demo) { aire_demo_company(name: "Dark Handoff Demo", organization: organization) }
-  let!(:real_company) { create(:company, organization: organization, name: "Real Client", subdomain_slug: "real-handoff-co") }
+  let!(:real_company) { create(:company, organization: organization, name: "Real Client", demo: false, payroll_environment: "live", subdomain_slug: "real-handoff-co") }
 
   let!(:super_admin) { create(:user, role: :super_admin, organization: organization, company: company, clerk_id: "user_hr_super") }
   let!(:org_admin) { create(:user, role: :org_admin, organization: organization, company: company, clerk_id: "user_hr_owner") }
@@ -118,6 +118,40 @@ RSpec.describe "Timekeeping handoff rehearsals API", type: :request do
       expect(response.headers["Cache-Control"]).to include("no-store")
     end
 
+    it "hides all six endpoints from an active real company even with both clock switches on" do
+      claims = { "sub" => org_admin.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true }
+      TenantScope.with_company(real_company.id) do
+        Timekeeping::PolicySettings.record_wording_approval!(company: real_company, actor: org_admin, note: "Approved wording",
+          expected_version: Timekeeping::PolicySettings.for(real_company).version,
+          expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
+        CompanyWorkweek.create!(
+          company: real_company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
+          effective_on: Date.new(2026, 1, 1), source: "operator_confirmed", confirmation_status: "confirmed",
+          confirmed_by: org_admin, confirmed_at: Time.current, notes: "Confirmed Sunday Guam workweek"
+        )
+        checks = ModuleSwitch::CHECKS.fetch(ModuleSwitch::PHONE_CLOCK_KEY).transform_values { "Verified fixture" }
+        ModuleSwitch.turn_on!(real_company, ModuleSwitch::PHONE_CLOCK_KEY, actor: org_admin, expected_id: nil,
+          checks: checks, session_claims: claims)
+        ModuleSwitch.turn_on!(real_company, ModuleSwitch::CUTOFF_CONTROLS_KEY, actor: org_admin, expected_id: nil)
+        expect(Timekeeping::Cutoff.enabled?(real_company)).to be(true)
+      end
+
+      headers = staff_headers(org_admin, target: real_company)
+      expect do
+        [ base, "#{base}/1", "#{base}/readiness?native_effective_on=#{effective_on}" ].each do |path|
+          get path, headers: headers
+          expect(response).to have_http_status(:not_found)
+          expect(response.parsed_body["code"]).to eq("module_switched_off")
+        end
+        %w[evaluate rehearse pin_drafts].each do |action|
+          post "#{base}/#{action}", headers: headers,
+            params: { request_id: SecureRandom.uuid, native_effective_on: effective_on, reason: "Denied" }.to_json
+          expect(response).to have_http_status(:not_found)
+          expect(response.parsed_body["code"]).to eq("module_switched_off")
+        end
+      end.not_to change { TenantScope.with_company(real_company.id) { AuditLog.where(company_id: real_company.id).count } }
+    end
+
     it "returns 404 before input validation for non-demo companies or when cutoff_controls switch is off" do
       [ real_company, dark_demo ].each do |target|
         # Send deliberately invalid params — 404 MUST happen BEFORE input validation!
@@ -131,6 +165,51 @@ RSpec.describe "Timekeeping handoff rehearsals API", type: :request do
         expect(response).to have_http_status(:not_found)
         expect(response.headers["Cache-Control"]).to include("no-store")
       end
+    end
+  end
+
+  describe "shadow difference validation" do
+    def evaluate_with(differences)
+      post "#{base}/evaluate", headers: staff_headers(org_admin),
+        params: { request_id: SecureRandom.uuid, native_effective_on: effective_on, reason: "Compare hours",
+                  shadow_differences: differences }.to_json
+    end
+
+    def expect_invalid(differences)
+      expect { evaluate_with(differences) }.not_to change { TimekeepingHandoffRehearsal.count }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("invalid_shadow_differences")
+    end
+
+    it "rejects invalid hours, cents and paying path counts even for zero differences" do
+      [ { hours_diff: "abc" }, { hours_diff: "NaN" }, { hours_diff: "Infinity" },
+        { amount_cents_diff: "1.5" }, { paying_path_count: -1 }, { paying_path_count: 2**31 },
+        { owner_user_id: "not an id" } ].each { |item| expect_invalid([ item ]) }
+    end
+
+    it "rejects a nonexistent owner" do
+      expect_invalid([ { hours_diff: 1, owner_user_id: 2**63 - 1 } ])
+    end
+
+    it "rejects an owner from another organization without disclosing their identity" do
+      other = create(:company, organization: create(:organization))
+      outsider = create(:user, role: :org_admin, organization: other.organization, company: other)
+      expect_invalid([ { hours_diff: 1, owner_user_id: outsider.id } ])
+      expect(response.body).not_to include(outsider.name)
+    end
+
+    it "rejects an owner who cannot access this company within the organization" do
+      outsider = create(:user, role: :manager, organization: organization, company: real_company)
+      expect_invalid([ { hours_diff: 1, owner_user_id: outsider.id } ])
+    end
+
+    it "rejects malformed or oversized arrays and accepts 200 entries with a scoped owner" do
+      expect_invalid({ hours_diff: 1 })
+      expect_invalid([ "bad entry" ])
+      expect_invalid(Array.new(201) { { hours_diff: 0 } })
+      evaluate_with(Array.new(199) { { hours_diff: 0 } } + [ { hours_diff: "1.25", owner_user_id: org_admin.id.to_s } ])
+      expect(response).to have_http_status(:created)
+      expect(response.parsed_body.dig("rehearsal", "items")).to include(a_hash_including("owner_user_id" => org_admin.id))
     end
   end
 
@@ -198,6 +277,8 @@ RSpec.describe "Timekeeping handoff rehearsals API", type: :request do
         headers: staff_headers(org_admin)
       expect(response).to have_http_status(:created)
       expect(response.parsed_body["disburses_money"]).to be(false)
+      expect(response.parsed_body["drill_passed"]).to be(true)
+      expect(response.parsed_body.dig("rehearsal", "summary", "drill_passed")).to be(true)
       expect(response.parsed_body.dig("rehearsal", "mode")).to eq("rehearsal_e2e")
       expect(response.parsed_body.dig("rehearsal", "outcome")).to eq("cleared")
       expect(response.parsed_body.dig("phases", "phase_a_failing_checks", "switch_stopped")).to be(true)

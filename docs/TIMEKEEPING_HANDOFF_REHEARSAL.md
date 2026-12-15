@@ -24,6 +24,8 @@ The feature is dark-gated to demo companies with `timekeeping.phone_clock` and `
 - Any unresolved blocking check stops activation with `409 handoff_readiness_blocked` (before creating/advancing the fence on `begin_activation`, and recording `activation_refused` on `complete_activation`).
 - Passing evaluations issue an immutable clearance receipt (`clearance_digest`) bound to `(company_id, native_effective_on, fence_generation, inventory_checksum)`. When supplied to `begin_activation` / `complete_activation`, a stale or mismatched clearance is refused with `409 stale_handoff_clearance`.
 
+The clearance receipt is advisory. Both activation steps always evaluate live data, even when the caller omits the digest. `Transitions` accepts only matching `readiness_check` receipts. It rejects a drill receipt as activation proof. A drill’s `source_record_id` values can refer to rows rolled back with the savepoint. Use those IDs only to interpret the drill.
+
 ## Repeatable end-to-end rehearsal (Harbor Finch `#14`)
 
 `POST /api/v1/admin/timekeeping_handoff_rehearsals/rehearse` (and `bin/rails timekeeping_handoff:rehearse`) runs a deterministic savepoint-isolated drill (`rehearsal_only: true, disburses_money: false`) that:
@@ -33,6 +35,8 @@ The feature is dark-gated to demo companies with `timekeeping.phone_clock` and `
 3. Executes real `p3.16` `begin_activation` + `complete_activation`, verifies external claim refusal (`period_owned_by_native_timekeeping`), pre-boundary legacy completion open, and native clock open on `>= native_effective_on`.
 4. Rehearses `begin_rollback` + `complete_rollback` (with signed `external_release`).
 5. Rolls back the nested savepoint so live payroll, fences, calendars, and obligations remain untouched and zero emails are sent, then persists only the immutable rehearsal receipt and `AuditLog`.
+
+Check `drill_passed` in the response or stored summary. A cleared inventory alone does not prove the drill passed. The switch must stop in Phase A, the draft must be pinned and the routed item verified in Phase B, and activation and all fence checks must finish in Phase C. When requested, rollback must return to `legacy_only`. The CLI exits unsuccessfully for an incomplete drill.
 
 ## Admin API & CLI
 

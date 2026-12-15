@@ -16,7 +16,11 @@ module Timekeeping
     # only the immutable rehearsal receipt and AuditLog are persisted.
     class Runner
       UUID_FORMAT = TimekeepingHandoffRehearsal::UUID_FORMAT
-      Result = Data.define(:rehearsal, :replayed, :phases)
+      Result = Data.define(:rehearsal, :replayed, :phases) do
+        def drill_passed
+          rehearsal.summary["drill_passed"] == true
+        end
+      end
 
       def initialize(company:, authorize:, now: Time.current)
         @company = company
@@ -83,7 +87,7 @@ module Timekeeping
         clean_reason = validate_reason!(reason)
         effective_on = HandoffRehearsal.parse_effective_on!(native_effective_on)
 
-        Timekeeping::Cutoff.with_enabled_company(@company, company_lock: "FOR NO KEY UPDATE") do |locked_company|
+        with_locked_demo do |locked_company|
           actor = @authorize.call(locked_company)
           HandoffRehearsal.validate_effective_date!(company: locked_company, effective_on: effective_on)
 
@@ -200,6 +204,7 @@ module Timekeeping
               "rehearsal_only" => true,
               "disburses_money" => false,
               "live_state_mutated" => false,
+              "drill_passed" => drill_passed?(drill.fetch(:phases), include_rollback: include_rollback),
               "phases" => drill.fetch(:phases)
             }
           )
@@ -210,8 +215,18 @@ module Timekeeping
 
       private
 
-      def with_locked_company(request_id, mode)
+      def with_locked_demo
+        raise ModuleSwitch::Off unless HandoffRehearsal.eligible_demo?(@company)
+
         Timekeeping::Cutoff.with_enabled_company(@company, company_lock: "FOR NO KEY UPDATE") do |locked_company|
+          raise ModuleSwitch::Off unless HandoffRehearsal.eligible_demo?(locked_company)
+
+          yield locked_company
+        end
+      end
+
+      def with_locked_company(request_id, mode)
+        with_locked_demo do |locked_company|
           actor = @authorize.call(locked_company)
           existing = TimekeepingHandoffRehearsal.find_by(company_id: locked_company.id, request_id: request_id)
           if existing
@@ -226,7 +241,7 @@ module Timekeeping
           yield locked_company, actor, fence
         end
       rescue ActiveRecord::RecordNotUnique
-        Timekeeping::Cutoff.with_enabled_company(@company, company_lock: "FOR NO KEY UPDATE") do |locked_company|
+        with_locked_demo do |locked_company|
           @authorize.call(locked_company)
           existing = TimekeepingHandoffRehearsal.find_by(company_id: locked_company.id, request_id: request_id)
           if existing && existing.mode == mode
@@ -299,6 +314,7 @@ module Timekeeping
             mode: mode,
             rehearsal_only: rehearsal_only,
             disburses_money: false,
+            **summary.slice("drill_passed").symbolize_keys,
             outcome: rehearsal.outcome,
             blocking_count: rehearsal.blocking_count,
             blocking_codes: rehearsal.blocking_codes,
@@ -311,6 +327,23 @@ module Timekeeping
         )
 
         rehearsal
+      end
+
+      def drill_passed?(phases, include_rollback:)
+        failing = phases.fetch("phase_a_failing_checks", {})
+        cleared = phases.fetch("phase_b_cleared_gate", {})
+        activation = phases.fetch("phase_c_activation_and_fence_proof", {})
+        rollback = phases.fetch("phase_d_rollback_rehearsal", {})
+
+        failing["outcome"] == "blocked" && failing["switch_stopped"] == true &&
+          cleared["outcome"] == "cleared" && cleared["precreated_draft_pinned"] == true &&
+          cleared["routed_forward_verified"] == true && cleared["routed_forward_paying_path_count"] == 1 &&
+          !activation["skipped"] && activation["activated_state"] == "native_active" &&
+          activation["prior_calendar_refused_on_native_draft"] == true &&
+          activation["delayed_legacy_receipt_path_open"] == true &&
+          activation["native_clock_open_on_effective_date"] == true &&
+          activation["native_clock_blocked_on_legacy_date"] == true &&
+          (!include_rollback || rollback["rolled_back_state"] == "legacy_only")
       end
 
       def execute_isolated_drill!(company:, actor:, fence:, effective_on:, include_rollback:)

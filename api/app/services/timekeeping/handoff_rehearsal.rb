@@ -27,7 +27,12 @@ module Timekeeping
     module_function
 
     def enabled?(company)
-      Timekeeping::PeriodOwnershipFence.enabled?(company)
+      eligible_demo?(company) && Timekeeping::Cutoff.enabled?(company)
+    end
+
+    def eligible_demo?(company)
+      company.is_a?(Company) && company.demo? && company.payroll_environment == "live" &&
+        company.test_workspace_purpose.nil? && company.migration_source_company_id.nil?
     end
 
     # Deterministic clearance receipt tied to the exact company, effective date,

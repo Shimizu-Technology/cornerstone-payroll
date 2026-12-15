@@ -101,7 +101,10 @@ module Api
             rehearsal: Timekeeping::HandoffRehearsal::Presenter.show(rehearsal),
             disburses_money: false
           }
-          payload[:phases] = result.phases if result.phases
+          if rehearsal.mode == "rehearsal_e2e"
+            payload[:phases] = result.phases
+            payload[:drill_passed] = result.drill_passed
+          end
           render json: payload, status: result.replayed ? :ok : :created
         end
 

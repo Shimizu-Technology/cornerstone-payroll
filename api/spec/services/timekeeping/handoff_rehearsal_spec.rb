@@ -929,6 +929,8 @@ RSpec.describe Timekeeping::HandoffRehearsal do
           native_effective_on: effective_on.iso8601,
           reason: "Rehearse while fence is activating_native"
         )
+        expect(result_activating.drill_passed).to be(false)
+        expect(result_activating.rehearsal.summary["drill_passed"]).to be(false)
         expect(phase_a_calls).to eq([ :complete_activation ])
         expect(result_activating.phases["phase_a_failing_checks"]).to include(
           "switch_stopped" => true,
@@ -958,6 +960,8 @@ RSpec.describe Timekeeping::HandoffRehearsal do
           native_effective_on: effective_on.iso8601,
           reason: "Rehearse while fence is native_active"
         )
+        expect(result_active.drill_passed).to be(false)
+        expect(result_active.phases.dig("phase_c_activation_and_fence_proof", "skipped")).to be(true)
         expect(begin_calls).to eq([ :begin_activation ])
         expect(result_active.phases["phase_a_failing_checks"]).to include(
           "switch_stopped" => true,
@@ -1013,6 +1017,27 @@ RSpec.describe Timekeeping::HandoffRehearsal do
   end
 
   describe "end-to-end repeatable rehearsal runner on Harbor Finch Demo" do
+    it "records and replays a failed drill when the switch stop was not proved despite a cleared inventory" do
+      drill = runner
+      allow(drill).to receive(:verify_phase_a_switch_stopped!).and_return(code: nil, step: "begin_activation")
+      params = { request_id: SecureRandom.uuid, native_effective_on: effective_on.iso8601,
+                 reason: "Missing switch stop proof", include_rollback: false }
+
+      with_tenant do
+        result = drill.run_end_to_end_rehearsal!(**params)
+        expect(result.rehearsal.outcome).to eq("cleared")
+        expect(result.phases.dig("phase_c_activation_and_fence_proof", "activated_state")).to eq("native_active")
+        expect(result.drill_passed).to be(false)
+        expect(result.rehearsal.summary.fetch("drill_passed")).to be(false)
+        audit = AuditLog.find_by!(company_id: company.id, record_type: "TimekeepingHandoffRehearsal", record_id: result.rehearsal.id)
+        expect(audit.metadata.fetch("drill_passed")).to be(false)
+
+        replay = drill.run_end_to_end_rehearsal!(**params)
+        expect(replay.replayed).to be(true)
+        expect(replay.drill_passed).to be(false)
+      end
+    end
+
     it "walks failing checks -> resolution & pinning -> fence activation -> post-activation proof -> rollback without mutating live state or sending email" do
       ActionMailer::Base.deliveries.clear
 
@@ -1034,6 +1059,9 @@ RSpec.describe Timekeeping::HandoffRehearsal do
         blocking_count: 0
       )
       expect(result.rehearsal.clearance_digest).to match(/\A[0-9a-f]{64}\z/)
+
+      expect(result.drill_passed).to be(true)
+      expect(result.rehearsal.summary["drill_passed"]).to be(true)
 
       # Phase A: failing checks stopped the switch!
       phase_a = result.phases.fetch("phase_a_failing_checks")

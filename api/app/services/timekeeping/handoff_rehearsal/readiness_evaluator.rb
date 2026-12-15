@@ -15,6 +15,7 @@ module Timekeeping
     # Never mutates payroll, sends emails, or moves money.
     class ReadinessEvaluator
       DEFAULT_LOOKBACK_DAYS = 90
+      MAX_SHADOW_DIFFERENCES = 200
 
       Evaluation = Data.define(
         :company_id, :native_effective_on, :fence_generation, :fence_state,
@@ -47,7 +48,7 @@ module Timekeeping
         @company = company
         @effective_on = native_effective_on
         @fence = fence == :load ? Timekeeping::PeriodOwnershipFence.fence_for(company) : fence
-        @shadow_differences = Array(shadow_differences)
+        @shadow_differences = normalize_shadow_differences(shadow_differences)
         @lookback_days = parse_lookback_days(lookback_days)
         @lookback_cutoff = @lookback_days ? (@effective_on - @lookback_days.days) : nil
         @now = now
@@ -342,14 +343,51 @@ module Timekeeping
         end
       end
 
-      def evaluate_shadow_differences
-        @shadow_differences.each_with_index do |raw, idx|
-          entry = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw
-          next unless entry.is_a?(Hash)
+      def normalize_shadow_differences(raw)
+        return [] if raw.nil?
+        unless raw.is_a?(Array) && raw.size <= MAX_SHADOW_DIFFERENCES
+          raise Error.new("invalid_shadow_differences", "Provide an array of up to #{MAX_SHADOW_DIFFERENCES} shadow differences.")
+        end
 
-          entry = entry.deep_stringify_keys
-          hours_diff = BigDecimal(entry.fetch("hours_diff", 0).to_s)
-          amount_cents_diff = entry.fetch("amount_cents_diff", 0).to_i
+        entries = raw.map do |item|
+          item = item.to_unsafe_h if item.respond_to?(:to_unsafe_h)
+          raise Error.new("invalid_shadow_differences", "Each shadow difference must be an object.") unless item.is_a?(Hash)
+
+          entry = item.deep_stringify_keys
+          hours = entry.fetch("hours_diff", 0).to_s
+          decimal = BigDecimal(hours, exception: false) if hours.length <= 64
+          unless decimal&.finite? && decimal.exponent.abs <= 64
+            raise Error.new("invalid_shadow_differences", "Enter a finite number for hours_diff.")
+          end
+
+          entry["hours_diff"] = decimal
+          entry["amount_cents_diff"] = shadow_integer!(entry, "amount_cents_diff", -(2**63)...2**63)
+          entry["paying_path_count"] = shadow_integer!(entry, "paying_path_count", 0...2**31)
+          entry["owner_user_id"] = shadow_integer!(entry, "owner_user_id", 1...2**63) unless entry["owner_user_id"].nil?
+          entry
+        end
+
+        owner_ids = entries.filter_map { |entry| entry["owner_user_id"] }.uniq
+        if owner_ids.any?
+          owners = User.where(organization_id: @company.organization_id, id: owner_ids).to_a
+          unless owners.size == owner_ids.size && owners.all? { |owner| owner.can_access_company?(@company.id) }
+            raise Error.new("invalid_shadow_differences", "Choose an owner with access to this company.")
+          end
+        end
+        entries
+      end
+
+      def shadow_integer!(entry, field, range)
+        text = entry.fetch(field, 0).to_s
+        return text.to_i if text.match?(/\A[+-]?\d{1,19}\z/) && range.cover?(text.to_i)
+
+        raise Error.new("invalid_shadow_differences", "Enter a valid integer for #{field}.")
+      end
+
+      def evaluate_shadow_differences
+        @shadow_differences.each_with_index do |entry, idx|
+          hours_diff = entry.fetch("hours_diff")
+          amount_cents_diff = entry.fetch("amount_cents_diff")
           next if hours_diff.zero? && amount_cents_diff.zero?
 
           key = entry["item_key"].presence || "shadow_diff:#{idx + 1}"
@@ -371,7 +409,7 @@ module Timekeeping
             owner_label: entry["owner_label"].presence,
             deadline_on: parse_optional_date(entry["deadline_on"]) || @effective_on,
             paying_path: explained ? (entry["paying_path"].presence || "not_payable") : "none",
-            paying_path_count: explained ? entry.fetch("paying_path_count", 0).to_i : 0,
+            paying_path_count: explained ? entry.fetch("paying_path_count") : 0,
             evidence_checksum: checksum,
             details: {
               "hours_diff" => hours_diff.to_s("F"),
