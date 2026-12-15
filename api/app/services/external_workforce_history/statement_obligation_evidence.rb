@@ -116,6 +116,9 @@ module ExternalWorkforceHistory
 
       start_d = parse_date_param(period_start, :period_start) || pay_period&.start_date
       end_d = parse_date_param(period_end, :period_end) || pay_period&.end_date
+      if start_d.present? ^ end_d.present?
+        raise Error.new("period_invalid", "Provide both period_start and period_end when filtering by date range.")
+      end
       if start_d && end_d && end_d < start_d
         raise Error.new("period_invalid", "period_end must be on or after period_start.")
       end
