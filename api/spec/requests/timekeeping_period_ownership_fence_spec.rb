@@ -316,6 +316,7 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
         request_id = SecureRandom.uuid
         complete_rollback_with(request_id)
         expect(response).to have_http_status(:ok), response.body
+        initial_body = response.body
         release = response.parsed_body.fetch("external_release")
         expect(response.headers).not_to have_key("X-Idempotent-Replay")
 
@@ -326,6 +327,13 @@ RSpec.describe "Timekeeping period ownership fence", type: :request do
         expect(response.headers["X-Idempotent-Replay"]).to eq("true")
         expect(response.parsed_body.fetch("external_release")).to eq(release)
         expect(response.parsed_body.dig("fence", "state")).to eq("legacy_only")
+        # The wire bytes of the release are identical, key order included
+        # (JSON.parse keeps the order the keys arrived in).
+        replay_body = response.body
+        initial_release_json = JSON.generate(JSON.parse(initial_body).fetch("external_release"))
+        expect(JSON.generate(JSON.parse(replay_body).fetch("external_release"))).to eq(initial_release_json)
+        expect(replay_body).to include(initial_release_json)
+        expect(initial_body).to include(initial_release_json)
 
         complete_rollback_with(SecureRandom.uuid)
         expect(response).to have_http_status(:not_found)

@@ -274,9 +274,14 @@ module Timekeeping
         # recorded event without minting a release for the new generation.
         release = if event.event_type == "rollback_completed" && fence &&
             fence.state == "legacy_only" && fence.activation_generation == event.activation_generation
-          # The release as issued; never re-signed with the current secret.
-          event.external_proof["external_release"]&.deep_dup ||
+          # The release as issued, never re-signed with the current secret, in
+          # the same canonical key order as the first response (jsonb reorders).
+          issued = event.external_proof["external_release"]
+          if issued
+            ExternalProof.canonical_release(issued)
+          else
             release_for(fence, event.native_inventory, event.external_proof["released_at"] || event.created_at.iso8601)
+          end
         end
         Result.new(fence: fence, event: event, replayed: true, release: release)
       end

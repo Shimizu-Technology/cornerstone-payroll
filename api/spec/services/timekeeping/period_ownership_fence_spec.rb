@@ -651,6 +651,7 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
       replay = complete_rollback!(request_id: request_id)
       expect(replay.replayed).to be(true)
       expect(replay.release).to eq(first.release)
+      expect(JSON.generate(replay.release)).to eq(JSON.generate(first.release))
     end
 
     it "replays the release as issued after the source's signing secret is rotated, never re-signing it" do
@@ -665,10 +666,18 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
       # Re-signing with the new secret would change the signature.
       expect(described_class::ExternalProof.sign(rotated, first.release["checksum"])).not_to eq(first.release["signature"])
 
+      # The stored release went through a jsonb round trip, which reorders keys.
+      stored = with_tenant { TimekeepingPeriodOwnershipFenceEvent.find(first.event.id).external_proof.fetch("external_release") }
+      expect(stored).to eq(first.release)
+      expect(stored.keys).not_to eq(first.release.keys)
+
       replay = complete_rollback!(request_id: request_id)
       expect(replay.replayed).to be(true)
       expect(replay.release).to eq(first.release)
       expect(replay.release.values_at("released_at", "checksum", "signature")).to eq(first.release.values_at("released_at", "checksum", "signature"))
+      # Byte for byte, key order included.
+      expect(JSON.generate(replay.release)).to eq(JSON.generate(first.release))
+      expect(first.release.keys).to eq(first.release.keys.sort)
     end
 
     it "binds a stale refusal to the step that submitted it" do
@@ -719,6 +728,7 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
         replay = complete_rollback!(request_id: request_id)
         expect(replay.replayed).to be(true)
         expect(replay.release).to eq(first.release)
+        expect(JSON.generate(replay.release)).to eq(JSON.generate(first.release))
 
         expect(with_tenant { described_class.abort_replayable?(company, request_id: SecureRandom.uuid) }).to be(false)
         expect { complete_rollback!(request_id: SecureRandom.uuid) }.to raise_error(ModuleSwitch::Off)
