@@ -2068,9 +2068,11 @@ module ExternalWorkforceHistory
       embedded = valid_sha256_or_nil(declared)
       verification_mode = nil
 
-      if declared.present? && embedded.nil?
+      if declared.blank?
+        reasons << "batch_checksum_missing"
+      elsif embedded.nil?
         reasons << "batch_checksum_format_invalid"
-      elsif embedded.present?
+      else
         existing_import = ctx[:imports_by_batch_id][payload["public_id"].to_s]
         import_matched = false
         if existing_import&.external_batch_checksum.present?

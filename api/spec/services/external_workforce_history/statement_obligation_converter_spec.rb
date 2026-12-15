@@ -590,6 +590,11 @@ RSpec.describe ExternalWorkforceHistory::StatementObligationConverter do
 
   it "includes overlapping pay_period_id-less pending attestations and open statement requests in employee_period_evidence when queried by pay_period_id while excluding non-overlapping periods and other employees" do
     coworker = create(:employee, company: company, first_name: "Ben", last_name: "Santos", email: "ben@harborfinch.test")
+    other_company = aire_demo_company(name: "Other Scope Co", organization: organization)
+    other_company_period = TenantScope.with_company(other_company.id) do
+      create(:pay_period, company: other_company, start_date: pay_period.start_date, end_date: pay_period.end_date,
+        pay_date: pay_period.pay_date, status: "draft")
+    end
     snapshot_id = import_snapshot!([
       bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test", uuid: ana_uuid)),
       bundle_record("worker", aire_worker(22, first_name: "Ben", last_name: "Santos", email: "ben@harborfinch.test")),
@@ -630,6 +635,46 @@ RSpec.describe ExternalWorkforceHistory::StatementObligationConverter do
         "payroll_settlement_case:602"
       )
       expect(nov2_bundle[:receipts].map { |r| r[:source_record_id] }).to contain_exactly("payroll_manual_allocation:902")
+
+      # Direct ID-only model scopes (no explicit period_start/period_end) apply the same date fallback safely.
+      direct_nov1_obligations = ExternalWorkforcePayrollObligation
+        .where(company_id: company.id)
+        .for_employee_period(employee_id: ana.id, pay_period_id: pay_period.id)
+      expect(direct_nov1_obligations.pluck(:source_record_id)).to contain_exactly(
+        "payroll_payment_attestation:701",
+        "pay_document_request:803"
+      )
+
+      direct_nov2_obligations = ExternalWorkforcePayrollObligation
+        .where(company_id: company.id)
+        .for_employee_period(employee_id: ana.id, pay_period_id: next_pay_period.id)
+      expect(direct_nov2_obligations.pluck(:source_record_id)).to contain_exactly(
+        "payroll_payment_attestation:702",
+        "pay_document_request:804",
+        "payroll_settlement_case:602"
+      )
+
+      direct_nov1_records = ExternalWorkforceStatementRecord
+        .where(company_id: company.id)
+        .for_employee_period(employee_id: ana.id, pay_period_id: pay_period.id)
+      expect(direct_nov1_records.pluck(:source_record_id)).to contain_exactly("payroll_manual_allocation:901")
+
+      direct_nov2_records = ExternalWorkforceStatementRecord
+        .where(company_id: company.id)
+        .for_employee_period(employee_id: ana.id, pay_period_id: next_pay_period.id)
+      expect(direct_nov2_records.pluck(:source_record_id)).to contain_exactly("payroll_manual_allocation:902")
+
+      # A cross-company pay_period_id must never match via date fallback even with identical dates.
+      expect(
+        ExternalWorkforcePayrollObligation
+          .where(company_id: company.id)
+          .for_employee_period(employee_id: ana.id, pay_period_id: other_company_period.id)
+      ).to be_empty
+      expect(
+        ExternalWorkforceStatementRecord
+          .where(company_id: company.id)
+          .for_employee_period(employee_id: ana.id, pay_period_id: other_company_period.id)
+      ).to be_empty
     end
   end
 
@@ -906,6 +951,11 @@ RSpec.describe ExternalWorkforceHistory::StatementObligationConverter do
       bundle_record("payroll_batch", aire_payroll_batch(106, public_id: "batch_mismatched_carryover", start_date: "2026-11-16", end_date: "2026-11-30", checksum: "9" * 64)),
       bundle_record("payroll_batch_exclusion", aire_payroll_batch_exclusion(430, payroll_batch_id: 101, source_user_id: 11, source_time_entry_id: 530, held_total_hours: "4.00")),
       bundle_record("payroll_batch_entry", aire_payroll_batch_entry(230, payroll_batch_id: 106, source_user_id: 11, source_time_entry_id: 530, source_kind: "carryover", total_hours: "4.00", regular_hours: "4.00")),
+      # Blank/missing declared batch checksums MUST fail closed and NEVER suppress held-hours exclusions
+      bundle_record("payroll_batch", aire_payroll_batch(108, public_id: "batch_blank_checksum", start_date: "2026-11-16", end_date: "2026-11-30").merge("checksum" => "")),
+      bundle_record("payroll_batch", aire_payroll_batch(109, public_id: "batch_missing_checksum", start_date: "2026-11-16", end_date: "2026-11-30").except("checksum")),
+      bundle_record("payroll_batch_exclusion", aire_payroll_batch_exclusion(432, payroll_batch_id: 101, source_user_id: 11, source_time_entry_id: 532, held_total_hours: "3.00")),
+      bundle_record("payroll_batch_entry", aire_payroll_batch_entry(232, payroll_batch_id: 108, source_user_id: 11, source_time_entry_id: 532, source_kind: "carryover", total_hours: "3.00", regular_hours: "3.00")),
       # Uncovered exclusion 431 to test that a later snapshot's mismatched carryover batch cannot supersede it
       bundle_record("payroll_batch_exclusion", aire_payroll_batch_exclusion(431, payroll_batch_id: 101, source_user_id: 11, source_time_entry_id: 531, held_total_hours: "2.50"))
     ], snapshot_key: "aire-digest-and-carryover-guards-v1", overrides: { "exported_at" => "2026-12-07T09:00:00Z" })
@@ -943,9 +993,20 @@ RSpec.describe ExternalWorkforceHistory::StatementObligationConverter do
       expect(empty_import_backed).to have_attributes(checksum_status: "verified", disposition: "converted")
       expect(empty_import_backed.summary_evidence["batch_checksum_verification"]).to eq("verified_via_cornerstone_import")
 
-      # 3. Mismatched carryover batch 106 must NOT suppress exclusion 430
+      # 3. Mismatched and blank/missing-checksum carryover batches must NOT suppress exclusions
+      blank_checksum_batch = ExternalWorkforceStatementRecord.find_by!(source_record_id: "payroll_batch:108")
+      expect(blank_checksum_batch).to have_attributes(checksum_status: "mismatch", disposition: "checksum_mismatch")
+      expect(blank_checksum_batch.summary_evidence["checksum_mismatch_reasons"]).to include("batch_checksum_missing")
+
+      missing_checksum_batch = ExternalWorkforceStatementRecord.find_by!(source_record_id: "payroll_batch:109")
+      expect(missing_checksum_batch).to have_attributes(checksum_status: "mismatch", disposition: "checksum_mismatch")
+      expect(missing_checksum_batch.summary_evidence["checksum_mismatch_reasons"]).to include("batch_checksum_missing")
+
       excl_430 = ExternalWorkforcePayrollObligation.find_by!(source_record_id: "payroll_batch_exclusion:430")
       expect(excl_430).to have_attributes(obligation_status: "pending_review", disposition: "pending_review")
+
+      excl_432 = ExternalWorkforcePayrollObligation.find_by!(source_record_id: "payroll_batch_exclusion:432")
+      expect(excl_432).to have_attributes(obligation_status: "pending_review", disposition: "pending_review")
 
       excl_431 = ExternalWorkforcePayrollObligation.find_by!(source_record_id: "payroll_batch_exclusion:431")
       expect(excl_431).to have_attributes(obligation_status: "pending_review", disposition: "pending_review")
