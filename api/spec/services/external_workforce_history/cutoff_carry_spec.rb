@@ -457,6 +457,170 @@ RSpec.describe ExternalWorkforceHistory::CutoffCarry do
     end
   end
 
+  describe "revisions arriving from more than one snapshot" do
+    let(:workers) { aire_cutoff_records.first(3) }
+    let(:period) { bundle_record("payroll_calendar_period", aire_calendar_period(301)) }
+    # AIRE schedule version 3: the cutoff moved to 8 PM.
+    let(:older_revision) do
+      bundle_record("payroll_calendar_period_revision", aire_calendar_revision(601, period_id: 301, version: 3,
+        cutoff_at: "2026-12-17T20:00:00+10:00",
+        override: aire_override(action: "change", previous: aire_policy_cutoff, set_at: "2026-12-10T09:00:00+10:00")))
+    end
+    # AIRE schedule version 5: the cutoff moved to 9 PM.
+    let(:newer_revision) do
+      bundle_record("payroll_calendar_period_revision", aire_calendar_revision(605, period_id: 301, version: 5,
+        cutoff_at: "2026-12-17T21:00:00+10:00",
+        override: aire_override(action: "change", previous: aire_policy_cutoff, set_at: "2026-12-12T15:30:00+10:00",
+          reason: "Payroll cutoff moved for staffing", name: "Ben Santos", system: "aire_services", role: "owner")))
+    end
+
+    def snapshot_of(key, *revisions)
+      import_verified_snapshot!(workers + [ period ] + revisions, key: key, company: company, actor: org_admin)
+    end
+
+    def cutoff_row
+      in_company { TimekeepingCutoff.sole }
+    end
+
+    it "carries an older revision and then a newer one from a later snapshot, in order" do
+      carry(snapshot_of("aire-cutoff-older", older_revision))
+      expect(cutoff_row).to have_attributes(notice_version: 1, override_cutoff_at: guam.local(2026, 12, 17, 20))
+
+      result = carry(snapshot_of("aire-cutoff-newer", older_revision, newer_revision))
+
+      expect(result[:counts]).to include("carried_events" => 1, "unchanged" => 1, "skipped" => 0)
+      expect(events.map { |event| [ event.notice_version, event.cutoff_at ] }).to eq(
+        [ [ 1, guam.local(2026, 12, 17, 20) ], [ 2, guam.local(2026, 12, 17, 21) ] ]
+      )
+      expect(cutoff_row).to have_attributes(cutoff_source: "override", notice_version: 2, override_cutoff_at: guam.local(2026, 12, 17, 21))
+    end
+
+    it "never lets an older snapshot's unseen revision replace or regress a newer revision already carried" do
+      carry(snapshot_of("aire-cutoff-newer-first", newer_revision))
+      before = [ cutoff_row.attributes, events.map(&:attributes) ]
+      expect(cutoff_row).to have_attributes(notice_version: 1, override_cutoff_at: guam.local(2026, 12, 17, 21))
+
+      result = carry(snapshot_of("aire-cutoff-older-later", older_revision))
+
+      expect(result[:counts]).to include("carried_events" => 0, "skipped" => 1)
+      expect([ cutoff_row.attributes, events.map(&:attributes) ]).to eq(before)
+      expect(in_company { Timekeeping::Cutoff.active(company) }).to have_attributes(
+        cutoff_at: guam.local(2026, 12, 17, 21), notice_version: 1, source: "override")
+      superseded = ledger("payroll_calendar_period_revision").find { |row| row.source_id == "601" }
+      expect(superseded).to have_attributes(disposition: "skipped", reason_code: "superseded_revision", pay_period_id: pay_period.id,
+        native_type: nil, native_id: nil)
+      expect(superseded.reason_detail).to include("schedule version 5").and include("schedule version 3")
+
+      rerun = carry(snapshot_of("aire-cutoff-older-again", older_revision))
+      expect(rerun[:counts]).to include("carried_events" => 0, "unchanged" => 1)
+      expect(events.size).to eq(1)
+    end
+
+    it "keeps a superseded policy publication and its acknowledgment out of every native notice on rerun" do
+      carry(snapshot_of("aire-cutoff-newer-first", newer_revision))
+      # AIRE version 3 was a policy publication: replayed on its own it would map to notice 0 and the policy cutoff.
+      policy_revision = bundle_record("payroll_calendar_period_revision", aire_calendar_revision(602, period_id: 301, version: 3,
+        cutoff_at: aire_policy_cutoff, published_at: "2026-12-10T09:00:00+10:00"))
+      late_ack = bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(611, period_id: 301, user_id: 11, publication: 602,
+        stage: "24h", created_at: "2026-12-11T08:00:00+10:00"))
+      snapshot = import_verified_snapshot!(workers + [ period, policy_revision, late_ack ], key: "aire-cutoff-superseded-policy",
+        company: company, actor: org_admin)
+
+      first = carry(snapshot)
+      after_first = [ cutoff_row.attributes, events.map(&:attributes), ledger.map(&:attributes) ]
+
+      expect(first[:counts]).to include("carried_events" => 0, "carried_acknowledgements" => 0, "skipped" => 1, "unresolved" => 1)
+      expect(ledger("payroll_calendar_period_revision").find { |row| row.source_id == "602" }).to have_attributes(
+        disposition: "skipped", reason_code: "superseded_revision", notice_version: nil)
+
+      2.times do
+        rerun = carry(snapshot)
+
+        expect(rerun[:counts]).to include("carried_events" => 0, "carried_acknowledgements" => 0, "unchanged" => 1, "unresolved" => 1)
+        expect(ledger("payroll_cutoff_acknowledgement").find { |row| row.source_id == "611" }).to have_attributes(
+          disposition: "unresolved", reason_code: "notice_not_carried")
+        expect(ledger("payroll_calendar_period_revision").find { |row| row.source_id == "602" }).to have_attributes(
+          disposition: "skipped", reason_code: "superseded_revision", notice_version: nil)
+        expect(acks).to be_empty
+        expect([ cutoff_row.attributes, events.map(&:attributes) ]).to eq(after_first.first(2))
+      end
+      expect(in_company { Timekeeping::Cutoff.active(company) }).to have_attributes(
+        cutoff_at: guam.local(2026, 12, 17, 21), notice_version: 1, source: "override")
+    end
+
+    it "does not place an acknowledgment of a superseded revision on any native notice" do
+      carry(snapshot_of("aire-cutoff-newer-first", newer_revision))
+      late_ack = bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(610, period_id: 301, user_id: 11, publication: 601,
+        stage: "24h", created_at: "2026-12-11T08:00:00+10:00"))
+      snapshot = import_verified_snapshot!(workers + [ period, older_revision, late_ack ], key: "aire-cutoff-older-ack", company: company, actor: org_admin)
+
+      carry(snapshot)
+
+      expect(ledger("payroll_cutoff_acknowledgement").find { |row| row.source_id == "610" }).to have_attributes(
+        disposition: "unresolved", reason_code: "notice_not_carried")
+      expect(acks).to be_empty
+    end
+  end
+
+  describe "acknowledgment publication versions" do
+    def ack(id, user_id, publication, stage, at, version)
+      bundle_record("payroll_cutoff_acknowledgement", aire_cutoff_ack(id, period_id: 301, user_id: user_id, publication: publication,
+        stage: stage, created_at: at, publication_version: version))
+    end
+
+    def carry_extra(key, *extra, mutate_period: nil)
+      records = aire_cutoff_records(extra: extra).map do |record|
+        next record unless mutate_period && record["record_type"] == "payroll_calendar_period"
+
+        bundle_record("payroll_calendar_period", mutate_period.call(record["payload"]))
+      end
+      carry(import_verified_snapshot!(records, key: key, company: company, actor: org_admin))
+    end
+
+    def row(source_id)
+      ledger("payroll_cutoff_acknowledgement").find { |entry| entry.source_id == source_id }
+    end
+
+    it "carries an acknowledgment of the current publication at the period's current version, and not one at a stale version" do
+      carry_extra("aire-cutoff-versions",
+        ack(520, 12, 402, "4h", "2026-12-17T00:10:00+10:00", 1),
+        ack(521, 11, 402, "4h", "2026-12-17T00:12:00+10:00", 0))
+
+      expect(row("520")).to have_attributes(disposition: "carried", notice_version: 2)
+      expect(row("521")).to have_attributes(disposition: "unresolved", reason_code: "publication_version_mismatch")
+      expect(row("521").reason_detail).to include("version 0").and include("current version is 1")
+      resolved = in_company { Timekeeping::Cutoff.active(company) }
+      in_company do
+        expect(Timekeeping::Cutoff.acknowledged?(resolved, "4h", user: manager)).to be(true)
+        expect(Timekeeping::Cutoff.acknowledged?(resolved, "4h", employee: worker)).to be(false)
+      end
+    end
+
+    it "refuses an acknowledgment from a version newer than the period's, and retries it from a refreshed snapshot" do
+      carry_extra("aire-cutoff-ahead", ack(522, 11, 402, "4h", "2026-12-17T00:12:00+10:00", 2))
+      expect(row("522")).to have_attributes(disposition: "unresolved", reason_code: "publication_version_mismatch")
+
+      carry_extra("aire-cutoff-ahead-refreshed", ack(522, 11, 402, "4h", "2026-12-17T00:12:00+10:00", 2),
+        mutate_period: ->(payload) { aire_calendar_period(301, publication: 402, lock_version: 2).merge(payload.slice("created_at")) })
+
+      expect(row("522")).to have_attributes(disposition: "carried", attempts: 2)
+    end
+
+    it "leaves an acknowledgment of the current publication unresolved when the period row carries no lock_version" do
+      carry_extra("aire-cutoff-no-version", ack(523, 11, 402, "4h", "2026-12-17T00:12:00+10:00", 1),
+        mutate_period: ->(payload) { payload.except("lock_version") })
+
+      expect(row("523")).to have_attributes(disposition: "unresolved", reason_code: "publication_version_mismatch")
+      expect(row("523").reason_detail).to include("not in the snapshot")
+    end
+
+    it "still places an acknowledgment of an earlier publication on its own notice, whatever version AIRE recorded" do
+      carry_extra("aire-cutoff-earlier", ack(524, 12, 401, "4h", "2026-12-11T09:00:00+10:00", 0))
+
+      expect(row("524")).to have_attributes(disposition: "carried", notice_version: 1)
+    end
+  end
+
   describe "who an acknowledgment belongs to" do
     it "leaves a manager's acknowledgment unresolved when no active Payroll sign-in is linked to them" do
       in_company { EmployeeAccountLink.where(employee_id: manager_employee.id).update_all(status: "revoked") }

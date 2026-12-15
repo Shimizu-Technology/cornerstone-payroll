@@ -6,8 +6,8 @@ module Api
       # Carry AIRE cutoff history and acknowledgments into native timekeeping
       # (p3.15, #888): a dry-run preview, the carry itself and the run history.
       # Firm admins only (never a time supervisor, an employee, View as or
-      # Sign in as), and dark unless the company is a demo company with the
-      # phone clock and cutoff controls on.
+      # Sign in as), and dark unless Timekeeping::Cutoff.enabled? (a demo company,
+      # or an opted-in real company, with the phone clock and cutoff controls on).
       class ExternalWorkforceCutoffCarriesController < BaseController
         include RecentVerification
 
