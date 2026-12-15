@@ -65,7 +65,8 @@ RSpec.describe TaxMigration::RehearsalTimeHistoryImport, :rls do
 
     TenantScope.with_company(company.id) do
       Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: operator, note: "Client approved the wording",
-        expected_version: Timekeeping::PolicySettings.for(company).version)
+        expected_version: Timekeeping::PolicySettings.for(company).version,
+        expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
       ModuleSwitch.turn_on_for_rehearsal!(company, actor: operator, expected_id: nil)
     end
   end

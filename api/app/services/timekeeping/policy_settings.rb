@@ -8,9 +8,9 @@ module Timekeeping
   # are evaluating and record the threshold they used, so a later change never
   # rewrites history (memo 3.4).
   module PolicySettings
-    # Keep existing approvals for the same relief question and 30-minute floor.
-    # Company-specific button durations come from the approved policy.
-    KIOSK_WORDING_REVISION = "revision-5"
+    # Revision 6 updates the kiosk lunch-relief question to complete relief from
+    # duty (29 CFR § 785.19). Prior revision-5 approvals require re-approval.
+    KIOSK_WORDING_REVISION = "revision-6"
     # Real companies can't turn on the kiosk or phone clock until a staff
     # member records the client's wording confirmation (memo 5.2, 6).
     KIOSK_WORDING_APPROVAL_BLOCKER =
@@ -192,7 +192,7 @@ module Timekeeping
     # Records, or with approved: false withdraws, the client's confirmation
     # of the defaults and worker wording (memo 5.2). Real companies need it
     # before the kiosk or phone clock is turned on; demo companies don't.
-    def record_wording_approval!(company:, expected_version:, note: nil, approved: true, actor: nil, authorize: nil)
+    def record_wording_approval!(company:, expected_version:, expected_wording_revision: nil, note: nil, approved: true, actor: nil, authorize: nil)
       clean_note = normalize_note!(note)
       expected = parse_version!(expected_version)
       unless [ true, false ].include?(approved)
@@ -201,6 +201,7 @@ module Timekeeping
 
       with_locked_row(company, actor: actor, authorize: authorize) do |locked_company, row, acting|
         assert_version!(row, expected)
+        assert_wording_revision!(expected_wording_revision) if approved
         # A superseded revision's approval can be withdrawn too.
         if !approved && !row&.kiosk_wording_approved?
           raise Error.new("wording_not_approved", "There is no recorded approval to withdraw.")
@@ -314,6 +315,16 @@ module Timekeeping
 
     def assert_version!(row, expected)
       raise conflict_error unless (row&.version || 1) == expected
+    end
+
+    def assert_wording_revision!(expected_revision)
+      return if expected_revision.is_a?(String) && expected_revision.strip == KIOSK_WORDING_REVISION
+
+      raise Error.new(
+        "wording_revision_changed",
+        "The time clock wording changed before your approval was saved. Reload the timekeeping policy, confirm the current wording with the client, and try again.",
+        status: :conflict
+      )
     end
 
     def conflict_error
