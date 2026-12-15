@@ -35,6 +35,8 @@ class HourlyPayrollCalculator < PayrollCalculator
       if payroll_item.wage_rate_hours.present?
         calculate_multi_rate_gross_pay
       else
+        # Hours Payroll time priced by rate bucket can't fall back to one rate.
+        Timekeeping::NativeExactPay.honored(payroll_item)
         calculate_single_rate_gross_pay
       end
       @certified_lines = [] unless historical_calculation?

@@ -22,6 +22,8 @@ module Timekeeping
       "changed in the correction, so they can't be repriced here. Enter the corrected hours again in the worksheet, " \
       "or keep the original hours."
 
+    MISSING = "This paycheck's Payroll time pay rates are missing. Apply Payroll time again, or keep the original " \
+      "hours, then calculate."
     UNRESOLVED = "This correction's original paycheck can't be traced back to a confirmed source, so its pay can't be " \
       "checked. Redo the payroll from the original run."
 
@@ -36,7 +38,11 @@ module Timekeeping
     # held, not priced at hours x rate.
     def honored(item)
       entries = item.wage_rate_hours
-      return [] if entries.empty?
+      if entries.empty?
+        raise ArgumentError, MISSING if requires_buckets?(item)
+
+        return []
+      end
 
       source = trusted_source(item)
       return entries.map { false } unless source
@@ -92,6 +98,23 @@ module Timekeeping
       else
         raise ArgumentError, UNRESOLVED
       end
+    end
+
+    # Payroll time priced this paycheck's hours by rate bucket, so it can't be
+    # paid without them: a Payroll time paycheck whose application recorded
+    # worked buckets, or a correction copy of a Payroll time paycheck that had
+    # worked buckets. Resolving the source raises for an untraceable lineage.
+    # A single-rate Payroll time paycheck, an ordinary paycheck, or a
+    # correction of one needs none.
+    def requires_buckets?(item)
+      if item.hours_source_key == NativePayApply::SOURCE_KEY
+        application = NativeTimePayApplication.where(pay_period_id: item.pay_period_id).order(:id).last
+        line = application&.lines&.find { |row| row["employee_id"] == item.employee_id && row["outcome"].in?(%w[applied unchanged]) }
+        return Array(line&.dig("wage_rate_hours")).any? { |entry| worked?(entry) }
+      end
+      return false unless item.timekeeping_source == "correction_reference"
+
+      trusted_source(item).present?
     end
 
     # Where a correction copy's hours came from: [:native, paycheck],

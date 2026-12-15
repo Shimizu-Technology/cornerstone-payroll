@@ -100,6 +100,24 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       end
     end
 
+    it "rejects a paycheck whose buckets were all removed" do
+      item = weighted_item!
+      TenantScope.with_company(company.id) do
+        item.update_columns(custom_columns_data: item.custom_columns_data.except("wage_rate_hours"))
+        expect(item.reload.wage_rate_hours).to be_empty
+        expect(reconcile(item).last).to include("native_exact_pay_invalid")
+      end
+    end
+
+    it "rejects a paycheck with a bucket repeated" do
+      item = weighted_item!
+      TenantScope.with_company(company.id) do
+        doubled = item.wage_rate_hours + item.wage_rate_hours.select { |entry| entry["label"] == "Flight Hours" }
+        item.update_columns(custom_columns_data: item.custom_columns_data.merge("wage_rate_hours" => doubled))
+        expect(reconcile(item.reload).last).to include("native_exact_pay_invalid")
+      end
+    end
+
     it "rejects a bucket missing its exact cents" do
       item = weighted_item!
       TenantScope.with_company(company.id) do

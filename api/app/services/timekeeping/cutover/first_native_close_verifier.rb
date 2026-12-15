@@ -1658,9 +1658,9 @@ module Timekeeping
 
       # A Payroll time paycheck's rate buckets, cents included, must be the
       # ones its application recorded, and the calculator must trust them.
+      # Provenance is resolved even with no buckets, so a paycheck whose
+      # Payroll time buckets were removed is reported, not checked as scalar pay.
       def verify_native_exact_pay(item)
-        return if item.wage_rate_hours.empty?
-
         begin
           Timekeeping::NativeExactPay.honored(item)
         rescue ArgumentError => error
@@ -1672,6 +1672,8 @@ module Timekeeping
 
         application = NativeTimePayApplication.where(pay_period_id: item.pay_period_id).order(:id).last
         line = application&.lines&.find { |row| row["employee_id"] == item.employee_id && row["outcome"].in?(%w[applied unchanged]) }
+        # Single-rate Payroll time has no rate buckets on either side.
+        return if item.wage_rate_hours.empty? && Array(line&.dig("wage_rate_hours")).empty?
         return if line && Timekeeping::NativePayApply.saved_buckets(item.wage_rate_hours) ==
           Timekeeping::NativePayApply.saved_buckets(line["wage_rate_hours"])
 

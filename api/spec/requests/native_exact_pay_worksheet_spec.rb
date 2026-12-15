@@ -35,6 +35,7 @@ RSpec.describe "Worksheet saves on Payroll time rate buckets", type: :request do
     admin
     allow_any_instance_of(Api::V1::Admin::PayrollItemsController).to receive(:current_company_id).and_return(company.id)
     allow_any_instance_of(Api::V1::Admin::PayrollItemsController).to receive(:current_user).and_return(admin)
+    allow_any_instance_of(Api::V1::Admin::PayPeriodsController).to receive(:current_user).and_return(admin)
   end
 
   # The buckets as the worksheet sends them: rates and hours, no saved cents.
@@ -167,6 +168,107 @@ RSpec.describe "Worksheet saves on Payroll time rate buckets", type: :request do
         expect(PayrollSourceFreshness.new(period.reload).applied_time_problem).to be_nil
         PayrollWageRateInput.reprice_saved!(item)
         expect(item.pay_rate.to_d).to eq(30)
+      end
+    end
+  end
+
+  # Calculate Payroll can send a worker's hours with no rate buckets at all.
+  describe "Calculate Payroll with a Payroll time paycheck's buckets left out" do
+    before { travel_to Time.find_zone!(guam).local(2026, 12, 10, 9) }
+
+    def applied_run!
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
+      category_shifts!(kai, (0..4).map { |offset| [ d("11-22") + offset, "Flight Hours", "6" ] } +
+        [ [ d("11-28"), "Admin Duties", "11" ] ]) # 30h Flight + 11h Admin, 1h overtime
+      ben, = aire_worker!("Ben", { "Flight Hours" => 20 })
+      category_shifts!(ben, [ [ d("11-24"), "Flight Hours", "8" ] ])
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+      apply_native_time!(period, admin)
+      items = TenantScope.with_company(company.id) { period.payroll_items.index_by(&:employee_id) }
+      [ period, items.fetch(kai.id), items.fetch(ben.id) ]
+    end
+
+    def run_payroll!(period, hours)
+      post "/api/v1/admin/pay_periods/#{period.id}/run_payroll", params: { hours: hours },
+        headers: { "X-Company-Id" => company.id.to_s }, as: :json
+    end
+
+    it "keeps the buckets and the $1,022.32 when the hours come back unchanged with no buckets" do
+      period, kai_item, ben_item = applied_run!
+      run_payroll!(period, kai_item.employee_id.to_s => { regular: kai_item.hours_worked.to_f,
+        overtime: kai_item.overtime_hours.to_f, wage_rates: [] })
+
+      expect(response).to have_http_status(:ok), response.body
+      TenantScope.with_company(company.id) do
+        expect(kai_item.reload.wage_rate_hours.size).to eq(2)
+        expect(kai_item.gross_pay.to_d).to eq(BigDecimal("1022.32"))
+        # A single-rate Payroll time paycheck still calculates from its scalar hours.
+        expect(ben_item.reload.wage_rate_hours).to be_empty
+        expect(ben_item.gross_pay.to_d).to eq(160)
+      end
+    end
+
+    it "refuses new scalar hours in place of the buckets" do
+      period, kai_item, = applied_run!
+      run_payroll!(period, kai_item.employee_id.to_s => { regular: kai_item.hours_worked.to_f + 1,
+        overtime: kai_item.overtime_hours.to_f })
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "hours_source_conflict")
+      expect(response.parsed_body.dig("hours_source_conflict", "can_replace")).to be(false)
+      expect(response.parsed_body.dig("hours_source_conflict", "replacement_hold")).to include("Apply Payroll time again")
+      TenantScope.with_company(company.id) do
+        expect(kai_item.reload.wage_rate_hours.size).to eq(2)
+        expect(period.reload.status).not_to eq("calculated")
+      end
+    end
+  end
+
+  describe "Calculate Payroll on a void-and-redo copy with its buckets left out" do
+    before { travel_to Time.find_zone!(guam).local(2026, 12, 10, 9) }
+
+    def replacement_run!
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
+      category_shifts!(kai, (0..4).map { |offset| [ d("11-22") + offset, "Flight Hours", "6" ] } +
+        [ [ d("11-28"), "Admin Duties", "11" ] ])
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+      paid!(period, kai)
+      replacement = TenantScope.with_company(company.id) do
+        native_lifecycle(period.reload, admin).approve!
+        native_lifecycle(period.reload, admin).commit!
+        PayPeriodCorrectionService.void!(authorization: rollback, pay_period: period.reload, actor: admin,
+          reason: "Void and redo the rehearsal run", acknowledge_later_runs: true)
+        PayPeriodCorrectionService.create_correction_run!(source_pay_period: period.reload, actor: admin, reason: "Redo the run")
+      end
+      [ replacement, TenantScope.with_company(company.id) { replacement.payroll_items.find_by!(employee_id: kai.id) } ]
+    end
+
+    def run_payroll!(period, hours)
+      post "/api/v1/admin/pay_periods/#{period.id}/run_payroll", params: { hours: hours },
+        headers: { "X-Company-Id" => company.id.to_s }, as: :json
+    end
+
+    it "keeps the copy's buckets and $1,022.32 when its hours come back unchanged with no buckets" do
+      replacement, copy = replacement_run!
+      run_payroll!(replacement, copy.employee_id.to_s => { regular: copy.hours_worked.to_f, overtime: copy.overtime_hours.to_f,
+        wage_rates: [] })
+
+      expect(response).to have_http_status(:ok), response.body
+      TenantScope.with_company(company.id) do
+        expect(copy.reload.wage_rate_hours.size).to eq(2)
+        expect(copy.gross_pay.to_d).to eq(BigDecimal("1022.32"))
+      end
+    end
+
+    it "refuses new scalar hours in place of the copy's buckets" do
+      replacement, copy = replacement_run!
+      run_payroll!(replacement, copy.employee_id.to_s => { regular: copy.hours_worked.to_f + 1, overtime: copy.overtime_hours.to_f })
+
+      errors = response.parsed_body.dig("results", "errors") || response.parsed_body["errors"]
+      expect(errors.to_s).to include("weighted regular rate")
+      TenantScope.with_company(company.id) do
+        expect(copy.reload.wage_rate_hours.size).to eq(2)
+        expect(replacement.reload.status).not_to eq("calculated")
       end
     end
   end

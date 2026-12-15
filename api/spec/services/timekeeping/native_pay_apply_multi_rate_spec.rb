@@ -596,6 +596,18 @@ RSpec.describe Timekeeping::NativePayApply do
       end
     end
 
+    it "holds a Payroll time paycheck whose buckets were all removed" do
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
+      category_shifts!(kai, [ [ d("11-23"), "Flight Hours", "6" ], [ d("11-24"), "Admin Duties", "4" ] ])
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+      apply_native_time!(period, admin)
+      TenantScope.with_company(company.id) do
+        item = period.payroll_items.find_by!(employee_id: kai.id)
+        item.update_columns(custom_columns_data: item.custom_columns_data.except("wage_rate_hours"))
+        expect { item.reload.calculate! }.to raise_error(StandardError, /pay rates are missing/)
+      end
+    end
+
     it "refuses a Payroll time paycheck whose bucket lost both exact amounts, beside a complete one" do
       kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
       category_shifts!(kai, [ [ d("11-23"), "Flight Hours", "6" ], [ d("11-24"), "Admin Duties", "4" ] ])
@@ -622,6 +634,16 @@ RSpec.describe Timekeeping::NativePayApply do
           copy.update_columns(custom_columns_data: copy.custom_columns_data.merge("wage_rate_hours" => edit.call(copy.wage_rate_hours)))
           expect { copy.reload.calculate! }.to raise_error(StandardError, /weighted regular rate/)
         end
+      end
+    end
+
+    it "holds a copy whose buckets were all removed, rather than paying its scalar hours at one rate" do
+      kai, _twin, replacement = committed_weighted_run!
+      TenantScope.with_company(company.id) do
+        copy = replacement.payroll_items.find_by!(employee_id: kai.id)
+        copy.update_columns(custom_columns_data: copy.custom_columns_data.except("wage_rate_hours"))
+        expect(copy.reload.wage_rate_hours).to be_empty
+        expect { copy.calculate! }.to raise_error(StandardError, /pay rates are missing/)
       end
     end
 
