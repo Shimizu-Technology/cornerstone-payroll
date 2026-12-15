@@ -40,8 +40,18 @@ module Api
           response.headers["Cache-Control"] = "private, no-store"
         end
 
+        # Runs in ApplicationController's callback slot right after authentication/MFA,
+        # ahead of ViewAsEnforcement#apply_view_as_grant so both View-As headers and
+        # standalone Clerk `act` sessions return 403 view_as_forbidden (never 404).
+        def apply_view_as_grant
+          Current.real_user = current_user
+          return refuse_impersonation! if impersonated_session? || view_as_requested?
+
+          super
+        end
+
         def refuse_impersonation!
-          return unless impersonated_session? || request.headers[ViewAsGrant::HEADER].present?
+          return unless impersonated_session? || view_as_requested?
 
           render json: {
             code: "view_as_forbidden",

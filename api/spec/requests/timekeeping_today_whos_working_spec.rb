@@ -1085,6 +1085,10 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       get "/api/v1/supervisor/today", headers: staff_headers(supervisor, target: other_company)
       expect(response).to have_http_status(:forbidden)
 
+      # Unauthenticated requests still return 401 even when ViewAsGrant::HEADER is present
+      get "/api/v1/admin/timekeeping_today", headers: { ViewAsGrant::HEADER => "not-a-real-grant" }
+      expect(response).to have_http_status(:unauthorized)
+
       # View As / impersonation refused on supervisor AND admin endpoints (including standalone Clerk `act`)
       get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin, act: { "sub" => grantor.clerk_id })
       expect(response).to have_http_status(:forbidden)
@@ -1093,7 +1097,11 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body["code"]).to eq("view_as_forbidden")
       get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin).merge(ViewAsGrant::HEADER => "not-a-real-grant")
-      expect(response).not_to have_http_status(:ok)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("view_as_forbidden")
+      get "/api/v1/admin/timekeeping_today/whos_working", headers: staff_headers(org_admin).merge(ViewAsGrant::HEADER => "not-a-real-grant")
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body["code"]).to eq("view_as_forbidden")
 
       get "/api/v1/supervisor/today", headers: staff_headers(supervisor, act: { "sub" => org_admin.clerk_id })
       expect(response).to have_http_status(:forbidden)
