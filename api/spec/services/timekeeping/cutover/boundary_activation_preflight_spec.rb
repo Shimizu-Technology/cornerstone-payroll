@@ -72,7 +72,7 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
     ENV[DemoOutbound::ENV_KEY] = saved_demo_outbound
   end
 
-  def build_p318_shadow_report(target_company, unexplained_diff: 0, comparisons: nil, end_date: "2026-12-31", passed: nil)
+  def build_p318_shadow_report(target_company, unexplained_diff: 0, comparisons: nil, start_date: "2026-12-16", end_date: "2026-12-31", passed: nil)
     rows = comparisons || [
       { "worker" => "w1", "code" => "hours", "classification" => "exact_match" }
     ]
@@ -80,7 +80,7 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
       "version" => 1,
       "company_id" => target_company.id,
       "pay_period_id" => 101,
-      "start_date" => "2026-12-16",
+      "start_date" => start_date,
       "end_date" => end_date,
       "batch_sha256" => "a" * 64,
       "counts" => {
@@ -608,6 +608,8 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
         "enqueued_job_delta" => 0,
         "transaction_depth_restored" => true
       )
+      expect(packet["rehearsal_proof"]["clock_mode"]).to eq("live_wall_clock")
+      expect(packet["rehearsal_proof"]).not_to have_key("simulated_clock_at_utc")
       expect(Timekeeping::Cutover::ActivationEvidencePacket.verify!(packet)).to be(true)
 
       TenantScope.with_company(demo_company.id) do
@@ -688,6 +690,584 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
     end
   end
 
+  describe "Simulated boundary clock for isolated pre-cutover rehearsal" do
+    let(:december_clock) { PayrollBusinessClock.zone.local(2026, 12, 27, 11, 0, 0) }
+    let(:simulated_boundary_iso) { "2027-01-01T00:05:00+10:00" }
+    let(:simulated_boundary_utc) { "2026-12-31T14:05:00Z" }
+
+    around do |example|
+      saved_connected_mode = ENV["CONNECTED_PAYROLL_MODE"]
+      ENV["CONNECTED_PAYROLL_MODE"] = "paused"
+      travel_to(december_clock) { example.run }
+    ensure
+      saved_connected_mode.nil? ? ENV.delete("CONNECTED_PAYROLL_MODE") : ENV["CONNECTED_PAYROLL_MODE"] = saved_connected_mode
+    end
+
+    def configure_live_company_for_full_rehearsal!
+      fixtures = configure_company!(
+        live_company,
+        target_admin: live_admin,
+        target_employee: live_employee,
+        target_worker: live_worker,
+        turn_on_switch: false
+      )
+      TenantScope.with_company(live_company.id) do
+        source = create(
+          :time_tracking_source,
+          company: live_company,
+          source_type: "aire_services",
+          shared_secret: "p403-sim-clock-secret",
+          cutoff_enforcement_starts_on: Date.new(2026, 12, 1),
+          active: true
+        )
+        go_live_checks = ModuleSwitch::PHONE_CLOCK_GO_LIVE_CHECK_KEYS.map do |check_key|
+          { "key" => check_key, "result" => "ok" }
+        end
+        phone_switch = CompanyModuleSwitch.create!(
+          company: live_company,
+          key: Timekeeping::PhoneClock::SWITCH_KEY,
+          turned_on_by: live_admin,
+          turned_on_at: december_clock - 1.day,
+          checks: go_live_checks
+        )
+        device = TimekeepingKioskDevice.create!(
+          company: live_company,
+          site: fixtures[:site],
+          module_switch: phone_switch,
+          name: "AIRE Front Desk Tablet",
+          status: "paired",
+          device_token_digest: Digest::SHA256.hexdigest("p403-live-device-token-#{SecureRandom.hex(8)}"),
+          paired_at: december_clock - 1.day,
+          expires_at: PayrollBusinessClock.zone.local(2027, 3, 1, 9, 0, 0),
+          created_by_user: live_admin
+        )
+        fixtures.merge(phone_switch: phone_switch, device: device, source: source)
+      end
+    end
+
+    it "still fails with boundary_date_not_yet_reached in December when rehearsal_clock_at is omitted" do
+      configure_live_company_for_full_rehearsal!
+      stub_p316_fence!(live_company, state: "native_active", activation_generation: 3)
+
+      result = build_preflight(live_company, now: december_clock).rehearse_boundary!
+      packet = result.evidence_packet
+
+      expect(result.rehearsal_passed?).to be(false)
+      expect(result.accepted?).to be(false)
+      expect(packet["live_activation_ready"]).to be(false)
+      expect(packet["recorded_at_utc"]).to eq(december_clock.utc.iso8601)
+      expect(packet["rehearsal_proof"]["clock_mode"]).to eq("live_wall_clock")
+      expect(packet["rehearsal_proof"]).not_to have_key("simulated_clock_at_utc")
+      expect(packet["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]).to include(
+        "passed" => false,
+        "status" => "failed",
+        "code" => "boundary_date_not_yet_reached"
+      )
+      expect(Timekeeping::Cutover::ActivationEvidencePacket.verify!(packet)).to be(true)
+    end
+
+    it "passes all scenarios in December with rehearsal_clock_at, restores Time.current, leaves zero side effects, and seals an honest evidence packet" do
+      configure_live_company_for_full_rehearsal!
+      stub_p316_fence!(live_company, state: "native_active", activation_generation: 3)
+
+      preflight = build_preflight(
+        live_company,
+        now: december_clock,
+        rehearsal_clock_at: simulated_boundary_iso
+      )
+
+      # evaluate must remain strictly real-clock read-only and never alter Time.current
+      eval_result = preflight.evaluate
+      expect(eval_result.ready?).to be(true)
+      expect(eval_result.recorded_at_utc).to eq(december_clock.utc.iso8601)
+      expect(Time.current).to eq(december_clock)
+
+      result = preflight.rehearse_boundary!
+      packet = result.evidence_packet
+      scenarios = packet["rehearsal_proof"]["scenarios"]
+
+      # Clock is unconditionally restored to December wall clock after rehearsal
+      expect(Time.current).to eq(december_clock)
+      expect(Date.today).to eq(december_clock.to_date)
+
+      expect(result.rehearsal_passed?).to be(true)
+      expect(result.accepted?).to be(true)
+      expect(packet["live_activation_ready"]).to be(true)
+      expect(packet["recorded_at_utc"]).to eq("2026-12-27T01:00:00Z")
+      expect(packet["rehearsal_proof"]["clock_mode"]).to eq("simulated_boundary_clock")
+      expect(packet["rehearsal_proof"]["simulated_clock_at_utc"]).to eq(simulated_boundary_utc)
+
+      expect(scenarios["phone_and_kiosk_boundary_acceptance"]).to include(
+        "passed" => true,
+        "status" => "passed",
+        "code" => "ok",
+        "work_date" => "2027-01-01"
+      )
+      expect(scenarios["phone_and_kiosk_boundary_acceptance"]["phone"]).to include(
+        "passed" => true,
+        "status_code" => 201,
+        "work_date" => "2027-01-01",
+        "duplicate_replayed" => true,
+        "conflicting_payload_status" => 409
+      )
+      expect(scenarios["phone_and_kiosk_boundary_acceptance"]["kiosk"]).to include(
+        "passed" => true,
+        "status_code" => 201,
+        "work_date" => "2027-01-01",
+        "duplicate_replayed" => true,
+        "conflicting_payload_status" => 409
+      )
+      expect(scenarios["retired_external_path_refusal"]).to include("passed" => true, "status" => "passed")
+      expect(scenarios["delayed_external_event_recovery"]).to include("passed" => true, "status" => "passed")
+      expect(scenarios["duplicate_and_stale_request_fencing"]).to include("passed" => true, "status" => "passed")
+      expect(scenarios["pending_obligations_invariant"]).to include("passed" => true, "status" => "passed")
+      expect(scenarios["zero_persisted_side_effects"]).to include(
+        "passed" => true,
+        "table_diff_count" => 0,
+        "outbound_mail_delta" => 0,
+        "enqueued_job_delta" => 0,
+        "transaction_depth_restored" => true
+      )
+
+      expect(Timekeeping::Cutover::ActivationEvidencePacket.verify!(packet)).to be(true)
+
+      TenantScope.with_company(live_company.id) do
+        expect(TimekeepingShift.where(company_id: live_company.id).count).to eq(0)
+        expect(TimekeepingPunch.where(company_id: live_company.id).count).to eq(0)
+        expect(TimekeepingClockAction.where(company_id: live_company.id).count).to eq(0)
+        expect(TimekeepingKioskSession.where(company_id: live_company.id).count).to eq(0)
+        expect(AirePayrollEvent.joins(:time_tracking_source).where(time_tracking_sources: { company_id: live_company.id }).count).to eq(0)
+      end
+    end
+
+    it "restores clean state and leaves zero persisted rows when an exception is raised inside the savepoint" do
+      configure_live_company_for_full_rehearsal!
+      stub_p316_fence!(live_company, state: "native_active", activation_generation: 3)
+
+      allow_any_instance_of(Timekeeping::PhoneClock).to receive(:clock_in!)
+        .and_raise(RuntimeError, "simulated failure inside savepoint")
+
+      preflight = build_preflight(
+        live_company,
+        now: december_clock,
+        rehearsal_clock_at: simulated_boundary_iso
+      )
+
+      expect { preflight.rehearse_boundary! }.to raise_error(RuntimeError, /simulated failure inside savepoint/)
+      expect(Time.current).to eq(december_clock)
+      expect(Date.today).to eq(december_clock.to_date)
+
+      TenantScope.with_company(live_company.id) do
+        expect(TimekeepingShift.where(company_id: live_company.id).count).to eq(0)
+        expect(TimekeepingPunch.where(company_id: live_company.id).count).to eq(0)
+      end
+    end
+
+    it "normalizes sub-second rehearsal_clock_at to exact whole-second UTC so evaluation and simulated_clock_at_utc match identically" do
+      fixtures = configure_live_company_for_full_rehearsal!
+      stub_p316_fence!(live_company, state: "native_active", activation_generation: 3)
+
+      # Device expires at 2026-12-31T14:05:00.500Z: strictly AFTER normalized whole-second
+      # 2026-12-31T14:05:00Z (though earlier than raw .750). Both evaluation and sealed
+      # simulated_clock_at_utc must agree on exact whole-second 2026-12-31T14:05:00Z.
+      TenantScope.with_company(live_company.id) do
+        fixtures[:device].update_columns(expires_at: Time.utc(2026, 12, 31, 14, 5, 0, 500_000))
+      end
+
+      preflight = build_preflight(
+        live_company,
+        now: december_clock,
+        rehearsal_clock_at: "2027-01-01T00:05:00.750+10:00"
+      )
+      expect(preflight.rehearsal_clock_at).to eq(Time.utc(2026, 12, 31, 14, 5, 0))
+      expect(preflight.rehearsal_clock_at.subsec).to eq(0)
+
+      result = preflight.rehearse_boundary!
+      expect(result.accepted?).to be(true)
+      expect(result.evidence_packet["rehearsal_proof"]["simulated_clock_at_utc"]).to eq("2026-12-31T14:05:00Z")
+      expect(Timekeeping::Cutover::ActivationEvidencePacket.verify!(result.evidence_packet)).to be(true)
+    end
+
+    it "fails honestly with no_usable_paired_kiosk_devices when a kiosk device expires on 2026-12-30 before the simulated 2027-01-01 boundary" do
+      fixtures = configure_live_company_for_full_rehearsal!
+      stub_p316_fence!(live_company, state: "native_active", activation_generation: 3)
+
+      TenantScope.with_company(live_company.id) do
+        fixtures[:device].update_columns(expires_at: PayrollBusinessClock.zone.local(2026, 12, 30, 12, 0, 0))
+      end
+
+      result = build_preflight(
+        live_company,
+        now: december_clock,
+        rehearsal_clock_at: simulated_boundary_iso
+      ).rehearse_boundary!
+
+      # Real-clock evaluate on Dec 27 still sees the device as currently active...
+      expect(result.preflight.ready?).to be(true)
+      # ...but simulated 2027-01-01 rehearsal catches the expiry honestly!
+      expect(result.rehearsal_passed?).to be(false)
+      expect(result.accepted?).to be(false)
+      expect(result.evidence_packet["live_activation_ready"]).to be(false)
+      expect(result.evidence_packet["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]).to include(
+        "passed" => false,
+        "status" => "failed",
+        "code" => "no_usable_paired_kiosk_devices"
+      )
+      expect(Timekeeping::Cutover::ActivationEvidencePacket.verify!(result.evidence_packet)).to be(true)
+      expect(Time.current).to eq(december_clock)
+    end
+
+    it "evaluates kiosk worker credential lock state against the simulated rehearsal clock inside the savepoint" do
+      configure_live_company_for_full_rehearsal!
+      stub_p316_fence!(live_company, state: "native_active", activation_generation: 3)
+
+      TenantScope.with_company(live_company.id) do
+        TimekeepingKioskWorkerCredential.where(company_id: live_company.id).update_all(
+          locked_until: PayrollBusinessClock.zone.local(2027, 1, 2, 9, 0, 0)
+        )
+      end
+
+      result = build_preflight(
+        live_company,
+        now: december_clock,
+        rehearsal_clock_at: simulated_boundary_iso
+      ).rehearse_boundary!
+
+      expect(result.rehearsal_passed?).to be(false)
+      expect(result.evidence_packet["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]).to include(
+        "passed" => false,
+        "status" => "failed",
+        "code" => "no_active_kiosk_workers_for_device_site"
+      )
+      expect(Time.current).to eq(december_clock)
+    end
+
+    it "fails honestly with employee_portal_disabled when the boundary-date operating profile disables the employee portal while real-time evaluate stays ready" do
+      configure_live_company_for_full_rehearsal!
+      stub_p316_fence!(live_company, state: "native_active", activation_generation: 3)
+
+      TenantScope.with_company(live_company.id) do
+        december_profile = live_company.client_operating_profiles.find_by!(version: 1)
+        december_profile.update!(ends_on: Date.new(2026, 12, 31))
+        live_company.client_operating_profiles.create!(
+          effective_on: Date.new(2027, 1, 1),
+          version: 2,
+          offering: "payroll_service",
+          hours_source: "manual",
+          employee_portal_enabled: false
+        )
+      end
+
+      preflight = build_preflight(
+        live_company,
+        now: december_clock,
+        rehearsal_clock_at: simulated_boundary_iso
+      )
+
+      # Real-time evaluate on Dec 27 still sees the enabled December profile
+      expect(preflight.evaluate.ready?).to be(true)
+
+      # PhoneClock authorization also evaluates the simulated boundary date honestly
+      TenantScope.with_company(live_company.id) do
+        link = EmployeeAccountLink.find_by!(company_id: live_company.id, employee_id: live_employee.id)
+        expect(
+          Timekeeping::PhoneClock.can_clock?(
+            link: link,
+            user: live_worker,
+            company: live_company,
+            employee: live_employee,
+            check_switch: false,
+            retire_windows: false,
+            now: december_clock
+          )
+        ).to be(true)
+        expect(
+          Timekeeping::PhoneClock.can_clock?(
+            link: link,
+            user: live_worker,
+            company: live_company,
+            employee: live_employee,
+            check_switch: false,
+            retire_windows: false,
+            now: preflight.rehearsal_clock_at
+          )
+        ).to be(false)
+      end
+
+      # Rehearsal at 2027-01-01 catches the disabled January operating profile honestly
+      result = preflight.rehearse_boundary!
+      expect(result.preflight.ready?).to be(true)
+      expect(result.rehearsal_passed?).to be(false)
+      expect(result.accepted?).to be(false)
+      expect(result.evidence_packet["live_activation_ready"]).to be(false)
+      expect(result.evidence_packet["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]).to include(
+        "passed" => false,
+        "status" => "failed",
+        "code" => "employee_portal_disabled"
+      )
+      expect(Timekeeping::Cutover::ActivationEvidencePacket.verify!(result.evidence_packet)).to be(true)
+    end
+
+    it "skips a lowest-ID worker terminated between native_effective_on and rehearsal_clock_at in favor of another eligible worker at the same site" do
+      fixtures = configure_live_company_for_full_rehearsal!
+      stub_p316_fence!(live_company, state: "native_active", activation_generation: 3)
+
+      second_employee = nil
+      TenantScope.with_company(live_company.id) do
+        # Lowest-ID worker terminates on 2027-01-02 (after native_effective_on 2027-01-01,
+        # but before simulated rehearsal_clock_at 2027-01-03).
+        live_employee.update!(termination_date: Date.new(2027, 1, 2))
+
+        second_employee = create(
+          :employee,
+          company: live_company,
+          first_name: "Elena",
+          last_name: "Reyes",
+          email: "elena.reyes.secret@example.test",
+          hire_date: Date.new(2025, 1, 1),
+          status: "active"
+        )
+        second_worker = create(
+          :user,
+          role: :portal_employee,
+          organization: organization,
+          company: live_company,
+          email: "elena.portal.secret@example.test"
+        )
+        EmployeeAccountLink.create!(
+          company: live_company,
+          employee: second_employee,
+          user: second_worker,
+          status: "active",
+          activated_at: december_clock - 1.day
+        )
+        second_subject = TimekeepingClockSubject.create!(
+          company: live_company,
+          subject_kind: "employee",
+          employee: second_employee
+        )
+        TimekeepingKioskWorkerCredential.create!(
+          company: live_company,
+          clock_subject: second_subject,
+          employee: second_employee,
+          status: "active",
+          worker_code: "1002",
+          pin_verifier: "v1$#{Digest::SHA256.hexdigest("pin-verifier-#{SecureRandom.hex(8)}")}",
+          configured_at: december_clock - 1.day,
+          configured_by_user: live_admin
+        )
+        second_assignment = TimekeepingWorkerAssignment.create!(
+          company: live_company,
+          clock_subject: second_subject,
+          employee: second_employee,
+          status: "active",
+          version: 1,
+          assigned_at: december_clock - 1.day,
+          assigned_by_user: live_admin
+        )
+        TimekeepingWorkerAssignmentSite.create!(
+          company: live_company,
+          worker_assignment: second_assignment,
+          site: fixtures[:site]
+        )
+      end
+
+      result = build_preflight(
+        live_company,
+        now: december_clock,
+        rehearsal_clock_at: "2027-01-03T09:00:00+10:00"
+      ).rehearse_boundary!
+
+      expect(result.accepted?).to be(true)
+      boundary = result.evidence_packet["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]
+      expect(boundary).to include("passed" => true, "status" => "passed", "work_date" => "2027-01-03")
+      expect(boundary["phone"]["employee_id"]).to eq(second_employee.id)
+      expect(boundary["kiosk"]["employee_id"]).to eq(second_employee.id)
+      expect(Timekeeping::Cutover::ActivationEvidencePacket.verify!(result.evidence_packet)).to be(true)
+    end
+
+    it "raises InvalidInputError on malformed, naive, non-ISO, out-of-range, or pre-boundary rehearsal_clock_at values" do
+      [
+        "not-a-timestamp",
+        "",
+        "   ",
+        "2027-01-01",
+        "2027-01-01T00:05:00",
+        "2027-02-30T00:00:00Z",
+        "2027-01-01T00:05:00+10:90",
+        "2027-01-01T00:05:00+24:00",
+        "2027-01-01T00:05:00-24:00",
+        "2027-01-01T25:00:00Z",
+        "2027-01-01T24:00:00Z",
+        "2027-01-01T12:60:00Z",
+        "2027-01-01T12:00:60Z",
+        12345,
+        Date.new(2027, 1, 1)
+      ].each do |bad_value|
+        expect { build_preflight(demo_company, now: december_clock, rehearsal_clock_at: bad_value) }
+          .to raise_error(described_class::InvalidInputError) do |error|
+            expect(error.code).to eq("rehearsal_clock_at_invalid")
+          end
+      end
+
+      # 2026-12-31T23:59:59+10:00 and 2026-12-31T13:59:59Z are both 2026-12-31 in Pacific/Guam (< 2027-01-01)
+      [ "2026-12-31T23:59:59+10:00", "2026-12-31T13:59:59Z" ].each do |early_value|
+        expect { build_preflight(demo_company, now: december_clock, rehearsal_clock_at: early_value) }
+          .to raise_error(described_class::InvalidInputError) do |error|
+            expect(error.code).to eq("rehearsal_clock_at_before_effective_date")
+          end
+      end
+
+      # 2026-12-31T14:00:00Z is exactly 2027-01-01T00:00:00+10:00 in Pacific/Guam -> valid!
+      valid_midnight = build_preflight(demo_company, now: december_clock, rehearsal_clock_at: "2026-12-31T14:00:00Z")
+      expect(valid_midnight.rehearsal_clock_at.utc.iso8601).to eq("2026-12-31T14:00:00Z")
+    end
+
+    it "still refuses rehearse_boundary! with rehearsal_clock_at in non-isolated production without altering Time.current" do
+      allow(Rails).to receive(:env).and_return(ActiveSupport::StringInquirer.new("production"))
+
+      preflight = build_preflight(
+        demo_company,
+        now: december_clock,
+        rehearsal_clock_at: simulated_boundary_iso
+      )
+
+      expect { preflight.rehearse_boundary! }
+        .to raise_error(described_class::UnsafeEnvironmentError, /production/)
+      expect(Time.current).to eq(december_clock)
+    ensure
+      allow(Rails).to receive(:env).and_call_original
+    end
+  end
+
+  describe "Thread safety and zero core-clock monkey-patching" do
+    around do |example|
+      saved_connected_mode = ENV["CONNECTED_PAYROLL_MODE"]
+      ENV["CONNECTED_PAYROLL_MODE"] = "paused"
+      example.run
+    ensure
+      saved_connected_mode.nil? ? ENV.delete("CONNECTED_PAYROLL_MODE") : ENV["CONNECTED_PAYROLL_MODE"] = saved_connected_mode
+    end
+
+    it "keeps concurrent threads on real wall-clock time and leaves Time/Date/DateTime singleton_methods unchanged on success and exception" do
+      real_now = Time.current
+      real_guam_date = PayrollBusinessClock.date_for(real_now)
+      future_effective_on = [ real_guam_date + 15.days, Date.new(2027, 2, 1) ].max
+      future_clock = PayrollBusinessClock.zone.local(future_effective_on.year, future_effective_on.month, future_effective_on.day, 0, 5, 0)
+
+      fixtures = configure_company!(
+        live_company,
+        target_admin: live_admin,
+        target_employee: live_employee,
+        target_worker: live_worker,
+        turn_on_switch: false
+      )
+      TenantScope.with_company(live_company.id) do
+        create(
+          :time_tracking_source,
+          company: live_company,
+          source_type: "aire_services",
+          shared_secret: "p403-thread-safety-secret",
+          cutoff_enforcement_starts_on: real_guam_date.beginning_of_month,
+          active: true
+        )
+        go_live_checks = ModuleSwitch::PHONE_CLOCK_GO_LIVE_CHECK_KEYS.map do |check_key|
+          { "key" => check_key, "result" => "ok" }
+        end
+        phone_switch = CompanyModuleSwitch.create!(
+          company: live_company,
+          key: Timekeeping::PhoneClock::SWITCH_KEY,
+          turned_on_by: live_admin,
+          turned_on_at: real_now - 1.day,
+          checks: go_live_checks
+        )
+        TimekeepingKioskDevice.create!(
+          company: live_company,
+          site: fixtures[:site],
+          module_switch: phone_switch,
+          name: "Thread Safety Tablet",
+          status: "paired",
+          device_token_digest: Digest::SHA256.hexdigest("p403-thread-dev-#{SecureRandom.hex(8)}"),
+          paired_at: real_now - 1.day,
+          expires_at: future_clock + 30.days,
+          created_by_user: live_admin
+        )
+      end
+
+      stub_p316_fence!(live_company, state: "native_active", activation_generation: 3, fence_effective_on: future_effective_on)
+      shadow_report, shadow_sha = build_p318_shadow_report(
+        live_company,
+        start_date: (future_effective_on - 15.days).iso8601,
+        end_date: (future_effective_on - 1.day).iso8601
+      )
+
+      before_time_methods = Time.singleton_methods(false).sort
+      before_date_methods = Date.singleton_methods(false).sort
+      before_datetime_methods = DateTime.singleton_methods(false).sort
+
+      entered_rehearsal = Queue.new
+      sampled_by_thread = Queue.new
+      concurrent_samples = nil
+      sampled_once = false
+
+      allow_any_instance_of(Timekeeping::PhoneClock).to receive(:clock_in!).and_wrap_original do |orig, **kwargs|
+        unless sampled_once
+          sampled_once = true
+          entered_rehearsal.push(true)
+          sampled_by_thread.pop
+        end
+        orig.call(**kwargs)
+      end
+
+      sampler = Thread.new do
+        entered_rehearsal.pop
+        concurrent_samples = {
+          time_now: Time.now,
+          time_new: Time.new,
+          time_current: Time.current,
+          date_today: Date.today,
+          datetime_now: DateTime.now
+        }
+        sampled_by_thread.push(true)
+      end
+
+      preflight = build_preflight(
+        live_company,
+        native_effective_on: future_effective_on,
+        shadow_report: shadow_report,
+        shadow_report_sha256: shadow_sha,
+        now: real_now,
+        rehearsal_clock_at: future_clock.iso8601
+      )
+      result = preflight.rehearse_boundary!
+      sampler.join
+
+      expect(result.accepted?).to be(true)
+      expect(result.evidence_packet["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]["work_date"]).to eq(future_effective_on.iso8601)
+
+      # Concurrent thread ALWAYS observed real wall-clock time (never the simulated +15-day future date)
+      expect(PayrollBusinessClock.date_for(concurrent_samples[:time_now])).to eq(real_guam_date)
+      expect(PayrollBusinessClock.date_for(concurrent_samples[:time_new])).to eq(real_guam_date)
+      expect(PayrollBusinessClock.date_for(concurrent_samples[:time_current])).to eq(real_guam_date)
+      expect(concurrent_samples[:date_today]).to eq(Date.today)
+      expect(concurrent_samples[:datetime_now].to_date).to eq(Date.today)
+      expect(PayrollBusinessClock.date_for(concurrent_samples[:time_current])).not_to eq(future_effective_on)
+
+      expect(Time.singleton_methods(false).sort).to eq(before_time_methods)
+      expect(Date.singleton_methods(false).sort).to eq(before_date_methods)
+      expect(DateTime.singleton_methods(false).sort).to eq(before_datetime_methods)
+
+      # Exception path also leaves Time/Date/DateTime singleton_methods unchanged
+      allow_any_instance_of(Timekeeping::PhoneClock).to receive(:clock_in!)
+        .and_raise(RuntimeError, "simulated error")
+
+      expect { preflight.rehearse_boundary! }.to raise_error(RuntimeError, /simulated error/)
+      expect(Time.singleton_methods(false).sort).to eq(before_time_methods)
+      expect(Date.singleton_methods(false).sort).to eq(before_date_methods)
+      expect(DateTime.singleton_methods(false).sort).to eq(before_datetime_methods)
+    end
+  end
+
   describe "rake tasks with required SHADOW_REPORT_PATH" do
     before(:all) do
       require "rake"
@@ -757,6 +1337,67 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
         expect(stderr).to include("[timekeeping_cutover] database_target=")
         expect(JSON.parse(stdout)["ready"]).to be(true)
         expect(stdout).not_to include("Juan", "Cruz", demo_company.name)
+
+        # REHEARSAL_CLOCK_AT is explicitly refused on preflight_activation
+        refused_status, refused_stdout, refused_stderr = invoke_task(
+          "timekeeping_cutover:preflight_activation",
+          env_vars.merge("REHEARSAL_CLOCK_AT" => "2027-01-01T00:05:00+10:00")
+        )
+        expect(refused_status).not_to eq(0)
+        expect(refused_stdout).to eq("")
+        expect(refused_stderr).to include("REHEARSAL_CLOCK_AT")
+        expect(refused_stderr).to include("preflight_activation")
+      end
+    end
+
+    it "accepts REHEARSAL_CLOCK_AT on timekeeping_cutover:rehearse_boundary and rejects invalid timestamps cleanly" do
+      december_clock = PayrollBusinessClock.zone.local(2026, 12, 27, 11, 0, 0)
+      report, sha = build_p318_shadow_report(demo_company)
+
+      Tempfile.create([ "p318_report", ".json" ]) do |file|
+        file.write(JSON.generate(report))
+        file.flush
+
+        stub_p316_fence!(demo_company, state: "native_active", activation_generation: 2)
+        env_vars = {
+          "COMPANY_ID" => demo_company.id.to_s,
+          "NATIVE_EFFECTIVE_ON" => effective_on.iso8601,
+          "PAYROLL_SHA" => payroll_sha,
+          "EXTERNAL_SHA" => external_sha,
+          "SHADOW_SHA256" => sha,
+          "SHADOW_REPORT_PATH" => file.path,
+          "CONNECTED_PAYROLL_MODE" => "paused",
+          "REHEARSAL_CLOCK_AT" => "2027-01-01T00:05:00+10:00"
+        }
+
+        travel_to(december_clock) do
+          # Demo company has no AIRE source so live_activation_ready is false (non-zero exit),
+          # while phone_and_kiosk_boundary_acceptance passes under simulated clock and packet verifies!
+          _status, stdout, stderr = invoke_task("timekeeping_cutover:rehearse_boundary", env_vars)
+          expect(stderr).to include("[timekeeping_cutover] rehearsal_clock_mode=simulated_boundary_clock")
+          expect(stderr).to include("simulated_clock_at_utc=2026-12-31T14:05:00Z")
+
+          packet = JSON.parse(stdout)
+          expect(packet["recorded_at_utc"]).to eq("2026-12-27T01:00:00Z")
+          expect(packet["rehearsal_proof"]["clock_mode"]).to eq("simulated_boundary_clock")
+          expect(packet["rehearsal_proof"]["simulated_clock_at_utc"]).to eq("2026-12-31T14:05:00Z")
+          expect(packet["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]).to include(
+            "passed" => true,
+            "status" => "passed",
+            "work_date" => "2027-01-01"
+          )
+          expect(Timekeeping::Cutover::ActivationEvidencePacket.verify!(packet)).to be(true)
+          expect(Time.current).to eq(december_clock)
+
+          # Invalid REHEARSAL_CLOCK_AT aborts cleanly with clear error code
+          bad_status, bad_stdout, bad_stderr = invoke_task(
+            "timekeeping_cutover:rehearse_boundary",
+            env_vars.merge("REHEARSAL_CLOCK_AT" => "2026-12-31T23:59:59+10:00")
+          )
+          expect(bad_status).not_to eq(0)
+          expect(bad_stdout).to eq("")
+          expect(bad_stderr).to include("rehearsal_clock_at_before_effective_date")
+        end
       end
     end
   end

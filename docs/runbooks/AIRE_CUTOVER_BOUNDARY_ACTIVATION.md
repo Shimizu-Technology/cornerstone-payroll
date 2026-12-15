@@ -25,6 +25,7 @@ Before running preflight or rehearsal, gather and pin all six required inputs. B
 
 Optional environment variables:
 - `PAYMENT_OWNERS_JSON`: JSON object mapping standalone unlinked obligation IDs (for example `{"non_employee_check:42":"legacy_last_payroll"}`) to either `"legacy_last_payroll"` or `"native_payroll"`.
+- `REHEARSAL_CLOCK_AT` (**`timekeeping_cutover:rehearse_boundary` ONLY** — explicitly refused on `timekeeping_cutover:preflight_activation`): Optional ISO-8601 timestamp with UTC (`Z`) or numeric offset (for example `2027-01-01T00:05:00+10:00`) whose Pacific/Guam business date is on or after `NATIVE_EFFECTIVE_ON`. Used exclusively for pre-cutover rehearsals in non-production or a validated isolated `DEPLOYMENT_ENV=rehearsal` environment so phone and kiosk boundary acceptance can be rehearsed before the real calendar reaches `NATIVE_EFFECTIVE_ON`. Never use `REHEARSAL_CLOCK_AT` for live activation or preflight.
 
 Required environment isolation for `rehearse_boundary`:
 - `CONNECTED_PAYROLL_MODE=paused`
@@ -97,6 +98,30 @@ cd api && CONNECTED_PAYROLL_MODE=paused bin/rails timekeeping_cutover:rehearse_b
   > activation_evidence_company_123.json
 ```
 
+#### Pre-Cutover Simulated Boundary Clock (`REHEARSAL_CLOCK_AT`)
+
+When rehearsing a future cutover date (for example running an integrated December rehearsal for `NATIVE_EFFECTIVE_ON=2027-01-01`), pass `REHEARSAL_CLOCK_AT` with an ISO-8601 timestamp on or after `NATIVE_EFFECTIVE_ON` in `Pacific/Guam`:
+
+```bash
+cd api && CONNECTED_PAYROLL_MODE=paused bin/rails timekeeping_cutover:rehearse_boundary \
+  COMPANY_ID=123 \
+  NATIVE_EFFECTIVE_ON=2027-01-01 \
+  REHEARSAL_CLOCK_AT=2027-01-01T00:05:00+10:00 \
+  PAYROLL_SHA=<40-hex-payroll-sha> \
+  EXTERNAL_SHA=<40-hex-aire-sha> \
+  SHADOW_SHA256=<64-hex-p318-shadow-sha256> \
+  SHADOW_REPORT_PATH=/path/to/p318_shadow_report.json \
+  > activation_evidence_company_123.json
+```
+
+**Rehearsal-only clock guardrails:**
+- `REHEARSAL_CLOCK_AT` is strictly permitted on `timekeeping_cutover:rehearse_boundary` after environment isolation passes (refused in non-isolated production and explicitly refused on `timekeeping_cutover:preflight_activation`).
+- Input timestamps are normalized to exact whole-second UTC (requiring valid calendar dates, `00..23` hours, `00..59` minutes/seconds, and `00..23`/`00..59` timezone offsets) so the evaluated rehearsal instant matches `rehearsal_proof.simulated_clock_at_utc` with zero sub-second discrepancy.
+- Read-only readiness checks (`evaluate`) always run at real wall-clock time before entering the savepoint, and `recorded_at_utc` on the sealed `ActivationEvidencePacket` always records the real wall-clock UTC timestamp.
+- Simulated time is threaded explicitly via scoped `now:` arguments inside the rolled-back database savepoint — never by globally monkey-patching Ruby's `Time`, `Date`, or `DateTime` — so concurrent threads and process-wide clocks always observe real wall-clock time. Kiosk device expiry (`expires_at > rehearsal_time`) and worker credential lock state (`cred.locked?(rehearsal_time)`) are evaluated against the exact simulated boundary instant so devices expiring before `NATIVE_EFFECTIVE_ON` fail honestly (`no_usable_paired_kiosk_devices`).
+- The sealed packet transparently records `rehearsal_proof.clock_mode` (`"simulated_boundary_clock"` vs `"live_wall_clock"`) and `rehearsal_proof.simulated_clock_at_utc`, and `ActivationEvidencePacket.verify!` reconciles `phone_and_kiosk_boundary_acceptance` work dates against `simulated_clock_at_utc` in `Pacific/Guam`.
+- **A live wall-clock preflight (`timekeeping_cutover:preflight_activation` without `REHEARSAL_CLOCK_AT`) is still mandatory at actual activation time.**
+
 The rehearsal executes inside `ActiveRecord::Base.transaction(requires_new: true)` and unconditionally rolls back via `ActiveRecord::Rollback`, exercising genuine Payroll services across six scenarios:
 
 1. **`phone_and_kiosk_boundary_acceptance`**: Verifies `ModuleSwitch` eligibility and exercises the genuine `Timekeeping::PhoneClock#clock_in!` / `#clock_out!` and `Timekeeping::Kiosk#clock_in!` / `#clock_out!` services at `>= native_effective_on` (including duplicate-key replay and conflicting-payload `409`). Fails closed if phone clock is not enabled for the company or the boundary date has not been reached.
@@ -150,6 +175,7 @@ cd api && PACKET_PATH=activation_evidence_company_123.json bin/rails runner '
    - `contract` is `"cornerstone.timekeeping.boundary_activation_evidence"` and `contract_version` is `1`.
    - `live_activation_ready` is `true` (`verify!` refuses `live_activation_ready: true` if any readiness check failed, the p3.16 fence is missing or not `native_active`, `fence_mode` is not `"live_p3_16_fence"`, any rehearsal scenario failed or was blocked, or `savepoint_rolled_back` is not `true`).
    - `payroll_release_sha`, `external_release_sha`, `native_effective_on`, `business_timezone` (`"Pacific/Guam"`), and `shadow_report_sha256` match the live release ticket verbatim.
+   - `recorded_at_utc` matches the real wall-clock execution time, and `rehearsal_proof.clock_mode` honestly reflects `"live_wall_clock"` or `"simulated_boundary_clock"` (with `rehearsal_proof.simulated_clock_at_utc` on or after `native_effective_on` in `Pacific/Guam` when simulated). When a pre-cutover rehearsal used `REHEARSAL_CLOCK_AT`, confirm a live wall-clock `timekeeping_cutover:preflight_activation` run also passes at actual activation time.
    - `payment_owners` lists every pending obligation with `paying_path_count == 1` (`legacy_last_payroll` or `native_payroll`).
    - `packet_sha256` matches `ActivationEvidencePacket.verify!(packet)` with zero PII or unknown-key violations.
 3. Attach the verified zero-PII JSON packet and its `packet_sha256` to the cutover release record.
