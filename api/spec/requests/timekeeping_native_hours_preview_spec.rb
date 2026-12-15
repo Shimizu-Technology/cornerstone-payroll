@@ -592,12 +592,13 @@ RSpec.describe "Admin timekeeping native hours worksheet preview (p1.06 / #827)"
       day_sun = ana["days"].find { |d| d["work_date"] == "2026-12-13" }
       expect(day_sun["worked_hours"]).to eq(2.0) # 2h after midnight into new Guam workweek
 
-      # Verify mixed-rate profile is suppressed without introducing new legal rates
+      # Two active rates and a shift with no work category: the estimate is
+      # held rather than guessing which rate pays it (#1324).
       mina = body["employees"].find { |e| e["employee_id"] == employee_mixed.id }
       expect(mina).to be_present
       expect(mina.dig("compensable_hours", "total_hours")).to eq(8.0)
       expect(mina.dig("pay_preview", "supported")).to eq(false)
-      expect(mina.dig("pay_preview", "rate_profile_status")).to eq("unsupported_mixed_rate")
+      expect(mina.dig("pay_preview", "rate_profile_status")).to eq("missing_work_category")
       expect(mina.dig("pay_preview", "estimated_gross_pay")).to be_nil
 
       # Replay produces the EXACT same result, DTR IDs, revisions, and manifest_digest

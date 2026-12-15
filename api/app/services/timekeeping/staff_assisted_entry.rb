@@ -7,6 +7,10 @@ module Timekeeping
   # own outage recovery (shift, manual-recovery punches, recovery event and
   # clock action), authored by the reviewer with their reason, plus attendance
   # evidence and an audit log row. It then goes through normal shift review.
+  # The reviewer can name the shift's site and work category (from the
+  # worker's current assignment, as a live clock-in does) and its breaks,
+  # which are paid or unpaid by the company's break rules, exactly as a
+  # worker's own recovered breaks are.
   #
   # The same reviewer can also punch for a worker live (p2.09): clock them in
   # (#clock_in!) or clock out their open shift at the corrected time they
@@ -31,6 +35,7 @@ module Timekeeping
     ACTION_TYPE = "manual_recovery"
     MAX_LOOKBACK = 45.days
     REFUSAL_MATCH_WINDOW = 24.hours
+    MAX_BREAKS = 10
     WINDOW_REFUSAL_CODES = Timekeeping::TeamActivity::WINDOW_REFUSAL_CODES
 
     Error = Timekeeping::ShiftReview::Error
@@ -44,7 +49,8 @@ module Timekeeping
     # `impersonated` is true for a Clerk "Sign in as" session (an "act"
     # claim); like View As, it can never record time for a worker.
     def record!(company:, actor:, employee_id:, action_key:, clocked_in_at:, clocked_out_at:, reason:, recovery_source:,
-      refused_clock_action_id: nil, impersonated: false)
+      refused_clock_action_id: nil, site_id: nil, work_category_id: nil, assignment_version: nil, breaks: nil,
+      impersonated: false)
       refuse_impersonation!(impersonated)
       key = normalize_action_key!(action_key)
       parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Choose a worker.")
@@ -63,12 +69,22 @@ module Timekeeping
       if parsed_out - parsed_in > Timekeeping::PhoneClock::MAX_RECOVERY_SHIFT_SECONDS
         raise ValidationError.new("invalid_recovery_interval", "A recorded shift cannot be longer than 24 hours.")
       end
+      requested_choice = parse_work_choice!(site_id, work_category_id, assignment_version)
+      parsed_breaks = parse_breaks!(breaks, parsed_in, parsed_out)
 
       with_locked_context(company: company, actor: actor, employee_id: parsed_employee_id, clocked_in_at: parsed_in) do |ctx|
+        fingerprint_params = { clocked_in_at: parsed_in.iso8601(6), clocked_out_at: parsed_out.iso8601(6), reason: normalized_reason,
+                               recovery_source: source, refused_clock_action_id: refused_id }
+        # Only when present, so entries without them keep their fingerprints.
+        fingerprint_params[:work_choice] = requested_choice if requested_choice
+        if parsed_breaks.any?
+          fingerprint_params[:breaks] = parsed_breaks.map do |brk|
+            brk.merge(started_at: brk[:started_at].iso8601(6), ended_at: brk[:ended_at].iso8601(6))
+          end
+        end
         fingerprint = build_fingerprint(
           company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id, actor_user_id: ctx[:actor].id,
-          params: { clocked_in_at: parsed_in.iso8601(6), clocked_out_at: parsed_out.iso8601(6), reason: normalized_reason,
-                    recovery_source: source, refused_clock_action_id: refused_id }
+          params: fingerprint_params
         )
         existing = TimekeepingClockAction.find_by(company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id, action_key: key)
         if existing
@@ -113,8 +129,10 @@ module Timekeeping
           )
         end
 
+        selection = validate_work_choice!(ctx, requested_choice)
         create_entry!(ctx, key: key, fingerprint: fingerprint, clocked_in_at: parsed_in, clocked_out_at: parsed_out,
-          reason: normalized_reason, source: source, refused_action: refused_action, now: now)
+          reason: normalized_reason, source: source, refused_action: refused_action, now: now,
+          selection: selection, parsed_breaks: parsed_breaks)
       end
     rescue ActiveRecord::RecordNotUnique, ActiveRecord::StatementInvalid => error
       raise unless error.is_a?(ActiveRecord::RecordNotUnique) || error.cause.is_a?(PG::ExclusionViolation)
@@ -497,14 +515,33 @@ module Timekeeping
       action
     end
 
-    def create_entry!(ctx, key:, fingerprint:, clocked_in_at:, clocked_out_at:, reason:, source:, refused_action:, now:)
+    def create_entry!(ctx, key:, fingerprint:, clocked_in_at:, clocked_out_at:, reason:, source:, refused_action:, now:,
+      selection: nil, parsed_breaks: [])
       company = ctx[:company]
       subject = ctx[:subject]
       employee = ctx[:employee]
       actor = ctx[:actor]
       in_calendar = resolve_calendar(company.id, clocked_in_at)
       out_calendar = resolve_calendar(company.id, clocked_out_at)
-      computed = Timekeeping::PolicyEvaluator.worked_seconds_for(clocked_in_at: clocked_in_at, clocked_out_at: clocked_out_at, breaks: [])
+      # The long-break rule and the meal rule decide each break's pay before
+      # the shift totals, as for a worker's recovered breaks.
+      policy = Timekeeping::PolicySettings.for(company)
+      break_plans = parsed_breaks.map do |item|
+        rule = Timekeeping::LongBreakRule.apply(break_type: item[:break_type], started_at: item[:started_at],
+          ended_at: item[:ended_at], requested_relief: item[:fully_relieved], worker_answer: nil, policy: policy)
+        comp = TimekeepingBreak.evaluate_compensation(break_type: item[:break_type],
+          minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds, started_at: item[:started_at],
+          ended_at: item[:ended_at], fully_relieved: rule[:fully_relieved])
+        { item: item, rule: rule, comp: comp }
+      end
+      simulated_breaks = break_plans.map do |plan|
+        TimekeepingBreak.new(break_type: plan[:item][:break_type], minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
+          status: "completed", started_at: plan[:item][:started_at], ended_at: plan[:item][:ended_at],
+          duration_seconds: plan[:comp][:duration_seconds], fully_relieved: plan[:comp][:fully_relieved],
+          paid: plan[:comp][:paid], qualifying_unpaid_meal: plan[:comp][:qualifying_unpaid_meal])
+      end
+      computed = Timekeeping::PolicyEvaluator.worked_seconds_for(clocked_in_at: clocked_in_at, clocked_out_at: clocked_out_at,
+        breaks: simulated_breaks)
       evaluation = Timekeeping::Attendance.evaluate_clock_in(company: company, clock_subject: subject, at: clocked_in_at, enforce_window: false)
 
       shift = TimekeepingShift.create!(
@@ -527,6 +564,11 @@ module Timekeeping
       punch_metadata = { "recovery_source" => source, "reason" => reason, "staff_assisted" => true }
       punch_in = create_punch!(ctx, shift, "clock_in", clocked_in_at, in_calendar, derived_punch_key(key, "in"), punch_metadata)
       punch_out = create_punch!(ctx, shift, "clock_out", clocked_out_at, out_calendar, derived_punch_key(key, "out"), punch_metadata)
+      work_choice = if selection
+        Timekeeping::Assignments.record_recovered_choice!(selection: selection, shift: shift, punch: punch_in,
+          activation: ctx[:activation])
+      end
+      created_breaks, reviews = create_breaks!(ctx, shift, break_plans, key: key, policy: policy, now: now)
 
       attendance = Timekeeping::Attendance.record!(
         company: company, clock_subject: subject, shift: shift, evaluation: evaluation, capture_channel: "staff_assisted"
@@ -557,8 +599,13 @@ module Timekeeping
             "status" => "completed",
             "clocked_in_at" => format_instant(shift.clocked_in_at),
             "clocked_out_at" => format_instant(shift.clocked_out_at),
-            "worked_seconds" => shift.worked_seconds
-          }
+            "worked_seconds" => shift.worked_seconds,
+            "paid_break_seconds" => shift.paid_break_seconds,
+            "unpaid_break_seconds" => shift.unpaid_break_seconds,
+            "break_count" => created_breaks.length,
+            "site_id" => work_choice&.site_id&.to_s,
+            "work_category_id" => work_choice&.work_category_id&.to_s
+          }.compact
         }
       )
 
@@ -575,8 +622,17 @@ module Timekeeping
           "clocked_out_at" => format_instant(shift.clocked_out_at),
           "clock_in_work_date" => shift.clock_in_work_date.iso8601,
           "worked_seconds" => shift.worked_seconds,
-          "punch_ids" => [ punch_in.id.to_s, punch_out.id.to_s ]
+          "paid_break_seconds" => shift.paid_break_seconds,
+          "unpaid_break_seconds" => shift.unpaid_break_seconds,
+          "punch_ids" => [ punch_in.id.to_s, punch_out.id.to_s ],
+          "breaks" => created_breaks.map do |brk|
+            { "id" => brk.id.to_s, "break_type" => brk.break_type, "started_at" => format_instant(brk.started_at),
+              "ended_at" => format_instant(brk.ended_at), "duration_seconds" => brk.duration_seconds,
+              "fully_relieved" => brk.fully_relieved, "paid" => brk.paid, "qualifying_unpaid_meal" => brk.qualifying_unpaid_meal }
+          end,
+          "work_choice" => work_choice && Timekeeping::Assignments.serialize_shift_work_choice(work_choice)
         },
+        "review_exceptions" => reviews.map { |exception| Timekeeping::ReviewExceptions.serialize_reference(exception) },
         "recovery" => {
           "id" => recovery.id.to_s,
           "recovery_kind" => recovery.recovery_kind,
@@ -622,11 +678,140 @@ module Timekeeping
           refused_clock_action_id: refused_action&.id,
           review_group_id: ctx[:review_group_id],
           attendance_status: attendance.attendance_status,
-          unscheduled_review_required: attendance.unscheduled_review_required
+          unscheduled_review_required: attendance.unscheduled_review_required,
+          break_count: created_breaks.length,
+          site_id: work_choice&.site_id,
+          work_category_id: work_choice&.work_category_id
         }
       )
 
       Result.new(status_code: 201, payload: payload, replayed: false)
+    end
+
+    def create_breaks!(ctx, shift, break_plans, key:, policy:, now:)
+      reviews = []
+      created = break_plans.each_with_index.map do |plan, index|
+        item = plan[:item]
+        start_calendar = resolve_calendar(ctx[:company].id, item[:started_at])
+        end_calendar = resolve_calendar(ctx[:company].id, item[:ended_at])
+        brk = TimekeepingBreak.create!(
+          company: ctx[:company], clock_subject: ctx[:subject], employee: ctx[:employee], shift: shift,
+          module_switch: ctx[:activation], actor_user: ctx[:actor], employee_account_link: nil,
+          break_type: item[:break_type], minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
+          capture_channel: CHANNEL, status: "completed", started_at: item[:started_at], ended_at: item[:ended_at],
+          start_work_date: start_calendar[:work_date], end_work_date: end_calendar[:work_date],
+          workweek_started_on: start_calendar[:workweek_started_on], timezone: start_calendar[:timezone],
+          duration_seconds: plan[:comp][:duration_seconds], fully_relieved: plan[:comp][:fully_relieved],
+          paid: plan[:comp][:paid], qualifying_unpaid_meal: plan[:comp][:qualifying_unpaid_meal], notes: item[:notes],
+          start_action_key: derived_punch_key(key, "bs#{index}"), end_action_key: derived_punch_key(key, "be#{index}"),
+          end_capture_channel: CHANNEL, metadata: { "staff_assisted" => true }
+        )
+        if plan[:rule][:long]
+          reviews << Timekeeping::LongBreakRule.record_review!(brk: brk, exception: plan[:rule][:exception], recorded_at: now,
+            client_action_key: derived_punch_key(key, "lbr#{index}"),
+            channel: { capture_channel: CHANNEL, actor_user: ctx[:actor], employee_account_link: nil })
+        end
+        brk
+      end
+      [ created, reviews ]
+    end
+
+    def parse_work_choice!(site_id, work_category_id, assignment_version)
+      return nil if [ site_id, work_category_id, assignment_version ].all? { |value| blank_input?(value) }
+      if blank_input?(site_id) || blank_input?(work_category_id)
+        raise ValidationError.new("incomplete_work_choice", "Choose both an assigned site and a work category, or leave both blank.")
+      end
+
+      version = unless blank_input?(assignment_version)
+        parse_positive_id!(assignment_version, code: "invalid_assignment_version", message: "Supply a valid assignment version.")
+      end
+      {
+        site_id: parse_positive_id!(site_id, code: "invalid_site", message: "Choose a valid assigned site."),
+        work_category_id: parse_positive_id!(work_category_id, code: "invalid_work_category", message: "Choose a valid assigned work category."),
+        assignment_version: version
+      }
+    end
+
+    def blank_input?(value)
+      value.nil? || (value.is_a?(String) && value.strip.empty?)
+    end
+
+    # The worker's current assignment must hold the site and category, both
+    # still active and in this company. Runs under the clock subject lock.
+    def validate_work_choice!(ctx, requested)
+      return nil if requested.nil?
+
+      Timekeeping::Assignments.validate_selection!(company: ctx[:company], clock_subject: ctx[:subject],
+        site_id: requested[:site_id], work_category_id: requested[:work_category_id],
+        expected_assignment_version: requested[:assignment_version])
+    rescue Timekeeping::Assignments::ConflictError => error
+      raise ConflictError.new(error.code, error.message, details: error.details)
+    rescue Timekeeping::Assignments::ValidationError => error
+      raise ValidationError.new(error.code, error.message, details: error.details)
+    end
+
+    def parse_breaks!(raw, shift_in, shift_out)
+      return [] if raw.nil?
+
+      raise ValidationError.new("invalid_breaks", "Breaks must be a list.") unless raw.is_a?(Array)
+      raise ValidationError.new("invalid_breaks", "Record at most #{MAX_BREAKS} breaks for one shift.") if raw.length > MAX_BREAKS
+
+      parsed = raw.map do |item|
+        item = item.to_unsafe_h if item.respond_to?(:to_unsafe_h)
+        raise ValidationError.new("invalid_breaks", "Each break must be an object.") unless item.is_a?(Hash)
+
+        item = item.stringify_keys
+        break_type = item["break_type"].is_a?(String) ? item["break_type"].strip : ""
+        unless TimekeepingBreak::BREAK_TYPES.include?(break_type)
+          raise ValidationError.new("invalid_break_type", "Choose a valid break type: paid_rest, unpaid_meal, or on_duty_meal.")
+        end
+        started_at = parse_instant!(item["started_at"], code: "invalid_break_time", message: "Enter when the break started.")
+        ended_at = parse_instant!(item["ended_at"], code: "invalid_break_time", message: "Enter when the break ended.")
+        raise ValidationError.new("invalid_break_time", "A break must end after it starts.") unless ended_at > started_at
+
+        relief = parse_break_relief!(item["fully_relieved"], item["interrupted"])
+        if break_type == "on_duty_meal" && relief == true
+          raise ValidationError.new("invalid_break_relief", "An on-duty meal cannot be marked as fully relieved of duty.")
+        end
+        notes = item["notes"].is_a?(String) ? item["notes"].strip.presence : nil
+        if notes && notes.length > Timekeeping::PhoneClock::MAX_NOTES_LENGTH
+          raise ValidationError.new("invalid_notes", "Notes must be #{Timekeeping::PhoneClock::MAX_NOTES_LENGTH} characters or fewer.")
+        end
+
+        { break_type: break_type, started_at: started_at, ended_at: ended_at, fully_relieved: relief, notes: notes }
+      end.sort_by { |brk| [ brk[:started_at], brk[:ended_at] ] }
+
+      previous_end = nil
+      parsed.each do |brk|
+        if brk[:started_at] < shift_in || brk[:ended_at] > shift_out
+          raise ValidationError.new("invalid_break_time", "Breaks must fall within the recorded shift.")
+        end
+        raise ValidationError.new("overlapping_break", "Breaks cannot overlap each other.") if previous_end && brk[:started_at] < previous_end
+
+        previous_end = brk[:ended_at]
+      end
+      parsed
+    end
+
+    # true or false when the reviewer knows; nil (not sure) keeps a meal paid.
+    # An interrupted meal was not fully relieved.
+    def parse_break_relief!(fully_relieved, interrupted)
+      relieved = strict_boolean!(fully_relieved)
+      interrupted = strict_boolean!(interrupted)
+      if relieved == true && interrupted == true
+        raise ValidationError.new("invalid_break_relief", "A break cannot be both interrupted and fully relieved of duty.")
+      end
+      return false if interrupted == true
+
+      relieved
+    end
+
+    def strict_boolean!(raw)
+      return raw if raw.nil? || raw == true || raw == false
+      return true if raw == "true"
+      return false if raw == "false"
+
+      raise ValidationError.new("invalid_break_relief", "Answer whether the worker was fully relieved with true or false.")
     end
 
     def create_punch!(ctx, shift, punch_type, occurred_at, calendar, action_key, metadata)

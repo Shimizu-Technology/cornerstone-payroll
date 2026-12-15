@@ -820,10 +820,12 @@ RSpec.describe "Admin timekeeping native hours preview policy outcomes (p1.07 / 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/native_hours_preview", headers: staff_headers(manager)
       expect(response).to have_http_status(:ok)
 
+      # Two concurrent rates and shifts with no work category: held rather
+      # than guessing which rate pays them (#1324).
       mina = response.parsed_body.fetch("employees").find { |e| e["employee_id"] == mixed_unsupported_worker.id }
       expect(mina.fetch("pay_preview")).to include(
         "supported" => false,
-        "rate_profile_status" => "unsupported_mixed_rate",
+        "rate_profile_status" => "missing_work_category",
         "estimated_gross_pay" => nil
       )
       # Compensable worked/regular/OT hours MUST still be preserved!
@@ -836,7 +838,7 @@ RSpec.describe "Admin timekeeping native hours preview policy outcomes (p1.07 / 
       suppressed_diff = mina.fetch("differences").find { |d| d["code"] == "pay_preview_suppressed_hours_preserved" }
       expect(suppressed_diff).to include("compensable_preserved" => true)
       expect(suppressed_diff.fetch("details")).to include(
-        "rate_profile_status" => "unsupported_mixed_rate",
+        "rate_profile_status" => "missing_work_category",
         "preserved_total_hours" => 44.0,
         "preserved_regular_hours" => 40.0,
         "preserved_overtime_hours" => 4.0

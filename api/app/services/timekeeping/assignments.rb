@@ -129,6 +129,39 @@ module Timekeeping
         )
       end
 
+      # Records the site and work category of a recovered shift (a worker's
+      # outage recovery or a reviewer's staff-assisted entry) against its
+      # manual_recovery clock-in punch, as a live clock-in records them.
+      # `selection` comes from validate_selection! under the same locks.
+      def record_recovered_choice!(selection:, shift:, punch:, activation:)
+        TimekeepingWorkChoiceRecord.create!(
+          company_id: shift.company_id,
+          clock_subject_id: shift.clock_subject_id,
+          employee_id: punch.employee_id,
+          shift: shift,
+          punch: punch,
+          punch_type: punch.punch_type,
+          capture_channel: punch.capture_channel,
+          client_action_key: punch.client_action_key,
+          worker_assignment: selection.assignment,
+          assignment_version: selection.assignment.version,
+          module_switch: activation,
+          site: selection.site,
+          work_category: selection.work_category,
+          schedule: selection.schedule,
+          review_group: selection.review_group,
+          actor_user_id: punch.actor_user_id,
+          employee_account_link_id: punch.employee_account_link_id,
+          site_name_snapshot: selection.site.name,
+          work_category_name_snapshot: selection.work_category.name,
+          schedule_name_snapshot: selection.schedule&.name,
+          review_group_name_snapshot: selection.review_group&.name,
+          recorded_at: punch.occurred_at,
+          work_date: punch.work_date,
+          timezone: punch.timezone
+        )
+      end
+
       def available_choices_payload(company:, clock_subject:)
         assignment = if clock_subject
           TimekeepingWorkerAssignment.active

@@ -232,6 +232,8 @@ module Timekeeping
       @company_workweek_cache = nil
       @employee_work_profile_cache = nil
       @employee_work_profiles_by_employee_id = nil
+      @category_rate_matchers = nil
+      @work_choices_by_shift_id = nil
     end
 
     private
@@ -642,7 +644,7 @@ module Timekeeping
         ww_entries = projected_by_ww[ww_start].sort_by(&:first)
         resolved_by_ww[ww_start] = []
 
-        ww_entries.each do |work_date, _entry|
+        ww_entries.each do |work_date, entry|
           work_profile = employee_work_profile_for(employee.id, work_date)
           unless work_profile&.confirmed? && work_profile.overtime_status != "needs_review"
             return suppressed_pay_preview(
@@ -660,44 +662,47 @@ module Timekeeping
           end
 
           active_rates_on_date = employee.wage_rates_on(work_date)
-          if active_rates_on_date.size > 1
-            return suppressed_pay_preview(
-              "unsupported_mixed_rate",
-              "Unverified mixed-rate profile is not supported in Phase 1 native hours preview."
-            )
-          end
+          split = day_split_by_date.fetch(work_date)
+          day_rates = if active_rates_on_date.size > 1
+            shares = category_rate_shares(company_id: employee.company_id, employee: employee, work_date: work_date,
+              entry: entry, rates: active_rates_on_date)
+            return suppressed_pay_preview(*shares[:problem]) if shares[:problem]
 
-          if active_rates_on_date.one?
+            shares[:rates]
+          elsif active_rates_on_date.one?
             active_rate = active_rates_on_date.first
-            rate_on_date = active_rate.rate.to_d
-            rate_label = active_rate.label
-            wage_rate_id = active_rate.id
+            [ [ active_rate.rate.to_d, active_rate.label, active_rate.id, 1 ] ]
           else
-            rate_on_date = comp.pay_rate.to_d
-            rate_label = "Base Hourly"
-            wage_rate_id = nil
+            [ [ comp.pay_rate.to_d, "Base Hourly", nil, 1 ] ]
           end
 
-          if rate_on_date <= 0
+          if day_rates.any? { |rate_on_date, _label, _id, _weight| rate_on_date <= 0 }
             return suppressed_pay_preview(
               "missing_hourly_rate",
               "No verified hourly rate is configured for preview pay calculation."
             )
           end
 
-          split = day_split_by_date.fetch(work_date)
-          resolved_by_ww[ww_start] << {
-            work_date: work_date,
-            workweek_started_on: ww_start,
-            in_period: period_range.cover?(work_date),
-            work_profile: work_profile,
-            rate: rate_on_date,
-            label: rate_label,
-            employee_wage_rate_id: wage_rate_id,
-            worked_seconds: split[:worked_seconds],
-            regular_seconds: split[:regular_seconds],
-            overtime_seconds: split[:overtime_seconds]
-          }
+          # Each rate keeps its share of the day's worked time. The day's
+          # regular and overtime split stays whole; per-rate overtime is only
+          # counted, never priced on its own (see build_workweek_rate_calculations).
+          weights = day_rates.map(&:last)
+          worked_parts = split_seconds(split[:worked_seconds], weights)
+          overtime_parts = split_seconds(split[:overtime_seconds], worked_parts)
+          day_rates.each_with_index do |(rate_on_date, rate_label, wage_rate_id, _weight), index|
+            resolved_by_ww[ww_start] << {
+              work_date: work_date,
+              workweek_started_on: ww_start,
+              in_period: period_range.cover?(work_date),
+              work_profile: work_profile,
+              rate: rate_on_date,
+              label: rate_label,
+              employee_wage_rate_id: wage_rate_id,
+              worked_seconds: worked_parts[index],
+              regular_seconds: worked_parts[index] - overtime_parts[index],
+              overtime_seconds: overtime_parts[index]
+            }
+          end
         end
       end
 
@@ -1279,6 +1284,91 @@ module Timekeeping
           d.dig("details", "second_shift_id").to_i
         ]
       end
+    end
+
+    # The rates a day's shifts pay at, for a worker with more than one active
+    # rate that day. Each shift's work category is matched to a rate the way
+    # the AIRE import matches its categories (TimeTracking::CategoryRateMatcher:
+    # the company's category mapping, then an earning named like the category),
+    # so native time and imported time land on the same rate. A shift with no
+    # category, or whose category matches no single active rate, holds the
+    # estimate rather than guessing. Returns { rates: [[rate, label, id,
+    # seconds], ...] } or { problem: [status, reason] }.
+    def category_rate_shares(company_id:, employee:, work_date:, entry:, rates:)
+      shifts = Array(entry[:projection_evidence]&.dig("contributing_shifts"))
+        .select { |shift| shift["day_worked_seconds"].to_i.positive? }
+      if shifts.empty?
+        primary = rates.find(&:is_primary) || rates.first
+        return { rates: [ [ primary.rate.to_d, primary.label, primary.id, 1 ] ] }
+      end
+
+      matcher = category_rate_matcher(company_id, employee.id)
+      return { problem: matcher } if matcher.is_a?(Array)
+
+      choices = work_choices_for(company_id, shifts.map { |shift| shift["shift_id"] })
+      label = work_date.strftime("%b %-d")
+      by_rate = {}
+      shifts.sort_by { |shift| shift["shift_id"] }.each do |shift|
+        choice = choices[shift["shift_id"]]
+        unless choice
+          return { problem: [ "missing_work_category", "#{employee.full_name} has more than one pay rate and a shift " \
+            "on #{label} has no work category. Record the shift with its category so Payroll knows which rate pays it." ] }
+        end
+
+        category_name = choice.work_category&.name.presence || choice.work_category_name_snapshot
+        rate, = matcher.call({ "name" => category_name }, rates, employee_id: employee.id)
+        unless rate
+          return { problem: [ "unmapped_work_category", "#{category_name} on #{label} does not match exactly one of " \
+            "#{employee.full_name}'s active pay rates. Map the category to a pay rate, then refresh the preview." ] }
+        end
+
+        by_rate[rate.id] ||= [ rate.rate.to_d, rate.label, rate.id, 0 ]
+        by_rate[rate.id][3] += shift["day_worked_seconds"].to_i
+      end
+      { rates: by_rate.values.sort_by { |_rate, _label, id, _seconds| id } }
+    end
+
+    # One matcher per worker, reading the company's reviewed AIRE category
+    # mappings: the active AIRE source's, or after cutover turned it off, the
+    # latest one's. More than one active AIRE source leaves the mapping
+    # ambiguous, so it holds the estimate.
+    def category_rate_matcher(company_id, employee_id)
+      (@category_rate_matchers ||= {})[[ company_id, employee_id ]] ||= begin
+        sources = TimeTrackingSource.where(company_id: company_id, source_type: "aire_services").order(:id).to_a
+        active = sources.select(&:active?)
+        if active.many?
+          [ "ambiguous_category_mapping", "This company has more than one active AIRE source, so a work category " \
+            "can't be matched to one pay rate. Turn off the extra source, then refresh the preview." ]
+        else
+          TimeTracking::CategoryRateMatcher.new(source: active.first || sources.last, employee_ids: [ employee_id ])
+        end
+      end
+    end
+
+    def work_choices_for(company_id, shift_ids)
+      cache = (@work_choices_by_shift_id ||= {})
+      missing = shift_ids.uniq.reject { |id| cache.key?(id) }
+      if missing.any?
+        found = TimekeepingWorkChoiceRecord.where(company_id: company_id, shift_id: missing)
+          .includes(:work_category).index_by(&:shift_id)
+        missing.each { |id| cache[id] = found[id] }
+      end
+      cache.slice(*shift_ids)
+    end
+
+    # Splits whole seconds across weights by largest remainder, in order, so
+    # the parts always add back to the total.
+    def split_seconds(total, weights)
+      total = total.to_i
+      weight_sum = weights.sum
+      return weights.map.with_index { |_weight, index| index.zero? ? total : 0 } unless weight_sum.positive?
+
+      exact = weights.map { |weight| Rational(total * weight, weight_sum) }
+      parts = exact.map(&:floor)
+      remainder = total - parts.sum
+      exact.each_with_index.sort_by { |value, index| [ -(value - value.floor), index ] }.first(remainder)
+        .each { |_value, index| parts[index] += 1 }
+      parts
     end
 
     def suppressed_pay_preview(status, reason)

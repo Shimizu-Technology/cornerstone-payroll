@@ -20,8 +20,9 @@ class TimekeepingWorkChoiceRecord < ApplicationRecord
   scope :recent_first, -> { order(recorded_at: :desc, id: :desc) }
 
   validates :punch_type, inclusion: { in: %w[clock_in] }
-  validates :capture_channel, inclusion: { in: %w[phone kiosk] }
+  validates :capture_channel, inclusion: { in: %w[phone kiosk manual_recovery] }
   validates :actor_user, :employee_account_link, presence: true, if: -> { capture_channel == "phone" }
+  validates :actor_user, presence: true, if: -> { capture_channel == "manual_recovery" }
   validates :kiosk_device, :kiosk_session, presence: true, if: -> { capture_channel == "kiosk" }
   validates :client_action_key, presence: true, length: { maximum: 128 }
   validates :assignment_version, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
@@ -33,9 +34,9 @@ class TimekeepingWorkChoiceRecord < ApplicationRecord
   private
 
   def channel_actor_fields_consistent
-    if capture_channel == "phone"
-      errors.add(:kiosk_device, "must be blank for phone records") if kiosk_device_id.present?
-      errors.add(:kiosk_session, "must be blank for phone records") if kiosk_session_id.present?
+    if capture_channel.in?(%w[phone manual_recovery])
+      errors.add(:kiosk_device, "must be blank for #{capture_channel.humanize(capitalize: false)} records") if kiosk_device_id.present?
+      errors.add(:kiosk_session, "must be blank for #{capture_channel.humanize(capitalize: false)} records") if kiosk_session_id.present?
     elsif capture_channel == "kiosk"
       errors.add(:actor_user, "must be blank for kiosk records") if actor_user_id.present?
       errors.add(:employee_account_link, "must be blank for kiosk records") if employee_account_link_id.present?

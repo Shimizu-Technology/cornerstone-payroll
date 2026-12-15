@@ -1336,4 +1336,96 @@ RSpec.describe "Employee phone clock breaks, exceptions, and manual recovery", t
       end
     end
   end
+
+  # #1324: a recovered whole shift names its site and work category from the
+  # worker's assignment, and keeps the recovered break pay rules.
+  describe "structured site and work category on recovered shifts" do
+    let(:other_company) do
+      create(:company, organization: create(:organization), name: "Other Recovery Co", payroll_environment: "live",
+        demo: true, subdomain_slug: "other-recovery-demo",
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "other-recovery-demo" })
+    end
+    let(:catalog) do
+      TenantScope.with_company(company.id) do
+        {
+          hangar: TimekeepingSite.create!(company: company, name: "Main Hangar", timezone: "Pacific/Guam", status: "active", created_by_user: admin),
+          ramp: TimekeepingSite.create!(company: company, name: "North Ramp", timezone: "Pacific/Guam", status: "active", created_by_user: admin),
+          flight: TimekeepingWorkCategory.create!(company: company, name: "Flight Hours", status: "active", created_by_user: admin),
+          admin_duties: TimekeepingWorkCategory.create!(company: company, name: "Admin Duties", status: "active", created_by_user: admin)
+        }
+      end
+    end
+
+    before do
+      catalog
+      TenantScope.with_company(company.id) do
+        assignment = TimekeepingWorkerAssignment.find_by!(company_id: company.id, employee_id: employee.id)
+        TimekeepingWorkerAssignmentSite.create!(company: company, worker_assignment: assignment, site: catalog[:hangar], is_primary: true)
+        TimekeepingWorkerAssignmentCategory.create!(company: company, worker_assignment: assignment, work_category: catalog[:flight])
+      end
+    end
+
+    def recover(key, **extra)
+      post "/api/v1/employee/clock/recoveries",
+        params: {
+          action_key: key, recovery_kind: "outage_shift", recovery_source: "outage",
+          reason: "Network outage prevented phone clock-in and clock-out",
+          clocked_in_at: "2026-12-05T08:00:00+10:00", clocked_out_at: "2026-12-05T16:30:00+10:00",
+          breaks: [
+            { break_type: "paid_rest", started_at: "2026-12-05T10:00:00+10:00", ended_at: "2026-12-05T10:15:00+10:00" },
+            { break_type: "unpaid_meal", started_at: "2026-12-05T12:00:00+10:00", ended_at: "2026-12-05T12:30:00+10:00", fully_relieved: true },
+            { break_type: "unpaid_meal", started_at: "2026-12-05T14:00:00+10:00", ended_at: "2026-12-05T14:20:00+10:00", fully_relieved: true }
+          ],
+          **extra
+        }.to_json,
+        headers: auth_headers("CONTENT_TYPE" => "application/json")
+    end
+
+    it "records the assigned site and category with the recovered shift, and pays its short meal" do
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-06 10:00:00")) do
+        recover("rec-choice-1", site_id: catalog[:hangar].id.to_s, work_category_id: catalog[:flight].id.to_s)
+
+        expect(response).to have_http_status(:created), response.body
+        shift = response.parsed_body["shift"]
+        expect(shift["work_choice"]).to include("site_id" => catalog[:hangar].id.to_s, "work_category_name" => "Flight Hours")
+        # 8h30m elapsed; only the fully relieved 30-minute meal is unpaid.
+        expect(shift["unpaid_break_seconds"]).to eq(1800)
+        expect(shift["paid_break_seconds"]).to eq(900 + 1200)
+        expect(shift["worked_seconds"]).to eq(8 * 3600)
+        expect(response.parsed_body.dig("recovery", "changes_summary", "after", "work_category_id")).to eq(catalog[:flight].id.to_s)
+        choice = TenantScope.with_company(company.id) { TimekeepingWorkChoiceRecord.find_by!(shift_id: shift["id"].to_i) }
+        expect(choice).to have_attributes(capture_channel: "manual_recovery", actor_user_id: worker.id,
+          employee_account_link_id: link.id)
+
+        recover("rec-choice-1", site_id: catalog[:hangar].id.to_s, work_category_id: catalog[:flight].id.to_s)
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        recover("rec-choice-1")
+        expect(response).to have_http_status(:conflict)
+      end
+    end
+
+    it "refuses an unassigned or other company's site or category, and a choice on a missed clock-out" do
+      other_category = TenantScope.with_company(other_company.id) do
+        TimekeepingWorkCategory.create!(company: other_company, name: "Flight Hours", status: "active", created_by_user: admin)
+      end
+      travel_to(Time.find_zone("Pacific/Guam").parse("2026-12-06 10:00:00")) do
+        recover("rec-bad-category", site_id: catalog[:hangar].id, work_category_id: catalog[:admin_duties].id)
+        expect(response.parsed_body["code"]).to eq("work_category_not_assigned")
+        recover("rec-bad-site", site_id: catalog[:ramp].id, work_category_id: catalog[:flight].id)
+        expect(response.parsed_body["code"]).to eq("site_not_assigned")
+        recover("rec-other-company", site_id: catalog[:hangar].id, work_category_id: other_category.id)
+        expect(response.parsed_body["code"]).to eq("work_category_not_assigned")
+        recover("rec-half", work_category_id: catalog[:flight].id)
+        expect(response.parsed_body["code"]).to eq("incomplete_work_choice")
+
+        post "/api/v1/employee/clock/recoveries",
+          params: { action_key: "rec-mco-choice", recovery_kind: "missed_clock_out", recovery_source: "missed_punch",
+            shift_id: "1", clocked_out_at: "2026-12-05T17:00:00+10:00", reason: "Battery died",
+            site_id: catalog[:hangar].id, work_category_id: catalog[:flight].id }.to_json,
+          headers: auth_headers("CONTENT_TYPE" => "application/json")
+        expect(response.parsed_body["code"]).to eq("invalid_recovery_parameters")
+        expect(TenantScope.with_company(company.id) { TimekeepingShift.where(company_id: company.id).count }).to eq(0)
+      end
+    end
+  end
 end
