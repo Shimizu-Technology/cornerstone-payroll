@@ -1209,10 +1209,19 @@ export interface ClockWorkCategoryOption {
   code: string | null;
 }
 
+export interface ClockWorkChoiceSnapshot {
+  assignmentVersion: number;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+  allowedSites: ClockSiteOption[];
+  allowedWorkCategories: ClockWorkCategoryOption[];
+}
+
 export interface ClockAvailableWorkChoices {
   assignmentVersion: number | null;
   allowedSites: ClockSiteOption[];
   allowedWorkCategories: ClockWorkCategoryOption[];
+  history?: ClockWorkChoiceSnapshot[];
 }
 
 /** A client, category or task Cornerstone Tax maintains, offered for new time. */
@@ -1656,41 +1665,70 @@ function parseClockPracticeChoice(value: unknown): ClockPracticeChoice | null {
   };
 }
 
+function parseClockSiteOptions(value: unknown): ClockSiteOption[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const entry = record(item);
+    const siteId = id(entry?.id);
+    const name = text(entry?.name);
+    if (!entry || !siteId || !name) return [];
+    return [{
+      id: siteId,
+      name,
+      code: text(entry.code),
+      timezone: text(entry.timezone) ?? 'Pacific/Guam',
+      isPrimary: entry.is_primary === true,
+    }];
+  });
+}
+
+function parseClockWorkCategoryOptions(value: unknown): ClockWorkCategoryOption[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const entry = record(item);
+    const categoryId = id(entry?.id);
+    const name = text(entry?.name);
+    if (!entry || !categoryId || !name) return [];
+    return [{
+      id: categoryId,
+      name,
+      code: text(entry.code),
+    }];
+  });
+}
+
 function parseClockAvailableWorkChoices(value: unknown): ClockAvailableWorkChoices | undefined {
   const row = record(value);
   if (!row) return undefined;
   const assignmentVersion = typeof row.assignment_version === 'number' && Number.isInteger(row.assignment_version) && row.assignment_version >= 1
     ? row.assignment_version
     : null;
-  const allowedSites = Array.isArray(row.allowed_sites)
-    ? row.allowed_sites.flatMap((item) => {
-      const entry = record(item);
-      const siteId = id(entry?.id);
-      const name = text(entry?.name);
-      if (!entry || !siteId || !name) return [];
+  const allowedSites = parseClockSiteOptions(row.allowed_sites);
+  const allowedWorkCategories = parseClockWorkCategoryOptions(row.allowed_work_categories);
+  const history = Array.isArray(row.history)
+    ? row.history.flatMap((item): ClockWorkChoiceSnapshot[] => {
+      const snap = record(item);
+      const version = snap && typeof snap.assignment_version === 'number'
+        && Number.isInteger(snap.assignment_version) && snap.assignment_version >= 1
+        ? snap.assignment_version
+        : null;
+      const effectiveFrom = isoInstant(snap?.effective_from);
+      if (!snap || version === null || !effectiveFrom) return [];
       return [{
-        id: siteId,
-        name,
-        code: text(entry.code),
-        timezone: text(entry.timezone) ?? 'Pacific/Guam',
-        isPrimary: entry.is_primary === true,
+        assignmentVersion: version,
+        effectiveFrom,
+        effectiveTo: isoInstant(snap.effective_to),
+        allowedSites: parseClockSiteOptions(snap.allowed_sites),
+        allowedWorkCategories: parseClockWorkCategoryOptions(snap.allowed_work_categories),
       }];
     })
-    : [];
-  const allowedWorkCategories = Array.isArray(row.allowed_work_categories)
-    ? row.allowed_work_categories.flatMap((item) => {
-      const entry = record(item);
-      const categoryId = id(entry?.id);
-      const name = text(entry?.name);
-      if (!entry || !categoryId || !name) return [];
-      return [{
-        id: categoryId,
-        name,
-        code: text(entry.code),
-      }];
-    })
-    : [];
-  return { assignmentVersion, allowedSites, allowedWorkCategories };
+    : undefined;
+  return {
+    assignmentVersion,
+    allowedSites,
+    allowedWorkCategories,
+    ...(history ? { history } : {}),
+  };
 }
 
 export function parseClockShift(value: unknown): ClockShift | null {

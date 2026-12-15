@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { Plus, Trash2 } from 'lucide-react';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -7,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { controlClassName } from '@/components/ui/field-styles';
 import { Input } from '@/components/ui/input';
+import { resolveWorkChoicesAt, singleChoiceDefaults, type WorkChoiceCatalog } from '@/lib/timekeeping-work-choices';
 import { ApiError } from '@/services/api';
 import {
   formatBoardDay,
@@ -17,10 +19,14 @@ import {
   isoToGuamLocal,
   timekeepingScheduleApi,
   clientTimekeepingScheduleApi,
+  type RecordableWorker,
   type RecoverySource,
   type RefusedClockIn,
+  type StaffAssistedBreakInput,
+  type StaffAssistedBreakType,
   type TeamActivity,
   type WhosWorking,
+  type WorkerWorkChoices,
 } from '@/services/timekeeping-schedule';
 
 const REFRESH_MS = 30_000;
@@ -63,6 +69,68 @@ interface RecordTarget {
   refusal: RefusedClockIn | null;
 }
 
+interface StaffAssistedBreakDraft {
+  id: string;
+  breakType: StaffAssistedBreakType;
+  startLocal: string;
+  endLocal: string;
+  fullyRelieved: boolean;
+}
+
+const MAX_RECORD_BREAKS = 10;
+const MAX_RECORD_SHIFT_MS = 24 * 3600 * 1000;
+
+function toWorkChoiceCatalog(choices: WorkerWorkChoices | undefined): WorkChoiceCatalog | undefined {
+  if (!choices) return undefined;
+  return {
+    assignmentVersion: choices.assignment_version,
+    allowedSites: choices.allowed_sites.map((site) => ({
+      id: site.id,
+      name: site.name,
+      isPrimary: site.is_primary === true,
+    })),
+    allowedWorkCategories: choices.allowed_work_categories.map((cat) => ({
+      id: cat.id,
+      name: cat.name,
+    })),
+    ...(choices.history ? {
+      history: choices.history.map((snap) => ({
+        assignmentVersion: snap.assignment_version,
+        effectiveFrom: snap.effective_from,
+        effectiveTo: snap.effective_to,
+        allowedSites: snap.allowed_sites.map((site) => ({
+          id: site.id,
+          name: site.name,
+          isPrimary: site.is_primary === true,
+        })),
+        allowedWorkCategories: snap.allowed_work_categories.map((cat) => ({
+          id: cat.id,
+          name: cat.name,
+        })),
+      })),
+    } : {}),
+  };
+}
+
+function defaultBreakWindow(shiftStart: string, shiftEnd: string): { startLocal: string; endLocal: string } {
+  const dateMatch = shiftStart.match(/^(\d{4}-\d{2}-\d{2})T/);
+  if (!dateMatch) return { startLocal: '', endLocal: '' };
+  const lunchStart = `${dateMatch[1]}T12:00`;
+  const lunchEnd = `${dateMatch[1]}T12:30`;
+  const startIso = guamLocalToIso(shiftStart);
+  const endIso = guamLocalToIso(shiftEnd);
+  const lunchStartIso = guamLocalToIso(lunchStart);
+  const lunchEndIso = guamLocalToIso(lunchEnd);
+  if (startIso && endIso && lunchStartIso && lunchEndIso) {
+    const startMs = Date.parse(startIso);
+    const endMs = Date.parse(endIso);
+    if (Date.parse(lunchStartIso) >= startMs && Date.parse(lunchEndIso) <= endMs) {
+      return { startLocal: lunchStart, endLocal: lunchEnd };
+    }
+  }
+  return { startLocal: '', endLocal: '' };
+}
+
 // A live punch a reviewer makes for a worker (p2.09): clock in, or clock out
 // of the open shift now or at the corrected time they actually stopped.
 interface PunchTarget {
@@ -99,7 +167,7 @@ function punchErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : 'Could not save the punch.';
 }
 
-export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'staff' | 'client' }) {
+export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'staff' | 'client' }): ReactElement {
   const workspaceApi = audience === 'client' ? clientTimekeepingScheduleApi : timekeepingScheduleApi;
   const [working, setWorking] = useState<WhosWorking | null>(null);
   const [activity, setActivity] = useState<TeamActivity | null>(null);
@@ -113,9 +181,15 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
   const [recordStart, setRecordStart] = useState('');
   const [recordEnd, setRecordEnd] = useState('');
   const [recordSource, setRecordSource] = useState<RecoverySource>('missed_punch');
+  const [recordSiteId, setRecordSiteId] = useState('');
+  const [recordWorkCategoryId, setRecordWorkCategoryId] = useState('');
+  const [recordBreaks, setRecordBreaks] = useState<StaffAssistedBreakDraft[]>([]);
   const [recordReason, setRecordReason] = useState('');
   const [recordError, setRecordError] = useState('');
+  const [recordChoicesWarning, setRecordChoicesWarning] = useState<string | null>(null);
+  const [recordUnconfirmedRefresh, setRecordUnconfirmedRefresh] = useState(false);
   const [recordSaving, setRecordSaving] = useState(false);
+  const lastRecordContextRef = useRef<{ employeeId: number | null; shiftStartIso: string | null; windowKey: string } | null>(null);
   const [punchTarget, setPunchTarget] = useState<PunchTarget | null>(null);
   const [punchTime, setPunchTime] = useState('');
   const [punchReason, setPunchReason] = useState('');
@@ -175,19 +249,141 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
     };
   }, [load, weekStart]);
 
-  function openRecord(target: RecordTarget) {
+  const selectedRecordWorker: RecordableWorker | undefined = recordTarget?.employeeId !== null && recordTarget?.employeeId !== undefined
+    ? (activity?.recordable_workers ?? []).find((worker) => worker.employee_id === recordTarget.employeeId)
+    : undefined;
+  const selectedWorkerChoices = selectedRecordWorker?.work_choices;
+  const recordShiftStartIso = guamLocalToIso(recordStart);
+  const resolvedRecordChoices = useMemo(
+    () => resolveWorkChoicesAt(toWorkChoiceCatalog(selectedWorkerChoices), recordShiftStartIso),
+    [selectedWorkerChoices, recordShiftStartIso],
+  );
+  const hasWorkerChoices = resolvedRecordChoices.status === 'matched';
+
+  useEffect(() => {
+    if (!recordTarget) {
+      lastRecordContextRef.current = null;
+      setRecordChoicesWarning(null);
+      setRecordUnconfirmedRefresh(false);
+      return;
+    }
+    const prev = lastRecordContextRef.current;
+    const employeeChanged = !prev || prev.employeeId !== recordTarget.employeeId;
+    if (employeeChanged) {
+      lastRecordContextRef.current = {
+        employeeId: recordTarget.employeeId,
+        shiftStartIso: recordShiftStartIso,
+        windowKey: resolvedRecordChoices.windowKey,
+      };
+      const defaults = singleChoiceDefaults(resolvedRecordChoices);
+      setRecordSiteId(defaults.siteId);
+      setRecordWorkCategoryId(defaults.workCategoryId);
+      setRecordChoicesWarning(null);
+      setRecordUnconfirmedRefresh(false);
+      return;
+    }
+
+    if (recordShiftStartIso === null && prev.shiftStartIso !== null) {
+      // Start date/time is temporarily blank/incomplete while retyping: keep
+      // prior windowKey and pending refresh confirmation intact until valid again.
+      return;
+    }
+
+    const shiftStartChanged = prev.shiftStartIso !== recordShiftStartIso;
+    const windowChanged = prev.windowKey !== resolvedRecordChoices.windowKey;
+    lastRecordContextRef.current = {
+      employeeId: recordTarget.employeeId,
+      shiftStartIso: recordShiftStartIso,
+      windowKey: resolvedRecordChoices.windowKey,
+    };
+
+    // Only clear refresh confirmation / re-seed single choices when the user
+    // moved the shift start into a different assignment window.
+    if (shiftStartChanged && windowChanged) {
+      setRecordChoicesWarning(null);
+      setRecordUnconfirmedRefresh(false);
+      if (resolvedRecordChoices.status !== 'matched') {
+        setRecordSiteId('');
+        setRecordWorkCategoryId('');
+        return;
+      }
+      const nextSite = recordSiteId && resolvedRecordChoices.allowedSites.some((site) => site.id === recordSiteId)
+        ? recordSiteId
+        : (recordSiteId === '' && resolvedRecordChoices.allowedSites.length === 1 ? resolvedRecordChoices.allowedSites[0].id : '');
+      const nextCategory = recordWorkCategoryId && resolvedRecordChoices.allowedWorkCategories.some((cat) => cat.id === recordWorkCategoryId)
+        ? recordWorkCategoryId
+        : (recordWorkCategoryId === '' && resolvedRecordChoices.allowedWorkCategories.length === 1 ? resolvedRecordChoices.allowedWorkCategories[0].id : '');
+      if (nextSite !== recordSiteId) setRecordSiteId(nextSite);
+      if (nextCategory !== recordWorkCategoryId) setRecordWorkCategoryId(nextCategory);
+      return;
+    }
+
+    // Same worker and either start time stayed within the same assignment
+    // window (preserve any pending refresh warning and never auto-substitute),
+    // or a background refresh changed available choices without moving windows.
+    const siteInvalid = recordSiteId !== ''
+      && (resolvedRecordChoices.status !== 'matched' || !resolvedRecordChoices.allowedSites.some((site) => site.id === recordSiteId));
+    const categoryInvalid = recordWorkCategoryId !== ''
+      && (resolvedRecordChoices.status !== 'matched' || !resolvedRecordChoices.allowedWorkCategories.some((cat) => cat.id === recordWorkCategoryId));
+    if (siteInvalid || categoryInvalid) {
+      if (siteInvalid) setRecordSiteId('');
+      if (categoryInvalid) setRecordWorkCategoryId('');
+      setRecordChoicesWarning(
+        'Available work sites or categories changed while you were editing. Select a current option below, or confirm submitting without a work site and category.',
+      );
+      setRecordUnconfirmedRefresh(true);
+    }
+  }, [recordTarget, recordShiftStartIso, resolvedRecordChoices, recordSiteId, recordWorkCategoryId]);
+
+  function openRecord(target: RecordTarget): void {
     returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     actionKeyRef.current = newActionKey();
     const start = target.refusal ? isoToGuamLocal(target.refusal.attempted_at) : '';
+    const startIso = guamLocalToIso(start);
+    const worker = target.employeeId !== null
+      ? (activity?.recordable_workers ?? []).find((row) => row.employee_id === target.employeeId)
+      : undefined;
+    const initialResolved = resolveWorkChoicesAt(toWorkChoiceCatalog(worker?.work_choices), startIso);
+    const defaults = singleChoiceDefaults(initialResolved);
+    lastRecordContextRef.current = {
+      employeeId: target.employeeId,
+      shiftStartIso: startIso,
+      windowKey: initialResolved.windowKey,
+    };
     setRecordStart(start);
     setRecordEnd('');
     setRecordSource('missed_punch');
+    setRecordSiteId(defaults.siteId);
+    setRecordWorkCategoryId(defaults.workCategoryId);
+    setRecordBreaks([]);
     setRecordReason('');
     setRecordError('');
+    setRecordChoicesWarning(null);
+    setRecordUnconfirmedRefresh(false);
     setRecordTarget(target);
   }
 
-  async function submitRecord() {
+  function addRecordBreak(): void {
+    if (recordBreaks.length >= MAX_RECORD_BREAKS) return;
+    const offered: readonly StaffAssistedBreakType[] = activity?.break_types && activity.break_types.length > 0
+      ? activity.break_types
+      : ['paid_rest', 'unpaid_meal'];
+    const defaultType: StaffAssistedBreakType = offered.includes('unpaid_meal') ? 'unpaid_meal' : offered[0];
+    const window = defaultBreakWindow(recordStart, recordEnd);
+    setRecordError('');
+    setRecordBreaks((current) => [
+      ...current,
+      {
+        id: newActionKey(),
+        breakType: defaultType,
+        startLocal: window.startLocal,
+        endLocal: window.endLocal,
+        fullyRelieved: false,
+      },
+    ]);
+  }
+
+  async function submitRecord(): Promise<void> {
     if (!recordTarget || recordTarget.employeeId === null) {
       setRecordError('Choose a worker.');
       return;
@@ -198,6 +394,70 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
       setRecordError('Enter both the start and end time.');
       return;
     }
+    const shiftStartMs = Date.parse(clockedInAt);
+    const shiftEndMs = Date.parse(clockedOutAt);
+    if (shiftEndMs <= shiftStartMs) {
+      setRecordError('The end time must be after the start time.');
+      return;
+    }
+    if (shiftEndMs - shiftStartMs > MAX_RECORD_SHIFT_MS) {
+      setRecordError('A recorded shift cannot be longer than 24 hours.');
+      return;
+    }
+
+    if (recordUnconfirmedRefresh) {
+      setRecordError('Available work sites or categories changed while you were editing. Select a current option or click Continue without site & category before recording.');
+      return;
+    }
+
+    const allowedSites = resolvedRecordChoices.status === 'matched' ? resolvedRecordChoices.allowedSites : [];
+    const allowedCategories = resolvedRecordChoices.status === 'matched' ? resolvedRecordChoices.allowedWorkCategories : [];
+    const siteAutoOnly = allowedSites.length === 1 && recordSiteId === allowedSites[0].id && recordWorkCategoryId === '';
+    const categoryAutoOnly = allowedCategories.length === 1 && recordWorkCategoryId === allowedCategories[0].id && recordSiteId === '';
+    const partialChoice = hasWorkerChoices && ((recordSiteId !== '') !== (recordWorkCategoryId !== '')) && !siteAutoOnly && !categoryAutoOnly;
+    if (partialChoice) {
+      setRecordError('Choose both a work site and a work category, or leave both blank.');
+      return;
+    }
+
+    const formattedBreaks: StaffAssistedBreakInput[] = [];
+    const breakIntervals: Array<{ startMs: number; endMs: number }> = [];
+    for (let idx = 0; idx < recordBreaks.length; idx += 1) {
+      const item = recordBreaks[idx];
+      const bStart = guamLocalToIso(item.startLocal);
+      const bEnd = guamLocalToIso(item.endLocal);
+      if (!bStart || !bEnd) {
+        setRecordError(`Enter both start and end times for break ${idx + 1}.`);
+        return;
+      }
+      const bStartMs = Date.parse(bStart);
+      const bEndMs = Date.parse(bEnd);
+      if (bEndMs <= bStartMs) {
+        setRecordError(`Break ${idx + 1} must end after it starts.`);
+        return;
+      }
+      if (bStartMs < shiftStartMs || bEndMs > shiftEndMs) {
+        setRecordError(`Break ${idx + 1} must fall within the shift window.`);
+        return;
+      }
+      breakIntervals.push({ startMs: bStartMs, endMs: bEndMs });
+      formattedBreaks.push({
+        break_type: item.breakType,
+        started_at: bStart,
+        ended_at: bEnd,
+        ...(item.breakType === 'unpaid_meal' ? { fully_relieved: item.fullyRelieved } : {}),
+      });
+    }
+    breakIntervals.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+    for (let idx = 1; idx < breakIntervals.length; idx += 1) {
+      if (breakIntervals[idx].startMs < breakIntervals[idx - 1].endMs) {
+        setRecordError('Breaks cannot overlap each other.');
+        return;
+      }
+    }
+
+    const includeWorkChoice = resolvedRecordChoices.status === 'matched' && recordSiteId !== '' && recordWorkCategoryId !== '';
+
     setRecordSaving(true);
     setRecordError('');
     try {
@@ -209,6 +469,14 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
         reason: recordReason.trim(),
         recovery_source: recordSource,
         refused_clock_action_id: recordTarget.refusal?.clock_action_id,
+        ...(includeWorkChoice ? {
+          site_id: recordSiteId,
+          work_category_id: recordWorkCategoryId,
+          ...(resolvedRecordChoices.assignmentVersion != null
+            ? { assignment_version: resolvedRecordChoices.assignmentVersion }
+            : {}),
+        } : {}),
+        ...(formattedBreaks.length > 0 ? { breaks: formattedBreaks } : {}),
       });
       const review = result.attendance?.unscheduled_review_required ? ' It is flagged as unscheduled work for review.' : '';
       setFeedback(`Recorded ${formatHours(result.shift.worked_seconds)} for ${recordTarget.name}. It goes to shift review.${review}`);
@@ -329,19 +597,28 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
     );
   }
 
-  const recordableWorkers = activity.recordable_workers
-    ?? activity.workers.map((worker) => ({ employee_id: worker.employee_id, full_name: worker.full_name }));
+  const recordableWorkers: RecordableWorker[] = activity.recordable_workers
+    ?? activity.workers.map((worker): RecordableWorker => ({ employee_id: worker.employee_id, full_name: worker.full_name }));
   // The weekly report only includes scheduled or worked shifts. Use the
   // server's current reviewer scope for actions, even in an empty week.
   const reportedIds = new Set(activity.workers.map((row) => row.employee_id));
   const liveIds = new Set(working.working.map((row) => row.employee_id));
   const otherWorkers = recordableWorkers.filter((row) => !reportedIds.has(row.employee_id));
-  const selectableWorkers = (() => {
+  const selectableWorkers: RecordableWorker[] = (() => {
     if (!recordTarget || recordTarget.employeeId === null) return recordableWorkers;
     if (recordableWorkers.some((worker) => worker.employee_id === recordTarget.employeeId)) return recordableWorkers;
     return [{ employee_id: recordTarget.employeeId, full_name: recordTarget.name }, ...recordableWorkers];
   })();
   const recordReady = recordTarget?.employeeId !== null && recordReason.trim() !== '' && Boolean(recordStart) && Boolean(recordEnd);
+  const offeredBreakTypes: readonly StaffAssistedBreakType[] = activity.break_types && activity.break_types.length > 0
+    ? activity.break_types
+    : ['paid_rest', 'unpaid_meal'];
+  const minUnpaidMealMinutes = activity.minimum_unpaid_meal_minutes ?? 30;
+  const workerAllowedSites = resolvedRecordChoices.status === 'matched' ? resolvedRecordChoices.allowedSites : [];
+  const workerAllowedCategories = resolvedRecordChoices.status === 'matched' ? resolvedRecordChoices.allowedWorkCategories : [];
+  const recordSiteAutoOnly = !recordUnconfirmedRefresh && workerAllowedSites.length === 1 && recordSiteId === workerAllowedSites[0].id && recordWorkCategoryId === '';
+  const recordCategoryAutoOnly = !recordUnconfirmedRefresh && workerAllowedCategories.length === 1 && recordWorkCategoryId === workerAllowedCategories[0].id && recordSiteId === '';
+  const recordPartialChoice = hasWorkerChoices && ((recordSiteId !== '') !== (recordWorkCategoryId !== '')) && !recordSiteAutoOnly && !recordCategoryAutoOnly;
 
   return (
     <div className="space-y-6 p-6">
@@ -588,7 +865,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
             </DialogDescription>
           </DialogHeader>
           <form
-            className="space-y-3"
+            className="space-y-4"
             onSubmit={(e) => {
               e.preventDefault();
               void submitRecord();
@@ -599,13 +876,25 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
               <label className="block text-sm">
                 <span className="mb-1 block font-medium">Worker</span>
                 <select
-                  className="min-h-11 w-full rounded border px-3 py-2 text-base sm:text-sm"
+                  className="min-h-[44px] w-full rounded border px-3 py-2 text-base sm:text-sm"
                   value={recordTarget.employeeId ?? ''}
                   onChange={(e) => {
                     const selectedId = e.target.value ? Number(e.target.value) : null;
                     const chosen = selectableWorkers.find((worker) => worker.employee_id === selectedId);
+                    const nextResolved = resolveWorkChoicesAt(toWorkChoiceCatalog(chosen?.work_choices), recordShiftStartIso);
+                    const defaults = singleChoiceDefaults(nextResolved);
+                    lastRecordContextRef.current = {
+                      employeeId: selectedId,
+                      shiftStartIso: recordShiftStartIso,
+                      windowKey: nextResolved.windowKey,
+                    };
                     actionKeyRef.current = newActionKey();
                     setRecordError('');
+                    setRecordChoicesWarning(null);
+                    setRecordUnconfirmedRefresh(false);
+                    setRecordSiteId(defaults.siteId);
+                    setRecordWorkCategoryId(defaults.workCategoryId);
+                    setRecordBreaks([]);
                     setRecordTarget((prev) => (prev ? { ...prev, employeeId: selectedId, name: chosen?.full_name ?? '' } : prev));
                   }}
                   required
@@ -620,16 +909,243 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block text-sm">
                 <span className="mb-1 block font-medium">Started</span>
-                <Input type="datetime-local" value={recordStart} onChange={(e) => setRecordStart(e.target.value)} required />
+                <Input
+                  type="datetime-local"
+                  className="min-h-[44px]"
+                  value={recordStart}
+                  onChange={(e) => {
+                    setRecordError('');
+                    setRecordStart(e.target.value);
+                  }}
+                  required
+                />
               </label>
               <label className="block text-sm">
                 <span className="mb-1 block font-medium">Stopped</span>
-                <Input type="datetime-local" value={recordEnd} onChange={(e) => setRecordEnd(e.target.value)} required />
+                <Input
+                  type="datetime-local"
+                  className="min-h-[44px]"
+                  value={recordEnd}
+                  onChange={(e) => {
+                    setRecordError('');
+                    setRecordEnd(e.target.value);
+                  }}
+                  required
+                />
               </label>
+            </div>
+            {recordChoicesWarning && (
+              <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3" role="alert" data-testid="staff-choices-refresh-warning">
+                <p className="text-xs font-medium text-amber-900">{recordChoicesWarning}</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-[44px] sm:min-h-9"
+                  onClick={() => {
+                    setRecordError('');
+                    setRecordSiteId('');
+                    setRecordWorkCategoryId('');
+                    setRecordUnconfirmedRefresh(false);
+                    setRecordChoicesWarning(null);
+                  }}
+                >
+                  Continue without site &amp; category
+                </Button>
+              </div>
+            )}
+            {resolvedRecordChoices.status === 'no_assignment_for_date' && (
+              <p
+                className="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-700"
+                data-testid="staff-no-assignment-for-date"
+              >
+                Assignment details for that shift date aren&apos;t available here — you can still submit this shift untagged.
+              </p>
+            )}
+            {hasWorkerChoices && (
+              <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3" data-testid="staff-record-work-choices">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="block text-sm">
+                    <span className="mb-1 block font-medium">Work site (optional)</span>
+                    <select
+                      aria-label="Work site"
+                      className="min-h-[44px] w-full rounded border bg-white px-3 py-2 text-base sm:text-sm"
+                      disabled={recordSaving}
+                      value={recordSiteId}
+                      onChange={(e) => {
+                        const nextSite = e.target.value;
+                        setRecordError('');
+                        setRecordSiteId(nextSite);
+                        if (recordUnconfirmedRefresh && nextSite !== '' && recordWorkCategoryId !== '') {
+                          setRecordUnconfirmedRefresh(false);
+                          setRecordChoicesWarning(null);
+                        }
+                      }}
+                    >
+                      <option value="">No site selected</option>
+                      {workerAllowedSites.map((site) => (
+                        <option key={site.id} value={site.id}>
+                          {site.name}{site.isPrimary ? ' (Primary)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block text-sm">
+                    <span className="mb-1 block font-medium">Work category / job (optional)</span>
+                    <select
+                      aria-label="Work category / job"
+                      className="min-h-[44px] w-full rounded border bg-white px-3 py-2 text-base sm:text-sm"
+                      disabled={recordSaving}
+                      value={recordWorkCategoryId}
+                      onChange={(e) => {
+                        const nextCategory = e.target.value;
+                        setRecordError('');
+                        setRecordWorkCategoryId(nextCategory);
+                        if (recordUnconfirmedRefresh && recordSiteId !== '' && nextCategory !== '') {
+                          setRecordUnconfirmedRefresh(false);
+                          setRecordChoicesWarning(null);
+                        }
+                      }}
+                    >
+                      <option value="">No work category selected</option>
+                      {workerAllowedCategories.map((category) => (
+                        <option key={category.id} value={category.id}>
+                          {category.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                {recordPartialChoice && (
+                  <p className="text-xs text-amber-800">Choose both a work site and a work category, or leave both blank.</p>
+                )}
+                {recordSiteAutoOnly && (
+                  <p className="text-xs text-neutral-600">
+                    Choose a work category to tag this shift at {workerAllowedSites[0].name}, or leave it blank.
+                  </p>
+                )}
+                {recordCategoryAutoOnly && (
+                  <p className="text-xs text-neutral-600">
+                    Choose a work site to tag this shift under {workerAllowedCategories[0].name}, or leave it blank.
+                  </p>
+                )}
+              </div>
+            )}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-medium">Breaks (optional)</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-[44px] sm:min-h-9"
+                  disabled={recordSaving || recordBreaks.length >= MAX_RECORD_BREAKS}
+                  onClick={addRecordBreak}
+                >
+                  <Plus aria-hidden="true" className="mr-1 size-4" />
+                  Add break
+                </Button>
+              </div>
+              {recordBreaks.length >= MAX_RECORD_BREAKS && (
+                <p className="text-xs text-neutral-600">You can record up to {MAX_RECORD_BREAKS} breaks per shift.</p>
+              )}
+              {recordBreaks.map((item, idx) => (
+                <div key={item.id} className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <select
+                      aria-label={`Break ${idx + 1} type`}
+                      className="min-h-[44px] rounded border bg-white px-3 py-2 text-base sm:text-sm"
+                      disabled={recordSaving}
+                      value={item.breakType}
+                      onChange={(e) => {
+                        const next = e.target.value as StaffAssistedBreakType;
+                        setRecordError('');
+                        setRecordBreaks((curr) => curr.map((row) => (row.id === item.id ? { ...row, breakType: next } : row)));
+                      }}
+                    >
+                      {offeredBreakTypes.map((type) => (
+                        <option key={type} value={type}>
+                          {type === 'paid_rest' ? 'Paid rest' : type === 'unpaid_meal' ? 'Unpaid meal' : 'On-duty meal'}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-red-700 hover:bg-red-50"
+                      aria-label={`Remove break ${idx + 1}`}
+                      disabled={recordSaving}
+                      onClick={() => {
+                        setRecordError('');
+                        setRecordBreaks((curr) => curr.filter((row) => row.id !== item.id));
+                      }}
+                    >
+                      <Trash2 aria-hidden="true" className="size-4" />
+                    </button>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <label className="block text-xs font-medium text-neutral-700">
+                      <span className="mb-1 block">Break {idx + 1} start (Guam time)</span>
+                      <Input
+                        type="datetime-local"
+                        className="min-h-[44px]"
+                        aria-label={`Break ${idx + 1} start`}
+                        value={item.startLocal}
+                        onChange={(e) => {
+                          setRecordError('');
+                          setRecordBreaks((curr) => curr.map((row) => (row.id === item.id ? { ...row, startLocal: e.target.value } : row)));
+                        }}
+                        required
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-neutral-700">
+                      <span className="mb-1 block">Break {idx + 1} end (Guam time)</span>
+                      <Input
+                        type="datetime-local"
+                        className="min-h-[44px]"
+                        aria-label={`Break ${idx + 1} end`}
+                        value={item.endLocal}
+                        onChange={(e) => {
+                          setRecordError('');
+                          setRecordBreaks((curr) => curr.map((row) => (row.id === item.id ? { ...row, endLocal: e.target.value } : row)));
+                        }}
+                        required
+                      />
+                    </label>
+                  </div>
+                  {item.breakType === 'unpaid_meal' && (
+                    <div className="space-y-1">
+                      <label className="flex min-h-[44px] items-center gap-2 text-xs text-neutral-800">
+                        <input
+                          type="checkbox"
+                          checked={item.fullyRelieved}
+                          disabled={recordSaving}
+                          onChange={(e) => {
+                            setRecordError('');
+                            setRecordBreaks((curr) => curr.map((row) => (
+                              row.id === item.id ? { ...row, fullyRelieved: e.target.checked } : row
+                            )));
+                          }}
+                        />
+                        <span>Fully relieved of all duty (uninterrupted)</span>
+                      </label>
+                      <p className="text-xs text-neutral-600">
+                        Unpaid only if off duty for at least {minUnpaidMealMinutes} min; shorter or interrupted meals stay paid.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              ))}
             </div>
             <label className="block text-sm">
               <span className="mb-1 block font-medium">Why the clock could not record it</span>
-              <select className="min-h-11 w-full rounded border px-3 py-2 text-base sm:text-sm" value={recordSource} onChange={(e) => setRecordSource(e.target.value as RecoverySource)}>
+              <select
+                className="min-h-[44px] w-full rounded border px-3 py-2 text-base sm:text-sm"
+                value={recordSource}
+                onChange={(e) => {
+                  setRecordError('');
+                  setRecordSource(e.target.value as RecoverySource);
+                }}
+              >
                 <option value="missed_punch">Clock refused or punch missed</option>
                 <option value="outage">Outage</option>
                 <option value="device_offline">Device offline</option>
@@ -637,7 +1153,16 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
             </label>
             <label className="block text-sm">
               <span className="mb-1 block font-medium">Reason</span>
-              <Input value={recordReason} onChange={(e) => setRecordReason(e.target.value)} maxLength={1000} required />
+              <Input
+                className="min-h-[44px]"
+                value={recordReason}
+                onChange={(e) => {
+                  setRecordError('');
+                  setRecordReason(e.target.value);
+                }}
+                maxLength={1000}
+                required
+              />
             </label>
             {!recordSaving && !recordReady && (
               <p className="text-xs text-neutral-600">
@@ -647,8 +1172,8 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
               </p>
             )}
             <DialogFooter>
-              <Button type="button" variant="outline" disabled={recordSaving} onClick={() => setRecordTarget(null)}>Cancel</Button>
-              <Button type="submit" disabled={recordSaving || !recordReady}>Record work</Button>
+              <Button type="button" variant="outline" className="min-h-[44px] sm:min-h-9" disabled={recordSaving} onClick={() => setRecordTarget(null)}>Cancel</Button>
+              <Button type="submit" className="min-h-[44px] sm:min-h-9" disabled={recordSaving || !recordReady}>Record work</Button>
             </DialogFooter>
           </form>
         </DialogContent>
