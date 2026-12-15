@@ -12,6 +12,7 @@ import {
   clerkFrontendOrigin,
   contentSecurityPolicy,
   finalizeEmployeeDist,
+  finalizeStaffDist,
   hashedStaffAssets,
   main,
   posthogOrigins,
@@ -214,13 +215,16 @@ describe('employee site deploy files', () => {
     expect(rendered).not.toContain('{{');
   });
 
-  // Phone clock-in asks navigator.geolocation; a blanket geolocation=() makes the browser refuse
-  // it and every location-required clock-in comes back 409 location_refused.
-  const permissionsPolicy = (headers: string): string =>
-    headers.split('\n').map((line) => line.trim()).find((line) => line.startsWith('Permissions-Policy:')) ?? '';
+  // Phone clock-in and staff site-pin setup ("Use my current location") ask
+  // navigator.geolocation; a blanket geolocation=() makes the browser refuse
+  // it and breaks clock-in (409 location_refused) and site-pin capture.
+  const permissionsPolicies = (headers: string): string[] =>
+    headers.split('\n').map((line) => line.trim()).filter((line) => line.startsWith('Permissions-Policy:'));
 
   it('lets the employee site read its own location while the other powerful features stay denied', () => {
-    const policy = permissionsPolicy(read('deploy', 'employee', '_headers.template'));
+    const policies = permissionsPolicies(read('deploy', 'employee', '_headers.template'));
+    expect(policies).toHaveLength(1);
+    const [policy] = policies;
     expect(policy).toContain('geolocation=(self)');
     for (const feature of ['camera', 'microphone', 'payment', 'usb']) expect(policy).toContain(`${feature}=()`);
     expect(policy).not.toMatch(/geolocation=(\(\)|\*|\(\*\))/);
@@ -230,8 +234,18 @@ describe('employee site deploy files', () => {
     const dist = tempDir();
     writeFileSync(path.join(dist, 'index.html'), '<html></html>');
     finalizeEmployeeDist({ distDir: dist, deployDir, env });
-    const policy = permissionsPolicy(readFileSync(path.join(dist, '_headers'), 'utf8'));
-    expect(policy).toBe('Permissions-Policy: camera=(), microphone=(), geolocation=(self), payment=(), usb=()');
+    const policies = permissionsPolicies(readFileSync(path.join(dist, '_headers'), 'utf8'));
+    expect(policies).toEqual(['Permissions-Policy: camera=(), microphone=(), geolocation=(self), payment=(), usb=()']);
+  });
+
+  it('lets the staff site read its own location in both default and generated headers while other features stay denied', () => {
+    const expected = 'Permissions-Policy: camera=(), microphone=(), geolocation=(self), payment=(), usb=()';
+    expect(permissionsPolicies(read('public', '_headers'))).toEqual([expected]);
+
+    const dist = tempDir();
+    writeFileSync(path.join(dist, 'index.html'), '<html></html>');
+    finalizeStaffDist({ distDir: dist, env: {} });
+    expect(permissionsPolicies(readFileSync(path.join(dist, '_headers'), 'utf8'))).toEqual([expected]);
   });
 
   it('serves the versioned legal documents before the app shell rewrite', () => {
