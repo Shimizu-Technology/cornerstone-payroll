@@ -900,7 +900,7 @@ describe('UnifiedCheckPrintDialog', () => {
     renderDialog();
     expect((await screen.findByTestId('selected-printer')).textContent).toBe('Payroll Room Printer');
     expect(screen.getByText('Payroll Room Printer', { selector: 'strong' })).toBeTruthy();
-    expect(screen.getByRole('link', { name: /Check printing setup/ }).getAttribute('href')).toBe('/check-settings');
+    expect(screen.getByRole('link', { name: /Check printing setup/ }).getAttribute('href')).toBe('/check-settings?return_to=%2F');
     expect(screen.getByRole('button', { name: 'Change printer' })).toBeTruthy();
   });
 
@@ -1499,7 +1499,7 @@ describe('UnifiedCheckPrintDialog', () => {
     expect(within(manager).queryByRole('button', { name: /New profile|Create/ })).toBeNull();
     expect(within(manager).queryByLabelText('Profile name')).toBeNull();
     const link = within(manager).getByRole('link', { name: /Add or adjust a printer on the Check printing setup page/ });
-    expect(link.getAttribute('href')).toBe('/check-settings');
+    expect(link.getAttribute('href')).toBe('/check-settings?return_to=%2F');
 
     await user.click(link);
     expect(confirm).toHaveBeenCalledWith('Leave without saving the check-number changes?');
@@ -1604,5 +1604,135 @@ describe('UnifiedCheckPrintDialog', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(screen.getByText('Ben Cruz')).toBeTruthy());
     expect((screen.getByRole('checkbox', { name: 'Select check 4102' }) as HTMLInputElement).disabled).toBe(false);
+  });
+  describe('#1340 cold-user polish', () => {
+    it('keeps the header subtitle light on the dark header, so it reads at WCAG AA', async () => {
+      renderDialog();
+      const dialog = await screen.findByRole('dialog', { name: 'Print checks' });
+      const subtitle = within(dialog).getByText(/Generate and save an exact package/);
+      expect(subtitle.className).toContain('text-neutral-300');
+      // The shared default grey would win in the stylesheet, so it must not be there at all.
+      expect(subtitle.className).not.toContain('text-neutral-600');
+    });
+
+    it('names the check paper in plain words and suggests an unpadded starting number', async () => {
+      renderDialog();
+      const dialog = await screen.findByRole('dialog', { name: 'Print checks' });
+      expect(within(dialog).getByText('Bottom-of-page check paper')).toBeTruthy();
+      expect(within(dialog).queryByText('BOTTOM CHECK')).toBeNull();
+      expect((screen.getByRole('textbox', { name: 'Number checks starting from' }) as HTMLInputElement).placeholder).toBe('e.g. 1041');
+    });
+
+    it('says what happens to earlier packages when every check is already packaged, and in history', async () => {
+      const user = userEvent.setup();
+      apiMocks.printQueue.mockResolvedValue(threeChecks('prepared'));
+      apiMocks.printRuns.mockResolvedValue({ check_print_runs: [generatedRun] });
+      renderDialog();
+
+      await user.click(await screen.findByRole('button', { name: 'Create another package' }));
+      const note = screen.getByTestId('earlier-packages-note');
+      expect(note.textContent).toContain('Earlier packages stay in Saved package history.');
+      expect(note.textContent).toContain('Saving another package does not automatically make an earlier one Outdated.');
+      expect(note.textContent).toContain("Review the check numbers before printing so you don't print a check twice.");
+      const history = screen.getByText('Saved package history').closest('section')!;
+      expect(history.textContent).toContain('Saving another package does not automatically make an earlier one Outdated.');
+      expect(history.textContent).toContain("Review the check numbers before printing so you don't print a check twice.");
+    });
+
+    it('offers one Select all while every check is already packaged', async () => {
+      const user = userEvent.setup();
+      apiMocks.printQueue.mockResolvedValue(threeChecks('prepared'));
+      apiMocks.printRuns.mockResolvedValue({ check_print_runs: [generatedRun] });
+      renderDialog();
+
+      await user.click(await screen.findByRole('button', { name: 'Create another package' }));
+      expect(screen.getByRole('button', { name: 'Select all 3 checks' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /^Select all checks/ })).toBeNull();
+      expect(screen.getAllByRole('button', { name: /^Select all/ })).toHaveLength(1);
+
+      await user.click(screen.getByRole('button', { name: 'Select all 3 checks' }));
+      expect(screen.queryByRole('button', { name: 'Select all 3 checks' })).toBeNull();
+      expect(screen.getAllByRole('button', { name: /^Select all/ })).toHaveLength(1);
+    });
+
+    it('confirms Save check numbers in green, and the confirmation goes with the next edit', async () => {
+      const user = userEvent.setup();
+      apiMocks.updateCheckNumbers.mockResolvedValue({ updated_count: 1, check_print_queue: { ...queue, items: [{ ...queue.items[0], check_number: '5000' }] } });
+      renderDialog();
+
+      const field = await screen.findByRole('textbox', { name: 'Check number for Ada Trainer' });
+      await user.clear(field);
+      await user.type(field, '5000');
+      expect(screen.queryByText('Saved check numbers.')).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+
+      const saved = await screen.findByText('Saved check numbers.');
+      expect(saved.closest('[role="status"]')).toBeTruthy();
+      await user.type(screen.getByRole('textbox', { name: 'Check number for Ada Trainer' }), '1');
+      expect(screen.queryByText('Saved check numbers.')).toBeNull();
+    });
+
+    it('does not confirm a refused save', async () => {
+      const user = userEvent.setup();
+      apiMocks.updateCheckNumbers.mockRejectedValue(new Error('Check #5000 is already used'));
+      renderDialog();
+
+      const field = await screen.findByRole('textbox', { name: 'Check number for Ada Trainer' });
+      await user.clear(field);
+      await user.type(field, '5000');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      expect(await screen.findByText(/Not saved\./)).toBeTruthy();
+      expect(screen.queryByText('Saved check numbers.')).toBeNull();
+    });
+
+    it('gives Download its own busy state, so it never ends a preview load early', async () => {
+      const user = userEvent.setup();
+      const blob = new Blob(['%PDF-1.4'], { type: 'application/pdf' });
+      Object.defineProperty(blob, 'arrayBuffer', { value: async () => new Uint8Array([37, 80, 68, 70]).buffer });
+      const preview = deferred<{ blob: Blob; filename: string }>();
+      const download = deferred<{ blob: Blob; filename: string }>();
+      apiMocks.printRuns.mockResolvedValue({ check_print_runs: [generatedRun, { ...generatedRun, id: 41 }] });
+      apiMocks.printRunPdf.mockImplementation((id: number, disposition?: string) => {
+        if (disposition === 'attachment') return download.promise;
+        return id === 41 ? preview.promise : Promise.resolve({ blob, filename: 'checks.pdf' });
+      });
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+      renderDialog();
+
+      await user.click(await screen.findByRole('button', { name: /Package #41/ }));
+      const another = screen.getByRole('button', { name: 'Create another package' }) as HTMLButtonElement;
+      expect(another.disabled).toBe(true);
+      await user.click(screen.getByRole('button', { name: 'Download' }));
+      expect(screen.getByRole('button', { name: 'Preparing…' })).toBeTruthy();
+
+      await act(async () => { download.resolve({ blob, filename: 'checks.pdf' }); });
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Preparing…' })).toBeNull());
+      // The preview is still loading, so what it guards stays off.
+      expect(another.disabled).toBe(true);
+
+      await act(async () => { preview.resolve({ blob, filename: 'checks.pdf' }); });
+      await waitFor(() => expect(another.disabled).toBe(false));
+    });
+
+    it('sends Check printing setup a safe way back to this page', async () => {
+      render(
+        <MemoryRouter initialEntries={['/companies/7/pay-runs/9?tab=checks']}>
+          <UnifiedCheckPrintDialog open payPeriodId={9} onOpenChange={vi.fn()} onPackageGenerated={vi.fn()} />
+        </MemoryRouter>
+      );
+      const link = await screen.findByRole('link', { name: /Check printing setup/ });
+      expect(link.getAttribute('href')).toBe(`/check-settings?return_to=${encodeURIComponent('/companies/7/pay-runs/9?tab=checks')}`);
+    });
+
+    it('labels a saved printer note as a note in the printer chooser', async () => {
+      const user = userEvent.setup();
+      apiMocks.listPrinterProfiles.mockResolvedValue({ printer_profiles: [{ ...printerProfile, description: 'Load paper face down' }], selections: [], active_printer_profile_id: 8 });
+      renderDialog();
+
+      await user.click(await screen.findByRole('button', { name: 'Change printer' }));
+      const manager = await screen.findByRole('dialog', { name: 'Choose a printer' });
+      expect(within(manager).getByText('Load paper face down', { exact: false }).textContent).toBe('Note: Load paper face down');
+      expect(within(manager).getByText(/Printers lined up for bottom-of-page check paper/)).toBeTruthy();
+    });
   });
 });

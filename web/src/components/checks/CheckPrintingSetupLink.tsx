@@ -1,19 +1,40 @@
-import type { MouseEvent } from 'react';
-import { Link, useInRouterContext } from 'react-router';
+import type { MouseEvent, ReactNode } from 'react';
+import { Link, useInRouterContext, useLocation } from 'react-router';
 import { Printer } from 'lucide-react';
 import { useOptionalAuth } from '@/contexts/AuthContext';
+import { checkPrintingSetupPath } from '@/lib/routes';
 
 interface CheckPrintingSetupLinkProps {
   className?: string;
   /** Return false to stay on the page (for example, to keep unsaved check numbers). */
   onBeforeNavigate?: () => boolean;
+  /** Offer a way back to this page from Check printing setup. */
+  returnHere?: boolean;
+}
+
+interface SetupAnchorProps {
+  className: string;
+  returnHere: boolean;
+  onClick: (event: MouseEvent<HTMLAnchorElement>) => void;
+  children: ReactNode;
+}
+
+function RouterSetupAnchor({ className, returnHere, onClick, children }: SetupAnchorProps) {
+  const location = useLocation();
+  const to = checkPrintingSetupPath(returnHere ? `${location.pathname}${location.search}${location.hash}` : undefined);
+  return <Link to={to} onClick={onClick} className={className}>{children}</Link>;
+}
+
+function PlainSetupAnchor({ className, returnHere, onClick, children }: SetupAnchorProps) {
+  const href = checkPrintingSetupPath(returnHere ? `${window.location.pathname}${window.location.search}${window.location.hash}` : undefined);
+  return <a href={href} onClick={onClick} className={className}>{children}</a>;
 }
 
 /**
  * A plain, full-size way to reach Check printing setup from wherever checks
  * are printed. Hidden for people the page itself would turn away.
  */
-export function CheckPrintingSetupLink({ className = '', onBeforeNavigate }: CheckPrintingSetupLinkProps) {
+export function CheckPrintingSetupLink({ className = '', onBeforeNavigate, returnHere = false }: CheckPrintingSetupLinkProps) {
   const auth = useOptionalAuth();
   const inRouter = useInRouterContext();
   if (auth && !auth.hasCapability('use_printer_profiles')) return null;
@@ -34,6 +55,6 @@ export function CheckPrintingSetupLink({ className = '', onBeforeNavigate }: Che
   );
 
   return inRouter
-    ? <Link to="/check-settings" onClick={handleClick} className={linkClassName}>{content}</Link>
-    : <a href="/check-settings" onClick={handleClick} className={linkClassName}>{content}</a>;
+    ? <RouterSetupAnchor className={linkClassName} returnHere={returnHere} onClick={handleClick}>{content}</RouterSetupAnchor>
+    : <PlainSetupAnchor className={linkClassName} returnHere={returnHere} onClick={handleClick}>{content}</PlainSetupAnchor>;
 }

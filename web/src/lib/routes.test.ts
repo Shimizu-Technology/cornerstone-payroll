@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   aireAccountConnectionPath,
+  checkPrintingSetupPath,
   correctionRunPath,
   employeeEditPath,
   retirementSetupPath,
@@ -12,6 +13,7 @@ import {
   payrollGoLivePath,
   payRunPath,
   payRunsPath,
+  safeCheckPrintingReturnPath,
   safeInternalReturnPath,
 } from './routes';
 
@@ -117,5 +119,18 @@ describe('safeInternalReturnPath', (): void => {
   it('rejects an excessively nested return destination', (): void => {
     expect(safeInternalReturnPath(`/companies/12/pay-runs?return_to=${'a'.repeat(2048)}`, fallback))
       .toBe(fallback);
+  });
+});
+
+describe('checkPrintingSetupPath and safeCheckPrintingReturnPath', (): void => {
+  it('carries a safe way back to the page that opened it', (): void => {
+    expect(checkPrintingSetupPath('/companies/7/pay-runs/9?tab=checks')).toBe(`/check-settings?return_to=${encodeURIComponent('/companies/7/pay-runs/9?tab=checks')}`);
+    expect(safeCheckPrintingReturnPath('/companies/7/pay-runs/9?tab=checks')).toBe('/companies/7/pay-runs/9?tab=checks');
+    expect(safeCheckPrintingReturnPath('/check-settings-other')).toBe('/check-settings-other');
+  });
+
+  it.each([undefined, '', 'https://evil.example', '//evil.example', '/\\evil.example', '/check-settings', '/check-settings/', '/check-settings?return_to=%2F', '/check-settings#top', '/check-settings/sub'])('drops a missing, unsafe or self return path (%s)', (returnTo): void => {
+    expect(checkPrintingSetupPath(returnTo)).toBe('/check-settings');
+    expect(safeCheckPrintingReturnPath(returnTo)).toBe('');
   });
 });

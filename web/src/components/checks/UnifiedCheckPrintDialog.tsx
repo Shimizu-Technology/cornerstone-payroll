@@ -73,7 +73,7 @@ const STATUS_WORDS: Record<CheckPrintQueueItem['status'], string> = {
 
 type SourceFilter = 'all' | 'employee' | 'non_employee';
 type StatusFilter = 'all' | 'unprepared' | 'prepared';
-type BusyAction = 'preview' | 'download' | null;
+type BusyAction = 'preview' | null;
 
 function statusBadge(item: CheckPrintQueueItem): ReactElement {
   if (item.status === 'delivered') return <Badge variant="success">Delivered</Badge>;
@@ -127,6 +127,16 @@ function withPeriodHold(data: CheckPrintQueueResponse): CheckPrintQueueResponse 
 const heldReason = (item: CheckPrintQueueItem): string | null =>
   !item.eligible && item.disabled_reason && !SINGLE_CHECK_REASONS.has(item.disabled_reason) ? item.disabled_reason : null;
 
+// The paper each stock type prints on, in plain words.
+const STOCK_WORDS: Record<CheckPrintQueueResponse['meta']['check_stock_type'], string> = {
+  top_check: 'Top-of-page check paper',
+  bottom_check: 'Bottom-of-page check paper',
+  first_hawaiian_4up: 'First Hawaiian 4-up check paper',
+};
+
+// Earlier packages stay in history and are checked independently against current check details.
+const EARLIER_PACKAGES_WORDS = "Earlier packages stay in Saved package history. Saving another package does not automatically make an earlier one Outdated. Multiple packages may contain the same checks. Review the check numbers before printing so you don't print a check twice.";
+
 const PREPARED_OR_LATER: ReadonlyArray<CheckPrintQueueItem['status']> = ['prepared', 'printed', 'delivered', 'paid'];
 // A delivered or paid check is payment evidence; its number is not refilled.
 const NUMBER_LOCKED: ReadonlyArray<CheckPrintQueueItem['status']> = ['voided', 'delivered', 'paid'];
@@ -175,15 +185,20 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const [artifactVerified, setArtifactVerified] = useState(false);
   const [initialLoading, setInitialLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
+  // Download has its own busy state, so it never ends a preview load's.
+  const [downloading, setDownloading] = useState(false);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [draftNumbers, setDraftNumbersState] = useState<Record<string, string>>({});
   const [savingNumbers, setSavingNumbers] = useState(false);
   const [numberSaveError, setNumberSaveError] = useState<string | null>(null);
+  // Says the save worked, until the next edit.
+  const [numbersSaved, setNumbersSaved] = useState(false);
   const [fillStart, setFillStart] = useState('');
   const [fillError, setFillError] = useState<string | null>(null);
   // Any edit answers a refused save, so its message goes away.
   const setDraftNumbers = useCallback((next: Record<string, string> | ((current: Record<string, string>) => Record<string, string>)) => {
     setNumberSaveError(null);
+    setNumbersSaved(false);
     setDraftNumbersState(next);
   }, []);
   const previewRequestRef = useRef(0);
@@ -402,6 +417,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     setQueueLoad(null);
     setPackageRefreshing(false);
     setSelectionNotice(null);
+    setNumbersSaved(false);
     setArtifactVerified(false);
     setPreviewExpanded(false);
     revokePreview();
@@ -537,6 +553,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const previouslyPreparedCount = (queue?.items || []).filter((item) => item.eligible && !['unprinted', 'pending'].includes(item.status)).length;
   const unpreparedEligibleCount = (queue?.items || []).filter((item) => item.eligible && ['unprinted', 'pending'].includes(item.status)).length;
   const everythingPrepared = !run && !generationInProgress && unpreparedEligibleCount === 0 && previouslyPreparedCount > 0;
+  const everythingPreparedNotice = everythingPrepared && selected.size === 0;
   const selectedPreviouslyPreparedCount = selectedItems.filter((item) => !['unprinted', 'pending'].includes(item.status)).length;
   const packageTotal = run ? run.manifest.reduce((sum, item) => sum + Number(item.amount), 0) : selectedTotal;
   const packageRange = run && run.manifest.length > 0
@@ -634,6 +651,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     setSavingNumbers(true);
     setError(null);
     setNumberSaveError(null);
+    setNumbersSaved(false);
     let saved: Awaited<ReturnType<typeof checksApi.updateCheckNumbers>>;
     try {
       saved = await checksApi.updateCheckNumbers(payPeriodId, numberChanges.map((item) => ({
@@ -647,6 +665,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       return;
     }
     // Saved from here on; a failed refresh must not read as a failed save.
+    setNumbersSaved(true);
     previewRequestRef.current += 1;
     setRun(null);
     setGeneration(null);
@@ -714,6 +733,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     setSourceFilter('all');
     setStatusFilter('all');
     setSelectionNotice(null);
+    setNumbersSaved(false);
     setError(null);
     await loadCurrentChecks();
   }, [loadCurrentChecks, revokePreview, setError]);
@@ -881,8 +901,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   }, [open, printerSwitch]);
 
   const download = async (): Promise<void> => {
-    if (!run) return;
-    setBusyAction('download');
+    if (!run || downloading) return;
+    setDownloading(true);
     setError(null);
     try {
       const result = await checksApi.printRunPdf(run.id, 'attachment');
@@ -896,7 +916,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not download the check package.');
     } finally {
-      setBusyAction(null);
+      setDownloading(false);
     }
   };
 
@@ -916,7 +936,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                 <DialogTitle className="text-xl text-white">Print checks</DialogTitle>
                 <DialogDescription className="mt-1 max-w-3xl text-neutral-300">Generate and save an exact package. That prepares the selected checks; print the saved PDF when ready.</DialogDescription>
               </div>
-              {queue && <div className="hidden shrink-0 font-mono text-xs text-neutral-400 sm:block">{queue.meta.check_stock_type.replaceAll('_', ' ').toUpperCase()}</div>}
+              {queue && <div className="hidden shrink-0 text-xs font-medium text-neutral-300 sm:block">{STOCK_WORDS[queue.meta.check_stock_type] ?? 'Check paper'}</div>}
             </div>
           </DialogHeader>
 
@@ -955,7 +975,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                   </div>
                   <div role="group" aria-label="Choose checks" className="mb-4 flex flex-wrap gap-2">
                     {/* Disabled buttons take no pointer events, so the hover reason sits on a wrapper. */}
-                    <span className="inline-flex" title={selectAllHeld ? releaseHoldWords : undefined}><Button variant="outline" disabled={worksheetLocked || allSelectableItems.length === 0 || allSelectableSelected} aria-describedby={selectAllHeld ? 'check-print-hold-reason' : undefined} onClick={() => addToSelection(allSelectableItems)}>{filtersApplied ? 'Select all shown' : 'Select all checks'} ({visibleHeldCount > 0 ? `${allSelectableItems.length} of ${allSelectableItems.length + visibleHeldCount} can print` : allSelectableItems.length})</Button></span>
+                    {/* While every check is already packaged, the note below offers the one Select all. */}
+                    {!everythingPreparedNotice && <span className="inline-flex" title={selectAllHeld ? releaseHoldWords : undefined}><Button variant="outline" disabled={worksheetLocked || allSelectableItems.length === 0 || allSelectableSelected} aria-describedby={selectAllHeld ? 'check-print-hold-reason' : undefined} onClick={() => addToSelection(allSelectableItems)}>{filtersApplied ? 'Select all shown' : 'Select all checks'} ({visibleHeldCount > 0 ? `${allSelectableItems.length} of ${allSelectableItems.length + visibleHeldCount} can print` : allSelectableItems.length})</Button></span>}
                     {unpreparedSelectableItems.length > 0 && unpreparedSelectableItems.length < allSelectableItems.length && <Button variant="outline" disabled={worksheetLocked} onClick={() => addToSelection(unpreparedSelectableItems)}>Select not prepared ({unpreparedSelectableItems.length})</Button>}
                     <Button variant="ghost" disabled={worksheetLocked || selected.size === 0} onClick={() => setSelected(new Set())}>Clear selection</Button>
                   </div>
@@ -985,9 +1006,9 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                   )}
 
                   <p className="mb-3 text-sm text-neutral-600">Make sure each check number matches the paper in your printer. The saved package uses exactly the numbers shown here.</p>
-                  {everythingPrepared && selected.size === 0 && (
+                  {everythingPreparedNotice && (
                     <div className="mb-4 flex flex-col gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm leading-5 text-blue-950 sm:flex-row sm:items-center sm:justify-between">
-                      <p><span className="font-semibold">Every check here is already in a saved package.</span> To print them again, select all of them and save a new package.{filtersApplied ? ' This also shows every check again, so you can see what you are printing.' : ''}</p>
+                      <div><p><span className="font-semibold">Every check here is already in a saved package.</span> To print them again, select all of them and save a new package.{filtersApplied ? ' This also shows every check again, so you can see what you are printing.' : ''}</p><p className="mt-1" data-testid="earlier-packages-note">{EARLIER_PACKAGES_WORDS}</p></div>
                       {/* Selecting everything clears the filters, so no selected check is hidden from the list or the number fill. */}
                       <Button className="shrink-0" disabled={worksheetLocked} onClick={() => { setSourceFilter('all'); setStatusFilter('all'); addToSelection((queue?.items || []).filter((item) => item.eligible)); }}>{previouslyPreparedCount === 1 ? (filtersApplied ? 'Show and select this check' : 'Select this check') : `${filtersApplied ? 'Show and select' : 'Select'} all ${previouslyPreparedCount} checks`}</Button>
                     </div>
@@ -997,7 +1018,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
                         <label className="block min-w-0 sm:w-56">
                           <span className="mb-1 flex items-center gap-1.5 text-sm font-semibold text-neutral-800"><ListOrdered aria-hidden="true" className="h-4 w-4" />Number checks starting from</span>
-                          <input type="text" inputMode="numeric" value={fillStart} onChange={(event) => { setFillStart(event.target.value); setFillError(null); }} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); fillNumbers(); } }} placeholder="e.g. 03127" aria-describedby="check-number-fill-help" aria-invalid={Boolean(fillError)} className={controlClassName('font-mono font-semibold')} disabled={savingNumbers || worksheetLocked} />
+                          <input type="text" inputMode="numeric" value={fillStart} onChange={(event) => { setFillStart(event.target.value); setFillError(null); }} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); fillNumbers(); } }} placeholder="e.g. 1041" aria-describedby="check-number-fill-help" aria-invalid={Boolean(fillError)} className={controlClassName('font-mono font-semibold')} disabled={savingNumbers || worksheetLocked} />
                         </label>
                         <Button variant="outline" onClick={fillNumbers} disabled={savingNumbers || worksheetLocked || !fillStart.trim() || fillTargets.length === 0}>Fill {fillTargets.length} number{fillTargets.length === 1 ? '' : 's'}</Button>
                       </div>
@@ -1006,7 +1027,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                       {fillError && <p role="alert" className="mt-1 text-sm font-medium text-red-700">{fillError}</p>}
                     </div>
                   )}
-                  {!run && previouslyPreparedCount > 0 && !(everythingPrepared && selected.size === 0) && (
+                  {!run && previouslyPreparedCount > 0 && !everythingPreparedNotice && (
                     <div className={`mb-4 rounded-xl border px-4 py-3 text-sm leading-5 ${selectedPreviouslyPreparedCount > 0 ? 'border-amber-300 bg-amber-50 text-amber-950' : 'border-neutral-200 bg-neutral-50 text-neutral-700'}`}>
                       {selectedPreviouslyPreparedCount > 0
                         ? `${selectedPreviouslyPreparedCount} selected check${selectedPreviouslyPreparedCount === 1 ? ' was' : 's were'} prepared before. Review the selection before generating another package.`
@@ -1021,6 +1042,12 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                       </div>
                       {numberSaveError && <p role="alert" className="mt-3 border-t border-red-200 pt-3 text-sm leading-5 text-red-900"><span className="font-semibold">Not saved.</span> {numberSaveError}. {Object.keys(savedNumberFieldErrors).length > 0 ? 'Change the number marked in red, then save again.' : 'Nothing was changed. Fix the numbers, then save again.'}</p>}
                     </div>
+                  )}
+                  {numbersSaved && !hasUnsavedNumbers && (
+                    <p role="status" className="mb-4 flex items-start gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm leading-5 text-emerald-950">
+                      <CheckCircle2 aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+                      <span><span className="font-semibold">Saved check numbers.</span> The checks now use the numbers shown, and a new package will print them.</span>
+                    </p>
                   )}
 
                   <div className="min-w-0 overflow-hidden rounded-2xl border border-neutral-200">
@@ -1100,7 +1127,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                         {!queue?.meta.printer_profile && <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">Choose a printer before you save the package. To add one, use Check printing setup below.</p>}
                       </>
                     )}
-                    <CheckPrintingSetupLink className="mt-3 w-full" onBeforeNavigate={confirmLeaveWithNumbers} />
+                    <CheckPrintingSetupLink className="mt-3 w-full" onBeforeNavigate={confirmLeaveWithNumbers} returnHere />
                   </section>
 
                   <section className="rounded-2xl border border-neutral-200 bg-white p-4">
@@ -1118,7 +1145,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                       </div>
                       {open && previewBlob ? <div><div className="flex justify-end border-b border-neutral-100 p-2"><Button size="sm" variant="secondary" onClick={() => setPreviewExpanded(true)} className="gap-1.5 max-sm:min-h-[44px]"><Maximize2 className="h-3.5 w-3.5" /> Enlarge</Button></div><PdfDocumentView blob={previewBlob} className="h-96 flex-none" /></div> : <div><PdfPreviewPlaceholder loading={busyAction === 'preview'} />{busyAction !== 'preview' && <div className="border-b border-neutral-100 p-3 text-center"><Button size="sm" variant="outline" onClick={() => void loadPreview(run)}>Retry preview</Button></div>}</div>}
                       <div className="border-t border-blue-100 bg-blue-50 px-4 py-3 text-xs leading-5 text-blue-950"><span className="font-semibold">Printer setup:</span> Open the original saved PDF to print. Letter paper, Actual Size / 100% scale, headers and footers off. Never use Fit or Shrink. Download it if your browser cannot open the PDF.</div>
-                      <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-2"><Button onClick={print} disabled={!previewUrl || !artifactVerified || !['prepared', 'confirmed'].includes(run.confirmation_state)}>Open saved PDF to print</Button><Button variant="outline" loading={busyAction === 'download'} loadingLabel="Preparing…" onClick={() => void download()}>Download</Button></div>
+                      <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-2"><Button onClick={print} disabled={!previewUrl || !artifactVerified || !['prepared', 'confirmed'].includes(run.confirmation_state)}>Open saved PDF to print</Button><Button variant="outline" loading={downloading} loadingLabel="Preparing…" onClick={() => void download()}>Download</Button></div>
                       {['prepared', 'confirmed'].includes(run.confirmation_state) && (
                         <div className="border-t border-neutral-100 px-4 py-4 text-sm">
                           <p className="font-semibold text-neutral-950">What to do next</p>
@@ -1140,7 +1167,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
 
                   {runs.length > 0 && (
                     <section className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
-                      <div className="border-b border-neutral-100 px-4 py-3"><div className="flex items-center gap-2 text-sm font-semibold text-neutral-900"><Clock3 className="h-4 w-4" />Saved package history</div><p className="mt-1 text-xs text-neutral-500">Every package is retained as an immutable payroll record.</p></div>
+                      <div className="border-b border-neutral-100 px-4 py-3"><div className="flex items-center gap-2 text-sm font-semibold text-neutral-900"><Clock3 className="h-4 w-4" />Saved package history</div><p className="mt-1 text-xs leading-5 text-neutral-600">Every package is kept as a payroll record that can't be changed. {EARLIER_PACKAGES_WORDS}</p></div>
                       <div className="divide-y divide-neutral-100">{runs.map((savedRun) => <button key={savedRun.id} type="button" onClick={() => requestOpenSavedRun(savedRun)} disabled={packageBusy || savingNumbers || printerBusy} className={`flex w-full items-center justify-between gap-2 px-4 py-4 text-left transition-colors hover:bg-neutral-50 ${run?.id === savedRun.id ? 'bg-blue-50' : ''}`}><span><span className="block text-sm font-semibold text-neutral-900">Package #{savedRun.id} · {savedRun.selected_count} checks</span><span className="mt-1 block text-xs text-neutral-600">{formatGuamDateTime(savedRun.generated_at)}</span></span>{packageBadge(savedRun)}</button>)}</div>
                     </section>
                   )}
@@ -1165,11 +1192,11 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       {/* Mounted only while open: closing releases Escape and focus at once, and each opening is a new form. */}
       {queue && profileManagerOpen && <PrinterProfileManagerDialog open stockType={queue.meta.check_stock_type} profiles={compatibleProfiles} selectedProfileId={queue.meta.printer_profile?.id ?? null} busy={editingLocked || printerWorking || savingNumbers || queueLoading} onOpenChange={setProfileManagerOpen} onSelected={(profile) => void runPrinterSwitch({ kind: 'select', profile })} onBeforeNavigate={confirmLeaveWithNumbers} />}
 
-      <Dialog open={previewExpanded && Boolean(previewUrl)} onOpenChange={setPreviewExpanded} dismissOnEscape={busyAction !== 'download'}>
+      <Dialog open={previewExpanded && Boolean(previewUrl)} onOpenChange={setPreviewExpanded} dismissOnEscape={!downloading}>
         <DialogContent className="dialog-wide flex h-[94dvh] max-h-[94dvh] flex-col overflow-hidden p-0">
           <DialogHeader className="border-b border-neutral-800 bg-neutral-950 px-6 py-4 text-white"><div className="flex items-center justify-between gap-6 pr-8"><div className="min-w-0"><DialogTitle className="text-lg text-white">Inspect package #{run?.id}</DialogTitle><DialogDescription className="mt-1 flex items-center gap-1.5 text-neutral-300"><ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />Saved package verified · Print this PDF when ready.</DialogDescription></div><div className="hidden shrink-0 items-center gap-2 text-xs text-neutral-400 sm:flex"><CheckCircle2 className="h-4 w-4 text-emerald-400" />{run?.selected_count} CHECK{run?.selected_count === 1 ? '' : 'S'}</div></div></DialogHeader>
           {open && previewBlob && <PdfDocumentView blob={previewBlob} />}
-          <DialogFooter className="border-t border-neutral-200 bg-white px-6 py-4"><Button variant="outline" onClick={() => setPreviewExpanded(false)}>Return to package</Button><Button variant="outline" onClick={print} disabled={!previewUrl || !artifactVerified || !run || !['prepared', 'confirmed'].includes(run.confirmation_state)} className="gap-2"><Printer className="h-4 w-4" />Open saved PDF to print</Button><Button variant="outline" loading={busyAction === 'download'} loadingLabel="Preparing…" onClick={() => void download()} className="gap-2"><Download className="h-4 w-4" />Download</Button></DialogFooter>
+          <DialogFooter className="border-t border-neutral-200 bg-white px-6 py-4"><Button variant="outline" onClick={() => setPreviewExpanded(false)}>Return to package</Button><Button variant="outline" onClick={print} disabled={!previewUrl || !artifactVerified || !run || !['prepared', 'confirmed'].includes(run.confirmation_state)} className="gap-2"><Printer className="h-4 w-4" />Open saved PDF to print</Button><Button variant="outline" loading={downloading} loadingLabel="Preparing…" onClick={() => void download()} className="gap-2"><Download className="h-4 w-4" />Download</Button></DialogFooter>
         </DialogContent>
       </Dialog>
     </>

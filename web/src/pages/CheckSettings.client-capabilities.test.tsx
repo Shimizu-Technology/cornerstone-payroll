@@ -169,6 +169,17 @@ describe('selected client check controls', () => {
       expect(screen.queryByPlaceholderText('e.g., Office HP LaserJet')).toBeNull();
     });
 
+    it('does not call a same-name printer with a different calibration saved', async () => {
+      mocks.profiles.mockResolvedValueOnce({ printer_profiles: [], selections: [] }).mockResolvedValue({ printer_profiles: [{ ...saved, check_offset_x: 0.25 }], selections: [] });
+      mocks.create.mockRejectedValue(Object.assign(new Error('No answer'), { status: 0 }));
+      await saveNewPrinter();
+
+      expect(await screen.findByText(/A printer with this name already exists; check its settings\./)).toBeTruthy();
+      expect(screen.queryByText(/is saved in Your printers/)).toBeNull();
+      expect((screen.getByPlaceholderText('e.g., Office HP LaserJet') as HTMLInputElement).value).toBe('Office HP');
+      expect(mocks.create).toHaveBeenCalledOnce();
+    });
+
     it('shows a refusal as it is, without reading the list for it', async () => {
       mocks.create.mockRejectedValue(Object.assign(new Error('Name has already been taken'), { status: 422 }));
       await saveNewPrinter();
@@ -176,5 +187,93 @@ describe('selected client check controls', () => {
       expect(await screen.findByText('Name has already been taken')).toBeTruthy();
       expect(mocks.profiles).toHaveBeenCalledOnce();
     });
+
+    it('rejects invalid offset input before sending a request and leaves Save Profile enabled', async () => {
+      const user = userEvent.setup();
+      mocks.profiles.mockResolvedValue({ printer_profiles: [saved], selections: [] });
+      render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+      const xInput = await screen.findByLabelText('X Offset (inches)');
+      await user.clear(xInput);
+      await user.type(xInput, 'not-a-number');
+      await user.click(screen.getByRole('button', { name: '+ Save Current as Profile' }));
+      await user.type(screen.getByPlaceholderText('e.g., Office HP LaserJet'), 'Office HP');
+      const saveButton = screen.getByRole('button', { name: 'Save Profile' }) as HTMLButtonElement;
+      await user.click(saveButton);
+
+      expect(await screen.findByText('X and Y offsets must be numbers.')).toBeTruthy();
+      expect(mocks.create).not.toHaveBeenCalled();
+      expect(mocks.profiles).toHaveBeenCalledOnce();
+      expect(saveButton.disabled).toBe(false);
+    });
+
+    it('rounds calibration offsets with decimal half-away-from-zero when checking an unanswered save', async () => {
+      const user = userEvent.setup();
+      // 0.1235 rounds to 0.124 in Postgres numeric(5,3), so it must NOT match an existing 0.123 profile.
+      mocks.profiles
+        .mockResolvedValueOnce({ printer_profiles: [], selections: [] })
+        .mockResolvedValue({ printer_profiles: [{ ...saved, check_offset_x: 0.123 }], selections: [] });
+      mocks.create.mockRejectedValue(Object.assign(new Error('No answer'), { status: 0 }));
+      render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+      const xInput = await screen.findByLabelText('X Offset (inches)');
+      await user.clear(xInput);
+      await user.type(xInput, '0.1235');
+      await user.click(screen.getByRole('button', { name: '+ Save Current as Profile' }));
+      await user.type(screen.getByPlaceholderText('e.g., Office HP LaserJet'), 'Office HP');
+      await user.click(screen.getByRole('button', { name: 'Save Profile' }));
+
+      expect(await screen.findByText(/A printer with this name already exists; check its settings\./)).toBeTruthy();
+      expect(screen.queryByText(/is saved in Your printers/)).toBeNull();
+    });
+
+    it('matches a saved profile when decimal rounding and negative-zero normalization agree', async () => {
+      const user = userEvent.setup();
+      // 0.1235 -> 0.124 and -0.0001 -> 0.000 (never -0.000).
+      mocks.profiles
+        .mockResolvedValueOnce({ printer_profiles: [], selections: [] })
+        .mockResolvedValue({ printer_profiles: [{ ...saved, check_offset_x: 0.124, check_offset_y: 0 }], selections: [] });
+      mocks.create.mockRejectedValue(Object.assign(new Error('No answer'), { status: 0 }));
+      render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+      const xInput = await screen.findByLabelText('X Offset (inches)');
+      const yInput = screen.getByLabelText('Y Offset (inches)');
+      await user.clear(xInput);
+      await user.type(xInput, '0.1235');
+      await user.clear(yInput);
+      await user.type(yInput, '-0.0001');
+      await user.click(screen.getByRole('button', { name: '+ Save Current as Profile' }));
+      await user.type(screen.getByPlaceholderText('e.g., Office HP LaserJet'), 'Office HP');
+      await user.click(screen.getByRole('button', { name: 'Save Profile' }));
+
+      expect(await screen.findByText('We didn\'t get an answer, but “Office HP” is saved in Your printers. Choose Use This Profile on it to start using it.')).toBeTruthy();
+    });
+  });
+});
+describe('#1340 cold-user polish', () => {
+  it('offers Back to pay period when Print checks sent a safe return path', async () => {
+    render(<MemoryRouter initialEntries={[`/check-settings?return_to=${encodeURIComponent('/companies/7/pay-runs/9?tab=checks')}`]}><CheckSettingsPage /></MemoryRouter>);
+    const back = await screen.findByRole('link', { name: 'Back to pay period' });
+    expect(back.getAttribute('href')).toBe('/companies/7/pay-runs/9?tab=checks');
+  });
+
+  it.each(['https://evil.example/phish', '//evil.example/phish', '/\\evil.example', 'javascript:alert(1)', '/..//evil.example', '/check-settings', '/check-settings/', '/check-settings?company_id=1', '/check-settings#top'])('ignores an unsafe or self return path (%s)', async (returnTo) => {
+    render(<MemoryRouter initialEntries={[`/check-settings?return_to=${encodeURIComponent(returnTo)}`]}><CheckSettingsPage /></MemoryRouter>);
+    await screen.findByText('Your printer for this stock');
+    expect(screen.queryByRole('link', { name: 'Back to pay period' })).toBeNull();
+  });
+
+  it('has no Back link when opened on its own', async () => {
+    render(<MemoryRouter initialEntries={['/check-settings']}><CheckSettingsPage /></MemoryRouter>);
+    await screen.findByText('Your printer for this stock');
+    expect(screen.queryByRole('link', { name: 'Back to pay period' })).toBeNull();
+  });
+
+  it('labels a saved printer note as a note and names the paper in plain words with readable contrast', async () => {
+    const profile = { id: 9, name: 'Example printer', description: 'Load paper face down', check_stock_type: 'top_check', check_offset_x: 0, check_offset_y: 0, check_layout_config: {}, lock_version: 0 };
+    mocks.profiles.mockResolvedValue({ printer_profiles: [profile], selections: [] });
+    render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+    const note = await screen.findByText('Load paper face down', { exact: false });
+    expect(note.textContent).toBe('Note: Load paper face down');
+    const stockLine = screen.getByText(/Stock: Top-of-page check/);
+    expect(stockLine.className).toContain('text-gray-600');
+    expect(stockLine.className).not.toContain('text-gray-400');
   });
 });

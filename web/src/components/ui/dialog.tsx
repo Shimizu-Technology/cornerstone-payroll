@@ -448,13 +448,36 @@ export function DialogTitle({
   );
 }
 
+// Base Tailwind text-color classes (e.g. text-neutral-300, text-white/80, text-[#fff], !text-rose-100).
+// Sizes (text-sm), alignment (text-left), opacity-only (text-opacity-50) and responsive variants (sm:text-*) don't count.
+const NAMED_TEXT_COLOR = /^(white|black|inherit|current|transparent)(\/(\d+|\[[^\]]+\]))?$/;
+const SHADED_TEXT_COLOR = /^(?!opacity-)[a-z]+-\d{2,3}(\/(\d+|\[[^\]]+\]))?$/;
+const ARBITRARY_TEXT_COLOR = /^\[(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla|oklch|oklab|hwb|lab|lch|color-mix)\([^)]+\)|color:[^\]]+)\](\/(\d+|\[[^\]]+\]))?$/;
+
+function hasBaseTextColor(className?: string): boolean {
+  if (!className) return false;
+  return className.trim().split(/\s+/).some((rawToken) => {
+    if (!rawToken) return false;
+    // Variant-prefixed classes (e.g. sm:text-neutral-300) only apply inside the variant,
+    // so keep the base default color outside it.
+    if (rawToken.includes(':') && !rawToken.startsWith('text-[') && !rawToken.startsWith('!text-[')) return false;
+    const token = rawToken.startsWith('!') ? rawToken.slice(1) : rawToken;
+    if (!token.startsWith('text-')) return false;
+    const value = token.slice('text-'.length);
+    return NAMED_TEXT_COLOR.test(value) || SHADED_TEXT_COLOR.test(value) || ARBITRARY_TEXT_COLOR.test(value);
+  });
+}
+
 export function DialogDescription({
   className,
   ...props
 }: React.HTMLAttributes<HTMLParagraphElement>) {
+  // cn doesn't merge conflicting classes, and the stylesheet would let the
+  // default grey win over a lighter color on a dark header. A caller's base
+  // color replaces the default instead.
   return (
     <p
-      className={cn('text-sm text-neutral-600', className)}
+      className={cn('text-sm', !hasBaseTextColor(className) && 'text-neutral-600', className)}
       {...props}
     />
   );
