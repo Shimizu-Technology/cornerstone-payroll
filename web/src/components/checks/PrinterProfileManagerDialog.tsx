@@ -5,8 +5,9 @@ import { Link } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { printerProfilesApi, type PrinterProfile } from '@/services/api';
+import type { PrinterProfile } from '@/services/api';
 import type { CheckStockType } from '@/types';
+import { PrinterCreatedButNotSelectedError } from './printerChangeErrors';
 
 interface PrinterProfileManagerDialogProps {
   open: boolean;
@@ -17,7 +18,10 @@ interface PrinterProfileManagerDialogProps {
   selectionPending?: boolean;
   onOpenChange: (open: boolean) => void;
   onSelected: (profile: PrinterProfile) => Promise<void>;
-  onCreated: (profile: PrinterProfile) => Promise<void>;
+  /** Creates the printer and chooses it, as one printer change. */
+  onCreate: (profile: Partial<PrinterProfile>) => Promise<void>;
+  /** Return false to stay (for example, to keep unsaved check numbers). */
+  onBeforeNavigate?: () => boolean;
 }
 
 function stockLabel(stockType: CheckStockType): string {
@@ -33,7 +37,8 @@ export function PrinterProfileManagerDialog({
   selectionPending = false,
   onOpenChange,
   onSelected,
-  onCreated,
+  onCreate,
+  onBeforeNavigate,
 }: PrinterProfileManagerDialogProps) {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
@@ -79,7 +84,7 @@ export function PrinterProfileManagerDialog({
     setSaving(true);
     setError(null);
     try {
-      const response = await printerProfilesApi.create({
+      await onCreate({
         name: name.trim(),
         description: description.trim() || null,
         check_stock_type: stockType,
@@ -88,23 +93,22 @@ export function PrinterProfileManagerDialog({
       });
       resetForm();
       setCreating(false);
-      try {
-        await onCreated(response.printer_profile);
-        onOpenChange(false);
-      } catch (selectError) {
-        setError(selectError instanceof Error
-          ? `The profile was created but could not be selected. Choose “Use profile” to retry. ${selectError.message}`
-          : 'The profile was created but could not be selected. Choose “Use profile” to retry.');
-      }
+      onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create the printer profile.');
+      if (err instanceof PrinterCreatedButNotSelectedError) {
+        resetForm();
+        setCreating(false);
+        setError(`The profile was created but could not be selected. Choose “Use profile” to retry. ${err.message}`.trim());
+      } else {
+        setError(err instanceof Error ? err.message : 'Could not create the printer profile.');
+      }
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} dismissOnEscape={!saving && busyProfileId === null}>
+    <Dialog open={open} onOpenChange={(nextOpen) => { if (nextOpen || (!saving && busyProfileId === null)) onOpenChange(nextOpen); }} dismissOnEscape={!saving && busyProfileId === null}>
       <DialogContent className="dialog-wide dialog-center-mobile flex w-full max-h-[calc(100dvh-2rem)] max-w-3xl flex-col overflow-hidden p-0 sm:max-h-[94dvh]" style={{ marginInline: 'auto' }}>
         <DialogHeader className="shrink-0 border-b border-slate-200 bg-slate-950 px-4 py-4 text-white sm:px-6 sm:py-5">
           <DialogTitle className="text-xl text-white">Printer profiles</DialogTitle>
@@ -155,7 +159,7 @@ export function PrinterProfileManagerDialog({
                 </div>
               )}
             </div>
-            <Link to="/check-settings" className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 hover:underline">
+            <Link to="/check-settings" onClick={(event) => { if (onBeforeNavigate && !onBeforeNavigate()) event.preventDefault(); }} className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 hover:underline">
               Open printer calibration and profile library <ExternalLink className="h-3.5 w-3.5" />
             </Link>
           </section>
@@ -172,7 +176,7 @@ export function PrinterProfileManagerDialog({
                 <Input label="Vertical offset" type="number" step="0.001" min="-2" max="2" value={offsetY} onChange={(event) => setOffsetY(event.target.value)} disabled={!creating || saving} />
               </div>
               <p className="text-xs text-slate-500">Offsets are measured in inches. You can manage profiles you create and copy a teammate’s profile when you need your own calibration.</p>
-              <Button className="w-full" loading={saving} loadingLabel="Creating and selecting…" disabled={!creating || !name.trim() || selectionPending} onClick={() => void createProfile()}>
+              <Button className="w-full" loading={saving} loadingLabel="Creating and selecting…" disabled={!creating || !name.trim() || selectionPending || busyProfileId !== null} onClick={() => void createProfile()}>
                 Create and use profile
               </Button>
             </div>

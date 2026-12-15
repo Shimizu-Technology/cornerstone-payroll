@@ -1381,7 +1381,7 @@ export function CheckSettingsPage() {
               <li>Select <strong>Print checks</strong>, check the numbers against your paper (use <strong>Number checks starting from</strong> to fill them in order), and save a package. The checks are then marked prepared.</li>
               <li>Load your check paper, open the saved PDF, print it at actual size, and look over the checks.</li>
               <li>After each check is handed over, choose <strong>Record Issued</strong> for it on the Checks tab.</li>
-              <li>If you need another copy, open <strong>Print checks</strong>, choose <strong>Select all checks</strong>, and save another package.</li>
+              <li>If you need another copy, open <strong>Print checks</strong>, choose <strong>Create another package</strong>, then <strong>Select all checks</strong>, and save the new package.</li>
               <li>If a check is damaged, use <strong>Reissue</strong> to preserve the old record and assign a new number.</li>
               <li>If a check must be cancelled, use <strong>Void</strong> with a written reason.</li>
             </ol>

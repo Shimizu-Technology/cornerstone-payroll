@@ -920,4 +920,165 @@ describe('UnifiedCheckPrintDialog', () => {
     expect((screen.getByRole('textbox', { name: 'Check number for Ada Trainer' }) as HTMLInputElement).value).toBe('4200');
   });
 
+  it('keeps Generate off while a printer change saves, even after opening and leaving a saved package', async () => {
+    const user = userEvent.setup();
+    const officePrinter = { ...printerProfile, id: 9, name: 'Office Printer' };
+    apiMocks.listPrinterProfiles.mockResolvedValue({ printer_profiles: [printerProfile, officePrinter], selections: [], active_printer_profile_id: 8 });
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun] });
+    let finishPrinter!: () => void;
+    apiMocks.selectPrinterProfile.mockReturnValue(new Promise((resolve) => { finishPrinter = () => resolve({ selection: { id: 9 } }); }));
+    renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Create another package' }));
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Printer profile' }), '9');
+    await user.click(screen.getByRole('button', { name: /Package #42/ }));
+    await user.click(await screen.findByRole('button', { name: 'Create another package' }));
+
+    const generateButton = await screen.findByRole('button', { name: 'Generate and save package' }) as HTMLButtonElement;
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Select check 4101' }) as HTMLInputElement).toHaveProperty('checked', true));
+    expect(generateButton.disabled).toBe(true);
+    await user.click(generateButton);
+    expect(apiMocks.createPrintGeneration).not.toHaveBeenCalled();
+
+    await act(async () => { finishPrinter(); });
+    await waitFor(() => expect(generateButton.disabled).toBe(false));
+  });
+
+  it('holds Generate during printer creation across closing and reopening, and never selects a printer created by the old window', async () => {
+    const user = userEvent.setup();
+    const createdProfile = { ...printerProfile, id: 19, name: 'Front Office Printer', lock_version: 0 };
+    let finishCreate!: () => void;
+    apiMocks.createPrinterProfile.mockReturnValue(new Promise((resolve) => { finishCreate = () => resolve({ printer_profile: createdProfile }); }));
+    const view = renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Change or add a printer' }));
+    await user.click(screen.getByRole('button', { name: 'New profile' }));
+    await user.type(screen.getByLabelText('Profile name'), 'Front Office Printer');
+    await user.click(screen.getByRole('button', { name: 'Create and use profile' }));
+    expect((screen.getByRole('button', { name: 'Generate and save package' }) as HTMLButtonElement).disabled).toBe(true);
+
+    view.rerender(<MemoryRouter><UnifiedCheckPrintDialog open={false} payPeriodId={9} onOpenChange={vi.fn()} onPackageGenerated={vi.fn()} /></MemoryRouter>);
+    view.rerender(<MemoryRouter><UnifiedCheckPrintDialog open payPeriodId={9} onOpenChange={vi.fn()} onPackageGenerated={vi.fn()} /></MemoryRouter>);
+    const generateButton = await screen.findByRole('button', { name: 'Generate and save package' }) as HTMLButtonElement;
+    expect(screen.queryByRole('dialog', { name: 'Printer profiles' })).toBeNull();
+    expect(generateButton.disabled).toBe(true);
+
+    await act(async () => { finishCreate(); });
+    await waitFor(() => expect(generateButton.disabled).toBe(false));
+    expect(apiMocks.selectPrinterProfile).not.toHaveBeenCalled();
+    expect(screen.getByTestId('selected-printer').textContent).toBe('Payroll Room Printer');
+  });
+
+  it('keeps every selected check after saving filled numbers, so the package has all of them', async () => {
+    const user = userEvent.setup();
+    apiMocks.printQueue.mockResolvedValue(threeChecks('prepared'));
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun] });
+    const renumbered = threeChecks('unprinted');
+    renumbered.items = renumbered.items.map((item, index) => ({ ...item, check_number: `0312${7 + index}` }));
+    apiMocks.updateCheckNumbers.mockResolvedValue({ updated_count: 3, check_print_queue: renumbered });
+    renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Create another package' }));
+    await user.click(screen.getByRole('button', { name: 'Select all 3 checks' }));
+    await user.type(screen.getByRole('textbox', { name: 'Number checks starting from' }), '03127');
+    await user.click(screen.getByRole('button', { name: 'Fill 3 numbers' }));
+    await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save check numbers' })).toBeNull());
+
+    await user.click(screen.getByRole('button', { name: 'Generate and save package' }));
+    expect(apiMocks.createPrintGeneration).toHaveBeenCalledWith(9, expect.objectContaining({ payrollItemIds: [7, 10], nonEmployeeCheckIds: [11] }));
+  });
+
+  it('ignores a printer list from a closed window that arrives late', async () => {
+    const user = userEvent.setup();
+    const stalePrinter = { ...printerProfile, id: 30, name: 'Stale Printer' };
+    let finishRetry!: (ok: boolean) => void;
+    apiMocks.listPrinterProfiles
+      .mockRejectedValueOnce(new Error('Printers unavailable'))
+      .mockReturnValueOnce(new Promise((resolve, reject) => {
+        finishRetry = (ok) => ok
+          ? resolve({ printer_profiles: [printerProfile, stalePrinter], selections: [], active_printer_profile_id: 8 })
+          : reject(new Error('Old window failed'));
+      }));
+    const view = renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Retry printer profiles' }));
+    view.rerender(<MemoryRouter><UnifiedCheckPrintDialog open={false} payPeriodId={9} onOpenChange={vi.fn()} onPackageGenerated={vi.fn()} /></MemoryRouter>);
+    view.rerender(<MemoryRouter><UnifiedCheckPrintDialog open payPeriodId={9} onOpenChange={vi.fn()} onPackageGenerated={vi.fn()} /></MemoryRouter>);
+    const printers = await screen.findByRole('combobox', { name: 'Printer profile' });
+    await waitFor(() => expect(within(printers).getAllByRole('option').map((option) => option.textContent)).toContain('Payroll Room Printer'));
+
+    await act(async () => { finishRetry(true); });
+    expect(within(printers).queryByRole('option', { name: 'Stale Printer' })).toBeNull();
+  });
+
+  it('ignores a failed printer list from a closed window', async () => {
+    const user = userEvent.setup();
+    let failRetry!: () => void;
+    apiMocks.listPrinterProfiles
+      .mockRejectedValueOnce(new Error('Printers unavailable'))
+      .mockReturnValueOnce(new Promise((_resolve, reject) => { failRetry = () => reject(new Error('Old window failed')); }));
+    const view = renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Retry printer profiles' }));
+    view.rerender(<MemoryRouter><UnifiedCheckPrintDialog open={false} payPeriodId={9} onOpenChange={vi.fn()} onPackageGenerated={vi.fn()} /></MemoryRouter>);
+    view.rerender(<MemoryRouter><UnifiedCheckPrintDialog open payPeriodId={9} onOpenChange={vi.fn()} onPackageGenerated={vi.fn()} /></MemoryRouter>);
+    await screen.findByRole('combobox', { name: 'Printer profile' });
+
+    await act(async () => { failRetry(); });
+    expect(screen.queryByText('Old window failed')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry printer profiles' })).toBeNull();
+  });
+
+  it('leaves printed non-employee checks out of the number fill and says why', async () => {
+    const user = userEvent.setup();
+    const mixed = threeChecks('unprinted');
+    mixed.items[2] = { ...mixed.items[2], status: 'printed', print_count: 1 };
+    apiMocks.printQueue.mockResolvedValue(mixed);
+    apiMocks.updateCheckNumbers.mockResolvedValue({ updated_count: 2, check_print_queue: mixed });
+    renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Clear selection' }));
+    await user.type(screen.getByRole('textbox', { name: 'Number checks starting from' }), '03127');
+    expect(screen.getByText('Leaves out 1 non-employee check that was already printed. A printed non-employee check keeps its number.')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Fill 2 numbers' }));
+
+    expect((screen.getByRole('textbox', { name: 'Check number for Treasurer of Guam' }) as HTMLInputElement).value).toBe('4103');
+    await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+    expect(apiMocks.updateCheckNumbers).toHaveBeenCalledWith(9, [
+      { source_type: 'payroll_item', source_id: 7, check_number: '03127' },
+      { source_type: 'payroll_item', source_id: 10, check_number: '03128' },
+    ], expect.any(String));
+  });
+
+  it('shows every check when selecting all to reprint under a filter, so the selection and the number fill match', async () => {
+    const user = userEvent.setup();
+    apiMocks.printQueue.mockResolvedValue(threeChecks('prepared'));
+    apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun] });
+    renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Create another package' }));
+    await user.click(screen.getByRole('button', { name: 'Employees' }));
+    expect(screen.queryByText('Treasurer of Guam')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Show and select all 3 checks' }));
+
+    expect(screen.getByRole('textbox', { name: 'Check number for Treasurer of Guam' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Fill 3 numbers' })).toBeTruthy();
+    expect((screen.getByRole('checkbox', { name: 'Select check 4103' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('asks before leaving for the calibration library from the printer manager with unsaved check numbers', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    renderDialog();
+    const field = await screen.findByRole('textbox', { name: 'Check number for Ada Trainer' });
+    await user.clear(field);
+    await user.type(field, '4200');
+    await user.click(screen.getByRole('button', { name: 'Change or add a printer' }));
+    const manager = await screen.findByRole('dialog', { name: 'Printer profiles' });
+    await user.click(within(manager).getByRole('link', { name: /Open printer calibration and profile library/ }));
+
+    expect(confirm).toHaveBeenCalledWith('Leave without saving the check-number changes?');
+    expect((screen.getByRole('textbox', { name: 'Check number for Ada Trainer' }) as HTMLInputElement).value).toBe('4200');
+  });
 });

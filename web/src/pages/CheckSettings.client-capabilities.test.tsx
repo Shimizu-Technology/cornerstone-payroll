@@ -121,4 +121,9 @@ describe('selected client check controls', () => {
     expect(screen.queryByRole('button', { name: 'Save Client Check Settings' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Update Next Number' })).toBeNull();
   });
+  it('tells staff to start another package before selecting all checks for a reprint', async () => {
+    render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+    const step = (await screen.findByText(/If you need another copy/)).closest('li')!;
+    expect(step.textContent).toBe('If you need another copy, open Print checks, choose Create another package, then Select all checks, and save the new package.');
+  });
 });
