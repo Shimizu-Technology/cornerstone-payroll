@@ -533,6 +533,56 @@ RSpec.describe Timekeeping::Cutover::ActivationEvidencePacket do
       orphan_sim_time = rehearsal_proof.merge("simulated_clock_at_utc" => "2026-12-31T14:05:00Z")
       expect { build_packet(rehearsal_proof: orphan_sim_time) }
         .to raise_error(described_class::InvalidPacketError, /requires rehearsal_proof.clock_mode/)
+
+      # Reconciles simulated_clock_at_utc against scenario, phone, and kiosk work_date in Pacific/Guam
+      # 2027-01-01T14:05:00Z is 2027-01-02T00:05:00+10:00 (2027-01-02 in Guam), contradicting 2027-01-01 work dates
+      contradictory_sim = sim_packet.deep_dup
+      contradictory_sim["rehearsal_proof"]["simulated_clock_at_utc"] = "2027-01-01T14:05:00Z"
+      contradictory_sim["packet_sha256"] = described_class.compute_sha256(contradictory_sim.except("packet_sha256"))
+      expect { described_class.verify!(contradictory_sim) }
+        .to raise_error(described_class::InvalidPacketError) do |error|
+          expect(error.code).to eq("rehearsal_work_date_mismatch")
+        end
+
+      # Individual phone or kiosk work_date mismatch also fails closed when freshly sealed
+      mismatched_phone = sim_packet.deep_dup
+      mismatched_phone["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]["phone"]["work_date"] = "2027-01-02"
+      mismatched_phone["packet_sha256"] = described_class.compute_sha256(mismatched_phone.except("packet_sha256"))
+      expect { described_class.verify!(mismatched_phone) }
+        .to raise_error(described_class::InvalidPacketError) do |error|
+          expect(error.code).to eq("rehearsal_work_date_mismatch")
+        end
+
+      mismatched_kiosk = sim_packet.deep_dup
+      mismatched_kiosk["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]["kiosk"]["work_date"] = "2027-01-02"
+      mismatched_kiosk["packet_sha256"] = described_class.compute_sha256(mismatched_kiosk.except("packet_sha256"))
+      expect { described_class.verify!(mismatched_kiosk) }
+        .to raise_error(described_class::InvalidPacketError) do |error|
+          expect(error.code).to eq("rehearsal_work_date_mismatch")
+        end
+
+      # Out-of-range ISO-8601 UTC time components are refused on both simulated_clock_at_utc and recorded_at_utc
+      %w[
+        2027-01-01T25:00:00Z
+        2027-01-01T24:00:00Z
+        2027-01-01T12:60:00Z
+        2027-01-01T12:00:60Z
+        2027-02-30T00:00:00Z
+      ].each do |invalid_utc|
+        bad_sim_ts = rehearsal_proof.merge(
+          "clock_mode" => "simulated_boundary_clock",
+          "simulated_clock_at_utc" => invalid_utc
+        )
+        expect { build_packet(rehearsal_proof: bad_sim_ts) }
+          .to raise_error(described_class::InvalidPacketError) do |error|
+            expect(error.code).to eq("simulated_clock_at_utc_invalid")
+          end
+
+        expect { build_packet(recorded_at_utc: invalid_utc) }
+          .to raise_error(described_class::InvalidPacketError) do |error|
+            expect(error.code).to eq("recorded_at_utc_invalid")
+          end
+      end
     end
   end
 end

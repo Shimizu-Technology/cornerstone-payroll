@@ -145,7 +145,7 @@ module Timekeeping
       RELEASE_SHA_PATTERN = /\A[0-9a-f]{40}\z/
       SHA256_PATTERN = /\A[0-9a-f]{64}\z/
       ISO_DATE_PATTERN = /\A\d{4}-\d{2}-\d{2}\z/
-      UTC_TIMESTAMP_PATTERN = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\z/
+      UTC_TIMESTAMP_PATTERN = /\A(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?Z\z/
       OBLIGATION_ID_PATTERN = /\A(?:pay_period|payroll_item_check|non_employee_check|late_correction_disposition|late_hours_run):[1-9]\d{0,18}\z/
       PATH_ID_PATTERN = /\A(?:pay_period|payroll_item|payroll_item_check|non_employee_check|late_correction_disposition|late_hours_run):[1-9]\d{0,18}\z/
       DECIMAL_STRING_PATTERN = /\A-?\d+(?:\.\d+)?\z/
@@ -572,7 +572,7 @@ module Timekeeping
           require_boolean!(proof["passed"], "rehearsal_proof.passed")
           require_boolean!(proof["savepoint_rolled_back"], "rehearsal_proof.savepoint_rolled_back")
           require_enum!(proof["fence_mode"], FENCE_MODES, "rehearsal_proof.fence_mode")
-          validate_rehearsal_clock!(proof, effective_on: effective_on)
+          simulated_work_date = validate_rehearsal_clock!(proof, effective_on: effective_on)
 
           scenarios = proof["scenarios"]
           unless scenarios.is_a?(Hash)
@@ -580,7 +580,10 @@ module Timekeeping
           end
           require_exact_keys!(scenarios, REQUIRED_SCENARIO_KEYS, path: "rehearsal_proof.scenarios")
 
-          validate_phone_kiosk_scenario!(scenarios["phone_and_kiosk_boundary_acceptance"])
+          validate_phone_kiosk_scenario!(
+            scenarios["phone_and_kiosk_boundary_acceptance"],
+            simulated_work_date: simulated_work_date
+          )
           validate_retired_path_scenario!(scenarios["retired_external_path_refusal"])
           validate_delayed_event_scenario!(scenarios["delayed_external_event_recovery"])
           validate_duplicate_stale_scenario!(scenarios["duplicate_and_stale_request_fencing"])
@@ -609,12 +612,14 @@ module Timekeeping
               field: "rehearsal_proof.simulated_clock_at_utc",
               code: "simulated_clock_at_utc_invalid"
             )
-            if PayrollBusinessClock.date_for(parsed) < effective_on
+            simulated_date = PayrollBusinessClock.date_for(parsed)
+            if simulated_date < effective_on
               raise InvalidPacketError.new(
                 "simulated_clock_at_utc_before_effective_date",
                 "rehearsal_proof.simulated_clock_at_utc must be on or after native_effective_on in #{BUSINESS_TIMEZONE}."
               )
             end
+            simulated_date.iso8601
           elsif proof.key?("simulated_clock_at_utc") && !simulated_at.nil?
             raise InvalidPacketError.new(
               "rehearsal_clock_inconsistent",
@@ -623,7 +628,7 @@ module Timekeeping
           end
         end
 
-        def validate_phone_kiosk_scenario!(scenario)
+        def validate_phone_kiosk_scenario!(scenario, simulated_work_date: nil)
           path = "rehearsal_proof.scenarios.phone_and_kiosk_boundary_acceptance"
           require_allowed_keys!(
             scenario,
@@ -668,6 +673,29 @@ module Timekeeping
             require_non_neg_int!(kiosk["duplicate_replay_status"], "#{path}.kiosk.duplicate_replay_status")
             require_boolean!(kiosk["duplicate_replayed"], "#{path}.kiosk.duplicate_replayed")
             require_non_neg_int!(kiosk["conflicting_payload_status"], "#{path}.kiosk.conflicting_payload_status")
+          end
+
+          return unless simulated_work_date
+
+          phone_work_date = scenario["phone"].is_a?(Hash) ? scenario["phone"]["work_date"] : nil
+          kiosk_work_date = scenario["kiosk"].is_a?(Hash) ? scenario["kiosk"]["work_date"] : nil
+          if scenario["passed"] == true
+            unless scenario["work_date"] == simulated_work_date &&
+                phone_work_date == simulated_work_date &&
+                kiosk_work_date == simulated_work_date
+              raise InvalidPacketError.new(
+                "rehearsal_work_date_mismatch",
+                "#{path} work_date, phone.work_date, and kiosk.work_date must match rehearsal_proof.simulated_clock_at_utc (#{simulated_work_date}) in #{BUSINESS_TIMEZONE}."
+              )
+            end
+          else
+            present_dates = [ scenario["work_date"], phone_work_date, kiosk_work_date ].compact
+            if present_dates.any? { |date| date != simulated_work_date }
+              raise InvalidPacketError.new(
+                "rehearsal_work_date_mismatch",
+                "#{path} work_date values must match rehearsal_proof.simulated_clock_at_utc (#{simulated_work_date}) in #{BUSINESS_TIMEZONE}."
+              )
+            end
           end
         end
 
@@ -951,7 +979,16 @@ module Timekeeping
           phone_kiosk = scenarios["phone_and_kiosk_boundary_acceptance"]
           phone = phone_kiosk["phone"]
           kiosk = phone_kiosk["kiosk"]
+          simulated_date_ok = if proof["clock_mode"] == "simulated_boundary_clock"
+            expected_sim_date = PayrollBusinessClock.date_for(Time.iso8601(proof["simulated_clock_at_utc"])).iso8601
+            phone_kiosk["work_date"] == expected_sim_date &&
+              phone.is_a?(Hash) && phone["work_date"] == expected_sim_date &&
+              kiosk.is_a?(Hash) && kiosk["work_date"] == expected_sim_date
+          else
+            true
+          end
           phone_kiosk_ok = phone_kiosk["passed"] == true && phone_kiosk["status"] == "passed" &&
+            simulated_date_ok &&
             phone.is_a?(Hash) && phone["passed"] == true && phone["status_code"] == 201 &&
             SUCCESSFUL_REPLAY_STATUSES.include?(phone["duplicate_replay_status"]) &&
             phone["duplicate_replayed"] == true && phone["conflicting_payload_status"] == 409 &&
@@ -1108,11 +1145,17 @@ module Timekeeping
         end
 
         def validate_utc_timestamp!(value, field: "recorded_at_utc", code: "#{field}_invalid")
-          unless value.is_a?(String) && value.match?(UTC_TIMESTAMP_PATTERN)
+          match = value.is_a?(String) ? value.match(UTC_TIMESTAMP_PATTERN) : nil
+          unless match
             raise InvalidPacketError.new(code, "#{field} must be an ISO-8601 UTC timestamp.")
           end
 
-          Date.iso8601(value[0, 10])
+          date_str, hour_str, minute_str, second_str = match.captures
+          Date.iso8601(date_str)
+          unless (0..23).cover?(hour_str.to_i) && (0..59).cover?(minute_str.to_i) && (0..59).cover?(second_str.to_i)
+            raise InvalidPacketError.new(code, "#{field} contains out-of-range time components.")
+          end
+
           Time.iso8601(value)
         rescue ArgumentError, Date::Error
           raise InvalidPacketError.new(code, "#{field} must be a valid ISO-8601 UTC timestamp.")

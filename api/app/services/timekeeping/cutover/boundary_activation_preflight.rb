@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require "active_support/testing/time_helpers"
 require "bigdecimal"
 require "date"
 require "digest"
@@ -36,11 +35,10 @@ module Timekeeping
       RELEASE_SHA_PATTERN = ActivationEvidencePacket::RELEASE_SHA_PATTERN
       SHA256_PATTERN = ActivationEvidencePacket::SHA256_PATTERN
       ISO_DATE_PATTERN = ActivationEvidencePacket::ISO_DATE_PATTERN
-      ISO_TIMESTAMP_PATTERN = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\z/
+      ISO_TIMESTAMP_PATTERN = /\A(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|([+-])(\d{2}):(\d{2}))\z/
       CLOCK_MODES = ActivationEvidencePacket::CLOCK_MODES
       SHADOW_CLASSIFICATIONS = %w[exact_match explained_diff unexplained_diff].freeze
       TRUTHY = RehearsalDeployment::TRUTHY
-      CLOCK_MUTEX = Mutex.new
 
       WATCHED_TABLES = [
         TimekeepingShift,
@@ -225,22 +223,20 @@ module Timekeeping
         rolled_back = false
 
         ActiveRecord::Base.transaction(requires_new: true) do
-          with_rehearsal_clock do
-            rehearsal_scenarios["phone_and_kiosk_boundary_acceptance"] =
-              TenantScope.with_company(company.id) { rehearse_phone_and_kiosk_boundary }
+          rehearsal_scenarios["phone_and_kiosk_boundary_acceptance"] =
+            TenantScope.with_company(company.id) { rehearse_phone_and_kiosk_boundary }
 
-            rehearsal_scenarios["retired_external_path_refusal"] =
-              TenantScope.with_company(company.id) { rehearse_retired_external_path(live_fence, fence_live_active: fence_live_active) }
+          rehearsal_scenarios["retired_external_path_refusal"] =
+            TenantScope.with_company(company.id) { rehearse_retired_external_path(live_fence, fence_live_active: fence_live_active) }
 
-            delayed_result, rehearsal_source_id = rehearse_delayed_external_events(live_fence, fence_live_active: fence_live_active)
-            rehearsal_scenarios["delayed_external_event_recovery"] = delayed_result
+          delayed_result, rehearsal_source_id = rehearse_delayed_external_events(live_fence, fence_live_active: fence_live_active)
+          rehearsal_scenarios["delayed_external_event_recovery"] = delayed_result
 
-            rehearsal_scenarios["duplicate_and_stale_request_fencing"] =
-              TenantScope.with_company(company.id) { rehearse_duplicate_and_stale_requests(live_fence, fence_live_active: fence_live_active) }
+          rehearsal_scenarios["duplicate_and_stale_request_fencing"] =
+            TenantScope.with_company(company.id) { rehearse_duplicate_and_stale_requests(live_fence, fence_live_active: fence_live_active) }
 
-            rehearsal_scenarios["pending_obligations_invariant"] =
-              TenantScope.with_company(company.id) { rehearse_pending_obligations_invariant(preflight) }
-          end
+          rehearsal_scenarios["pending_obligations_invariant"] =
+            TenantScope.with_company(company.id) { rehearse_pending_obligations_invariant(preflight) }
 
           rolled_back = true
           raise ActiveRecord::Rollback
@@ -426,13 +422,23 @@ module Timekeeping
           value.utc
         elsif value.is_a?(String)
           text = value.strip
-          unless text.match?(ISO_TIMESTAMP_PATTERN)
+          match = text.match(ISO_TIMESTAMP_PATTERN)
+          unless match
             raise InvalidInputError.new(
               "rehearsal_clock_at_invalid",
               "rehearsal_clock_at must be an ISO-8601 timestamp with UTC (Z) or numeric offset (e.g. 2027-01-01T00:05:00+10:00)."
             )
           end
-          Date.iso8601(text[0, 10])
+
+          date_str, hour_str, minute_str, second_str, _frac, zone_str, _sign, offset_hour_str, offset_minute_str = match.captures
+          Date.iso8601(date_str)
+          validate_clock_components!(
+            hour: hour_str.to_i,
+            minute: minute_str.to_i,
+            second: second_str.to_i,
+            offset_hour: zone_str == "Z" ? 0 : offset_hour_str.to_i,
+            offset_minute: zone_str == "Z" ? 0 : offset_minute_str.to_i
+          )
           Time.iso8601(text).utc
         else
           raise InvalidInputError.new(
@@ -441,14 +447,19 @@ module Timekeeping
           )
         end
 
-        if PayrollBusinessClock.date_for(parsed) < native_effective_on
+        # Normalize to exact whole-second UTC so the evaluated rehearsal instant
+        # (expires_at, locked_until, punches, events) matches simulated_clock_at_utc
+        # with zero sub-second discrepancy.
+        normalized = parsed.utc.change(usec: 0)
+
+        if PayrollBusinessClock.date_for(normalized) < native_effective_on
           raise InvalidInputError.new(
             "rehearsal_clock_at_before_effective_date",
             "rehearsal_clock_at must be on or after native_effective_on (#{native_effective_on.iso8601}) in #{BUSINESS_TIMEZONE}."
           )
         end
 
-        parsed
+        normalized
       rescue ArgumentError, Date::Error
         raise InvalidInputError.new(
           "rehearsal_clock_at_invalid",
@@ -456,38 +467,18 @@ module Timekeeping
         )
       end
 
-      # Scopes clock simulation strictly inside rehearse_boundary!'s rolled-back
-      # savepoint after guard_rehearsal_environment! passes. Always restores
-      # Time.now / Time.new / Time.current / Date.today / DateTime.now via ensure.
-      def with_rehearsal_clock
-        return yield unless rehearsal_clock_at
+      def validate_clock_components!(hour:, minute:, second:, offset_hour:, offset_minute:)
+        valid = (0..23).cover?(hour) &&
+          (0..59).cover?(minute) &&
+          (0..59).cover?(second) &&
+          (0..23).cover?(offset_hour) &&
+          (0..59).cover?(offset_minute)
+        return if valid
 
-        CLOCK_MUTEX.synchronize do
-          target = rehearsal_clock_at.to_time.floor(6).getlocal
-          stubs = ActiveSupport::Testing::SimpleStubs.new
-          begin
-            stubs.stub_object(Time, :now) do |**options|
-              options.key?(:in) ? at(target, in: options[:in]) : at(target)
-            end
-            stubs.stub_object(Time, :new) do |*args, **options|
-              if args.empty? && options.empty?
-                at(target)
-              elsif args.empty? && options.keys == [ :in ]
-                at(target, in: options[:in])
-              else
-                stub = stubs.stubbing(Time, :new)
-                Time.send(stub.original_method, *args, **options)
-              end
-            end
-            stubs.stub_object(Date, :today) { jd(target.to_date.jd) }
-            stubs.stub_object(DateTime, :now) do
-              jd(target.to_date.jd, target.hour, target.min, target.sec, Rational(target.utc_offset, 86400))
-            end
-            yield
-          ensure
-            stubs.unstub_all!
-          end
-        end
+        raise InvalidInputError.new(
+          "rehearsal_clock_at_invalid",
+          "rehearsal_clock_at contains out-of-range time or timezone offset components."
+        )
       end
 
       def rehearsal_time
@@ -714,7 +705,7 @@ module Timekeeping
           []
         end
 
-        phone_worker_ids = eligible_phone_links.map(&:employee_id).uniq
+        phone_worker_ids = eligible_phone_links(at: now).map(&:employee_id).uniq
         kiosk_worker_ids = eligible_kiosk_credentials(site_ids: active_sites, at: now).map(&:employee_id).uniq
         covering_lock = Timekeeping::PeriodLocks.covering_lock(
           company_id: company.id,
@@ -1250,7 +1241,7 @@ module Timekeeping
           .where.not(status: "retired_history")
       end
 
-      def eligible_phone_links
+      def eligible_phone_links(at: now)
         EmployeeAccountLink.where(company_id: company.id, status: "active")
           .includes(:employee, :user)
           .order(:id)
@@ -1264,7 +1255,8 @@ module Timekeeping
               company: company,
               employee: emp,
               check_switch: false,
-              retire_windows: false
+              retire_windows: false,
+              now: at
             )
             next false if emp.termination_date.present? && emp.termination_date <= native_effective_on
 
@@ -1311,7 +1303,7 @@ module Timekeeping
           return failed_scenario("employee_portal_disabled")
         end
 
-        current_rehearsal_time = Time.current
+        current_rehearsal_time = rehearsal_clock_at || Time.current
         current_work_date = PayrollBusinessClock.date_for(current_rehearsal_time)
         if current_work_date < native_effective_on
           return failed_scenario("boundary_date_not_yet_reached")
@@ -1321,7 +1313,7 @@ module Timekeeping
           return failed_scenario("boundary_date_locked")
         end
 
-        phone_link = eligible_phone_links.first
+        phone_link = eligible_phone_links(at: current_rehearsal_time).first
         return failed_scenario("no_eligible_phone_clock_workers") unless phone_link
 
         active_site_ids = TimekeepingSite.active.where(company_id: company.id).order(:id).pluck(:id)
@@ -1335,13 +1327,14 @@ module Timekeeping
         kiosk_cred = eligible_kiosk_credentials(site_ids: [ kiosk_device.site_id ], at: current_rehearsal_time).first
         return failed_scenario("no_active_kiosk_workers_for_device_site") unless kiosk_cred
 
-        phone_outcome = exercise_real_phone_clock!(phone_link)
+        phone_outcome = exercise_real_phone_clock!(phone_link, at: current_rehearsal_time)
         return failed_scenario("phone_clock_rehearsal_failed") unless phone_outcome["passed"]
 
         kiosk_outcome = exercise_real_kiosk!(
           open_switch: open_switch,
           device: kiosk_device,
-          credential: kiosk_cred
+          credential: kiosk_cred,
+          at: current_rehearsal_time
         )
 
         passed = phone_outcome["passed"] == true && kiosk_outcome["passed"] == true
@@ -1359,8 +1352,13 @@ module Timekeeping
         failed_scenario(code)
       end
 
-      def exercise_real_phone_clock!(link)
-        service = Timekeeping::PhoneClock.new(context: link, actor: link.user, link: link)
+      def exercise_real_phone_clock!(link, at:)
+        service = Timekeeping::PhoneClock.new(
+          context: link,
+          actor: link.user,
+          link: link,
+          now: rehearsal_clock_at
+        )
         action_key = "p403-phone-#{company.id}-#{SecureRandom.hex(6)}"
 
         first = service.clock_in!(action_key: action_key)
@@ -1388,14 +1386,14 @@ module Timekeeping
           "status_code" => first.status_code,
           "capture_channel" => "phone",
           "employee_id" => link.employee_id,
-          "work_date" => (recorded_work_date || PayrollBusinessClock.today).iso8601,
+          "work_date" => (recorded_work_date || PayrollBusinessClock.date_for(at)).iso8601,
           "duplicate_replay_status" => replay.status_code,
           "duplicate_replayed" => replay.replayed == true,
           "conflicting_payload_status" => conflict_status
         }
       end
 
-      def exercise_real_kiosk!(open_switch:, device:, credential:)
+      def exercise_real_kiosk!(open_switch:, device:, credential:, at:)
         raw_device_token = "p403-rehearsal-dev-#{SecureRandom.hex(24)}"
         raw_session_token = "p403-rehearsal-ses-#{SecureRandom.hex(24)}"
         action_key = "p403-kiosk-#{company.id}-#{SecureRandom.hex(6)}"
@@ -1404,10 +1402,10 @@ module Timekeeping
         # Timekeeping::Kiosk#clock_in! runs its full production lock & auth path.
         device.update_columns(
           device_token_digest: Timekeeping::KioskPinVerifier.digest_token(raw_device_token),
-          updated_at: Time.current
+          updated_at: at
         )
         TimekeepingKioskSession.where(company_id: company.id, kiosk_device_id: device.id, status: "active")
-          .update_all(status: "ended", session_token_digest: nil, ended_at: Time.current, ended_reason: "rehearsal_swap")
+          .update_all(status: "ended", session_token_digest: nil, ended_at: at, ended_reason: "rehearsal_swap")
 
         TimekeepingKioskSession.create!(
           company: company,
@@ -1418,11 +1416,11 @@ module Timekeeping
           module_switch: open_switch,
           status: "active",
           session_token_digest: Timekeeping::KioskPinVerifier.digest_token(raw_session_token),
-          started_at: Time.current - 5.seconds,
-          expires_at: Time.current + 2.minutes
+          started_at: at - 5.seconds,
+          expires_at: at + 2.minutes
         )
 
-        kiosk = Timekeeping::Kiosk.new
+        kiosk = Timekeeping::Kiosk.new(now: rehearsal_clock_at)
         first = kiosk.clock_in!(
           company_id: company.id,
           device_id: device.id,
@@ -1465,7 +1463,7 @@ module Timekeeping
           "kiosk_device_id" => device.id,
           "site_id" => device.site_id,
           "employee_id" => credential.employee_id,
-          "work_date" => (recorded_work_date || PayrollBusinessClock.today).iso8601,
+          "work_date" => (recorded_work_date || PayrollBusinessClock.date_for(at)).iso8601,
           "duplicate_replay_status" => replay.status_code,
           "duplicate_replayed" => replay.replayed == true,
           "conflicting_payload_status" => conflict_status
